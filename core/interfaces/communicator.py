@@ -1,0 +1,13 @@
+import abc
+from typing import Optional
+from fair_llm.core.types import Message
+
+class AbstractCommunicator(abc.ABC):
+    @abc.abstractmethod
+    def send_message(self, recipient_agent_id: str, message: Message, sender_agent_id: str): ...
+    @abc.abstractmethod
+    async def asend_message(self, recipient_agent_id: str, message: Message, sender_agent_id: str): ...
+    @abc.abstractmethod
+    def receive_message(self, agent_id: str) -> Optional[Message]: ...
+    @abc.abstractmethod
+    async def areceive_message(self, agent_id: str) -> Optional[Message]: ...

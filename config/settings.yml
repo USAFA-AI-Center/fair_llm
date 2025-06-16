@@ -1,0 +1,13 @@
+  """
+Configuration file holding system-level and model settings.
+This would be loaded at runtime (e.g., via PyYAML) to configure agent behavior.
+"""
+  model:
+    provider: openai
+    model_id: gpt-4
+    temperature: 0.7
+
+  agent:
+    id: demo-agent
+    use_tools: true
+    max_turns: 5
