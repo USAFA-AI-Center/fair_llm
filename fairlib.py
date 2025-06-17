@@ -1,4 +1,4 @@
-# api.py
+# fairlib.py
 
 """
 FAIR-LLM Framework API Aggregator
@@ -46,10 +46,17 @@ from modules.agent.multi_agent_runner import HierarchicalAgentRunner
 from modules.planning.react_planner import ReActPlanner
 from modules.agent.multi_agent_runner import ManagerPlanner
 
-# --- Memory Systems ---
-# For managing both short-term context and long-term knowledge
+
+# --- Memory Systems & RAG Components ---
+
+# For managing both short-term memorycontext and long-term knowledge
 from modules.memory.base import WorkingMemory, LongTermMemory
 from modules.memory.vector_store import ChromaDBVectorStore # A concrete implementation
+
+from core.interfaces.embedder import AbstractEmbedder
+from modules.memory.embedder import SentenceTransformerEmbedder # Assuming the new location from part 2
+
+
 
 # --- Model Abstraction Layer (MAL) ---
 # The plug-and-play adapters for different LLM providers

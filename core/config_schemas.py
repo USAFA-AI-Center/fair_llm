@@ -19,7 +19,7 @@ class APIKeys(BaseModel):
     Fields are marked as Optional, allowing the application to function even
     if some keys are not provided (e.g., if only using local models).
     """
-    openai_api_key: Optional[str] = None
+    openai_api_key: Optional[str] = "None"
     """The API key for OpenAI services (e.g., 'sk-...')"""
     
     anthropic_api_key: Optional[str] = None

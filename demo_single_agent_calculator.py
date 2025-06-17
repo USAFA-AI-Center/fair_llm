@@ -48,6 +48,7 @@ async def main():
     # b) The "Toolbelt": The Tool Registry and Tools
     # The registry holds all the tools the agent can use.
     tool_registry = ToolRegistry()
+    
     # We create an instance of our safe calculator and register it.
     calculator_tool = SafeCalculatorTool()
     tool_registry.register_tool(calculator_tool)

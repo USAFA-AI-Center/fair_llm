@@ -17,7 +17,7 @@ class OpenAIAdapter(AbstractChatModel):
     An adapter for interacting with OpenAI's chat models that correctly
     implements the full AbstractChatModel interface.
     """
-    def __init__(self, api_key: str, model_name: str = "gpt-4-turbo-preview"):
+    def __init__(self, api_key: str, model_name: str = "gpt-4o"):
         """
         Initializes the OpenAIAdapter.
 

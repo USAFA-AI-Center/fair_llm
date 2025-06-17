@@ -30,7 +30,17 @@ This script demonstrates how to integrate this entire workflow into the
 FAIR-LLM framework using the `LongTermMemory` and a custom `RetrieverTool`.
 """
 
-#NOTE: To run this demo, you would need to install a few libraries for handling the vector store and embeddings: pip install chromadb sentence-transformers
+# NOTE: To run this demo, you would need to install a few libraries for handling the vector store and embeddings: pip install chromadb sentence-transformers
+
+def load_file_content(file_path: str) -> str:
+    """A simple utility to read the content of a file."""
+    try:
+        with open(file_path, 'r', encoding='utf-8') as f:
+            return f.read()
+    except FileNotFoundError:
+        print(f"Error: The file '{file_path}' was not found.")
+        return ""
+
 
 # --- Step 1: Import all necessary components ---
 from fairlib import (
@@ -43,7 +53,8 @@ from fairlib import (
     LongTermMemory,
     ChromaDBVectorStore,
     ReActPlanner,
-    SimpleAgent
+    SimpleAgent,
+    AbstractEmbedder
 )
 
 # --- Step 2: Define a custom RetrieverTool ---
@@ -68,6 +79,7 @@ class RetrieverTool(AbstractTool):
         # Format the results clearly for the LLM.
         return "Observation: The following information was found:\n" + "\n---\n".join(results)
 
+
 # --- Step 3: Define a real embedder using sentence-transformers ---
 class SentenceTransformerEmbedder(AbstractEmbedder):
     """An embedder that uses a sentence-transformer model."""
@@ -90,22 +102,25 @@ def split_text(text: str, chunk_size: int = 1000, chunk_overlap: int = 100) -> l
         start += chunk_size - chunk_overlap
     return chunks
 
+
 async def main():
+
     # --- Step 4: Initialize Core RAG and Framework Components ---
     print("Initializing RAG components...")
     llm = OpenAIAdapter(api_key=settings.api_keys.openai_api_key, model_name=settings.models["openai_gpt4"].model_name)
     embedder = SentenceTransformerEmbedder()
+    
     # Using an in-memory ChromaDB client for simplicity
     chroma_client = chromadb.Client()
     vector_store = ChromaDBVectorStore(client=chroma_client, collection_name="readme_rag", embedder=embedder)
     
     # --- Step 5: Load, Split, and Ingest the Document into LongTermMemory ---
     print("Loading and ingesting document into Long-Term Memory...")
+    
     # Fetch the content of the project's README file.
-    readme_content = fetch_file_content(
-        query="Fetch the README for the RAG demo",
-        source_references=['uploaded:usafa-ai-center/fair_llm/USAFA-AI-Center-FAIR_LLM-dc2e9fcee514adb02d7c1f3a597bf05b6f1ca047/README.md']
-    )
+    # Define the path to your README file.
+    readme_path = "README.md"  # Assuming the script runs from the project root.
+    readme_content = load_file_content(readme_path)
     
     # Split the document into smaller chunks.
     chunks = split_text(readme_content)
