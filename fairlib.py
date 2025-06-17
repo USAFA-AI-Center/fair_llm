@@ -38,13 +38,13 @@ from core.message import (
 
 # --- Agent Primitives ---
 # The main agent class and the multi-agent orchestrator
-from agent.simple_agent import SimpleAgent
-from agent.multi_agent_runner import HierarchicalAgentRunner
+from modules.agent.simple_agent import SimpleAgent
+from modules.agent.multi_agent_runner import HierarchicalAgentRunner
 
 # --- Planning and Reasoning Engines ---
 # The "brains" of the agents
 from modules.planning.react_planner import ReActPlanner
-from agent.multi_agent_runner import ManagerPlanner
+from modules.agent.multi_agent_runner import ManagerPlanner
 
 # --- Memory Systems ---
 # For managing both short-term context and long-term knowledge
@@ -53,8 +53,8 @@ from modules.memory.vector_store import ChromaDBVectorStore # A concrete impleme
 
 # --- Model Abstraction Layer (MAL) ---
 # The plug-and-play adapters for different LLM providers
-from mal.openai_adapter import OpenAIAdapter
-from mal.anthropic_adapter import AnthropicAdapter
+from modules.mal.openai_adapter import OpenAIAdapter
+from modules.mal.anthropic_adapter import AnthropicAdapter
 # from .mal.local_llama_adapter import OllamaAdapter # Example for local models
 
 # --- Action and Tool Components ---

@@ -1,7 +1,7 @@
 # modules/agent/simple_agent.py
 
 from typing import List
-from agent.base_agent import BaseAgent
+from modules.agent.base_agent import BaseAgent
 from core.interfaces.llm import AbstractChatModel
 from core.interfaces.memory import AbstractMemory
 from core.interfaces.planner import AbstractPlanner
