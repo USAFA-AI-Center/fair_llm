@@ -26,7 +26,7 @@ Clone the repository and install the required dependencies. It is recommended to
 
 ```bash
 git clone https://github.com/USAFA-AI-Center/FAIR-LLM.git
-cd FAIR-LLM
+cd fair-llm
 pip install -r requirements.txt
 ```
 
