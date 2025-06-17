@@ -1,5 +1,5 @@
-from fair_llm.core.interfaces.llm import AbstractChatModel
-from fair_llm.core.types import Message
+from core.interfaces.llm import AbstractChatModel
+from core.types import Message
 
 class DummyChatModel(AbstractChatModel):
     def invoke(self, messages, **kwargs):

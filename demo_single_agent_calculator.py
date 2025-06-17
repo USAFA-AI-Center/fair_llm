@@ -17,7 +17,7 @@ collaboration, see `run_multi_agent_demo.py`.
 
 # --- Step 1: Import the necessary framework components ---
 # We import everything needed to build a single agent from the ground up.
-from fair_llm.api import (
+from fairlib import (
     settings,
     OpenAIAdapter,
     ToolRegistry,

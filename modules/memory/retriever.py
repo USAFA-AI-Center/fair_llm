@@ -1,7 +1,7 @@
-from fair_llm.core.interfaces.memory import AbstractRetriever
-from fair_llm.core.interfaces.memory import AbstractEmbeddingModel
-from fair_llm.core.interfaces.memory import AbstractVectorStore
-from fair_llm.core.types import Document
+from core.interfaces.memory import AbstractRetriever
+from core.interfaces.memory import AbstractEmbeddingModel
+from core.interfaces.memory import AbstractVectorStore
+from core.types import Document
 
 class SimpleRetriever(AbstractRetriever):
     def __init__(self, embedder: AbstractEmbeddingModel, vector_store: AbstractVectorStore):

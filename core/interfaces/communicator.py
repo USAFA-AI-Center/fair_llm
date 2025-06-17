@@ -1,6 +1,6 @@
 import abc
 from typing import Optional
-from fair_llm.core.types import Message
+from core.types import Message
 
 class AbstractCommunicator(abc.ABC):
     @abc.abstractmethod

@@ -1,4 +1,4 @@
-from fair_llm.core.interfaces.tools import Tool, AbstractToolRegistry
+from core.interfaces.tools import Tool, AbstractToolRegistry
 
 class InMemoryToolRegistry(AbstractToolRegistry):
     def __init__(self):

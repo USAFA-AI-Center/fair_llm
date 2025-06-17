@@ -1,4 +1,4 @@
-from fair_llm.core.interfaces.memory import AbstractEmbeddingModel
+from core.interfaces.memory import AbstractEmbeddingModel
 
 class DummyEmbedder(AbstractEmbeddingModel):
     def embed_documents(self, texts):

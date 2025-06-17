@@ -47,7 +47,7 @@ The following code (from `demo_single_agent_calculator.py`) assembles and runs a
 ```python
 # main.py
 import asyncio
-from fair_llm.api import (
+from fairlib import (
     settings,
     OpenAIAdapter,
     ToolRegistry,
@@ -136,8 +136,12 @@ fair_llm/
 ├── memory/
 ├── core/
 │   └── interfaces/
-├── api.py
-├── main.py
+├── fairlib.py
+├── demo_structured_output.py
+├── demo_model_comparison.py
+├── demo_multi_agent.py
+├── demo_rag_from_documents.py
+├── demo_single_agent_calculator.py
 ├── README.md
 ```
 

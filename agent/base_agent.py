@@ -1,33 +1,47 @@
-from core.message import Message
+# agent/base_agent.py
 
+from abc import ABC, abstractmethod
 
-class BaseAgent:
-    def __init__(self, agent_id, llm, tool_registry, action_executor, memory, messenger=None):
-        self.agent_id = agent_id
-        self.llm = llm
-        self.tool_registry = tool_registry
-        self.action_executor = action_executor
-        self.memory = memory
-        self.messenger = messenger
+"""
+This module defines the abstract base class for all agents in the FAIR-LLM
+framework. It establishes the fundamental contract that all concrete agent
+implementations must follow.
+"""
 
-    def run(self, user_input: str) -> str:
-        messages = self.memory.get_context() + [Message(role="user", content=user_input)]
+class BaseAgent(ABC):
+    """
+    The abstract blueprint for an agent.
 
-        print(f"[{self.agent_id} | Model: {self.llm.__class__.__name__}] Running query...")
-        assistant_response = self.llm.invoke(messages)
+    This class is not meant to be instantiated directly. Instead, it should be
+    inherited by concrete agent classes (e.g., `SimpleAgent`). Its purpose is to
+    ensure that any agent created within the framework has a consistent,
+    predictable structure and entry point.
 
-        self.memory.append(Message(role="user", content=user_input))
-        self.memory.append(assistant_response)
+    By defining an abstract `arun` method, we guarantee that every agent has a
+    primary method for execution, which will contain its core reasoning loop
+    (like a ReAct cycle, a plan-and-execute strategy, etc.).
+    """
 
-        if self.messenger:
-            self.messenger.publish(
-                sender=self.agent_id,
-                content=assistant_response.content
-            )
+    # The `role_description` is a helpful attribute that can be used in
+    # multi-agent systems to help a manager agent understand the capabilities
+    # of its workers. It's good practice to set this on concrete agent instances.
+    role_description: str = "An AI agent."
 
-        for name, tool in self.tool_registry.tools.items():
-            if name in assistant_response.content.lower():
-                result = self.action_executor.execute(tool, input=user_input)
-                return f"Tool used: {name}\nResult: {result}"
+    @abstractmethod
+    async def arun(self, user_input: str) -> str:
+        """
+        The primary asynchronous entry point for running the agent's logic.
 
-        return assistant_response.content
+        This method must be implemented by any concrete subclass. It should
+        contain the agent's core reasoning and action loop.
+
+        Args:
+            user_input: The initial prompt or query from the user that kicks
+                        off the agent's task.
+
+        Returns:
+            A string containing the final response from the agent after it has
+            completed its task.
+        """
+        pass
+

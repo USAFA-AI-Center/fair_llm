@@ -1,22 +1,99 @@
-from fair_llm.core.interfaces.memory import AbstractVectorStore
-from fair_llm.core.types import Document
-import numpy as np
+# memory/vector_store.py
 
+from typing import List, Dict, Any, Optional
+from core.interfaces.memory import AbstractVectorStore, AbstractEmbedder
+
+"""
+This module provides concrete implementations of the AbstractVectorStore interface.
+Vector stores are specialized databases that store numerical representations
+(embeddings) of text and allow for efficient similarity searching. They are a
+core component of any RAG system.
+"""
+
+# Original implementation from your project
 class InMemoryVectorStore(AbstractVectorStore):
+    """A simple in-memory vector store for demonstration purposes."""
     def __init__(self):
-        self.store = []  # list of (embedding, Document)
+        self.vectors: Dict[str, List[float]] = {}
+        self.documents: Dict[str, str] = {}
 
-    def add_documents(self, documents: list):
+    def add_documents(self, documents: List[str], metadatas: Optional[List[Dict[str, Any]]] = None):
+        """In a real implementation, this would embed and store the documents."""
         for doc in documents:
-            embedding = [1.0] * 10  # dummy 10-dim vector
-            self.store.append((embedding, doc))
+            # Using hash as a simple ID and placeholder for an embedding
+            doc_id = str(hash(doc))
+            self.documents[doc_id] = doc
+            self.vectors[doc_id] = [] # Placeholder for actual vector
+        print(f"Added {len(documents)} documents to in-memory store.")
 
-    async def aadd_documents(self, documents: list):
-        self.add_documents(documents)
+    def similarity_search(self, query: str, k: int = 5) -> List[str]:
+        """
+        In a real implementation, this would find the most similar documents.
+        For this demo class, it just returns the first k documents.
+        """
+        return list(self.documents.values())[:k]
 
-    def similarity_search(self, query_embedding: list, top_k: int = 5):
-        ranked = sorted(self.store, key=lambda x: -np.dot(query_embedding, x[0]))
-        return [doc for _, doc in ranked[:top_k]]
 
-    async def asimilarity_search(self, query_embedding: list, top_k: int = 5):
-        return self.similarity_search(query_embedding, top_k)
+# New, production-ready implementation
+class ChromaDBVectorStore(AbstractVectorStore):
+    """
+    A vector store implementation that uses ChromaDB as the backend.
+
+    ChromaDB is a popular open-source vector database that can be run in-memory
+    or as a separate client-server application.
+    """
+    def __init__(self, embedder: AbstractEmbedder, client: Any, collection_name: str = "fair_llm_collection"):
+        """
+        Initializes the ChromaDBVectorStore.
+
+        To use this class, you must first install chromadb:
+        `pip install chromadb`
+
+        Args:
+            embedder: An object that conforms to the AbstractEmbedder interface,
+                      used to convert text to vectors.
+            client: An active ChromaDB client instance (e.g., chromadb.Client()).
+            collection_name: The name of the collection to use within ChromaDB.
+        """
+        try:
+            import chromadb
+        except ImportError:
+            raise ImportError("ChromaDB is not installed. Please install it with `pip install chromadb`")
+
+        self.embedder = embedder
+        self.client = client
+        # Get or create the collection in ChromaDB.
+        self.collection = self.client.get_or_create_collection(name=collection_name)
+
+    def add_documents(self, documents: List[str], metadatas: Optional[List[Dict[str, Any]]] = None):
+        """
+        Embeds documents and adds them to the ChromaDB collection.
+        """
+        if not documents:
+            return
+
+        embeddings = self.embedder.embed_documents(documents)
+        ids = [str(hash(doc)) for doc in documents]
+        
+        self.collection.add(
+            embeddings=embeddings,
+            documents=documents,
+            metadatas=metadatas if metadatas else [{} for _ in documents],
+            ids=ids
+        )
+
+    def similarity_search(self, query: str, k: int = 5) -> List[str]:
+        """
+        Performs a similarity search for a given query.
+        """
+        if not query:
+            return []
+
+        query_embedding = self.embedder.embed_query(query)
+        
+        results = self.collection.query(
+            query_embeddings=[query_embedding],
+            n_results=k
+        )
+        
+        return results['documents'][0] if results and results['documents'] else []

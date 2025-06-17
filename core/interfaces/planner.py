@@ -1,6 +1,6 @@
 import abc
 from typing import Any, List, Optional
-from fair_llm.core.interfaces.tools import Tool
+from core.interfaces.tools import Tool
 
 class AbstractPlanner(abc.ABC):
     @abc.abstractmethod

@@ -33,7 +33,7 @@ FAIR-LLM framework using the `LongTermMemory` and a custom `RetrieverTool`.
 #NOTE: To run this demo, you would need to install a few libraries for handling the vector store and embeddings: pip install chromadb sentence-transformers
 
 # --- Step 1: Import all necessary components ---
-from fair_llm.api import (
+from fairlib import (
     settings,
     OpenAIAdapter,
     AbstractTool,

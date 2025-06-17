@@ -9,7 +9,7 @@ Model Abstraction Layer (MAL).
 """
 
 # --- Step 1: Import all necessary components ---
-from fair_llm.api import (
+from fairlib import (
     settings,
     OpenAIAdapter,
     AnthropicAdapter,
@@ -19,6 +19,7 @@ from fair_llm.api import (
     ToolRegistry,
     ToolExecutor
 )
+
 from core.interfaces.llm import AbstractChatModel # Keep interface for type hinting
 
 # --- Step 2: Create a simple factory to build agents ---

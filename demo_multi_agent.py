@@ -18,7 +18,7 @@ comprehensive solution.
 """
 
 # --- Step 1: Import all necessary components ---
-from fair_llm.api import (
+from fairlib import (
     settings,
     OpenAIAdapter,
     ToolRegistry,

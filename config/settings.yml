@@ -1,13 +1,47 @@
-  """
-Configuration file holding system-level and model settings.
-This would be loaded at runtime (e.g., via PyYAML) to configure agent behavior.
-"""
-  model:
-    provider: openai
-    model_id: gpt-4
+# -----------------------------------------------------------------------------
+# FAIR-LLM Framework Configuration
+# -----------------------------------------------------------------------------
+# This file is the single source of truth for all application settings.
+# It is loaded and validated by Pydantic schemas defined in `core/config_schemas.py`.
+
+# --- API Keys ---
+# Add your secret API keys for any third-party services here.
+# The framework will only initialize adapters for services that have a valid key.
+api_keys:
+  openai_api_key: "YOUR_OPENAI_API_KEY"      # (e.g., sk-...)
+  anthropic_api_key: "YOUR_ANTHROPIC_API_KEY"  # (e.g., sk-ant-...)
+
+# --- Model Definitions ---
+# This section allows you to define aliases and settings for various models.
+# The keys (e.g., `openai_gpt4`, `anthropic_claude`) are custom aliases you
+# will use to refer to these configurations in your code.
+models:
+  # Configuration for an OpenAI model
+  openai_gpt4:
+    provider: "openai"
+    model_name: "gpt-4-turbo-preview"
     temperature: 0.7
 
-  agent:
-    id: demo-agent
-    use_tools: true
-    max_turns: 5
+  # Configuration for another OpenAI model
+  openai_gpt3_5:
+    provider: "openai"
+    model_name: "gpt-3.5-turbo"
+    temperature: 0.8
+
+  # Configuration for an Anthropic model
+  anthropic_claude:
+    provider: "anthropic"
+    model_name: "claude-3-opus-20240229"
+    temperature: 0.7
+
+# --- Default Model Selection ---
+# Specify which of the models defined above should be used by default when
+# a specific model is not requested. This key MUST match one of the keys
+# under the `models` section.
+default_model: "openai_gpt4"
+
+# --- Security Settings ---
+# Configure the framework's security features. This section is optional;
+# if omitted, the default values from the Pydantic schema will be used.
+security:
+  enable_input_validation: true

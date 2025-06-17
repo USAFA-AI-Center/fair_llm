@@ -1,4 +1,4 @@
-from fair_llm.core.interfaces.perception import AbstractPerception
+from core.interfaces.perception import AbstractPerception
 
 class EchoPreprocessor(AbstractPerception):
     def process_input(self, raw_input, **kwargs):

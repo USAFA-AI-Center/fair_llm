@@ -1,4 +1,4 @@
-from fair_llm.core.interfaces.tools import Tool
+from core.interfaces.tools import Tool
 import math
 
 def safe_eval(expression: str) -> float:

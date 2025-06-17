@@ -1,6 +1,6 @@
 import abc
 from typing import List, Union
-from fair_llm.core.interfaces.llm import AbstractChatModel, AbstractLanguageModel
+from core.interfaces.llm import AbstractChatModel, AbstractLanguageModel
 
 class AbstractModelManager(abc.ABC):
     @abc.abstractmethod
