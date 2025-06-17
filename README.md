@@ -110,39 +110,36 @@ if __name__ == "__main__":
 
 ```
 fair_llm/
+├── config/
+│   └── settings.yml
+├── core/
+│   ├── interfaces/
+│   │   ├── agent.py
+│   │   ├── communicator.py
+│   │   ├── executor.py
+│   │   ├── llm.py
+│   │   ├── memory.py
+│   │   └── planner.py
+│   └── message.py
 ├── modules/
-│   ├── communication/
-│   ├── perception/
-│   ├── security/
-│   ├── learning/
-│   ├── planning/
-│   ├── mal/
-│   ├── memory/
 │   ├── action/
 │   │   └── tools/
 │   │       └── builtin_tools/
-│   └── agent/
-├── perception/
-├── communication/
-├── mal/
-├── action/
-│   └── tools/
-│       └── builtin_tools/
-├── reasoning/
-├── agent/
-├── learning/
-├── security/
-├── config/
-├── memory/
-├── core/
-│   └── interfaces/
-├── fairlib.py
-├── demo_structured_output.py
+│   ├── agent/
+│   ├── communication/
+│   ├── learning/
+│   ├── mal/
+│   ├── memory/
+│   ├── perception/
+│   ├── planning/
+│   └── security/
 ├── demo_model_comparison.py
 ├── demo_multi_agent.py
 ├── demo_rag_from_documents.py
 ├── demo_single_agent_calculator.py
-├── README.md
+├── demo_structured_output.py
+├── fairlib.py
+└── README.md
 ```
 
 ## **🤝 Contributing**
