@@ -1,6 +1,6 @@
 *** Initial NOTES as of 06/16/2025 ***
 
-The framework, in its current (initial) state, is an a good start and provides a robust foundation for building a server-side application. It is not a complete, scalable server application in itself, but it provides all the core, well-designed building blocks needed to create one.
+The framework, in its current (initial) state, is a good start and provides a robust foundation for building a server-side application. It is not a complete, scalable server application in itself, but it provides all the core, well-designed building blocks needed to create one.
 
 In short: We have engineered a powerful, reliable, and high-performance engine.
 
@@ -43,4 +43,4 @@ Here are the key considerations you would need to address:
 Conclusion:
 We have successfully transformed this project from a collection of promising but inconsistent ideas into a coherent, powerful, and well-designed agentic framework. It is robust and ready to be the core engine of a scalable, server-side application.
 
-Our next step is to choose our server technologies (like FastAPI) and begin building the application layer that will manage user sessions, handle API requests, and deploy the FAIR-LLM engine to serve our users.
+Our next step is to refine our containers, choose our server technologies (like FastAPI) and begin building the application layer that will manage user sessions, handle API requests, and deploy the FAIR-LLM engine to serve our users.
