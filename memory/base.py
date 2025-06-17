@@ -1,35 +1,61 @@
-"""
-Abstract interface for memory modules.
-"""
-from abc import ABC, abstractmethod
+# memory/base.py
+
 from typing import List
-
+from abc import ABC, abstractmethod
 from core.message import Message
+from core.interfaces.memory import AbstractMemory, AbstractVectorStore
 
+class WorkingMemory(AbstractMemory):
+    """
+    Manages the short-term, in-context memory for an agent's reasoning loop.
+    This is essentially the conversation history.
+    """
+    def __init__(self, max_size: int = 20):
+        self.history: List[Message] = []
+        self.max_size = max_size
 
-class AbstractMemory(ABC):
-    @abstractmethod
+    def add_message(self, message: Message):
+        """Adds a message to the history and trims if it exceeds max_size."""
+        self.history.append(message)
+        # Keep the history from growing indefinitely
+        if len(self.history) > self.max_size:
+            # Simple trimming strategy: remove the oldest messages after the system prompt
+            self.history = self.history[:1] + self.history[-self.max_size+1:]
+
+    def get_history(self) -> List[Message]:
+        """Returns the current conversation history."""
+        return self.history
+
+    def clear(self):
+        """Clears the memory."""
+        self.history = []
+
+class LongTermMemory(AbstractMemory):
+    """
+    Manages the long-term, retrievable memory for an agent using a vector store.
+    Used for Retrieval-Augmented Generation (RAG).
+    """
+    def __init__(self, vector_store: AbstractVectorStore):
+        self.vector_store = vector_store
+
+    def add_document(self, content: str, metadata: dict = None):
+        """Adds a document to the long-term memory (vector store)."""
+        # This assumes the vector store handles embedding and indexing.
+        self.vector_store.add_documents([content], [metadata or {}])
+
+    def retrieve_relevant_chunks(self, query: str, top_k: int = 5) -> List[str]:
+        """Retrieves the most relevant document chunks for a given query."""
+        return self.vector_store.similarity_search(query, k=top_k)
+
+    # These methods are part of the AbstractMemory interface but are less relevant
+    # for a pure RAG store. They could be implemented to log queries, for example.
     def add_message(self, message: Message):
         pass
 
-    @abstractmethod
     def get_history(self) -> List[Message]:
+        return []
+
+    def clear(self):
+        # Clearing a long-term memory is a destructive action, handle with care.
+        print("Warning: Clearing long-term memory is not implemented by default.")
         pass
-
-# MODULE GOAL: manage both short-term and long-term memory for agents
-
-# TODO::DESIGN::
-#   Abstract Memory interfaces: shortTermMemoryStore and longTermMemoryStore
-#   Pluggable Backends: different storage solutions to be used for long-term memory
-#       eg. Chrome, Pinecone, Milvus, key-value stores [Redis], relational databases
-#       implementation choice dependent upon type of memory and access patterns
-
-# TODO::COMPONENTS::
-#   Context window manager: manages information passed to the LLM within context window constraints
-#   Conversation history manager: Stores and retrieves transcripts of interactions
-#   Vector Store Interface: standardized way to interact with vector databases [embedding retrieval]
-#   Summarization Capabilities: condense long conversation histories or large documents to fit context windows or for
-#       efficient long term storage
-#   Memory Decay/Forgetting Mechanisms: strategies to manage the relevance and volume of stored information over time
-
-# EXAMPLES: LangChain, AutoGen, and CrewAI all incorporate these features

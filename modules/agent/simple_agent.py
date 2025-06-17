@@ -1,53 +1,64 @@
-from fair_llm.core.types import Message
-from fair_llm.core.interfaces.llm import AbstractChatModel
-from fair_llm.core.interfaces.tools import AbstractToolRegistry
-from fair_llm.core.interfaces.executor import AbstractActionExecutor
-from fair_llm.core.interfaces.memory import AbstractMemory
-from fair_llm.core.interfaces.perception import AbstractPerception
-from fair_llm.core.interfaces.planner import AbstractPlanner
+# modules/agent/simple_agent.py
 
-import json
+from typing import List
+from agent.base_agent import BaseAgent
+from core.interfaces.llm import AbstractChatModel
+from core.interfaces.memory import AbstractMemory
+from core.interfaces.planner import AbstractPlanner
+from core.interfaces.executor import AbstractToolExecutor
+from core.message import Message, Thought, Action, Observation, FinalAnswer
 
-class SimpleAgent:
-    def __init__(self, llm: AbstractChatModel, tool_registry: AbstractToolRegistry,
-                 action_executor: AbstractActionExecutor, memory: AbstractMemory,
-                 perception: AbstractPerception = None, planner: AbstractPlanner = None):
+class SimpleAgent(BaseAgent):
+    """
+    An agent that uses the ReAct planner to reason and act.
+    """
+    def __init__(
+        self,
+        llm: AbstractChatModel,
+        planner: AbstractPlanner,
+        tool_executor: AbstractToolExecutor,
+        memory: AbstractMemory,
+        max_steps: int = 10
+    ):
         self.llm = llm
-        self.tool_registry = tool_registry
-        self.action_executor = action_executor
-        self.memory = memory
-        self.perception = perception
         self.planner = planner
-        self.history = []
+        self.tool_executor = tool_executor
+        self.memory = memory
+        self.max_steps = max_steps
 
-    async def arun(self, user_input: str):
-        # Process perception
-        if self.perception:
-            user_input = await self.perception.aprocess_input(user_input)
+    async def arun(self, user_input: str) -> str:
+        """
+        Runs the agent's ReAct loop.
+        """
+        self.memory.add_message(Message(role="user", content=user_input))
+        
+        for step in range(self.max_steps):
+            print(f"--- Step {step+1}/{self.max_steps} ---")
+            
+            history = self.memory.get_history()
+            
+            # 1. Plan
+            plan_result = self.planner.plan(history, user_input)
 
-        user_msg = Message(role="user", content=user_input)
-        self.history.append(user_msg)
-        await self.memory.aadd_message(user_msg)
+            if isinstance(plan_result, FinalAnswer):
+                print(f"Thought: {plan_result.text}")
+                print("Action: Final Answer")
+                self.memory.add_message(Message(role="assistant", content=plan_result.text))
+                return plan_result.text
 
-        # Add tool schemas if supported
-        llm_kwargs = {}
-        if self.llm.get_model_capabilities().get("function_calling"):
-            tool_schemas = self.tool_registry.get_tool_schemas()
-            if tool_schemas:
-                llm_kwargs["tools"] = tool_schemas
-                llm_kwargs["tool_choice"] = "auto"
+            thought, action = plan_result
+            print(f"Thought: {thought.text}")
+            print(f"Action: Using tool '{action.tool_name}' with input '{action.tool_input}'")
+            self.memory.add_message(Message(role="assistant", content=thought.text))
 
-        response = await self.llm.ainvoke(self.history, **llm_kwargs)
-        self.history.append(response)
-        await self.memory.aadd_message(response)
+            # 2. Act
+            observation_output = self.tool_executor.execute(action.tool_name, action.tool_input)
+            observation = Observation(tool_name=action.tool_name, tool_output=observation_output)
+            print(f"Observation: {observation.tool_output}")
 
-        # Handle tool calls
-        if getattr(response, "tool_calls", None):
-            for tool_call in response.tool_calls:
-                tool_name = tool_call["function"]["name"]
-                args = json.loads(tool_call["function"]["arguments"])
-                result = await self.action_executor.aexecute_tool(tool_name, args, self.tool_registry)
-                self.history.append(Message(role="tool", content=str(result), name=tool_name))
-                await self.memory.aadd_message(self.history[-1])
+            # 3. Add Observation to memory
+            self.memory.add_message(Message(role="tool", content=f"Tool {action.tool_name} returned: {observation.tool_output}"))
 
-        return response.content or "No content."
+        final_response = "Agent stopped after reaching max steps."
+        self.memory.add_message(Message(role="assistant", content=final_response))
+        return final_response
