@@ -48,7 +48,7 @@ from agent.multi_agent_runner import ManagerPlanner
 
 # --- Memory Systems ---
 # For managing both short-term context and long-term knowledge
-from memory.base import WorkingMemory, LongTermMemory
+from modules.memory.base import WorkingMemory, LongTermMemory
 from modules.memory.vector_store import ChromaDBVectorStore # A concrete implementation
 
 # --- Model Abstraction Layer (MAL) ---
@@ -59,14 +59,14 @@ from mal.anthropic_adapter import AnthropicAdapter
 
 # --- Action and Tool Components ---
 # For defining and executing agent actions
-from action.tools.base import AbstractTool
-from action.tools.registry import ToolRegistry
-from action.executor import ToolExecutor
+from modules.action.tools.base import AbstractTool
+from modules.action.tools.registry import ToolRegistry
+from modules.action.executor import ToolExecutor
 
 # --- Built-in, Production-Ready Tools ---
 # A selection of safe, useful tools ready for agent use
-from action.tools.builtin_tools.safe_calculator import SafeCalculatorTool
-from action.tools.builtin_tools.web_searcher import WebSearcherTool
+from modules.action.tools.builtin_tools.safe_calculator import SafeCalculatorTool
+from modules.action.tools.builtin_tools.web_searcher import WebSearcherTool
 
 # The __all__ list defines the public API of this module.
 # When a user does `from api import *`, only these names will be imported.

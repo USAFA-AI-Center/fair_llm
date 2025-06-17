@@ -2,7 +2,7 @@
 
 from abc import ABC, abstractmethod
 from typing import Any
-from action.tools.base import AbstractToolRegistry
+from modules.action.tools.base import AbstractToolRegistry
 
 """
 This module defines the abstract interface for a tool-executing component.

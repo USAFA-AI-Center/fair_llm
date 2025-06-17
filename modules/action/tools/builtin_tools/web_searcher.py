@@ -1,6 +1,6 @@
 # action/tools/builtin_tools/web_searcher.py
 
-from action.tools.base import AbstractTool
+from modules.action.tools.base import AbstractTool
 
 class WebSearcherTool(AbstractTool):
     """
