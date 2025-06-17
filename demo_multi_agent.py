@@ -18,23 +18,19 @@ comprehensive solution.
 """
 
 # --- Step 1: Import all necessary components ---
-# Core components for configuration and model abstraction
-from core.config import settings
-from mal.openai_adapter import OpenAIAdapter
-
-# Components for creating tools and executing them
-from action.tools.registry import ToolRegistry
-from action.tools.builtin_tools.safe_calculator import SafeCalculatorTool
-from action.tools.builtin_tools.web_searcher import WebSearcherTool
-from action.executor import ToolExecutor
-
-# The agent's memory and reasoning planner
-from memory.base import WorkingMemory
-from modules.planning.react_planner import ReActPlanner
-
-# The agent definition and the hierarchical runner
-from agent.simple_agent import SimpleAgent
-from agent.multi_agent_runner import ManagerPlanner, HierarchicalAgentRunner
+from fair_llm.api import (
+    settings,
+    OpenAIAdapter,
+    ToolRegistry,
+    SafeCalculatorTool,
+    WebSearcherTool,
+    ToolExecutor,
+    WorkingMemory,
+    ReActPlanner,
+    SimpleAgent,
+    ManagerPlanner,
+    HierarchicalAgentRunner
+)
 
 
 def create_agent(llm, tools, role_description):
