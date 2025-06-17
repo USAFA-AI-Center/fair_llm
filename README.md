@@ -41,52 +41,55 @@ The framework uses a centralized configuration file.
 
 ### **3\. Run Your First Agent**
 
-The following code (from main.py) assembles and runs a simple agent that can use a calculator.
+The following code (from demo_single_agent_calculator.py) assembles and runs a simple agent that can use a calculator.![image](https://github.com/user-attachments/assets/47578227-4f52-4765-b127-e2f13e46d243)
 
-\# main.py  
-import asyncio  
-from fair\_llm.api import (  
-    settings,  
-    OpenAIAdapter,  
-    ToolRegistry,  
-    SafeCalculatorTool,  
-    ToolExecutor,  
-    WorkingMemory,  
-    ReActPlanner,  
-    SimpleAgent  
+
+# main.py
+import asyncio
+from fair_llm.api import (
+    settings,
+    OpenAIAdapter,
+    ToolRegistry,
+    SafeCalculatorTool,
+    ToolExecutor,
+    WorkingMemory,
+    ReActPlanner,
+    SimpleAgent
 )
 
-async def main():  
-    """Assembles and runs a single agent."""  
+async def main():
+    """Assembles and runs a single agent."""
     print("Initializing a single agent...")
 
-    \# 1\. Instantiate components from the framework  
-    llm \= OpenAIAdapter(api\_key=settings.api\_keys.openai\_api\_key)  
-    tool\_registry \= ToolRegistry()  
-    tool\_registry.register\_tool(SafeCalculatorTool())  
-    executor \= ToolExecutor(tool\_registry)  
-    memory \= WorkingMemory()  
-    planner \= ReActPlanner(llm, tool\_registry)
+    # 1. Instantiate components from the framework
+    llm = OpenAIAdapter(api_key=settings.api_keys.openai_api_key)
+    tool_registry = ToolRegistry()
+    tool_registry.register_tool(SafeCalculatorTool())
+    executor = ToolExecutor(tool_registry)
+    memory = WorkingMemory()
+    planner = ReActPlanner(llm, tool_registry)
 
-    \# 2\. Assemble the agent  
-    agent \= SimpleAgent(  
-        llm=llm,  
-        planner=planner,  
-        tool\_executor=executor,  
-        memory=memory  
-    )  
+    # 2. Assemble the agent
+    agent = SimpleAgent(
+        llm=llm,
+        planner=planner,
+        tool_executor=executor,
+        memory=memory
+    )
     print("✅ Agent created. Ask a math question or type 'exit'.")
 
-    \# 3\. Start a conversation  
-    while True:  
-        user\_input \= input("\\n👤 You: ")  
-        if user\_input.lower() \== "exit":  
-            break  
-        response \= await agent.arun(user\_input)  
+    # 3. Start a conversation
+    while True:
+        user_input = input("\n👤 You: ")
+        if user_input.lower() == "exit":
+            break
+        response = await agent.arun(user_input)
         print(f"🤖 Agent: {response}")
 
-if \_\_name\_\_ \== "\_\_main\_\_":  
+if __name__ == "__main__":
     asyncio.run(main())
+![image](https://github.com/user-attachments/assets/fe441ad5-d50b-43f5-97c7-139ea94738c1)
+
 
 ## **📚 Learn with Demos**
 
@@ -117,39 +120,41 @@ The framework is organized into several key directories:
 
 ## **📁 Folder Structure**
 
-fair\_llm/  
-├── modules/                          \# Main implementations for each functional module  
-│   ├── communication/                \# Messaging protocols between agents or services  
-│   ├── perception/                   \# Input preprocessing, parsing, sensory processing  
-│   ├── security/                     \# Validation, sandboxing, and security enforcement  
-│   ├── learning/                     \# Fine-tuned model managers, checkpoints, selection logic  
-│   ├── planning/                     \# Task decomposition and tool sequencing (e.g., ReAct)  
-│   ├── mal/                          \# Model Abstraction Layer \- wrappers for LLMs (OpenAI, HF, etc.)  
-│   ├── memory/                       \# Vector stores, retrievers, summarizers, and embedders  
-│   ├── action/                       \# Tool execution modules and tool registries  
-│   │   └── tools/                    \# Tool implementations  
-│   │       └── builtin\_tools/        \# Built-in tools like calculator, weather, etc.  
-│   └── agent/                        \# Agent orchestration logic and control loops  
-│  
-├── perception/                       \# Optional raw perception modules or shared components  
-├── communication/                    \# Optional shared communication utilities  
-├── mal/                              \# Optional shared model adapters outside module scope  
-├── action/                           \# Optional shared toolsets outside module scope  
-│   └── tools/  
-│       └── builtin\_tools/  
-├── reasoning/                        \# Legacy or experimental planning systems (e.g., Plan-and-Execute)  
-├── agent/                            \# Legacy or experimental agent scaffolds  
-├── learning/                         \# Shared model-loading logic  
-├── security/                         \# Shared validation logic  
-├── config/                           \# YAML or JSON configuration and environment files  
-├── memory/                           \# Shared memory components  
-│  
-├── core/                             \# Core interfaces and foundational types  
-│   └── interfaces/                   \# Abstract base classes for all modules  
-│  
-├── api.py                            \# Centralized import hub for simplified usage  
-├── main.py                           \# Entry-point demo runner  
-├── README.md                         \# Project documentation
+fair_llm/
+├── modules/                          # Main implementations for each functional module
+│   ├── communication/                # Messaging protocols between agents or services
+│   ├── perception/                   # Input preprocessing, parsing, sensory processing
+│   ├── security/                     # Validation, sandboxing, and security enforcement
+│   ├── learning/                     # Fine-tuned model managers, checkpoints, selection logic
+│   ├── planning/                     # Task decomposition and tool sequencing (e.g., ReAct)
+│   ├── mal/                          # Model Abstraction Layer - wrappers for LLMs (OpenAI, HF, etc.)
+│   ├── memory/                       # Vector stores, retrievers, summarizers, and embedders
+│   ├── action/                       # Tool execution modules and tool registries
+│   │   └── tools/                    # Tool implementations
+│   │       └── builtin_tools/        # Built-in tools like calculator, weather, etc.
+│   └── agent/                        # Agent orchestration logic and control loops
+│
+├── perception/                       # Optional raw perception modules or shared components
+├── communication/                    # Optional shared communication utilities
+├── mal/                              # Optional shared model adapters outside module scope
+├── action/                           # Optional shared toolsets outside module scope
+│   └── tools/
+│       └── builtin_tools/
+├── reasoning/                        # Legacy or experimental planning systems (e.g., Plan-and-Execute)
+├── agent/                            # Legacy or experimental agent scaffolds
+├── learning/                         # Shared model-loading logic
+├── security/                         # Shared validation logic
+├── config/                           # YAML or JSON configuration and environment files
+├── memory/                           # Shared memory components
+│
+├── core/                             # Core interfaces and foundational types
+│   └── interfaces/                   # Abstract base classes for all modules
+│
+├── api.py                            # Centralized import hub for simplified usage
+├── main.py                           # Entry-point demo runner
+├── README.md                         # Project documentation
+![image](https://github.com/user-attachments/assets/916b142d-83df-4879-b589-6ef8d690127d)
+
 
 ## **🤝 Contributing**
 
