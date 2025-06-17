@@ -32,10 +32,8 @@ form. Examples include:
 """
 
 # --- Step 1: Import all necessary components from the FAIR-LLM framework ---
-from core.config import settings
-from core.message import Message
-from core.interfaces.llm import AbstractChatModel
-from mal.openai_adapter import OpenAIAdapter
+from fair_llm.api import settings, Message, OpenAIAdapter
+from core.interfaces.llm import AbstractChatModel # Keep this as it's an interface, not a concrete class
 
 # --- Step 2: Define the target data structure using Pydantic ---
 # This class is our "schema." It defines the exact structure and data types
