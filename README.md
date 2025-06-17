@@ -98,11 +98,11 @@ if __name__ == "__main__":
 ## **🏛️ Framework Architecture**
 
 - `core/`: Abstract interfaces and foundational types (e.g., Message, Action).
-- `mal/`: Model Abstraction Layer adapters for different LLMs.
 - `modules/`: Concrete implementations (e.g., ReActPlanner, ChromaDBVectorStore).
-- `agent/`: Agent definitions and orchestration logic.
-- `action/`: Tool-related modules.
-- `memory/`: Short-term and long-term memory implementations.
+- `modules/mal/`: Model Abstraction Layer adapters for different LLMs.
+- `modules/agent/`: Agent definitions and orchestration logic.
+- `modules/action/`: Tool-related modules.
+- `modules/memory/`: Short-term and long-term memory implementations.
 - `config/`: Configuration files and templates.
 - `api.py`: Centralized import hub.
 
