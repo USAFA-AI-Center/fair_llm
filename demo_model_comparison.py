@@ -9,15 +9,17 @@ Model Abstraction Layer (MAL).
 """
 
 # --- Step 1: Import all necessary components ---
-from core.config import settings
-from core.interfaces.llm import AbstractChatModel
-from mal.openai_adapter import OpenAIAdapter
-from mal.anthropic_adapter import AnthropicAdapter # Assuming you have an Anthropic adapter
-from agent.simple_agent import SimpleAgent
-from memory.base import WorkingMemory
-from modules.planning.react_planner import ReActPlanner
-from action.tools.registry import ToolRegistry
-from action.executor import ToolExecutor
+from fair_llm.api import (
+    settings,
+    OpenAIAdapter,
+    AnthropicAdapter,
+    SimpleAgent,
+    WorkingMemory,
+    ReActPlanner,
+    ToolRegistry,
+    ToolExecutor
+)
+from core.interfaces.llm import AbstractChatModel # Keep interface for type hinting
 
 # --- Step 2: Create a simple factory to build agents ---
 # This helps keep our code clean when creating multiple identical agents.

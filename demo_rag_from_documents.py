@@ -33,17 +33,18 @@ FAIR-LLM framework using the `LongTermMemory` and a custom `RetrieverTool`.
 #NOTE: To run this demo, you would need to install a few libraries for handling the vector store and embeddings: pip install chromadb sentence-transformers
 
 # --- Step 1: Import all necessary components ---
-from core.config import settings
-from mal.openai_adapter import OpenAIAdapter
-from action.tools.base import AbstractTool
-from action.tools.registry import ToolRegistry
-from action.executor import ToolExecutor
-from memory.base import WorkingMemory, LongTermMemory
-from modules.memory.embedder import AbstractEmbedder
-from modules.memory.vector_store import ChromaDBVectorStore
-from modules.planning.react_planner import ReActPlanner
-from modules.agent.simple_agent import SimpleAgent
-from file_content_fetcher import fetch as fetch_file_content
+from fair_llm.api import (
+    settings,
+    OpenAIAdapter,
+    AbstractTool,
+    ToolRegistry,
+    ToolExecutor,
+    WorkingMemory,
+    LongTermMemory,
+    ChromaDBVectorStore,
+    ReActPlanner,
+    SimpleAgent
+)
 
 # --- Step 2: Define a custom RetrieverTool ---
 # This tool allows the agent to interact with its LongTermMemory.
