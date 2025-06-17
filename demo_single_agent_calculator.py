@@ -17,14 +17,16 @@ collaboration, see `run_multi_agent_demo.py`.
 
 # --- Step 1: Import the necessary framework components ---
 # We import everything needed to build a single agent from the ground up.
-from core.config import settings # We use the robust Pydantic settings loader
-from mal.openai_adapter import OpenAIAdapter
-from action.tools.registry import ToolRegistry
-from action.tools.builtin_tools.safe_calculator import SafeCalculatorTool
-from action.executor import ToolExecutor
-from memory.base import WorkingMemory
-from modules.planning.react_planner import ReActPlanner
-from modules.agent.simple_agent import SimpleAgent
+from fair_llm.api import (
+    settings,
+    OpenAIAdapter,
+    ToolRegistry,
+    SafeCalculatorTool,
+    ToolExecutor,
+    WorkingMemory,
+    ReActPlanner,
+    SimpleAgent
+)
 
 
 async def main():
