@@ -40,8 +40,8 @@ from mal.openai_adapter import OpenAIAdapter
 # --- Step 2: Define the target data structure using Pydantic ---
 # This class is our "schema." It defines the exact structure and data types
 # we want the LLM to extract. Pydantic will automatically handle validation.
+
 class UserProfile(BaseModel):
-    """A Pydantic model to store extracted user profile information."""
     name: str = Field(..., description="The full name of the user.")
     age: int = Field(..., description="The age of the user.")
     city: str = Field(..., description="The city where the user resides.")
@@ -62,108 +62,113 @@ Your response must be ONLY the JSON object.
 **JSON Schema to follow:**
 ```json
 {schema}
+```
+
 Text to extract data from:
-
-Plaintext
-
 {text}
+
 Your JSON Output:
 """
 
---- Step 4: Create a dedicated agent for data extraction ---
+# --- Step 4: Create a dedicated agent for data extraction ---
 class ExtractionAgent:
-"""
-An agent designed specifically for extracting structured data from text.
-It includes a retry mechanism to ensure the output is valid.
-"""
-def init(self, llm: AbstractChatModel, max_retries: int = 3):
-"""
-Initializes the ExtractionAgent.
 
-    Args:
+    """
+    An agent designed specifically for extracting structured data from text.
+    It includes a retry mechanism to ensure the output is valid.
+    """
+
+    def __init__(self, llm: AbstractChatModel, max_retries: int = 3):
+        """
+        Initializes the ExtractionAgent.
+
+        Args:
         llm: The language model to use for extraction.
         max_retries: The maximum number of times to retry on validation failure.
-    """
-    self.llm = llm
-    self.max_retries = max_retries
+        """
+        self.llm = llm
+        self.max_retries = max_retries
 
-async def extract(self, text: str, output_model: BaseModel) -> Optional[BaseModel]:
-    """
-    Attempts to extract data from text, validate it against the output_model,
-    and retries on failure.
+    async def extract(self, text: str, output_model: BaseModel) -> Optional[BaseModel]:
+        """
+        Attempts to extract data from text, validate it against the output_model,
+        and retries on failure.
 
-    Args:
-        text: The unstructured text to extract information from.
-        output_model: The Pydantic model to validate against.
+        Args:
+            text: The unstructured text to extract information from.
+            output_model: The Pydantic model to validate against.
 
-    Returns:
-        An instance of the Pydantic model if successful, otherwise None.
-    """
-    # Get the JSON schema from the Pydantic model.
-    schema = json.dumps(output_model.model_json_schema(), indent=2)
-    prompt = EXTRACTION_PROMPT_TEMPLATE.format(schema=schema, text=text)
+        Returns:
+            An instance of the Pydantic model if successful, otherwise None.
+        """
+        # Get the JSON schema from the Pydantic model.
+        schema = json.dumps(output_model.model_json_schema(), indent=2)
+        prompt = EXTRACTION_PROMPT_TEMPLATE.format(schema=schema, text=text)
 
-    for attempt in range(self.max_retries):
-        print(f"\n--- Extraction Attempt {attempt + 1}/{self.max_retries} ---")
-        
-        # Call the LLM with the specialized prompt.
-        response_text = self.llm.chat([Message(role="system", content=prompt)])
-        print(f"LLM Raw Output:\n{response_text}")
+        for attempt in range(self.max_retries):
+            print(f"\n--- Extraction Attempt {attempt + 1}/{self.max_retries} ---")
+            
+            # Call the LLM with the specialized prompt.
+            response_text = self.llm.chat([Message(role="system", content=prompt)])
+            print(f"LLM Raw Output:\n{response_text}")
 
-        try:
             # Attempt to parse the LLM's output into our Pydantic model.
             # This line will raise a ValidationError if the data is wrong.
-            validated_output = output_model.model_validate_json(response_text)
-            print("\n✅ Validation Successful!")
-            return validated_output
+            try:
+                validated_output = output_model.model_validate_json(response_text)
+                print("\n✅ Validation Successful!")
+                return validated_output
+                
+            except (ValidationError, json.JSONDecodeError) as e:
+                # If parsing or validation fails, we add the error to the prompt
+                # and retry, helping the LLM to self-correct.
+                print(f"❌ Validation Failed: {e}")
+                prompt += (
+                    f"\n\nPREVIOUS FAILED ATTEMPT'S OUTPUT:\n{response_text}"
+                    f"\n\nERROR MESSAGE:\n{e}\n\nPlease correct the output and try again."
+                )
 
-        except (ValidationError, json.JSONDecodeError) as e:
-            # If parsing or validation fails, we add the error to the prompt
-            # and retry, helping the LLM to self-correct.
-            print(f"❌ Validation Failed: {e}")
-            prompt += f"\n\nPREVIOUS FAILED ATTEMPT'S OUTPUT:\n{response_text}\n\nERROR MESSAGE:\n{e}\n\nPlease correct the output and try again."
-    
-    print("\nCould not extract valid data after multiple attempts.")
-    return None
+        print("\nCould not extract valid data after multiple attempts.")
+        return None
+
 async def main():
-"""The main function to set up and run the extraction demo."""
-
-# --- Step 5: Initialize the LLM from the framework's components ---
-print("Initializing components...")
-llm = OpenAIAdapter(
-    api_key=settings.api_keys.openai_api_key,
-    model_name=settings.models["openai_gpt4"].model_name
-)
-
-# --- Step 6: Create the agent and define the input text ---
-extraction_agent = ExtractionAgent(llm)
-
-unstructured_text = """
-My name is Jane Doe, and I live in San Francisco. I'm 28 years old.
-I'm not a student right now. In my free time, I enjoy painting,
-playing the guitar, and long-distance running.
-"""
-print("--- Input Text ---")
-print(unstructured_text)
-
-# --- Step 7: Run the Extraction Process ---
-# We call the agent, telling it what text to parse and what Pydantic
-# model to use as the target schema.
-extracted_data = await extraction_agent.extract(
-    text=unstructured_text,
-    output_model=UserProfile
-)
-
-# --- Step 8: Display the Final, Structured Result ---
-if extracted_data:
-    print("\n--- ✅ Final Structured Data ---")
-    # The .model_dump_json() method provides a clean JSON string representation.
-    print(extracted_data.model_dump_json(indent=2))
+    """The main function to set up and run the extraction demo."""
     
-    # You can now access the data like a normal Python object, fully typed
-    # and validated.
-    print(f"\nExtracted Name: {extracted_data.name}")
-    print(f"Extracted Interests: {extracted_data.interests}")
+    # --- Step 5: Initialize the LLM from the framework's components ---
+    print("Initializing components...")
+    llm = OpenAIAdapter(
+        api_key=settings.api_keys.openai_api_key,
+        model_name=settings.models["openai_gpt4"].model_name
+    )
+    
+    # --- Step 6: Create the agent and define the input text ---
+    extraction_agent = ExtractionAgent(llm)
 
-if name == "main":
+    unstructured_text = (
+        "My name is Jane Doe, and I live in San Francisco. I'm 28 years old. "
+        "I'm not a student right now. In my free time, I enjoy painting, "
+        "playing the guitar, and long-distance running."
+    )
+    print("--- Input Text ---")
+    print(unstructured_text)
+
+    # --- Step 7: Run the Extraction Process ---
+    # We call the agent, telling it what text to parse and what Pydantic
+    # model to use as the target schema.
+    extracted_data = await extraction_agent.extract(
+        text=unstructured_text,
+        output_model=UserProfile
+    )
+    
+    # --- Step 8: Display the Final, Structured Result ---
+    if extracted_data:
+        print("\n--- ✅ Final Structured Data ---")
+        print(extracted_data.model_dump_json(indent=2))
+        
+        # You can now access the data like a normal Python object, fully typed
+        # and validated.
+        print(f"\nExtracted Name: {extracted_data.name}")
+        print(f"Extracted Interests: {extracted_data.interests}")
+
+if __name__ == "__main__":
     asyncio.run(main())
