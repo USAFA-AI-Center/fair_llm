@@ -1,6 +1,6 @@
 import abc
 from typing import Any, List, Dict, Generator, AsyncGenerator
-from core.types import Message
+from core.message import Message
 
 class AbstractLanguageModel(abc.ABC):
     @abc.abstractmethod

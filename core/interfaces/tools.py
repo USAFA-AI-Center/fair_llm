@@ -20,16 +20,3 @@ class Tool:
                 "parameters": self.input_schema or {"type": "object", "properties": {}}
             }
         }
-
-class AbstractToolRegistry(abc.ABC):
-    @abc.abstractmethod
-    def register_tool(self, tool: Tool): ...
-
-    @abc.abstractmethod
-    def get_tool(self, name: str) -> Optional[Tool]: ...
-
-    @abc.abstractmethod
-    def get_all_tools(self) -> List[Tool]: ...
-
-    @abc.abstractmethod
-    def get_tool_schemas(self) -> List[Dict]: ...
