@@ -1,7 +1,7 @@
 # action/tools/registry.py
 
 from typing import Dict, Optional
-from .base import AbstractTool, AbstractToolRegistry
+from core.interfaces.tools import AbstractTool, AbstractToolRegistry
 
 """
 This module provides a concrete implementation of the AbstractToolRegistry.

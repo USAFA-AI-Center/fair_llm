@@ -4,8 +4,7 @@ from typing import Optional
 # The import path for the interfaces has been corrected to be relative.
 from core.interfaces.executor import AbstractToolExecutor
 from core.interfaces.security import AbstractSecurityManager
-# This is the corrected line. It now looks inside the 'action' package for 'tools/base.py'.
-from .tools.base import AbstractToolRegistry, AbstractTool
+from core.interfaces.tools import AbstractToolRegistry, AbstractTool
 
 class ToolExecutor(AbstractToolExecutor):
     """

@@ -1,5 +1,11 @@
 import asyncio
-import torch
+
+try:
+    import torch
+    TORCH_INSTALLED = True
+except ImportError:
+    TORCH_INSTALLED = False
+
 from typing import List, Dict, Any, AsyncIterator, Iterator, Optional
 
 from transformers import AutoModelForCausalLM, AutoTokenizer, pipeline
@@ -33,6 +39,12 @@ class HuggingFaceAdapter(AbstractChatModel):
         """
         self.model_name = model_name
         print(f"Initializing HuggingFaceAdapter with model: {self.model_name}")
+
+        if not TORCH_INSTALLED:
+            raise ImportError(
+                "The 'anthropic' library is not installed. "
+                "Please install it with `pip install anthropic` to use this adapter."
+            )
 
         self.tokenizer = AutoTokenizer.from_pretrained(self.model_name)
         

@@ -1,22 +1,55 @@
-import abc
-from typing import Any, Callable, Dict, Optional, List
+# action/tools/base.py
 
-class Tool:
-    def __init__(self, name: str, description: str, func: Callable, input_schema: Optional[Dict] = None):
-        self.name = name
-        self.description = description
-        self.func = func
-        self.input_schema = input_schema
+from abc import ABC, abstractmethod
+from typing import Any, Dict, List, Optional
 
-    def execute(self, **kwargs: Any) -> Any:
-        return self.func(**kwargs)
+"""
+This module defines the abstract base classes for Tools and Tool Registries.
+These interfaces ensure that any new tool or registry will integrate seamlessly
+with the framework's agent and executor components.
+"""
 
-    def get_schema(self) -> Dict[str, Any]:
-        return {
-            "type": "function",
-            "function": {
-                "name": self.name,
-                "description": self.description,
-                "parameters": self.input_schema or {"type": "object", "properties": {}}
-            }
-        }
+class AbstractTool(ABC):
+    """
+    The abstract base class for all tools.
+
+    By inheriting from this class, you can create tools as self-contained
+    classes with their own state and logic. This is more powerful than simple
+    function-based tools.
+    """
+    name: str
+    description: str
+
+    @abstractmethod
+    def use(self, tool_input: str) -> str:
+        """
+        The primary method for executing the tool's logic.
+
+        Args:
+            tool_input: The string input provided by the agent for the tool.
+
+        Returns:
+            A string representing the result or observation from the tool.
+        """
+        pass
+
+
+class AbstractToolRegistry(ABC):
+    """
+    An abstract interface for a class that manages a collection of tools.
+    """
+    @abstractmethod
+    def register_tool(self, tool: AbstractTool):
+        """Adds a tool to the registry."""
+        pass
+
+    @abstractmethod
+    def get_tool(self, name: str) -> Optional[AbstractTool]:
+        """Retrieves a single tool by its name."""
+        pass
+
+    @abstractmethod
+    def get_all_tools(self) -> Dict[str, AbstractTool]:
+        """Returns a dictionary of all registered tools."""
+        pass
+

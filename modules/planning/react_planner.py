@@ -3,7 +3,7 @@ import json
 from typing import Union, List, Tuple
 from core.interfaces.llm import AbstractChatModel
 from core.interfaces.planner import AbstractPlanner
-from modules.action.tools.base import AbstractToolRegistry
+from core.interfaces.tools import AbstractToolRegistry
 from core.message import Message, Thought, Action, FinalAnswer
 
 """

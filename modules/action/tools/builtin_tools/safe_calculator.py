@@ -2,7 +2,7 @@
  
 import operator
 import re
-from modules.action.tools.base import AbstractTool
+from core.interfaces.tools import AbstractTool
 
 class SafeCalculatorTool(AbstractTool):
     """

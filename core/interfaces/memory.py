@@ -1,97 +1,108 @@
 # core/interfaces/memory.py
-
-from abc import ABC, abstractmethod
-from typing import List, Dict, Any, Optional
-from ..message import Message
-
 """
 This module defines the abstract interfaces for all memory-related components
 in the framework. These contracts ensure that different memory systems and their
-sub-components (like vector stores and embedders) are interchangeable.
+sub-components are interchangeable and support both sync and async operations.
 """
 
-class AbstractMemory(ABC):
+import abc
+import asyncio
+from typing import List, Dict, Any, Optional
+from ..message import Message
+from ..types import Document
+
+
+class AbstractMemory(abc.ABC):
     """
-    A high-level interface for an agent's memory. This could be short-term
-    (working memory) or long-term (knowledge base).
+    A high-level interface for an agent's conversational memory.
     """
-    @abstractmethod
+    @abc.abstractmethod
     def add_message(self, message: Message):
         """Adds a message to the memory."""
-        pass
+        ...
 
-    @abstractmethod
+    async def aadd_message(self, message: Message):
+        """Asynchronously adds a message to the memory."""
+        return self.add_message(message)
+
+    @abc.abstractmethod
     def get_history(self) -> List[Message]:
         """Retrieves the full conversational history."""
-        pass
+        ...
 
-    @abstractmethod
+    async def aget_history(self) -> List[Message]:
+        """Asynchronously retrieves the full conversational history."""
+        return self.get_history()
+
+    @abc.abstractmethod
     def clear(self):
         """Clears the memory of all messages."""
-        pass
+        ...
 
 
-class AbstractEmbedder(ABC):
+class AbstractEmbedder(abc.ABC):
     """
-    An interface for a class that can convert text into numerical vectors (embeddings).
+    An interface for a class that can convert text into numerical vectors.
     """
-    @abstractmethod
+    @abc.abstractmethod
     def embed_documents(self, texts: List[str]) -> List[List[float]]:
-        """
-        Creates embeddings for a list of documents.
+        """Synchronously embeds a list of documents."""
+        ...
 
-        Args:
-            texts: A list of document contents to embed.
+    async def aembed_documents(self, texts: List[str]) -> List[List[float]]:
+        """Asynchronously embeds a list of documents."""
+        return await asyncio.to_thread(self.embed_documents, texts)
 
-        Returns:
-            A list of embeddings, where each embedding is a list of floats.
-        """
-        pass
-
-    @abstractmethod
+    @abc.abstractmethod
     def embed_query(self, text: str) -> List[float]:
-        """
-        Creates an embedding for a single query text.
+        """Synchronously embeds a single query text."""
+        ...
 
-        Args:
-            text: The single query string to embed.
-
-        Returns:
-            The embedding for the query as a list of floats.
-        """
-        pass
+    async def aembed_query(self, text: str) -> List[float]:
+        """Asynchronously embeds a single query text."""
+        return await asyncio.to_thread(self.embed_query, text)
 
 
-class AbstractVectorStore(ABC):
+class AbstractVectorStore(abc.ABC):
     """
-    An interface for a vector database. This component stores document embeddings
-    and allows for efficient similarity searching.
+    An interface for a vector database that stores documents and their
+    embeddings for efficient similarity searching.
     """
-    @abstractmethod
-    def add_documents(self, documents: List[str], metadatas: Optional[List[Dict[str, Any]]] = None):
+    @abc.abstractmethod
+    def add_documents(self, documents: List[Document]):
         """
         Adds documents to the vector store. The implementation should handle
         embedding the documents before storage.
-
-        Args:
-            documents: A list of text documents to add.
-            metadatas: An optional list of metadata dictionaries corresponding
-                       to each document.
         """
-        pass
+        ...
 
-    @abstractmethod
-    def similarity_search(self, query: str, k: int = 5) -> List[str]:
+    @abc.abstractmethod
+    def similarity_search(self, query: str, k: int = 5) -> List[Document]:
         """
-        Finds the `k` most similar documents to a given query string. The
-        implementation should handle embedding the query internally.
-
-        Args:
-            query: The text query to search for.
-            k: The number of similar documents to return.
-
-        Returns:
-            A list of the k most similar document contents.
+        Synchronously finds the `k` most similar document chunks to a given
+        query string. The implementation should handle embedding the query.
         """
-        pass
+        ...
 
+    async def asimilarity_search(self, query: str, k: int = 5) -> List[Document]:
+        """
+        Asynchronously finds the `k` most similar document chunks to a query.
+        """
+        # Provides a default async implementation.
+        return await asyncio.to_thread(self.similarity_search, query, k=k)
+
+
+class AbstractRetriever(abc.ABC):
+    """
+    An interface for retrieving relevant documents from a vector store.
+    This acts as a bridge between the agent's tools and the vector store.
+    """
+    @abc.abstractmethod
+    def retrieve(self, query: str, top_k: int = 5, **kwargs) -> List[Document]:
+        """Synchronously retrieves the top_k relevant documents for a query."""
+        ...
+
+    @abc.abstractmethod
+    async def aretrieve(self, query: str, top_k: int = 5, **kwargs) -> List[Document]:
+        """Asynchronously retrieves the top_k relevant documents for a query."""
+        ...
