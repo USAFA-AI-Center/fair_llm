@@ -29,46 +29,51 @@ from fairlib import (
     WorkingMemory
 )
 ```
+
 --------------------------------------------------------------------------------
 
-**New in this version: On-Demand (Lazy) Loading**
+**Architecture: Lazy Loading with Static Typing Support**
 
-This module has been optimized for performance and efficiency using a technique
-called lazy loading. Instead of loading every single component into memory when
-the framework is imported, modules are now loaded **on-demand** the first time
-they are requested by your code.
+This module uses an advanced design pattern to provide both high performance at
+runtime and a great developer experience in modern IDEs.
 
-For example, when you write:
-`from fairlib import OpenAIAdapter`
+1.  **On-Demand (Lazy) Loading:**
+    At runtime, this module uses Python's `__getattr__` function to load
+    components only when they are first requested. This results in faster
+    application startup and lower memory usage, as only the necessary parts of
+    the framework are loaded.
 
-The `OpenAIAdapter` class and its underlying module (`modules.mal.openai_adapter`)
-are only loaded into memory at that moment. This results in:
-  - **Faster Startup Times:** Your application starts quicker because it's not
-    pre-loading components it may not need.
-  - **Lower Memory Usage:** Only the components you use consume memory.
-  - **Cleaner Dependencies:** You don't need to have every optional library
-    (like `anthropic` or `torch`) installed just to use a basic component.
+2.  **Static Analysis & IDE Support:**
+    To ensure that developer tools like linters, type checkers (e.g., MyPy),
+    and IDE features (e.g., "Go to Definition", autocompletion) work correctly,
+    this module uses a `if typing.TYPE_CHECKING:` block. This block is ONLY
+    processed by static analysis tools and is ignored at runtime. It contains
+    standard imports for all components, allowing your IDE to understand the
+    full structure of the `fairlib` API.
 
-This is achieved using Python's `__getattr__` and `__dir__` module-level
-functions, which dynamically handle imports when they are called.
-
+This hybrid approach gives you the best of both worlds: a fast, efficient
+framework at runtime and a fully-featured, discoverable API during development.
 ================================================================================
 """
 import importlib
+from typing import TYPE_CHECKING
 
 # --- Eagerly Loaded Components ---
-# These are small, fundamental components that are loaded immediately because
-# they are almost always needed and have no heavy dependencies.
+# These are the absolute core, lightweight data structures that are fundamental
+# to nearly every agentic process and have no heavy dependencies.
 from core.config import settings
-from core.types import Document, FinalGrade, GradingCriterion
+from core.types import Document
+from modules.agent.simple_agent import SimpleAgent
 from core.message import Message, Thought, Action, Observation, FinalAnswer
 
 # --- Lazy Loading Configuration ---
-# This dictionary maps the names of the components that can be imported from
-# `fairlib` to the full path of the module where they are defined. This is the
-
-# heart of the lazy loading mechanism.
+# This dictionary maps the names of components to their source modules.
+# Any component listed here will only be loaded into memory the first time
+# it is imported from `fairlib`.
 _LAZY_LOAD_MAP = {
+    # Core Data Types (less common or more specialized)
+    "FinalGrade": "core.types",
+    "GradingCriterion": "core.types",
     # Core Interfaces
     "AbstractEmbedder": "core.interfaces.embedder",
     "AbstractChatModel": "core.interfaces.llm",
@@ -119,17 +124,66 @@ __all__ = [
     # Eagerly loaded components
     "settings",
     "Document",
-    "FinalGrade",
-    "GradingCriterion",
     "Message",
     "Thought",
     "Action",
     "Observation",
     "FinalAnswer",
-    # Lazily loaded components (from the map keys)
+    # Lazily loaded components (all keys from the map)
     *_LAZY_LOAD_MAP.keys(),
 ]
 
+
+# --- Static Typing and IDE Support Block ---
+# This block is only processed by static analysis tools (like MyPy or the one
+# in your IDE). It is completely ignored at runtime because `typing.TYPE_CHECKING`
+# is `False` during normal execution.
+if TYPE_CHECKING:
+    # Eagerly re-import the core types for the type checker
+    from core.types import Document, FinalGrade, GradingCriterion
+    
+    # Core Interfaces
+    from core.interfaces.embedder import AbstractEmbedder
+    from core.interfaces.llm import AbstractChatModel
+    from core.interfaces.memory import (AbstractMemory, AbstractRetriever,
+                                        AbstractVectorStore)
+    from core.interfaces.perception import AbstractPerception
+    from core.interfaces.security import AbstractSecurityManager
+    from core.interfaces.tools import AbstractTool
+    # Agent Primitives & Orchestrators
+    from modules.agent.multi_agent_runner import HierarchicalAgentRunner
+    from modules.agent.simple_agent import SimpleAgent
+    # Planners
+    from modules.agent.multi_agent_runner import ManagerPlanner
+    from modules.planning.react_planner import ReActPlanner
+    # Memory & RAG Components
+    from modules.memory.base import LongTermMemory, WorkingMemory
+    from modules.memory.embedder import DummyEmbedder, SentenceTransformerEmbedder
+    from modules.memory.retriever import SimpleRetriever
+    from modules.memory.vector_store import ChromaDBVectorStore
+    # Model Adapters (MAL)
+    from modules.mal.anthropic_adapter import AnthropicAdapter
+    from modules.mal.huggingface_adapter import HuggingFaceAdapter
+    from modules.mal.local_llama_adapter import OllamaAdapter
+    from modules.mal.openai_adapter import OpenAIAdapter
+    # Tool Components
+    from modules.action.executor import ToolExecutor
+    from modules.action.tools.registry import ToolRegistry
+    # Built-in Tools
+    from modules.action.tools.builtin_tools.safe_calculator import SafeCalculatorTool
+    from modules.action.tools.builtin_tools.weather import WeatherTool
+    from modules.action.tools.builtin_tools.web_searcher import WebSearcherTool
+    # Autograder Tools
+    from modules.action.tools.code_execution_tool import CodeExecutionTool
+    from modules.action.tools.grading_tool import (GradeCodeFromRubricTool,
+                                                    GradeEssayFromRubricTool)
+    from modules.action.tools.knowledge_tool import KnowledgeBaseQueryTool
+    # Perception & Security
+    from modules.perception.text_parser import TextParser
+    from modules.security.basic_security_manager import BasicSecurityManager
+
+
+# --- Runtime Lazy Loading Mechanism ---
 
 def __getattr__(name: str):
     """
@@ -138,25 +192,17 @@ def __getattr__(name: str):
     in the module's globals. It allows us to intercept the import and load the
     requested component on-demand.
     """
-    # Check if the requested name is in our lazy-load map.
     if name in _LAZY_LOAD_MAP:
-        # If it is, get the full module path.
         module_path = _LAZY_LOAD_MAP[name]
         try:
-            # Use `importlib` to dynamically import the module.
             module = importlib.import_module(module_path)
-            # Get the desired class or function from the now-loaded module.
             attribute = getattr(module, name)
-            # IMPORTANT: Cache the loaded attribute in this module's globals.
-            # The next time this attribute is accessed, it will be found directly,
-            # and __getattr__ will not be called again for it.
+            # Cache the loaded attribute in this module's globals for future access.
             globals()[name] = attribute
-            # Return the loaded attribute to the caller.
             return attribute
         except ImportError as e:
             raise ImportError(f"Could not import {name} from {module_path}") from e
     
-    # If the name is not in our map, raise the standard AttributeError.
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
@@ -164,6 +210,5 @@ def __dir__():
     """
     Module-level __dir__ function. This is used by features like `dir()` and
     IDE autocompletion to know what names are available in this module.
-    We return the list of all public components.
     """
     return __all__
