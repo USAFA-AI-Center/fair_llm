@@ -12,7 +12,7 @@ interactions in the simplest possible configuration.
 
 We will build an agent that has one tool: a calculator. We will then interact
 with it in a simple loop. For a more advanced example demonstrating multi-agent
-collaboration, see `run_multi_agent_demo.py`.
+collaboration, see `demo_advanced_calculator_calculus.py`.
 """
 
 # --- Step 1: Import the necessary framework components ---

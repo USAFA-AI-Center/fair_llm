@@ -1,11 +1,14 @@
 # demo_rag_from_documents.py
-import asyncio
-import chromadb
-from sentence_transformers import SentenceTransformer
-
 """
+================================================================================
+        Retrieval-Augmented Generation (RAG) Demonstration (Refactored)
+================================================================================
+
+**Purpose:**
 This script provides a complete, hands-on tutorial for Retrieval-Augmented
 Generation (RAG), a fundamental pattern for creating knowledgeable AI agents.
+This refactored version demonstrates how to build a RAG pipeline using the
+core, reusable components of the FAIR-LLM framework.
 
 **The Use Case:**
 Imagine you want to build an AI assistant that is an expert on YOUR project's
@@ -14,39 +17,34 @@ README files. RAG is the process of providing the LLM with that knowledge at the
 moment it's needed.
 
 **The Workflow:**
-1.  **Load:** We will load a document (our project's README.md).
+1.  **Load:** We will use the framework's `DocumentLoader` to load a document
+    (our project's README.md).
 2.  **Split:** We'll break the document into smaller, manageable chunks.
-3.  **Embed:** We'll convert each chunk into a numerical representation (a vector)
-    using an embedding model.
-4.  **Store:** We will store these vectors in a specialized database called a
-    Vector Store (we'll use ChromaDB).
-5.  **Retrieve & Augment:** When a user asks a question, we'll embed their
-    question, search the vector store for the most relevant document chunks, and
-    provide those chunks to the LLM as context along with the original question.
+3.  **Embed:** We'll use the framework's `SentenceTransformerEmbedder` to convert
+    each chunk into a numerical vector.
+4.  **Store:** We will store these vectors in a `ChromaDBVectorStore`.
+5.  **Retrieve & Augment:** When a user asks a question, the agent will use the
+    framework's `KnowledgeBaseQueryTool` to search the vector store for the most
+    relevant document chunks and use them as context.
 6.  **Generate:** The LLM, now equipped with the relevant context, generates a
     well-informed answer.
 
-This script demonstrates how to integrate this entire workflow into the
-FAIR-LLM framework using the `LongTermMemory` and a custom `RetrieverTool`.
+This script shows how to assemble these modular components into a powerful,
+knowledge-grounded agent.
 """
+import asyncio
+import logging
+from pathlib import Path
 
-# NOTE: To run this demo, you would need to install a few libraries for handling the vector store and embeddings: pip install chromadb sentence-transformers
+# --- Step 1: Import from the new utils module and the central fairlib API ---
+# We now use the DocumentLoader from our shared utilities.
+from utils.autograder_utils import DocumentLoader
 
-def load_file_content(file_path: str) -> str:
-    """A simple utility to read the content of a file."""
-    try:
-        with open(file_path, 'r', encoding='utf-8') as f:
-            return f.read()
-    except FileNotFoundError:
-        print(f"Error: The file '{file_path}' was not found.")
-        return ""
-
-
-# --- Step 1: Import all necessary components ---
+# All other components are imported from the central `fairlib` API, promoting
+# consistency and ease of use.
 from fairlib import (
     settings,
     OpenAIAdapter,
-    AbstractTool,
     ToolRegistry,
     ToolExecutor,
     WorkingMemory,
@@ -54,46 +52,22 @@ from fairlib import (
     ChromaDBVectorStore,
     ReActPlanner,
     SimpleAgent,
-    AbstractEmbedder
+    SentenceTransformerEmbedder,
+    SimpleRetriever,
+    KnowledgeBaseQueryTool 
 )
 
-# --- Step 2: Define a custom RetrieverTool ---
-# This tool allows the agent to interact with its LongTermMemory.
-class RetrieverTool(AbstractTool):
-    """A tool for retrieving relevant information from long-term memory."""
-    name = "knowledge_retriever"
-    description = (
-        "Searches your knowledge base for information relevant to the user's query. "
-        "Use this when the user asks about specific topics you should know about."
-    )
-
-    def __init__(self, memory: LongTermMemory):
-        self.memory = memory
-
-    def use(self, query: str) -> str:
-        """Performs a similarity search in the long-term memory."""
-        print(f"--- Retrieving knowledge for query: '{query}' ---")
-        results = self.memory.retrieve_relevant_chunks(query, top_k=3)
-        if not results:
-            return "Observation: No relevant information found in the knowledge base."
-        # Format the results clearly for the LLM.
-        return "Observation: The following information was found:\n" + "\n---\n".join(results)
+# Configure logging for the demo
+logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
+logger = logging.getLogger(__name__)
 
 
-# --- Step 3: Define a real embedder using sentence-transformers ---
-class SentenceTransformerEmbedder(AbstractEmbedder):
-    """An embedder that uses a sentence-transformer model."""
-    def __init__(self, model_name='all-MiniLM-L6-v2'):
-        self.model = SentenceTransformer(model_name)
-
-    def embed_documents(self, texts: list[str]) -> list[list[float]]:
-        return self.model.encode(texts).tolist()
-
-    def embed_query(self, text: str) -> list[float]:
-        return self.model.encode(text).tolist()
-
-# A simple text splitter for the demo
+# A simple text splitter for the demo. In a more complex application, this
+# could be a more sophisticated utility, perhaps from a library like LangChain.
 def split_text(text: str, chunk_size: int = 1000, chunk_overlap: int = 100) -> list[str]:
+    """Splits a long text into smaller, overlapping chunks."""
+    if not text:
+        return []
     chunks = []
     start = 0
     while start < len(text):
@@ -104,61 +78,103 @@ def split_text(text: str, chunk_size: int = 1000, chunk_overlap: int = 100) -> l
 
 
 async def main():
+    """Main function to set up and run the RAG agent demonstration."""
 
-    # --- Step 4: Initialize Core RAG and Framework Components ---
-    print("Initializing RAG components...")
-    llm = OpenAIAdapter(api_key=settings.api_keys.openai_api_key, model_name=settings.models["openai_gpt4"].model_name)
-    embedder = SentenceTransformerEmbedder()
+    # --- Step 2: Initialize Core RAG and Framework Components ---
+    logger.info("Initializing RAG components...")
+    try:
+        llm = OpenAIAdapter(
+            api_key=settings.api_keys.openai_api_key,
+            model_name=settings.models.get("openai_gpt4", {"model_name": "gpt-4o"}).model_name
+        )
+        embedder = SentenceTransformerEmbedder()
+        
+        # Using an in-memory ChromaDB client for this demonstration.
+        # For persistence, a server-based client would be used.
+        vector_store = ChromaDBVectorStore(
+            client=chromadb.Client(),
+            collection_name="readme_rag",
+            embedder=embedder
+        )
+        long_term_memory = LongTermMemory(vector_store)
+        retriever = SimpleRetriever(vector_store)
+        
+    except Exception as e:
+        logger.critical(f"Failed to initialize core components: {e}", exc_info=True)
+        return
+
+    # --- Step 3: Load, Split, and Ingest the Document into LongTermMemory ---
+    logger.info("Loading and ingesting document into Long-Term Memory...")
     
-    # Using an in-memory ChromaDB client for simplicity
-    chroma_client = chromadb.Client()
-    vector_store = ChromaDBVectorStore(client=chroma_client, collection_name="readme_rag", embedder=embedder)
+    # Use the robust DocumentLoader from our utils module.
+    readme_path = Path("README.md")
+    if not readme_path.exists():
+        logger.error(f"README.md not found in the current directory. Please create one to run this demo.")
+        return
+        
+    readme_content = DocumentLoader.load_file_content(readme_path)
     
-    # --- Step 5: Load, Split, and Ingest the Document into LongTermMemory ---
-    print("Loading and ingesting document into Long-Term Memory...")
-    
-    # Fetch the content of the project's README file.
-    # Define the path to your README file.
-    readme_path = "README.md"  # Assuming the script runs from the project root.
-    readme_content = load_file_content(readme_path)
-    
-    # Split the document into smaller chunks.
+    if not readme_content:
+        logger.error("Failed to load content from README.md. Exiting.")
+        return
+
+    # Split the document into smaller chunks for effective retrieval.
     chunks = split_text(readme_content)
-    print(f"Document split into {len(chunks)} chunks.")
+    logger.info(f"Document split into {len(chunks)} chunks.")
 
-    # Create the LongTermMemory instance and add the documents.
-    long_term_memory = LongTermMemory(vector_store)
-    long_term_memory.add_document(chunks)
-    print("✅ Document successfully ingested into Long-Term Memory.")
+    # Add the document chunks to the long-term memory (vector store).
+    long_term_memory.vector_store.add_documents(chunks)
+    logger.info("✅ Document successfully ingested into Long-Term Memory.")
 
-    # --- Step 6: Create the RAG-Powered Agent ---
-    print("\nBuilding the RAG agent...")
-    # The agent is given the RetrieverTool to access its new knowledge.
-    retriever_tool = RetrieverTool(long_term_memory)
+    # --- Step 4: Create the RAG-Powered Agent ---
+    logger.info("\nBuilding the RAG agent...")
+    
+    # The agent is given the official `KnowledgeBaseQueryTool` to access its new knowledge.
+    # This is the same tool used by the `FactChecker` in our autograders.
+    knowledge_tool = KnowledgeBaseQueryTool(retriever)
     
     tool_registry = ToolRegistry()
-    tool_registry.register_tool(retriever_tool)
+    tool_registry.register_tool(knowledge_tool)
     
     planner = ReActPlanner(llm, tool_registry)
     executor = ToolExecutor(tool_registry)
     working_memory = WorkingMemory()
     
     rag_agent = SimpleAgent(llm, planner, executor, working_memory)
-    rag_agent.role_description = "You are a helpful AI assistant and an expert on the FAIR-LLM framework. You must use the 'knowledge_retriever' tool to answer questions about the framework."
-    print("✅ RAG Agent created.")
+    # This role description is a crucial part of the prompt, guiding the agent
+    # to use its tool correctly.
+    rag_agent.role_description = (
+        "You are a helpful AI assistant and an expert on the FAIR-LLM framework. "
+        "You MUST use the 'course_knowledge_query' tool to answer questions about "
+        "the framework, its principles, or its architecture."
+    )
+    logger.info("✅ RAG Agent created.")
 
-    # --- Step 7: Interact with the Agent ---
-    print("\n--- Starting Interaction with RAG Agent ---")
+    # --- Step 5: Interact with the Agent ---
+    logger.info("\n--- Starting Interaction with RAG Agent ---")
     questions = [
         "What are the core principles of the FAIR-LLM framework?",
         "What is the Model Abstraction Layer (MAL) and why is it important?",
-        "How does the framework handle security?"
+        "How does the framework handle multi-agent collaboration?"
     ]
 
     for question in questions:
         print(f"\n👤 You: {question}")
-        response = await rag_agent.arun(question)
-        print(f"🤖 Agent: {response}")
+        try:
+            response = await rag_agent.arun(question)
+            print(f"🤖 Agent: {response}")
+        except Exception as e:
+            logger.error(f"An error occurred during the agent run for question '{question}': {e}", exc_info=True)
+            print("🤖 Agent: I encountered an error and couldn't process your request.")
 
 if __name__ == "__main__":
+    # Ensure a dummy README.md exists for the demo to run out-of-the-box.
+    if not Path("README.md").exists():
+        Path("README.md").write_text(
+            "# FAIR-LLM Framework\n"
+            "FAIR-LLM is a Python framework for building modular agentic applications. "
+            "Its core principles are being Flexible, Agnostic, and Interoperable. "
+            "A key feature is the Model Abstraction Layer (MAL), which allows switching LLM providers easily. "
+            "It also supports multi-agent collaboration through a HierarchicalAgentRunner."
+        )
     asyncio.run(main())
