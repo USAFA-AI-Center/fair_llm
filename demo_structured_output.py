@@ -50,22 +50,26 @@ class UserProfile(BaseModel):
 # This prompt is highly specific. It tells the LLM its role, what to do,
 # and most importantly, the exact JSON schema it needs to follow.
 EXTRACTION_PROMPT_TEMPLATE = """
-You are a highly efficient data extraction assistant. Your sole purpose is to
-extract information from the provided text and format it into a valid JSON
-object that conforms to the provided JSON schema.
+You are a highly efficient information extraction assistant. Your sole responsibility
+is to extract structured data from the provided unstructured text, and return a valid
+JSON object that strictly conforms to the JSON schema below.
 
-Do not add any commentary, explanations, or extraneous text.
-Your response must be ONLY the JSON object.
+You must adhere to the following rules:
+- Do NOT include any commentary, explanation, or extra text.
+- Only return the raw JSON object—no Markdown, no preamble, no wrapping text.
+- Ensure all required fields are present and conform to the correct data types.
+- If a field is missing from the text or cannot be confidently extracted, use null or an appropriate default.
+- Booleans must be true/false, not "yes"/"no".
+- Dates must follow ISO 8601 format if specified in the schema (e.g., YYYY-MM-DD).
+- Strings must not contain leading/trailing whitespace.
 
-**JSON Schema to follow:**
+**Target JSON Schema:**
 ```json
 {schema}
-```
-
-Text to extract data from:
+Unstructured Source Text:
 {text}
 
-Your JSON Output:
+Now extract the data and return ONLY the JSON object:
 """
 
 # --- Step 4: Create a dedicated agent for data extraction ---

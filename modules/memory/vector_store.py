@@ -78,9 +78,10 @@ class ChromaDBVectorStore(AbstractVectorStore):
         self.collection.add(
             embeddings=embeddings,
             documents=documents,
-            metadatas=metadatas if metadatas else [{} for _ in documents],
+            metadatas = [{"source": f"chunk_{i}"} for i in range(len(documents))],  # fallback option
             ids=ids
         )
+
 
     def similarity_search(self, query: str, k: int = 5) -> List[str]:
         """

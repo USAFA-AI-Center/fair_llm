@@ -4,6 +4,8 @@ from typing import List
 from abc import ABC, abstractmethod
 from core.message import Message
 from core.interfaces.memory import AbstractMemory, AbstractVectorStore
+from typing import Union, Optional, List, Dict, Any
+
 
 class WorkingMemory(AbstractMemory):
     """
@@ -38,10 +40,12 @@ class LongTermMemory(AbstractMemory):
     def __init__(self, vector_store: AbstractVectorStore):
         self.vector_store = vector_store
 
-    def add_document(self, content: str, metadata: dict = None):
+    def add_document(self, content: Union[str, List[str]], metadata: Optional[Dict[str, Any]] = None):
         """Adds a document to the long-term memory (vector store)."""
         # This assumes the vector store handles embedding and indexing.
-        self.vector_store.add_documents([content], [metadata or {}])
+        if isinstance(content, str):
+            content = [content]
+        self.vector_store.add_documents(content, [metadata or {} for _ in content])
 
     def retrieve_relevant_chunks(self, query: str, top_k: int = 5) -> List[str]:
         """Retrieves the most relevant document chunks for a given query."""
