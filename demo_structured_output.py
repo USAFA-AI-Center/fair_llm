@@ -147,9 +147,9 @@ async def main():
     extraction_agent = ExtractionAgent(llm)
 
     unstructured_text = (
-        "My name is Jane Doe, and I live in San Francisco. I'm 28 years old. "
-        "I'm not a student right now. In my free time, I enjoy painting, "
-        "playing the guitar, and long-distance running."
+        "My name is Jane Doe, and I live in San Francisco. I'm 28 years old. I like puppies and girls!"
+        "I'm also a student right now. In my free time, I enjoy painting, "
+        "playing the guitar, and long-distance running. I'm a scientist of all things!  I like God - yeah, pretty sure I like God and going to church, talking with people (girls)... I guess."
     )
     print("--- Input Text ---")
     print(unstructured_text)
