@@ -36,6 +36,15 @@ import asyncio
 import logging
 from pathlib import Path
 
+try:
+    import chromadb
+    CHROMADB_LOADED=True
+except ImportError:
+    print("chromadb not found. To run this RAG demo, please run 'pip install chromadb'")
+    chromadb = None
+    CHROMADB_LOADED = False
+
+
 # --- Step 1: Import from the new utils module and the central fairlib API ---
 # We now use the DocumentLoader from our shared utilities.
 from utils.autograder_utils import DocumentLoader
@@ -54,7 +63,7 @@ from fairlib import (
     SimpleAgent,
     SentenceTransformerEmbedder,
     SimpleRetriever,
-    KnowledgeBaseQueryTool 
+    KnowledgeBaseQueryTool  # <-- Using the official framework tool
 )
 
 # Configure logging for the demo
@@ -82,6 +91,12 @@ async def main():
 
     # --- Step 2: Initialize Core RAG and Framework Components ---
     logger.info("Initializing RAG components...")
+
+    # Add a check to ensure chromadb was imported successfully before proceeding
+    if not CHROMADB_LOADED:
+        logger.critical("ChromaDB library is required for this demo but is not installed. Exiting.")
+        return
+
     try:
         llm = OpenAIAdapter(
             api_key=settings.api_keys.openai_api_key,

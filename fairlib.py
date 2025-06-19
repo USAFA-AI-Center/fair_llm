@@ -29,132 +29,141 @@ from fairlib import (
     WorkingMemory
 )
 ```
+--------------------------------------------------------------------------------
 
-This file aggregates components from all major parts of the framework. The
-`__all__` list at the bottom explicitly defines the public API, ensuring that
-only the intended, stable components are exposed.
+**New in this version: On-Demand (Lazy) Loading**
+
+This module has been optimized for performance and efficiency using a technique
+called lazy loading. Instead of loading every single component into memory when
+the framework is imported, modules are now loaded **on-demand** the first time
+they are requested by your code.
+
+For example, when you write:
+`from fairlib import OpenAIAdapter`
+
+The `OpenAIAdapter` class and its underlying module (`modules.mal.openai_adapter`)
+are only loaded into memory at that moment. This results in:
+  - **Faster Startup Times:** Your application starts quicker because it's not
+    pre-loading components it may not need.
+  - **Lower Memory Usage:** Only the components you use consume memory.
+  - **Cleaner Dependencies:** You don't need to have every optional library
+    (like `anthropic` or `torch`) installed just to use a basic component.
+
+This is achieved using Python's `__getattr__` and `__dir__` module-level
+functions, which dynamically handle imports when they are called.
+
+================================================================================
 """
+import importlib
 
-# --- Core Configuration ---
-# The validated Pydantic settings object, loaded from `config/settings.yml`.
-# This is the single source of truth for API keys and model configurations.
+# --- Eagerly Loaded Components ---
+# These are small, fundamental components that are loaded immediately because
+# they are almost always needed and have no heavy dependencies.
 from core.config import settings
+from core.types import Document, FinalGrade, GradingCriterion
+from core.message import Message, Thought, Action, Observation, FinalAnswer
 
-# --- Core Data Structures ---
-# These are the fundamental data classes used throughout the framework to
-# represent messages, agent reasoning steps, and external knowledge.
-from core.message import (
-    Message,
-    Thought,
-    Action,
-    Observation,
-    FinalAnswer
-)
-from core.types import Document
+# --- Lazy Loading Configuration ---
+# This dictionary maps the names of the components that can be imported from
+# `fairlib` to the full path of the module where they are defined. This is the
 
-# --- Core Interfaces (for advanced customization) ---
-# These are the abstract base classes that define the "contract" for each
-# major component. Advanced users can inherit from these to create their own
-# custom implementations.
-from core.interfaces.embedder import AbstractEmbedder
-from core.interfaces.llm import AbstractChatModel
-from core.interfaces.memory import AbstractMemory, AbstractVectorStore, AbstractRetriever
-from core.interfaces.perception import AbstractPerception
-from core.interfaces.security import AbstractSecurityManager
-from core.interfaces.tools import AbstractTool
-
-
-# --- Agent Primitives & Orchestrators ---
-# These are the high-level classes for creating and running agents.
-from modules.agent.simple_agent import SimpleAgent
-from modules.agent.multi_agent_runner import HierarchicalAgentRunner
-
-
-# --- Planning and Reasoning Engines ---
-# These modules represent the "brain" of the agents, determining their
-# behavior and decision-making processes.
-from modules.planning.react_planner import ReActPlanner
-from modules.agent.multi_agent_runner import ManagerPlanner
-
-
-# --- Memory Systems & RAG Components ---
-# Components for managing both short-term conversational context and
-# long-term knowledge through Retrieval-Augmented Generation (RAG).
-from modules.memory.base import WorkingMemory, LongTermMemory
-from modules.memory.vector_store import ChromaDBVectorStore
-from modules.memory.embedder import SentenceTransformerEmbedder, DummyEmbedder
-from modules.memory.retriever import SimpleRetriever
-
-
-# --- Model Abstraction Layer (MAL) ---
-# The plug-and-play adapters that allow the framework to communicate with
-# various external and local Large Language Models.
-from modules.mal.openai_adapter import OpenAIAdapter
-from modules.mal.anthropic_adapter import AnthropicAdapter
-from modules.mal.local_llama_adapter import OllamaAdapter
-from modules.mal.huggingface_adapter import HuggingFaceAdapter
-
-
-# --- Action and Tool Components ---
-# Core components for defining, managing, and executing agent actions.
-from modules.action.tools.registry import ToolRegistry
-from modules.action.executor import ToolExecutor
-
-
-# --- Built-in General-Purpose Tools ---
-# A selection of safe, ready-to-use tools for common tasks.
-from modules.action.tools.builtin_tools.safe_calculator import SafeCalculatorTool
-from modules.action.tools.builtin_tools.web_searcher import WebSearcherTool
-from modules.action.tools.builtin_tools.weather import WeatherTool
-
-# --- Built-in Autograder Tools ---
-# Specialized tools designed for the autograder use case.
-from modules.action.tools.knowledge_tool import KnowledgeBaseQueryTool
-from modules.action.tools.grading_tool import GradeEssayFromRubricTool, GradeCodeFromRubricTool
-from modules.action.tools.code_execution_tool import CodeExecutionTool
-
-
-# --- Perception & Security Modules ---
-# Components for processing raw input and ensuring safe operation.
-from modules.perception.text_parser import TextParser
-from modules.security.basic_security_manager import BasicSecurityManager
-
-
-# The __all__ list defines the public API of this module. When a user does
-# `from fairlib import *`, only these names will be imported. This is organized
-# to match the import groups above for clarity.
-__all__ = [
-    # Core Configuration
-    "settings",
-
-    # Core Data Structures
-    "Message", "Thought", "Action", "Observation", "FinalAnswer", "Document",
-
+# heart of the lazy loading mechanism.
+_LAZY_LOAD_MAP = {
     # Core Interfaces
-    "AbstractChatModel", "AbstractMemory", "AbstractTool", "AbstractEmbedder",
-    "AbstractVectorStore", "AbstractRetriever", "AbstractPerception", "AbstractSecurityManager",
-
+    "AbstractEmbedder": "core.interfaces.embedder",
+    "AbstractChatModel": "core.interfaces.llm",
+    "AbstractMemory": "core.interfaces.memory",
+    "AbstractVectorStore": "core.interfaces.memory",
+    "AbstractRetriever": "core.interfaces.memory",
+    "AbstractPerception": "core.interfaces.perception",
+    "AbstractSecurityManager": "core.interfaces.security",
+    "AbstractTool": "core.interfaces.tools",
     # Agent Primitives & Orchestrators
-    "SimpleAgent", "HierarchicalAgentRunner",
-
+    "SimpleAgent": "modules.agent.simple_agent",
+    "HierarchicalAgentRunner": "modules.agent.multi_agent_runner",
     # Planners
-    "ReActPlanner", "ManagerPlanner",
-
-    # Memory & RAG
-    "WorkingMemory", "LongTermMemory", "ChromaDBVectorStore",
-    "SentenceTransformerEmbedder", "DummyEmbedder", "SimpleRetriever",
-
-    # Model Adapters
-    "OpenAIAdapter", "AnthropicAdapter", "OllamaAdapter", "HuggingFaceAdapter",
-
+    "ReActPlanner": "modules.planning.react_planner",
+    "ManagerPlanner": "modules.agent.multi_agent_runner",
+    # Memory & RAG Components
+    "WorkingMemory": "modules.memory.base",
+    "LongTermMemory": "modules.memory.base",
+    "ChromaDBVectorStore": "modules.memory.vector_store",
+    "SentenceTransformerEmbedder": "modules.memory.embedder",
+    "DummyEmbedder": "modules.memory.embedder",
+    "SimpleRetriever": "modules.memory.retriever",
+    # Model Adapters (MAL)
+    "OpenAIAdapter": "modules.mal.openai_adapter",
+    "AnthropicAdapter": "modules.mal.anthropic_adapter",
+    "OllamaAdapter": "modules.mal.local_llama_adapter",
+    "HuggingFaceAdapter": "modules.mal.huggingface_adapter",
     # Tool Components
-    "ToolRegistry", "ToolExecutor",
-
+    "ToolRegistry": "modules.action.tools.registry",
+    "ToolExecutor": "modules.action.executor",
     # Built-in Tools
-    "SafeCalculatorTool", "WebSearcherTool", "WeatherTool",
-    "KnowledgeBaseQueryTool", "GradeEssayFromRubricTool", "GradeCodeFromRubricTool",
-    "CodeExecutionTool",
-
+    "SafeCalculatorTool": "modules.action.tools.builtin_tools.safe_calculator",
+    "WebSearcherTool": "modules.action.tools.builtin_tools.web_searcher",
+    "WeatherTool": "modules.action.tools.builtin_tools.weather",
+    # Autograder Tools
+    "KnowledgeBaseQueryTool": "modules.action.tools.knowledge_tool",
+    "GradeEssayFromRubricTool": "modules.action.tools.grading_tool",
+    "GradeCodeFromRubricTool": "modules.action.tools.grading_tool",
+    "CodeExecutionTool": "modules.action.tools.code_execution_tool",
     # Perception & Security
-    "TextParser", "BasicSecurityManager",
+    "TextParser": "modules.perception.text_parser",
+    "BasicSecurityManager": "modules.security.basic_security_manager",
+}
+
+# The public API exposed by this module. This list is used for things like
+# tab-completion in IDEs and to define what `from fairlib import *` imports.
+__all__ = [
+    # Eagerly loaded components
+    "settings",
+    "Document",
+    "FinalGrade",
+    "GradingCriterion",
+    "Message",
+    "Thought",
+    "Action",
+    "Observation",
+    "FinalAnswer",
+    # Lazily loaded components (from the map keys)
+    *_LAZY_LOAD_MAP.keys(),
 ]
+
+
+def __getattr__(name: str):
+    """
+    Module-level __getattr__ function. This is called by the Python interpreter
+    when an attribute (`name`) is accessed from this module but is not found
+    in the module's globals. It allows us to intercept the import and load the
+    requested component on-demand.
+    """
+    # Check if the requested name is in our lazy-load map.
+    if name in _LAZY_LOAD_MAP:
+        # If it is, get the full module path.
+        module_path = _LAZY_LOAD_MAP[name]
+        try:
+            # Use `importlib` to dynamically import the module.
+            module = importlib.import_module(module_path)
+            # Get the desired class or function from the now-loaded module.
+            attribute = getattr(module, name)
+            # IMPORTANT: Cache the loaded attribute in this module's globals.
+            # The next time this attribute is accessed, it will be found directly,
+            # and __getattr__ will not be called again for it.
+            globals()[name] = attribute
+            # Return the loaded attribute to the caller.
+            return attribute
+        except ImportError as e:
+            raise ImportError(f"Could not import {name} from {module_path}") from e
+    
+    # If the name is not in our map, raise the standard AttributeError.
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__():
+    """
+    Module-level __dir__ function. This is used by features like `dir()` and
+    IDE autocompletion to know what names are available in this module.
+    We return the list of all public components.
+    """
+    return __all__

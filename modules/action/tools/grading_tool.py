@@ -23,9 +23,7 @@ This module contains two distinct tools:
 import json
 import logging
 from pydantic import ValidationError
-from fairlib import AbstractTool
-# Import FinalGrade from its new home in the utils module
-from utils.autograder_utils import FinalGrade
+from fairlib import AbstractTool, FinalGrade
 from core.interfaces.llm import AbstractChatModel
 
 logger = logging.getLogger(__name__)
