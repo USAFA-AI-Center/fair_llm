@@ -1,6 +1,6 @@
 # mal/anthropic_adapter.py
 
-from typing import List, Dict, Any, Iterator, AsyncIterator
+from typing import List, Dict, Any, Iterator, AsyncIterator, Tuple
 from core.interfaces.llm import AbstractChatModel
 from core.message import Message
 
@@ -32,7 +32,7 @@ class AnthropicAdapter(AbstractChatModel):
         self.client = anthropic.Anthropic(api_key=api_key)
         self.model_name = model_name
 
-    def _prepare_messages(self, messages: List[Message]) -> (str, List[Dict[str, Any]]):
+    def _prepare_messages(self, messages: List[Message]) -> Tuple[str, List[Dict[str, Any]]]:
         """
         Helper to convert framework messages to Anthropic's format, separating
         the system prompt.

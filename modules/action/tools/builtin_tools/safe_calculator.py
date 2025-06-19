@@ -1,15 +1,15 @@
 # action/tools/builtin_tools/safe_calculator.py
- 
-import operator
-import re
+
+import ast
+import operator as op
 from core.interfaces.tools import AbstractTool
 
 class SafeCalculatorTool(AbstractTool):
     """
-    A calculator tool that safely evaluates mathematical expressions.
-    It supports addition, subtraction, multiplication, and division.
-    This implementation avoids the use of `eval()` for security.
+    A calculator tool that safely evaluates mathematical expressions
+    using Python's AST (Abstract Syntax Tree). Supports +, -, *, /, and parentheses.
     """
+
     name = "safe_calculator"
     description = (
         "A tool to evaluate basic arithmetic expressions. "
@@ -18,66 +18,58 @@ class SafeCalculatorTool(AbstractTool):
     )
 
     def __init__(self):
-        self._ops = {
-            '+': operator.add,
-            '-': operator.sub,
-            '*': operator.mul,
-            '/': operator.truediv
+        # Supported operators mapped to their actual implementations
+        self._operators = {
+            ast.Add: op.add,
+            ast.Sub: op.sub,
+            ast.Mult: op.mul,
+            ast.Div: op.truediv,
+            ast.USub: op.neg,  # Unary minus
+            ast.UAdd: op.pos   # Unary plus
         }
-        # A more robust regex might be needed for complex expressions
-        self._token_pattern = re.compile(r"(\b\d+\b|[\(\)\+\-\*\/])")
 
     def use(self, expression: str) -> str:
         """
-        Safely evaluates the given mathematical expression.
+        Evaluates a mathematical expression using the AST module.
         """
         try:
-            tokens = self._token_pattern.findall(expression)
-            result = self._evaluate_tokens(tokens)
+            # Parse the expression into an AST
+            expr_ast = ast.parse(expression, mode='eval')
+            result = self._eval(expr_ast.body)
             return f"The result of '{expression}' is {result}"
         except Exception as e:
-            return f"Error: Could not evaluate expression. Invalid format or unsupported operation. Details: {e}"
+            return f"Error: Could not evaluate expression. Details: {e}"
 
-    def _evaluate_tokens(self, tokens):
+    def _eval(self, node):
         """
-        Evaluates tokens using a standard shunting-yard like algorithm.
-        This is a simplified implementation for demonstration.
+        Recursively evaluates an AST node.
+        Only allows safe operations: numbers, binary and unary math.
         """
-        if not tokens:
-            raise ValueError("No tokens to evaluate")
-
-        values = []
-        ops = []
-
-        precedence = {'+': 1, '-': 1, '*': 2, '/': 2}
-
-        def apply_op():
-            op = ops.pop()
-            right = values.pop()
-            left = values.pop()
-            values.append(self._ops[op](left, right))
-
-        for token in tokens:
-            if token.isdigit():
-                values.append(int(token))
-            elif token == '(':
-                ops.append(token)
-            elif token == ')':
-                while ops and ops[-1] != '(':
-                    apply_op()
-                if not ops or ops.pop() != '(':
-                    raise ValueError("Mismatched parentheses")
-            elif token in self._ops:
-                while ops and ops[-1] != '(' and precedence.get(ops[-1], 0) >= precedence.get(token, 0):
-                    apply_op()
-                ops.append(token)
+        if isinstance(node, ast.BinOp):
+            left = self._eval(node.left)
+            right = self._eval(node.right)
+            operator_type = type(node.op)
+            if operator_type in self._operators:
+                return self._operators[operator_type](left, right)
             else:
-                raise ValueError(f"Unsupported token: {token}")
+                raise ValueError(f"Unsupported operator: {operator_type}")
 
-        while ops:
-            apply_op()
+        elif isinstance(node, ast.UnaryOp):
+            operand = self._eval(node.operand)
+            operator_type = type(node.op)
+            if operator_type in self._operators:
+                return self._operators[operator_type](operand)
+            else:
+                raise ValueError(f"Unsupported unary operator: {operator_type}")
 
-        if len(values) != 1 or ops:
-            raise ValueError("Malformed expression")
-            
-        return values[0]
+        elif isinstance(node, ast.Num):  # Python 3.8 and earlier
+            return node.n
+
+        elif isinstance(node, ast.Constant):  # Python 3.8+
+            if isinstance(node.value, (int, float)):
+                return node.value
+            else:
+                raise ValueError("Only numeric constants are allowed")
+
+        else:
+            raise ValueError(f"Unsupported expression node: {type(node).__name__}")

@@ -1,6 +1,7 @@
 # modules/agent/simple_agent.py
 
 from typing import List
+import json
 from modules.agent.base_agent import BaseAgent
 from core.interfaces.llm import AbstractChatModel
 from core.interfaces.memory import AbstractMemory
@@ -19,6 +20,9 @@ class SimpleAgent(BaseAgent):
     An agent that uses a planner (like the ReActPlanner) to reason and act in a
     loop. It connects the "brain" (planner), "hands" (executor), and "memory"
     into a cohesive, operational cycle.
+    
+    This is a standalone agent capable of solving user requests via multi-step reasoning.
+
     """
     def __init__(
         self,
@@ -82,30 +86,79 @@ class SimpleAgent(BaseAgent):
             # The planner uses the history to decide the next thought and action.
             plan_result = self.planner.plan(history, user_input)
 
-            # If the planner decides it has the final answer, we exit the loop.
+            # --- Check if the planner signaled completion with a FinalAnswer ---
             if isinstance(plan_result, FinalAnswer):
+                # Log what the LLM provided as its final thought
                 print(f"Thought: {plan_result.text}")
                 print("Action: Final Answer")
+
+                # --- PATCH: Handle special case where the LLM mistakenly returns a JSON tool call
+                #            inside a FinalAnswer instead of returning it as a proper Action.
+
+                try:
+                    # Attempt to parse the FinalAnswer string as JSON.
+                    # This might happen if the LLM used: {"tool_name": "safe_calculator", "tool_input": "..." }
+                    action_data = json.loads(plan_result.text)
+
+                    # If the JSON contains tool call structure AND it's NOT a final_answer
+                    if (
+                        "tool_name" in action_data and
+                        "tool_input" in action_data and
+                        action_data["tool_name"] != "final_answer"
+                    ):
+                        # Log that we’ve detected and will handle an embedded tool call
+                        print(f"Detected tool call embedded in FinalAnswer: executing...")
+
+                        # Execute the tool manually using the executor
+                        result = self.tool_executor.execute(
+                            action_data["tool_name"],
+                            action_data["tool_input"]
+                        )
+
+                        # Store the tool output in memory, just like normal tool output
+                        self.memory.add_message(Message(role="assistant", content=result))
+
+                        # Return the computed result as the true final answer
+                        return result
+
+                except Exception:
+                    # If parsing fails (e.g., malformed JSON or tool execution fails), ignore and continue.
+                    # This ensures robustness — the fallback behavior still returns the LLM's final answer.
+                    pass
+
+                # --- Default handling for regular FinalAnswer ---
+                # If the result is not an embedded tool call, treat it as a plain final response
                 self.memory.add_message(Message(role="assistant", content=plan_result.text))
                 return plan_result.text
 
             # Otherwise, we have a thought and an action to perform.
-            thought, action = plan_result
-            print(f"Thought: {thought.text}")
-            print(f"Action: Using tool '{action.tool_name}' with input '{action.tool_input}'")
+            try:
+                thought, action = plan_result
+                print(f"Thought: {thought.text}")
+                print(f"Action: Using tool '{action.tool_name}' with input '{action.tool_input}'")
+            except Exception as exec_err:
+                observation = f"Tool execution failed: {exec_err}"
+                print(observation)
+            
             # Log the thought process to memory.
             self.memory.add_message(Message(role="assistant", content=thought.text))
 
-            # --- 2. ACT ---
-            # Execute the planned action using the tool executor.
-            observation_output = self.tool_executor.execute(action.tool_name, action.tool_input)
-            
-            # --- 3. OBSERVE ---
-            # The result of the action is the observation.
-            print(f"Observation: {observation_output}")
+
+            try:
+                # --- 2. ACT ---
+                # Execute the planned action using the tool executor.
+                observation_output = self.tool_executor.execute(action.tool_name, action.tool_input)
+                
+                # --- 3. OBSERVE ---
+                # The result of the action is the observation.
+                print(f"Observation: {observation_output}")
+            except Exception as exec_err:
+                observation = f"Tool execution failed: {exec_err}"
+                print(observation)
 
             # Add the tool's output to memory to inform the next planning step.
-            self.memory.add_message(Message(role="tool", content=observation_output, name=action.tool_name))
+            self.memory.add_message(
+                Message(role="tool", content=observation_output, name=action.tool_name))
 
         # If the loop finishes without a FinalAnswer, return a timeout message.
         final_response = "Agent stopped after reaching max steps."

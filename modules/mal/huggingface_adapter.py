@@ -8,7 +8,14 @@ except ImportError:
 
 from typing import List, Dict, Any, AsyncIterator, Iterator, Optional
 
-from transformers import AutoModelForCausalLM, AutoTokenizer, pipeline
+
+
+try:
+    from transformers import AutoModelForCausalLM, AutoTokenizer, pipeline
+    TRANSFORMERS_INSTALLED = True
+except ImportError:
+    TRANSFORMERS_INSTALLED = False
+
 from core.interfaces.llm import AbstractChatModel
 from core.message import Message
 
@@ -42,10 +49,17 @@ class HuggingFaceAdapter(AbstractChatModel):
 
         if not TORCH_INSTALLED:
             raise ImportError(
-                "The 'anthropic' library is not installed. "
-                "Please install it with `pip install anthropic` to use this adapter."
+                "The 'torch' library is not installed. "
+                "Please install it with 'pip install torch torchvision torchaudio' to use this adapter."
             )
 
+        if not TRANSFORMERS_INSTALLED:
+            raise ImportError(
+                "The 'transformers' library is not installed. "
+                "Please install it with 'pip install transformers' to use this adapter."
+                "Also recommended: 'pip install datasets tokenizers accelerate'"
+            )
+        
         self.tokenizer = AutoTokenizer.from_pretrained(self.model_name)
         
         # Default to float16 for better performance on consumer GPUs
