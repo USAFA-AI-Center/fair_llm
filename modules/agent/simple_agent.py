@@ -22,7 +22,7 @@ understanding how AI agents "think" and operate within this framework.
 
 from typing import List
 import json
-from modules.agent.base_agent import BaseAgent
+from core.base_agent import BaseAgent
 from core.interfaces.llm import AbstractChatModel
 from core.interfaces.memory import AbstractMemory
 from core.interfaces.planner import AbstractPlanner

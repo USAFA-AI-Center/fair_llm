@@ -1,4 +1,4 @@
-# agent/base_agent.py
+# core/base_agent.py
 
 from abc import ABC, abstractmethod
 

@@ -63,6 +63,8 @@ from typing import TYPE_CHECKING
 # to nearly every agentic process and have no heavy dependencies.
 from core.config import settings
 from core.types import Document
+from core.prompts import PromptBuilder, PromptComponent, RoleDefinition, ToolInstructions 
+from core.prompts import UserRequest, FormatInstructions, Examples, History
 from core.message import Message, Thought, Action, Observation, FinalAnswer
 
 # --- Lazy Loading Configuration ---
@@ -75,6 +77,16 @@ _LAZY_LOAD_MAP = {
     "FinalGrade": "core.types",
     "GradingCriterion": "core.types",
     
+    # Prompt Engineering Infrastructure
+    "PromptBuilder": "core.prompts",
+    "PromptComponent": "core.prompts",
+    "RoleDefinition": "core.prompts",
+    "ToolInstructions": "core.prompts",
+    "FormatInstructions": "core.prompts",
+    "Examples": "core.prompts",
+    "History": "core.prompts",
+    "UserRequest": "core.prompts",
+
     # Core Interfaces
     "AbstractEmbedder": "core.interfaces.embedder",
     "AbstractChatModel": "core.interfaces.llm",
@@ -142,6 +154,14 @@ __all__ = [
     "Action",
     "Observation",
     "FinalAnswer",
+    "PromptBuilder",
+    "PromptComponent", 
+    "RoleDefinition", 
+    "ToolInstructions",
+    "UserRequest", 
+    "FormatInstructions", 
+    "Examples", 
+    "History",
     # Lazily loaded components (all keys from the map)
     *_LAZY_LOAD_MAP.keys(),
 ]
@@ -155,11 +175,19 @@ if TYPE_CHECKING:
     # Eagerly re-import the core types for the type checker
     from core.types import Document, FinalGrade, GradingCriterion
     
+    #Prompt Engineering
+    from core.prompts import (
+        PromptBuilder, PromptComponent, RoleDefinition, ToolInstructions,
+        FormatInstructions, Examples, History, UserRequest
+    )
+
+
     # Core Interfaces
     from core.interfaces.embedder import AbstractEmbedder
     from core.interfaces.llm import AbstractChatModel
     from core.interfaces.memory import (AbstractMemory, AbstractRetriever,
                                         AbstractVectorStore)
+    
     from core.interfaces.perception import AbstractPerception
     from core.interfaces.security import AbstractSecurityManager
     from core.interfaces.tools import AbstractTool
