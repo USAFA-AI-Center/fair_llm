@@ -1,10 +1,14 @@
 # modules/planning/react_planner.py
 import json
+import re  
 from typing import Union, List, Tuple
 from core.interfaces.llm import AbstractChatModel
 from core.interfaces.planner import AbstractPlanner
 from core.interfaces.tools import AbstractToolRegistry
 from core.message import Message, Thought, Action, FinalAnswer
+
+# Import the prompt template library to get predefined prompts
+from modules.planning.prompt_templates import get_prompt_template
 
 """
 This module contains the ReActPlanner, a key component that serves as the
@@ -13,12 +17,12 @@ ReAct (Reason + Act) design pattern.
 """
 
 
-# The REACT_PROMPT_TEMPLATE is the most critical piece of this planner.
+# The prompt template is the most critical piece of this planner.
 # It is a carefully engineered set of instructions that guides a large
 # language model to follow a specific, structured reasoning process.
 # This is a form of "prompt engineering" used to program the agent's behavior.
 #
-# ======================= ⚠️ TEMPLATE FORMAT RULES ⚠️ =======================
+# ======================= ⚠️ TEMPLATE FORMAT RULES (as they are now) ⚠️ =======================
 # IMPORTANT: This string is passed to `.format(...)` with the following fields:
 #     {tool_descriptions}, {history}, {user_input}
 #
@@ -43,73 +47,6 @@ ReAct (Reason + Act) design pattern.
 #
 # Use `.format(...)` safely only after validating this template structure.
 
-REACT_PROMPT_TEMPLATE = """
-# --- Role and Goal ---
-You are a reasoning agent. Your purpose is to use a combination of thinking and tool usage to answer a user's request.
-You must reason step-by-step to determine the best course of action.
-
-# --- Available Tools ---
-You have access to the following tools. Use them when you need information you don't have, or to perform a specific action.
-{tool_descriptions}
-
-# --- Output Format ---
-Your reasoning process must follow this exact format, with two distinct parts: Thought and Action.
-This structure is non-negotiable and is how the system understands your decisions.
-
-Thought: First, describe your reasoning. Analyze the user's request and the history. Decide if you need a tool or if you can answer directly. Explain your plan.
-Action: After your thought, provide a single, valid JSON object that specifies your action. This must be one of two choices:
-1. Use a tool: {{ "tool_name": "name_of_the_tool", "tool_input": "the specific input for the tool" }}
-2. Provide the final answer: {{ "tool_name": "final_answer", "tool_input": "This is the final, complete answer to the user." }}
-
-# --- Example Workflow ---
-# User Request: What is the weather in Paris and what is 5 * 12?
-#
-# Thought: The user has two requests. I need to find the weather and do a calculation. I will start with the weather tool.
-# Action: {{ "tool_name": "weather", "tool_input": "Paris, France" }}
-#
-# (The system will execute this and provide you an Observation.)
-#
-# Observation: The weather in Paris is 22°C and sunny.
-#
-# Thought: I have the weather. Now I need to solve the math problem. I will use the calculator tool.
-# Action: {{ "tool_name": "safe_calculator", "tool_input": "5 * 12" }}
-#
-# (The system provides the next Observation.)
-#
-# Observation: The result of '5 * 12' is 60.
-#
-# Thought: I have all the information I need to answer the user's request completely. I will now provide the final answer.
-# Action: {{ "tool_name": "final_answer", "tool_input": "The weather in Paris is 22°C and sunny, and 5 * 12 is 60." }}
-
-
-# --- Conversation History ---
-Here is the conversation history so far:
-{history}
-
-# --- Current Request ---
-User's Request: {user_input}
-
-# --- Your Response ---
-Your turn:
-
-# --- Important Reasoning Rule ---
-If you already have all the information you need after a tool call (like the answer to a math problem), 
-you must provide the final answer on the next step. Do not repeat tool usage unnecessarily.
-
-# Thought: <describe whether you now have the complete answer or not>
-# Action: {{ "tool_name": "final_answer", "tool_input": "Final response text to user" }}
-
-#--- VERY IMPORTANT RULE!! ---
-# IMPORTANT: You must always respond using the following structure.
-# Thought: <your reasoning here>
-# Action: {{ "tool_name": "safe_calculator", "tool_input": "expression to evaluate" }}
-
-# DO NOT use Markdown formatting like ```json in your response.
-# Return only the JSON object as-is on the Action line.
-
-"""
-
-
 class ReActPlanner(AbstractPlanner):
     """
     A planner that implements the ReAct (Reason + Act) logic, acting as the
@@ -119,7 +56,9 @@ class ReActPlanner(AbstractPlanner):
     instructing it to generate a 'Thought' (its reasoning) followed by an
     'Action' (a tool call or a final answer) in a structured JSON format.
     """
-    def __init__(self, llm: AbstractChatModel, tool_registry: AbstractToolRegistry):
+    def __init__(self, llm: AbstractChatModel, 
+                 tool_registry: AbstractToolRegistry, 
+                 prompt_template = None):
         """
         Initializes the ReActPlanner.
 
@@ -130,6 +69,9 @@ class ReActPlanner(AbstractPlanner):
         """
         self.llm = llm
         self.tool_registry = tool_registry
+        
+        # If a custom template isn't provided, get the default 'json' template.
+        self.prompt_template = prompt_template or get_prompt_template("json")
 
     def plan(self, history: List[Message], user_input: str) -> Union[FinalAnswer, Tuple[Thought, Action]]:
         """
@@ -171,7 +113,7 @@ class ReActPlanner(AbstractPlanner):
         # ---------------------------------------------------------------------
         # Step 3: Format the prompt using the master template
         # ---------------------------------------------------------------------
-        prompt = REACT_PROMPT_TEMPLATE.format(
+        prompt = self.prompt_template.format(
             tool_descriptions=tool_descriptions,
             history="\n".join(formatted_history),
             user_input=user_input
@@ -315,5 +257,105 @@ class ReActPlanner(AbstractPlanner):
             print(f"⚠️ LLM said:\n{response_text}\n")
             return FinalAnswer(text=response_text.strip())
 
+
+# --- New, Simpler Planner for Less Capable Models ---
+
+class SimpleReActPlanner(AbstractPlanner):
+    """
+    A simplified ReAct planner that uses a key-value prompt format.
+    This is more reliable for smaller or less capable language models that
+    often struggle with generating strict, valid JSON.
+    """
+    def __init__(self, llm: AbstractChatModel, 
+                tool_registry: AbstractToolRegistry, 
+                prompt_template: str = None):
+        self.llm = llm
+        self.tool_registry = tool_registry
+        self.prompt_template = prompt_template or get_prompt_template("simple_kv")
+
+        # Ensure final_answer is present
+        if "final_answer" not in self.tool_registry.get_all_tools():
+            class FinalAnswerTool:
+                name = "final_answer"
+                description = "Use this to return your final answer to the user and stop reasoning."
+
+                def __call__(self, input_text: str) -> str:
+                    return input_text
+
+            self.tool_registry.register_tool(FinalAnswerTool())
+
+
+    def plan(self, history: List[Message], user_input: str) -> Union[FinalAnswer, Tuple[Thought, Action]]:
+        """
+        Builds the prompt and calls the LLM to produce the next step in reasoning.
+        Uses explicit "Thought", "Action", and "Observation" formatting for small models.
+        """
+        # Step 1: Tool descriptions
+        tool_descriptions = "\n".join(
+            [f"- {name}: {tool.description}" for name, tool in self.tool_registry.get_all_tools().items()]
+        )
+
+        # Step 2: Build prompt-friendly history
+        formatted_history = []
+        for msg in history:
+            if msg.role == "user":
+                formatted_history.append(f"User: {msg.content}")
+            elif msg.role == "assistant":
+                formatted_history.append(f"Thought: {msg.content}")
+            elif msg.role == "tool":
+                formatted_history.append(f"Observation: {msg.content}")
+
+        # Step 3: Fill in the prompt template
+        prompt = self.prompt_template.format(
+            tool_descriptions=tool_descriptions,
+            history="\n".join(formatted_history),
+            user_input=user_input
+        )
+
+        # Step 4: Call the model (HF-compatible format)
+        response_text = self.llm.chat([Message(role="system", content=prompt)], temperature=0.3)
+
+        # Step 5: Log and parse
+        print(f"\n🔍 Raw LLM Response:\n{response_text}\n")
+        return self._parse_simplified_response(response_text)
+
+
+    async def aplan(self, history: List[Message], user_input: str) -> Union[FinalAnswer, Tuple[Thought, Action]]:
+        """Asynchronously generates the next thought and action."""
+        return self.plan(history, user_input)
+
+    def _parse_simplified_response(self, response_text: str) -> Union[FinalAnswer, Tuple[Thought, Action]]:
+        """
+        Parses the most recent valid Thought + Action pair from the response.
+        Handles multiple Action blocks if the model fails to alternate.
+        """
+        try:
+            # Match all Thought + Action blocks in sequence
+            matches = re.findall(
+                r"Thought:\s*(.*?)\nAction:\s*tool_name:\s*(.*?)\s*\ntool_input:\s*(.*?)(?=\nThought:|\Z)",
+                response_text,
+                re.DOTALL,
+            )
+
+            if not matches:
+                return FinalAnswer(text=response_text)
+
+            # Use the LAST match (most recent decision)
+            last_thought, tool_name, tool_input = matches[-1]
+
+            if not tool_name or not tool_input:
+                return FinalAnswer(text=response_text)
+
+            if tool_name.lower().strip() == "final_answer":
+                return FinalAnswer(text=tool_input.strip())
+            else:
+                return Thought(text=last_thought.strip()), Action(
+                    tool_name=tool_name.strip(),
+                    tool_input=tool_input.strip()
+                )
+
+        except Exception as e:
+            print(f"Could not parse ReAct response: {e}")
+            return FinalAnswer(text=response_text)
 
 

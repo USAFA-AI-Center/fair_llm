@@ -20,14 +20,17 @@ collaboration, see `demo_advanced_calculator_calculus.py`.
 from fairlib import (
     settings,
     OpenAIAdapter,
+    HuggingFaceAdapter,
     ToolRegistry,
     SafeCalculatorTool,
     ToolExecutor,
     WorkingMemory,
     ReActPlanner,
-    SimpleAgent
+    SimpleAgent, 
+    SimpleReActPlanner
 )
 
+from modules.mal import huggingface_adapter
 
 async def main():
     """
@@ -40,10 +43,13 @@ async def main():
 
     # a) The "Brain": The Language Model
     # We use our settings file to configure the LLM adapter.
+
     llm = OpenAIAdapter(
         api_key=settings.api_keys.openai_api_key,
         model_name=settings.models["openai_gpt4"].model_name
     )
+
+    #llm = HuggingFaceAdapter("llama3-70b")
 
     # b) The "Toolbelt": The Tool Registry and Tools
     # The registry holds all the tools the agent can use.
@@ -52,6 +58,7 @@ async def main():
     # We create an instance of our safe calculator and register it.
     calculator_tool = SafeCalculatorTool()
     tool_registry.register_tool(calculator_tool)
+    
     print(f"Agent's tools: {[tool.name for tool in tool_registry.get_all_tools().values()]}")
 
     # c) The "Hands": The Tool Executor
@@ -65,7 +72,13 @@ async def main():
     # e) The "Mind": The Planner
     # The ReActPlanner is responsible for the agent's reasoning process. It takes
     # the user's request and the conversation history and decides what to do next.
+    
+    # For use with the more complex lanuage models
     planner = ReActPlanner(llm, tool_registry)
+    
+    # For use with simple, local models
+    #planner = SimpleReActPlanner(llm, tool_registry)
+
 
     # --- Step 3: Create the Agent ---
     # Now we assemble all the pieces into a complete agent. The SimpleAgent
@@ -92,7 +105,7 @@ async def main():
             # This is the main call. The agent takes the input and runs its
             # entire Reason-Act loop to come up with a response.
             agent_response = await agent.arun(user_input)
-            
+            print(f"LLM Raw Output:\n{agent_response}")
             print(f"🤖 Agent: {agent_response}")
 
         except KeyboardInterrupt:

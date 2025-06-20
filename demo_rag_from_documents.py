@@ -169,6 +169,7 @@ async def main():
     logger.info("\n--- Starting Interaction with RAG Agent ---")
     questions = [
         "What are the core principles of the FAIR-LLM framework?",
+        "What's the biggest advantage that comes from using this framework for a profession looking to build his/her AI engineering skills?",
         "What is the Model Abstraction Layer (MAL) and why is it important?",
         "How does the framework handle multi-agent collaboration?"
     ]

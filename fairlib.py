@@ -63,7 +63,6 @@ from typing import TYPE_CHECKING
 # to nearly every agentic process and have no heavy dependencies.
 from core.config import settings
 from core.types import Document
-from modules.agent.simple_agent import SimpleAgent
 from core.message import Message, Thought, Action, Observation, FinalAnswer
 
 # --- Lazy Loading Configuration ---
@@ -71,9 +70,11 @@ from core.message import Message, Thought, Action, Observation, FinalAnswer
 # Any component listed here will only be loaded into memory the first time
 # it is imported from `fairlib`.
 _LAZY_LOAD_MAP = {
+    
     # Core Data Types (less common or more specialized)
     "FinalGrade": "core.types",
     "GradingCriterion": "core.types",
+    
     # Core Interfaces
     "AbstractEmbedder": "core.interfaces.embedder",
     "AbstractChatModel": "core.interfaces.llm",
@@ -83,12 +84,19 @@ _LAZY_LOAD_MAP = {
     "AbstractPerception": "core.interfaces.perception",
     "AbstractSecurityManager": "core.interfaces.security",
     "AbstractTool": "core.interfaces.tools",
+    
     # Agent Primitives & Orchestrators
     "SimpleAgent": "modules.agent.simple_agent",
     "HierarchicalAgentRunner": "modules.agent.multi_agent_runner",
+    
     # Planners
     "ReActPlanner": "modules.planning.react_planner",
+    "SimpleReActPlanner": "modules.planning.react_planner",
     "ManagerPlanner": "modules.agent.multi_agent_runner",
+    
+    # Prompt Templates
+    "get_prompt_template": "modules.planning.prompt_templates",
+    
     # Memory & RAG Components
     "WorkingMemory": "modules.memory.base",
     "LongTermMemory": "modules.memory.base",
@@ -96,23 +104,28 @@ _LAZY_LOAD_MAP = {
     "SentenceTransformerEmbedder": "modules.memory.embedder",
     "DummyEmbedder": "modules.memory.embedder",
     "SimpleRetriever": "modules.memory.retriever",
+    
     # Model Adapters (MAL)
     "OpenAIAdapter": "modules.mal.openai_adapter",
     "AnthropicAdapter": "modules.mal.anthropic_adapter",
     "OllamaAdapter": "modules.mal.local_llama_adapter",
     "HuggingFaceAdapter": "modules.mal.huggingface_adapter",
+    
     # Tool Components
     "ToolRegistry": "modules.action.tools.registry",
     "ToolExecutor": "modules.action.executor",
+    
     # Built-in Tools
     "SafeCalculatorTool": "modules.action.tools.builtin_tools.safe_calculator",
     "WebSearcherTool": "modules.action.tools.builtin_tools.web_searcher",
     "WeatherTool": "modules.action.tools.builtin_tools.weather",
+    
     # Autograder Tools
     "KnowledgeBaseQueryTool": "modules.action.tools.knowledge_tool",
     "GradeEssayFromRubricTool": "modules.action.tools.grading_tool",
     "GradeCodeFromRubricTool": "modules.action.tools.grading_tool",
     "CodeExecutionTool": "modules.action.tools.code_execution_tool",
+    
     # Perception & Security
     "TextParser": "modules.perception.text_parser",
     "BasicSecurityManager": "modules.security.basic_security_manager",
@@ -150,38 +163,48 @@ if TYPE_CHECKING:
     from core.interfaces.perception import AbstractPerception
     from core.interfaces.security import AbstractSecurityManager
     from core.interfaces.tools import AbstractTool
+    
     # Agent Primitives & Orchestrators
     from modules.agent.multi_agent_runner import HierarchicalAgentRunner
     from modules.agent.simple_agent import SimpleAgent
+    
     # Planners
     from modules.agent.multi_agent_runner import ManagerPlanner
-    from modules.planning.react_planner import ReActPlanner
+    from modules.planning.react_planner import ReActPlanner, SimpleReActPlanner
+    
+    # Prompt Templates
+    from modules.planning.prompt_templates import get_prompt_template
+    
     # Memory & RAG Components
     from modules.memory.base import LongTermMemory, WorkingMemory
     from modules.memory.embedder import DummyEmbedder, SentenceTransformerEmbedder
     from modules.memory.retriever import SimpleRetriever
     from modules.memory.vector_store import ChromaDBVectorStore
+    
     # Model Adapters (MAL)
     from modules.mal.anthropic_adapter import AnthropicAdapter
     from modules.mal.huggingface_adapter import HuggingFaceAdapter
     from modules.mal.local_llama_adapter import OllamaAdapter
     from modules.mal.openai_adapter import OpenAIAdapter
+    
     # Tool Components
     from modules.action.executor import ToolExecutor
     from modules.action.tools.registry import ToolRegistry
+    
     # Built-in Tools
     from modules.action.tools.builtin_tools.safe_calculator import SafeCalculatorTool
     from modules.action.tools.builtin_tools.weather import WeatherTool
     from modules.action.tools.builtin_tools.web_searcher import WebSearcherTool
+    
     # Autograder Tools
     from modules.action.tools.code_execution_tool import CodeExecutionTool
     from modules.action.tools.grading_tool import (GradeCodeFromRubricTool,
                                                     GradeEssayFromRubricTool)
     from modules.action.tools.knowledge_tool import KnowledgeBaseQueryTool
+    
     # Perception & Security
     from modules.perception.text_parser import TextParser
     from modules.security.basic_security_manager import BasicSecurityManager
-
 
 # --- Runtime Lazy Loading Mechanism ---
 

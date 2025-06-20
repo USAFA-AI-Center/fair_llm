@@ -128,3 +128,9 @@ class AbstractChatModel(abc.ABC):
             return {"function_calling": True, "tool_calling": False}
         """
         ...
+
+        # --- The `chat` method can now be a simple wrapper around `invoke` ---
+    def chat(self, messages: List[Message], temperature: float = 0.7) -> str:
+        """A simplified chat method for convenience, consistent with our demos."""
+        response_message = self.invoke(messages, temperature=temperature)
+        return response_message.content

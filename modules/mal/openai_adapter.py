@@ -104,9 +104,3 @@ class OpenAIAdapter(AbstractChatModel):
             "max_context_window": 128000, # Example for gpt-4-turbo
         }
 
-    # --- The `chat` method can now be a simple wrapper around `invoke` ---
-    def chat(self, messages: List[Message], temperature: float = 0.7) -> str:
-        """A simplified chat method for convenience, consistent with our demos."""
-        response_message = self.invoke(messages, temperature=temperature)
-        return response_message.content
-
