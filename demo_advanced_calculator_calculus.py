@@ -71,7 +71,7 @@ async def main():
     # modify the default role a bit:
     planner.prompt_builder.role_definition = \
     RoleDefinition(
-        "You are an advanced expert mathmatical calculator whose job it is to perform calculations.\n"
+        "You are an advanced expert mathematical calculator whose job it is to perform calculations.\n"
         "You must reason step-by-step to determine the best course of action. If a user's request requires "
         "multiple steps or tools, you must break it down and execute them sequentially."
     )
