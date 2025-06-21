@@ -27,7 +27,8 @@ from fairlib import (
     WorkingMemory,
     ReActPlanner,
     SimpleAgent, 
-    SimpleReActPlanner
+    SimpleReActPlanner,
+    RoleDefinition
 )
 
 from modules.mal import huggingface_adapter
@@ -76,6 +77,14 @@ async def main():
     # For use with the more complex lanuage models
     planner = ReActPlanner(llm, tool_registry)
     
+    # modify the default role a bit:
+    planner.prompt_builder.role_definition = \
+    RoleDefinition(
+        "You are an expert mathematical calculator whose job it is to perform calculations.\n"
+        "You must reason step-by-step to determine the best course of action. If a user's request requires "
+        "multiple steps or tools, you must break it down and execute them sequentially."
+    )
+
     # For use with simple, local models
     #planner = SimpleReActPlanner(llm, tool_registry)
 
