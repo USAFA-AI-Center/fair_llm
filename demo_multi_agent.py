@@ -46,7 +46,9 @@ def create_agent(llm, tools, role_description):
     executor = ToolExecutor(tool_registry)
     memory = WorkingMemory()
     
-    agent = SimpleAgent(llm, planner, executor, memory)
+    # create a stateless agent
+    agent = SimpleAgent(llm, planner, executor, memory, stateless=True)
+
     # This custom attribute helps the manager understand the worker's purpose.
     agent.role_description = role_description
     return agent
@@ -70,6 +72,7 @@ async def main():
     # ReAct agent but is given a very specific role and a limited set of tools.
 
     print("Building the agent team...")
+    
     # The Researcher: Its only tool is the WebSearcher. Its role is clearly defined.
     researcher = create_agent(
         llm,

@@ -34,6 +34,7 @@ and reliable solutions for complex problems.
 
 import json
 import logging
+import re
 from typing import Dict, List, Any, Union, Tuple
 
 # --- Core Framework Imports ---
@@ -54,6 +55,8 @@ from core.prompts import (
 
 logger = logging.getLogger(__name__)
 
+
+# In modules/agent/multi_agent_runner.py
 
 def _create_default_manager_prompt_builder() -> PromptBuilder:
     """
@@ -80,10 +83,19 @@ def _create_default_manager_prompt_builder() -> PromptBuilder:
         ),
         FormatInstruction(
             "2. Provide the final answer: {\"tool_name\": \"final_answer\", \"tool_input\": \"The complete, synthesized answer for the user.\"}"
+        ),
+        # --- THE FIX: Add a new, dedicated rules section for the manager ---
+        FormatInstruction(
+            "# --- CRITICAL MANAGER RULES ---\n"
+            "1. Your ONLY job is to delegate tasks to workers or provide a final answer once all sub-tasks are complete.\n"
+            "2. After you delegate a task, you will receive an 'Observation' with the result from the worker.\n"
+            "3. You MUST analyze this new 'Observation' to decide the next step. DO NOT get confused by the empty 'Current Request' on subsequent turns. Your context comes from the 'Observation'.\n"
+            "4. If the first sub-task is done, immediately delegate the next sub-task based on the information you just received.\n"
+            "5. Once all necessary information has been gathered from workers, synthesize it into a single, complete response and use the 'final_answer' tool."
         )
     ])
 
-    # Add a clear example of the expected workflow
+    # The example workflow is still excellent and does not need to change.
     builder.examples.append(
         Example(
             "# User Request: Find the current price of gold and calculate how much 10 ounces would cost.\n\n"
@@ -110,7 +122,9 @@ class ManagerPlanner(AbstractPlanner):
     to generate the correct "delegate" or "final_answer" action for the
     HierarchicalAgentRunner to process.
     """
-    def __init__(self, llm: AbstractChatModel, workers: Dict[str, BaseAgent], prompt_builder: PromptBuilder = None):
+    def __init__(self, llm: AbstractChatModel,
+                workers: Dict[str, BaseAgent], 
+                prompt_builder: PromptBuilder = None):
         """
         Initializes the ManagerPlanner.
         
@@ -131,15 +145,11 @@ class ManagerPlanner(AbstractPlanner):
         Generates the manager's next thought and action by building a prompt and
         querying the LLM.
         """
-        # Clone the base builder to create a specific prompt for this run.
         local_builder = self.prompt_builder.clone()
-
-        # Populate dynamic information for this specific request.
         local_builder.add_worker_dict(self.workers)
         local_builder.history = History(history)
         local_builder.user_request = UserRequest(user_input)
         
-        # Build the final prompt string and get the LLM's response.
         prompt = local_builder.build()
         response_text = self.llm.chat([Message(role="system", content=prompt)])
         
@@ -152,34 +162,40 @@ class ManagerPlanner(AbstractPlanner):
     def _parse_response(self, response_text: str) -> Union[FinalAnswer, Tuple[Thought, Action]]:
         """
         Parses the LLM's raw text output into structured data objects.
-        This method is designed to be robust to common LLM formatting errors.
+        This method uses a robust regex-based approach to handle common
+        LLM formatting variations, such as including markdown.
         """
         try:
-            # Isolate the thought and action parts of the response.
-            thought_text = response_text.split("Action:")[0].replace("Thought:", "").strip()
-            action_json_str = response_text.split("Action:")[1].strip()
+            text = response_text.strip()
             
-            # Parse the action from a JSON string to a Python dictionary.
+            # This regex finds the JSON block reliably, even with markdown.
+            json_match = re.search(r'\{.*\}', text, re.DOTALL)
+            if not json_match:
+                raise ValueError("No valid JSON object found in the response.")
+
+            action_json_str = json_match.group(0)
+
+            # Extract the thought text, which is everything before the JSON block.
+            thought_text = text.split(action_json_str)[0]
+            thought_text = re.sub(r'\*?\s*Thought\s*\*?:\s*', '', thought_text, flags=re.IGNORECASE).strip()
+
             action_data = json.loads(action_json_str)
             
-            # Safely extract tool_name and tool_input.
             tool_name = action_data.get("tool_name")
             tool_input = action_data.get("tool_input")
 
             if not tool_name or tool_input is None:
                 raise KeyError("Parsed action JSON is missing 'tool_name' or 'tool_input'.")
 
-            thought = Thought(text=thought_text)
+            thought = Thought(text=thought_text if thought_text else f"Decided to delegate to: {tool_input.get('worker_name', 'a worker')}")
             
             if tool_name == "final_answer":
                 return FinalAnswer(text=str(tool_input))
             
-            # For any other action, return the Thought and Action pair.
             return thought, Action(tool_name=tool_name, tool_input=tool_input)
 
-        except (json.JSONDecodeError, KeyError, IndexError) as e:
-            # Fallback for any parsing error. This prevents the entire system
-            # from crashing if the LLM produces a malformed response.
+        except (json.JSONDecodeError, KeyError, ValueError) as e:
+            # Fallback for any parsing error.
             logger.warning(
                 f"ManagerPlanner could not parse response due to '{e}'. Treating as Final Answer. Response: '{response_text}'"
             )
@@ -209,6 +225,7 @@ class HierarchicalAgentRunner:
         self.workers = workers
         self.max_steps = max_steps
         
+
     async def arun(self, user_input: str) -> str:
         """
         Runs the hierarchical multi-agent workflow from start to finish.
@@ -217,72 +234,55 @@ class HierarchicalAgentRunner:
         logger.info(f"\n--- Running Hierarchical Team for Request: '{user_input}' ---")
         self.manager.memory.add_message(Message(role="user", content=user_input))
         
-        # This holds the user's initial request for the first loop, then is cleared.
-        # This is a critical fix to prevent the manager from getting stuck
-        # re-evaluating the same initial input on every loop.
         current_request = user_input
 
-        # The main orchestration loop.
+        # The main orchestration loop for the manager.
         for i in range(self.max_steps):
             logger.info(f"\n--- Manager Turn {i+1}/{self.max_steps} ---")
             
-            # 1. MANAGER PLANS: The manager analyzes the full history and current
-            #    request to decide the next step.
+            # 1. MANAGER PLANS based on the full history.
             plan_result = await self.manager.planner.aplan(self.manager.memory.get_history(), current_request)
 
-            # If the manager provides a final answer, the job is done.
+            # 2. CHECK FOR FINAL ANSWER FROM MANAGER. This is the only valid exit point.
             if isinstance(plan_result, FinalAnswer):
-                logger.info(f"Manager Thought: {plan_result.text}")
-                logger.info("Manager Action: Final Answer. Workflow complete.")
+                logger.info(f"Manager has concluded the task with a final answer.")
                 return plan_result.text
 
-            # The planner returns a thought and an action (delegation).
+            # If not a final answer, it must be a Thought and an Action.
             thought, action = plan_result
             self.manager.memory.add_message(Message(role="assistant", content=thought.text))
             logger.info(f"Manager Thought: {thought.text}")
 
-            # 2. MANAGER ACTS: The only valid action for the manager is 'delegate'.
+            # 3. MANAGER DELEGATES.
             if action.tool_name == "delegate":
-                # Robustly extract worker and task from the action's input.
-                if not isinstance(action.tool_input, dict):
-                    error_msg = f"Error: Manager's delegate input was not a valid dictionary. Input: {action.tool_input}"
-                    logger.error(error_msg)
-                    self.manager.memory.add_message(Message(role="tool", content=error_msg, name="delegate"))
-                    continue
-
                 worker_name = action.tool_input.get("worker_name")
                 task = action.tool_input.get("task")
                 
-                # Check if the requested worker and task are valid.
                 if worker_name in self.workers and task:
                     logger.info(f"Manager Action: Delegating task to '{worker_name}': '{task}'")
                     
-                    # 3. WORKER EXECUTES: The selected worker runs its own internal
-                    #    ReAct loop to complete the sub-task.
+                    # 4. WORKER EXECUTES its own full loop to complete the sub-task.
                     worker = self.workers[worker_name]
                     worker_result = await worker.arun(task)
                     
-                    # 4. OBSERVATION: The worker's result is passed back to the
-                    #    manager's memory as an observation to inform its next step.
+                    # 5. CREATE OBSERVATION for the manager with the worker's result.
                     observation = f"Result from {worker_name}: {worker_result}"
-                    logger.info(f"Observation: {observation}")
+                    logger.info(f"Observation for Manager: {observation}")
                     self.manager.memory.add_message(Message(role="tool", content=observation, name="delegate"))
                 else:
-                    # Handle cases where the manager hallucinates a worker or provides an invalid task.
-                    error_msg = f"Error: Manager delegation failed. Worker '{worker_name}' not found or task not specified. Available workers: {list(self.workers.keys())}"
+                    # Handle cases where the manager hallucinates a worker.
+                    error_msg = f"Error: Manager tried to delegate to a non-existent worker '{worker_name}'."
                     logger.error(error_msg)
                     self.manager.memory.add_message(Message(role="tool", content=error_msg, name="delegate"))
             else:
-                # Handle cases where the manager tries to do something other than delegate.
-                error_msg = f"Error: Manager attempted an invalid action '{action.tool_name}'. Only 'delegate' or 'final_answer' is allowed."
+                # Handle cases where the manager tries an invalid action.
+                error_msg = f"Error: Manager attempted an invalid action '{action.tool_name}'. Only 'delegate' is allowed."
                 logger.error(error_msg)
                 self.manager.memory.add_message(Message(role="tool", content=error_msg, name="delegate"))
             
-            # CRITICAL FIX: Clear the request after the first turn. On subsequent loops,
-            # the manager's `user_input` will be empty, forcing it to react to the
-            # latest observation from the worker agents.
+            # After the first turn, the manager reacts to observations, not the initial request.
             current_request = ""
 
-        # If the loop finishes without a FinalAnswer, it means the agent has timed out.
+        # If the loop finishes, the manager has timed out.
         logger.warning("Agent team stopped after reaching max steps.")
-        return "Team could not complete the request in the maximum number of steps."
+        return "The team could not complete the request in the maximum number of steps."

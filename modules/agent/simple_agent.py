@@ -44,7 +44,8 @@ class SimpleAgent(BaseAgent):
         planner: AbstractPlanner,
         tool_executor: AbstractToolExecutor,
         memory: AbstractMemory,
-        max_steps: int = 10
+        max_steps: int = 10,
+        stateless: bool = False 
     ):
         """
         Initializes the SimpleAgent.
@@ -66,6 +67,7 @@ class SimpleAgent(BaseAgent):
         self.tool_executor = tool_executor
         self.memory = memory
         self.max_steps = max_steps
+        self.stateless = stateless 
         # This custom attribute can be set to give role-specific context,
         # which is especially useful in multi-agent scenarios.
         self.role_description: str = "A helpful AI assistant."
@@ -91,6 +93,11 @@ class SimpleAgent(BaseAgent):
         Returns:
             The agent's final response as a string.
         """
+
+        # --- Conditionally clear memory for stateless agent ---
+        if self.stateless:
+            self.memory.clear()
+
         # Add the initial user message to the agent's working memory. This provides
         # the starting context for the reasoning loop.
         self.memory.add_message(Message(role="user", content=user_input))

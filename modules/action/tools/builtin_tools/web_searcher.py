@@ -16,11 +16,20 @@ class WebSearcherTool(AbstractTool):
         """
         Simulates a web search. In a real implementation, this would
         make an API call to a search engine.
+
+        This method should return only the raw result of the search, not
+        any conversational prefixes like 'Observation:'.
         """
         print(f"--- SIMULATING WEB SEARCH FOR: '{query}' ---")
-        if "weather" in query.lower():
-            return f"Observation: The weather in {query.split('in')[-1].strip()} is 75°F and sunny."
-        if "bitcoin" in query.lower():
-            return "Observation: According to top search results, the current price of Bitcoin is $65,000 USD."
+        query_lower = query.lower()
+
+        if "weather" in query_lower:
+            # Just return the factual information.
+            return f"The weather in {query.split('in')[-1].strip()} is 75°F and sunny."
         
-        return f"Observation: Web search for '{query}' did not yield a definitive answer. Try a more specific query."
+        if "bitcoin" in query_lower:
+            # Just return the factual information.
+            return "According to top search results, the current price of Bitcoin is $65,000 USD."
+        
+        # The tool should report what it found, or that it found nothing.
+        return f"Web search for '{query}' did not yield a definitive answer. Try a more specific query."
