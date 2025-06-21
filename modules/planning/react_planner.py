@@ -90,8 +90,10 @@ def _create_default_json_builder() -> PromptBuilder:
     builder.format_instructions.append(
         FormatInstruction(
             "# --- CRITICAL REASONING RULES ---\n"
-            "1. If the latest 'Observation' in the history contains the complete information needed to answer the user's request, you MUST use the 'final_answer' tool and echo back the completed information in the Observation.\n"
-            "2. If the user's request has multiple parts (e.g., 'do X and then do Y'), complete the first part, get the observation, and then begin the second part in your next thought."
+            "1. Your primary goal is to answer the user's last request. Analyze the 'Conversation History' to understand the context.\n"
+            "2. After a tool is used, the result is added to the history as an 'Observation'. You MUST look at the most recent 'Observation' to decide your next step.\n"
+            "3. **IF THE LATEST OBSERVATION CONTAINS THE ANSWER** to the user's request, your ONLY valid next action is to use the 'final_answer' tool. Do not ask for another request. Do not try to use another tool. Formulate the final answer based on the observation.\n"
+            "4. If the request has multiple parts (e.g., 'do X and then do Y'), complete the first part, get the observation, and then begin the second part in your next thought."
         )
     )
     builder.format_instructions.append(

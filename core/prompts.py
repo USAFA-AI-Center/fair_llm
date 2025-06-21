@@ -96,10 +96,29 @@ class History(PromptItem):
     """Renders the conversation history from a list of Message objects."""
     def __init__(self, history: List[Message]):
         self.history = history
+
     def render(self) -> str:
+        """
+        Renders the history, intelligently formatting tool messages as 'Observation'
+        to match the pattern expected by the ReAct prompt examples. 
+        TODO: this is "kind of" a fudge to be dealt with at another time
+        """
         if not self.history:
             return "No history yet."
-        return "\n".join([f"{msg.role}: {msg.content}" for msg in self.history])
+
+        rendered_parts = []
+        for msg in self.history:
+            # This is the key change: map the 'tool' role to the 'Observation:' prefix.
+            # This ensures the actual history perfectly matches the few-shot examples.
+            if msg.role == "tool":
+                prefix = "Observation"
+            else:
+                prefix = msg.role
+
+            rendered_parts.append(f"{prefix}: {msg.content}")
+
+        return "\n".join(rendered_parts)
+    
 
 class UserRequest(PromptItem):
     """Renders the user's current, specific request."""
