@@ -1,4 +1,3 @@
-
 # modules/mal/huggingface_adapter.py
 
 """
@@ -15,9 +14,12 @@ This module also includes:
 - Proper prompt formatting for chat models (with fallback)
 """
 
+# Note: huggingface read token: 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
+
 import asyncio
 import sys
 import argparse
+import os
 from typing import List, Dict, Any, AsyncIterator, Iterator, Optional
 
 # Import critical dependencies, detect install state
@@ -41,6 +43,9 @@ except ImportError:
 
 from core.interfaces.llm import AbstractChatModel
 from core.message import Message
+
+
+TOKEN = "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"
 
 # Optional aliases for popular models
 MODEL_REGISTRY = {
@@ -66,7 +71,7 @@ MODEL_REGISTRY = {
     "llama2-7b": "meta-llama/Llama-2-7b-chat-hf",
     "llama2-13b": "meta-llama/Llama-2-13b-chat-hf",
     "llama3-8b": "meta-llama/Meta-Llama-3-8B-Instruct",
-    "llama3-70b": "meta-llama/Meta-Llama-3-70B-Instruct",
+    "llama3-70b": "meta-llama/Llama-3.3-70B-Instruct",
 
     # --- Zephyr / RedPajama / DeepSeek ---
     "zephyr": "HuggingFaceH4/zephyr-7b-beta",
@@ -94,11 +99,17 @@ class HuggingFaceAdapter(AbstractChatModel):
     - Compatible with FAIR-LLM agent interface.
     """
 
-    def __init__(self, model_name: str = "dolphin3-llama32-3b", quantized: bool = False, stream: bool = False, **kwargs):
+    def __init__(self, model_name: str = "dolphin3-llama32-3b", 
+                 quantized: bool = False, stream: bool = False, 
+                 auth_token: Optional[str] = None, **kwargs):
+        
         # Use alias if defined
         self.model_name = MODEL_REGISTRY.get(model_name.lower(), model_name)
         self.verbose = kwargs.pop("verbose", True)
         self.enable_streaming = stream
+        
+        # Use the provided token or fall back to the environment variable
+        self.auth_token = auth_token or os.getenv("HUGGING_FACE_HUB_TOKEN")
 
         if not TORCH_INSTALLED or not TRANSFORMERS_INSTALLED:
             raise ImportError("This adapter requires both 'torch' and 'transformers' libraries.")
@@ -106,8 +117,11 @@ class HuggingFaceAdapter(AbstractChatModel):
         if self.verbose:
             print(f"🔧 Loading HuggingFace model: {self.model_name} (quantized={quantized}, stream={stream})")
 
+        # Create a dictionary for loading arguments to pass the token
+        loading_args = {"token": self.auth_token} if self.auth_token else {}
+
         # Load tokenizer
-        self.tokenizer = AutoTokenizer.from_pretrained(self.model_name)
+        self.tokenizer = AutoTokenizer.from_pretrained(self.model_name, **loading_args)
 
         # Default device and precision
         torch_dtype = kwargs.pop("torch_dtype", torch.float16)
@@ -117,11 +131,17 @@ class HuggingFaceAdapter(AbstractChatModel):
         if quantized:
             quant_config = BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_compute_dtype=torch_dtype)
             self.model = AutoModelForCausalLM.from_pretrained(
-                self.model_name, device_map=device_map, quantization_config=quant_config
+                self.model_name,
+                device_map=device_map,
+                quantization_config=quant_config,
+                **loading_args
             )
         else:
             self.model = AutoModelForCausalLM.from_pretrained(
-                self.model_name, torch_dtype=torch_dtype, device_map=device_map
+                self.model_name,
+                torch_dtype=torch_dtype,
+                device_map=device_map,
+                **loading_args
             )
 
         # Default generation settings
@@ -134,7 +154,7 @@ class HuggingFaceAdapter(AbstractChatModel):
 
         # Optional: use a streamer for real-time output
         if self.enable_streaming:
-            self.streamer = TextStreamer(self.tokenizer)
+            self.streamer = TextStreamer(self.tokenizer, skip_prompt=True)
             self.default_gen_kwargs["streamer"] = self.streamer
         else:
             self.streamer = None
@@ -164,13 +184,16 @@ class HuggingFaceAdapter(AbstractChatModel):
         """
         if not self.enable_streaming or not self.streamer:
             raise NotImplementedError("Streaming not enabled for this instance")
-        self.invoke(messages, **kwargs)
-        yield Message(role="assistant", content="[streamed output above]")
+        # The invoke method now handles streaming via the TextStreamer
+        full_response = self.invoke(messages, **kwargs)
+        yield full_response
 
     async def astream(self, messages: List[Message], **kwargs) -> AsyncIterator[Message]:
         """
         Async streaming fallback (same as ainvoke).
         """
+        if not self.enable_streaming:
+            raise NotImplementedError("Streaming not enabled for this instance")
         result = await self.ainvoke(messages, **kwargs)
         yield result
 
@@ -181,7 +204,7 @@ class HuggingFaceAdapter(AbstractChatModel):
         try:
             chat_history = [msg.to_dict() for msg in messages]
             return self.tokenizer.apply_chat_template(chat_history, tokenize=False, add_generation_prompt=True)
-        except AttributeError:
+        except Exception:
             return "\n".join(f"{msg.role}: {msg.content}" for msg in messages)
 
     def get_model_capabilities(self) -> Dict[str, Any]:
@@ -197,27 +220,48 @@ def run_cli():
     Simple command-line interface to interact with a local LLM using the adapter.
     """
     parser = argparse.ArgumentParser(description="Run HuggingFace LLM in CLI")
-    parser.add_argument("--model", type=str, default="mistral", help="Model name or alias")
+    parser.add_argument("--model", type=str, default="mistral-7b", help="Model name or alias")
     parser.add_argument("--quant", action="store_true", help="Use quantized (4-bit) model")
     parser.add_argument("--stream", action="store_true", help="Enable streaming output")
+    # Add the token argument to the CLI
+    parser.add_argument("--token", type=str, default=None, help="Hugging Face Hub authentication token.")
     args = parser.parse_args()
 
     print(f"🤖 Using model: {args.model} (quantized={args.quant})")
-    adapter = HuggingFaceAdapter(model_name=args.model, quantized=args.quant, stream=args.stream)
+    # Pass the token from the CLI to the adapter
+    adapter = HuggingFaceAdapter(
+        model_name=args.model,
+        quantized=args.quant,
+        stream=args.stream,
+        auth_token=args.token
+    )
 
     print("\nType 'exit' to quit.\n")
-    loop = asyncio.get_event_loop()
-
-    try:
-        while True:
+    
+    # Maintain conversation history for the session
+    history = []
+    while True:
+        try:
             user_input = input("You: ")
             if user_input.lower() in ["exit", "quit"]:
                 break
-            user_message = Message(role="user", content=user_input)
-            response = loop.run_until_complete(adapter.ainvoke([user_message]))
-            print(f"Assistant: {response.content}\n")
-    except KeyboardInterrupt:
-        print("\n👋 Exiting...")
+            
+            history.append(Message(role="user", content=user_input))
+            
+            # Use invoke for both streaming and non-streaming now
+            response = adapter.invoke(history)
+            
+            # For non-streaming, print the response. The streamer prints automatically.
+            if not args.stream:
+                 print(f"Assistant: {response.content}\n")
+
+            history.append(response)
+
+        except KeyboardInterrupt:
+            print("\n👋 Exiting...")
+            break
+        except Exception as e:
+            print(f"\n❌ An unexpected error occurred: {e}", file=sys.stderr)
 
 if __name__ == "__main__":
     run_cli()
