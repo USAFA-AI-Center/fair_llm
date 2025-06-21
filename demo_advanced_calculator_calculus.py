@@ -22,7 +22,8 @@ from fairlib import (
     WorkingMemory,
     ReActPlanner,
     SimpleAgent,
-    SafeCalculatorTool
+    SafeCalculatorTool,
+    RoleDefinition
 )
 
 # --- Step 2: Import the additiojnal tools we want this agent to use ---
@@ -66,6 +67,14 @@ async def main():
 
     # === (e) Mind: Reasoning Engine ===
     planner = ReActPlanner(llm, tool_registry)
+    
+    # modify the default role a bit:
+    planner.prompt_builder.role_definition = \
+    RoleDefinition(
+        "You are an advanced expert mathmatical calculator whose job it is to perform calculations.\n"
+        "You must reason step-by-step to determine the best course of action. If a user's request requires "
+        "multiple steps or tools, you must break it down and execute them sequentially."
+    )
 
     # === (f) Assemble the Agent ===
     agent = SimpleAgent(

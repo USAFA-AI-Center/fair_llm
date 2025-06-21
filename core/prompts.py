@@ -11,100 +11,264 @@ composable and maintainable approach, treating prompt engineering as a core part
 of the application's architecture.
 
 **Key Components:**
-- **`PromptComponent`:** An abstract base class for any distinct part of a prompt
-  (e.g., role definition, tool instructions, examples). Each component knows how
-  to render itself as a string.
+- **PromptItem:** An abstract base class for any granular part of a prompt.
+  Subclasses can be sorted and manipulated in lists.
 
-- **`PromptBuilder`:** A class that assembles a list of `PromptComponent` objects
-  into a final, complete prompt string. This allows for dynamic and flexible
-  construction of prompts tailored to specific agents or tasks.
+- **PromptBuilder:** A flexible container for assembling PromptItem objects
+  into a final prompt string. Its component lists (e.g., `tool_instructions`)
+  are public attributes, allowing for direct access and manipulation.
 """
 from abc import ABC, abstractmethod
-from typing import List, Dict, Any
-from core.base_agent import BaseAgent
-from core.interfaces.tools import AbstractToolRegistry
+from typing import List, Dict, Any, Optional
+import copy
 
-class PromptComponent(ABC):
+# --- Mock Interfaces for Standalone Demo ---
+# In the actual framework, these would be imported from core.interfaces
+class AbstractTool(ABC):
+    name: str
+    description: str
+
+class AbstractToolRegistry(ABC):
+    @abstractmethod
+    def get_all_tools(self) -> Dict[str, AbstractTool]: pass
+
+class BaseAgent(ABC):
+    role_description: str
+
+class Message:
+    def __init__(self, role: str, content: str):
+        self.role = role
+        self.content = content
+
+# --- Foundational PromptItem Class ---
+
+class PromptItem(ABC):
     """
-    An abstract base class for any component that makes up a part of a prompt.
-    Each component is responsible for rendering its specific part of the text.
+    An abstract base class for any granular component that makes up a part of a prompt.
+    These items can be added to the PromptBuilder and are rendered into the final string.
     """
     @abstractmethod
-    def render(self, **kwargs: Any) -> str:
-        """Renders the component into a string."""
+    def render(self) -> str:
+        """Renders the component's content into a string."""
         pass
 
-class RoleDefinition(PromptComponent):
+
+# --- Granular Item Implementations ---
+
+class RoleDefinition(PromptItem):
     """Defines the agent's role, goal, and overall purpose."""
     def __init__(self, text: str):
-        self._template = f"# --- Role and Goal ---\n{text}"
-    def render(self, **kwargs: Any) -> str:
-        return self._template
+        self.text = text
+    def render(self) -> str:
+        return self.text
 
-class ToolInstructions(PromptComponent):
-    """Dynamically lists the available tools and their descriptions."""
-    _template = "# --- Available Tools ---\nYou have access to the following tools:\n{tool_descriptions}"
-    def render(self, *, tool_registry: AbstractToolRegistry, **kwargs: Any) -> str:
-        tool_descriptions = "\n".join(
-            [f"- {name}: {tool.description}" for name, tool in tool_registry.get_all_tools().items()]
-        )
-        if not tool_descriptions:
-            return "# --- Available Tools ---\nNo tools are available for this agent."
-        return self._template.format(tool_descriptions=tool_descriptions)
+class ToolInstruction(PromptItem):
+    """Describes a single available tool."""
+    def __init__(self, name: str, description: str):
+        self.name = name
+        self.description = description
+    def render(self) -> str:
+        return f"- {self.name}: {self.description}"
 
-class WorkerInstructions(PromptComponent):
-    """Dynamically lists the available worker agents and their roles."""
-    _template = "# --- Available Workers ---\nYou have the following worker agents on your team. Each has a specific role:\n{worker_descriptions}"
+class WorkerInstruction(PromptItem):
+    """Describes a single available worker agent."""
+    def __init__(self, name: str, role_description: str):
+        self.name = name
+        self.role_description = role_description
+    def render(self) -> str:
+        return f"- {self.name}: {self.role_description}"
 
-    def render(self, *, workers: Dict[str, BaseAgent], **kwargs: Any) -> str:
-        """Renders the list of workers and their role_description attributes."""
-        worker_descriptions = "\n".join(
-            [f"- {name}: {worker.role_description}" for name, worker in workers.items()]
-        )
-        if not worker_descriptions:
-            return "# --- Available Workers ---\nNo workers are available on your team."
-        return self._template.format(worker_descriptions=worker_descriptions)
-
-class FormatInstructions(PromptComponent):
-    """Provides explicit instructions on how the LLM should format its response."""
+class FormatInstruction(PromptItem):
+    """Provides a single, specific instruction on how the LLM should format its response."""
     def __init__(self, text: str):
-        self._template = f"# --- Output Format ---\n{text}"
-    def render(self, **kwargs: Any) -> str:
-        return self._template
+        self.text = text
+    def render(self) -> str:
+        return self.text
 
-class Examples(PromptComponent):
-    """Provides one or more few-shot examples to guide the LLM's behavior."""
+class Example(PromptItem):
+    """Provides a single few-shot example to guide the LLM's behavior."""
     def __init__(self, text: str):
-        self._template = f"# --- Example Workflow ---\n{text}"
-    def render(self, **kwargs: Any) -> str:
-        return self._template
+        self.text = text
+    def render(self) -> str:
+        return self.text
 
-class History(PromptComponent):
-    """Renders the conversation history."""
-    _template = "# --- Conversation History ---\n{history}"
-    def render(self, *, history: List[Dict[str, str]], **kwargs: Any) -> str:
-        history_str = "\n".join([f"{msg.get('role', 'unknown')}: {msg.get('content', '')}" for msg in history])
-        return self._template.format(history=history_str or "No history yet.")
+class History(PromptItem):
+    """Renders the conversation history from a list of Message objects."""
+    def __init__(self, history: List[Message]):
+        self.history = history
+    def render(self) -> str:
+        if not self.history:
+            return "No history yet."
+        return "\n".join([f"{msg.role}: {msg.content}" for msg in self.history])
 
-class UserRequest(PromptComponent):
+class UserRequest(PromptItem):
     """Renders the user's current, specific request."""
-    _template = "# --- Current Request ---\nUser's Request: {user_input}\n\n# --- Your Response ---\nYour turn:"
-    def render(self, *, user_input: str, **kwargs: Any) -> str:
-        return self._template.format(user_input=user_input)
+    def __init__(self, text: str):
+        self.text = text
+    def render(self) -> str:
+        return f"User's Request: {self.text}"
+
+
+# --- The Refactored, Flexible PromptBuilder ---
 
 class PromptBuilder:
     """
-    Assembles a list of PromptComponent objects into a final prompt string.
+    Assembles various PromptItem objects into a final, structured prompt string.
+
+    This builder is designed for maximum flexibility. Its component lists
+    (e.g., `tool_instructions`, `format_instructions`) are public attributes that can be
+    directly accessed, enumerated, and manipulated (added to, removed from, sorted).
+    This allows for dynamic, logic-driven prompt construction.
+
+    Example of direct manipulation:
+        builder = PromptBuilder()
+        builder.tool_instructions.append(ToolInstruction("my_tool", "description"))
+        builder.tool_instructions.sort(key=lambda tool: tool.name)
     """
     def __init__(self):
-        self.components: List[PromptComponent] = []
+        # --- Public, Mutable Component Properties ---
+        self.role_definition: Optional[RoleDefinition] = None
+        self.tool_instructions: List[ToolInstruction] = []
+        self.worker_instructions: List[WorkerInstruction] = []
+        self.format_instructions: List[FormatInstruction] = []
+        self.examples: List[Example] = []
+        self.history: Optional[History] = None
+        self.user_request: Optional[UserRequest] = None
 
-    def add_component(self, component: PromptComponent) -> 'PromptBuilder':
-        """Adds a component to the prompt structure."""
-        self.components.append(component)
-        return self
+    def add_tool_registry(self, tool_registry: AbstractToolRegistry):
+        """Helper to populate tool instructions from a registry."""
+        for name, tool in tool_registry.get_all_tools().items():
+            self.tool_instructions.append(ToolInstruction(name, tool.description))
 
-    def build(self, **kwargs: Any) -> str:
-        """Builds the final prompt string by rendering all components."""
-        prompt_parts = [comp.render(**kwargs) for comp in self.components]
+    def add_worker_dict(self, workers: Dict[str, BaseAgent]):
+        """Helper to populate worker instructions from a dictionary."""
+        for name, worker in workers.items():
+            self.worker_instructions.append(WorkerInstruction(name, worker.role_description))
+
+    def build(self) -> str:
+        """
+        Builds the final prompt string by rendering all components in a
+        structured order. It respects the current state of the public component lists.
+        """
+        prompt_parts = []
+
+        if self.role_definition:
+            prompt_parts.append(f"# --- Role and Goal ---\n{self.role_definition.render()}")
+
+        if self.tool_instructions:
+            rendered_tools = "\n".join([item.render() for item in self.tool_instructions])
+            prompt_parts.append(f"# --- Available Tools ---\nYou have access to the following tools:\n{rendered_tools}")
+
+        if self.worker_instructions:
+            rendered_workers = "\n".join([item.render() for item in self.worker_instructions])
+            prompt_parts.append(f"# --- Available Workers ---\nYour team consists of the following specialists:\n{rendered_workers}")
+
+        if self.format_instructions:
+            rendered_formats = "\n".join([item.render() for item in self.format_instructions])
+            prompt_parts.append(f"# --- Output Format ---\n{rendered_formats}")
+
+        if self.examples:
+            # Use enumerate to automatically number each example.
+            rendered_examples = "\n\n".join(
+                [f"--- Example {i+1} ---\n{item.render()}" for i, item in enumerate(self.examples)]
+            )
+            # Use a plural header now.
+            prompt_parts.append(f"# --- Example Workflows ---\n{rendered_examples}")
+
+        if self.history:
+            prompt_parts.append(f"# --- Conversation History ---\n{self.history.render()}")
+
+        if self.user_request:
+            prompt_parts.append(f"# --- Current Request ---\n{self.user_request.render()}")
+
+        prompt_parts.append("\n# --- Your Response ---\nYour turn:")
+
         return "\n\n".join(prompt_parts)
+    
+    def clone(self) -> 'PromptBuilder':
+        """Creates a deep copy of this builder instance."""
+        return copy.deepcopy(self)
+
+# --- Standalone Demonstration ---
+if __name__ == "__main__":
+    # --- 1. Mock Objects for Demonstration ---
+    # This allows us to run this script by itself to test the PromptBuilder.
+    class MockTool(AbstractTool):
+        def __init__(self, name, description):
+            self.name = name
+            self.description = description
+
+    class MockToolRegistry(AbstractToolRegistry):
+        def __init__(self):
+            self._tools = {}
+        def register_tool(self, tool: AbstractTool):
+            self._tools[tool.name] = tool
+        def get_all_tools(self) -> Dict[str, AbstractTool]:
+            return self._tools
+
+    # --- 2. Setup the Builder and Mock Data ---
+    print("--- 🛠️ DEMONSTRATING PROMPT BUILDER 🛠️ ---")
+
+    # Create a mock tool registry
+    mock_registry = MockToolRegistry()
+    mock_registry.register_tool(MockTool("safe_calculator", "Evaluates basic arithmetic expressions."))
+    mock_registry.register_tool(MockTool("weather_tool", "Gets the current weather for a city."))
+
+    # Instantiate the builder
+    builder = PromptBuilder()
+
+    # --- 3. Manipulating the Prompt Items ---
+
+    # Set the role directly
+    builder.role_definition = RoleDefinition("You are a helpful AI assistant.")
+
+    # Use the helper to add tools from the registry
+    builder.add_tool_registry(mock_registry)
+
+    # **MANUALLY ADD a tool instruction** (your requested feature)
+    # This is for the "final_answer" pseudo-tool which isn't in the registry.
+    final_answer_tool = ToolInstruction(
+        name="final_answer",
+        description="Use this tool to provide the final, complete answer to the user and end the task."
+    )
+    builder.tool_instructions.append(final_answer_tool)
+    print("\n✅ Manually added 'final_answer' to tool instructions.")
+
+    # **ACCESS and ENUMERATE a list**
+    print("\nIterating over current tool instructions:")
+    for tool in builder.tool_instructions:
+        print(f"  - Found tool: {tool.name}")
+
+    # **SORT a list** (e.g., alphabetically by tool name)
+    builder.tool_instructions.sort(key=lambda item: item.name)
+    print("\n✅ Sorted tool instructions alphabetically.")
+
+    # **REMOVE an item from a list**
+    # Let's remove the weather tool.
+    tool_to_remove = next((t for t in builder.tool_instructions if t.name == "weather_tool"), None)
+    if tool_to_remove:
+        builder.tool_instructions.remove(tool_to_remove)
+        print(f"\n✅ Removed '{tool_to_remove.name}' from tool instructions.")
+
+    # **MANUALLY ADD to other lists**
+    builder.format_instructions.append(
+        FormatInstruction("Your response must contain a 'Thought' and an 'Action' part.")
+    )
+    builder.format_instructions.append(
+        FormatInstruction("The 'Action' part must be a single, valid JSON object.")
+    )
+    print("\n✅ Manually added two format instructions.")
+
+    # Add other items
+    builder.examples.append(Example("User: What is 2+2?\nThought: I should use the calculator.\nAction: {\"tool_name\": \"safe_calculator\", \"tool_input\": \"2+2\"}"))
+    builder.history = History([Message("user", "Hello there!"), Message("assistant", "Hi! How can I help?")])
+    builder.user_request = UserRequest("What is the capital of France?")
+
+
+    # --- 4. Build and Print the Final Prompt ---
+    final_prompt = builder.build()
+
+    print("\n\n" + "="*50)
+    print("      FINAL RENDERED PROMPT")
+    print("="*50 + "\n")
+    print(final_prompt)
