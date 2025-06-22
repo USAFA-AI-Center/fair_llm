@@ -106,7 +106,7 @@ from utils.autograder_utils import (
 )
 from fairlib import (
     settings, OpenAIAdapter, HierarchicalAgentRunner, ManagerPlanner, SimpleRetriever,
-    KnowledgeBaseQueryTool, GradeEssayFromRubricTool  
+    KnowledgeBaseQueryTool, GradeEssayFromRubricTool, WorkingMemory, SimpleAgent  
 )
 
 # Configure logger for this specific module
@@ -127,29 +127,59 @@ async def grade_single_essay(essay_doc, rubric, knowledge_base):
     # --- Create the "Grading Committee" using tools from the framework ---
     fact_checker_tools = [KnowledgeBaseQueryTool(SimpleRetriever(knowledge_base.vector_store))] if knowledge_base else []
     
-    fact_checker = create_agent(llm, "A research assistant. Use the 'course_knowledge_query' tool to verify claims.", fact_checker_tools)
-    content_analyst = create_agent(llm, "A university professor. Analyze the essay's content and arguments. Delegate claims to the FactChecker if available.")
-    style_checker = create_agent(llm, "A university writing tutor. Analyze the essay's grammar, clarity, and style.")
-    rubric_aligner = create_agent(llm, "A teaching assistant. Use the 'grade_essay_from_rubric' tool to generate the final grade.", [GradeEssayFromRubricTool(llm)])
-    
-    workers = {"FactChecker": fact_checker, "ContentAnalyst": content_analyst, "ClarityAndStyleChecker": style_checker, "RubricAligner": rubric_aligner}
-    
-    manager_agent = create_agent(llm, "The lead instructor managing the grading committee.")
-    manager_agent.planner = ManagerPlanner(llm, workers)
+    # Conditionally create the FactChecker only if it has tools (i.e., materials were provided)
+    workers = {}
+    if fact_checker_tools:
+        workers["FactChecker"] = create_agent(llm, "A research assistant. Use the 'course_knowledge_query' tool to verify claims made in a text against the course materials.", fact_checker_tools)
 
-    team_runner = HierarchicalAgentRunner(manager_agent, workers, max_steps=8)
+    workers.update({
+        "ContentAnalyst": create_agent(llm, "A university professor. Analyze the essay's content for strength of argument, quality of evidence, and depth of analysis."),
+        "ClarityAndStyleChecker": create_agent(llm, "A university writing tutor. Analyze the essay's grammar, clarity, and style."),
+        "RubricAligner": create_agent(llm, "A teaching assistant. Use the 'grade_essay_from_rubric' tool to generate the final grade.", [GradeEssayFromRubricTool(llm)])
+    })
     
-    # This prompt is the master instruction for the manager agent.
+    # --- FIX 1: Create the Manager agent directly, not with the worker factory ---
+    # The manager's role is to plan and delegate, not execute tools.
+    manager_memory = WorkingMemory()
+    manager_planner = ManagerPlanner(llm, workers)
+    manager_agent = SimpleAgent(
+        llm=llm,
+        planner=manager_planner,
+        tool_executor=None, # A manager does not execute tools directly
+        memory=manager_memory
+    )
+    manager_agent.role_description = "The lead instructor managing the grading committee."
+
+    team_runner = HierarchicalAgentRunner(manager_agent, workers, max_steps=10) # Increased max_steps for more complex workflow
+    
+    # --- FIX 2: Correct the delegation workflow in the manager's prompt ---
+    # The manager must delegate all tasks directly.
+    workflow_steps = [
+        "Delegate to the `ClarityAndStyleChecker` to get a report on writing quality."
+    ]
+    # Conditionally add the FactChecker step if it's available.
+    if "FactChecker" in workers:
+        workflow_steps.insert(0, "Delegate to the `FactChecker` to verify any factual claims in the essay.")
+    
+    workflow_steps.extend([
+        "After gathering initial reports, delegate to the `ContentAnalyst`, providing it with the original essay AND the reports from the other workers for full context.",
+        "Synthesize all reports (style, content, and fact-checking).",
+        "Delegate to the `RubricAligner` with all synthesized information to get the final structured grade.",
+        "Present the structured grade as your final answer."
+    ])
+    
     manager_prompt = f"""
-Please coordinate your team to grade the following student essay based on the provided rubric. The workflow is:
-1. Delegate to `ContentAnalyst` and `ClarityAndStyleChecker`. The `ContentAnalyst` must use the `FactChecker` for key claims if available.
-2. Synthesize their feedback.
-3. Delegate to the `RubricAligner` with all information to get the final structured grade.
-4. Present the structured grade as your final answer.
+    Please coordinate your team to grade the following student essay based on the provided rubric.
 
-**Rubric:** {rubric}
-**Student Essay:** {essay_text}
-"""
+    Workflow Steps:
+    {"".join([f"{i+1}. {step}\n" for i, step in enumerate(workflow_steps)])}
+    **Rubric:**
+    {rubric}
+
+    **Student Essay to be Graded:**
+    {essay_text}
+    """
+    
     try:
         final_evaluation = await team_runner.arun(manager_prompt)
         logger.info(f"Successfully completed agent run for {essay_filename}")

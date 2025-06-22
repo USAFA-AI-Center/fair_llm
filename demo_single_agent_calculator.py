@@ -45,12 +45,12 @@ async def main():
     # a) The "Brain": The Language Model
     # We use our settings file to configure the LLM adapter.
 
-    llm = OpenAIAdapter(
-        api_key=settings.api_keys.openai_api_key,
-        model_name=settings.models["openai_gpt4"].model_name
-    )
+    #llm = OpenAIAdapter(
+    #    api_key=settings.api_keys.openai_api_key,
+    #    model_name=settings.models["openai_gpt4"].model_name
+    #)
 
-    #llm = HuggingFaceAdapter("llama3-70b")
+    llm = HuggingFaceAdapter("dolphin3-qwen25-3b")
 
     # b) The "Toolbelt": The Tool Registry and Tools
     # The registry holds all the tools the agent can use.
@@ -75,19 +75,18 @@ async def main():
     # the user's request and the conversation history and decides what to do next.
     
     # For use with the more complex lanuage models
-    planner = ReActPlanner(llm, tool_registry)
+    #planner = ReActPlanner(llm, tool_registry)
     
+    # For use with simple, local models
+    planner = SimpleReActPlanner(llm, tool_registry)
+
     # modify the default role a bit:
     planner.prompt_builder.role_definition = \
     RoleDefinition(
-        "You are an expert mathematical calculator whose job it is to perform calculations.\n"
-        "You must reason step-by-step to determine the best course of action. If a user's request requires "
-        "multiple steps or tools, you must break it down and execute them sequentially."
+        "You are an expert mathematical calculator. Your job it is to perform mathematical calculations.\n"
+        "You reason step-by-step to determine the best course of action. If a user's request requires "
+        "multiple steps or tools, you must break it down and execute them sequentially. You must follow the strict formatting rules that follow..."
     )
-
-    # For use with simple, local models
-    #planner = SimpleReActPlanner(llm, tool_registry)
-
 
     # --- Step 3: Create the Agent ---
     # Now we assemble all the pieces into a complete agent. The SimpleAgent

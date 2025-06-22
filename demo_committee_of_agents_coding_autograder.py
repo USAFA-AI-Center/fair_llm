@@ -97,7 +97,7 @@ from utils.autograder_utils import (
 )
 from fairlib import (
     settings, OpenAIAdapter, HierarchicalAgentRunner, ManagerPlanner,
-    CodeExecutionTool, GradeCodeFromRubricTool 
+    CodeExecutionTool, GradeCodeFromRubricTool, WorkingMemory, SimpleAgent
 )
 
 logger = logging.getLogger(__name__)
@@ -132,8 +132,19 @@ async def grade_single_submission(submission_doc, test_code, rubric, run_tests: 
     if run_tests:
         workers["CodeRunner"] = create_agent(llm, "A QA Engineer. Use the 'run_code_with_tests' tool.", [CodeExecutionTool()])
     
-    manager_agent = create_agent(llm, "The lead developer managing the code review.")
-    manager_agent.planner = ManagerPlanner(llm, workers)
+    # --- THE FIX: Create the Manager agent directly, not with the worker factory ---
+    # The manager's role is to plan and delegate, not execute tools, so its
+    # tool_executor should be None.
+    manager_memory = WorkingMemory()
+    manager_planner = ManagerPlanner(llm, workers)
+    manager_agent = SimpleAgent(
+        llm=llm,
+        planner=manager_planner,
+        tool_executor=None, # A manager does not execute tools directly
+        memory=manager_memory
+    )
+    # This role description is used by the ManagerPlanner's prompt builder.
+    manager_agent.role_description = "The lead developer managing the code review."
 
     team_runner = HierarchicalAgentRunner(manager_agent, workers, max_steps=8)
     

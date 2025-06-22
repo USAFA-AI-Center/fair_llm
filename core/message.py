@@ -57,6 +57,13 @@ class Message:
     output or observation from the tool execution.
     """
     
+    tool_calls: Optional[List[Dict[str, Any]]] = None
+    """
+    Add the tool_calls attribute to support modern function/tool calling APIs.
+    This field will hold the list of tools the model wants to call.
+    """
+
+
     name: Optional[str] = None
     """
     Optional: The name of the tool that was called. This field should be populated only

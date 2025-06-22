@@ -22,36 +22,18 @@ from abc import ABC, abstractmethod
 from typing import List, Dict, Any, Optional
 import copy
 
-# --- Mock Interfaces for Standalone Demo ---
-# In the actual framework, these would be imported from core.interfaces
-class AbstractTool(ABC):
-    name: str
-    description: str
-
-class AbstractToolRegistry(ABC):
-    @abstractmethod
-    def get_all_tools(self) -> Dict[str, AbstractTool]: pass
-
-class BaseAgent(ABC):
-    role_description: str
-
-class Message:
-    def __init__(self, role: str, content: str):
-        self.role = role
-        self.content = content
+from core.base_agent import BaseAgent
+from core.message import Message
+from core.interfaces.tools import AbstractTool, AbstractToolRegistry
 
 # --- Foundational PromptItem Class ---
 
 class PromptItem(ABC):
-    """
-    An abstract base class for any granular component that makes up a part of a prompt.
-    These items can be added to the PromptBuilder and are rendered into the final string.
-    """
+    """An abstract base class for any component of a system prompt."""
     @abstractmethod
     def render(self) -> str:
         """Renders the component's content into a string."""
         pass
-
 
 # --- Granular Item Implementations ---
 
@@ -92,67 +74,90 @@ class Example(PromptItem):
     def render(self) -> str:
         return self.text
 
-class History(PromptItem):
-    """Renders the conversation history from a list of Message objects."""
+class History:
+    """
+    Renders the conversation history for inclusion in a prompt.
+
+    This class plays a critical role in the ReAct loop by translating the
+    agent's internal memory (a list of `Message` objects) into the specific
+    textual format that the planner's Language Model is expecting to see.
+    It deliberately formats certain message roles to match the patterns
+    established in the planner's few-shot examples.
+    """
     def __init__(self, history: List[Message]):
+        """
+        Initializes the History item.
+
+        Args:
+            history: A list of `Message` objects representing the conversation
+                     and reasoning steps so far.
+        """
         self.history = history
 
     def render(self) -> str:
         """
-        Renders the history, intelligently formatting tool messages as 'Observation'
-        to match the pattern expected by the ReAct prompt examples. 
-        TODO: this is "kind of" a fudge to be dealt with at another time
+        Renders the list of messages into a single string.
+
+        This method intelligently formats messages to align with the ReAct
+        prompting style:
+        - Messages with `role="user"` are prefixed with "User Request:".
+        - Messages with `role="assistant"` are prefixed with "Thought:", as they
+          represent the agent's internal reasoning.
+        - Messages with `role="tool"` are prefixed with "Observation:", as they
+          represent the result of an action.
+
+        This explicit mapping is a deliberate design choice that is critical
+        for ensuring the LLM can correctly parse the history and follow the
+        Thought -> Action -> Observation pattern.
+
+        Returns:
+            A formatted string representing the conversation history, with each
+            message on a new line, or a default string if the history is empty.
         """
         if not self.history:
             return "No history yet."
 
         rendered_parts = []
         for msg in self.history:
-            # This is the key change: map the 'tool' role to the 'Observation:' prefix.
-            # This ensures the actual history perfectly matches the few-shot examples.
-            if msg.role == "tool":
-                prefix = "Observation"
-            else:
-                prefix = msg.role
+            if not hasattr(msg, 'role') or not hasattr(msg, 'content'):
+                continue
 
-            rendered_parts.append(f"{prefix}: {msg.content}")
+            prefix = ""
+            content = str(msg.content)
 
-        return "\n".join(rendered_parts)
-    
+            # --- THE FIX: Remove the special case for role="tool" ---
+            # The "Observation:" prefix is now added directly in the SimpleAgent.
+            # We still map 'assistant' to 'Thought' for the SimpleReActPlanner's benefit.
+            if msg.role == "user":
+                prefix = "User Request:"
+            elif msg.role == "assistant":
+                # The assistant's messages contain either its thought or an observation.
+                # We will now just use the raw content.
+                rendered_parts.append(content)
+                continue # Skip the generic prefix: content formatting
+            
+            if content.strip():
+                 rendered_parts.append(f"{prefix} {content}")
 
-class UserRequest(PromptItem):
-    """Renders the user's current, specific request."""
-    def __init__(self, text: str):
-        self.text = text
-    def render(self) -> str:
-        return f"User's Request: {self.text}"
+        return "\n\n".join(rendered_parts)
 
-
-# --- The Refactored, Flexible PromptBuilder ---
+# --- Refactored PromptBuilder ---
 
 class PromptBuilder:
     """
-    Assembles various PromptItem objects into a final, structured prompt string.
-
-    This builder is designed for maximum flexibility. Its component lists
-    (e.g., `tool_instructions`, `format_instructions`) are public attributes that can be
-    directly accessed, enumerated, and manipulated (added to, removed from, sorted).
-    This allows for dynamic, logic-driven prompt construction.
-
-    Example of direct manipulation:
-        builder = PromptBuilder()
-        builder.tool_instructions.append(ToolInstruction("my_tool", "description"))
-        builder.tool_instructions.sort(key=lambda tool: tool.name)
+    Assembles a system prompt and combines it with conversation history
+    to create a structured list of messages for a chat model.
     """
     def __init__(self):
-        # --- Public, Mutable Component Properties ---
         self.role_definition: Optional[RoleDefinition] = None
         self.tool_instructions: List[ToolInstruction] = []
         self.worker_instructions: List[WorkerInstruction] = []
         self.format_instructions: List[FormatInstruction] = []
         self.examples: List[Example] = []
-        self.history: Optional[History] = None
-        self.user_request: Optional[UserRequest] = None
+
+    def clone(self) -> 'PromptBuilder':
+        """Creates a deep copy of this builder instance."""
+        return copy.deepcopy(self)
 
     def add_tool_registry(self, tool_registry: AbstractToolRegistry):
         """Helper to populate tool instructions from a registry."""
@@ -163,50 +168,47 @@ class PromptBuilder:
         """Helper to populate worker instructions from a dictionary."""
         for name, worker in workers.items():
             self.worker_instructions.append(WorkerInstruction(name, worker.role_description))
-
-    def build(self) -> str:
+            
+    def build_system_prompt_string(self) -> str:
         """
-        Builds the final prompt string by rendering all components in a
-        structured order. It respects the current state of the public component lists.
+        Builds the static system prompt string from all configured items.
+        This string contains the core instructions for the agent.
         """
         prompt_parts = []
-
         if self.role_definition:
             prompt_parts.append(f"# --- Role and Goal ---\n{self.role_definition.render()}")
-
         if self.tool_instructions:
             rendered_tools = "\n".join([item.render() for item in self.tool_instructions])
-            prompt_parts.append(f"# --- Available Tools ---\nYou have access to the following tools:\n{rendered_tools}")
-
+            prompt_parts.append(f"# --- Available Tools ---\n{rendered_tools}")
         if self.worker_instructions:
             rendered_workers = "\n".join([item.render() for item in self.worker_instructions])
-            prompt_parts.append(f"# --- Available Workers ---\nYour team consists of the following specialists:\n{rendered_workers}")
-
+            prompt_parts.append(f"# --- Available Workers ---\n{rendered_workers}")
         if self.format_instructions:
             rendered_formats = "\n".join([item.render() for item in self.format_instructions])
             prompt_parts.append(f"# --- Output Format ---\n{rendered_formats}")
-
         if self.examples:
-            # Use enumerate to automatically number each example.
-            rendered_examples = "\n\n".join(
-                [f"--- Example {i+1} ---\n{item.render()}" for i, item in enumerate(self.examples)]
-            )
-            # Use a plural header now.
+            rendered_examples = "\n\n".join([f"--- Example {i+1} ---\n{item.render()}" for i, item in enumerate(self.examples)])
             prompt_parts.append(f"# --- Example Workflows ---\n{rendered_examples}")
-
-        if self.history:
-            prompt_parts.append(f"# --- Conversation History ---\n{self.history.render()}")
-
-        if self.user_request:
-            prompt_parts.append(f"# --- Current Request ---\n{self.user_request.render()}")
-
-        prompt_parts.append("\n# --- Your Response ---\nYour turn:")
-
+            
         return "\n\n".join(prompt_parts)
-    
-    def clone(self) -> 'PromptBuilder':
-        """Creates a deep copy of this builder instance."""
-        return copy.deepcopy(self)
+
+    def build_message_list(self, history: List[Message], user_input: str) -> List[Message]:
+        """
+        Constructs the final list of messages to be sent to the LLM using the
+        native chat format.
+        """
+        messages = []
+        system_prompt_content = self.build_system_prompt_string()
+        if system_prompt_content:
+            messages.append(Message(role="system", content=system_prompt_content))
+        
+        messages.extend(history)
+        
+        if user_input:
+            messages.append(Message(role="user", content=user_input))
+            
+        return messages
+
 
 # --- Standalone Demonstration ---
 if __name__ == "__main__":

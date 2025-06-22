@@ -49,7 +49,6 @@ TOKEN = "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"
 
 # Optional aliases for popular models
 MODEL_REGISTRY = {
-    
     # --- Dolphin Models ---
     "dolphin3-llama32-3b": "cognitivecomputations/Dolphin3.0-Llama3.2-3B",
     "dolphin3-llama31-8b": "cognitivecomputations/Dolphin3.0-Llama3.1-8B",
@@ -91,25 +90,16 @@ MODEL_REGISTRY = {
 class HuggingFaceAdapter(AbstractChatModel):
     """
     Adapter for HuggingFace transformer models used in chat-style interactions.
-
-    Features:
-    - Loads models from HuggingFace Hub or local disk.
-    - Optionally supports 4-bit quantization using bitsandbytes.
-    - Optional streaming via TextStreamer.
-    - Compatible with FAIR-LLM agent interface.
     """
-
     def __init__(self, model_name: str = "dolphin3-llama32-3b", 
                  quantized: bool = False, stream: bool = False, 
                  auth_token: Optional[str] = None, **kwargs):
         
-        # Use alias if defined
         self.model_name = MODEL_REGISTRY.get(model_name.lower(), model_name)
         self.verbose = kwargs.pop("verbose", True)
         self.enable_streaming = stream
         
-        # Use the provided token or fall back to the environment variable
-        self.auth_token = auth_token or os.getenv("HUGGING_FACE_HUB_TOKEN")
+        self.auth_token = auth_token or os.getenv("HUGGING_FACE_HUB_TOKEN") or TOKEN
 
         if not TORCH_INSTALLED or not TRANSFORMERS_INSTALLED:
             raise ImportError("This adapter requires both 'torch' and 'transformers' libraries.")
@@ -117,17 +107,13 @@ class HuggingFaceAdapter(AbstractChatModel):
         if self.verbose:
             print(f"🔧 Loading HuggingFace model: {self.model_name} (quantized={quantized}, stream={stream})")
 
-        # Create a dictionary for loading arguments to pass the token
         loading_args = {"token": self.auth_token} if self.auth_token else {}
 
-        # Load tokenizer
         self.tokenizer = AutoTokenizer.from_pretrained(self.model_name, **loading_args)
 
-        # Default device and precision
         torch_dtype = kwargs.pop("torch_dtype", torch.float16)
         device_map = kwargs.pop("device_map", "auto")
 
-        # Load the model (either quantized or full-precision)
         if quantized:
             quant_config = BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_compute_dtype=torch_dtype)
             self.model = AutoModelForCausalLM.from_pretrained(
@@ -144,68 +130,79 @@ class HuggingFaceAdapter(AbstractChatModel):
                 **loading_args
             )
 
-        # Default generation settings
         self.default_gen_kwargs = {
             "max_new_tokens": kwargs.pop("max_new_tokens", 256),
             "temperature": kwargs.pop("temperature", 0.7),
             "top_p": kwargs.pop("top_p", 0.9),
-            "do_sample": kwargs.pop("do_sample", True)
+            "do_sample": True
         }
 
-        # Optional: use a streamer for real-time output
         if self.enable_streaming:
             self.streamer = TextStreamer(self.tokenizer, skip_prompt=True)
             self.default_gen_kwargs["streamer"] = self.streamer
         else:
             self.streamer = None
 
-        # Load pipeline (text-generation)
         self.generator = pipeline("text-generation", model=self.model, tokenizer=self.tokenizer, **kwargs)
 
+    # --- MODIFIED CODE BLOCK START ---
     def invoke(self, messages: List[Message], **kwargs) -> Message:
         """
         Synchronously generates a chat response given message history.
+        This version builds a single prompt string using the tokenizer's chat
+        template, which is a robust method.
         """
-        prompt = self._format_prompt(messages)
+        # This calls the private helper method, which now returns a string.
+        prompt_string = self._format_prompt(messages)
+        
         generation_args = {**self.default_gen_kwargs, **kwargs}
-        result = self.generator(prompt, **generation_args)
-        assistant_reply = result[0]['generated_text'][len(prompt):].strip()
+        
+        # Pass the single formatted prompt string to the generator pipeline.
+        result = self.generator(prompt_string, **generation_args)
+        
+        # Slice the original prompt from the beginning of the result to get
+        # only the newly generated text.
+        assistant_reply = result[0]['generated_text'][len(prompt_string):].strip()
+        
         return Message(role="assistant", content=assistant_reply)
+    # --- MODIFIED CODE BLOCK END ---
 
     async def ainvoke(self, messages: List[Message], **kwargs) -> Message:
-        """
-        Async version of invoke, using a background thread.
-        """
+        """Async version of invoke, using a background thread."""
         return await asyncio.to_thread(self.invoke, messages, **kwargs)
 
     def stream(self, messages: List[Message], **kwargs) -> Iterator[Message]:
-        """
-        Initiates a streamed chat response. Output is streamed directly to console.
-        """
+        """Initiates a streamed chat response. Output is streamed directly to console."""
         if not self.enable_streaming or not self.streamer:
             raise NotImplementedError("Streaming not enabled for this instance")
-        # The invoke method now handles streaming via the TextStreamer
+        
         full_response = self.invoke(messages, **kwargs)
         yield full_response
 
     async def astream(self, messages: List[Message], **kwargs) -> AsyncIterator[Message]:
-        """
-        Async streaming fallback (same as ainvoke).
-        """
+        """Async streaming fallback."""
         if not self.enable_streaming:
             raise NotImplementedError("Streaming not enabled for this instance")
+        
         result = await self.ainvoke(messages, **kwargs)
         yield result
 
+    # --- MODIFIED CODE BLOCK START ---
     def _format_prompt(self, messages: List[Message]) -> str:
         """
-        Formats prompt using tokenizer template if available, or a fallback.
+        Formats a list of Message objects into a single, correctly formatted
+        prompt string using the tokenizer's chat template.
         """
+        # This logic is restored from the original version you provided,
+        # ensuring compatibility and correctness.
         try:
+            # The 'to_dict()' method should be available on your Message class
             chat_history = [msg.to_dict() for msg in messages]
             return self.tokenizer.apply_chat_template(chat_history, tokenize=False, add_generation_prompt=True)
         except Exception:
+            # Fallback for models without a chat template
             return "\n".join(f"{msg.role}: {msg.content}" for msg in messages)
+    # --- MODIFIED CODE BLOCK END ---
 
     def get_model_capabilities(self) -> Dict[str, Any]:
         return {
@@ -214,7 +211,7 @@ class HuggingFaceAdapter(AbstractChatModel):
             "tool_calling": False
         }
 
-# --- CLI Interface for Testing the Adapter ---
+
 def run_cli():
     """
     Simple command-line interface to interact with a local LLM using the adapter.
@@ -223,12 +220,10 @@ def run_cli():
     parser.add_argument("--model", type=str, default="mistral-7b", help="Model name or alias")
     parser.add_argument("--quant", action="store_true", help="Use quantized (4-bit) model")
     parser.add_argument("--stream", action="store_true", help="Enable streaming output")
-    # Add the token argument to the CLI
     parser.add_argument("--token", type=str, default=None, help="Hugging Face Hub authentication token.")
     args = parser.parse_args()
 
     print(f"🤖 Using model: {args.model} (quantized={args.quant})")
-    # Pass the token from the CLI to the adapter
     adapter = HuggingFaceAdapter(
         model_name=args.model,
         quantized=args.quant,
@@ -238,7 +233,6 @@ def run_cli():
 
     print("\nType 'exit' to quit.\n")
     
-    # Maintain conversation history for the session
     history = []
     while True:
         try:
@@ -248,10 +242,8 @@ def run_cli():
             
             history.append(Message(role="user", content=user_input))
             
-            # Use invoke for both streaming and non-streaming now
             response = adapter.invoke(history)
             
-            # For non-streaming, print the response. The streamer prints automatically.
             if not args.stream:
                  print(f"Assistant: {response.content}\n")
 
