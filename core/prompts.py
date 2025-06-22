@@ -215,16 +215,72 @@ if __name__ == "__main__":
     # --- 1. Mock Objects for Demonstration ---
     # This allows us to run this script by itself to test the PromptBuilder.
     class MockTool(AbstractTool):
+
+        def __init__(self, 
+                     name: str = "Echo tool", 
+                     description: str = "Just echos back user query"):
+            self.name=name
+            self.description=description
+
+        def use(self, query: str) -> str:
+            """
+                echos back original query
+            """
+
+            # This is a hardcoded response for simulation purposes.
+            # A real implementation would make an API call to a weather service here.
+            return f"The mockup tool: {query}."
+
+    class MockToolRegistry(AbstractToolRegistry):
         def __init__(self, name, description):
             self.name = name
             self.description = description
 
-    class MockToolRegistry(AbstractToolRegistry):
+        """
+        A concrete implementation of a tool registry that holds and manages a
+        collection of tools for an agent.
+
+        This implementation allows for tools to be dynamically registered, making it
+        flexible for creating agents with different capabilities.
+        """
         def __init__(self):
-            self._tools = {}
+            """Initializes the ToolRegistry with an empty dictionary to store tools."""
+            self._tools: Dict[str, AbstractTool] = {}
+
         def register_tool(self, tool: AbstractTool):
+            """
+            Adds a tool instance to the registry, making it available for use.
+
+            The tool is stored using its `name` attribute as the key.
+
+            Args:
+                tool: An instance of a class that inherits from AbstractTool.
+            """
+            if not tool.name:
+                raise ValueError("Tool must have a name attribute.")
+            print(f"Registering tool: {tool.name}")
             self._tools[tool.name] = tool
+
+        def get_tool(self, name: str) -> Optional[AbstractTool]:
+            """
+            Retrieves a single tool from the registry by its name.
+
+            Args:
+                name: The name of the tool to retrieve.
+
+            Returns:
+                The tool instance if found, otherwise None.
+            """
+            return self._tools.get(name)
+
         def get_all_tools(self) -> Dict[str, AbstractTool]:
+            """
+            Returns a dictionary of all tools currently in the registry.
+
+            Returns:
+                A dictionary where keys are tool names and values are the
+                tool instances.
+            """
             return self._tools
 
     # --- 2. Setup the Builder and Mock Data ---
@@ -232,7 +288,7 @@ if __name__ == "__main__":
 
     # Create a mock tool registry
     mock_registry = MockToolRegistry()
-    mock_registry.register_tool(MockTool("safe_calculator", "Evaluates basic arithmetic expressions."))
+    mock_registry.register_tool(MockTool())
     mock_registry.register_tool(MockTool("weather_tool", "Gets the current weather for a city."))
 
     # Instantiate the builder
@@ -260,10 +316,6 @@ if __name__ == "__main__":
     for tool in builder.tool_instructions:
         print(f"  - Found tool: {tool.name}")
 
-    # **SORT a list** (e.g., alphabetically by tool name)
-    builder.tool_instructions.sort(key=lambda item: item.name)
-    print("\n✅ Sorted tool instructions alphabetically.")
-
     # **REMOVE an item from a list**
     # Let's remove the weather tool.
     tool_to_remove = next((t for t in builder.tool_instructions if t.name == "weather_tool"), None)
@@ -282,12 +334,10 @@ if __name__ == "__main__":
 
     # Add other items
     builder.examples.append(Example("User: What is 2+2?\nThought: I should use the calculator.\nAction: {\"tool_name\": \"safe_calculator\", \"tool_input\": \"2+2\"}"))
-    builder.history = History([Message("user", "Hello there!"), Message("assistant", "Hi! How can I help?")])
-    builder.user_request = UserRequest("What is the capital of France?")
-
+    builder.history = History([Message("user", "Hello there!"), Message("assistant", "Hi! How can I help?"), Message("user", "What is the capital of France?")])
 
     # --- 4. Build and Print the Final Prompt ---
-    final_prompt = builder.build()
+    final_prompt = builder.build_system_prompt_string()
 
     print("\n\n" + "="*50)
     print("      FINAL RENDERED PROMPT")

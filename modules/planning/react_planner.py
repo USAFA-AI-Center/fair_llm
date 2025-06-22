@@ -237,22 +237,8 @@ def _create_default_simple_kv_builder() -> PromptBuilder:
             "Action:\n"
             "tool_name: final_answer\n"
             "tool_input: The derivative of x**2 is 2*x. The integral of that result is x**2."
-        )
-    )
-    return builder
-
-    # A single, perfect example showing the full reasoning loop for the model to pattern-match against.
-    builder.examples.append(
-        Example(
-            "user: What is 8 * 3?\n"
-            "assistant: Thought: I need to calculate 8 * 3, so I will use the safe_calculator tool.\n"
-            "tool: The result of '8 * 3' is 24.\n"
-            "assistant: Thought: I have the answer from the tool message. I will provide the final answer.\n"
-            "Action:\n"
-            "tool_name: final_answer\n"
-            "tool_input: The result of 8 * 3 is 24."
-        )
-    )
+        ))
+    
     return builder
 
 class ReActPlanner(AbstractPlanner):
@@ -260,7 +246,10 @@ class ReActPlanner(AbstractPlanner):
     The standard ReAct planner, designed for powerful, JSON-compliant models.
     It uses the native chat format to communicate with the LLM.
     """
-    def __init__(self, llm: AbstractChatModel, tool_registry: AbstractToolRegistry, prompt_builder: PromptBuilder = None):
+    def __init__(self, llm: AbstractChatModel, 
+                 tool_registry: AbstractToolRegistry, 
+                 prompt_builder: PromptBuilder = None):
+        
         """Initializes the ReActPlanner."""
         self.llm = llm
         self.tool_registry = tool_registry

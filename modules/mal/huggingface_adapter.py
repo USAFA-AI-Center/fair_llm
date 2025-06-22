@@ -49,6 +49,7 @@ TOKEN = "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"
 
 # Optional aliases for popular models
 MODEL_REGISTRY = {
+
     # --- Dolphin Models ---
     "dolphin3-llama32-3b": "cognitivecomputations/Dolphin3.0-Llama3.2-3B",
     "dolphin3-llama31-8b": "cognitivecomputations/Dolphin3.0-Llama3.1-8B",
@@ -65,7 +66,8 @@ MODEL_REGISTRY = {
     # --- Tiny and Fast Models ---
     "tinyllama": "TinyLlama/TinyLlama-1.1B-Chat-v1.0",
     "phi": "microsoft/phi-2",
-
+    "phi4-mini-r": "microsoft/Phi-4-mini-reasoning",
+    
     # --- LLaMA 2 and 3 ---
     "llama2-7b": "meta-llama/Llama-2-7b-chat-hf",
     "llama2-13b": "meta-llama/Llama-2-13b-chat-hf",
