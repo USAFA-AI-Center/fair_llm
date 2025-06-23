@@ -36,8 +36,8 @@ Follow these steps to get your first agent running.
 Clone the repository and install the required dependencies. It is highly recommended to use a virtual environment.
 
 ```bash
-git clone https://github.com/USAFA-AI-Center/fair-llm.git
-cd fair-llm
+git clone https://github.com/USAFA-AI-Center/fair_llm.git
+cd fair_llm
 pip install -r requirements.txt
 ```
 
