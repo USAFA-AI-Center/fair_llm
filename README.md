@@ -1,28 +1,42 @@
+Of course. I have analyzed the framework's code, the developer guide, and the design blueprints. Here is the revised `README.md` file, refactored to accurately reflect the project's current state and capabilities.
+
+-----
 
 # **FAIR-LLM: A Flexible, Agnostic, and Interoperable Reasoning Framework**
 
-FAIR-LLM is a Python framework designed to accelerate the development of powerful, consistent, and modular agentic applications. It provides a structured, interface-driven architecture that allows developers to easily build and customize agents with sophisticated reasoning capabilities, long-term memory, and collaborative multi-agent systems. Crafted to help engineers build powerful AI systems — without vendor lock-in.
+FAIR-LLM is a Python framework designed to accelerate the development of powerful, consistent, and modular agentic applications. It provides a structured, interface-driven architecture that allows developers to easily build and customize agents with sophisticated reasoning capabilities, long-term memory, and collaborative multi-agent systems. Crafted to help engineers build powerful AI systems—without vendor lock-in.
+
+## **Core Principles**
+
+The FAIR framework is built on four core principles that guide its architecture and empower developers:
+
+  * **Flexible**: The framework is highly modular. Every core component is built upon an abstract interface, allowing developers to easily swap implementations (e.g., swapping a simple memory system for a summarizing one) without altering the agent's core logic.
+  * **Agnostic**: You are not locked into a single LLM provider. The Model Abstraction Layer (MAL) enables seamless switching between different models—from OpenAI and Anthropic to local models via HuggingFace or Ollama—ensuring you can always use the best tool for the job.
+  * **Interoperable**: Components are designed to work together seamlessly. A standardized set of data structures, like the `Message` and `Document` types, ensures that data flows consistently between the agent's memory, planner, and tools.
+  * **Reasoning**: At its heart, the framework is built to support sophisticated reasoning patterns. The default `ReActPlanner` allows agents to "think" step-by-step to solve complex problems, and the architecture is extensible enough to support more advanced paradigms like "Plan-and-Execute".
 
 ## **Key Features**
 
-- **🤖 Advanced Agent Patterns**: Built-in support for sophisticated reasoning engines like ReAct (Reason+Act), allowing agents to think step-by-step and use tools to solve problems.
-- **🤝 Multi-Agent Collaboration**: Orchestrate teams of specialized agents with a hierarchical manager-worker architecture to tackle complex, multi-faceted tasks.
-- **🧠 Retrieval-Augmented Generation (RAG)**: Easily ground agents in your own documents and data. The framework includes components for building robust RAG pipelines, giving your agents long-term, accessible knowledge.
-- **🔌 Model Agnostic**: A powerful Model Abstraction Layer (MAL) allows you to seamlessly switch between different LLM providers (OpenAI, Anthropic, local Ollama models) without changing your core application logic.
-- **🧩 Modular & Extensible**: Every core component (LLM, Memory, Tools, Planner) is defined by an abstract interface, making the framework easy to extend and customize.
-- **🛡️ Secure by Design**: Includes components for input validation and sandboxed tool execution to mitigate risks associated with agentic systems.
-- **📊 Reliable Structured Output**: Comes with patterns and demos for forcing LLMs to return clean, validated JSON or other structured data, perfect for data extraction and tool integration.
-- ⚙️ Local model adapters (e.g., HuggingFace Mixtral/Mistral)
-- 👁 Perception and planning modules for full agent flow
-- ✅ Clean interfaces for easy extension and testing
+  * **🤖 Advanced Agent Patterns**: Built-in support for the powerful **ReAct (Reason+Act)** cognitive cycle, allowing agents to reason about a problem, select a tool, and use the observation from that tool to inform their next step.
+  * **🤝 Multi-Agent Collaboration**: Orchestrate teams of specialized agents with a hierarchical manager-worker architecture. The `HierarchicalAgentRunner` and `ManagerPlanner` allow a lead agent to delegate sub-tasks to workers, enabling the system to tackle complex, multi-faceted problems.
+  * **🧠 Retrieval-Augmented Generation (RAG)**: Easily ground agents in your own documents and data. The framework includes all necessary components for a robust RAG pipeline, including document loaders, text splitters, embedders (`SentenceTransformerEmbedder`), and a queryable vector store (`ChromaDBVectorStore`) made available to the agent through the `KnowledgeBaseQueryTool`.
+  * **🔌 Pluggable Model Support**: The **Model Abstraction Layer (MAL)** features concrete adapters for **OpenAI**, **Anthropic**, **HuggingFace Transformers**, and **Ollama**, allowing for unparalleled flexibility in model selection.
+  * **🧩 Modular & Extensible by Design**: Every core component (LLM, Memory, Tools, Planner) is defined by an `Abstract` base class in the `core/interfaces` directory. This interface-driven design makes the framework easy to extend and customize.
+  * **🛡️ Secure by Design**: The framework includes foundational components for security, such as the `BasicSecurityManager` for input validation and explicit warnings and placeholders for sandboxed tool execution to mitigate risks.
+  * **📊 Reliable Structured Output**: Comes with patterns and demos (see `demo_structured_output.py`) for compelling LLMs to return clean, Pydantic-validated JSON, which is essential for reliable data extraction and tool integration.
 
 ## **🚀 Getting Started: Your First Agent (5-Minute Quickstart)**
 
 Follow these steps to get your first agent running.
 
-### 1. Installation
+### 1\. Prerequisites
 
-Clone the repository and install the required dependencies. It is recommended to use a virtual environment.
+  * Python 3.8+
+  * Git
+
+### 2\. Installation
+
+Clone the repository and install the required dependencies. It is highly recommended to use a virtual environment.
 
 ```bash
 git clone https://github.com/USAFA-AI-Center/fair-llm.git
@@ -30,19 +44,19 @@ cd fair-llm
 pip install -r requirements.txt
 ```
 
-*(Note: You will need to create a `requirements.txt` file with libraries like `openai`, `anthropic`, `pydantic`, `pyyaml`, `sentence-transformers`, `chromadb`, etc.)*
+*(Note: A `requirements.txt` file should be created containing the following core libraries: `openai`, `anthropic`, `pydantic`, `pyyaml`, `sentence-transformers`, `chromadb`, `torch`, `transformers`, `httpx`, `sympy`, `python-docx`, `pypdf`)*
 
-### 2. Configuration
+### 3\. Configuration
 
-The framework uses a centralized configuration file.
+The framework uses a centralized configuration file for API keys and model settings.
 
-1. Navigate to the `config/` directory.
-2. Rename `settings.yml.template` to `settings.yml` (or create it).
-3. Open `settings.yml` and add your API keys (e.g., for OpenAI).
+1.  Navigate to the `config/` directory.
+2.  Create a copy of `settings.yml.template` and name it `settings.yml`.
+3.  Open your new `settings.yml` file and add your API keys (e.g., for OpenAI).
 
-### 3. Run Your First Agent
+### 4\. Run Your First Agent
 
-The following code (from `demo_single_agent_calculator.py`) assembles and runs a simple agent that can use a calculator.
+The following code (a corrected version from `demo_single_agent_calculator.py`) assembles and runs a simple agent that can use a calculator. Save it as `main.py` in the root of the project directory.
 
 ```python
 # main.py
@@ -61,13 +75,26 @@ from fairlib import (
 async def main():
     print("Initializing a single agent...")
 
-    llm = OpenAIAdapter(api_key=settings.api_keys.openai_api_key)
+    # 1. The "Brain": Initialize the LLM adapter from the settings file
+    llm = OpenAIAdapter(
+        api_key=settings.api_keys.openai_api_key,
+        model_name=settings.models["openai_gpt4"].model_name
+    )
+
+    # 2. The "Toolbelt": Create a registry and add tools
     tool_registry = ToolRegistry()
     tool_registry.register_tool(SafeCalculatorTool())
+
+    # 3. The "Hands": Create an executor that uses the toolbelt
     executor = ToolExecutor(tool_registry)
+
+    # 4. The "Memory": Set up short-term memory for the conversation
     memory = WorkingMemory()
+
+    # 5. The "Mind": Create the planner that uses the brain and tools
     planner = ReActPlanner(llm, tool_registry)
 
+    # 6. Assemble the Agent: Combine all parts into a functional unit
     agent = SimpleAgent(
         llm=llm,
         planner=planner,
@@ -76,35 +103,54 @@ async def main():
     )
     print("✅ Agent created. Ask a math question or type 'exit'.")
 
+    # 7. Run the agent in a loop
     while True:
-        user_input = input("\n👤 You: ")
-        if user_input.lower() == "exit":
+        try:
+            user_input = input("\n👤 You: ")
+            if user_input.lower() == "exit":
+                break
+            response = await agent.arun(user_input)
+            print(f"🤖 Agent: {response}")
+        except KeyboardInterrupt:
             break
-        response = await agent.arun(user_input)
-        print(f"🤖 Agent: {response}")
 
 if __name__ == "__main__":
     asyncio.run(main())
 ```
 
+Run the agent from your terminal:
+
+```bash
+python main.py
+```
+
 ## **📚 Learn with Demos**
 
-- `demo_single_agent_calculator.py`: The best place to start. Learn the fundamentals of building and running a single agent.
-- `demo_rag_from_documents.py`: A deep dive into Retrieval-Augmented Generation. Learn how to make an agent an expert on your documents.
-- `demo_structured_output.py`: Learn how to reliably extract structured JSON data from unstructured text, complete with validation and self-correction.
-- `demo_model_comparison.py`: See the Model Abstraction Layer in action by comparing responses from different LLMs side-by-side.
-- `demo_multi_agent.py`: The most advanced demo. Learn how to orchestrate a team of specialized agents to solve a complex problem that's impossible for a single agent.
+The `demo_*.py` scripts are the best way to learn the framework's capabilities. They are executable documentation.
+
+  * `demo_single_agent_calculator.py`: The best place to start. Learn the fundamentals of building and running a single agent with a simple tool.
+  * `demo_advanced_calculator_calculus.py`: Shows how to equip an agent with multiple, more complex tools.
+  * `demo_rag_from_documents.py`: A deep dive into Retrieval-Augmented Generation. Learn how to make an agent an expert on your own documents.
+  * `demo_structured_output.py`: Learn how to reliably extract structured JSON data from unstructured text, complete with Pydantic validation and a self-correction loop.
+  * `demo_model_comparison.py`: See the Model Abstraction Layer in action by comparing responses from different LLMs side-by-side.
+  * `demo_multi_agent.py`: The most advanced demo. Learn how to orchestrate a team of specialized agents to solve a complex problem that's impossible for a single agent.
+  * `demo_committee_of_agents_*.py`: Practical examples of the multi-agent architecture applied to autograding essays and code.
 
 ## **🏛️ Framework Architecture**
 
-- `core/`: Abstract interfaces and foundational types (e.g., Message, Action).
-- `modules/`: Concrete implementations (e.g., ReActPlanner, ChromaDBVectorStore).
-- `modules/mal/`: Model Abstraction Layer adapters for different LLMs.
-- `modules/agent/`: Agent definitions and orchestration logic.
-- `modules/action/`: Tool-related modules.
-- `modules/memory/`: Short-term and long-term memory implementations.
-- `config/`: Configuration files and templates.
-- `api.py`: Centralized import hub.
+  * `core/`: Contains the architectural DNA of the framework.
+      * `interfaces/`: Abstract Base Classes that define the "contract" for every major component (e.g., `AbstractChatModel`, `AbstractPlanner`). This is the key to the framework's modularity.
+      * `message.py`, `types.py`: Core data structures like `Message`, `Action`, and `Document` that flow between all components.
+  * `modules/`: Contains the concrete implementations of the interfaces.
+      * `mal/`: The **Model Abstraction Layer**, with adapters for different LLM providers.
+      * `agent/`: Agent definitions (`SimpleAgent`) and multi-agent orchestrators (`HierarchicalAgentRunner`).
+      * `planning/`: Reasoning engines like the `ReActPlanner`.
+      * `action/`: The `ToolExecutor` and the library of `tools` an agent can use.
+      * `memory/`: Short-term (`WorkingMemory`) and long-term (RAG components like `ChromaDBVectorStore`) memory systems.
+      * `security/`: Security components like the `BasicSecurityManager`.
+  * `config/`: Centralized YAML configuration files.
+  * `fairlib.py`: The central, user-facing API that provides easy, lazy-loaded access to all framework components.
+  * `demos/`: A collection of scripts that serve as practical, executable examples of the framework's capabilities.
 
 ## **📁 Folder Structure**
 
@@ -114,17 +160,13 @@ fair_llm/
 │   └── settings.yml
 ├── core/
 │   ├── interfaces/
-│   │   ├── agent.py
-│   │   ├── communicator.py
-│   │   ├── executor.py
-│   │   ├── llm.py
-│   │   ├── memory.py
-│   │   └── planner.py
-│   └── message.py
+│   ├── base_agent.py
+│   ├── config.py
+│   ├── message.py
+│   └── prompts.py
 ├── modules/
 │   ├── action/
 │   │   └── tools/
-│   │       └── builtin_tools/
 │   ├── agent/
 │   ├── communication/
 │   ├── learning/
@@ -133,6 +175,10 @@ fair_llm/
 │   ├── perception/
 │   ├── planning/
 │   └── security/
+├── utils/
+├── demo_advanced_calculator_calculus.py
+├── demo_committee_of_agents_coding_autograder.py
+├── demo_committee_of_agents_essay_autograder.py
 ├── demo_model_comparison.py
 ├── demo_multi_agent.py
 ├── demo_rag_from_documents.py
@@ -144,4 +190,4 @@ fair_llm/
 
 ## **🤝 Contributing**
 
-Contributions are welcome! Please open an issue or submit a pull request with any enhancements or ideas.
+Contributions are welcome\! Please open an issue or submit a pull request with any enhancements, bug fixes, or new features.
