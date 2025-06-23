@@ -388,6 +388,7 @@ class SimpleReActPlanner(AbstractPlanner):
         
         # 3. Parse the response.
         return self._parse_simplified_response(response_message.content)
+    
 
     def _parse_simplified_response(self, response_text: str) -> Union[FinalAnswer, Tuple[Thought, Action]]:
         """
@@ -395,7 +396,7 @@ class SimpleReActPlanner(AbstractPlanner):
         first valid thought/action block to prevent runaway generation loops.
         """
         try:
-            # --- THE FIX: Change the final (.*) to ([^\n]*) ---
+            # --- Change the final (.*) to ([^\n]*) ---
             # This makes the tool_input non-greedy and forces it to stop at the
             # end of the line, preventing it from consuming a hallucinated response.
             pattern = r"Thought:(.*?)(?=Action:|$).*?Action:\s*tool_name:\s*(.*?)\s*tool_input:\s*([^\n]*)"

@@ -132,7 +132,7 @@ async def grade_single_submission(submission_doc, test_code, rubric, run_tests: 
     if run_tests:
         workers["CodeRunner"] = create_agent(llm, "A QA Engineer. Use the 'run_code_with_tests' tool.", [CodeExecutionTool()])
     
-    # --- THE FIX: Create the Manager agent directly, not with the worker factory ---
+    # --- Create the Manager agent directly, not with the worker factory ---
     # The manager's role is to plan and delegate, not execute tools, so its
     # tool_executor should be None.
     manager_memory = WorkingMemory()

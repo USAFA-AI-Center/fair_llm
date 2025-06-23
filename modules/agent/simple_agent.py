@@ -122,7 +122,7 @@ class SimpleAgent(BaseAgent):
                     print(error_message)
                     return error_message
                 
-                # --- THE FIX: Create a history message that matches the planner's format ---
+                # --- Create a history message that matches the planner's format ---
                 assistant_response_content = ""
                 if isinstance(self.planner, SimpleReActPlanner):
                     # Simple planner expects a plain text key-value format in history.

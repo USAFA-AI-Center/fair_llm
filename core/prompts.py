@@ -125,7 +125,7 @@ class History:
             prefix = ""
             content = str(msg.content)
 
-            # --- THE FIX: Remove the special case for role="tool" ---
+            # --- Remove the special case for role="tool" ---
             # The "Observation:" prefix is now added directly in the SimpleAgent.
             # We still map 'assistant' to 'Thought' for the SimpleReActPlanner's benefit.
             if msg.role == "user":
