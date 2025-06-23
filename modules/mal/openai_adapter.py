@@ -69,11 +69,9 @@ class OpenAIAdapter(AbstractChatModel):
             if msg.name:
                 msg_dict["name"] = msg.name
             
-            # --- MODIFIED CODE BLOCK START ---
             # If the message from our history has tool_calls, include them.
             if msg.tool_calls:
                 msg_dict["tool_calls"] = msg.tool_calls
-            # --- MODIFIED CODE BLOCK END ---
             
             if msg.tool_call_id:
                 msg_dict["tool_call_id"] = msg.tool_call_id
@@ -107,7 +105,11 @@ class OpenAIAdapter(AbstractChatModel):
         """
         Asynchronously invokes the model using a true async client.
         """
+
+        # NOTE: Ensure we properly format conversation history (context), 
+        #       ie.e, prompt for use with the openai API
         openai_messages = self._prepare_messages(messages)
+       
         try:
             response = await self.async_client.chat.completions.create(
                 model=self.model_name,

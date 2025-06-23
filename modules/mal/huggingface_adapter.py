@@ -147,7 +147,6 @@ class HuggingFaceAdapter(AbstractChatModel):
 
         self.generator = pipeline("text-generation", model=self.model, tokenizer=self.tokenizer, **kwargs)
 
-    # --- MODIFIED CODE BLOCK START ---
     def invoke(self, messages: List[Message], **kwargs) -> Message:
         """
         Synchronously generates a chat response given message history.
@@ -167,7 +166,6 @@ class HuggingFaceAdapter(AbstractChatModel):
         assistant_reply = result[0]['generated_text'][len(prompt_string):].strip()
         
         return Message(role="assistant", content=assistant_reply)
-    # --- MODIFIED CODE BLOCK END ---
 
     async def ainvoke(self, messages: List[Message], **kwargs) -> Message:
         """Async version of invoke, using a background thread."""
@@ -189,7 +187,6 @@ class HuggingFaceAdapter(AbstractChatModel):
         result = await self.ainvoke(messages, **kwargs)
         yield result
 
-    # --- MODIFIED CODE BLOCK START ---
     def _format_prompt(self, messages: List[Message]) -> str:
         """
         Formats a list of Message objects into a single, correctly formatted
@@ -200,11 +197,17 @@ class HuggingFaceAdapter(AbstractChatModel):
         try:
             # The 'to_dict()' method should be available on your Message class
             chat_history = [msg.to_dict() for msg in messages]
-            return self.tokenizer.apply_chat_template(chat_history, tokenize=False, add_generation_prompt=True)
+
+            # NOTE: Here is where the prompt is properly formatted 
+            #       for the specific model currently in use.
+            templated = self.tokenizer.apply_chat_template(chat_history, 
+                                                           tokenize=False, 
+                                                           add_generation_prompt=True)
+            return templated
+        
         except Exception:
             # Fallback for models without a chat template
             return "\n".join(f"{msg.role}: {msg.content}" for msg in messages)
-    # --- MODIFIED CODE BLOCK END ---
 
     def get_model_capabilities(self) -> Dict[str, Any]:
         return {
