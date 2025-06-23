@@ -340,13 +340,17 @@ class ReActPlanner(AbstractPlanner):
 
 class SimpleReActPlanner(AbstractPlanner):
     """A simplified ReAct planner for smaller models, using the native chat format."""
-    def __init__(self, llm: AbstractChatModel, tool_registry: AbstractToolRegistry, prompt_builder: PromptBuilder = None):
+    def __init__(self, llm: AbstractChatModel, 
+                 tool_registry: AbstractToolRegistry, 
+                 prompt_builder: PromptBuilder = None):
+        
         """Initializes the SimpleReActPlanner."""
         self.llm = llm
         self.tool_registry = tool_registry
         self.prompt_builder = prompt_builder or _create_default_simple_kv_builder()
 
-    def _prepare_and_build_messages(self, history: List[Message], user_input: str) -> List[Message]:
+    def _prepare_and_build_messages(self, history: List[Message], 
+                                    user_input: str) -> List[Message]:
         """
         A helper method to prepare and build messages for the SimpleReActPlanner.
         """
@@ -357,8 +361,9 @@ class SimpleReActPlanner(AbstractPlanner):
         )
         
         effective_input = user_input
+
         if not user_input and history:
-            
+
             # This prompt defaults to finishing but allows for multi-step tasks.
             # It explicitly asks the LLM to check the original request for remaining steps.
             effective_input = (
@@ -370,13 +375,16 @@ class SimpleReActPlanner(AbstractPlanner):
         
         return local_builder.build_message_list(history, effective_input)
 
-    def plan(self, history: List[Message], user_input: str) -> Union[FinalAnswer, Tuple[Thought, Action]]:
+    def plan(self, history: List[Message], 
+             user_input: str) -> Union[FinalAnswer, Tuple[Thought, Action]]:
+        
         """
         Synchronously generates the next reasoning step by wrapping the async version.
         """
         return asyncio.run(self.aplan(history, user_input))
 
-    async def aplan(self, history: List[Message], user_input: str) -> Union[FinalAnswer, Tuple[Thought, Action]]:
+    async def aplan(self, history: List[Message], 
+                    user_input: str) -> Union[FinalAnswer, Tuple[Thought, Action]]:
         """
         Asynchronously generates the next plan for the agent.
         """
@@ -390,7 +398,8 @@ class SimpleReActPlanner(AbstractPlanner):
         return self._parse_simplified_response(response_message.content)
     
 
-    def _parse_simplified_response(self, response_text: str) -> Union[FinalAnswer, Tuple[Thought, Action]]:
+    def _parse_simplified_response(self, 
+                                   response_text: str) -> Union[FinalAnswer, Tuple[Thought, Action]]:
         """
         Parses the simplified key-value format, specifically looking for the
         first valid thought/action block to prevent runaway generation loops.
@@ -437,36 +446,6 @@ class SimpleReActPlanner(AbstractPlanner):
             logger.warning(
                 "Could not parse simplified ReAct response due to '%s'. Treating as Final Answer. Response: '%s'",
                 e,
-                response_text
-            )
-            return FinalAnswer(text=response_text)
-
-        # --- Fallback Path: Try to parse the entire response as a JSON object ---
-        try:
-            response_data = json.loads(response_text)
-            thought_text = response_data.get("thought")
-            action_data = response_data.get("action")
-
-            if not thought_text or not action_data:
-                raise KeyError("JSON is missing 'thought' or 'action' keys.")
-
-            tool_name = action_data.get("tool_name")
-            tool_input = action_data.get("tool_input")
-
-            if not tool_name or tool_input is None:
-                raise KeyError("Action JSON is missing 'tool_name' or 'tool_input'.")
-
-            thought = Thought(text=str(thought_text))
-
-            if tool_name == "final_answer":
-                return FinalAnswer(text=str(tool_input))
-            
-            return thought, Action(tool_name=str(tool_name), tool_input=tool_input)
-
-        except (json.JSONDecodeError, KeyError, TypeError):
-            # --- Final Fallback: Treat as a conversational Final Answer ---
-            logger.warning(
-                "Could not parse simplified ReAct response as KV or JSON. Treating as Final Answer. Response: '%s'",
                 response_text
             )
             return FinalAnswer(text=response_text)

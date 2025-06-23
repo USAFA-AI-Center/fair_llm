@@ -199,6 +199,7 @@ class PromptBuilder:
         """
         messages = []
         system_prompt_content = self.build_system_prompt_string()
+        
         if system_prompt_content:
             messages.append(Message(role="system", content=system_prompt_content))
         

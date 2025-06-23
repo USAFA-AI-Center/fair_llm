@@ -28,7 +28,7 @@ from core.interfaces.planner import AbstractPlanner
 from core.message import Action, FinalAnswer, Message, Thought
 
 # this kinda violates a pure, abstract design - I'll need to fix this later.
-from modules.planning.react_planner import ReActPlanner, SimpleReActPlanner # <-- Add this
+from modules.planning.react_planner import ReActPlanner, SimpleReActPlanner 
 
 
 class SimpleAgent(BaseAgent):
@@ -122,10 +122,14 @@ class SimpleAgent(BaseAgent):
                     print(error_message)
                     return error_message
                 
-                # --- Create a history message that matches the planner's format ---
                 assistant_response_content = ""
+                
+                # --- Create a history message that matches the specific  planner's format ---
+
+                # NOTE: This is a sort of fudge for now, need a better way of handling
+                #       specific planner needs or requirements - the agent should not have to care.       
                 if isinstance(self.planner, SimpleReActPlanner):
-                    # Simple planner expects a plain text key-value format in history.
+                    # Simple planner expects a plain text key-value format in history.             
                     assistant_response_content = (
                         f"Thought: {thought.text}\n"
                         f"Action:\n"
@@ -144,7 +148,7 @@ class SimpleAgent(BaseAgent):
                         indent=4
                     )
                 
-                # Append the full, correct JSON object to the history for this turn.
+                # Append the full, (correcly formatted) content to the history for this turn.
                 turn_messages.append(Message(role="assistant", content=assistant_response_content))
 
                 try:
