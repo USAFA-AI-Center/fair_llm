@@ -358,7 +358,7 @@ class SimpleReActPlanner(AbstractPlanner):
         
         effective_input = user_input
         if not user_input and history:
-            # --- THE FINAL, BALANCED FIX ---
+            
             # This prompt defaults to finishing but allows for multi-step tasks.
             # It explicitly asks the LLM to check the original request for remaining steps.
             effective_input = (

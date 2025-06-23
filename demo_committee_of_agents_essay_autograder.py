@@ -138,7 +138,7 @@ async def grade_single_essay(essay_doc, rubric, knowledge_base):
         "RubricAligner": create_agent(llm, "A teaching assistant. Use the 'grade_essay_from_rubric' tool to generate the final grade.", [GradeEssayFromRubricTool(llm)])
     })
     
-    # --- FIX 1: Create the Manager agent directly, not with the worker factory ---
+    # --- Create the Manager agent directly, not with the worker factory ---
     # The manager's role is to plan and delegate, not execute tools.
     manager_memory = WorkingMemory()
     manager_planner = ManagerPlanner(llm, workers)
@@ -152,7 +152,7 @@ async def grade_single_essay(essay_doc, rubric, knowledge_base):
 
     team_runner = HierarchicalAgentRunner(manager_agent, workers, max_steps=10) # Increased max_steps for more complex workflow
     
-    # --- FIX 2: Correct the delegation workflow in the manager's prompt ---
+    # --- Correct the delegation workflow in the manager's prompt ---
     # The manager must delegate all tasks directly.
     workflow_steps = [
         "Delegate to the `ClarityAndStyleChecker` to get a report on writing quality."
