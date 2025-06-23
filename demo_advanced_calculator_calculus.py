@@ -23,7 +23,9 @@ from fairlib import (
     ReActPlanner,
     SimpleAgent,
     SafeCalculatorTool,
-    RoleDefinition
+    RoleDefinition, 
+    HuggingFaceAdapter,
+    SimpleReActPlanner
 )
 
 # --- Step 2: Import the additiojnal tools we want this agent to use ---
@@ -42,11 +44,13 @@ async def main():
 
     # === (a) Brain: Language Model ===
     # Uses OpenAI GPT-4 for reasoning and decision making
-    llm = OpenAIAdapter(
-        api_key=settings.api_keys.openai_api_key,
-        model_name=settings.models["openai_gpt4"].model_name
-    )
+   # llm = OpenAIAdapter(
+   #     api_key=settings.api_keys.openai_api_key,
+   #     model_name=settings.models["openai_gpt4"].model_name
+   # )
 
+    llm = HuggingFaceAdapter("dolphin3-qwen25-3b")
+    
     # === (b) Toolbelt: Register both calculator and calculus tools ===
     tool_registry = ToolRegistry()
 
@@ -66,8 +70,11 @@ async def main():
     memory = WorkingMemory()
 
     # === (e) Mind: Reasoning Engine ===
-    planner = ReActPlanner(llm, tool_registry)
+    #planner = ReActPlanner(llm, tool_registry)
+        # For use with simple, local models
     
+    planner = SimpleReActPlanner(llm, tool_registry)
+
     # modify the default role a bit:
     planner.prompt_builder.role_definition = \
     RoleDefinition(
