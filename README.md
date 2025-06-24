@@ -134,7 +134,7 @@ The `demo_*.py` scripts are the best way to learn the framework's capabilities. 
   * `demo_committee_of_agents_*.py`: Practical examples of the multi-agent architecture applied to autograding essays and code.
 
 ## **🏛️ Framework Architecture **
-(Note that not all areas are listed below)
+(Note that not all areas are listed and explained here)
   * `core/`: Contains the architectural DNA of the framework.
       * `interfaces/`: Abstract Base Classes that define the "contract" for every major component (e.g., `AbstractChatModel`, `AbstractPlanner`). This is the key to the framework's modularity.
       * `message.py`, `types.py`: Core data structures like `Message`, `Action`, and `Document` that flow between all components.
