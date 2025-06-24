@@ -133,6 +133,9 @@ The `demo_*.py` scripts are the best way to learn the framework's capabilities. 
   * `demo_multi_agent.py`: The most advanced demo. Learn how to orchestrate a team of specialized agents to solve a complex problem that's impossible for a single agent.
   * `demo_committee_of_agents_*.py`: Practical examples of the multi-agent architecture applied to autograding essays and code.
 
+## **📚 Learn with Our Developer's Guide**
+Our comprehensive developer's guide, **"A Guid to the FAIR Agentic Framework.docx"**, is designed for developers of all skill levels, from those new to LLMs to experienced AI engineers.  Whether you are building your first chatbot with a tool or architecting a complex network of distributed agents, this guide will provide the principles and practical techniques you need.
+
 ## **🏛️ Framework Architecture **
 (Note that not all areas are listed and explained here)
   * `core/`: Contains the architectural DNA of the framework.
