@@ -133,8 +133,8 @@ The `demo_*.py` scripts are the best way to learn the framework's capabilities. 
   * `demo_multi_agent.py`: The most advanced demo. Learn how to orchestrate a team of specialized agents to solve a complex problem that's impossible for a single agent.
   * `demo_committee_of_agents_*.py`: Practical examples of the multi-agent architecture applied to autograding essays and code.
 
-## **🏛️ Framework Architecture**
-
+## **🏛️ Framework Architecture **
+(Note that not all areas are listed below)
   * `core/`: Contains the architectural DNA of the framework.
       * `interfaces/`: Abstract Base Classes that define the "contract" for every major component (e.g., `AbstractChatModel`, `AbstractPlanner`). This is the key to the framework's modularity.
       * `message.py`, `types.py`: Core data structures like `Message`, `Action`, and `Document` that flow between all components.
@@ -146,6 +146,7 @@ The `demo_*.py` scripts are the best way to learn the framework's capabilities. 
       * `memory/`: Short-term (`WorkingMemory`) and long-term (RAG components like `ChromaDBVectorStore`) memory systems.
       * `security/`: Security components like the `BasicSecurityManager`.
   * `config/`: Centralized YAML configuration files.
+  * `utils/`: Misc. utility code that support various apps or modules.
   * `fairlib.py`: The central, user-facing API that provides easy, lazy-loaded access to all framework components.
   * `demos/`: A collection of scripts that serve as practical, executable examples of the framework's capabilities.
 
