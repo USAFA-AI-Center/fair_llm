@@ -139,6 +139,8 @@ Our comprehensive developer's guide, **"A Guide to the FAIR Agentic Framework.do
 
 ## **🏛️ Framework Architecture**
 
+(Note: Not all areas are listed and explained here.)
+
 The FAIR Agentic Framework is organized into a modular architecture. Below is an overview of the most critical components:
 
   * `core/`: Contains the architectural DNA of the framework.
@@ -155,6 +157,7 @@ The FAIR Agentic Framework is organized into a modular architecture. Below is an
   * `utils/`: Misc. utility code that support various apps or modules.
   * `fairlib.py`: The central, user-facing API that provides easy, lazy-loaded access to all framework components.
   * `demos/`: A collection of scripts that serve as practical, executable examples of the framework's capabilities.
+
 
 ## **📁 Folder Structure**
 
