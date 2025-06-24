@@ -28,7 +28,7 @@ Follow these steps to get your first agent running.
 
 ### 1\. Prerequisites
 
-  * Python 3.8+
+  * Python 3.12+
   * Git
 
 ### 2\. Installation
