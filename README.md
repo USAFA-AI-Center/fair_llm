@@ -134,10 +134,13 @@ The `demo_*.py` scripts are the best way to learn the framework's capabilities. 
   * `demo_committee_of_agents_*.py`: Practical examples of the multi-agent architecture applied to autograding essays and code.
 
 ## **📚 Learn with Our Developer's Guide**
-Our comprehensive developer's guide, **"A Guid to the FAIR Agentic Framework.docx"**, is designed for developers of all skill levels, from those new to LLMs to experienced AI engineers.  Whether you are building your first chatbot with a tool or architecting a complex network of distributed agents, this guide will provide the principles and practical techniques you need.
 
-## **🏛️ Framework Architecture **
-(Note that not all areas are listed and explained here)
+Our comprehensive developer's guide, **"A Guide to the FAIR Agentic Framework.docx"**, is written for developers of all skill levels—from newcomers to experienced AI engineers. Whether you're building your first chatbot with a tool or architecting a complex network of distributed agents, this guide will give you the principles and practical techniques you need.
+
+## **🏛️ Framework Architecture**
+
+The FAIR Agentic Framework is organized into a modular architecture. Below is an overview of the most critical components:
+
   * `core/`: Contains the architectural DNA of the framework.
       * `interfaces/`: Abstract Base Classes that define the "contract" for every major component (e.g., `AbstractChatModel`, `AbstractPlanner`). This is the key to the framework's modularity.
       * `message.py`, `types.py`: Core data structures like `Message`, `Action`, and `Document` that flow between all components.
