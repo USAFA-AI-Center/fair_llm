@@ -45,3 +45,14 @@ default_model: "openai_gpt4"
 # if omitted, the default values from the Pydantic schema will be used.
 security:
   enable_input_validation: true
+
+# --- Web Seracher Settings ---
+# Configure API keys for vairous search engines
+# Congifure search results, cache ttl, etc.
+
+search_engine:
+  google_cse_search_api: "AIzaSyAaiv07ot2iLCOW49GrpPnL13FqjbVA8X8"
+  google_cse_search_engine_id: "90033863cca814ace"
+  web_search_cache_ttl: 3600
+  web_search_cache_max_size: 1000
+  web_search_max_results: 10

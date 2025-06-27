@@ -125,6 +125,8 @@ _LAZY_LOAD_MAP = {
     "AdvancedCalculusTool": "modules.action.tools.advanced_calculus_tool",
     "WebSearcherTool": "modules.action.tools.builtin_tools.web_searcher",
     "WeatherTool": "modules.action.tools.builtin_tools.weather",
+    "GraphingTool": "modules.action.tools.graphing_tool",
+    "WebDataExtractor": "modules.action.tools.builtin_tools.data_extractor",
 
     # Autograder Tools
     "KnowledgeBaseQueryTool": "modules.action.tools.knowledge_tool",
@@ -219,6 +221,8 @@ if TYPE_CHECKING:
     from modules.action.tools.grading_tool import (GradeCodeFromRubricTool,
                                                     GradeEssayFromRubricTool)
     from modules.action.tools.knowledge_tool import KnowledgeBaseQueryTool
+    from modules.action.tools.graphing_tool import GraphingTool
+    from modules.action.tools.builtin_tools.data_extractor import WebDataExtractor
     
     # Perception & Security
     from modules.perception.text_parser import TextParser
