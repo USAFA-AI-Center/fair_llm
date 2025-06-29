@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field, ValidationError
 from bs4 import BeautifulSoup
 import pandas as pd
 from io import StringIO, BytesIO
-from urllib.parse import urlparse, urljoin
+from urllib.parse import urlparse, urljoin, parse_qs, urlencode
 from datetime import datetime
 import PyPDF2
 
@@ -78,6 +78,207 @@ class ContentFetcher:
         except Exception as e:
             logger.error(f"Failed to fetch {url}: {str(e)}")
             return None, None, {'error': str(e)}
+
+
+class GenericAPIConstructor:
+    """Constructs API endpoints from documentation for ANY type of API"""
+    
+    def __init__(self, llm: AbstractChatModel):
+        self.llm = llm
+    
+    def analyze_and_construct_url(self, base_url: str, extracted_content: Dict[str, Any], 
+                                 user_context: str) -> Optional[Dict[str, Any]]:
+        """
+        Analyze extracted content and construct appropriate data retrieval strategy
+        """
+        
+        # First, determine what type of content we have
+        content_type = self._identify_content_type(extracted_content)
+        
+        if content_type == "api_documentation":
+            return self._handle_api_documentation(base_url, extracted_content, user_context)
+        elif content_type == "data_portal":
+            return self._handle_data_portal(extracted_content, user_context)
+        elif content_type == "form_interface":
+            return self._handle_form_interface(base_url, extracted_content, user_context)
+        else:
+            return None
+    
+    def _identify_content_type(self, content: Dict[str, Any]) -> str:
+        """Identify what type of content we're dealing with"""
+        
+        # Check if it's API documentation
+        if self._looks_like_api_docs(content):
+            return "api_documentation"
+        
+        # Check if it's a data portal with download links
+        if self._has_download_indicators(content):
+            return "data_portal"
+        
+        # Check if it's a form-based interface
+        if self._looks_like_form_params(content):
+            return "form_interface"
+        
+        return "unknown"
+    
+    def _looks_like_api_docs(self, content: Dict[str, Any]) -> bool:
+        """Check if content appears to be API documentation"""
+        
+        # Look for common API documentation patterns
+        api_indicators = [
+            'parameter', 'endpoint', 'request', 'response', 'format',
+            'api', 'method', 'authorization', 'query', 'param'
+        ]
+        
+        if 'columns' in content and content['columns']:
+            columns_text = ' '.join(str(col).lower() for col in content['columns'])
+            if 'rows' in content and content['rows']:
+                rows_text = ' '.join(str(item).lower() for row in content['rows'][:5] for item in row)
+                combined_text = columns_text + ' ' + rows_text
+                
+                matches = sum(1 for indicator in api_indicators if indicator in combined_text)
+                return matches >= 2
+        
+        return False
+    
+    def _has_download_indicators(self, content: Dict[str, Any]) -> bool:
+        """Check if content has download links or buttons"""
+        
+        download_indicators = ['download', 'export', 'csv', 'json', 'excel', 'pdf', 'get data']
+        
+        # Check in any string content
+        content_str = json.dumps(content).lower()
+        return any(indicator in content_str for indicator in download_indicators)
+    
+    def _looks_like_form_params(self, content: Dict[str, Any]) -> bool:
+        """Check if content appears to be form parameters"""
+        
+        form_indicators = ['select', 'choose', 'option', 'dropdown', 'checkbox', 'input']
+        
+        content_str = json.dumps(content).lower()
+        return any(indicator in content_str for indicator in form_indicators)
+    
+    def _handle_api_documentation(self, base_url: str, content: Dict[str, Any], 
+                                 user_context: str) -> Optional[Dict[str, Any]]:
+        """Handle API documentation to construct valid API calls"""
+        
+        prompt = f"""
+Analyze this API documentation and construct a valid API URL to fetch data.
+
+User's Request: {user_context}
+
+Base URL: {base_url}
+
+Documentation Content:
+{json.dumps(content, indent=2)}
+
+Instructions:
+1. Identify the required and optional parameters
+2. Based on the user's request, determine appropriate values for each parameter
+3. Construct a complete, valid API URL
+4. If there are example values or formats shown, use them as guidance
+
+Output a JSON object with:
+{{
+    "url": "complete API URL",
+    "method": "GET or POST",
+    "headers": {{}},  // if any special headers needed
+    "explanation": "brief explanation of parameter choices"
+}}
+"""
+        
+        try:
+            response = self.llm.chat([Message(role="system", content=prompt)])
+            # Clean response
+            if response.strip().startswith("```json"):
+                response = response.strip()[9:-3]
+            elif response.strip().startswith("```"):
+                response = response.strip()[3:-3]
+            result = json.loads(response)
+            return result
+        except Exception as e:
+            logger.error(f"Failed to construct API URL: {e}")
+            return None
+    
+    def _handle_data_portal(self, content: Dict[str, Any], user_context: str) -> Optional[Dict[str, Any]]:
+        """Handle data portal pages with multiple download options"""
+        
+        prompt = f"""
+Analyze this data portal content and identify the best data source to download.
+
+User's Request: {user_context}
+
+Available Content:
+{json.dumps(content, indent=2)}
+
+Instructions:
+1. Identify available data files or links
+2. Choose the most relevant one based on the user's request
+3. Prefer machine-readable formats (CSV, JSON) over PDFs
+4. If multiple options exist, choose the most comprehensive one
+
+Output a JSON object with:
+{{
+    "download_urls": ["url1", "url2"],  // in order of preference
+    "format": "csv/json/excel",
+    "explanation": "why these files were chosen"
+}}
+"""
+        
+        try:
+            response = self.llm.chat([Message(role="system", content=prompt)])
+            # Clean response
+            if response.strip().startswith("```json"):
+                response = response.strip()[9:-3]
+            elif response.strip().startswith("```"):
+                response = response.strip()[3:-3]
+            result = json.loads(response)
+            return result
+        except Exception as e:
+            logger.error(f"Failed to identify download links: {e}")
+            return None
+    
+    def _handle_form_interface(self, base_url: str, content: Dict[str, Any], 
+                              user_context: str) -> Optional[Dict[str, Any]]:
+        """Handle form-based interfaces"""
+        
+        prompt = f"""
+This appears to be a form-based data interface. Construct the appropriate form submission.
+
+User's Request: {user_context}
+
+Form Elements Found:
+{json.dumps(content, indent=2)}
+
+Base URL: {base_url}
+
+Instructions:
+1. Identify form fields and their possible values
+2. Based on the user's request, fill in appropriate values
+3. Construct either a GET URL with parameters or POST data
+
+Output a JSON object with:
+{{
+    "url": "form submission URL",
+    "method": "GET or POST",
+    "params": {{}},  // for GET
+    "data": {{}},    // for POST
+    "explanation": "form field choices"
+}}
+"""
+        
+        try:
+            response = self.llm.chat([Message(role="system", content=prompt)])
+            # Clean response
+            if response.strip().startswith("```json"):
+                response = response.strip()[9:-3]
+            elif response.strip().startswith("```"):
+                response = response.strip()[3:-3]
+            result = json.loads(response)
+            return result
+        except Exception as e:
+            logger.error(f"Failed to construct form submission: {e}")
+            return None
 
 
 class HTMLDataParser:
@@ -205,19 +406,42 @@ class JSONDataParser:
                 )
             
             elif isinstance(data, dict):
-                # Single object or nested structure
-                # Try to find data arrays within the object
+                # Check for specific data structures
+                
+                # Handle nested data arrays
                 for key, value in data.items():
-                    if isinstance(value, list) and value and isinstance(value[0], (dict, list)):
-                        df = pd.DataFrame(value)
+                    if isinstance(value, list) and value:
+                        if isinstance(value[0], (dict, list)):
+                            df = pd.DataFrame(value)
+                            return ExtractedData(
+                                source_url=url,
+                                data_type="json_nested",
+                                columns=df.columns.tolist(),
+                                rows=df.values.tolist(),
+                                metadata={'data_key': key},
+                                extraction_method="json_parser",
+                                confidence_score=0.9
+                            )
+                
+                # Handle time series data (e.g., {"dates": [...], "values": [...]})
+                keys = list(data.keys())
+                if len(keys) >= 2 and all(isinstance(data[k], list) for k in keys):
+                    # Try to create a table from parallel arrays
+                    first_key = keys[0]
+                    if len(set(len(data[k]) for k in keys)) == 1:  # All arrays same length
+                        rows = []
+                        for i in range(len(data[first_key])):
+                            row = [data[k][i] for k in keys]
+                            rows.append(row)
+                        
                         return ExtractedData(
                             source_url=url,
-                            data_type="json_nested",
-                            columns=df.columns.tolist(),
-                            rows=df.values.tolist(),
-                            metadata={'data_key': key},
+                            data_type="json_parallel_arrays",
+                            columns=keys,
+                            rows=rows,
+                            metadata={'structure': 'parallel_arrays'},
                             extraction_method="json_parser",
-                            confidence_score=0.9
+                            confidence_score=0.85
                         )
             
             # Fallback: flatten the JSON
@@ -326,15 +550,15 @@ Output JSON:
 
 class WebDataExtractor(AbstractTool):
     """
-    Comprehensive data extractor that fetches content from URLs and extracts structured data.
-    Handles multiple content types and uses appropriate parsing strategies.
+    A generic data extractor that works with any type of web data source.
+    Uses intelligent multi-strategy approach to extract actual data values.
     """
     
     name = "web_data_extractor"
     description = (
-        "Extracts structured data from web sources. Provide either search results from web_searcher "
-        "or direct URLs. Automatically handles HTML tables, CSV files, JSON APIs, and can extract "
-        "data from text using patterns or LLM analysis."
+        "Extracts structured data from ANY web source. Handles APIs, downloads, "
+        "forms, tables, and documents. Automatically adapts extraction strategy "
+        "based on the content type and user's needs."
     )
     
     def __init__(self, llm: AbstractChatModel, output_model: BaseModel = ExtractedData):
@@ -345,88 +569,178 @@ class WebDataExtractor(AbstractTool):
         self.csv_parser = CSVDataParser()
         self.json_parser = JSONDataParser()
         self.llm_extractor = LLMDataExtractor(llm)
+        self.api_constructor = GenericAPIConstructor(llm)
     
     def use(self, tool_input: str) -> str:
         """
-        Extract data from web sources.
-        Input can be:
-        1. JSON from web_searcher tool
-        2. Direct URL(s)
-        3. Text description of what to extract
+        Extract data using intelligent strategy selection
         """
         try:
-            # Parse input
-            urls_to_process = self._parse_input(tool_input)
+            # Parse input to get URLs and context
+            input_data = self._parse_input(tool_input)
             
-            if not urls_to_process:
-                return json.dumps({
-                    "error": "No valid URLs found in input",
-                    "suggestion": "Provide web search results or direct URLs"
-                })
-            
-            # Process each URL
             all_extracted_data = []
-            errors = []
+            strategies_tried = []
             
-            for url_info in urls_to_process:
+            for url_info in input_data['urls']:
                 url = url_info['url']
-                context = url_info.get('context', '')
+                context = url_info.get('context', input_data.get('context', ''))
                 
                 logger.info(f"Processing URL: {url}")
                 
-                # Fetch content
-                content, content_type, metadata = self.content_fetcher.fetch(url)
+                # Try intelligent extraction
+                extracted, strategies = self._intelligent_extract(url, context, tool_input)
                 
-                if content is None:
-                    errors.append(f"Failed to fetch {url}: {metadata.get('error', 'Unknown error')}")
-                    continue
-                
-                # Extract data based on content type
-                extracted = self._extract_data(url, content, content_type, context)
+                strategies_tried.extend(strategies)
                 
                 if extracted:
                     all_extracted_data.extend(extracted)
                 else:
-                    errors.append(f"No data extracted from {url}")
+                    # If all strategies failed, add to errors
+                    strategies_tried.append(f"Failed to extract from {url}")
             
-            # Combine and return results
-            return self._format_results(all_extracted_data, errors)
+            return self._format_results(all_extracted_data, strategies_tried)
             
         except Exception as e:
             logger.error(f"WebDataExtractor error: {e}", exc_info=True)
-            return json.dumps({
-                "error": f"Data extraction failed: {str(e)}"
-            })
+            return json.dumps({"error": f"Data extraction failed: {str(e)}"})
     
-    def _parse_input(self, tool_input: str) -> List[Dict[str, Any]]:
-        """Parse input to extract URLs and context"""
-        urls_to_process = []
+    def _parse_input(self, tool_input: str) -> Dict[str, Any]:
+        """Parse various input formats"""
         
+        # Try JSON first
         try:
-            # Try parsing as JSON (from web_searcher)
             data = json.loads(tool_input)
             
-            if 'results' in data:
-                # Web search results
-                for result in data['results']:
-                    if 'url' in result:
-                        urls_to_process.append({
-                            'url': result['url'],
-                            'context': f"{result.get('title', '')} {result.get('snippet', '')}"
-                        })
+            # Handle different JSON structures
+            urls = []
+            context = ""
             
-            elif 'url' in data:
-                # Direct URL in JSON
-                urls_to_process.append(data)
+            if 'results' in data:  # Web search results
+                urls = [{'url': r['url'], 'context': r.get('snippet', '')} 
+                       for r in data['results'] if 'url' in r and r['url'] != 'tavily-ai-summary']
+                context = tool_input
                 
+            elif 'url' in data:  # Direct URL
+                urls = [{'url': data['url'], 'context': data.get('context', '')}]
+                context = data.get('context', '')
+                
+            elif 'urls' in data:  # Multiple URLs
+                urls = [{'url': u} if isinstance(u, str) else u for u in data['urls']]
+                context = data.get('context', '')
+                
+            return {'urls': urls, 'context': context}
+            
         except json.JSONDecodeError:
-            # Try to extract URLs from plain text
+            # Parse as plain text - extract URLs
             url_pattern = r'https?://[^\s<>"{}|\\^`\[\]]+'
-            urls = re.findall(url_pattern, tool_input)
-            for url in urls:
-                urls_to_process.append({'url': url, 'context': tool_input})
+            found_urls = re.findall(url_pattern, tool_input)
+            
+            return {
+                'urls': [{'url': url, 'context': tool_input} for url in found_urls],
+                'context': tool_input
+            }
+    
+    def _intelligent_extract(self, url: str, context: str, original_input: str) -> Tuple[List[ExtractedData], List[str]]:
+        """
+        Use intelligent strategy selection based on content analysis
+        """
+        strategies_tried = []
         
-        return urls_to_process
+        # Strategy 1: Direct fetch and analyze
+        strategies_tried.append("Direct content fetch")
+        content, content_type, metadata = self.content_fetcher.fetch(url)
+        
+        if not content:
+            return [], strategies_tried
+        
+        # Try direct parsing first
+        initial_extract = self._extract_data(url, content, content_type, context)
+        
+        # Check if we got actual data or just documentation/interface
+        if initial_extract and self._contains_actual_data(initial_extract[0]):
+            strategies_tried.append("SUCCESS: Found data in initial fetch")
+            return initial_extract, strategies_tried
+        
+        # Strategy 2: Analyze content for next steps
+        strategies_tried.append("Analyzing content type")
+        
+        # Convert first extraction to dict for analysis
+        extracted_dict = {}
+        if initial_extract:
+            extracted_dict = {
+                'columns': initial_extract[0].columns,
+                'rows': initial_extract[0].rows[:10],  # First 10 rows for analysis
+                'metadata': initial_extract[0].metadata
+            }
+        
+        content_analysis = self.api_constructor.analyze_and_construct_url(
+            url, 
+            extracted_dict,
+            context
+        )
+        
+        if content_analysis:
+            # Try the suggested approach
+            if 'url' in content_analysis:
+                strategies_tried.append(f"Trying constructed URL: {content_analysis.get('explanation', '')}")
+                
+                # Fetch from constructed URL
+                new_content, new_type, _ = self.content_fetcher.fetch(content_analysis['url'])
+                if new_content:
+                    new_extract = self._extract_data(
+                        content_analysis['url'], 
+                        new_content, 
+                        new_type or 'unknown',
+                        context
+                    )
+                    if new_extract:
+                        strategies_tried.append("SUCCESS: Got data from constructed URL")
+                        return new_extract, strategies_tried
+            
+            elif 'download_urls' in content_analysis:
+                # Try download URLs
+                for dl_url in content_analysis['download_urls'][:3]:
+                    strategies_tried.append(f"Trying download: {dl_url}")
+                    dl_content, dl_type, _ = self.content_fetcher.fetch(dl_url)
+                    if dl_content:
+                        dl_extract = self._extract_data(dl_url, dl_content, dl_type or '', context)
+                        if dl_extract and self._contains_actual_data(dl_extract[0]):
+                            strategies_tried.append("SUCCESS: Got data from download")
+                            return dl_extract, strategies_tried
+        
+        # Strategy 3: Look for any links in the page that might be data
+        if content:
+            strategies_tried.append("Searching for data links in page")
+            html_content = content.decode('utf-8', errors='ignore')
+            data_links = self._find_potential_data_links(html_content, url)
+            
+            for link_info in data_links[:5]:  # Try up to 5 links
+                strategies_tried.append(f"Trying potential data link: {link_info['text']}")
+                link_content, link_type, _ = self.content_fetcher.fetch(link_info['url'])
+                if link_content:
+                    link_extract = self._extract_data(
+                        link_info['url'], 
+                        link_content, 
+                        link_type or '',
+                        context
+                    )
+                    if link_extract and self._contains_actual_data(link_extract[0]):
+                        strategies_tried.append("SUCCESS: Found data in linked file")
+                        return link_extract, strategies_tried
+        
+        # Strategy 4: Use LLM to extract any data from the page
+        if content and (not initial_extract or not self._contains_actual_data(initial_extract[0])):
+            strategies_tried.append("Using LLM to extract any available data")
+            html_content = content.decode('utf-8', errors='ignore')
+            llm_extract = self._llm_extract_any_data(html_content, url, context)
+            if llm_extract:
+                strategies_tried.append("SUCCESS: LLM extracted data from page")
+                return [llm_extract], strategies_tried
+        
+        # Return whatever we got, even if it's just documentation
+        strategies_tried.append("Returning best available content")
+        return initial_extract or [], strategies_tried
     
     def _extract_data(self, url: str, content: bytes, content_type: str, context: str) -> List[ExtractedData]:
         """Extract data based on content type - GENERAL PURPOSE"""
@@ -466,7 +780,7 @@ class WebDataExtractor(AbstractTool):
                 
                 # Let LLM figure out what data to extract based on context
                 llm_data = self.llm_extractor.extract_from_text(
-                    text, # set limit here if exceeding input size
+                    text[:5000],  # Increased limit for better context
                     context,
                     url
                 )
@@ -499,7 +813,7 @@ class WebDataExtractor(AbstractTool):
             # Use LLM to extract structured data
             if text.strip():
                 llm_data = self.llm_extractor.extract_from_text(
-                    text, # change here if LLM cannot handle input size
+                    text[:5000],  # Limit for LLM context
                     context,
                     url
                 )
@@ -545,24 +859,220 @@ class WebDataExtractor(AbstractTool):
         
         return extracted_data
     
-    def _format_results(self, extracted_data: List[ExtractedData], errors: List[str]) -> str:
-        """Format extraction results for the agent"""
+    def _contains_actual_data(self, extracted: ExtractedData) -> bool:
+        """Check if extracted content contains actual data vs just documentation"""
         
-        if not extracted_data and errors:
-            return json.dumps({
-                "status": "failed",
-                "errors": errors
-            })
+        if not extracted.rows:
+            return False
         
-        # Convert to dictionaries and combine similar data
-        results = {
-            "status": "success",
+        # Check for documentation indicators
+        doc_indicators = [
+            'parameter', 'description', 'type', 'format', 'example',
+            'required', 'optional', 'accepted', 'values', 'api'
+        ]
+        
+        if extracted.columns:
+            columns_lower = [str(col).lower() for col in extracted.columns]
+            
+            # If more than half the columns are documentation-related, it's probably docs
+            doc_column_count = sum(1 for col in columns_lower 
+                                 for indicator in doc_indicators 
+                                 if indicator in col)
+            
+            if doc_column_count >= len(columns_lower) / 2:
+                return False
+        
+        # Check if the data has numeric values (usually indicates real data)
+        numeric_values = 0
+        total_values = 0
+        for row in extracted.rows[:10]:  # Check first 10 rows
+            for value in row:
+                total_values += 1
+                try:
+                    float(str(value))
+                    numeric_values += 1
+                except:
+                    pass
+        
+        # If we have a good proportion of numeric values, it's likely data
+        if total_values > 0 and numeric_values > total_values * 0.3:
+            return True
+        
+        # Check data patterns
+        if extracted.data_type in ['time_series', 'financial', 'statistical', 'csv', 'excel_sheet']:
+            return True
+        
+        # Check if rows contain actual data values (not just descriptions)
+        if extracted.rows:
+            # Look for patterns that indicate real data
+            first_row = extracted.rows[0]
+            if any(isinstance(val, (int, float)) for val in first_row):
+                return True
+            
+            # Check for date-like values
+            for val in first_row:
+                try:
+                    pd.to_datetime(str(val))
+                    return True
+                except:
+                    pass
+        
+        return False
+    
+    def _find_potential_data_links(self, html: str, base_url: str) -> List[Dict[str, str]]:
+        """Find links that might lead to actual data"""
+        
+        soup = BeautifulSoup(html, 'html.parser')
+        potential_links = []
+        
+        # Data-related keywords
+        data_keywords = [
+            'download', 'export', 'csv', 'json', 'excel', 'data', 'dataset',
+            'file', 'raw', 'bulk', 'api', 'feed', 'stream', 'report', 'xlsx',
+            'get', 'fetch', 'retrieve', 'access'
+        ]
+        
+        # Check all links
+        for element in soup.find_all(['a', 'button']):
+            href = element.get('href', '')
+            text = element.get_text().strip().lower()
+            onclick = element.get('onclick', '').lower()
+            title = element.get('title', '').lower()
+            
+            # Check if link text, href, or attributes contain data keywords
+            combined_text = f"{text} {href.lower()} {onclick} {title}"
+            if any(keyword in combined_text for keyword in data_keywords):
+                
+                if href and not href.startswith('#') and not href.startswith('javascript:'):
+                    full_url = urljoin(base_url, href)
+                    potential_links.append({
+                        'url': full_url,
+                        'text': element.get_text().strip()
+                    })
+        
+        # Look for data-url attributes
+        for element in soup.find_all(attrs={'data-url': True}):
+            data_url = element.get('data-url')
+            if data_url:
+                potential_links.append({
+                    'url': urljoin(base_url, data_url),
+                    'text': element.get_text().strip() or 'Data Link'
+                })
+        
+        # Look for forms that might submit to data endpoints
+        for form in soup.find_all('form'):
+            action = form.get('action', '')
+            if action and any(keyword in action.lower() for keyword in ['data', 'download', 'export']):
+                potential_links.append({
+                    'url': urljoin(base_url, action),
+                    'text': 'Form submission endpoint'
+                })
+        
+        # Look for iframe sources that might be data
+        for iframe in soup.find_all('iframe'):
+            src = iframe.get('src')
+            if src and any(keyword in src.lower() for keyword in ['data', 'chart', 'table', 'dashboard']):
+                potential_links.append({
+                    'url': urljoin(base_url, src),
+                    'text': 'Embedded Data Frame'
+                })
+        
+        # Remove duplicates and return
+        seen = set()
+        unique_links = []
+        for link in potential_links:
+            if link['url'] not in seen:
+                seen.add(link['url'])
+                unique_links.append(link)
+        
+        return unique_links[:10]  # Limit to 10 links
+    
+    def _llm_extract_any_data(self, html: str, url: str, context: str) -> Optional[ExtractedData]:
+        """Use LLM to extract any data present in the HTML"""
+        
+        # Clean HTML
+        soup = BeautifulSoup(html, 'html.parser')
+        
+        # Remove script and style elements
+        for script in soup(["script", "style"]):
+            script.decompose()
+        
+        text = soup.get_text(separator=' ', strip=True)[:5000]  # Limit size
+        
+        prompt = f"""
+Extract any structured data from this webpage based on the user's request.
+
+User's Request: {context}
+
+Webpage Content:
+{text}
+
+Instructions:
+1. Look for ANY data values, not just documentation
+2. Common patterns: tables, lists, statistics, measurements, prices, dates, etc.
+3. If you find parameter documentation instead of data, look for example values or sample data
+4. Create appropriate column names based on the data you find
+
+Output ONLY valid JSON with:
+{{
+    "columns": ["col1", "col2", ...],
+    "rows": [[val1, val2, ...], ...],
+    "data_type": "what kind of data this is"
+}}
+
+If no actual data is found, return:
+{{
+    "columns": [],
+    "rows": [],
+    "data_type": "no_data_found"
+}}
+"""
+        
+        try:
+            response = self.llm.chat([Message(role="system", content=prompt)])
+            
+            # Clean response
+            if response.strip().startswith("```json"):
+                response = response.strip()[7:-3]
+            elif response.strip().startswith("```"):
+                response = response.strip()[3:-3]
+                
+            data = json.loads(response)
+            
+            if data.get('rows') and data.get('data_type') != 'no_data_found':
+                return ExtractedData(
+                    source_url=url,
+                    data_type=data.get('data_type', 'extracted'),
+                    columns=data['columns'],
+                    rows=data['rows'],
+                    metadata={'extraction_context': context[:200]},
+                    extraction_method="llm_intelligent_extraction",
+                    confidence_score=0.7
+                )
+        except Exception as e:
+            logger.error(f"LLM extraction failed: {e}")
+        
+        return None
+    
+    def _format_results(self, extracted_data: List[ExtractedData], 
+                       strategies: List[str]) -> str:
+        """Format results with strategy information"""
+        
+        # Separate actual data from documentation
+        actual_data = [d for d in extracted_data if self._contains_actual_data(d)]
+        documentation = [d for d in extracted_data if not self._contains_actual_data(d)]
+        
+        result = {
+            "status": "success" if actual_data else "partial",
+            "data_found": len(actual_data) > 0,
             "extracted_data": [],
-            "summary": "",
-            "errors": errors if errors else []
+            "documentation_found": [],
+            "extraction_strategies": strategies,
+            "summary": ""
         }
         
-        for data in extracted_data:
+        # Format actual data
+        for data in actual_data:
             data_dict = data.model_dump()
             
             # Add data quality indicators
@@ -574,16 +1084,49 @@ class WebDataExtractor(AbstractTool):
                 if any('year' in col.lower() or 'date' in col.lower() for col in data.columns):
                     data_dict['metadata']['data_range'] = self._get_date_range(data)
             
-            results['extracted_data'].append(data_dict)
+            result['extracted_data'].append(data_dict)
+        
+        # Format documentation (if no actual data found)
+        if not actual_data and documentation:
+            for doc in documentation:
+                doc_dict = doc.model_dump()
+                doc_dict['row_count'] = len(doc.rows)
+                doc_dict['column_count'] = len(doc.columns)
+                result['documentation_found'].append(doc_dict)
         
         # Generate summary
-        total_rows = sum(len(d.rows) for d in extracted_data)
-        results['summary'] = (
-            f"Successfully extracted {len(extracted_data)} datasets with {total_rows} total rows. "
-            f"Methods used: {', '.join(set(d.extraction_method for d in extracted_data))}"
-        )
+        result['summary'] = self._generate_summary(actual_data, documentation, strategies)
         
-        return json.dumps(results, indent=2)
+        # Add suggestions if only documentation was found
+        if not actual_data and documentation:
+            result['suggestions'] = [
+                "Try searching for direct download links (CSV, JSON, Excel)",
+                "Look for 'export' or 'download' buttons on the webpage",
+                "Search for API documentation with example endpoints",
+                "Try adding 'filetype:csv' or 'filetype:json' to your search"
+            ]
+        
+        return json.dumps(result, indent=2)
+    
+    def _generate_summary(self, data: List[ExtractedData], 
+                         docs: List[ExtractedData], 
+                         strategies: List[str]) -> str:
+        """Generate a helpful summary of what was found"""
+        
+        successful_strategies = [s for s in strategies if 'SUCCESS' in s]
+        
+        if data:
+            total_rows = sum(len(d.rows) for d in data)
+            data_types = list(set(d.data_type for d in data))
+            return (f"Successfully extracted {len(data)} datasets with {total_rows} total rows. "
+                   f"Data types: {', '.join(data_types)}. "
+                   f"Successful strategy: {successful_strategies[-1] if successful_strategies else 'Direct extraction'}")
+        elif docs:
+            return (f"Found API documentation or parameter tables but no actual data values. "
+                   f"The source may require specific API parameters or authentication. "
+                   f"Tried {len(strategies)} strategies including: {', '.join(strategies[:3])}")
+        else:
+            return f"No data or documentation found at the provided URL. Strategies attempted: {len(strategies)}"
     
     def _get_date_range(self, data: ExtractedData) -> Dict[str, Any]:
         """Extract date range from data"""

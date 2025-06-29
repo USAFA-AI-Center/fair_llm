@@ -21,6 +21,7 @@ of the application's architecture.
 from abc import ABC, abstractmethod
 from typing import List, Dict, Any, Optional
 import copy
+from dataclasses import dataclass
 
 from core.base_agent import BaseAgent
 from core.message import Message
@@ -73,6 +74,19 @@ class Example(PromptItem):
         self.text = text
     def render(self) -> str:
         return self.text
+    
+@dataclass
+class AgentCapability:
+    """Structured description of what an agent can do"""
+    name: str
+    primary_function: str
+    capabilities: List[str]
+    limitations: List[str]
+    input_format: str
+    output_format: str
+    example_tasks: List[str]
+    delegation_keywords: List[str]  # Keywords that should trigger this agent
+    tools: List[str]  # Names of tools this agent has access to
 
 class History:
     """

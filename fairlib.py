@@ -77,6 +77,7 @@ _LAZY_LOAD_MAP = {
     "Example": "core.prompts",
     "History": "core.prompts",
     "UserRequest": "core.prompts",
+    "AgentCapability": "core.prompts",
 
     # Core Interfaces (for type hinting and custom implementations)
     "AbstractChatModel": "core.interfaces.llm",
@@ -127,6 +128,7 @@ _LAZY_LOAD_MAP = {
     "WeatherTool": "modules.action.tools.builtin_tools.weather",
     "GraphingTool": "modules.action.tools.graphing_tool",
     "WebDataExtractor": "modules.action.tools.builtin_tools.data_extractor",
+    "PlotSummarizer": "modules.action.tools.plot_summarizer",
 
     # Autograder Tools
     "KnowledgeBaseQueryTool": "modules.action.tools.knowledge_tool",
@@ -172,7 +174,7 @@ if TYPE_CHECKING:
     # Prompt Engineering
     from core.prompts import (
         PromptBuilder, PromptItem, RoleDefinition, ToolInstruction,
-        WorkerInstruction, FormatInstruction, Example, History, UserRequest
+        WorkerInstruction, FormatInstruction, Example, History, UserRequest, AgentCapability
     )
 
     # Core Interfaces
@@ -223,6 +225,7 @@ if TYPE_CHECKING:
     from modules.action.tools.knowledge_tool import KnowledgeBaseQueryTool
     from modules.action.tools.graphing_tool import GraphingTool
     from modules.action.tools.builtin_tools.data_extractor import WebDataExtractor
+    from modules.action.tools.plot_summarizer import PlotSummarizer
     
     # Perception & Security
     from modules.perception.text_parser import TextParser
