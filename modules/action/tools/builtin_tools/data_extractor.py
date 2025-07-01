@@ -10,9 +10,11 @@ from io import StringIO, BytesIO
 from urllib.parse import urlparse, urljoin, parse_qs, urlencode
 from datetime import datetime
 import PyPDF2
+from urllib.parse import urlunparse
 
 from core.interfaces.llm import AbstractChatModel
 from core.interfaces.tools import AbstractTool
+from core.prompts import DateContextMixin
 from fairlib import Message
 
 logger = logging.getLogger(__name__)
@@ -27,6 +29,68 @@ class ExtractedData(BaseModel):
     metadata: Dict[str, Any] = Field(default_factory=dict, description="Additional metadata")
     extraction_method: str = Field(..., description="Method used to extract data")
     confidence_score: float = Field(default=1.0, description="Confidence in extraction quality")
+
+class URLCleaner:
+    """Comprehensive URL cleaning utilities"""
+    
+    @staticmethod
+    def clean_url(url: str) -> str:
+        """Clean URL by removing trailing punctuation and artifacts"""
+        if not url:
+            return url
+            
+        # Remove surrounding quotes
+        url = url.strip('"\'')
+        
+        # Remove trailing punctuation that's definitely not part of URL
+        # But preserve query parameters that might end with punctuation
+        if '?' in url:
+            base, params = url.split('?', 1)
+            base = base.rstrip(';:,.')
+            url = f"{base}?{params}"
+        else:
+            url = url.rstrip(';:,.')
+        
+        # Fix common artifacts
+        url = re.sub(r'/;$', '/', url)  # Remove /; at end
+        url = re.sub(r';\s*$', '', url)  # Remove trailing semicolon with whitespace
+        
+        # URL decode if needed
+        try:
+            from urllib.parse import unquote
+            url = unquote(url)
+        except:
+            pass
+        
+        # Validate and normalize
+        try:
+            parsed = urlparse(url)
+            # Ensure scheme
+            if not parsed.scheme:
+                url = 'https://' + url
+                parsed = urlparse(url)
+            # Reconstruct
+            url = urlunparse(parsed)
+        except:
+            logger.warning(f"Could not parse URL: {url}")
+        
+        return url
+    
+    @staticmethod
+    def extract_urls_from_text(text: str) -> List[str]:
+        """Extract and clean URLs from text"""
+        # More precise regex that stops at common delimiters
+        url_pattern = r'https?://[^\s<>"{}|\\^`\[\]]+(?=[;\s,.]|$)'
+        urls = re.findall(url_pattern, text)
+        
+        # Clean each URL
+        cleaned_urls = []
+        for url in urls:
+            cleaned = URLCleaner.clean_url(url)
+            if cleaned and cleaned not in cleaned_urls:
+                cleaned_urls.append(cleaned)
+        
+        return cleaned_urls
 
 
 class ContentFetcher:
@@ -294,7 +358,7 @@ class HTMLDataParser:
         for i, table in enumerate(tables):
             try:
                 # Use pandas to parse HTML table
-                df = pd.read_html(str(table))[0]
+                df = pd.read_html(StringIO(str(table)))[0]
                 
                 # Clean column names
                 if df.columns.nlevels > 1:
@@ -489,7 +553,7 @@ Examples of good extraction:
 - Single metrics: columns=['metric', 'value', 'unit'], rows=[['speed', '100', 'mph'], ...]
 
 Text to analyze:
-{text[:3000]}
+{text}
 
 Output JSON:
 """
@@ -570,6 +634,7 @@ class WebDataExtractor(AbstractTool):
         self.json_parser = JSONDataParser()
         self.llm_extractor = LLMDataExtractor(llm)
         self.api_constructor = GenericAPIConstructor(llm)
+        self.date_context = DateContextMixin()
     
     def use(self, tool_input: str) -> str:
         """
@@ -606,40 +671,63 @@ class WebDataExtractor(AbstractTool):
             return json.dumps({"error": f"Data extraction failed: {str(e)}"})
     
     def _parse_input(self, tool_input: str) -> Dict[str, Any]:
-        """Parse various input formats"""
+        """Parse input and preserve full context"""
+        result = {
+            'urls': [],
+            'context': '',
+            'original_query': '',
+            'task_description': ''
+        }
         
-        # Try JSON first
+        # Try JSON parsing first
         try:
             data = json.loads(tool_input)
             
-            # Handle different JSON structures
-            urls = []
-            context = ""
+            # From Researcher results
+            if 'results' in data:
+                result['original_query'] = data.get('query', '')
+                
+                for r in data['results']:
+                    if 'url' in r:
+                        cleaned_url = URLCleaner.clean_url(r['url'])
+                        result['urls'].append({
+                            'url': cleaned_url,
+                            'title': r.get('title', ''),
+                            'snippet': r.get('snippet', ''),
+                            'context': f"{r.get('title', '')} - {r.get('snippet', '')}"
+                        })
+                
+                result['context'] = result['original_query']
             
-            if 'results' in data:  # Web search results
-                urls = [{'url': r['url'], 'context': r.get('snippet', '')} 
-                       for r in data['results'] if 'url' in r and r['url'] != 'tavily-ai-summary']
-                context = tool_input
-                
-            elif 'url' in data:  # Direct URL
-                urls = [{'url': data['url'], 'context': data.get('context', '')}]
-                context = data.get('context', '')
-                
-            elif 'urls' in data:  # Multiple URLs
-                urls = [{'url': u} if isinstance(u, str) else u for u in data['urls']]
-                context = data.get('context', '')
-                
-            return {'urls': urls, 'context': context}
+            # Direct URL input
+            elif 'url' in data:
+                result['urls'] = [{'url': URLCleaner.clean_url(data['url'])}]
+                result['context'] = data.get('context', '')
             
+            else:
+                # Plain text input - extract URLs and preserve context
+                raise json.JSONDecodeError("Not JSON", "", 0)
+                
         except json.JSONDecodeError:
-            # Parse as plain text - extract URLs
-            url_pattern = r'https?://[^\s<>"{}|\\^`\[\]]+'
-            found_urls = re.findall(url_pattern, tool_input)
+            # Parse as text
+            urls = URLCleaner.extract_urls_from_text(tool_input)
             
-            return {
-                'urls': [{'url': url, 'context': tool_input} for url in found_urls],
-                'context': tool_input
-            }
+            # Extract task description (everything that's not a URL)
+            task_text = tool_input
+            for url in urls:
+                task_text = task_text.replace(url, '')
+            task_text = task_text.strip(' -;:,.')
+            
+            result['urls'] = [{'url': url} for url in urls]
+            result['task_description'] = task_text
+            result['context'] = task_text
+            result['original_query'] = tool_input
+        
+        # Add date context
+        date_info = self.date_context.get_current_date_context()
+        result['date_context'] = date_info
+        
+        return result
     
     def _intelligent_extract(self, url: str, context: str, original_input: str) -> Tuple[List[ExtractedData], List[str]]:
         """
@@ -680,6 +768,8 @@ class WebDataExtractor(AbstractTool):
             context
         )
         
+        print("GOT CONSTRUCTED URL FROM LLM: ", content_analysis)
+
         if content_analysis:
             # Try the suggested approach
             if 'url' in content_analysis:
@@ -997,7 +1087,7 @@ class WebDataExtractor(AbstractTool):
         for script in soup(["script", "style"]):
             script.decompose()
         
-        text = soup.get_text(separator=' ', strip=True)[:5000]  # Limit size
+        text = soup.get_text(separator=' ', strip=True)
         
         prompt = f"""
 Extract any structured data from this webpage based on the user's request.

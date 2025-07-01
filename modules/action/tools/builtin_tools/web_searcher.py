@@ -9,6 +9,7 @@ from typing import List, Dict, Optional, Any, Union
 from enum import Enum
 import logging
 from urllib.parse import quote_plus
+from core.prompts import DateContextMixin
 
 from core.interfaces.tools import AbstractTool
 
@@ -67,7 +68,7 @@ class GooglePSEProvider(SearchProvider):
             )
             
             if response.status_code == 200:
-                return self._parse_results(response.json())
+                return self._parse_results(response.json(), query)
             elif response.status_code == 429:
                 raise Exception("Google PSE rate limit exceeded")
             else:
@@ -80,7 +81,7 @@ class GooglePSEProvider(SearchProvider):
         except requests.RequestException as e:
             raise Exception(f"Network error during Google PSE search: {str(e)}")
     
-    def _parse_results(self, data: Dict) -> List[Dict[str, Any]]:
+    def _parse_results(self, data: Dict, query: str) -> List[Dict[str, Any]]:
         results = []
         search_info = data.get("searchInformation", {})
         total_results = search_info.get("totalResults", "0")
@@ -92,7 +93,8 @@ class GooglePSEProvider(SearchProvider):
                 "display_url": item.get("displayLink", ""),
                 "snippet": item.get("snippet", ""),
                 "source": "Google",
-                "total_results": total_results
+                "total_results": total_results,
+                "original_query": query
             }
             
             # Extract metadata from pagemap if available
@@ -177,6 +179,7 @@ class WebSearcherTool(AbstractTool):
         )
         self.max_results = config.get("max_results", 10)
         self.providers = self._initialize_providers()
+        self.date_context_mix = DateContextMixin()
         
     def _initialize_providers(self) -> List[SearchProvider]:
         """Initialize search providers based on configuration"""
@@ -211,6 +214,9 @@ class WebSearcherTool(AbstractTool):
             JSON string with search results
         """
         try:
+            # First, add context to current date/time
+            tool_input = self.date_context_mix.enhance_with_date(tool_input)
+
             # Check cache first
             cached = self.cache.get(tool_input)
             if cached:
@@ -230,7 +236,7 @@ class WebSearcherTool(AbstractTool):
             
             for provider in self.providers:
                 try:
-                    print(f"Trying provider: {provider.name}")
+                    logger.info(f"Trying provider: {provider.name}")
                     results = provider.search(enhanced_query, count=self.max_results)
                     
                     if results:
@@ -327,7 +333,8 @@ class WebSearcherTool(AbstractTool):
                 "science.org": 15,
                 "arxiv.org": 12,
                 "github.com": 10,
-                "stackoverflow.com": 8
+                "stackoverflow.com": 8,
+                ".org": 4
             }
             
             for domain, bonus in trusted_domains.items():

@@ -1,10 +1,7 @@
 # demo_web_search_plot_agent.py
 import asyncio
-import yaml
-from pathlib import Path
-from pydantic import BaseModel, Field, ValidationError
+import datetime
 from typing import List, Any, Dict
-from dataclasses import dataclass
 
 from modules.agent.multi_agent_runner import _create_default_manager_prompt_builder
 
@@ -44,7 +41,6 @@ from fairlib import (
     RoleDefinition,
     FormatInstruction,
     WorkerInstruction,
-    ToolInstruction,
     PromptBuilder,
     AgentCapability
 )
@@ -128,7 +124,7 @@ DATA_EXTRACTOR_CAPABILITY = AgentCapability(
         "May require multiple attempts for complex sources",
         "Some sites may require authentication"
     ],
-    input_format="URLs or search results, plus context about what data to extract",
+    input_format="JSON array of search results with titles, URLs, and snippets",
     output_format="Structured data with actual values, metadata about extraction strategies used",
     example_tasks=[
         "Extract stock prices from finance websites",
@@ -219,7 +215,6 @@ CORE RESPONSIBILITIES:
 1. Analyze user requests and break them into subtasks
 2. Delegate each subtask to the most appropriate worker agent
 3. Coordinate the workflow between agents
-4. Synthesize results into a final answer
 
 DELEGATION PRINCIPLES:
 - Each agent has ONE specific job - use them accordingly
@@ -241,7 +236,7 @@ AGENT CAPABILITIES:
                 cap = agent.capability
                 role_text += f"\n{name.upper()}:"
                 role_text += f"\n  Primary Function: {cap.primary_function}"
-                role_text += f"\n  Use When: Task contains keywords: {', '.join(cap.delegation_keywords[:5])}"
+                role_text += f"\n  Use When: Task contains keywords: {', '.join(cap.delegation_keywords)}"
                 role_text += f"\n  Input: {cap.input_format}"
                 role_text += f"\n  Output: {cap.output_format}"
                 role_text += f"\n  Tools: {', '.join(cap.tools)}"
@@ -269,7 +264,7 @@ RULES:
 WRONG: Action: Using tool 'delegate' with input...
 RIGHT: Action: {"tool_name": "delegate", "tool_input": {...}}
 
-WRONG: Action: Researcher should search for data
+WRONG: Action: Researcher should search for data. I will delegate this task to the Researcher.
 RIGHT: Action: {"tool_name": "delegate", "tool_input": {"worker_name": "Researcher", "task": "search for data"}}
 
 WRONG: Mixed format output
@@ -288,10 +283,10 @@ RIGHT: Exactly two lines - Thought then Action with JSON""")
                 
                 # Create detailed description
                 description = f"{cap.primary_function}. "
-                description += f"CAPABILITIES: {', '.join(cap.capabilities[:3])}. "
-                description += f"REQUIRES: {cap.input_format}. "
-                description += f"PROVIDES: {cap.output_format}. "
-                description += f"USE FOR: {', '.join(cap.example_tasks[:2])}"
+                description += f"CAPABILITIES: {', '.join(cap.capabilities)}. "
+                description += f"INPUT_FORMAT: {cap.input_format}. "
+                description += f"OUTPUT_FORMAT: {cap.output_format}. "
+                description += f"EXAMPLE_USAGE: {', '.join(cap.example_tasks)}"
                 
                 instructions.append(WorkerInstruction(name, description))
             else:
@@ -299,23 +294,6 @@ RIGHT: Exactly two lines - Thought then Action with JSON""")
                 instructions.append(WorkerInstruction(name, agent.role_description))
         
         return instructions
-    
-    @staticmethod
-    def add_format_examples(prompt_builder: PromptBuilder):
-        """Add examples that demonstrate correct output format"""
-        
-        # Add correct format example
-        prompt_builder.examples.append(Example(
-            """User Request: What's the weather in New York?
-
-Thought: The user wants current weather information. I need to search for this real-time data using the Researcher agent.
-Action: {"tool_name": "delegate", "tool_input": {"worker_name": "Researcher", "task": "search for current weather in New York"}}
-
-Tool Observation: Result from Researcher: [{"title": "Weather NYC", "url": "https://weather.com/nyc", "snippet": "Current temperature 72°F"}]
-
-Thought: The Researcher found weather information. Since it's already in the search snippet, I can provide the final answer.
-Action: {"tool_name": "final_answer", "tool_input": "The current weather in New York is 72°F according to weather.com."}"""
-        ))
 
 
 def enhance_manager_prompt_builder(prompt_builder: PromptBuilder, agents: Dict[str, Any]) -> PromptBuilder:
@@ -331,12 +309,7 @@ def enhance_manager_prompt_builder(prompt_builder: PromptBuilder, agents: Dict[s
     prompt_builder.worker_instructions = EnhancedManagerPromptBuilder.create_enhanced_worker_instructions(agents)
     
     # 3. Add strict format instructions
-    new_format_instructions = EnhancedManagerPromptBuilder.create_strict_format_instructions()
-    # Prepend to existing format instructions to ensure they're seen first
-    prompt_builder.format_instructions = new_format_instructions + prompt_builder.format_instructions
-    
-    # 4. Add format examples
-    EnhancedManagerPromptBuilder.add_format_examples(prompt_builder)
+    prompt_builder.format_instructions = EnhancedManagerPromptBuilder.create_strict_format_instructions()
     
     return prompt_builder
 
@@ -390,7 +363,7 @@ Tool Observation: Result from DataExtractor: {
   }]
 }
 
-Thought: Great! I have the data. Now I'll create a visualization.
+Thought: Great! I have the data. Now I'll create a visualization. I will delegate this task to the Grapher.
 Action: {"tool_name": "delegate", "tool_input": {"worker_name": "Grapher", "task": "Create an appropriate chart for this [metric] data. Choose the best visualization type based on the data structure."}}"""
     ))
     
@@ -555,7 +528,7 @@ async def main():
     manager_memory = WorkingMemory()
 
     # Create and enhance prompt builder
-    prompt_builder = _create_default_manager_prompt_builder()
+    prompt_builder = PromptBuilder()
     prompt_builder = enhance_manager_prompt_builder(prompt_builder, workers)
     prompt_builder = add_generic_manager_guidance(prompt_builder)
     add_generic_data_extraction_examples(prompt_builder)
@@ -567,23 +540,34 @@ async def main():
 Thought: The user wants historical bitcoin price data and a visualization. This requires: 1) researching current bitcoin price sources, 2) extracting the actual data, 3) creating a plot, and 4) summarizing the results. I'll start by delegating to the Researcher.
 Action: {"tool_name": "delegate", "tool_input": {"worker_name": "Researcher", "task": "Search for reliable sources of bitcoin price history over the past 5 years (2019-2024). Find APIs or datasets with daily/weekly price data."}}
 
-Tool Observation: Result from Researcher: [
-  {
-    "title": "CoinGecko API - Historical Bitcoin Data",
-    "url": "https://api.coingecko.com/api/v3/coins/bitcoin/market_chart/range",
-    "summary": "Free API endpoint providing bitcoin price history with customizable date ranges. Returns JSON with timestamps and prices.",
-    "type": "api"
-  },
-  {
-    "title": "Yahoo Finance Bitcoin Historical Data",
-    "url": "https://finance.yahoo.com/quote/BTC-USD/history",
-    "summary": "Web page with downloadable CSV of bitcoin daily prices including open, high, low, close, and volume.",
-    "type": "webpage"
-  }
-]
+Tool Observation: Result from Researcher: {
+  "query": "bitcoin price history past 5 years API dataset daily weekly price data",
+  "enhanced_query": "bitcoin price history past 5 years API dataset daily weekly price data 2024",
+  "search_type": "general",
+  "results": [
+    {
+      "title": "Bitcoin USD (BTC-USD) Price History & Historical Data - Yahoo Finance",
+      "url": "https://finance.yahoo.com/quote/BTC-USD/history",
+      "display_url": "finance.yahoo.com",
+      "snippet": "Download historical data for Bitcoin USD. Available in daily, weekly or monthly format back to when Bitcoin USD (BTC-USD) was first traded.",
+      "source": "Google",
+      "total_results": "12500",
+      "relevance_score": 35
+    },
+    {
+      "title": "CoinGecko API Documentation",
+      "url": "https://www.coingecko.com/en/api/documentation",
+      "display_url": "www.coingecko.com",
+      "snippet": "Free cryptocurrency API with historical price data. Get bitcoin prices with /coins/{id}/market_chart endpoint.",
+      "source": "Google",
+      "relevance_score": 32
+    }
+  ],
+  "timestamp": "2024-11-29T10:30:00.000000"
+}
 
-Thought: The Researcher found two good sources. The CoinGecko API would be more reliable for programmatic access. I'll delegate to the DataExtractor to fetch the actual price data.
-Action: {"tool_name": "delegate", "tool_input": {"worker_name": "DataExtractor", "task": "Extract bitcoin price data from the CoinGecko API for the past 5 years. Use the endpoint: https://api.coingecko.com/api/v3/coins/bitcoin/market_chart/range with appropriate parameters to get daily prices in USD."}}
+Thought: Found good sources. Yahoo Finance has downloadable historical data. I'll extract the bitcoin price data from there.
+Action: {"tool_name": "delegate", "tool_input": {"worker_name": "DataExtractor", "task": "Extract bitcoin historical price data from https://finance.yahoo.com/quote/BTC-USD/history - get daily closing prices for the past 5 years (2019-2024)"}}
 
 Tool Observation: Result from DataExtractor: {
   "status": "success",

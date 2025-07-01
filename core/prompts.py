@@ -21,6 +21,8 @@ of the application's architecture.
 from abc import ABC, abstractmethod
 from typing import List, Dict, Any, Optional
 import copy
+import re
+from datetime import datetime
 from dataclasses import dataclass
 
 from core.base_agent import BaseAgent
@@ -74,6 +76,33 @@ class Example(PromptItem):
         self.text = text
     def render(self) -> str:
         return self.text
+    
+class DateContextMixin:
+    """Mixin to add date context to any component"""
+    
+    @staticmethod
+    def get_current_date_context() -> Dict[str, str]:
+        """Get comprehensive date context"""
+        now = datetime.now()
+        return {
+            "current_date": now.strftime("%Y-%m-%d"),
+            "current_year": str(now.year),
+            "current_month": now.strftime("%B"),
+            "current_day": str(now.day),
+            "date_context": f"Today is {now.strftime('%A, %B %d, %Y')}",
+            "timestamp": now.isoformat()
+        }
+    
+    def enhance_with_date(self, text: str) -> str:
+        """Add date context to any text"""
+        date_info = self.get_current_date_context()
+        
+        # Create a string with the current date information
+        date_context = f" (Current date: {date_info['current_month']} {date_info['current_day']}, {date_info['current_year']})"
+        
+        # Append the date context to the original text
+        enhanced = text + date_context
+        return enhanced
     
 @dataclass
 class AgentCapability:
@@ -168,6 +197,7 @@ class PromptBuilder:
         self.worker_instructions: List[WorkerInstruction] = []
         self.format_instructions: List[FormatInstruction] = []
         self.examples: List[Example] = []
+        self.date_context: DateContextMixin = DateContextMixin()
 
     def clone(self) -> 'PromptBuilder':
         """Creates a deep copy of this builder instance."""
@@ -203,6 +233,8 @@ class PromptBuilder:
         if self.examples:
             rendered_examples = "\n\n".join([f"--- Example {i+1} ---\n{item.render()}" for i, item in enumerate(self.examples)])
             prompt_parts.append(f"# --- Example Workflows ---\n{rendered_examples}")
+        if self.date_context:
+            prompt_parts.append(f"# --- Current Date Information ---\n{self.date_context.get_current_date_context()}")
             
         return "\n\n".join(prompt_parts)
 
