@@ -646,7 +646,7 @@ Action: {"tool_name": "final_answer", "tool_input": "I've successfully analyzed 
     team_runner = HierarchicalAgentRunner(manager_agent, workers)
 
     # Test query
-    user_query = "I want to generate a plot showing the temperature of the earth over the past 20 years."
+    user_query = "I want to generate a plot showing the temperature of the earth over the last 10 years."
 
     print(f"\n{'='*100}")
     print(f"User Query: {user_query}")
