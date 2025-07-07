@@ -8,7 +8,7 @@
 # Add your secret API keys for any third-party services here.
 # The framework will only initialize adapters for services that have a valid key.
 api_keys:
-  openai_api_key: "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"      # (e.g., sk-...)
+  openai_api_key: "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"      # (e.g., sk-...)
   anthropic_api_key: "YOUR_ANTHROPIC_API_KEY"  # (e.g., sk-ant-...)
 
 # --- Model Definitions ---
