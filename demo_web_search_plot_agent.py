@@ -35,7 +35,6 @@ from fairlib import (
     HierarchicalAgentRunner,
     GraphingTool,
     WebDataExtractor,
-    PlotSummarizer,
     BasicSecurityManager,
     Example,
     RoleDefinition,
@@ -168,36 +167,6 @@ GRAPHER_CAPABILITY = AgentCapability(
     ],
     delegation_keywords=["plot", "graph", "visualize", "chart", "diagram", "draw", "create visualization"],
     tools=["graphing_tool"]
-)
-
-SUMMARIZER_CAPABILITY = AgentCapability(
-    name="Summarizer",
-    primary_function="Analyze data and plots to create human-readable summaries",
-    capabilities=[
-        "Interpret plot metadata and data",
-        "Extract key insights from visualizations",
-        "Create concise summaries under 150 words",
-        "Identify trends and patterns",
-        "Explain data in accessible language",
-        "Combine multiple analysis results"
-    ],
-    limitations=[
-        "Cannot create plots",
-        "Cannot search or extract data",
-        "Requires completed analysis/plot metadata",
-        "Works with metadata, not image files"
-    ],
-    input_format="Plot metadata and data analysis from Grapher",
-    output_format="Human-readable text summary with key insights",
-    example_tasks=[
-        "Summarize temperature trend analysis",
-        "Explain bitcoin price patterns",
-        "Describe key findings from visualization",
-        "Create executive summary of data",
-        "Highlight important insights"
-    ],
-    delegation_keywords=["summarize", "explain", "describe", "interpret", "analyze results", "key insights"],
-    tools=["plot_summarizer"]
 )
 
 
@@ -395,11 +364,6 @@ Action: {"tool_name": "delegate", "tool_input": {"worker_name": "Grapher", "task
 
 Tool Observation: Result from Grapher: {"status": "success", "plot_metadata": {"file_path": "./outputs/plot_trends.png"}}
 
-Thought: The visualization is complete. Now I'll have the Summarizer analyze the trends.
-Action: {"tool_name": "delegate", "tool_input": {"worker_name": "Summarizer", "task": "Analyze the trend data and visualization to identify key patterns, growth rates, and notable changes over the time period."}}
-
-Tool Observation: Result from Summarizer: {"summary": "The analysis reveals..."}
-
 Thought: I have completed the full analysis with data, visualization, and insights.
 Action: {"tool_name": "final_answer", "tool_input": "I've analyzed the [topic] trends with the following findings: [summary]. The visualization has been saved as 'plot_trends.png' and shows [key visual insights]. The data reveals [main patterns and conclusions]."}"""
     ))
@@ -512,17 +476,10 @@ async def main():
         GRAPHER_CAPABILITY
     )
 
-    summarizer = create_enhanced_agent(
-        llm,
-        [PlotSummarizer(llm=llm)],
-        SUMMARIZER_CAPABILITY
-    )
-
     workers = {
         "Researcher": researcher, 
         "DataExtractor": data_extractor, 
-        "Grapher": grapher, 
-        "Summarizer": summarizer
+        "Grapher": grapher
     }
 
     manager_memory = WorkingMemory()
@@ -607,20 +564,7 @@ Tool Observation: Result from Grapher: {
   }
 }
 
-Thought: The plot has been successfully created and saved. Now I need to create a comprehensive summary that explains both the data and the visualization to the user. I'll delegate to the Summarizer.
-Action: {"tool_name": "delegate", "tool_input": {"worker_name": "Summarizer", "task": "Create a concise summary of the bitcoin price analysis including: 1) Overview of the 5-year price trend, 2) Key statistics (starting price, ending price, peak, lowest point, % change), 3) Description of the generated plot and what it shows, 4) Notable events or patterns in the data. Keep it under 150 words."}}
-
-Tool Observation: Result from Summarizer: {
-  "status": "success",
-  "summary": "Bitcoin's price journey from 2019-2024 shows extreme volatility. Starting at $3,747 (Jan 2019), it reached an all-time high of $69,000 (Nov 2021) before crashing to $17,600 (June 2022). Current price: ~$42,265, representing a 1,028% gain over 5 years. The plot visualizes this roller-coaster trajectory with a logarithmic scale to better show percentage changes. Key patterns include: the 2020-2021 bull run (driven by institutional adoption), the 2022 bear market (following rate hikes), and recent recovery in 2023-2024. The visualization clearly shows bitcoin's characteristic boom-bust cycles, with roughly 2-year periods between major peaks.",
-  "key_insights": [
-    "This is time series data showing changes over time",
-    "Large dataset with 1,827 data points",
-    "price_usd: ranges from 3746.71 to 69000.00"
-  ]
-}
-
-Thought: I have successfully coordinated all agents to complete the task. The Researcher found data sources, the DataExtractor retrieved the price history, the Grapher created a visualization, and the Summarizer provided context. I can now provide the final answer to the user.
+Thought: I have successfully coordinated all agents to complete the task. The Researcher found data sources, the DataExtractor retrieved the price history, and the Grapher created a visualization. I can now provide the final answer to the user.
 Action: {"tool_name": "final_answer", "tool_input": "I've successfully analyzed bitcoin's price over the past 5 years and created a visualization. Here's what I found:\n\nBitcoin's price journey from 2019-2024 shows extreme volatility. Starting at $3,747 (Jan 2019), it reached an all-time high of $69,000 (Nov 2021) before crashing to $17,600 (June 2022). Current price: ~$42,265, representing a 1,028% gain over 5 years.\n\nI've created a detailed line plot saved as 'plot_20240627_103045.png' that visualizes this roller-coaster trajectory using a logarithmic scale to better show percentage changes. The plot includes 1,827 daily price points and highlights major peaks and troughs.\n\nKey patterns visible in the data include: the 2020-2021 bull run (driven by institutional adoption), the 2022 bear market (following rate hikes), and recent recovery in 2023-2024. The visualization clearly shows bitcoin's characteristic boom-bust cycles, with roughly 2-year periods between major peaks."}"""
     ))
 
