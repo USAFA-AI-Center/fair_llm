@@ -26,6 +26,20 @@ class APIKeys(BaseModel):
     """The API key for Anthropic services."""
 
 
+class SearchEngineSettings(BaseModel):
+    """
+    Schema for storing search engine related data.
+    """
+    google_cse_search_api: Optional[str] = None
+    """The API key for Google CSE Web searches."""
+
+    google_cse_search_engine_id: Optional[str] = None
+    """ID of Google CSE search engine."""
+
+    web_search_cache_ttl: Optional[int]
+    web_search_cache_max_size: Optional[int]
+    web_search_max_results: Optional[int]
+
 class ModelSettings(BaseModel):
     """
     Schema for defining the settings of a single language model.
@@ -82,3 +96,5 @@ class AppSettings(BaseModel):
     section is missing from the YAML file, a default `SecuritySettings` object
     is created.
     """
+
+    search_engine: SearchEngineSettings

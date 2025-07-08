@@ -18,7 +18,7 @@ to solve problems. This loop is commonly known as the ReAct (Reason + Act) patte
 """
 
 import json
-from typing import List
+from typing import List, Optional
 
 from core.base_agent import BaseAgent
 from core.interfaces.executor import AbstractToolExecutor
@@ -26,6 +26,7 @@ from core.interfaces.llm import AbstractChatModel
 from core.interfaces.memory import AbstractMemory
 from core.interfaces.planner import AbstractPlanner
 from core.message import Action, FinalAnswer, Message, Thought
+from core.prompts import AgentCapability
 
 # this kinda violates a pure, abstract design - I'll need to fix this later.
 from modules.planning.react_planner import ReActPlanner, SimpleReActPlanner 
@@ -44,7 +45,9 @@ class SimpleAgent(BaseAgent):
         tool_executor: AbstractToolExecutor,
         memory: AbstractMemory,
         max_steps: int = 10,
-        stateless: bool = False
+        stateless: bool = False,
+        capability: Optional['AgentCapability'] = None,
+        role_description: Optional[str] = None
     ):
         """
         Initializes the SimpleAgent.
@@ -64,6 +67,7 @@ class SimpleAgent(BaseAgent):
         self.memory = memory
         self.max_steps = max_steps
         self.stateless = stateless
+        self.capability = capability
         self.role_description: str = "A helpful AI assistant."
 
     async def arun(self, user_input: str) -> str:
