@@ -1,0 +1,7 @@
+GRADE REPORT FOR: 67e2b6105eaccd7613b52d4b_350-word-essay.pdf
+
+[ERROR]
+Could not parse the final AI evaluation. Details: Expecting value: line 1 column 1 (char 0)
+
+Raw Output:
+Error: Error code: 429 - {'error': {'message': 'You exceeded your current quota, please check your plan and billing details. For more information on this error, read the docs: https://platform.openai.com/docs/guides/error-codes/api-errors.', 'type': 'insufficient_quota', 'param': None, 'code': 'insufficient_quota'}}
