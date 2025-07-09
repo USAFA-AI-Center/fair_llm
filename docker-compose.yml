@@ -1,0 +1,36 @@
+services:
+  openwebui:
+    image: ghcr.io/open-webui/open-webui:main
+    container_name: openwebui
+    ports:
+      - "3000:8080"
+    volumes:
+      - open-webui:/app/backend/data
+    environment:
+      - WEBUI_URL=http://localhost:3000
+      - ENABLE_DIRECT_CONNECTIONS=true
+      - PIPELINES_BASE_URL=http://pipelines:9099
+      - PIPELINES_API_KEY=0p3n-w3bu!
+    depends_on:
+      - pipelines
+    restart: unless-stopped
+
+  pipelines:
+    image: ghcr.io/open-webui/pipelines:main
+    container_name: pipelines
+    ports:
+      - "9099:9099"
+    volumes:
+      - ./custom_pipelines:/app/pipelines
+      - /home/ai-user/fair_llm:/app/fair_llm
+      - ./huggingface_cache:/app/.cache
+    environment:
+      - PIPELINES_API_KEY=0p3n-w3bu!
+      - HF_HOME=/app/.cache
+      - TRANSFORMERS_CACHE=/app/.cache
+      - PIPELINES_REQUIREMENTS_PATH=/app/pipelines/requirements.txt
+    restart: unless-stopped
+
+volumes:
+  open-webui:
+  huggingface-cache:
