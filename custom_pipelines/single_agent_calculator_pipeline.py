@@ -1,4 +1,15 @@
+
+"""
+title: Single Agent Calculator Pipeline
+author: Austin Weingart
+description: Simple Calculator Agent 
+requirements:
+version: 1.0.0
+"""
+
 from typing import List, Union, Generator, Iterator
+import traceback
+import asyncio
 from pydantic import BaseModel
 import sys
 
@@ -33,16 +44,20 @@ class Pipeline:
         pipelines: List[str] = ["*"]
         priority: int = 0
         
+        # Model Configuration
         HF_MODEL_NAME: str = "dolphin3-qwen25-3b"
         MAX_STEPS: int = 10
         OPENAI_API_KEY: str = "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"
         OPENAI_MODEL: str = "gpt-4"
+
+        # Debug and Display Options
         DEBUG_MODE: bool = False
         SHOW_RAW_OUTPUT: bool = True
+        SHOW_STEP_BY_STEP: bool = True
 
     def __init__(self):
         self.type = "manifold"
-        self.name = "FAIR Calculator: "
+        self.name = "Simple Calculator"
         self.valves = self.Valves()
         
         # Set up models
@@ -51,7 +66,7 @@ class Pipeline:
         # Cache for agents
         self._agents = {}
         
-        print(f"FAIR Calculator Pipeline initialized: {self.name}")
+        print(f"Simple Calculator Pipeline initialized: {self.name}")
 
     async def on_startup(self):
         print(f"on_startup: {__name__}")
@@ -75,13 +90,13 @@ class Pipeline:
         
         models = [{
             "id": "fair-calculator-hf",
-            "name": "FAIR Calculator (HuggingFace)",
+            "name": "Simple Calculator (HuggingFace)",
         }]
         
         if self.valves.OPENAI_API_KEY:
             models.append({
                 "id": "fair-calculator-openai", 
-                "name": "FAIR Calculator (OpenAI)",
+                "name": "Simple Calculator (OpenAI)",
             })
         
         if self.valves.DEBUG_MODE:
@@ -99,7 +114,7 @@ class Pipeline:
             
         try:
             if self.valves.DEBUG_MODE:
-                print("🔍 Initializing a single calculator agent...")
+                print("Initializing a single calculator agent...")
             
             if agent_type == "openai" and self.valves.OPENAI_API_KEY:
                 if self.valves.DEBUG_MODE:
@@ -117,7 +132,6 @@ class Pipeline:
 
 
             tool_registry = ToolRegistry()
-            
             calculator_tool = SafeCalculatorTool()
             tool_registry.register_tool(calculator_tool)
             
@@ -126,9 +140,7 @@ class Pipeline:
                 print(f"Agent's tools: {tools_list}")
 
             executor = ToolExecutor(tool_registry)
-
             memory = WorkingMemory()
-
             planner = SimpleReActPlanner(llm, tool_registry)
 
             planner.prompt_builder.role_definition = RoleDefinition(
@@ -154,25 +166,13 @@ class Pipeline:
         except Exception as e:
             if self.valves.DEBUG_MODE:
                 print(f"Error creating calculator agent: {e}")
-                import traceback
                 traceback.print_exc()
             return None
 
-    # Filter methods (passthroughs for now)
-    async def inlet(self, body: dict, user: dict) -> dict:
-        if self.valves.DEBUG_MODE:
-            print(f"Inlet filter - user: {user.get('name', 'Unknown')}, model: {body.get('model', 'unknown')}")
-        return body
-
-    async def outlet(self, body: dict, user: dict) -> dict:
-        if self.valves.DEBUG_MODE:
-            print(f"Outlet filter - calculator response processed for user: {user.get('name', 'Unknown')}")
-        return body
-
-    # Manifold method
+    # Main method, invoked on user sending chat
     def pipe(self, user_message: str, model_id: str, messages: List[dict], body: dict) -> Union[str, Generator, Iterator]:
         """
-        Process calculator requests (replicating the interaction loop from your demo)
+        Process calculator requests
         """
         
         if not FAIRLIB_AVAILABLE:
@@ -188,14 +188,11 @@ class Pipeline:
             else:
                 agent_type = "hf"
             
-            # Get or create the agent - this needs to be synchronous for the pipe method
-            import asyncio
-            
             # Try to get existing agent first
             agent = self._agents.get(agent_type)
             
             if agent is None:
-                # Create agent synchronously (note: this is a workaround)
+                # Create agent synchronously
                 try:
                     loop = asyncio.get_event_loop()
                     agent = loop.run_until_complete(self.get_or_create_agent(agent_type))
@@ -212,12 +209,14 @@ class Pipeline:
                 last_message = messages[-1]
                 if isinstance(last_message, dict) and "content" in last_message:
                     user_input = last_message["content"]
+
+            if not user_input:
+                return "No input provided"
             
             if self.valves.DEBUG_MODE:
                 print(f"Processing calculation request: {user_input}")
             
-            # This is the main call
-            # The agent takes the input and runs its entire Reason-Act loop
+            # Run the agent's reasoning cycle
             try:
                 loop = asyncio.get_event_loop()
                 agent_response = loop.run_until_complete(agent.arun(user_input))
@@ -225,8 +224,7 @@ class Pipeline:
                 agent_response = asyncio.run(agent.arun(user_input))
             
             if self.valves.DEBUG_MODE and self.valves.SHOW_RAW_OUTPUT:
-                print(f"LLM Raw Output:\n{agent_response}")
-                print(f"Agent: {agent_response}")
+                print(f"Raw agent response:\n{agent_response}")
             
             # Format the response for OpenWebUI
             if self.valves.SHOW_RAW_OUTPUT:
@@ -240,6 +238,6 @@ class Pipeline:
             error_msg = f"Calculator agent error: {str(e)}"
             if self.valves.DEBUG_MODE:
                 import traceback
-                error_msg += f"\n\n**Debug traceback:**\n```\n{traceback.format_exc()}\n```"
+                error_msg += f"\n\nDebug traceback:\n```\n{traceback.format_exc()}\n```"
                 print(f"Error during calculation: {e}")
             return error_msg
