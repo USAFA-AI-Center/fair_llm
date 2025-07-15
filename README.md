@@ -163,9 +163,9 @@ The FAIR Agentic Framework is organized into a modular architecture. Below is an
 
 ```
 fair_llm/
-├── config/
-│   └── settings.yml
 ├── fairlib/
+│   ├── config/
+│   │   └── settings.yml
 │   ├── core/
 │   │   ├── interfaces/
 │   │   ├── base_agent.py
@@ -184,7 +184,7 @@ fair_llm/
 │   │   ├── planning/
 │   │   └── security/
 │   └── utils/
-├── demos/
+├── demo/
 │   ├── demo_advanced_calculator_calculus.py
 │   ├── demo_committee_of_agents_coding_autograder.py
 │   ├── demo_committee_of_agents_essay_autograder.py

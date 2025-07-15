@@ -15,7 +15,7 @@ def load_settings() -> AppSettings:
         FileNotFoundError: If the settings file is not found.
         ValidationError: If the settings file does not match the schema.
     """
-    config_path = Path(__file__).parent.parent.parent / "config/settings.yml"
+    config_path = Path(__file__).parent.parent / "config/settings.yml"
     
     if not config_path.exists():
         raise FileNotFoundError(f"Configuration file not found at: {config_path}")
