@@ -31,7 +31,7 @@ class Pipeline:
         # Generic pipeline metadata (required by OpenWebUI)
         self.type = "manifold"
         self.id = "ai_pipeline_system"
-        self.name = "AI Pipeline System"
+        self.name = ""
         
         if not MODULES_AVAILABLE:
             # Fallback when modules aren't available

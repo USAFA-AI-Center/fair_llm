@@ -3,7 +3,7 @@ from .base_pipeline import BasePipeline
 class MultiAgentPipeline(BasePipeline):
     def __init__(self, config):
         super().__init__(config)
-        self.name = "🤖 Multi-Agent Data Team"
+        self.name = "Multi-Agent Data Team"
         self.description = "Research → Extract → Visualize workflow"
     
     async def startup(self):
