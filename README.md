@@ -163,34 +163,36 @@ The FAIR Agentic Framework is organized into a modular architecture. Below is an
 
 ```
 fair_llm/
-├── config/
-│   └── settings.yml
-├── core/
-│   ├── interfaces/
-│   ├── base_agent.py
-│   ├── config.py
-│   ├── message.py
-│   └── prompts.py
-├── modules/
-│   ├── action/
-│   │   └── tools/
-│   ├── agent/
-│   ├── communication/
-│   ├── learning/
-│   ├── mal/
-│   ├── memory/
-│   ├── perception/
-│   ├── planning/
-│   └── security/
-├── utils/
-├── demo_advanced_calculator_calculus.py
-├── demo_committee_of_agents_coding_autograder.py
-├── demo_committee_of_agents_essay_autograder.py
-├── demo_model_comparison.py
-├── demo_multi_agent.py
-├── demo_rag_from_documents.py
-├── demo_single_agent_calculator.py
-├── demo_structured_output.py
+├── fairlib/
+│   ├── config/
+│   │   └── settings.yml
+│   ├── core/
+│   │   ├── interfaces/
+│   │   ├── base_agent.py
+│   │   ├── config.py
+│   │   ├── message.py
+│   │   └── prompts.py
+│   ├── modules/
+│   │   ├── action/
+│   │   │   └── tools/
+│   │   ├── agent/
+│   │   ├── communication/
+│   │   ├── learning/
+│   │   ├── mal/
+│   │   ├── memory/
+│   │   ├── perception/
+│   │   ├── planning/
+│   │   └── security/
+│   └── utils/
+├── demo/
+│   ├── demo_advanced_calculator_calculus.py
+│   ├── demo_committee_of_agents_coding_autograder.py
+│   ├── demo_committee_of_agents_essay_autograder.py
+│   ├── demo_model_comparison.py
+│   ├── demo_multi_agent.py
+│   ├── demo_rag_from_documents.py
+│   ├── demo_single_agent_calculator.py
+│   └── demo_structured_output.py
 ├── fairlib.py
 └── README.md
 ```
