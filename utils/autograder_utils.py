@@ -128,7 +128,7 @@ class DocumentLoader:
         dir_path = Path(directory_path)
         if not dir_path.is_dir():
             raise FileNotFoundError(f"Directory not found: {directory_path}")
-        
+
         loaded_docs = []
         for file_path in dir_path.iterdir():
             if file_path.is_file():
@@ -137,7 +137,11 @@ class DocumentLoader:
                     # Wraps the extracted text in the framework's `Document` object.
                     doc = Document(page_content=content, metadata={"source": str(file_path)})
                     loaded_docs.append(doc)
-        
+                else:
+                    # Log if load_file_content returned None (either skipped unsupported or failed)
+                    # load_file_content already logs warnings/errors for specific reasons.
+                    logger.debug(f"Skipping file {file_path.name} as no content was loaded.")
+
         return loaded_docs
 
 # --- RAG Knowledge Base Setup ---
@@ -214,27 +218,40 @@ def create_agent(llm, role_description, tools=None):
 def format_report(grade_json_str: str, filename: str) -> str:
     """Formats the final JSON grade into a human-readable report."""
     try:
-        data = json.loads(grade_json_str)
+        # First, attempt to load as generic JSON to check for the specific 'error' key
+        raw_data = json.loads(grade_json_str)
+
         # Handle cases where the agent returns an error in the JSON
-        if "error" in data:
-            return f"GRADE REPORT FOR: {filename}\n\n[ERROR]\n{data['error']}"
+        if "error" in raw_data:
+            return f"GRADE REPORT FOR: {filename}\n\n[ERROR]\n{raw_data['error']}"
+
+        # If no error key, attempt to parse using the Pydantic model for validation
+        # This ensures the structure matches the expected FinalGrade schema
+        data: FinalGrade = FinalGrade.model_validate_json(grade_json_str)
 
         report_lines = [f"GRADE REPORT FOR: {filename}\n", "="*40]
-        
-        # Calculate total possible score for percentage, handling potential missing keys gracefully.
-        total_max_score = sum(item.get('max_score', 0) for item in data.get('graded_criteria', []))
-        final_score = data.get('final_score', 0)
-        
+
+        # Use the validated data from the Pydantic model
+        total_max_score = sum(item.max_score for item in data.graded_criteria)
+        final_score = data.final_score
+
         report_lines.append(f"FINAL SCORE: {final_score} / {total_max_score}\n")
         report_lines.append("**Overall Feedback:**")
-        report_lines.append(data.get('overall_feedback', 'No overall feedback provided.'))
+        report_lines.append(data.overall_feedback)
         report_lines.append("\n**Rubric Breakdown:**")
-        
-        for item in data.get('graded_criteria', []):
-            report_lines.append(f"- {item.get('criterion', 'Unknown')} ({item.get('score', 'N/A')}/{item.get('max_score', 'N/A')}): {item.get('justification', 'No justification.')}")
-        
+
+        for item in data.graded_criteria:
+            # Strip leading/trailing whitespace from justification for cleaner output
+            report_lines.append(f"- {item.criterion} ({item.score}/{item.max_score}): {item.justification.strip()}")
+
         return "\n".join(report_lines)
+    except ValidationError as e:
+        # Handle cases where the JSON is valid but doesn't match the Pydantic schema
+        logger.error(f"Could not validate the final JSON evaluation against schema for {filename}. Error: {e}. Raw output:\n{grade_json_str}")
+        # Include the raw output in the error report for easier debugging
+        return f"GRADE REPORT FOR: {filename}\n\n[ERROR]\nCould not validate the final AI evaluation against the expected format. Details: {e}\n\nRaw Output:\n{grade_json_str}"
     except (json.JSONDecodeError, TypeError) as e:
         # If the final output from the agent isn't valid JSON, log it and create an error report.
         logger.error(f"Could not parse the final JSON evaluation for {filename}. Error: {e}. Raw output:\n{grade_json_str}")
-        return f"GRADE REPORT FOR: {filename}\n\n[ERROR]\nCould not parse the final AI evaluation. The raw output has been saved for review."
+        # Include the raw output in the error report for easier debugging
+        return f"GRADE REPORT FOR: {filename}\n\n[ERROR]\nCould not parse the final AI evaluation. Details: {e}\n\nRaw Output:\n{grade_json_str}"
