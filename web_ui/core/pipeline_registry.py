@@ -78,34 +78,40 @@ class PipelineRegistry:
             capabilities=["research", "data_extraction", "visualization", "web_search", "analysis"]
         ))
         
-        # Research Assistant Pipeline
+        # Library Assistant Pipeline
         self.register_pipeline_definition(PipelineDefinition(
-            type_id="research_assistant",
-            display_name="Research Assistant",
-            description="Focused web research and fact-finding with real-time information gathering",
+            type_id="library_assistant",
+            display_name="FAIR Library Assistant",
+            description="AI-powered assistant for FAIR library with RAG document search, file processing, and data visualization",
             model_variants=[
                 {
-                    "id": "research-assistant-default",
-                    "name": "Research Assistant",
-                    "model_type": "default"
-                }
-            ],
-            capabilities=["web_search", "fact_checking", "research", "current_events"]
-        ))
-        
-        # Code Assistant Pipeline
-        self.register_pipeline_definition(PipelineDefinition(
-            type_id="code_assistant",
-            display_name="Code Assistant", 
-            description="AI-powered coding help, code generation, debugging, and explanation",
-            model_variants=[
+                    "id": "fair-library-assistant-rag",
+                    "name": "FAIR Library Assistant (RAG-Enhanced)",
+                    "model_type": "rag",
+                    "description": "Full-featured library assistant with document retrieval and analysis"
+                },
                 {
-                    "id": "code-assistant-default",
-                    "name": "Code Assistant",
-                    "model_type": "default"
+                    "id": "fair-library-assistant-fast",
+                    "name": "FAIR Library Assistant (Fast Mode)",
+                    "model_type": "fast",
+                    "description": "Quick responses without deep document search"
                 }
             ],
-            capabilities=["code_generation", "debugging", "explanation", "refactoring"]
+            capabilities=[
+                "document_search",
+                "semantic_search",
+                "file_upload_processing",
+                "pdf_analysis",
+                "ocr_extraction",
+                "excel_processing",
+                "powerpoint_analysis",
+                "data_visualization",
+                "graph_generation",
+                "citation_management",
+                "research_assistance",
+                "summary_generation",
+                "comparative_analysis"
+            ]
         ))
         
         logger.info("All pipeline definitions registered successfully")
@@ -231,6 +237,10 @@ class PipelineRegistry:
                     logger.warning(f"MultiAgentPipeline not implemented yet, falling back to HelloPipeline")
                     from .hello_pipeline import HelloPipeline
                     return HelloPipeline(self.config)
+                
+            elif type_id == "library_assistant":
+                from .library_assistant_pipeline import LibraryAssistantPipeline
+                return LibraryAssistantPipeline(self.config)
             
             else:
                 logger.error(f"No factory implementation for pipeline type: {type_id}")

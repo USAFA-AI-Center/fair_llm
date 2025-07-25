@@ -1,3 +1,23 @@
-accelerate
+# Core dependencies
+sentence-transformers
+faiss-cpu
+numpy
+scikit-learn
 torch
-transformers
+tqdm
+
+# Document processing
+pdfplumber
+pdf2image
+pytesseract
+python-docx
+python-pptx
+pandas
+openpyxl
+Pillow
+
+# Other utilities
+pydantic
+loguru
+matplotlib  # Optional
+plotly      # Optional
