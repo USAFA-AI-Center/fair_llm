@@ -38,7 +38,7 @@ Clone the repository and install the required dependencies. It is highly recomme
 ```bash
 git clone https://github.com/USAFA-AI-Center/fair_llm.git
 cd fair_llm
-pip install -r requirements.txt
+pip install -e .
 ```
 
 *(Note: A `requirements.txt` file should be created containing the following core libraries: `openai`, `anthropic`, `pydantic`, `pyyaml`, `sentence-transformers`, `chromadb`, `torch`, `transformers`, `httpx`, `sympy`, `python-docx`, `pypdf`)*
