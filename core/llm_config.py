@@ -1,8 +1,8 @@
 import os
 
 # ─── Global Config and Constants ─────────────────────────────────────────────────
-FILES_DIRECTORY = "docs/"
-FAISS_STORE_DIR = "faiss_store" # Renamed to avoid conflict with a potential variable name
+FILES_DIRECTORY = "/app/docs"
+FAISS_STORE_DIR = "/app/faiss_store"
 FAISS_INDEX_PATH = os.path.join(FAISS_STORE_DIR, "index.faiss")
 FAISS_MAPPING_PATH = os.path.join(FAISS_STORE_DIR, "mapping.pkl")
 

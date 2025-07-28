@@ -1,23 +1,29 @@
-# Core dependencies
-sentence-transformers
-faiss-cpu
-numpy
-scikit-learn
-torch
-tqdm
+# Core ML/AI dependencies
+torch>=2.0.0
+sentence-transformers>=2.2.0
+faiss-cpu>=1.7.4  # Use faiss-gpu if you have CUDA
+# faiss-gpu  # Uncomment if using GPU
 
 # Document processing
-pdfplumber
-pdf2image
-pytesseract
-python-docx
-python-pptx
-pandas
-openpyxl
-Pillow
+pdfplumber>=0.9.0  # PDF text extraction
+pdf2image>=1.16.0  # PDF to image conversion for OCR
+pytesseract>=0.3.10  # OCR support
+python-docx>=0.8.11  # Word document processing
+python-pptx>=0.6.21  # PowerPoint processing
+openpyxl>=3.1.0  # Excel processing
+Pillow>=10.0.0  # Image processing
 
-# Other utilities
-pydantic
-loguru
-matplotlib  # Optional
-plotly      # Optional
+# Data processing
+numpy>=1.24.0
+pandas>=2.0.0
+scikit-learn>=1.3.0  # For potential future ML features
+
+# Configuration and validation
+pydantic>=2.0.0  # For PipelineConfig
+
+# Logging
+loguru>=0.7.0  # If you prefer over standard logging
+
+# Visualization
+matplotlib>=3.7.0
+plotly>=5.14.0

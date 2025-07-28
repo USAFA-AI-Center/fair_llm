@@ -1,5 +1,6 @@
 """
 Library Assistant Pipeline for FAIR_LLM
+Using clean vector store manager without Streamlit dependencies
 """
 
 import logging
@@ -10,8 +11,6 @@ from typing import Union, Generator, Iterator, List, Dict, Any, Optional, Tuple
 from datetime import datetime
 import asyncio
 from pathlib import Path
-import numpy as np
-import sys
 
 logger = logging.getLogger(__name__)
 
@@ -20,83 +19,39 @@ from web_ui.config.pipeline_config import PipelineConfig
 
 # Import the document processing and vector store components
 try:
-    # Import document processing from utils
-    from utils.document_processor import (
-        extract_text_with_fallback,
-        split_text_semantic,
-        ensure_files_directory_exists,
-        save_uploaded_file
+    # Import document processor class
+    from utils.document_processor import DocumentProcessor
+    
+    # Import vector store manager
+    from utils.vector_store_manager import VectorStoreManager
+    
+    # Import RAG configuration from llm_config
+    from core.llm_config import (
+        EMBEDDING_MODEL_NAME,
+        CROSS_ENCODER_MODEL_NAME,
+        MAX_SEMANTIC_CHUNK_CHARS,
+        RETRIEVAL_DEFAULT_TOP_K,
+        FILES_DIRECTORY,
+        FAISS_STORE_DIR,
+        SUPPORTED_EXTENSIONS,
+        CHART_KEYWORDS,
+        RETRIEVAL_POOL_MULTIPLIER,
+        MAX_INITIAL_RETRIEVAL_DOCS,
+        # LLM models
+        FINAL_MODEL,
+        ERROR_CHECK_MODEL,
+        DEEPSEEK_32B_MODEL,
+        EXTRACT_AGENT,
+        JSON_AGENT
     )
-    # Check if load_documents_from_folder exists
-    try:
-        from utils.document_processor import load_documents_from_folder
-    except ImportError:
-        load_documents_from_folder = None
-        logger.warning("load_documents_from_folder not available in document_processor")
     
-    logger.info("Successfully imported document processor from utils")
-    
-    # Import embedding models directly
-    from sentence_transformers import SentenceTransformer, CrossEncoder
-    import faiss
-    import numpy as np
-    
-    # Create model loader functions that accept model names as parameters
-    _embedding_model = None
-    _cross_encoder = None
-    
-    def get_embedding_model(model_name: str):
-        global _embedding_model
-        if _embedding_model is None:
-            logger.info(f"Loading embedding model: {model_name}...")
-            _embedding_model = SentenceTransformer(model_name)
-        return _embedding_model
-    
-    def get_cross_encoder(model_name: str):
-        global _cross_encoder
-        if _cross_encoder is None:
-            logger.info(f"Loading cross-encoder model: {model_name}...")
-            _cross_encoder = CrossEncoder(model_name)
-        return _cross_encoder
-    
-    # Build FAISS index function
-    def build_faiss_index(documents: List[str], sources: List[str], embedding_model_name: str) -> Optional[Any]:
-        """Build FAISS index without Streamlit dependencies"""
-        if not documents:
-            logger.warning("Cannot build FAISS index: No documents provided.")
-            return None
-
-        logger.info(f"Encoding {len(documents)} document chunks...")
-        model = get_embedding_model(embedding_model_name)
-        embs = np.array(model.encode(documents, batch_size=32, show_progress_bar=False), dtype="float32")
-        faiss.normalize_L2(embs)
-
-        index_dim = embs.shape[1]
-        index = faiss.IndexIDMap(faiss.IndexFlatIP(index_dim))
-        ids = np.arange(len(documents), dtype="int64")
-        index.add_with_ids(embs, ids)
-        logger.info(f"FAISS index built with {index.ntotal} entries, dimension {index_dim}.")
-
-        return index
-    
+    logger.info("Successfully imported document processor, vector store manager, and llm_config")
     RAG_COMPONENTS_AVAILABLE = True
     
 except ImportError as e:
     RAG_COMPONENTS_AVAILABLE = False
     logger.warning(f"RAG components not available: {e}")
     logger.error(f"Import error details: {traceback.format_exc()}")
-    
-    # Define fallback functions
-    def ensure_files_directory_exists():
-        os.makedirs("docs/", exist_ok=True)
-    
-    extract_text_with_fallback = None
-    split_text_semantic = None
-    load_documents_from_folder = None
-    save_uploaded_file = None
-    get_embedding_model = None
-    get_cross_encoder = None
-    build_faiss_index = None
 
 
 class LibraryAssistantPipeline(BasePipeline):
@@ -109,54 +64,49 @@ class LibraryAssistantPipeline(BasePipeline):
         self.name = "FAIR Library Assistant Pipeline"
         self.description = "AI-powered library assistant for FAIR with document search and analysis"
         
-        # Component initialization
-        self.embedding_model = None
-        self.cross_encoder = None
-        self.llm_client = None  # For future LLM integration
+        # Initialize vector store manager with configuration
+        self.vector_store = None
+        self.document_processor = None
         
-        # Pipeline state storage (mimics Streamlit session state)
-        self.pipeline_state = {
-            "index": None,
-            "gpu_index": None,
-            "faiss_on_gpu": False,
-            "documents": [],
-            "sources": [],
-            "index_dim": None
-        }
+        if RAG_COMPONENTS_AVAILABLE:
+            # Common configuration for both components
+            # Note: We're NOT passing config values here since they'll use llm_config defaults
+            base_config = {
+                "enable_ocr": True,  # This is a runtime option, not in llm_config
+                "ocr_dpi": 200      # This is a runtime option, not in llm_config
+            }
+            
+            # Initialize document processor
+            self.document_processor = DocumentProcessor(base_config)
+            
+            # Initialize vector store
+            self.vector_store = VectorStoreManager(base_config)
         
         # Cache for performance
         self.query_cache = {}
         self.max_cache_size = 100
         
-        # Configuration - using attributes from Pydantic model
+        # Configuration from llm_config (imported at module level)
         self.rag_config = {
-            "embedding_model": config.embedding_model,
-            "cross_encoder_model": config.cross_encoder_model,
-            "chunk_size": config.max_semantic_chunk_chars,
-            "top_k": config.top_k,
-            "files_directory": config.files_directory,
-            "faiss_store_dir": config.faiss_store_dir,
-            "faiss_index_path": config.faiss_index_path,
-            "faiss_mapping_path": config.faiss_mapping_path,
-            "supported_extensions": config.supported_extensions,
-            "chart_keywords": config.chart_keywords,
-            "retrieval_pool_multiplier": config.retrieval_pool_multiplier,
-            "max_initial_retrieval_docs": config.max_initial_retrieval_docs
+            "chunk_size": MAX_SEMANTIC_CHUNK_CHARS,
+            "top_k": RETRIEVAL_DEFAULT_TOP_K,
+            "supported_extensions": SUPPORTED_EXTENSIONS,
+            "chart_keywords": CHART_KEYWORDS,
         }
         
-        # Store other config values we might need
+        # Store LLM model names from llm_config
         self.llm_models = {
-            "final_model": config.final_model,
-            "error_check_model": config.error_check_model,
-            "chart_model": config.deepseek_32b_model,
-            "extract_agent": config.extract_agent,
-            "json_agent": config.json_agent
+            "final_model": FINAL_MODEL,
+            "error_check_model": ERROR_CHECK_MODEL,
+            "chart_model": DEEPSEEK_32B_MODEL,
+            "extract_agent": EXTRACT_AGENT,
+            "json_agent": JSON_AGENT
         }
         
         # Ensure directories exist
-        if RAG_COMPONENTS_AVAILABLE and ensure_files_directory_exists:
-            ensure_files_directory_exists()
-        os.makedirs(self.rag_config["faiss_store_dir"], exist_ok=True)
+        if RAG_COMPONENTS_AVAILABLE and self.document_processor:
+            self.document_processor.ensure_files_directory()
+            os.makedirs(FAISS_STORE_DIR, exist_ok=True)
     
     async def startup(self):
         """Initialize all pipeline components"""
@@ -167,18 +117,20 @@ class LibraryAssistantPipeline(BasePipeline):
             return
         
         try:
-            # Initialize embedding models
-            logger.info("Loading embedding models...")
-            if get_embedding_model:
-                self.embedding_model = get_embedding_model(self.rag_config["embedding_model"])
-            if get_cross_encoder:
-                self.cross_encoder = get_cross_encoder(self.rag_config["cross_encoder_model"])
+            # Load or build FAISS index
+            logger.info("Loading or building FAISS index...")
             
-            # Load existing FAISS index if available
-            await self._load_existing_faiss_index()
+            # Create a progress callback for logging
+            def progress_callback(progress: float, status: str):
+                logger.info(f"Index loading progress: {progress*100:.1f}% - {status}")
             
-            # Initialize LLM client if needed
-            # self.llm_client = await self._initialize_llm_client()
+            success = self.vector_store.load_or_build_index(progress_callback)
+            
+            if success:
+                stats = self.vector_store.get_index_stats()
+                logger.info(f"Vector store ready: {stats}")
+            else:
+                logger.warning("Failed to load or build index. RAG features will be limited.")
             
             logger.info(f"{self.name} started successfully")
             
@@ -190,10 +142,10 @@ class LibraryAssistantPipeline(BasePipeline):
         """Cleanup all pipeline resources"""
         logger.info(f"Shutting down {self.name}...")
         
-        # Clear GPU resources if used
-        if self.pipeline_state.get("faiss_on_gpu"):
-            self.pipeline_state["gpu_index"] = None
-            self.pipeline_state["faiss_on_gpu"] = False
+        # Clear vector store resources
+        if self.vector_store:
+            # The vector store manager handles GPU cleanup internally
+            pass
         
         # Clear caches
         self.query_cache.clear()
@@ -214,7 +166,17 @@ class LibraryAssistantPipeline(BasePipeline):
             # Extract model variant from model_id
             variant = self._get_model_variant(model_id)
             
-            # Check for file uploads first
+            # Check for admin commands
+            if user_message.lower().startswith("/rebuild"):
+                return self._handle_rebuild_index()
+            elif user_message.lower().startswith("/stats"):
+                return self._handle_stats_request()
+            elif user_message.lower().startswith("/clear"):
+                return self._handle_clear_index()
+            elif user_message.lower().startswith("/debug"):
+                return self._handle_debug_request()
+            
+            # Check for file uploads
             uploaded_files = self._extract_uploaded_files(body)
             if uploaded_files:
                 return self._handle_file_uploads(uploaded_files)
@@ -232,7 +194,7 @@ class LibraryAssistantPipeline(BasePipeline):
                 logger.info(f"Returning cached response for: {user_message[:50]}...")
                 return self.query_cache[cache_key]
             
-            # Retrieve relevant context using RAG
+            # Retrieve relevant context using vector store
             context_docs, context_sources, scores = self._retrieve_relevant_context(user_message)
             
             # Analyze query intent
@@ -266,9 +228,8 @@ class LibraryAssistantPipeline(BasePipeline):
         """Update pipeline configuration dynamically"""
         self.config = new_config
         
-        # Update RAG configuration - using getattr for Pydantic model
-        if hasattr(new_config, "rag_settings"):
-            self.rag_config.update(new_config.rag_settings)
+        # Note: RAG configuration comes from llm_config and is not dynamically updated
+        # Only OpenWebUI-specific settings from PipelineConfig are updated
         
         logger.info(f"{self.name} configuration updated")
     
@@ -282,7 +243,7 @@ class LibraryAssistantPipeline(BasePipeline):
             "summary_generation"
         ]
         
-        if RAG_COMPONENTS_AVAILABLE:
+        if RAG_COMPONENTS_AVAILABLE and self.vector_store:
             base_capabilities.extend([
                 "file_upload_processing",
                 "pdf_analysis",
@@ -295,7 +256,15 @@ class LibraryAssistantPipeline(BasePipeline):
     
     def get_health_status(self) -> Dict[str, Any]:
         """Return detailed health status"""
-        num_docs = len(self.pipeline_state.get("documents", []))
+        if self.vector_store:
+            stats = self.vector_store.get_index_stats()
+            num_docs = stats["num_documents"]
+            on_gpu = stats["on_gpu"]
+            doc_processor_stats = stats.get("document_processor", {})
+        else:
+            num_docs = 0
+            on_gpu = False
+            doc_processor_stats = {}
         
         return {
             "status": "healthy" if RAG_COMPONENTS_AVAILABLE and num_docs > 0 else "degraded",
@@ -303,15 +272,19 @@ class LibraryAssistantPipeline(BasePipeline):
             "description": self.description,
             "components": {
                 "rag_system": "active" if RAG_COMPONENTS_AVAILABLE else "unavailable",
-                "embedding_model": "loaded" if self.embedding_model else "not loaded",
-                "cross_encoder": "loaded" if self.cross_encoder else "not loaded",
+                "vector_store": "loaded" if self.vector_store else "not loaded",
+                "document_processor": "loaded" if self.document_processor else "not loaded",
                 "faiss_index": f"loaded ({num_docs} docs)" if num_docs > 0 else "empty",
-                "gpu_acceleration": "enabled" if self.pipeline_state.get("faiss_on_gpu") else "disabled"
+                "gpu_acceleration": "enabled" if on_gpu else "disabled"
             },
             "statistics": {
                 "indexed_documents": num_docs,
                 "cached_queries": len(self.query_cache),
-                "index_dimension": self.pipeline_state.get("index_dim", 0)
+                "index_dimension": stats.get("index_dimension", 0) if self.vector_store else 0,
+                "files_processed": doc_processor_stats.get("files_processed", 0),
+                "extraction_errors": doc_processor_stats.get("extraction_errors", 0),
+                "total_chunks": doc_processor_stats.get("total_chunks", 0),
+                "ocr_success_rate": f"{doc_processor_stats.get('ocr_successes', 0)}/{doc_processor_stats.get('ocr_attempts', 0)}" if doc_processor_stats.get('ocr_attempts', 0) > 0 else "N/A"
             }
         }
     
@@ -321,107 +294,22 @@ class LibraryAssistantPipeline(BasePipeline):
             return "fast"
         return "rag"
     
-    async def _load_existing_faiss_index(self):
-        """Load existing FAISS index if available"""
-        if not RAG_COMPONENTS_AVAILABLE:
-            return
-        
-        faiss_index_path = self.rag_config["faiss_index_path"]
-        faiss_mapping_path = self.rag_config["faiss_mapping_path"]
-        
-        if os.path.exists(faiss_index_path) and os.path.exists(faiss_mapping_path):
-            try:
-                import faiss
-                import pickle
-                
-                # Load index
-                self.pipeline_state["index"] = faiss.read_index(faiss_index_path)
-                self.pipeline_state["index_dim"] = self.pipeline_state["index"].d
-                
-                # Load document mappings
-                with open(faiss_mapping_path, "rb") as f:
-                    mapping = pickle.load(f)
-                self.pipeline_state["documents"] = mapping["documents"]
-                self.pipeline_state["sources"] = mapping["sources"]
-                
-                # Try GPU if available
-                import torch
-                if torch.cuda.is_available():
-                    try:
-                        res = faiss.StandardGpuResources()
-                        self.pipeline_state["gpu_index"] = faiss.index_cpu_to_gpu(
-                            res, 0, self.pipeline_state["index"]
-                        )
-                        self.pipeline_state["faiss_on_gpu"] = True
-                        logger.info("FAISS index loaded and moved to GPU")
-                    except Exception as e:
-                        logger.warning(f"Could not move FAISS to GPU: {e}")
-                
-                logger.info(f"Loaded existing FAISS index with {len(self.pipeline_state['documents'])} documents")
-                
-            except Exception as e:
-                logger.error(f"Failed to load existing index: {e}")
-    
     def _retrieve_relevant_context(
         self, 
         query: str, 
         top_k: Optional[int] = None
     ) -> Tuple[List[str], List[str], List[float]]:
-        """Retrieve relevant documents using the RAG system"""
-        if not RAG_COMPONENTS_AVAILABLE:
-            return [], [], []
-        
-        if not self.pipeline_state.get("index") or not self.pipeline_state.get("documents"):
-            logger.warning("No index or documents available for retrieval")
+        """
+        Retrieve relevant documents using vector store
+        """
+        if not RAG_COMPONENTS_AVAILABLE or not self.vector_store:
             return [], [], []
         
         top_k = top_k or self.rag_config["top_k"]
         
         try:
-            # Fallback: direct implementation
-            logger.info("Using direct retrieval implementation")
-            
-            # Get embeddings
-            q_emb = np.array(self.embedding_model.encode([query]), dtype="float32")
-            import faiss
-            faiss.normalize_L2(q_emb)
-            
-            # Search index
-            search_index = self.pipeline_state.get("gpu_index") or self.pipeline_state.get("index")
-            num_candidates = min(
-                top_k * self.rag_config["retrieval_pool_multiplier"], 
-                self.rag_config["max_initial_retrieval_docs"], 
-                len(self.pipeline_state["documents"])
-            )
-            
-            D, I = search_index.search(q_emb, num_candidates)
-            
-            # Get candidates
-            valid_indices = [idx for idx in I[0] if 0 <= idx < len(self.pipeline_state["documents"])]
-            candidate_docs = [self.pipeline_state["documents"][i] for i in valid_indices]
-            candidate_srcs = [self.pipeline_state["sources"][i] for i in valid_indices]
-            
-            # Re-rank with cross-encoder
-            if self.cross_encoder and candidate_docs:
-                pairs = [(query, doc) for doc in candidate_docs]
-                cross_scores = self.cross_encoder.predict(pairs, show_progress_bar=False).tolist()
-                
-                # Sort by cross-encoder scores
-                results = list(zip(candidate_docs, candidate_srcs, cross_scores))
-                results.sort(key=lambda x: x[2], reverse=True)
-                
-                # Get top K
-                final_docs = [r[0] for r in results[:top_k]]
-                final_srcs = [r[1] for r in results[:top_k]]
-                final_scores = [r[2] for r in results[:top_k]]
-            else:
-                # Fallback to FAISS scores
-                final_docs = candidate_docs[:top_k]
-                final_srcs = candidate_srcs[:top_k]
-                final_scores = D[0][:top_k].tolist()
-            
-            return final_docs, final_srcs, final_scores
-            
+            docs, sources, scores = self.vector_store.retrieve_context(query, top_k)
+            return docs, sources, scores
         except Exception as e:
             logger.error(f"Error during retrieval: {e}\n{traceback.format_exc()}")
             return [], [], []
@@ -442,22 +330,47 @@ class LibraryAssistantPipeline(BasePipeline):
         return files
     
     def _handle_file_uploads(self, files: List[Dict[str, Any]]) -> str:
-        """Process uploaded files"""
-        if not RAG_COMPONENTS_AVAILABLE:
+        """Process uploaded files using document_processor"""
+        if not RAG_COMPONENTS_AVAILABLE or not self.document_processor:
             return "File upload processing is not available. RAG components are not installed."
         
         response = "**File Upload Processing**\n\n"
+        processed_files = []
+        total_chunks_added = 0
         
         for file_info in files:
             try:
-                # TODO:: test ensure file structure from OpenWebUI can be handled
-                response += f"Processing: {file_info.get('name', 'Unknown file')}\n"
+                # Save the uploaded file
+                file_path = self.document_processor.save_uploaded_file(file_info)
+                response += f"✓ Saved: {file_info.get('name', 'Unknown file')}\n"
                 
+                # Process and add to index immediately
+                if self.vector_store:
+                    success = self.vector_store.add_file(file_path)
+                    if success:
+                        processed_files.append(file_info.get('name', 'Unknown'))
+                        response += f"  ✓ Indexed successfully\n"
+                    else:
+                        response += f"  ✗ Failed to index\n"
+                else:
+                    response += f"  ⚠ No vector store available for indexing\n"
+                    
             except Exception as e:
-                response += f"Error processing file: {str(e)}\n"
+                response += f"✗ Error processing {file_info.get('name', 'Unknown')}: {str(e)}\n"
                 logger.error(f"Error processing file: {e}")
         
-        response += "\nNote: File processing through the pipeline requires additional setup."
+        # Get updated statistics
+        if self.vector_store:
+            stats = self.vector_store.get_index_stats()
+            doc_stats = stats.get("document_processor", {})
+            
+            response += f"\n**Processing Summary:**\n"
+            response += f"• Files processed in this session: {doc_stats.get('files_processed', 0)}\n"
+            response += f"• Total chunks in index: {stats['num_documents']}\n"
+            response += f"• Extraction errors: {doc_stats.get('extraction_errors', 0)}\n"
+            
+            if doc_stats.get('ocr_attempts', 0) > 0:
+                response += f"• OCR success rate: {doc_stats.get('ocr_successes', 0)}/{doc_stats.get('ocr_attempts', 0)}\n"
         
         return response
     
@@ -541,9 +454,9 @@ class LibraryAssistantPipeline(BasePipeline):
             response += f"*...and {len(docs) - 5} more results*\n\n"
         
         response += "**Next Steps:**\n"
-        response += " Ask me to analyze specific documents\n"
-        response += " Request a summary of the findings\n"
-        response += " Generate citations for these sources"
+        response += "• Ask me to analyze specific documents\n"
+        response += "• Request a summary of the findings\n"
+        response += "• Generate citations for these sources"
         
         return response
     
@@ -596,9 +509,9 @@ class LibraryAssistantPipeline(BasePipeline):
         response += f"{combined_text[:500]}...\n\n"
         
         response += "**Key Points:**\n"
-        response += " Main concepts identified across documents\n"
-        response += " Common themes and patterns\n"
-        response += " Important findings and conclusions\n\n"
+        response += "• Main concepts identified across documents\n"
+        response += "• Common themes and patterns\n"
+        response += "• Important findings and conclusions\n\n"
         
         response += f"*Summary based on {len(docs)} document sections*"
         
@@ -671,12 +584,12 @@ class LibraryAssistantPipeline(BasePipeline):
         response += "I found relevant data. Here's what I can visualize:\n\n"
         response += "**Data Sources:**\n"
         for source in sources[:3]:
-            response += f" {source}\n"
+            response += f"• {source}\n"
         
         response += "\n**Suggested Visualizations:**\n"
-        response += " Bar chart for categorical data\n"
-        response += " Line graph for time series\n"
-        response += " Scatter plot for correlations\n\n"
+        response += "• Bar chart for categorical data\n"
+        response += "• Line graph for time series\n"
+        response += "• Scatter plot for correlations\n\n"
         
         response += "To generate the chart, I would need to extract specific data points. "
         response += "Please specify exactly what you'd like to visualize."
@@ -702,16 +615,145 @@ class LibraryAssistantPipeline(BasePipeline):
             response += f"Preview: {docs[0][:300]}...\n\n"
             
             response += "**How can I help you further?**\n"
-            response += "Search for specific information\n"
-            response += "Analyze the documents in detail\n"
-            response += "Generate a summary\n"
-            response += "Create citations\n"
+            response += "• Search for specific information\n"
+            response += "• Analyze the documents in detail\n"
+            response += "• Generate a summary\n"
+            response += "• Create citations\n"
         else:
             response += f"I couldn't find specific documents about: *{query}*\n\n"
             response += "**Try:**\n"
-            response += " Using different keywords\n"
-            response += " Checking if documents are properly indexed\n"
-            response += " Uploading relevant documents\n"
+            response += "• Using different keywords\n"
+            response += "• Checking if documents are properly indexed\n"
+            response += "• Uploading relevant documents\n"
+        
+        return response
+    
+    def _handle_rebuild_index(self) -> str:
+        """Handle index rebuild command"""
+        if not self.vector_store:
+            return "Vector store not available. Cannot rebuild index."
+        
+        response = "**Rebuilding FAISS Index**\n\n"
+        response += "This may take a few minutes depending on the number of documents...\n\n"
+        
+        try:
+            # Define progress callback
+            def progress_cb(progress: float, status: str):
+                logger.info(f"Rebuild progress: {progress*100:.1f}% - {status}")
+            
+            # Rebuild index
+            success = self.vector_store.rebuild_index_from_directory(progress_cb)
+            
+            if success:
+                stats = self.vector_store.get_index_stats()
+                response += "✓ **Index rebuilt successfully!**\n\n"
+                response += f"• Documents indexed: {stats['num_documents']}\n"
+                response += f"• Unique sources: {stats['num_sources']}\n"
+                response += f"• GPU acceleration: {'Enabled' if stats['on_gpu'] else 'Disabled'}\n"
+                
+                doc_stats = stats.get('document_processor', {})
+                if doc_stats:
+                    response += f"\n**Processing Statistics:**\n"
+                    response += f"• Files processed: {doc_stats.get('files_processed', 0)}\n"
+                    response += f"• Total chunks created: {doc_stats.get('total_chunks', 0)}\n"
+                    response += f"• Extraction errors: {doc_stats.get('extraction_errors', 0)}\n"
+            else:
+                response += "✗ Failed to rebuild index. Check logs for details."
+                
+        except Exception as e:
+            response += f"✗ Error during rebuild: {str(e)}"
+            logger.error(f"Index rebuild error: {e}")
+        
+        return response
+    
+    def _handle_stats_request(self) -> str:
+        """Handle statistics request"""
+        response = "**FAIR Library Assistant Statistics**\n\n"
+        
+        if self.vector_store:
+            stats = self.vector_store.get_index_stats()
+            
+            response += "**Vector Store:**\n"
+            response += f"• Documents indexed: {stats['num_documents']}\n"
+            response += f"• Unique sources: {stats['num_sources']}\n"
+            response += f"• Index dimension: {stats['index_dimension']}\n"
+            response += f"• GPU acceleration: {'Enabled' if stats['on_gpu'] else 'Disabled'}\n"
+            
+            doc_stats = stats.get('document_processor', {})
+            if doc_stats:
+                response += f"\n**Document Processing:**\n"
+                response += f"• Files processed: {doc_stats.get('files_processed', 0)}\n"
+                response += f"• Total chunks: {doc_stats.get('total_chunks', 0)}\n"
+                response += f"• Extraction errors: {doc_stats.get('extraction_errors', 0)}\n"
+                response += f"• OCR attempts: {doc_stats.get('ocr_attempts', 0)}\n"
+                response += f"• OCR successes: {doc_stats.get('ocr_successes', 0)}\n"
+        else:
+            response += "Vector store not initialized.\n"
+        
+        response += f"\n**Cache:**\n"
+        response += f"• Cached queries: {len(self.query_cache)}/{self.max_cache_size}\n"
+        
+        return response
+    
+    def _handle_clear_index(self) -> str:
+        """Handle clear index command"""
+        if not self.vector_store:
+            return "Vector store not available."
+        
+        try:
+            self.vector_store.clear_index()
+            self.query_cache.clear()
+            
+            if self.document_processor:
+                self.document_processor.reset_stats()
+            
+            return "✓ **Index cleared successfully!**\n\nAll documents have been removed from the index.\nUpload new files or use `/rebuild` to recreate the index from the files directory."
+            
+        except Exception as e:
+            logger.error(f"Error clearing index: {e}")
+            return f"✗ Error clearing index: {str(e)}"
+    
+    def _handle_debug_request(self) -> str:
+        """Handle debug request to check system state"""
+        response = "**Debug Information**\n\n"
+        
+        # Check file system
+        response += "**File System:**\n"
+        response += f"• FILES_DIRECTORY: {FILES_DIRECTORY}\n"
+        response += f"• Directory exists: {os.path.exists(FILES_DIRECTORY)}\n"
+        
+        if os.path.exists(FILES_DIRECTORY):
+            files = os.listdir(FILES_DIRECTORY)
+            response += f"• Files found: {len(files)}\n"
+            for f in files[:5]:  # Show first 5
+                response += f"  - {f}\n"
+            if len(files) > 5:
+                response += f"  ... and {len(files) - 5} more\n"
+        
+        response += f"\n**FAISS Store:**\n"
+        response += f"• FAISS_STORE_DIR: {FAISS_STORE_DIR}\n"
+        response += f"• Index file exists: {os.path.exists(os.path.join(FAISS_STORE_DIR, 'index.faiss'))}\n"
+        response += f"• Mapping file exists: {os.path.exists(os.path.join(FAISS_STORE_DIR, 'mapping.pkl'))}\n"
+        
+        # Check vector store state
+        if self.vector_store:
+            response += f"\n**Vector Store State:**\n"
+            stats = self.vector_store.get_index_stats()
+            response += f"• Documents in memory: {stats['num_documents']}\n"
+            response += f"• Index loaded: {stats['index_exists']}\n"
+            response += f"• Index dimension: {stats['index_dimension']}\n"
+            
+            # Test retrieval
+            response += f"\n**Test Retrieval:**\n"
+            test_query = "test"
+            try:
+                docs, sources, scores = self.vector_store.retrieve_context(test_query, top_k_final=3)
+                response += f"• Test query '{test_query}' returned {len(docs)} results\n"
+                if docs:
+                    response += f"• First result preview: {docs[0][:100]}...\n"
+                    response += f"• First source: {sources[0]}\n"
+            except Exception as e:
+                response += f"• Test retrieval failed: {str(e)}\n"
         
         return response
     
