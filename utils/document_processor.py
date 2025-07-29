@@ -1,5 +1,5 @@
 """
-Document Processor - Refactred without Streamlit Dependencies
+Document Processor - TODO:: INTEGRATE INTO TOOLS (Rag demo would be using this with no changes)
 """
 
 import os
@@ -13,7 +13,6 @@ import logging
 import base64
 from pathlib import Path
 
-# Conditional import for PDF processing libraries
 try:
     import pdfplumber
     from pdf2image import convert_from_path
@@ -29,27 +28,19 @@ from pptx.enum.shapes import MSO_SHAPE_TYPE
 import pandas as pd
 import openpyxl
 
-# Set up logging
 logger = logging.getLogger(__name__)
 
-# Import from llm_config
 try:
-    from core.llm_config import (
-        SUPPORTED_EXTENSIONS, 
-        MAX_SEMANTIC_CHUNK_CHARS, 
-        FILES_DIRECTORY
-    )
+    from fairlib import settings
+    CONFIG_AVAILABLE = True
 except ImportError:
-    # Fallback defaults if import fails
-    logger.warning("Could not import from core.llm_config, using defaults")
-    SUPPORTED_EXTENSIONS = {".pdf", ".docx", ".txt", ".csv", ".xlsx", ".sql", ".pptx"}
-    MAX_SEMANTIC_CHUNK_CHARS = 1500
-    FILES_DIRECTORY = "/app/docs"
+    CONFIG_AVAILABLE = False
+    logger.warning("Could not import settings from fairlib!")
 
 
 class DocumentProcessor:
     """
-    Handles document processing, text extraction, and chunking
+    Handles document processing, text extraction, and chunking using FAIR-LLM configuration
     """
     
     def __init__(self, config: Optional[Dict[str, Any]] = None):
@@ -61,15 +52,38 @@ class DocumentProcessor:
         """
         self.config = config or {}
         
-        # Configuration
-        self.files_directory = self.config.get("files_directory", FILES_DIRECTORY)
-        self.supported_extensions = self.config.get("supported_extensions", SUPPORTED_EXTENSIONS)
-        self.max_chunk_chars = self.config.get("max_chunk_chars", MAX_SEMANTIC_CHUNK_CHARS)
+        # Load configuration from settings if available
+        if CONFIG_AVAILABLE and hasattr(settings, 'rag_system'):
+            rag_config = settings.rag_system
+            
+            # Configuration
+            self.files_directory = self.config.get(
+                "files_directory",
+                rag_config.paths.files_directory
+            )
+            self.supported_extensions = self.config.get(
+                "supported_extensions",
+                set(rag_config.document_processing.supported_extensions)
+            )
+            self.max_chunk_chars = self.config.get(
+                "max_chunk_chars",
+                rag_config.document_processing.max_chunk_chars
+            )
+            
+            # OCR configuration
+            self.enable_ocr = self.config.get(
+                "enable_ocr",
+                rag_config.document_processing.enable_ocr and PDF_LIBS_AVAILABLE
+            )
+            self.ocr_dpi = self.config.get(
+                "ocr_dpi",
+                rag_config.document_processing.ocr_dpi
+            )
+            self.ocr_grayscale = self.config.get("ocr_grayscale", True)
         
-        # OCR configuration
-        self.enable_ocr = self.config.get("enable_ocr", PDF_LIBS_AVAILABLE)
-        self.ocr_dpi = self.config.get("ocr_dpi", 200)
-        self.ocr_grayscale = self.config.get("ocr_grayscale", True)
+        # Ensure supported_extensions is a set
+        if isinstance(self.supported_extensions, list):
+            self.supported_extensions = set(self.supported_extensions)
         
         # Processing statistics
         self.stats = {

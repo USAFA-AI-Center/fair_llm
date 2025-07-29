@@ -1,112 +1,167 @@
 """
 Library Assistant Pipeline for FAIR_LLM
-Using clean vector store manager without Streamlit dependencies
 """
 
+# TODO:: LOOP THROUGH BASE AGENT, currently direct invoking llm
+# TODO:: Change the doc loader, and vector store manager to tools
+# TODO:: use the simple agent with planner and tools
+
 import logging
-import json
 import os
 import traceback
 from typing import Union, Generator, Iterator, List, Dict, Any, Optional, Tuple
-from datetime import datetime
-import asyncio
-from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
 from web_ui.core.base_pipeline import BasePipeline
 from web_ui.config.pipeline_config import PipelineConfig
+from web_ui.config.library_assistant_config import LibraryAssistantPipelineConfig
 
-# Import the document processing and vector store components
 try:
-    # Import document processor class
     from utils.document_processor import DocumentProcessor
-    
-    # Import vector store manager
     from utils.vector_store_manager import VectorStoreManager
-    
-    # Import RAG configuration from llm_config
-    from core.llm_config import (
-        EMBEDDING_MODEL_NAME,
-        CROSS_ENCODER_MODEL_NAME,
-        MAX_SEMANTIC_CHUNK_CHARS,
-        RETRIEVAL_DEFAULT_TOP_K,
-        FILES_DIRECTORY,
-        FAISS_STORE_DIR,
-        SUPPORTED_EXTENSIONS,
-        CHART_KEYWORDS,
-        RETRIEVAL_POOL_MULTIPLIER,
-        MAX_INITIAL_RETRIEVAL_DOCS,
-        # LLM models
-        FINAL_MODEL,
-        ERROR_CHECK_MODEL,
-        DEEPSEEK_32B_MODEL,
-        EXTRACT_AGENT,
-        JSON_AGENT
+    from utils.rag_prompts import RAGPromptBuilder # TODO:: leverage this class
+
+    from fairlib import (
+        settings,
+        Message,
+        OpenAIAdapter,
+        OllamaAdapter,
     )
     
-    logger.info("Successfully imported document processor, vector store manager, and llm_config")
+    logger.info("Successfully imported all components including LLM support")
     RAG_COMPONENTS_AVAILABLE = True
+    LLM_COMPONENTS_AVAILABLE = True
     
 except ImportError as e:
     RAG_COMPONENTS_AVAILABLE = False
-    logger.warning(f"RAG components not available: {e}")
+    LLM_COMPONENTS_AVAILABLE = False
+    logger.warning(f"Some components not available: {e}")
     logger.error(f"Import error details: {traceback.format_exc()}")
 
 
 class LibraryAssistantPipeline(BasePipeline):
     """
-    FAIR Library Assistant with integrated RAG, file processing, and visualization
+    FAIR Library Assistant Pipeline
+    Uses generic RAG system with library-specific features
     """
     
     def __init__(self, config: PipelineConfig):
         super().__init__(config)
+        
+        # Load pipeline-specific configuration
+        self.pipeline_config = LibraryAssistantPipelineConfig.get_default_config()
+        
         self.name = "FAIR Library Assistant Pipeline"
         self.description = "AI-powered library assistant for FAIR with document search and analysis"
         
-        # Initialize vector store manager with configuration
         self.vector_store = None
         self.document_processor = None
+        self.llm = None
         
-        if RAG_COMPONENTS_AVAILABLE:
-            # Common configuration for both components
-            # Note: We're NOT passing config values here since they'll use llm_config defaults
-            base_config = {
-                "enable_ocr": True,  # This is a runtime option, not in llm_config
-                "ocr_dpi": 200      # This is a runtime option, not in llm_config
+        # Initialize RAG components using generic RAG configuration
+        if RAG_COMPONENTS_AVAILABLE and hasattr(settings, 'rag_system'):
+            # Get configuration from generic RAG settings
+            rag_config = settings.rag_system
+            
+            # Create configuration for RAG components
+            rag_component_config = {
+                "files_directory": rag_config.paths.files_directory,
+                "vector_store_dir": rag_config.paths.vector_store_dir,
+                "max_chunk_chars": rag_config.document_processing.max_chunk_chars,
+                "supported_extensions": set(rag_config.document_processing.supported_extensions),
+                "enable_ocr": rag_config.document_processing.enable_ocr,
+                "ocr_dpi": rag_config.document_processing.ocr_dpi,
+                "embedding_model_name": rag_config.embeddings.embedding_model,
+                "cross_encoder_model_name": rag_config.embeddings.cross_encoder_model,
+                "retrieval_pool_multiplier": rag_config.retrieval.pool_multiplier,
+                "max_initial_retrieval_docs": rag_config.retrieval.max_initial_retrieval_docs,
+                "use_gpu": rag_config.vector_store.use_gpu,
             }
             
-            # Initialize document processor
-            self.document_processor = DocumentProcessor(base_config)
+            self.document_processor = DocumentProcessor(rag_component_config)
+            self.vector_store = VectorStoreManager(rag_component_config)
             
-            # Initialize vector store
-            self.vector_store = VectorStoreManager(base_config)
+            # Store RAG configuration for later use
+            self.rag_config = {
+                "default_top_k": rag_config.retrieval.default_top_k,
+                "rerank_enabled": rag_config.retrieval.rerank_enabled,
+            }
+        else:
+            logger.warning("RAG system configuration not found in settings")
+            self.rag_config = {
+                "default_top_k": 15,
+                "rerank_enabled": True,
+            }
         
-        # Cache for performance
-        self.query_cache = {}
-        self.max_cache_size = 100
+        # Cache configuration from system-wide cache settings
+        if hasattr(settings, 'cache'):
+            self.cache_enabled = settings.cache.query_cache_enabled
+            self.max_cache_size = min(
+                settings.cache.max_cache_size,
+                self.pipeline_config.max_query_cache_size
+            )
+        else:
+            self.cache_enabled = True
+            self.max_cache_size = self.pipeline_config.max_query_cache_size
         
-        # Configuration from llm_config (imported at module level)
-        self.rag_config = {
-            "chunk_size": MAX_SEMANTIC_CHUNK_CHARS,
-            "top_k": RETRIEVAL_DEFAULT_TOP_K,
-            "supported_extensions": SUPPORTED_EXTENSIONS,
-            "chart_keywords": CHART_KEYWORDS,
-        }
+        if LLM_COMPONENTS_AVAILABLE:
+            self._initialize_llm()
         
-        # Store LLM model names from llm_config
-        self.llm_models = {
-            "final_model": FINAL_MODEL,
-            "error_check_model": ERROR_CHECK_MODEL,
-            "chart_model": DEEPSEEK_32B_MODEL,
-            "extract_agent": EXTRACT_AGENT,
-            "json_agent": JSON_AGENT
-        }
+        # Cache for responses
+        self.query_cache = {} if self.cache_enabled else None
         
+        self.conversation_history = []
+        self.max_history_length = self.pipeline_config.max_conversation_history
+
         # Ensure directories exist
         if RAG_COMPONENTS_AVAILABLE and self.document_processor:
             self.document_processor.ensure_files_directory()
-            os.makedirs(FAISS_STORE_DIR, exist_ok=True)
+            if hasattr(settings, 'rag_system'):
+                os.makedirs(settings.rag_system.paths.vector_store_dir, exist_ok=True)
+    
+    def _initialize_llm(self):
+        """Initialize the LLM adapter"""
+        try:
+            # Get model configuration from pipeline-specific settings
+            final_model_key = self.pipeline_config.models.final_model
+            
+            # Check if the model exists in settings
+            if final_model_key not in settings.models:
+                raise ValueError(f"Model '{final_model_key}' not found in settings.models")
+            
+            model_config = settings.models[final_model_key]
+            
+            # Determine which LLM adapter to use based on provider
+            if model_config.provider == "openai":
+                api_key = settings.api_keys.openai_api_key
+                if not api_key or api_key == "YOUR_OPENAI_API_KEY":
+                    raise ValueError("OpenAI API key not configured in settings.yml")
+                
+                self.llm = OpenAIAdapter(
+                    api_key=api_key,
+                    model_name=model_config.model_name
+                )
+                logger.info(f"Initialized OpenAI adapter with model: {model_config.model_name}")
+                
+            elif model_config.provider == "ollama":
+                # Use Ollama for local models
+                self.llm = OllamaAdapter(
+                    model_name=model_config.model_name,
+                    temperature=model_config.temperature,
+                    max_tokens=model_config.max_tokens
+                )
+                logger.info(f"Initialized Ollama adapter with model: {model_config.model_name}")
+                
+            elif model_config.provider == "anthropic":
+                # TODO:: initialize Anthropic adapter here
+                raise NotImplementedError("Anthropic adapter not yet implemented in pipeline")
+            else:
+                raise ValueError(f"Unknown provider: {model_config.provider}")
+            
+        except Exception as e:
+            logger.error(f"Failed to initialize LLM: {e}\n{traceback.format_exc()}")
+            self.llm = None
     
     async def startup(self):
         """Initialize all pipeline components"""
@@ -117,10 +172,8 @@ class LibraryAssistantPipeline(BasePipeline):
             return
         
         try:
-            # Load or build FAISS index
-            logger.info("Loading or building FAISS index...")
+            logger.info("Loading or building vector store index...")
             
-            # Create a progress callback for logging
             def progress_callback(progress: float, status: str):
                 logger.info(f"Index loading progress: {progress*100:.1f}% - {status}")
             
@@ -142,13 +195,12 @@ class LibraryAssistantPipeline(BasePipeline):
         """Cleanup all pipeline resources"""
         logger.info(f"Shutting down {self.name}...")
         
-        # Clear vector store resources
-        if self.vector_store:
-            # The vector store manager handles GPU cleanup internally
-            pass
+        # Clear conversation history
+        self.conversation_history.clear()
         
-        # Clear caches
-        self.query_cache.clear()
+        # Clear cache
+        if self.query_cache is not None:
+            self.query_cache.clear()
         
         logger.info(f"{self.name} shutdown complete")
     
@@ -160,77 +212,429 @@ class LibraryAssistantPipeline(BasePipeline):
         body: dict
     ) -> Union[str, Generator, Iterator]:
         """
-        Process library-related requests with RAG-enhanced responses
+        Process library-related requests using direct LLM calls with RAG
         """
         try:
-            # Extract model variant from model_id
-            variant = self._get_model_variant(model_id)
+            # Handle direct admin commands
+            if user_message.lower().startswith("/"):
+                return self._handle_direct_command(user_message)
             
-            # Check for admin commands
-            if user_message.lower().startswith("/rebuild"):
-                return self._handle_rebuild_index()
-            elif user_message.lower().startswith("/stats"):
-                return self._handle_stats_request()
-            elif user_message.lower().startswith("/clear"):
-                return self._handle_clear_index()
-            elif user_message.lower().startswith("/debug"):
-                return self._handle_debug_request()
-            
-            # Check for file uploads
+            # Handle file uploads
             uploaded_files = self._extract_uploaded_files(body)
             if uploaded_files:
                 return self._handle_file_uploads(uploaded_files)
             
-            # Quick mode vs full RAG mode
-            if variant == "fast":
-                return self._handle_fast_mode(user_message)
+            # Check cache if enabled
+            if self.cache_enabled and self.query_cache is not None:
+                cache_key = f"{user_message}:{model_id}"
+                if cache_key in self.query_cache:
+                    logger.info(f"Returning cached response for: {user_message[:50]}...")
+                    return self.query_cache[cache_key]
             
-            # Check if this is a charting request
-            is_chart_request = any(keyword in user_message.lower() for keyword in self.rag_config["chart_keywords"])
-            
-            # Check cache first
-            cache_key = f"{user_message}:{model_id}"
-            if cache_key in self.query_cache and not is_chart_request:
-                logger.info(f"Returning cached response for: {user_message[:50]}...")
-                return self.query_cache[cache_key]
-            
-            # Retrieve relevant context using vector store
-            context_docs, context_sources, scores = self._retrieve_relevant_context(user_message)
-            
-            # Analyze query intent
-            intent = self._analyze_query_intent(user_message, messages)
-            
-            # Generate response based on intent and context
-            response = self._generate_response(
-                user_message, 
-                intent, 
-                context_docs, 
-                context_sources, 
-                scores,
-                is_chart_request
-            )
-            
-            # Cache the result (except for chart requests)
-            if not is_chart_request:
-                self.query_cache[cache_key] = response
-                if len(self.query_cache) > self.max_cache_size:
-                    # Remove oldest entry
-                    oldest_key = next(iter(self.query_cache))
-                    del self.query_cache[oldest_key]
-            
-            return response
+            # Process with RAG + LLM
+            if self.llm and self.vector_store:
+                # Retrieve relevant documents
+                docs, sources, scores = self._retrieve_relevant_context(user_message)
+                
+                # Build prompt with context
+                prompt_messages = self._build_messages_with_context(
+                    user_message, 
+                    docs, 
+                    sources, 
+                    scores,
+                    messages
+                )
+                
+                # Generate response
+                import asyncio
+                loop = asyncio.new_event_loop()
+                asyncio.set_event_loop(loop)
+                try:
+                    response_message = loop.run_until_complete(self.llm.ainvoke(prompt_messages))
+                    response = response_message.content
+                finally:
+                    loop.close()
+                
+                # Update conversation history
+                self._update_conversation_history(user_message, response)
+                
+                # Cache the response if caching is enabled
+                if self.cache_enabled and self.query_cache is not None:
+                    self.query_cache[cache_key] = response
+                    if len(self.query_cache) > self.max_cache_size:
+                        oldest_key = next(iter(self.query_cache))
+                        del self.query_cache[oldest_key]
+                
+                return response
+            else:
+                # Fallback if LLM not available
+                return self._generate_fallback_response(user_message)
             
         except Exception as e:
             logger.error(f"Error processing request: {e}\n{traceback.format_exc()}")
             return self._generate_error_response(e)
     
+    def _retrieve_relevant_context(
+        self, 
+        query: str, 
+        top_k: Optional[int] = None
+    ) -> Tuple[List[str], List[str], List[float]]:
+        """Retrieve relevant documents using vector store"""
+        if not self.vector_store:
+            return [], [], []
+        
+        top_k = top_k or self.rag_config["default_top_k"]
+        
+        try:
+            docs, sources, scores = self.vector_store.retrieve_context(query, top_k)
+            logger.info(f"Retrieved {len(docs)} documents for query: {query[:50]}...")
+            return docs, sources, scores
+        except Exception as e:
+            logger.error(f"Error during retrieval: {e}")
+            return [], [], []
+    
+    def _build_messages_with_context(
+        self,
+        query: str,
+        docs: List[str],
+        sources: List[str],
+        scores: List[float],
+        messages: List[dict]
+    ) -> List[Message]:
+        """Build message list for LLM with RAG context"""
+        # Start with system message
+        system_message = Message(
+            role="system",
+            content=(
+                "You are the FAIR Library Assistant, an expert in document retrieval and analysis. "
+                "You have access to a comprehensive document library. "
+                "When answering questions, use the provided context from retrieved documents. "
+                "Always cite your sources when making claims based on the documents. "
+                "If the documents don't contain relevant information, acknowledge this clearly."
+            )
+        )
+        
+        message_list = [system_message]
+        
+        # Add conversation history (last few messages for context)
+        if messages and len(messages) > 1:
+            for msg in messages[-4:-1]:  # Last 4 messages, excluding current
+                if isinstance(msg, dict) and 'role' in msg and 'content' in msg:
+                    message_list.append(Message(role=msg['role'], content=msg['content']))
+        
+        # Build user message with context
+        user_content = f"Query: {query}\n\n"
+        
+        if docs:
+            user_content += "Retrieved Documents:\n"
+            user_content += "=" * 50 + "\n"
+            
+            # Limit context based on pipeline configuration
+            max_context_chars = self.pipeline_config.max_context_chars
+            current_chars = 0
+            
+            for i, (doc, source, score) in enumerate(zip(docs, sources, scores)):
+                doc_preview = doc[:500]  # Limit each doc preview
+                doc_content = f"\n[Document {i+1}]\n"
+                doc_content += f"Source: {source}\n"
+                doc_content += f"Relevance Score: {score:.3f}\n"
+                doc_content += f"Content:\n{doc_preview}...\n"
+                doc_content += "-" * 30 + "\n"
+                
+                if current_chars + len(doc_content) > max_context_chars:
+                    break
+                
+                user_content += doc_content
+                current_chars += len(doc_content)
+            
+            user_content += "\nPlease answer the query based on the retrieved documents above."
+        else:
+            user_content += "\nNo relevant documents were found in the library. Please answer based on your general knowledge."
+        
+        message_list.append(Message(role="user", content=user_content))
+        
+        return message_list
+    
+    def _update_conversation_history(self, user_message: str, assistant_response: str):
+        """Update conversation history"""
+        self.conversation_history.append({
+            "user": user_message,
+            "assistant": assistant_response
+        })
+        
+        # Keep only recent history
+        if len(self.conversation_history) > self.max_history_length:
+            self.conversation_history = self.conversation_history[-self.max_history_length:]
+    
+    def _handle_direct_command(self, command: str) -> str:
+        """Handle direct admin commands"""
+        command = command.lower().strip()
+        
+        # Check if command is in allowed list
+        command_base = command.split()[0]
+        if command_base not in self.pipeline_config.admin_commands:
+            return f"Unknown command: {command_base}. Available commands: {', '.join(self.pipeline_config.admin_commands)}"
+        
+        if command.startswith("/rebuild"):
+            return self._handle_rebuild_index()
+        elif command.startswith("/stats"):
+            return self._handle_stats_request()
+        elif command.startswith("/clear"):
+            return self._handle_clear_index()
+        elif command.startswith("/debug"):
+            return self._handle_debug_request()
+        elif command.startswith("/search"):
+            # Direct search command
+            query = command.replace("/search", "").strip()
+            if query:
+                return self._handle_direct_search(query)
+            else:
+                return "Please provide a search query. Usage: /search <your query>"
+        else:
+            return f"Command not implemented: {command}"
+    
+    def _handle_direct_search(self, query: str) -> str:
+        """Handle direct search command"""
+        if not self.vector_store:
+            return "Vector store not available for search."
+        
+        docs, sources, scores = self._retrieve_relevant_context(query)
+        
+        if not docs:
+            return f"No documents found for query: '{query}'"
+        
+        response = f"**Search Results for:** {query}\n\n"
+        response += f"Found {len(docs)} relevant documents:\n\n"
+        
+        for i, (doc, source, score) in enumerate(zip(docs[:5], sources[:5], scores[:5])):
+            response += f"**{i+1}. {source}**\n"
+            response += f"   Relevance Score: {score:.3f}\n"
+            response += f"   Preview: {doc[:200]}...\n\n"
+        
+        if len(docs) > 5:
+            response += f"*...and {len(docs) - 5} more results*"
+        
+        return response
+    
+    def _handle_file_uploads(self, files: List[Dict[str, Any]]) -> str:
+        """Process uploaded files"""
+        if not RAG_COMPONENTS_AVAILABLE or not self.document_processor:
+            return "File upload processing is not available. RAG components are not installed."
+        
+        response = "**File Upload Processing**\n\n"
+        processed_count = 0
+        
+        for file_info in files:
+            try:
+                file_path = self.document_processor.save_uploaded_file(file_info)
+                file_name = file_info.get('name', 'Unknown file')
+                
+                if self.vector_store:
+                    success = self.vector_store.add_file(file_path)
+                    if success:
+                        response += f"✓ {file_name} - Successfully indexed\n"
+                        processed_count += 1
+                    else:
+                        response += f"✗ {file_name} - Failed to index\n"
+                else:
+                    response += f"✗ {file_name} - No vector store available\n"
+                    
+            except Exception as e:
+                response += f"✗ {file_info.get('name', 'Unknown')} - Error: {str(e)}\n"
+                logger.error(f"Error processing file: {e}")
+        
+        if self.vector_store:
+            stats = self.vector_store.get_index_stats()
+            response += f"\n**Summary:**\n"
+            response += f"• Files processed: {processed_count}\n"
+            response += f"• Total documents in index: {stats['num_documents']}\n"
+        
+        return response
+    
+    def _handle_rebuild_index(self) -> str:
+        """Handle index rebuild command"""
+        if not self.vector_store:
+            return "Vector store not available. Cannot rebuild index."
+        
+        response = "**Rebuilding Vector Store Index**\n\n"
+        response += "This may take a few minutes depending on the number of documents...\n\n"
+        
+        try:
+            def progress_cb(progress: float, status: str):
+                logger.info(f"Rebuild progress: {progress*100:.1f}% - {status}")
+            
+            success = self.vector_store.rebuild_index_from_directory(progress_cb)
+            
+            if success:
+                stats = self.vector_store.get_index_stats()
+                response += "✓ **Index rebuilt successfully!**\n\n"
+                response += f"• Documents indexed: {stats['num_documents']}\n"
+                response += f"• Unique sources: {stats['num_sources']}\n"
+                response += f"• GPU acceleration: {'Enabled' if stats['on_gpu'] else 'Disabled'}\n"
+            else:
+                response += "✗ Failed to rebuild index. Check logs for details."
+                
+        except Exception as e:
+            response += f"✗ Error during rebuild: {str(e)}"
+            logger.error(f"Index rebuild error: {e}")
+        
+        return response
+    
+    def _handle_stats_request(self) -> str:
+        """Handle statistics request"""
+        response = "**FAIR Library Assistant Statistics**\n\n"
+        
+        # Vector Store Stats
+        if self.vector_store:
+            stats = self.vector_store.get_index_stats()
+            
+            response += "**Vector Store:**\n"
+            response += f"• Documents indexed: {stats['num_documents']}\n"
+            response += f"• Unique sources: {stats['num_sources']}\n"
+            response += f"• Index dimension: {stats['index_dimension']}\n"
+            response += f"• GPU acceleration: {'Enabled' if stats['on_gpu'] else 'Disabled'}\n"
+            
+            doc_stats = stats.get('document_processor', {})
+            if doc_stats:
+                response += f"\n**Document Processing:**\n"
+                response += f"• Files processed: {doc_stats.get('files_processed', 0)}\n"
+                response += f"• Total chunks: {doc_stats.get('total_chunks', 0)}\n"
+                response += f"• Extraction errors: {doc_stats.get('extraction_errors', 0)}\n"
+        else:
+            response += "Vector store not initialized.\n"
+        
+        # LLM Status
+        response += f"\n**LLM Status:**\n"
+        response += f"• LLM Available: {'Yes' if self.llm else 'No'}\n"
+        if self.llm:
+            model_key = self.pipeline_config.models.final_model
+            model_config = settings.models[model_key]
+            response += f"• Model: {model_config.model_name} (via {model_config.provider})\n"
+        
+        # Cache Stats
+        response += f"\n**Cache:**\n"
+        response += f"• Cache Enabled: {'Yes' if self.cache_enabled else 'No'}\n"
+        if self.cache_enabled and self.query_cache is not None:
+            response += f"• Cached queries: {len(self.query_cache)}/{self.max_cache_size}\n"
+        
+        # Conversation History
+        response += f"\n**Conversation History:**\n"
+        response += f"• Messages stored: {len(self.conversation_history)}/{self.max_history_length}\n"
+        
+        # Pipeline Configuration
+        response += f"\n**Pipeline Configuration:**\n"
+        response += f"• Pipeline Version: {self.pipeline_config.pipeline_version}\n"
+        response += f"• Charting Enabled: {'Yes' if self.pipeline_config.enable_charting else 'No'}\n"
+        response += f"• Bibliography Enabled: {'Yes' if self.pipeline_config.enable_bibliography else 'No'}\n"
+        
+        return response
+    
+    def _handle_clear_index(self) -> str:
+        """Handle clear index command"""
+        if not self.vector_store:
+            return "Vector store not available."
+        
+        try:
+            self.vector_store.clear_index()
+            if self.query_cache is not None:
+                self.query_cache.clear()
+            self.conversation_history.clear()
+            
+            if self.document_processor:
+                self.document_processor.reset_stats()
+            
+            return "✓ **Index cleared successfully!**\n\nAll documents have been removed from the index.\nCache and conversation history also cleared."
+            
+        except Exception as e:
+            logger.error(f"Error clearing index: {e}")
+            return f"✗ Error clearing index: {str(e)}"
+    
+    def _handle_debug_request(self) -> str:
+        """Handle debug request"""
+        response = "**Debug Information**\n\n"
+        
+        response += "**System Configuration:**\n"
+        if hasattr(settings, 'rag_system'):
+            rag_config = settings.rag_system
+            response += f"• Files Directory: {rag_config.paths.files_directory}\n"
+            response += f"• Vector Store Dir: {rag_config.paths.vector_store_dir}\n"
+            response += f"• Embedding Model: {rag_config.embeddings.embedding_model}\n"
+            response += f"• Vector Store Backend: {rag_config.vector_store.backend}\n"
+        
+        response += f"\n**Pipeline Configuration:**\n"
+        response += f"• Pipeline Name: {self.pipeline_config.pipeline_name}\n"
+        response += f"• Final Model: {self.pipeline_config.models.final_model}\n"
+        response += f"• Max Context Chars: {self.pipeline_config.max_context_chars}\n"
+        
+        response += f"\n**Component Status:**\n"
+        response += f"• RAG Components: {'Available' if RAG_COMPONENTS_AVAILABLE else 'Not Available'}\n"
+        response += f"• LLM Components: {'Available' if LLM_COMPONENTS_AVAILABLE else 'Not Available'}\n"
+        response += f"• LLM: {'Initialized' if self.llm else 'Not Initialized'}\n"
+        response += f"• Vector Store: {'Initialized' if self.vector_store else 'Not Initialized'}\n"
+        response += f"• Document Processor: {'Initialized' if self.document_processor else 'Not Initialized'}\n"
+        
+        # Test vector store
+        if self.vector_store:
+            response += f"\n**Vector Store Test:**\n"
+            test_query = "test"
+            try:
+                docs, sources, scores = self.vector_store.retrieve_context(test_query, top_k_final=3)
+                response += f"• Test query '{test_query}' returned {len(docs)} results\n"
+                if docs:
+                    response += f"• First result preview: {docs[0][:100]}...\n"
+            except Exception as e:
+                response += f"• Test retrieval failed: {str(e)}\n"
+        
+        return response
+    
+    def _generate_fallback_response(self, query: str) -> str:
+        """Generate a fallback response when LLM is not available"""
+        return (
+            "**Library Assistant (Limited Mode)**\n\n"
+            "The AI model is not available, but you can still use these commands:\n"
+            f"{chr(10).join('• ' + cmd + ' - ' + self._get_command_description(cmd) for cmd in self.pipeline_config.admin_commands)}\n\n"
+            f"Your query: *{query}*"
+        )
+    
+    def _get_command_description(self, command: str) -> str:
+        """Get description for a command"""
+        descriptions = {
+            "/search": "Search documents",
+            "/rebuild": "Rebuild the index",
+            "/stats": "View statistics",
+            "/clear": "Clear the index",
+            "/debug": "View debug information"
+        }
+        return descriptions.get(command, "No description available")
+    
+    def _generate_error_response(self, error: Exception) -> str:
+        """Generate error response"""
+        return (
+            "**Error Processing Request**\n\n"
+            "I encountered an issue while processing your request.\n"
+            "Please try rephrasing your question or contact support.\n\n"
+            f"Error type: `{type(error).__name__}`\n"
+            f"Error message: `{str(error)}`"
+        )
+    
+    def _extract_uploaded_files(self, body: dict) -> List[Dict[str, Any]]:
+        """Extract uploaded files from request body"""
+        files = []
+        
+        for key in ["files", "file", "uploads", "attachments"]:
+            if key in body and body[key]:
+                file_data = body[key]
+                if isinstance(file_data, list):
+                    files.extend(file_data)
+                else:
+                    files.append(file_data)
+        
+        return files
+    
     async def update_configuration(self, new_config: PipelineConfig):
         """Update pipeline configuration dynamically"""
         self.config = new_config
-        
-        # Note: RAG configuration comes from llm_config and is not dynamically updated
-        # Only OpenWebUI-specific settings from PipelineConfig are updated
-        
+        # Could also update pipeline-specific config here if needed
         logger.info(f"{self.name} configuration updated")
     
     def get_capabilities(self) -> List[str]:
@@ -238,9 +642,8 @@ class LibraryAssistantPipeline(BasePipeline):
         base_capabilities = [
             "document_search",
             "semantic_search",
-            "citation_management",
-            "research_assistance",
-            "summary_generation"
+            "question_answering",
+            "contextual_responses"
         ]
         
         if RAG_COMPONENTS_AVAILABLE and self.vector_store:
@@ -251,6 +654,23 @@ class LibraryAssistantPipeline(BasePipeline):
                 "excel_processing",
                 "powerpoint_analysis"
             ])
+        
+        if LLM_COMPONENTS_AVAILABLE and self.llm:
+            base_capabilities.extend([
+                "intelligent_responses",
+                "multi_document_synthesis",
+                "conversation_context"
+            ])
+        
+        # Add pipeline-specific capabilities
+        if self.pipeline_config.enable_charting:
+            base_capabilities.append("chart_generation")
+        
+        if self.pipeline_config.enable_bibliography:
+            base_capabilities.append("bibliography_generation")
+        
+        if self.pipeline_config.enable_math_helper:
+            base_capabilities.append("mathematical_computation")
         
         return base_capabilities
     
@@ -267,501 +687,34 @@ class LibraryAssistantPipeline(BasePipeline):
             doc_processor_stats = {}
         
         return {
-            "status": "healthy" if RAG_COMPONENTS_AVAILABLE and num_docs > 0 else "degraded",
+            "status": "healthy" if RAG_COMPONENTS_AVAILABLE and self.llm and num_docs > 0 else "degraded",
             "name": self.name,
             "description": self.description,
+            "pipeline_version": self.pipeline_config.pipeline_version,
             "components": {
                 "rag_system": "active" if RAG_COMPONENTS_AVAILABLE else "unavailable",
+                "llm_system": "active" if LLM_COMPONENTS_AVAILABLE and self.llm else "unavailable",
                 "vector_store": "loaded" if self.vector_store else "not loaded",
                 "document_processor": "loaded" if self.document_processor else "not loaded",
-                "faiss_index": f"loaded ({num_docs} docs)" if num_docs > 0 else "empty",
-                "gpu_acceleration": "enabled" if on_gpu else "disabled"
+                "vector_index": f"loaded ({num_docs} docs)" if num_docs > 0 else "empty",
+                "gpu_acceleration": "enabled" if on_gpu else "disabled",
+                "cache_system": "enabled" if self.cache_enabled else "disabled"
             },
             "statistics": {
                 "indexed_documents": num_docs,
-                "cached_queries": len(self.query_cache),
+                "cached_queries": len(self.query_cache) if self.query_cache else 0,
+                "conversation_history": len(self.conversation_history),
                 "index_dimension": stats.get("index_dimension", 0) if self.vector_store else 0,
                 "files_processed": doc_processor_stats.get("files_processed", 0),
                 "extraction_errors": doc_processor_stats.get("extraction_errors", 0),
                 "total_chunks": doc_processor_stats.get("total_chunks", 0),
                 "ocr_success_rate": f"{doc_processor_stats.get('ocr_successes', 0)}/{doc_processor_stats.get('ocr_attempts', 0)}" if doc_processor_stats.get('ocr_attempts', 0) > 0 else "N/A"
+            },
+            "configuration": {
+                "max_context_chars": self.pipeline_config.max_context_chars,
+                "max_conversation_history": self.pipeline_config.max_conversation_history,
+                "charting_enabled": self.pipeline_config.enable_charting,
+                "bibliography_enabled": self.pipeline_config.enable_bibliography,
+                "admin_commands": self.pipeline_config.admin_commands
             }
         }
-    
-    def _get_model_variant(self, model_id: str) -> str:
-        """Extract variant from model ID"""
-        if "fast" in model_id:
-            return "fast"
-        return "rag"
-    
-    def _retrieve_relevant_context(
-        self, 
-        query: str, 
-        top_k: Optional[int] = None
-    ) -> Tuple[List[str], List[str], List[float]]:
-        """
-        Retrieve relevant documents using vector store
-        """
-        if not RAG_COMPONENTS_AVAILABLE or not self.vector_store:
-            return [], [], []
-        
-        top_k = top_k or self.rag_config["top_k"]
-        
-        try:
-            docs, sources, scores = self.vector_store.retrieve_context(query, top_k)
-            return docs, sources, scores
-        except Exception as e:
-            logger.error(f"Error during retrieval: {e}\n{traceback.format_exc()}")
-            return [], [], []
-    
-    def _extract_uploaded_files(self, body: dict) -> List[Dict[str, Any]]:
-        """Extract uploaded files from request body"""
-        files = []
-        
-        # Check for files in various possible locations
-        for key in ["files", "file", "uploads", "attachments"]:
-            if key in body and body[key]:
-                file_data = body[key]
-                if isinstance(file_data, list):
-                    files.extend(file_data)
-                else:
-                    files.append(file_data)
-        
-        return files
-    
-    def _handle_file_uploads(self, files: List[Dict[str, Any]]) -> str:
-        """Process uploaded files using document_processor"""
-        if not RAG_COMPONENTS_AVAILABLE or not self.document_processor:
-            return "File upload processing is not available. RAG components are not installed."
-        
-        response = "**File Upload Processing**\n\n"
-        processed_files = []
-        total_chunks_added = 0
-        
-        for file_info in files:
-            try:
-                # Save the uploaded file
-                file_path = self.document_processor.save_uploaded_file(file_info)
-                response += f"✓ Saved: {file_info.get('name', 'Unknown file')}\n"
-                
-                # Process and add to index immediately
-                if self.vector_store:
-                    success = self.vector_store.add_file(file_path)
-                    if success:
-                        processed_files.append(file_info.get('name', 'Unknown'))
-                        response += f"  ✓ Indexed successfully\n"
-                    else:
-                        response += f"  ✗ Failed to index\n"
-                else:
-                    response += f"  ⚠ No vector store available for indexing\n"
-                    
-            except Exception as e:
-                response += f"✗ Error processing {file_info.get('name', 'Unknown')}: {str(e)}\n"
-                logger.error(f"Error processing file: {e}")
-        
-        # Get updated statistics
-        if self.vector_store:
-            stats = self.vector_store.get_index_stats()
-            doc_stats = stats.get("document_processor", {})
-            
-            response += f"\n**Processing Summary:**\n"
-            response += f"• Files processed in this session: {doc_stats.get('files_processed', 0)}\n"
-            response += f"• Total chunks in index: {stats['num_documents']}\n"
-            response += f"• Extraction errors: {doc_stats.get('extraction_errors', 0)}\n"
-            
-            if doc_stats.get('ocr_attempts', 0) > 0:
-                response += f"• OCR success rate: {doc_stats.get('ocr_successes', 0)}/{doc_stats.get('ocr_attempts', 0)}\n"
-        
-        return response
-    
-    def _handle_fast_mode(self, query: str) -> str:
-        """Handle queries in fast mode without RAG"""
-        response = "**Fast Mode Response**\n\n"
-        response += f"Query: *{query}*\n\n"
-        response += "This is a quick response without document search.\n\n"
-        response += "For detailed answers with document references, please use the full RAG mode."
-        
-        return response
-    
-    def _analyze_query_intent(self, query: str, messages: List[dict]) -> str:
-        """Analyze query intent"""
-        query_lower = query.lower()
-        
-        if any(word in query_lower for word in ["find", "search", "look for", "where"]):
-            return "search"
-        elif any(word in query_lower for word in ["analyze", "examine", "explain", "what is", "how does"]):
-            return "analysis"
-        elif any(word in query_lower for word in ["cite", "citation", "reference", "bibliography"]):
-            return "citation"
-        elif any(word in query_lower for word in ["summarize", "summary", "brief", "overview"]):
-            return "summary"
-        elif any(word in query_lower for word in ["compare", "difference", "versus", "vs"]):
-            return "comparison"
-        else:
-            return "general"
-    
-    def _generate_response(
-        self,
-        query: str,
-        intent: str,
-        docs: List[str],
-        sources: List[str],
-        scores: List[float],
-        is_chart_request: bool
-    ) -> str:
-        """Generate response based on intent and context"""
-        
-        if is_chart_request and docs:
-            return self._generate_chart_response(query, docs, sources)
-        
-        intent_handlers = {
-            "search": self._generate_search_response,
-            "analysis": self._generate_analysis_response,
-            "citation": self._generate_citation_response,
-            "summary": self._generate_summary_response,
-            "comparison": self._generate_comparison_response,
-            "general": self._generate_general_response
-        }
-        
-        handler = intent_handlers.get(intent, self._generate_general_response)
-        return handler(query, docs, sources, scores)
-    
-    def _generate_search_response(
-        self, 
-        query: str, 
-        docs: List[str], 
-        sources: List[str], 
-        scores: List[float]
-    ) -> str:
-        """Generate search results response"""
-        response = f"**FAIR Library Search Results**\n\n"
-        response += f"Query: *{query}*\n\n"
-        
-        if not docs:
-            response += "No relevant documents found in the FAIR library.\n"
-            response += "Try different keywords or check if the documents are indexed."
-            return response
-        
-        response += f"Found {len(docs)} relevant document sections:\n\n"
-        
-        # Show top 5 results
-        for i, (doc, source, score) in enumerate(zip(docs[:5], sources[:5], scores[:5])):
-            response += f"**{i+1}. {source}**\n"
-            response += f"   Relevance Score: {score:.3f}\n"
-            response += f"   Preview: {doc[:200]}...\n\n"
-        
-        if len(docs) > 5:
-            response += f"*...and {len(docs) - 5} more results*\n\n"
-        
-        response += "**Next Steps:**\n"
-        response += "• Ask me to analyze specific documents\n"
-        response += "• Request a summary of the findings\n"
-        response += "• Generate citations for these sources"
-        
-        return response
-    
-    def _generate_analysis_response(
-        self, 
-        query: str, 
-        docs: List[str], 
-        sources: List[str], 
-        scores: List[float]
-    ) -> str:
-        """Generate analytical response"""
-        if not docs:
-            return "I couldn't find relevant documents for analysis. Please refine your search or ensure documents are properly indexed."
-        
-        response = "**Document Analysis**\n\n"
-        response += f"Analyzing: *{query}*\n\n"
-        response += f"Based on {len(docs)} relevant document sections:\n\n"
-        
-        # Create a synthesis from top documents
-        response += "**Key Information:**\n"
-        for i, (doc, source) in enumerate(zip(docs[:3], sources[:3])):
-            response += f"\n{i+1}. From {source}:\n"
-            response += f"   {doc[:300]}...\n"
-        
-        response += "\n**Sources Consulted:**\n"
-        unique_sources = list(dict.fromkeys(sources[:5]))
-        for source in unique_sources:
-            response += f"• {source}\n"
-        
-        return response
-    
-    def _generate_summary_response(
-        self, 
-        query: str, 
-        docs: List[str], 
-        sources: List[str], 
-        scores: List[float]
-    ) -> str:
-        """Generate summary response"""
-        if not docs:
-            return "No documents found to summarize. Please perform a search first."
-        
-        response = "**Summary**\n\n"
-        response += f"Topic: *{query}*\n\n"
-        
-        # Combine top documents for summary
-        combined_text = " ".join(docs[:3])
-        
-        response += "**Executive Summary:**\n"
-        response += f"{combined_text[:500]}...\n\n"
-        
-        response += "**Key Points:**\n"
-        response += "• Main concepts identified across documents\n"
-        response += "• Common themes and patterns\n"
-        response += "• Important findings and conclusions\n\n"
-        
-        response += f"*Summary based on {len(docs)} document sections*"
-        
-        return response
-    
-    def _generate_comparison_response(
-        self, 
-        query: str, 
-        docs: List[str], 
-        sources: List[str], 
-        scores: List[float]
-    ) -> str:
-        """Generate comparison response"""
-        response = "**Comparative Analysis**\n\n"
-        response += f"Comparison Query: *{query}*\n\n"
-        
-        if len(docs) < 2:
-            response += "Need at least 2 documents for comparison. "
-            response += "Please refine your search to include multiple sources."
-            return response
-        
-        response += "**Comparison Table:**\n\n"
-        response += "| Aspect | Document 1 | Document 2 |\n"
-        response += "|--------|------------|------------|\n"
-        response += f"| Source | {sources[0] if sources else 'N/A'} | {sources[1] if len(sources) > 1 else 'N/A'} |\n"
-        response += f"| Relevance | {scores[0]:.3f} | {scores[1]:.3f if len(scores) > 1 else 'N/A'} |\n"
-        response += "| Content | [Analysis would go here] | [Analysis would go here] |\n"
-        
-        return response
-    
-    def _generate_citation_response(
-        self, 
-        query: str, 
-        docs: List[str], 
-        sources: List[str], 
-        scores: List[float]
-    ) -> str:
-        """Generate citations"""
-        response = "**Citations & References**\n\n"
-        
-        if not sources:
-            response += "No sources to cite. Please perform a search first."
-            return response
-        
-        unique_sources = list(dict.fromkeys(sources[:10]))
-        
-        response += "**APA Format:**\n"
-        for i, source in enumerate(unique_sources):
-            response += f"{i+1}. {source}. FAIR Library Database.\n"
-        
-        response += "\n**Note:** These are simplified citations. "
-        response += "For formal academic work, please verify complete bibliographic information."
-        
-        return response
-    
-    def _generate_chart_response(
-        self, 
-        query: str, 
-        docs: List[str], 
-        sources: List[str]
-    ) -> str:
-        """Generate response for chart/visualization requests"""
-        response = "**Data Visualization Request**\n\n"
-        
-        if not docs:
-            response += "I need data to create a visualization. "
-            response += "Please specify what data you'd like to visualize."
-            return response
-        
-        response += "I found relevant data. Here's what I can visualize:\n\n"
-        response += "**Data Sources:**\n"
-        for source in sources[:3]:
-            response += f"• {source}\n"
-        
-        response += "\n**Suggested Visualizations:**\n"
-        response += "• Bar chart for categorical data\n"
-        response += "• Line graph for time series\n"
-        response += "• Scatter plot for correlations\n\n"
-        
-        response += "To generate the chart, I would need to extract specific data points. "
-        response += "Please specify exactly what you'd like to visualize."
-        
-        return response
-    
-    def _generate_general_response(
-        self, 
-        query: str, 
-        docs: List[str], 
-        sources: List[str], 
-        scores: List[float]
-    ) -> str:
-        """Generate general response"""
-        response = "**FAIR Library Assistant**\n\n"
-        
-        if docs:
-            response += f"I found {len(docs)} relevant documents for your query: *{query}*\n\n"
-            
-            # Show brief preview
-            response += "**Top Result:**\n"
-            response += f"Source: {sources[0] if sources else 'Unknown'}\n"
-            response += f"Preview: {docs[0][:300]}...\n\n"
-            
-            response += "**How can I help you further?**\n"
-            response += "• Search for specific information\n"
-            response += "• Analyze the documents in detail\n"
-            response += "• Generate a summary\n"
-            response += "• Create citations\n"
-        else:
-            response += f"I couldn't find specific documents about: *{query}*\n\n"
-            response += "**Try:**\n"
-            response += "• Using different keywords\n"
-            response += "• Checking if documents are properly indexed\n"
-            response += "• Uploading relevant documents\n"
-        
-        return response
-    
-    def _handle_rebuild_index(self) -> str:
-        """Handle index rebuild command"""
-        if not self.vector_store:
-            return "Vector store not available. Cannot rebuild index."
-        
-        response = "**Rebuilding FAISS Index**\n\n"
-        response += "This may take a few minutes depending on the number of documents...\n\n"
-        
-        try:
-            # Define progress callback
-            def progress_cb(progress: float, status: str):
-                logger.info(f"Rebuild progress: {progress*100:.1f}% - {status}")
-            
-            # Rebuild index
-            success = self.vector_store.rebuild_index_from_directory(progress_cb)
-            
-            if success:
-                stats = self.vector_store.get_index_stats()
-                response += "✓ **Index rebuilt successfully!**\n\n"
-                response += f"• Documents indexed: {stats['num_documents']}\n"
-                response += f"• Unique sources: {stats['num_sources']}\n"
-                response += f"• GPU acceleration: {'Enabled' if stats['on_gpu'] else 'Disabled'}\n"
-                
-                doc_stats = stats.get('document_processor', {})
-                if doc_stats:
-                    response += f"\n**Processing Statistics:**\n"
-                    response += f"• Files processed: {doc_stats.get('files_processed', 0)}\n"
-                    response += f"• Total chunks created: {doc_stats.get('total_chunks', 0)}\n"
-                    response += f"• Extraction errors: {doc_stats.get('extraction_errors', 0)}\n"
-            else:
-                response += "✗ Failed to rebuild index. Check logs for details."
-                
-        except Exception as e:
-            response += f"✗ Error during rebuild: {str(e)}"
-            logger.error(f"Index rebuild error: {e}")
-        
-        return response
-    
-    def _handle_stats_request(self) -> str:
-        """Handle statistics request"""
-        response = "**FAIR Library Assistant Statistics**\n\n"
-        
-        if self.vector_store:
-            stats = self.vector_store.get_index_stats()
-            
-            response += "**Vector Store:**\n"
-            response += f"• Documents indexed: {stats['num_documents']}\n"
-            response += f"• Unique sources: {stats['num_sources']}\n"
-            response += f"• Index dimension: {stats['index_dimension']}\n"
-            response += f"• GPU acceleration: {'Enabled' if stats['on_gpu'] else 'Disabled'}\n"
-            
-            doc_stats = stats.get('document_processor', {})
-            if doc_stats:
-                response += f"\n**Document Processing:**\n"
-                response += f"• Files processed: {doc_stats.get('files_processed', 0)}\n"
-                response += f"• Total chunks: {doc_stats.get('total_chunks', 0)}\n"
-                response += f"• Extraction errors: {doc_stats.get('extraction_errors', 0)}\n"
-                response += f"• OCR attempts: {doc_stats.get('ocr_attempts', 0)}\n"
-                response += f"• OCR successes: {doc_stats.get('ocr_successes', 0)}\n"
-        else:
-            response += "Vector store not initialized.\n"
-        
-        response += f"\n**Cache:**\n"
-        response += f"• Cached queries: {len(self.query_cache)}/{self.max_cache_size}\n"
-        
-        return response
-    
-    def _handle_clear_index(self) -> str:
-        """Handle clear index command"""
-        if not self.vector_store:
-            return "Vector store not available."
-        
-        try:
-            self.vector_store.clear_index()
-            self.query_cache.clear()
-            
-            if self.document_processor:
-                self.document_processor.reset_stats()
-            
-            return "✓ **Index cleared successfully!**\n\nAll documents have been removed from the index.\nUpload new files or use `/rebuild` to recreate the index from the files directory."
-            
-        except Exception as e:
-            logger.error(f"Error clearing index: {e}")
-            return f"✗ Error clearing index: {str(e)}"
-    
-    def _handle_debug_request(self) -> str:
-        """Handle debug request to check system state"""
-        response = "**Debug Information**\n\n"
-        
-        # Check file system
-        response += "**File System:**\n"
-        response += f"• FILES_DIRECTORY: {FILES_DIRECTORY}\n"
-        response += f"• Directory exists: {os.path.exists(FILES_DIRECTORY)}\n"
-        
-        if os.path.exists(FILES_DIRECTORY):
-            files = os.listdir(FILES_DIRECTORY)
-            response += f"• Files found: {len(files)}\n"
-            for f in files[:5]:  # Show first 5
-                response += f"  - {f}\n"
-            if len(files) > 5:
-                response += f"  ... and {len(files) - 5} more\n"
-        
-        response += f"\n**FAISS Store:**\n"
-        response += f"• FAISS_STORE_DIR: {FAISS_STORE_DIR}\n"
-        response += f"• Index file exists: {os.path.exists(os.path.join(FAISS_STORE_DIR, 'index.faiss'))}\n"
-        response += f"• Mapping file exists: {os.path.exists(os.path.join(FAISS_STORE_DIR, 'mapping.pkl'))}\n"
-        
-        # Check vector store state
-        if self.vector_store:
-            response += f"\n**Vector Store State:**\n"
-            stats = self.vector_store.get_index_stats()
-            response += f"• Documents in memory: {stats['num_documents']}\n"
-            response += f"• Index loaded: {stats['index_exists']}\n"
-            response += f"• Index dimension: {stats['index_dimension']}\n"
-            
-            # Test retrieval
-            response += f"\n**Test Retrieval:**\n"
-            test_query = "test"
-            try:
-                docs, sources, scores = self.vector_store.retrieve_context(test_query, top_k_final=3)
-                response += f"• Test query '{test_query}' returned {len(docs)} results\n"
-                if docs:
-                    response += f"• First result preview: {docs[0][:100]}...\n"
-                    response += f"• First source: {sources[0]}\n"
-            except Exception as e:
-                response += f"• Test retrieval failed: {str(e)}\n"
-        
-        return response
-    
-    def _generate_error_response(self, error: Exception) -> str:
-        """Generate error response"""
-        return (
-            "**Error Processing Request**\n\n"
-            "I encountered an issue while processing your request.\n"
-            "Please try rephrasing your question or contact support.\n\n"
-            f"Error type: `{type(error).__name__}`"
-        )

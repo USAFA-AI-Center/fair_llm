@@ -4,7 +4,7 @@ All pipeline definitions live here, main_pipeline discovers them automatically
 """
 
 import logging
-from typing import Dict, List, Optional, Any, NamedTuple
+from typing import Dict, List, Optional, Any
 from dataclasses import dataclass
 
 from ..config.pipeline_config import PipelineConfig
@@ -40,44 +40,6 @@ class PipelineRegistry:
         Register all available pipeline types
         THIS IS THE ONLY PLACE YOU NEED TO ADD NEW PIPELINES!
         """
-        
-        # Test Pipeline
-        self.register_pipeline_definition(PipelineDefinition(
-            type_id="hello_test",
-            display_name="Hello Test Pipeline",
-            description="Simple test pipeline for validation and testing",
-            model_variants=[
-                {
-                    "id": "hello-test-default",
-                    "name": "Hello Test Pipeline",
-                    "model_type": "default"
-                }
-            ],
-            capabilities=["chat", "test", "echo"]
-        ))
-        
-        # Multi-Agent Data Pipeline
-        self.register_pipeline_definition(PipelineDefinition(
-            type_id="multiagent_data",
-            display_name="Multi-Agent Data Team",
-            description="Advanced data analysis using specialized AI agents for research, extraction, and visualization",
-            model_variants=[
-                {
-                    "id": "multiagent-data-hf",
-                    "name": "Multi-Agent Data Team (HuggingFace)",
-                    "model_type": "hf",
-                    "description": "Uses local HuggingFace models for data analysis"
-                },
-                {
-                    "id": "multiagent-data-openai", 
-                    "name": "Multi-Agent Data Team (OpenAI)",
-                    "model_type": "openai",
-                    "description": "Uses OpenAI models for enhanced data analysis"
-                }
-            ],
-            capabilities=["research", "data_extraction", "visualization", "web_search", "analysis"]
-        ))
-        
         # Library Assistant Pipeline
         self.register_pipeline_definition(PipelineDefinition(
             type_id="library_assistant",
@@ -90,12 +52,6 @@ class PipelineRegistry:
                     "model_type": "rag",
                     "description": "Full-featured library assistant with document retrieval and analysis"
                 },
-                {
-                    "id": "fair-library-assistant-fast",
-                    "name": "FAIR Library Assistant (Fast Mode)",
-                    "model_type": "fast",
-                    "description": "Quick responses without deep document search"
-                }
             ],
             capabilities=[
                 "document_search",
@@ -224,21 +180,8 @@ class PipelineRegistry:
         try:
             logger.info(f"Creating pipeline instance for type: {type_id}")
             
-            # Factory cases for each pipeline type
-            if type_id == "hello_test":
-                from .hello_pipeline import HelloPipeline
-                return HelloPipeline(self.config)
-            
-            elif type_id == "multiagent_data":
-                try:
-                    from .multiagent_pipeline import MultiAgentPipeline
-                    return MultiAgentPipeline(self.config)
-                except ImportError:
-                    logger.warning(f"MultiAgentPipeline not implemented yet, falling back to HelloPipeline")
-                    from .hello_pipeline import HelloPipeline
-                    return HelloPipeline(self.config)
-                
-            elif type_id == "library_assistant":
+            # Factory cases for each pipeline type    
+            if type_id == "library_assistant":
                 from .library_assistant_pipeline import LibraryAssistantPipeline
                 return LibraryAssistantPipeline(self.config)
             

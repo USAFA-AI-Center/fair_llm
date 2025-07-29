@@ -28,10 +28,6 @@ class PipelineConfig(BaseModel):
     ENABLE_METRICS_COLLECTION: bool = Field(default=True, description="Enable metrics collection")
     METRICS_RETENTION_HOURS: int = Field(default=24, ge=1, description="Metrics retention hours")
     
-    # OpenAI API Configuration (for multi-agent pipeline)
-    OPENAI_API_KEY: str = Field(default="", description="OpenAI API key")
-    OPENAI_MODEL: str = Field(default="gpt-4", description="OpenAI model name")
-    
     class Config:
         env_file = ".env.production"
         env_file_encoding = "utf-8"

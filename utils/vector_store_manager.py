@@ -1,5 +1,5 @@
 """
-Vector Store Manager - Refactored without Streamlit dependencies
+Vector Store Manager - Refactored to use FAIR-LLM configuration pattern
 """
 
 import os
@@ -15,37 +15,14 @@ from sentence_transformers import SentenceTransformer, CrossEncoder
 
 from utils.document_processor import DocumentProcessor
 
-# Set up logging
 logger = logging.getLogger(__name__)
 
-# Import from llm_config
 try:
-    from core.llm_config import (
-        EMBEDDING_MODEL_NAME, 
-        CROSS_ENCODER_MODEL_NAME,
-        FAISS_STORE_DIR, 
-        FILES_DIRECTORY,
-        RETRIEVAL_POOL_MULTIPLIER, 
-        MAX_INITIAL_RETRIEVAL_DOCS,
-        MAX_SEMANTIC_CHUNK_CHARS,
-        SUPPORTED_EXTENSIONS
-    )
-    # Compute derived paths
-    FAISS_INDEX_PATH = os.path.join(FAISS_STORE_DIR, "index.faiss")
-    FAISS_MAPPING_PATH = os.path.join(FAISS_STORE_DIR, "mapping.pkl")
+    from fairlib import settings
+    CONFIG_AVAILABLE = True
 except ImportError:
-    # Fallback defaults if import fails
-    logger.warning("Could not import from core.llm_config, using defaults")
-    EMBEDDING_MODEL_NAME = "sentence-transformers/multi-qa-mpnet-base-dot-v1"
-    CROSS_ENCODER_MODEL_NAME = "cross-encoder/ms-marco-MiniLM-L-6-v2"
-    FAISS_STORE_DIR = "/app/faiss_store"
-    FAISS_INDEX_PATH = os.path.join(FAISS_STORE_DIR, "index.faiss")
-    FAISS_MAPPING_PATH = os.path.join(FAISS_STORE_DIR, "mapping.pkl")
-    FILES_DIRECTORY = "/app/docs"
-    RETRIEVAL_POOL_MULTIPLIER = 3
-    MAX_INITIAL_RETRIEVAL_DOCS = 75
-    MAX_SEMANTIC_CHUNK_CHARS = 1500
-    SUPPORTED_EXTENSIONS = {".pdf", ".docx", ".txt", ".csv", ".xlsx", ".sql", ".pptx"}
+    CONFIG_AVAILABLE = False
+    logger.warning("Could not import settings from fairlib!")
 
 # Set FAISS OpenMP threads
 faiss.omp_set_num_threads(os.cpu_count() or 1)
@@ -53,7 +30,7 @@ faiss.omp_set_num_threads(os.cpu_count() or 1)
 
 class VectorStoreManager:
     """
-    Manages FAISS vector store and document retrieval without Streamlit dependencies
+    Manages FAISS vector store and document retrieval using FAIR-LLM configuration
     """
     
     def __init__(self, config: Optional[Dict[str, Any]] = None):
@@ -65,32 +42,87 @@ class VectorStoreManager:
         """
         self.config = config or {}
         
-        # Model configurations
-        self.embedding_model_name = self.config.get("embedding_model_name", EMBEDDING_MODEL_NAME)
-        self.cross_encoder_model_name = self.config.get("cross_encoder_model_name", CROSS_ENCODER_MODEL_NAME)
+        # Load configuration from settings if available
+        if CONFIG_AVAILABLE and hasattr(settings, 'rag_system'):
+            rag_config = settings.rag_system
+            
+            # Model configurations
+            self.embedding_model_name = self.config.get(
+                "embedding_model_name", 
+                rag_config.embeddings.embedding_model
+            )
+            self.cross_encoder_model_name = self.config.get(
+                "cross_encoder_model_name",
+                rag_config.embeddings.cross_encoder_model
+            )
+            
+            # Path configurations
+            self.faiss_store_dir = self.config.get(
+                "faiss_store_dir",
+                rag_config.paths.vector_store_dir
+            )
+            self.files_directory = self.config.get(
+                "files_directory",
+                rag_config.paths.files_directory
+            )
+            
+            # Retrieval configurations
+            self.retrieval_pool_multiplier = self.config.get(
+                "retrieval_pool_multiplier",
+                rag_config.retrieval.pool_multiplier
+            )
+            self.max_initial_retrieval_docs = self.config.get(
+                "max_initial_retrieval_docs",
+                rag_config.retrieval.max_initial_retrieval_docs
+            )
+            
+            # Vector store specific settings
+            self.use_gpu = self.config.get(
+                "use_gpu",
+                rag_config.vector_store.use_gpu
+            )
+            self.rerank_enabled = self.config.get(
+                "rerank_enabled",
+                rag_config.retrieval.rerank_enabled
+            )
+            
+            # Embedding settings
+            self.embedding_batch_size = self.config.get(
+                "embedding_batch_size",
+                rag_config.embeddings.batch_size
+            )
+            
+            # Document processing config for DocumentProcessor
+            self.doc_processor_config = {
+                "files_directory": self.files_directory,
+                "max_chunk_chars": self.config.get(
+                    "max_chunk_chars",
+                    rag_config.document_processing.max_chunk_chars
+                ),
+                "supported_extensions": self.config.get(
+                    "supported_extensions",
+                    set(rag_config.document_processing.supported_extensions)
+                ),
+                "enable_ocr": self.config.get(
+                    "enable_ocr",
+                    rag_config.document_processing.enable_ocr
+                ),
+                "ocr_dpi": self.config.get(
+                    "ocr_dpi",
+                    rag_config.document_processing.ocr_dpi
+                )
+            }
         
-        # Path configurations
-        self.faiss_store_dir = self.config.get("faiss_store_dir", FAISS_STORE_DIR)
+        # Compute derived paths
         self.faiss_index_path = os.path.join(self.faiss_store_dir, "index.faiss")
         self.faiss_mapping_path = os.path.join(self.faiss_store_dir, "mapping.pkl")
-        self.files_directory = self.config.get("files_directory", FILES_DIRECTORY)
-        
-        # Retrieval configurations
-        self.retrieval_pool_multiplier = self.config.get("retrieval_pool_multiplier", RETRIEVAL_POOL_MULTIPLIER)
-        self.max_initial_retrieval_docs = self.config.get("max_initial_retrieval_docs", MAX_INITIAL_RETRIEVAL_DOCS)
         
         # Initialize models (lazy loading)
         self._embedding_model = None
         self._cross_encoder = None
         
-        # Initialize document processor with same config
-        self.document_processor = DocumentProcessor({
-            "files_directory": self.files_directory,
-            "max_chunk_chars": self.config.get("max_chunk_chars", MAX_SEMANTIC_CHUNK_CHARS),
-            "supported_extensions": self.config.get("supported_extensions", SUPPORTED_EXTENSIONS),
-            "enable_ocr": self.config.get("enable_ocr", True),
-            "ocr_dpi": self.config.get("ocr_dpi", 200)
-        })
+        # Initialize document processor with configuration
+        self.document_processor = DocumentProcessor(self.doc_processor_config)
         
         # Initialize index state
         self.index = None
@@ -113,7 +145,7 @@ class VectorStoreManager:
     @property
     def cross_encoder(self):
         """Lazy loading of cross encoder"""
-        if self._cross_encoder is None:
+        if self._cross_encoder is None and self.rerank_enabled:
             logger.info(f"Loading cross-encoder model: {self.cross_encoder_model_name}...")
             self._cross_encoder = CrossEncoder(self.cross_encoder_model_name)
         return self._cross_encoder
@@ -135,9 +167,13 @@ class VectorStoreManager:
 
         logger.info(f"Starting to encode {len(documents)} document chunks for FAISS index...")
         
-        # Encode documents
+        # Encode documents with configurable batch size
         embs = np.array(
-            self.embedding_model.encode(documents, batch_size=64, show_progress_bar=False), 
+            self.embedding_model.encode(
+                documents, 
+                batch_size=self.embedding_batch_size, 
+                show_progress_bar=False
+            ), 
             dtype="float32"
         )
         logger.info("Document encoding complete.")
@@ -184,8 +220,8 @@ class VectorStoreManager:
             self.index = cpu_index
             self.index_dim = cpu_index.d
             
-            # Try to move to GPU if available
-            if torch.cuda.is_available():
+            # Try to move to GPU if requested and available
+            if self.use_gpu and torch.cuda.is_available():
                 try:
                     res = faiss.StandardGpuResources()
                     self.gpu_index = faiss.index_cpu_to_gpu(res, 0, cpu_index)
@@ -195,7 +231,7 @@ class VectorStoreManager:
                     logger.warning(f"Loaded FAISS index from disk, but failed to move to GPU: {e_gpu}. Using CPU.")
                     self.faiss_on_gpu = False
             else:
-                logger.info("Loaded FAISS index from disk (CPU only).")
+                logger.info(f"Loaded FAISS index from disk (CPU only, GPU {'disabled' if not self.use_gpu else 'not available'}).")
             
             # Load mappings
             with open(self.faiss_mapping_path, "rb") as f_map:
@@ -258,8 +294,8 @@ class VectorStoreManager:
                 self.documents = docs
                 self.sources = srcs
                 
-                # Try GPU acceleration
-                if torch.cuda.is_available():
+                # Try GPU acceleration if requested
+                if self.use_gpu and torch.cuda.is_available():
                     try:
                         logger.info("CUDA available, attempting to move FAISS index to GPU...")
                         res = faiss.StandardGpuResources()
@@ -271,7 +307,7 @@ class VectorStoreManager:
                         self.faiss_on_gpu = False
                 else:
                     self.faiss_on_gpu = False
-                    logger.info("CUDA not available, FAISS index will remain on CPU.")
+                    logger.info(f"CUDA {'not available' if self.use_gpu else 'disabled'}, FAISS index will remain on CPU.")
                 
                 if progress_callback:
                     progress_callback(1.0, f"Successfully indexed {len(docs)} documents")
@@ -366,52 +402,61 @@ class VectorStoreManager:
         candidate_srcs = [self.sources[i] for i in valid_indices]
         candidate_faiss_scores = [D[0][i] for i, original_idx in enumerate(I[0]) if original_idx in valid_indices]
         
-        logger.info(f"Retrieved {len(candidate_docs)} candidates for reranking")
+        logger.info(f"Retrieved {len(candidate_docs)} candidates")
         
         if not candidate_docs:
             logger.info("No valid candidates retrieved from FAISS after filtering indices.")
             return [], [], []
         
-        # Re-rank with cross-encoder
-        logger.info(f"Re-ranking {len(candidate_docs)} candidates with CrossEncoder...")
-        cross_input_pairs = [(query, doc) for doc in candidate_docs]
-        
-        try:
-            cross_scores = self.cross_encoder.predict(cross_input_pairs, show_progress_bar=False).tolist()
-            logger.info(f"Cross-encoder scores range: {min(cross_scores):.3f} to {max(cross_scores):.3f}")
-        except Exception as cross_e:
-            logger.error(f"CrossEncoder prediction failed: {cross_e}\n{traceback.format_exc()}")
-            logger.warning("Falling back to FAISS scores.")
+        # Check if reranking is enabled
+        if self.rerank_enabled and self.cross_encoder is not None:
+            # Re-rank with cross-encoder
+            logger.info(f"Re-ranking {len(candidate_docs)} candidates with CrossEncoder...")
+            cross_input_pairs = [(query, doc) for doc in candidate_docs]
             
-            # Fallback to FAISS scores
+            try:
+                cross_scores = self.cross_encoder.predict(cross_input_pairs, show_progress_bar=False).tolist()
+                logger.info(f"Cross-encoder scores range: {min(cross_scores):.3f} to {max(cross_scores):.3f}")
+                
+                # Combine and sort results by cross-encoder scores
+                combined_results = []
+                for i in range(len(candidate_docs)):
+                    combined_results.append({
+                        "doc": candidate_docs[i],
+                        "src": candidate_srcs[i],
+                        "faiss_score": candidate_faiss_scores[i],
+                        "cross_score": cross_scores[i]
+                    })
+                
+                combined_results.sort(key=lambda x: x["cross_score"], reverse=True)
+                
+                # Get top K results
+                final_docs = [res["doc"] for res in combined_results[:top_k_final]]
+                final_srcs = [res["src"] for res in combined_results[:top_k_final]]
+                final_scores = [res["cross_score"] for res in combined_results[:top_k_final]]
+                
+            except Exception as cross_e:
+                logger.error(f"CrossEncoder prediction failed: {cross_e}\n{traceback.format_exc()}")
+                logger.warning("Falling back to FAISS scores.")
+                
+                # Fallback to FAISS scores
+                sorted_by_faiss = sorted(zip(candidate_faiss_scores, candidate_docs, candidate_srcs), reverse=True)
+                final_docs = [doc for _, doc, _ in sorted_by_faiss[:top_k_final]]
+                final_srcs = [src for _, _, src in sorted_by_faiss[:top_k_final]]
+                final_scores = [score for score, _, _ in sorted_by_faiss[:top_k_final]]
+        else:
+            # Use FAISS scores directly without reranking
+            logger.info("Reranking disabled, using FAISS scores directly.")
             sorted_by_faiss = sorted(zip(candidate_faiss_scores, candidate_docs, candidate_srcs), reverse=True)
             final_docs = [doc for _, doc, _ in sorted_by_faiss[:top_k_final]]
             final_srcs = [src for _, _, src in sorted_by_faiss[:top_k_final]]
             final_scores = [score for score, _, _ in sorted_by_faiss[:top_k_final]]
-            return final_docs, final_srcs, final_scores
         
-        # Combine and sort results
-        combined_results = []
-        for i in range(len(candidate_docs)):
-            combined_results.append({
-                "doc": candidate_docs[i],
-                "src": candidate_srcs[i],
-                "faiss_score": candidate_faiss_scores[i],
-                "cross_score": cross_scores[i]
-            })
-        
-        combined_results.sort(key=lambda x: x["cross_score"], reverse=True)
-        
-        # Get top K results
-        final_docs = [res["doc"] for res in combined_results[:top_k_final]]
-        final_srcs = [res["src"] for res in combined_results[:top_k_final]]
-        final_cross_scores = [res["cross_score"] for res in combined_results[:top_k_final]]
-        
-        logger.info(f"Retrieved and re-ranked {len(final_docs)} documents for the query.")
+        logger.info(f"Retrieved {len(final_docs)} documents for the query.")
         if final_docs:
             logger.info(f"Top result preview: {final_docs[0][:100]}...")
         
-        return final_docs, final_srcs, final_cross_scores
+        return final_docs, final_srcs, final_scores
     
     def add_documents(self, new_documents: List[str], new_sources: List[str]) -> bool:
         """
@@ -443,7 +488,7 @@ class VectorStoreManager:
                 self.sources = all_sources
                 
                 # Update GPU index if using GPU
-                if self.faiss_on_gpu and torch.cuda.is_available():
+                if self.use_gpu and self.faiss_on_gpu and torch.cuda.is_available():
                     try:
                         res = faiss.StandardGpuResources()
                         self.gpu_index = faiss.index_cpu_to_gpu(res, 0, new_index)
@@ -523,6 +568,10 @@ class VectorStoreManager:
             "num_sources": len(set(self.sources)) if self.sources else 0,
             "index_dimension": self.index_dim,
             "on_gpu": self.faiss_on_gpu,
+            "gpu_requested": self.use_gpu,
+            "reranking_enabled": self.rerank_enabled,
             "index_exists": self.index is not None,
+            "embedding_model": self.embedding_model_name,
+            "cross_encoder_model": self.cross_encoder_model_name if self.rerank_enabled else None,
             "document_processor": doc_processor_stats
         }
