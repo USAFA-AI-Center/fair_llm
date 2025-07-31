@@ -1,10 +1,24 @@
 """
 Library Assistant Pipeline for FAIR_LLM
 """
-
-# TODO:: LOOP THROUGH BASE AGENT, currently direct invoking llm
 # TODO:: Change the doc loader, and vector store manager to tools
-# TODO:: use the simple agent with planner and tools
+
+import os
+import sys
+
+# Enable debugging
+DEBUG_MODE = os.environ.get('ENABLE_PIPELINE_DEBUG', 'false').lower() == 'true'
+if DEBUG_MODE:
+    try:
+        import debugpy
+        if not debugpy.is_client_connected():
+            debugpy.listen(("0.0.0.0", 5678))
+            print("Debugger listening on port 5678", flush=True)
+            print("⏸Waiting for debugger to attach...", flush=True)
+            debugpy.wait_for_client()
+            print("Debugger attached!", flush=True)
+    except Exception as e:
+        print(f"Failed to setup debugger: {e}", flush=True)
 
 import logging
 import os
@@ -20,7 +34,7 @@ from web_ui.config.library_assistant_config import LibraryAssistantPipelineConfi
 try:
     from utils.document_processor import DocumentProcessor
     from utils.vector_store_manager import VectorStoreManager
-    from utils.rag_prompts import RAGPromptBuilder # TODO:: leverage this class
+    from utils.rag_prompts import RAGPromptBuilder
 
     from fairlib import (
         settings,
@@ -49,7 +63,6 @@ class LibraryAssistantPipeline(BasePipeline):
     def __init__(self, config: PipelineConfig):
         super().__init__(config)
         
-        # Load pipeline-specific configuration
         self.pipeline_config = LibraryAssistantPipelineConfig.get_default_config()
         
         self.name = "FAIR Library Assistant Pipeline"
@@ -61,7 +74,6 @@ class LibraryAssistantPipeline(BasePipeline):
         
         # Initialize RAG components using generic RAG configuration
         if RAG_COMPONENTS_AVAILABLE and hasattr(settings, 'rag_system'):
-            # Get configuration from generic RAG settings
             rag_config = settings.rag_system
             
             # Create configuration for RAG components
@@ -94,7 +106,6 @@ class LibraryAssistantPipeline(BasePipeline):
                 "rerank_enabled": True,
             }
         
-        # Cache configuration from system-wide cache settings
         if hasattr(settings, 'cache'):
             self.cache_enabled = settings.cache.query_cache_enabled
             self.max_cache_size = min(
@@ -123,10 +134,8 @@ class LibraryAssistantPipeline(BasePipeline):
     def _initialize_llm(self):
         """Initialize the LLM adapter"""
         try:
-            # Get model configuration from pipeline-specific settings
             final_model_key = self.pipeline_config.models.final_model
             
-            # Check if the model exists in settings
             if final_model_key not in settings.models:
                 raise ValueError(f"Model '{final_model_key}' not found in settings.models")
             
@@ -135,7 +144,7 @@ class LibraryAssistantPipeline(BasePipeline):
             # Determine which LLM adapter to use based on provider
             if model_config.provider == "openai":
                 api_key = settings.api_keys.openai_api_key
-                if not api_key or api_key == "YOUR_OPENAI_API_KEY":
+                if not api_key:
                     raise ValueError("OpenAI API key not configured in settings.yml")
                 
                 self.llm = OpenAIAdapter(
@@ -195,83 +204,78 @@ class LibraryAssistantPipeline(BasePipeline):
         """Cleanup all pipeline resources"""
         logger.info(f"Shutting down {self.name}...")
         
-        # Clear conversation history
         self.conversation_history.clear()
-        
-        # Clear cache
+
         if self.query_cache is not None:
             self.query_cache.clear()
         
         logger.info(f"{self.name} shutdown complete")
     
-    def process_request(
-        self, 
-        user_message: str, 
-        model_id: str, 
-        messages: List[dict], 
-        body: dict
-    ) -> Union[str, Generator, Iterator]:
-        """
-        Process library-related requests using direct LLM calls with RAG
-        """
+    def process_request(self, user_message: str, model_id: str, messages: List[dict], body: dict) -> Union[str, Generator, Iterator]:
+        """Process library-related requests using RAG prompt builders"""
+        
+        # Filter out system/automated messages
+        if self._should_skip_message(user_message, body, messages):
+            return ""
+        
         try:
-            # Handle direct admin commands
-            if user_message.lower().startswith("/"):
+            # Detect intent
+            intent = self._detect_intent(user_message, body)
+            logger.info(f"Detected intent: {intent} for query: {user_message[:50]}...")
+            
+            # Handle special cases first
+            if intent == "admin":
                 return self._handle_direct_command(user_message)
             
-            # Handle file uploads
-            uploaded_files = self._extract_uploaded_files(body)
-            if uploaded_files:
+            if intent == "upload":
+                uploaded_files = self._extract_uploaded_files(body)
                 return self._handle_file_uploads(uploaded_files)
             
-            # Check cache if enabled
+            # Check cache
             if self.cache_enabled and self.query_cache is not None:
-                cache_key = f"{user_message}:{model_id}"
+                cache_key = f"{user_message}:{model_id}:{intent}"
                 if cache_key in self.query_cache:
                     logger.info(f"Returning cached response for: {user_message[:50]}...")
                     return self.query_cache[cache_key]
             
-            # Process with RAG + LLM
+            # Process with RAG + LLM using appropriate prompt builder
             if self.llm and self.vector_store:
-                # Retrieve relevant documents
+                prompt_builder = RAGPromptBuilder.create_prompt_builder_for_intent(intent)
+                
                 docs, sources, scores = self._retrieve_relevant_context(user_message)
                 
-                # Build prompt with context
-                prompt_messages = self._build_messages_with_context(
-                    user_message, 
-                    docs, 
-                    sources, 
-                    scores,
-                    messages
+                # Format context for prompt builder
+                context = self._format_retrieved_context(docs, sources, scores)
+                
+                prompt_messages = RAGPromptBuilder.build_prompt_with_context(
+                    prompt_builder=prompt_builder,
+                    query=user_message,
+                    context=context,
+                    additional_context=self._get_additional_context(intent, docs, sources),
+                    messages=self._convert_messages_for_builder(messages)
                 )
                 
-                # Generate response
-                import asyncio
-                loop = asyncio.new_event_loop()
-                asyncio.set_event_loop(loop)
-                try:
-                    response_message = loop.run_until_complete(self.llm.ainvoke(prompt_messages))
-                    response = response_message.content
-                finally:
-                    loop.close()
+                # LLM interface with detailed prompt+context
+                response = self._generate_llm_response(prompt_messages)
                 
-                # Update conversation history
                 self._update_conversation_history(user_message, response)
-                
-                # Cache the response if caching is enabled
                 if self.cache_enabled and self.query_cache is not None:
                     self.query_cache[cache_key] = response
-                    if len(self.query_cache) > self.max_cache_size:
-                        oldest_key = next(iter(self.query_cache))
-                        del self.query_cache[oldest_key]
+                    self._manage_cache_size()
                 
                 return response
             else:
-                # Fallback if LLM not available
                 return self._generate_fallback_response(user_message)
-            
+                
         except Exception as e:
             logger.error(f"Error processing request: {e}\n{traceback.format_exc()}")
+            error_builder = RAGPromptBuilder.create_error_response_prompt_builder()
+            error_messages = error_builder.build_message_list(
+                history=[],
+                user_input=f"Error occurred: {str(e)}"
+            )
+            if self.llm:
+                return self._generate_llm_response(error_messages)
             return self._generate_error_response(e)
     
     def _retrieve_relevant_context(
@@ -322,14 +326,12 @@ class LibraryAssistantPipeline(BasePipeline):
                 if isinstance(msg, dict) and 'role' in msg and 'content' in msg:
                     message_list.append(Message(role=msg['role'], content=msg['content']))
         
-        # Build user message with context
         user_content = f"Query: {query}\n\n"
         
         if docs:
             user_content += "Retrieved Documents:\n"
             user_content += "=" * 50 + "\n"
             
-            # Limit context based on pipeline configuration
             max_context_chars = self.pipeline_config.max_context_chars
             current_chars = 0
             
@@ -384,7 +386,6 @@ class LibraryAssistantPipeline(BasePipeline):
         elif command.startswith("/debug"):
             return self._handle_debug_request()
         elif command.startswith("/search"):
-            # Direct search command
             query = command.replace("/search", "").strip()
             if query:
                 return self._handle_direct_search(query)
@@ -573,7 +574,6 @@ class LibraryAssistantPipeline(BasePipeline):
         response += f"• Vector Store: {'Initialized' if self.vector_store else 'Not Initialized'}\n"
         response += f"• Document Processor: {'Initialized' if self.document_processor else 'Not Initialized'}\n"
         
-        # Test vector store
         if self.vector_store:
             response += f"\n**Vector Store Test:**\n"
             test_query = "test"
@@ -631,11 +631,165 @@ class LibraryAssistantPipeline(BasePipeline):
         
         return files
     
+    def _format_retrieved_context(self, docs: List[str], sources: List[str], scores: List[float]) -> str:
+        """Format retrieved documents into a structured context string"""
+        if not docs:
+            return ""
+        
+        context_parts = []
+        for i, (doc, source, score) in enumerate(zip(docs, sources, scores)):
+            context_part = f"[Source: {source}] (Score: {score:.3f})\n{doc}\n"
+            context_parts.append(context_part)
+        
+        return "\n".join(context_parts)
+
+    def _get_additional_context(self, intent: str, docs: List[str], sources: List[str]) -> Dict[str, Any]:
+        """Get additional context based on intent"""
+        additional_context = {}
+        
+        if intent == "analysis" and docs:
+            # Add metadata about document distribution
+            unique_sources = set(sources)
+            additional_context["document_overview"] = f"Found {len(docs)} relevant sections from {len(unique_sources)} unique documents"
+        
+        elif intent == "comparison" and len(set(sources)) > 1:
+            # Group documents by source for comparison
+            source_groups = {}
+            for doc, source in zip(docs, sources):
+                if source not in source_groups:
+                    source_groups[source] = []
+                source_groups[source].append(doc)
+            additional_context["source_distribution"] = f"Documents from: {', '.join(source_groups.keys())}"
+        
+        elif intent == "chart":
+            # Extract any numerical data from documents
+            # TODO:: ADD ACTUAL DATA EXTRACTION, LEVERAGE TOOLS FROM WEB_SEARCH_PLOT DEMO
+            additional_context["data_availability"] = "Numerical data extraction available if documents contain tables or statistics"
+        
+        return additional_context
+
+    def _convert_messages_for_builder(self, messages: List[dict]) -> List[Message]:
+        """Convert OpenWebUI message format to builder Message format"""
+        converted = []
+        for msg in messages[-5:]:  # Last 5 messages for context
+            if isinstance(msg, dict) and 'role' in msg and 'content' in msg:
+                converted.append(Message(role=msg['role'], content=msg['content']))
+        return converted
+
+    def _generate_llm_response(self, prompt_messages: List[Message]) -> str:
+        """Generate response from LLM with proper async handling"""
+        import asyncio
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        try:
+            response_message = loop.run_until_complete(self.llm.ainvoke(prompt_messages))
+            return response_message.content
+        finally:
+            loop.close()
+
+    def _manage_cache_size(self):
+        """Manage cache size with LRU eviction"""
+        if len(self.query_cache) > self.max_cache_size:
+            oldest_key = next(iter(self.query_cache))
+            del self.query_cache[oldest_key]
+    
+    # TODO:: UPDATE TO LLM INTENT DETECTION 
+    def _detect_intent(self, user_message: str, body: dict = None) -> str:
+        """Detect the intent of the user's query to route to appropriate prompt builder"""
+        message_lower = user_message.lower()
+        
+        # Admin commands
+        if message_lower.startswith("/"):
+            return "admin"
+        
+        # File uploads
+        if self._extract_uploaded_files(body):
+            return "upload"
+        
+        # Analysis keywords
+        analysis_keywords = ["analyze", "analysis", "examine", "investigate", "deep dive", "explore"]
+        if any(keyword in message_lower for keyword in analysis_keywords):
+            return "analysis"
+        
+        # Summary keywords
+        summary_keywords = ["summarize", "summary", "brief", "overview", "tldr", "key points"]
+        if any(keyword in message_lower for keyword in summary_keywords):
+            return "summary"
+        
+        # Comparison keywords
+        comparison_keywords = ["compare", "versus", "vs", "difference", "better", "pros and cons"]
+        if any(keyword in message_lower for keyword in comparison_keywords):
+            return "comparison"
+        
+        # Search/retrieval keywords
+        search_keywords = ["search", "find", "look for", "locate", "where is"]
+        if any(keyword in message_lower for keyword in search_keywords):
+            return "search"
+        
+        # Citation keywords
+        citation_keywords = ["cite", "citation", "reference", "bibliography", "sources"]
+        if any(keyword in message_lower for keyword in citation_keywords):
+            return "citation"
+        
+        # Chart/visualization keywords
+        chart_keywords = ["chart", "graph", "plot", "visualize", "diagram", "show data"]
+        if any(keyword in message_lower for keyword in chart_keywords):
+            return "chart"
+        
+        # Default to general Q&A
+        return "general"
+    
     async def update_configuration(self, new_config: PipelineConfig):
         """Update pipeline configuration dynamically"""
         self.config = new_config
-        # Could also update pipeline-specific config here if needed
         logger.info(f"{self.name} configuration updated")
+
+    def _should_skip_message(self, user_message: str, body: dict, messages: List[dict]) -> bool:
+        """Filter out non-user messages"""
+        # Skip empty messages
+        if not user_message or not user_message.strip():
+            logger.debug("Skipping empty message")
+            return True
+        
+        # Skip typing indicators or status messages
+        skip_patterns = [
+            "typing",
+            "status",
+            "ping",
+            "...",
+            "__",
+        ]
+        
+        message_lower = user_message.lower().strip()
+        for pattern in skip_patterns:
+            if pattern in message_lower:
+                logger.debug(f"Skipping message with pattern '{pattern}': {user_message[:50]}")
+                return True
+        
+        # Check if this is a real user message by looking at the body
+        if "stream" in body and body.get("stream") == True:
+            # Check if this is the first message in a stream
+            if messages and len(messages) > 0:
+                last_message = messages[-1]
+                if last_message.get("role") == "user" and last_message.get("content") == user_message:
+                    # This is likely the actual user message
+                    logger.info(f"Processing user message: {user_message[:50]}...")
+                    return False
+        
+        # Check if this message is identical to a recent assistant message
+        if messages and len(messages) > 1:
+            for msg in messages[-3:]:  # Check last 3 messages
+                if msg.get("role") == "assistant" and msg.get("content") == user_message:
+                    logger.debug("Skipping echoed assistant message")
+                    return True
+        
+        # Additional check: look for specific indicators in body
+        if body.get("__internal__") or body.get("system_message"):
+            logger.debug("Skipping internal/system message")
+            return True
+        
+        # By default, process the message
+        return False
     
     def get_capabilities(self) -> List[str]:
         """Return comprehensive list of pipeline capabilities"""

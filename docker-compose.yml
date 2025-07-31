@@ -16,10 +16,13 @@ services:
     restart: unless-stopped
 
   pipelines:
-    image: ghcr.io/open-webui/pipelines:main
+    build:
+      context: .
+      dockerfile: Dockerfile.pipelines
     container_name: pipelines
     ports:
       - "9099:9099"
+      - "5678:5678"
     volumes:
       - ./custom_pipelines:/app/pipelines
       - ./:/app/FAIR_LLM
@@ -34,6 +37,7 @@ services:
       - PYTHONPATH=/app:/app/FAIR_LLM
       - FILES_DIRECTORY=/app/docs
       - FAISS_STORE_DIR=/app/faiss_store
+      - ENABLE_PIPELINE_DEBUG=true
     restart: unless-stopped
 
 volumes:
