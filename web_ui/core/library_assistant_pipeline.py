@@ -171,14 +171,6 @@ class LibraryAssistantPipeline(BasePipeline):
         except Exception as e:
             logger.error(f"Failed to initialize LLM: {e}\n{traceback.format_exc()}")
             self.llm = None
-    
-    def inlet(self, body: dict, user: dict = None) -> dict:
-        """
-        Pre-process requests for the library assistant
-        """
-        # Use parent inlet for file handling
-        body = super().inlet(body)
-        return body
 
     async def startup(self):
         """Initialize all pipeline components"""
@@ -221,6 +213,10 @@ class LibraryAssistantPipeline(BasePipeline):
     
     def process_request(self, user_message: str, model_id: str, messages: List[dict], body: dict) -> Union[str, Generator, Iterator]:
         """Process library-related requests using RAG prompt builders"""
+        # Skip other system/automated messages
+        if self._should_skip_message(user_message, body, messages):
+            return ""
+
         file_response = ""
         
         # Check if this was a file-only upload marked by inlet
@@ -248,10 +244,6 @@ class LibraryAssistantPipeline(BasePipeline):
                 return file_response
             else:
                 return "No files found to process."
-        
-        # Skip other system/automated messages
-        if self._should_skip_message(user_message, body, messages):
-            return ""
         
         try:
             # Detect intent for the text query
