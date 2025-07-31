@@ -37,7 +37,7 @@ services:
       - PYTHONPATH=/app:/app/FAIR_LLM
       - FILES_DIRECTORY=/app/docs
       - FAISS_STORE_DIR=/app/faiss_store
-      - ENABLE_PIPELINE_DEBUG=true
+      - ENABLE_PIPELINE_DEBUG=false
     restart: unless-stopped
 
 volumes:

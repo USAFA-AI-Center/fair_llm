@@ -32,6 +32,9 @@ class Pipeline:
         self.type = "manifold"
         self.id = "ai_pipeline_system"
         self.name = ""
+
+        self.allow_files = True
+        self.file_handler = True
         
         if not MODULES_AVAILABLE:
             # Fallback when modules aren't available
@@ -77,6 +80,7 @@ class Pipeline:
         print(f"Pipeline system received request:")
         print(f"   Model ID: '{model_id}'")
         print(f"   Message: '{user_message[:50]}{'...' if len(user_message) > 50 else ''}'")
+        print(f"   Has files: {any(key in body for key in ['files', 'file']) if body else False}")
         
         # Check system availability
         if not MODULES_AVAILABLE or not self._registry:
@@ -104,6 +108,13 @@ class Pipeline:
             print(error_msg)
             return error_msg
         
+        # Call inlet on the specific pipeline instance if it has one
+        print(f"Calling inlet on pipeline '{pipeline_type}'")
+        body = pipeline_instance.inlet(body)
+
+        if body.get("__file_only_upload__"):
+            print(f"File-only upload detected by pipeline inlet")
+        
         # Enhance request body with model variant and pipeline information
         enhanced_body = body.copy() if body else {}
         variant_info = self._registry.get_model_variant_info(model_id)
@@ -121,6 +132,10 @@ class Pipeline:
         try:
             print(f"Executing pipeline '{pipeline_type}'...")
             result = pipeline_instance.process_request(user_message, model_id, messages, enhanced_body)
+
+            if hasattr(pipeline_instance, 'outlet'):
+                body = pipeline_instance.outlet(body)
+
             print(f"Pipeline '{pipeline_type}' completed successfully")
             return result
             

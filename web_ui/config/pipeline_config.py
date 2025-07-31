@@ -12,6 +12,15 @@ class PipelineConfig(BaseModel):
     # Pipeline metadata for OpenWebUI
     pipelines: List[str] = ["*"]
     priority: int = 0
+
+    # File Upload Configuration
+    file_upload_enabled: bool = Field(default=True, description="Enable file uploads")
+    max_file_size_mb: int = Field(default=50, ge=1, le=500, description="Maximum file size in MB")
+    allowed_file_extensions: List[str] = Field(
+        default=[".pdf", ".txt", ".docx", ".xlsx", ".csv", ".json", ".md", ".pptx"],
+        description="Allowed file extensions"
+    )
+    file_processing_timeout: int = Field(default=120, ge=30, description="File processing timeout in seconds")
     
     # Retry Configuration for pipeline operations
     MAX_RETRIES: int = Field(default=3, ge=0, le=10, description="Maximum retry attempts")

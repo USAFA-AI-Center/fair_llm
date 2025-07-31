@@ -172,6 +172,14 @@ class LibraryAssistantPipeline(BasePipeline):
             logger.error(f"Failed to initialize LLM: {e}\n{traceback.format_exc()}")
             self.llm = None
     
+    def inlet(self, body: dict, user: dict = None) -> dict:
+        """
+        Pre-process requests for the library assistant
+        """
+        # Use parent inlet for file handling
+        body = super().inlet(body)
+        return body
+
     async def startup(self):
         """Initialize all pipeline components"""
         logger.info(f"Starting up {self.name}...")
@@ -213,49 +221,84 @@ class LibraryAssistantPipeline(BasePipeline):
     
     def process_request(self, user_message: str, model_id: str, messages: List[dict], body: dict) -> Union[str, Generator, Iterator]:
         """Process library-related requests using RAG prompt builders"""
+        file_response = ""
         
-        # Filter out system/automated messages
+        # Check if this was a file-only upload marked by inlet
+        is_file_only_upload = body.get("__file_only_upload__", False)
+        
+        # Check for pre-processed file response from file_input_handler
+        file_upload_response = body.get("file_upload_response", "")
+        if file_upload_response:
+            return file_upload_response
+        
+        uploaded_files = self._extract_uploaded_files(body)
+        has_files = bool(uploaded_files)
+        
+        # Process files if present
+        if has_files:
+            logger.info(f"Processing {len(uploaded_files)} uploaded file(s)")
+            file_response = self._handle_file_uploads(uploaded_files)
+    
+        if is_file_only_upload and has_files:
+            logger.info("File-only upload detected, returning file response")
+            return file_response
+        
+        if user_message in ["[File Upload - Processing]", "[File Upload - See results above]", "[File Upload]"]:
+            if has_files:
+                return file_response
+            else:
+                return "No files found to process."
+        
+        # Skip other system/automated messages
         if self._should_skip_message(user_message, body, messages):
             return ""
         
         try:
-            # Detect intent
+            # Detect intent for the text query
             intent = self._detect_intent(user_message, body)
             logger.info(f"Detected intent: {intent} for query: {user_message[:50]}...")
             
-            # Handle special cases first
             if intent == "admin":
-                return self._handle_direct_command(user_message)
-            
-            if intent == "upload":
-                uploaded_files = self._extract_uploaded_files(body)
-                return self._handle_file_uploads(uploaded_files)
+                admin_response = self._handle_direct_command(user_message)
+                if file_response:
+                    return f"{file_response}\n\n---\n\n**Admin Command Response:**\n\n{admin_response}"
+                return admin_response
             
             # Check cache
             if self.cache_enabled and self.query_cache is not None:
-                cache_key = f"{user_message}:{model_id}:{intent}"
+                cache_key = f"{user_message}:{model_id}:{intent}:{has_files}"
                 if cache_key in self.query_cache:
                     logger.info(f"Returning cached response for: {user_message[:50]}...")
-                    return self.query_cache[cache_key]
+                    cached = self.query_cache[cache_key]
+                    # If we processed new files, prepend file response
+                    if file_response:
+                        return f"{file_response}\n\n---\n\n**Query Response:**\n\n{cached}"
+                    return cached
             
             # Process with RAG + LLM using appropriate prompt builder
             if self.llm and self.vector_store:
                 prompt_builder = RAGPromptBuilder.create_prompt_builder_for_intent(intent)
-                
                 docs, sources, scores = self._retrieve_relevant_context(user_message)
-                
-                # Format context for prompt builder
                 context = self._format_retrieved_context(docs, sources, scores)
                 
+                # Get additional context
+                additional_context = self._get_additional_context(intent, docs, sources)
+                
+                # If files were uploaded, add that to context
+                if has_files:
+                    file_names = [f.get('name', 'Unknown') for f in uploaded_files]
+                    additional_context["uploaded_files"] = f"User uploaded {len(uploaded_files)} file(s): {', '.join(file_names)}"
+                
+                # Build prompt with context
                 prompt_messages = RAGPromptBuilder.build_prompt_with_context(
                     prompt_builder=prompt_builder,
                     query=user_message,
                     context=context,
-                    additional_context=self._get_additional_context(intent, docs, sources),
+                    additional_context=additional_context,
                     messages=self._convert_messages_for_builder(messages)
                 )
                 
-                # LLM interface with detailed prompt+context
+                # Generate response from LLM
                 response = self._generate_llm_response(prompt_messages)
                 
                 self._update_conversation_history(user_message, response)
@@ -263,20 +306,40 @@ class LibraryAssistantPipeline(BasePipeline):
                     self.query_cache[cache_key] = response
                     self._manage_cache_size()
                 
+                # Combine file and query responses if needed
+                if file_response:
+                    return f"{file_response}\n\n---\n\n**Response to your query:**\n\n{response}"
+                
                 return response
             else:
-                return self._generate_fallback_response(user_message)
+                fallback = self._generate_fallback_response(user_message)
+                if file_response:
+                    return f"{file_response}\n\n---\n\n{fallback}"
+                return fallback
                 
         except Exception as e:
             logger.error(f"Error processing request: {e}\n{traceback.format_exc()}")
-            error_builder = RAGPromptBuilder.create_error_response_prompt_builder()
-            error_messages = error_builder.build_message_list(
-                history=[],
-                user_input=f"Error occurred: {str(e)}"
-            )
-            if self.llm:
-                return self._generate_llm_response(error_messages)
-            return self._generate_error_response(e)
+            
+            # Try to use error prompt builder
+            try:
+                error_builder = RAGPromptBuilder.create_error_response_prompt_builder()
+                error_messages = error_builder.build_message_list(
+                    history=[],
+                    user_input=f"Error occurred while processing your request: {str(e)}"
+                )
+                if self.llm:
+                    error_response = self._generate_llm_response(error_messages)
+                    if file_response:
+                        return f"{file_response}\n\n---\n\n**Error:**\n\n{error_response}"
+                    return error_response
+            except Exception as e2:
+                logger.error(f"Error in error handling: {e2}")
+            
+            # Final fallback
+            basic_error = self._generate_error_response(e)
+            if file_response:
+                return f"{file_response}\n\n---\n\n{basic_error}"
+            return basic_error
     
     def _retrieve_relevant_context(
         self, 
@@ -416,6 +479,27 @@ class LibraryAssistantPipeline(BasePipeline):
             response += f"*...and {len(docs) - 5} more results*"
         
         return response
+    
+    def file_input_handler(self, files: List[Dict[str, Any]], body: dict, user: dict = None) -> dict:
+        """
+        This method is called specifically for file uploads in some OpenWebUI versions
+        """
+        logger.info(f"file_input_handler called with {len(files)} files")
+        
+        # Process files immediately
+        file_response = self._handle_file_uploads(files)
+        
+        # Inject the response into the body
+        body["file_upload_response"] = file_response
+        
+        # Ensure a message exists to trigger process_request
+        if "messages" not in body or not body["messages"]:
+            body["messages"] = [{
+                "role": "user",
+                "content": "[File Upload - See results above]"
+            }]
+        
+        return body
     
     def _handle_file_uploads(self, files: List[Dict[str, Any]]) -> str:
         """Process uploaded files"""
