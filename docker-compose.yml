@@ -24,11 +24,11 @@ services:
       - "9099:9099"
       - "5678:5678"
     volumes:
-      - ./custom_pipelines:/app/pipelines
+      - ./web_ui/custom_pipelines:/app/pipelines
       - ./:/app/FAIR_LLM
-      - ./huggingface_cache:/app/.cache
-      - ./docs:/app/docs
-      - ./faiss_store:/app/faiss_store
+      - ./web_ui/huggingface_cache:/app/.cache
+      - ./rag_docs/docs:/app/docs
+      - ./rag_docs/faiss_store:/app/faiss_store
     environment:
       - PIPELINES_API_KEY=0p3n-w3bu!
       - HF_HOME=/app/.cache

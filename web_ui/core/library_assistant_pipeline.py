@@ -2,6 +2,10 @@
 Library Assistant Pipeline for FAIR_LLM
 """
 # TODO:: Change the doc loader, and vector store manager to tools
+# TODO:: leverage already in place memory manager for cache in this file
+# TODO:: update to LLM driven intent checker
+# TODO:: have to /rebuild on each startup of web-ui, find out why not getting loaded on pipeline startup
+# TODO:: error in uploading file and placing into FAISS index
 
 import os
 import sys
@@ -769,7 +773,6 @@ class LibraryAssistantPipeline(BasePipeline):
             oldest_key = next(iter(self.query_cache))
             del self.query_cache[oldest_key]
     
-    # TODO:: UPDATE TO LLM INTENT DETECTION 
     def _detect_intent(self, user_message: str, body: dict = None) -> str:
         """Detect the intent of the user's query to route to appropriate prompt builder"""
         message_lower = user_message.lower()
