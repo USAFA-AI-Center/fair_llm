@@ -1,45 +1,75 @@
 services:
+  # =================
+  # OpenWebUI Service
+  # =================
   openwebui:
     image: ghcr.io/open-webui/open-webui:main
     container_name: openwebui
     ports:
       - "3000:8080"
     volumes:
+      # Persistent data storage
       - open-webui:/app/backend/data
+      # Mount initialization script
+      - ./web_ui/init_openwebui.py:/app/init_openwebui.py:ro
+    # Load environment from file
+    env_file:
+      - ./web_ui/openwebui.env
     environment:
-      - WEBUI_URL=http://localhost:3000
-      - ENABLE_DIRECT_CONNECTIONS=true
+      # Override any critical settings that must not be changed
+      - WEBUI_URL=http://localhost:${WEBUI_PORT:-3000}
       - PIPELINES_URLS=http://pipelines:9099
       - PIPELINES_API_KEYS=["0p3n-w3bu!"]
     depends_on:
       - pipelines
     restart: unless-stopped
+    # No custom entrypoint - use default startup
 
+  # ===========================================
+  # Pipeline Service
+  # ===========================================
   pipelines:
     build:
       context: .
       dockerfile: Dockerfile.pipelines
     container_name: pipelines
     ports:
+      # API port
       - "9099:9099"
+      # Debug port (remove in production)
       - "5678:5678"
     volumes:
+      # Pipeline code and configurations
       - ./web_ui/custom_pipelines:/app/pipelines
       - ./:/app/FAIR_LLM
+      # Model cache
       - ./web_ui/huggingface_cache:/app/.cache
+      # RAG documents and storage
       - ./rag_docs/docs:/app/docs
       - ./rag_docs/faiss_store:/app/faiss_store
     environment:
+      # Pipeline authentication
       - PIPELINES_API_KEY=0p3n-w3bu!
+      # Model cache paths
       - HF_HOME=/app/.cache
       - TRANSFORMERS_CACHE=/app/.cache
+      # Pipeline configuration
       - PIPELINES_REQUIREMENTS_PATH=/app/pipelines/requirements.txt
       - PYTHONPATH=/app:/app/FAIR_LLM
+      # RAG configuration
       - FILES_DIRECTORY=/app/docs
       - FAISS_STORE_DIR=/app/faiss_store
+      # Debug mode (disable in production)
       - ENABLE_PIPELINE_DEBUG=false
     restart: unless-stopped
 
+# ========
+# Volumes
+# ========
 volumes:
+  # OpenWebUI data (database, uploads, etc.)
   open-webui:
+    driver: local
+  # HuggingFace model cache
   huggingface-cache:
+    driver: local

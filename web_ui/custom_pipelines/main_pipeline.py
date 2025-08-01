@@ -33,8 +33,15 @@ class Pipeline:
         self.id = "ai_pipeline_system"
         self.name = ""
 
+        # Make sure allow files in checked in openWebUI model iterface
         self.allow_files = True
         self.file_handler = True
+
+        # Try to run webUI with minial features. We handle those for now.
+        self.enable_websearch = False
+        self.enable_memory = False
+        self.enable_tools = False
+        self.enable_functions = False
         
         if not MODULES_AVAILABLE:
             # Fallback when modules aren't available
