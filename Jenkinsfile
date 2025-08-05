@@ -52,7 +52,7 @@ pipeline {
         pip install pytest pytest-junitxml
         mkdir test_results
         pytest --junitxml=test_results/test-results.xml
-        echo "Finished Unit Tests"
+        echo 'Finished Unit Tests'"
         '''
       }
     }
