@@ -49,7 +49,7 @@ pipeline {
       steps {
         sh ''' bash -c "
         source ${VENV}/bin/activate
-        pip install pytest pytest-junitxml
+        pip install pytest
         mkdir test_results
         pytest --junitxml=test_results/test-results.xml
         echo 'Finished Unit Tests'"
