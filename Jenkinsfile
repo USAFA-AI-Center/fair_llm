@@ -62,7 +62,7 @@ pipeline {
       post {
         always {
             // Path matches your JUnit XML result files
-            junit 'test-results/*.xml'
+            junit 'test_results/*.xml'
         }
     }
 }
