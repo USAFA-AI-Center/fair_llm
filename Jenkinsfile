@@ -45,5 +45,24 @@ pipeline {
       }
     }
 
+    stage('Run Unit Tests') {
+      steps {
+        sh ''' bash -c "
+        source ${VENV}/bin/activate
+        pip install pytest pytest-junitxml
+        mkdir test_results
+        pytest --junitxml=test_results/test-results.xml
+        echo "Finished Unit Tests"
+        '''
+      }
+    }
+
+
   }
+      post {
+        always {
+            // Path matches your JUnit XML result files
+            junit 'test-results/*.xml'
+        }
+    }
 }
