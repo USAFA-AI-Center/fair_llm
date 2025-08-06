@@ -141,3 +141,7 @@ package-dir = {"" = "."}
 
 [tool.setuptools.packages.find]
 where = ["."]
+
+[tool.setuptools.package-data]
+# This tells setuptools to include all .yml files in config
+"fairlib.config" = ["*.yml"]
