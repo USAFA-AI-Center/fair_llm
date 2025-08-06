@@ -138,6 +138,17 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
 package-dir = {"" = "."}
+include-package-data = true
 
 [tool.setuptools.packages.find]
 where = ["."]
+
+[tool.setuptools.package-data]
+fairlib = [
+    "config/*.yml",
+    "config/*.yaml",
+    "config/*.json",
+    "utils/*.py",
+    "utils/**/*.py",
+]
+"*" = ["*.yml", "*.yaml", "*.json"]
