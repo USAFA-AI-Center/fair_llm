@@ -13,7 +13,7 @@ import logging
 
 from sentence_transformers import SentenceTransformer, CrossEncoder
 
-from utils.document_processor import DocumentProcessor
+from fairlib.utils.document_processor import DocumentProcessor
 
 logger = logging.getLogger(__name__)
 

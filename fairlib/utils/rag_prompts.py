@@ -1,4 +1,6 @@
-from core.prompts import (
+# rag_prompts.py
+
+from fairlib.core.prompts import (
     PromptBuilder, 
     RoleDefinition, 
     ToolInstruction, 
@@ -6,8 +8,9 @@ from core.prompts import (
     Example,
     DateContextMixin
 )
+
 from typing import List, Optional, Dict, Any
-from core.message import Message
+from fairlib.core.message import Message
 
 class RAGPromptBuilder:
     """Specialized prompt builder for RAG-based library assistant with comprehensive capabilities"""
