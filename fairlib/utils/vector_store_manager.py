@@ -1,5 +1,5 @@
 """
-Vector Store Manager - Refactored to use FAIR-LLM configuration pattern
+Vector Store Manager
 """
 
 import os
