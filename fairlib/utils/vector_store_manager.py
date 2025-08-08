@@ -2,6 +2,8 @@
 Vector Store Manager
 """
 
+# TODO:: Requires further integration into the framwork. Inherit from abstractVectorStore. Dont duplicate code
+
 import os
 import pickle
 import numpy as np

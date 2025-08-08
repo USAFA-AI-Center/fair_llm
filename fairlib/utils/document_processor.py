@@ -1,6 +1,8 @@
 """
-Document Processor - TODO:: INTEGRATE INTO TOOLS (Rag demo would be using this with no changes)
+Document Processor
 """
+
+# TODO:: could live in utils for now, once vector store is integrated into framwork make sure no redundancies exist here
 
 import os
 import io
