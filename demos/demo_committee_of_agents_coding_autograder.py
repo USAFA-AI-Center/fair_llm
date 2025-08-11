@@ -165,14 +165,16 @@ Workflow: {" ".join([f"{i+1}. {step}" for i, step in enumerate(workflow_steps)])
 **Unit Tests (for context, not execution unless CodeRunner is used):** ```python\n{test_code if run_tests else "N/A - Execution is disabled."}\n```
 **Student Code:** ```python\n{submission_text}\n```
 """
-    
+
     try:
         final_evaluation = await team_runner.arun(manager_prompt)
-        logger.info(f"Successfully completed agent run for {submission_filename}")
+        logger.info(f"Successfully completed agent run for {submission_filename}. Raw output:\n{final_evaluation}")
+        # Return the raw string output. format_report will handle parsing and validation.
         return final_evaluation
     except Exception as e:
         logger.error(f"The multi-agent run failed for {submission_filename}: {e}", exc_info=True)
-        return json.dumps({"error": f"A critical error occurred during the agent execution for this submission. Details: {e}"})
+        # Return a structured error message that format_report can handle
+        return json.dumps({"error": f"A critical error occurred during the agent execution for this submission ({type(e).__name__}). Details: {e}"})
 
 async def main(submissions_dir, rubric_path, output_dir, tests_path=None, run_tests=True):
     """Main function to run the batch grading process for code."""
