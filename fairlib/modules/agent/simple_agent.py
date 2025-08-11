@@ -114,7 +114,8 @@ class SimpleAgent(BaseAgent):
                     print(f"Thought: {final_answer_text}")
                     print("Action: Final Answer")
                     turn_messages.append(Message(role="assistant", content=final_answer_text))
-                    self.memory.history.extend(turn_messages)
+                    for msg in turn_messages:
+                        self.memory.add_message(msg)
                     return final_answer_text
 
                 try:
@@ -170,7 +171,9 @@ class SimpleAgent(BaseAgent):
                 turn_messages.append(observation_message)
                 
                 # Add all messages from this turn to the main memory.
-                self.memory.history.extend(turn_messages)
+                for msg in turn_messages:
+                    self.memory.add_message(msg)
+
                 turn_messages = []
                 
                 # Clear the user request after the first turn.
