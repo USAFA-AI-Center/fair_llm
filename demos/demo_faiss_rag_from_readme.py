@@ -1,4 +1,4 @@
-# demos/demo_faiss_rag_from_documents.py
+# demos/demo_faiss_rag_from_readme.py
 """
 ================================================================================
         FAISS RAG Demonstration (Async, Always Re-Rank, Full ReACT Loop)
@@ -8,7 +8,7 @@ This mirrors demo_rag_from_documents.py, but:
   • Uses DocumentProcessor (split_text_semantic) for chunking
   • Stores/retrieves with FaissVectorStore (persistent)
   • Always re-ranks via CrossEncoder
-  • Runs the full ReACT agent loop via KnowledgeBaseQueryTool
+  • Runs the full ReACT agent loop
 """
 
 import asyncio
