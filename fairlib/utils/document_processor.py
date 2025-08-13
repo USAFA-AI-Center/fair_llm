@@ -30,6 +30,8 @@ from pptx.enum.shapes import MSO_SHAPE_TYPE
 import pandas as pd
 import openpyxl
 
+from fairlib.core.types import Document
+
 logger = logging.getLogger(__name__)
 
 try:
@@ -469,25 +471,18 @@ class DocumentProcessor:
         self,
         folder_path: Optional[str] = None,
         progress_callback: Optional[Callable[[float, str], None]] = None
-    ) -> Tuple[List[str], List[str]]:
+    ) -> List[Document]:
         """
-        Load all documents from a folder
-        
-        Args:
-            folder_path: Path to folder (uses config default if None)
-            progress_callback: Optional callback function(progress: float, status: str)
-            
-        Returns:
-            Tuple of (chunks, sources)
+        Load all supported files from a folder and return a flat list of Documents.
         """
         import time
-        
+
         folder_path = folder_path or self.files_directory
         logger.info(f"Loading documents from folder: {folder_path}")
-        
-        all_chunks, all_sources = [], []
+
+        all_docs: List[Document] = []
         total_size_bytes, paths = 0, []
-        
+
         # Find all supported files
         for root, _, files in os.walk(folder_path):
             for f_name in files:
@@ -499,104 +494,66 @@ class DocumentProcessor:
                         total_size_bytes += os.path.getsize(p)
                     except OSError as e:
                         logger.warning(f"Could not get size of {p}: {e}")
-        
+
         if not paths:
             logger.warning("No supported files found in the document directory.")
             if progress_callback:
                 progress_callback(1.0, "No files found")
-            return [], []
-        
+            return []
+
         logger.info(f"Found {len(paths)} files to process, total size {total_size_bytes/1e6:.2f} MB")
-        
-        # Process each file
+
         for i, p in enumerate(paths):
             logger.info(f"Processing file {i+1}/{len(paths)}: {p}")
-            
-            # Update progress
             if progress_callback:
                 progress = (i + 1) / len(paths)
                 status = f"Processing {os.path.basename(p)}..."
                 progress_callback(progress, status)
-            
-            # Extract text segments
-            segments = self.extract_text_with_fallback(p)
-            
-            # Process segments into chunks
-            for seg_idx, seg in enumerate(segments):
-                txt = seg["text"].strip()
-                if not txt:
-                    continue
-                
-                chunks = self.split_text_semantic(txt)
-                for chunk_idx, chunk in enumerate(chunks):
-                    all_chunks.append(chunk)
-                    
-                    # Build source identifier
-                    meta = seg["metadata"]
-                    src_name = os.path.basename(p)
-                    
-                    # Add page/slide/sheet info if available
-                    page_info = meta.get('page', meta.get('slide', meta.get('sheet', '')))
-                    src_identifier = f"{src_name}"
-                    if page_info:
-                        src_identifier += f" - {page_info}"
-                    
-                    # Add segment and chunk info
-                    if len(segments) > 1:
-                        src_identifier += f" (Segment {seg_idx+1})"
-                    if len(chunks) > 1:
-                        src_identifier += f" (Chunk {chunk_idx+1})"
-                    
-                    all_sources.append(src_identifier)
-        
-        logger.info(f"Loaded {len(all_chunks)} chunks from {len(set(all_sources))} effective sources")
-        
+
+            docs = self.process_file(p)
+            all_docs.extend(docs)
+
+        logger.info(f"Loaded {len(all_docs)} chunks as Document objects")
         if progress_callback:
-            progress_callback(1.0, f"Completed: {len(all_chunks)} chunks loaded")
-        
-        return all_chunks, all_sources
+            progress_callback(1.0, f"Completed: {len(all_docs)} chunks loaded")
+        return all_docs
+
     
-    def process_file(self, file_path: str) -> Tuple[List[str], List[str]]:
+    def process_file(self, file_path: str) -> List[Document]:
         """
-        Process a single file and return chunks with sources
-        
-        Args:
-            file_path: Path to the file
-            
-        Returns:
-            Tuple of (chunks, sources)
+        Process a single file and return a list of Document objects.
+        Each Document contains one chunk in `page_content` and a rich `metadata`.
         """
-        chunks = []
-        sources = []
-        
+        documents: List[Document] = []
+
         segments = self.extract_text_with_fallback(file_path)
-        
         for seg_idx, seg in enumerate(segments):
             txt = seg["text"].strip()
             if not txt:
                 continue
-            
+
             seg_chunks = self.split_text_semantic(txt)
             for chunk_idx, chunk in enumerate(seg_chunks):
-                chunks.append(chunk)
-                
-                # Build source identifier
-                meta = seg["metadata"]
-                src = f"{meta['filename']}"
-                
-                # Add contextual information
-                for key in ['page', 'slide', 'sheet']:
+                # Build source identifier and metadata
+                meta = dict(seg.get("metadata", {}))  # copy
+                # Add contextual metadata for traceability
+                meta["segment_index"] = seg_idx
+                meta["chunk_index"] = chunk_idx
+                # Optional human-readable source label
+                src_label = meta.get("filename", "unknown")
+                for key in ["page", "slide", "sheet"]:
                     if key in meta:
-                        src += f" - {key.title()} {meta[key]}"
-                
+                        src_label += f" - {key.title()} {meta[key]}"
                 if len(segments) > 1:
-                    src += f" (Segment {seg_idx+1})"
+                    src_label += f" (Segment {seg_idx+1})"
                 if len(seg_chunks) > 1:
-                    src += f" (Chunk {chunk_idx+1})"
-                
-                sources.append(src)
-        
-        return chunks, sources
+                    src_label += f" (Chunk {chunk_idx+1})"
+                meta["source"] = src_label
+
+                documents.append(Document(page_content=chunk, metadata=meta))
+
+        self.stats["total_chunks"] += len(documents)
+        return documents
     
     def get_stats(self) -> Dict[str, Any]:
         """Get processing statistics"""

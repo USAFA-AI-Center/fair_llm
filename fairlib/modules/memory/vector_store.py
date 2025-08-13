@@ -3,6 +3,8 @@
 from typing import List, Dict, Any, Optional
 from fairlib.core.interfaces.memory import AbstractVectorStore, AbstractEmbedder
 
+from fairlib.modules.memory.vector_faiss import FaissVectorStore  # re-export, users can import faiss store from this file
+
 """
 ==========================================
 Module: vector_store.py

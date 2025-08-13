@@ -91,15 +91,12 @@ search_engine:
 rag_system:
   # File and storage paths
   paths:
-    files_directory: "/app/docs"
-    vector_store_dir: "/app/faiss_store"
-    # uncomment below for testing
-    # files_directory: "/docs"
-    # vector_store_dir: "/faiss_store"
+    files_directory: "./docs"
+    vector_store_dir: "./out/faiss_store"
   
   # Document processing
   document_processing:
-    supported_extensions: [".pdf", ".docx", ".txt", ".csv", ".xlsx", ".sql", ".pptx"]
+    supported_extensions: [".pdf", ".docx", ".txt", ".csv", ".xlsx", ".sql", ".pptx", ".md"]
     max_chunk_chars: 1500
     enable_ocr: true
     ocr_dpi: 200
@@ -120,8 +117,8 @@ rag_system:
   # Vector store configuration
   vector_store:
     backend: "faiss"
-    use_gpu: true
-    index_type: "IVF"
+    use_gpu: false
+    index_type: "FLAT"
 
 # --- Cache Configuration ---
 cache:

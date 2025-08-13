@@ -2,7 +2,7 @@
 Vector Store Manager
 """
 
-# TODO:: Requires further integration into the framwork. Inherit from abstractVectorStore. Dont duplicate code
+# TODO:: Requires further integration into the framework. Inherit from abstractVectorStore. Dont duplicate code
 
 import os
 import pickle
