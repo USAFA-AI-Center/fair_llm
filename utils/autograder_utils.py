@@ -26,8 +26,11 @@ tools that use them.
 """
 import json
 import logging
+import os
+import random
+import statistics
 from pathlib import Path
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 from pydantic import BaseModel, Field, ValidationError
 
@@ -51,6 +54,17 @@ try:
 except ImportError:
     print("WARNING: chromadb not found. For RAG capabilities, please run 'pip install chromadb'")
     chromadb = None
+
+# Optional scientific libraries for deterministic behavior
+try:
+    import numpy as np
+except ImportError:
+    np = None
+
+try:
+    import torch
+except ImportError:
+    torch = None
 
 # --- Framework Imports ---
 # Note: We import directly from the source modules here, as this is a utility
@@ -193,6 +207,68 @@ class FinalGrade(BaseModel):
     overall_feedback: str = Field(..., description="A high-level summary of the submission's strengths and areas for improvement.")
     final_score: int = Field(..., description="The sum of all scores from the graded criteria.")
 
+# --- Determinism Utilities ---
+def set_global_seed(seed: Optional[int]) -> None:
+    """Sets seeds across common libraries for reproducible behavior when possible."""
+    if seed is None:
+        return
+    try:
+        os.environ["PYTHONHASHSEED"] = str(seed)
+    except Exception:
+        pass
+    try:
+        random.seed(seed)
+    except Exception:
+        pass
+    if np is not None:
+        try:
+            np.random.seed(seed)
+        except Exception:
+            pass
+    if torch is not None:
+        try:
+            torch.manual_seed(seed)
+            if torch.cuda.is_available():
+                torch.cuda.manual_seed_all(seed)
+            # Make PyTorch more deterministic when feasible
+            torch.backends.cudnn.deterministic = True
+            torch.backends.cudnn.benchmark = False
+        except Exception:
+            pass
+
+
+def configure_llm_deterministic(llm, temperature: float = 0.0, top_p: float = 1.0, seed: Optional[int] = None) -> None:
+    """
+    Best-effort configuration of an LLM object for deterministic sampling.
+    Tries common attribute and method names but never raises on failure.
+    """
+    # Global seeds first
+    set_global_seed(seed)
+
+    # Try common parameter attributes
+    for attr, value in ("temperature", temperature), ("top_p", top_p), ("seed", seed):
+        if value is None:
+            continue
+        try:
+            if hasattr(llm, attr):
+                setattr(llm, attr, value)
+        except Exception:
+            pass
+
+    # Try common configuration methods
+    for method_name in ("set_sampling_params", "configure", "set_parameters", "set_config"):
+        try:
+            method = getattr(llm, method_name, None)
+            if callable(method):
+                params: Dict[str, object] = {"temperature": temperature, "top_p": top_p}
+                if seed is not None:
+                    params["seed"] = seed
+                method(**params)
+                break
+        except Exception:
+            # If a specific method fails, silently continue to others
+            continue
+
 # --- Agent Factory ---
 def create_agent(llm, role_description, tools=None):
     """
@@ -210,6 +286,15 @@ def create_agent(llm, role_description, tools=None):
     # between different agent runs or different submissions.
     memory = WorkingMemory() 
     
+    # Encourage deterministic behavior by default where possible
+    try:
+        env_seed = os.getenv("FAIRLLM_SEED")
+        seed_value = int(env_seed) if env_seed is not None else None
+        configure_llm_deterministic(llm, temperature=0.0, top_p=1.0, seed=seed_value)
+    except Exception:
+        # Never fail agent creation due to sampling configuration
+        pass
+
     agent = SimpleAgent(llm, planner, executor, memory)
     agent.role_description = role_description
     return agent
@@ -255,3 +340,313 @@ def format_report(grade_json_str: str, filename: str) -> str:
         logger.error(f"Could not parse the final JSON evaluation for {filename}. Error: {e}. Raw output:\n{grade_json_str}")
         # Include the raw output in the error report for easier debugging
         return f"GRADE REPORT FOR: {filename}\n\n[ERROR]\nCould not parse the final AI evaluation. Details: {e}\n\nRaw Output:\n{grade_json_str}"
+
+
+# --- Aggregation for Stable Grading ---
+def _parse_final_grade(grade_input) -> FinalGrade:
+    """Parses various inputs into a validated FinalGrade model."""
+    if isinstance(grade_input, FinalGrade):
+        return grade_input
+    if isinstance(grade_input, dict):
+        return FinalGrade(**grade_input)
+    if isinstance(grade_input, str):
+        # Fast path to check error payloads
+        try:
+            raw = json.loads(grade_input)
+            if isinstance(raw, dict) and "error" in raw:
+                raise ValueError(raw.get("error", "Unknown grading error"))
+        except json.JSONDecodeError:
+            # Fall through to pydantic parse which will raise a clearer error below
+            pass
+        return FinalGrade.model_validate_json(grade_input)
+    raise TypeError("Unsupported grade input type for parsing")
+
+
+class GradeAggregator:
+    """Aggregates multiple FinalGrade results into a stable, robust final grade."""
+
+    @staticmethod
+    def aggregate(grades: List[FinalGrade], method: str = "median", consistency_threshold: float = 0.8) -> FinalGrade:
+        """
+        Aggregates multiple grades with enhanced consistency checking.
+        
+        Args:
+            grades: List of FinalGrade objects to aggregate
+            method: Aggregation method ("median", "mean", "trimmed_mean", "robust_median")
+            consistency_threshold: Minimum agreement ratio for consistency check (0.0-1.0)
+        """
+        if not grades:
+            raise ValueError("No grades provided for aggregation")
+
+        # Collect all criteria by name across grades
+        criteria_to_scores: Dict[str, List[int]] = {}
+        criteria_to_max: Dict[str, int] = {}
+        criteria_to_justifications: Dict[str, List[str]] = {}
+
+        for grade in grades:
+            for item in grade.graded_criteria:
+                criterion_name = item.criterion
+                scores = criteria_to_scores.setdefault(criterion_name, [])
+                scores.append(int(item.score))
+                # Keep the highest declared max_score for safety
+                criteria_to_max[criterion_name] = max(criteria_to_max.get(criterion_name, 0), int(item.max_score))
+                # Collect justifications
+                if item.justification:
+                    criteria_to_justifications.setdefault(criterion_name, []).append(item.justification.strip())
+
+        # Aggregate per-criterion scores with consistency checking
+        aggregated_items: List[GradingCriterion] = []
+        consistency_warnings = []
+        
+        for criterion_name, scores in sorted(criteria_to_scores.items()):  # sorted for determinism
+            max_score = criteria_to_max[criterion_name]
+            
+            # Check consistency
+            if len(scores) > 1:
+                score_variance = statistics.variance(scores) if len(scores) > 1 else 0
+                score_range = max(scores) - min(scores)
+                consistency_ratio = 1.0 - (score_range / max_score) if max_score > 0 else 1.0
+                
+                if consistency_ratio < consistency_threshold:
+                    consistency_warnings.append(
+                        f"Low consistency for '{criterion_name}': scores {scores} "
+                        f"(consistency ratio: {consistency_ratio:.2f})"
+                    )
+            
+            # Apply aggregation method
+            if method == "median":
+                agg_score = int(round(statistics.median(scores)))
+            elif method == "mean":
+                agg_score = int(round(statistics.fmean(scores)))
+            elif method == "trimmed_mean":
+                # 20% trimmed mean if enough samples, else fallback to mean
+                if len(scores) >= 5:
+                    k = max(1, int(0.2 * len(scores)))
+                    trimmed = sorted(scores)[k:-k]
+                    trimmed = trimmed if trimmed else scores
+                    agg_score = int(round(statistics.fmean(trimmed)))
+                else:
+                    agg_score = int(round(statistics.fmean(scores)))
+            elif method == "robust_median":
+                # Use median but with outlier detection
+                if len(scores) >= 3:
+                    sorted_scores = sorted(scores)
+                    q1_idx = len(sorted_scores) // 4
+                    q3_idx = 3 * len(sorted_scores) // 4
+                    iqr = sorted_scores[q3_idx] - sorted_scores[q1_idx]
+                    lower_bound = sorted_scores[q1_idx] - 1.5 * iqr
+                    upper_bound = sorted_scores[q3_idx] + 1.5 * iqr
+                    
+                    # Filter outliers
+                    filtered_scores = [s for s in scores if lower_bound <= s <= upper_bound]
+                    if filtered_scores:
+                        agg_score = int(round(statistics.median(filtered_scores)))
+                    else:
+                        agg_score = int(round(statistics.median(scores)))
+                else:
+                    agg_score = int(round(statistics.median(scores)))
+            else:
+                raise ValueError(f"Unsupported aggregation method: {method}")
+
+            # Select best justification using semantic similarity if available
+            justifications = criteria_to_justifications.get(criterion_name, [])
+            if justifications:
+                # Use the most common justification, breaking ties lexicographically
+                counts: Dict[str, int] = {}
+                for j in justifications:
+                    counts[j] = counts.get(j, 0) + 1
+                max_count = max(counts.values())
+                candidates = sorted([j for j, c in counts.items() if c == max_count])
+                justification = candidates[0]
+            else:
+                justification = ""
+
+            aggregated_items.append(GradingCriterion(
+                criterion=criterion_name, 
+                score=agg_score, 
+                max_score=max_score, 
+                justification=justification
+            ))
+
+        final_score = sum(item.score for item in aggregated_items)
+
+        # Overall feedback: choose the most common; break ties lexicographically
+        feedbacks = [g.overall_feedback.strip() for g in grades if g.overall_feedback]
+        if feedbacks:
+            counts: Dict[str, int] = {}
+            for f in feedbacks:
+                counts[f] = counts.get(f, 0) + 1
+            max_count = max(counts.values())
+            candidates = sorted([f for f, c in counts.items() if c == max_count])
+            overall_feedback = candidates[0]
+        else:
+            overall_feedback = ""
+
+        # Add consistency warnings to feedback if any
+        if consistency_warnings:
+            warning_text = "\n\nCONSISTENCY WARNINGS:\n" + "\n".join(consistency_warnings)
+            overall_feedback += warning_text
+
+        return FinalGrade(graded_criteria=aggregated_items, overall_feedback=overall_feedback, final_score=final_score)
+
+    @staticmethod
+    def aggregate_from_json(grade_json_list: List[str], method: str = "median", consistency_threshold: float = 0.8) -> FinalGrade:
+        parsed = []
+        for g in grade_json_list:
+            try:
+                parsed.append(_parse_final_grade(g))
+            except Exception as e:
+                logger.warning(f"Skipping invalid grade during aggregation: {e}")
+        if not parsed:
+            raise ValueError("No valid grades to aggregate")
+        return GradeAggregator.aggregate(parsed, method=method, consistency_threshold=consistency_threshold)
+
+    @staticmethod
+    def calculate_grade_statistics(grades: List[FinalGrade]) -> Dict[str, Dict[str, float]]:
+        """
+        Calculate statistical measures for each criterion across multiple grades.
+        
+        Returns:
+            Dict mapping criterion names to statistics (mean, std, min, max, variance)
+        """
+        if not grades:
+            return {}
+        
+        criteria_to_scores: Dict[str, List[int]] = {}
+        
+        for grade in grades:
+            for item in grade.graded_criteria:
+                criterion_name = item.criterion
+                scores = criteria_to_scores.setdefault(criterion_name, [])
+                scores.append(int(item.score))
+        
+        statistics_dict = {}
+        for criterion_name, scores in criteria_to_scores.items():
+            if len(scores) > 1:
+                stats = {
+                    "mean": statistics.fmean(scores),
+                    "median": statistics.median(scores),
+                    "std": statistics.stdev(scores),
+                    "variance": statistics.variance(scores),
+                    "min": min(scores),
+                    "max": max(scores),
+                    "range": max(scores) - min(scores),
+                    "count": len(scores)
+                }
+            else:
+                stats = {
+                    "mean": scores[0] if scores else 0,
+                    "median": scores[0] if scores else 0,
+                    "std": 0,
+                    "variance": 0,
+                    "min": scores[0] if scores else 0,
+                    "max": scores[0] if scores else 0,
+                    "range": 0,
+                    "count": len(scores)
+                }
+            statistics_dict[criterion_name] = stats
+        
+        return statistics_dict
+
+
+# Make the parse function accessible for testing
+GradeAggregator._parse_final_grade = staticmethod(_parse_final_grade)
+
+
+def aggregate_and_format_report(grade_json_list: List[str], filename: str, method: str = "median", consistency_threshold: float = 0.8) -> str:
+    """Aggregates multiple JSON grades deterministically and returns a formatted report."""
+    try:
+        aggregated = GradeAggregator.aggregate_from_json(grade_json_list, method=method, consistency_threshold=consistency_threshold)
+        return format_report(aggregated.model_dump_json(), filename)
+    except Exception as e:
+        error_payload = {"error": f"Failed to aggregate grades: {e}"}
+        return format_report(json.dumps(error_payload), filename)
+
+
+async def run_consistent_grading(grading_function, submission, rubric, num_runs: int = 3, 
+                          method: str = "robust_median", consistency_threshold: float = 0.8,
+                          max_retries: int = 2) -> FinalGrade:
+    """
+    Run multiple grading attempts and aggregate results for consistency.
+    
+    Args:
+        grading_function: Async function that takes (submission, rubric) and returns grade JSON
+        submission: The submission to grade
+        rubric: The grading rubric
+        num_runs: Number of grading attempts to make
+        method: Aggregation method for combining results
+        consistency_threshold: Minimum consistency ratio (0.0-1.0)
+        max_retries: Maximum number of retries if consistency is too low
+    
+    Returns:
+        Aggregated FinalGrade with consistency warnings if applicable
+    """
+    
+    async def run_single_grade():
+        try:
+            return await grading_function(submission, rubric)
+        except Exception as e:
+            logger.error(f"Grading attempt failed: {e}")
+            return json.dumps({"error": f"Grading failed: {e}"})
+    
+    # Run multiple grading attempts
+    grades_json = []
+    for attempt in range(num_runs):
+        try:
+            grade_json = await run_single_grade()
+            grades_json.append(grade_json)
+            logger.info(f"Completed grading attempt {attempt + 1}/{num_runs}")
+        except Exception as e:
+            logger.error(f"Failed grading attempt {attempt + 1}: {e}")
+            continue
+    
+    if not grades_json:
+        raise ValueError("All grading attempts failed")
+    
+    # Parse and check initial consistency
+    try:
+        parsed_grades = [GradeAggregator._parse_final_grade(g) for g in grades_json if not g.startswith('{"error"')]
+        if len(parsed_grades) < 2:
+            logger.warning("Insufficient successful grades for consistency checking")
+            return parsed_grades[0] if parsed_grades else FinalGrade(
+                graded_criteria=[],
+                overall_feedback="All grading attempts failed",
+                final_score=0
+            )
+        
+        # Calculate statistics
+        stats = GradeAggregator.calculate_grade_statistics(parsed_grades)
+        
+        # Check if we need to retry for better consistency
+        needs_retry = False
+        for criterion, stat in stats.items():
+            if stat["range"] > 0 and stat["count"] > 1:
+                consistency_ratio = 1.0 - (stat["range"] / max(stat["max_score"] for g in parsed_grades for c in g.graded_criteria if c.criterion == criterion))
+                if consistency_ratio < consistency_threshold:
+                    needs_retry = True
+                    break
+        
+        # Retry if consistency is too low
+        if needs_retry and len(grades_json) < num_runs + max_retries:
+            logger.info("Low consistency detected, attempting additional grading runs")
+            for retry in range(max_retries):
+                try:
+                    grade_json = await run_single_grade()
+                    grades_json.append(grade_json)
+                    logger.info(f"Completed retry attempt {retry + 1}")
+                except Exception as e:
+                    logger.error(f"Retry attempt {retry + 1} failed: {e}")
+                    continue
+        
+        # Final aggregation
+        return GradeAggregator.aggregate_from_json(grades_json, method=method, consistency_threshold=consistency_threshold)
+        
+    except Exception as e:
+        logger.error(f"Failed to aggregate grades: {e}")
+        # Return the first valid grade as fallback
+        for grade_json in grades_json:
+            try:
+                return GradeAggregator._parse_final_grade(grade_json)
+            except:
+                continue
+        raise ValueError("No valid grades could be processed")
