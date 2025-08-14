@@ -34,6 +34,7 @@ class SafeCalculatorTool(AbstractTool):
         """
         try:
             # Parse the expression into an AST
+            expression = expression.strip()
             expr_ast = ast.parse(expression, mode='eval')
             result = self._eval(expr_ast.body)
             return f"The result of '{expression}' is {result}"
@@ -62,8 +63,6 @@ class SafeCalculatorTool(AbstractTool):
             else:
                 raise ValueError(f"Unsupported unary operator: {operator_type}")
 
-        elif isinstance(node, ast.Num):  # Python 3.8 and earlier
-            return node.n
 
         elif isinstance(node, ast.Constant):  # Python 3.8+
             if isinstance(node.value, (int, float)):
