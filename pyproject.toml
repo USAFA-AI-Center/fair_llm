@@ -123,7 +123,6 @@ dependencies = [
     "tzdata==2025.2",
     "urllib3==2.5.0",
     "uvicorn==0.34.3",
-    "uvloop==0.21.0",
     "watchfiles==1.1.0",
     "websocket-client==1.8.0",
     "websockets==15.0.1",
