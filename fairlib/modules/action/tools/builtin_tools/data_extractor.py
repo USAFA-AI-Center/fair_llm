@@ -54,6 +54,7 @@ class URLCleaner:
         # Fix common artifacts
         url = re.sub(r'/;$', '/', url)  # Remove /; at end
         url = re.sub(r';\s*$', '', url)  # Remove trailing semicolon with whitespace
+        url = re.sub(r',\s*$', '', url)  # Remove trailing comma with whitespace
         
         # URL decode if needed
         try:
@@ -253,11 +254,7 @@ Output a JSON object with:
         
         try:
             response = self.llm.chat([Message(role="system", content=prompt)])
-            # Clean response
-            if response.strip().startswith("```json"):
-                response = response.strip()[9:-3]
-            elif response.strip().startswith("```"):
-                response = response.strip()[3:-3]
+            response = _strip_code_fences(response)
             result = json.loads(response)
             return result
         except Exception as e:
@@ -291,11 +288,7 @@ Output a JSON object with:
         
         try:
             response = self.llm.chat([Message(role="system", content=prompt)])
-            # Clean response
-            if response.strip().startswith("```json"):
-                response = response.strip()[9:-3]
-            elif response.strip().startswith("```"):
-                response = response.strip()[3:-3]
+            response = _strip_code_fences(response)
             result = json.loads(response)
             return result
         except Exception as e:
@@ -333,17 +326,13 @@ Output a JSON object with:
         
         try:
             response = self.llm.chat([Message(role="system", content=prompt)])
-            # Clean response
-            if response.strip().startswith("```json"):
-                response = response.strip()[9:-3]
-            elif response.strip().startswith("```"):
-                response = response.strip()[3:-3]
+            response = _strip_code_fences(response)
             result = json.loads(response)
             return result
         except Exception as e:
             logger.error(f"Failed to construct form submission: {e}")
             return None
-
+        
 
 class HTMLDataParser:
     """Extracts structured data from HTML pages"""
@@ -378,7 +367,7 @@ class HTMLDataParser:
                         'extraction_time': datetime.now().isoformat()
                     },
                     extraction_method="html_table_parser",
-                    confidence_score=0.9
+                    confidence_score=0.9 # TODO:: make this dyanmic! curently just static assignment
                 )
                 extracted_data.append(extracted)
                 
@@ -405,7 +394,7 @@ class HTMLDataParser:
                     rows=[[t, d] for t, d in zip(terms, definitions)],
                     metadata={'list_type': 'dl'},
                     extraction_method="html_list_parser",
-                    confidence_score=0.8
+                    confidence_score=0.8 # TODO:: make this dyanmic! curently just static assignment
                 )
                 extracted_data.append(data)
         
@@ -560,13 +549,7 @@ Output JSON:
         
         try:
             response = self.llm.chat([Message(role="system", content=prompt)])
-            
-            # Clean response
-            if response.strip().startswith("```json"):
-                response = response.strip()[7:-3]
-            elif response.strip().startswith("```"):
-                response = response.strip()[3:-3]
-            
+            response = _strip_code_fences(response)
             data = json.loads(response)
             
             # Validate the response has required fields
@@ -868,6 +851,9 @@ class WebDataExtractor(AbstractTool):
                 
                 text = soup.get_text(separator=' ', strip=True)
                 
+                # TODO:: This section needs some refactoring or more testing. Test with a large text block and see
+                # what the llm actually pulls out
+
                 # Let LLM figure out what data to extract based on context
                 llm_data = self.llm_extractor.extract_from_text(
                     text[:5000],  # Increased limit for better context
@@ -1237,3 +1223,14 @@ If no actual data is found, return:
                 }
         
         return {}
+    
+#TODO:: this could be a common method as a lot of LLM outputs have these fences 
+def _strip_code_fences(text: str) -> str:
+    s = text.strip()
+    if s.startswith("```"):
+        # drop the first line (``` or ```json)
+        parts = s.split("\n", 1)
+        s = parts[1] if len(parts) > 1 else ""
+        if s.endswith("```"):
+            s = s[:-3]
+    return s.strip()
