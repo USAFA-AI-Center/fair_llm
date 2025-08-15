@@ -20,6 +20,7 @@ This tool is the key component that enables the `FactChecker` agent.
 """
 import logging
 from fairlib import AbstractTool, SimpleRetriever
+from fairlib.core.types import Document
 
 # Configure a logger for this specific module
 logger = logging.getLogger(__name__)
@@ -34,7 +35,7 @@ class KnowledgeBaseQueryTool(AbstractTool):
     # The description helps the agent's planner understand when to use this tool.
     description = "Queries course materials to verify claims or find information relevant to a topic."
     
-    def __init__(self, retriever: SimpleRetriever):
+    def __init__(self, retriever: SimpleRetriever): # TODO:: SHOULD THIS ACCEPT THE ABSTRACT CLASS CONTRACT? NOT THE SIMLE RETRIEVER?
         """
         Initializes the tool with a retriever instance. The retriever is the
         component that directly communicates with the vector store.
@@ -57,18 +58,24 @@ class KnowledgeBaseQueryTool(AbstractTool):
         """
         logger.info(f"Querying knowledge base for: '{tool_input}'")
         try:
-            # The retriever handles the process of embedding the query and
-            # performing the similarity search in the vector store.
             results = self.retriever.retrieve(query=tool_input, top_k=2)
-            
-            # If the search returns no documents, provide a clear, actionable message.
+
             if not results:
                 return "Observation: No relevant information was found in the knowledge base for this query."
-            
-            # Format the retrieved chunks into a clean, readable string for the LLM.
-            formatted_results = "\n---\n".join(results)
+
+            # Normalize results to strings for consistent formatting
+            normalized_chunks = []
+            for item in results:
+                if isinstance(item, str):
+                    normalized_chunks.append(item)
+                elif isinstance(item, Document):
+                    normalized_chunks.append(item.page_content or "")
+                else:
+                    normalized_chunks.append(str(item))
+
+            formatted_results = "\n---\n".join(normalized_chunks)
             return f"Observation: The following information was found:\n{formatted_results}"
+
         except Exception as e:
-            # Catch any unexpected errors during the retrieval process.
             logger.error(f"RAG retrieval error: {e}", exc_info=True)
             return "Error: Could not query the knowledge base due to an internal error."

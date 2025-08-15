@@ -102,8 +102,9 @@ import json
 
 # --- Step 1: Import from the new fairlib.utils.module and the central fairlib API ---
 from fairlib.utils.autograder_utils import (
-    DocumentLoader, setup_knowledge_base, create_agent, format_report, FinalGrade
+    setup_knowledge_base, create_agent, format_report, FinalGrade
 )
+from fairlib.utils.document_processor import DocumentProcessor
 from fairlib import (
     settings, OpenAIAdapter, HierarchicalAgentRunner, ManagerPlanner, SimpleRetriever,
     KnowledgeBaseQueryTool, GradeEssayFromRubricTool, WorkingMemory, SimpleAgent  
@@ -195,13 +196,14 @@ async def main(essays_dir, rubric_path, output_dir, materials_dir):
     output_path = Path(output_dir)
     output_path.mkdir(exist_ok=True)
 
-    rubric_content = DocumentLoader.load_file_content(Path(rubric_path))
+    doc_proc = DocumentProcessor() # TODO:: TEST AND ENSURE THIS IS WORKING WITH REMOVAL OF DOC LOADER IN AUTO_GRADER UTILS
+    rubric_content = doc_proc.process_file(str(Path(rubric_path)))
     if not rubric_content:
         logger.critical(f"Could not load rubric from '{rubric_path}'. Exiting.")
         return
 
     knowledge_base = setup_knowledge_base(materials_dir) if materials_dir else None
-    student_essays = DocumentLoader.load_directory(essays_dir)
+    student_essays = doc_proc.load_documents_from_folder(essays_dir)
 
     if not student_essays:
         logger.warning(f"No essays found in '{essays_dir}'. Exiting.")
