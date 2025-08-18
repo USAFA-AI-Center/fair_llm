@@ -1,14 +1,12 @@
-import asyncio
 import hashlib
 import json
 import threading
 import requests
 from abc import ABC, abstractmethod
 from datetime import datetime, timedelta
-from typing import List, Dict, Optional, Any, Union
+from typing import List, Dict, Optional, Any
 from enum import Enum
 import logging
-from urllib.parse import quote_plus
 from fairlib.core.prompts import DateContextMixin
 
 from fairlib.core.interfaces.tools import AbstractTool

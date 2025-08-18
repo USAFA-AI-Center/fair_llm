@@ -93,8 +93,9 @@ import json
 
 # --- Step 1: Import from the new fairlib.utils.module and the central fairlib API ---
 from fairlib.utils.autograder_utils import (
-    DocumentLoader, create_agent, format_report, FinalGrade
+    create_agent, format_report, FinalGrade
 )
+from fairlib.utils.document_processor import DocumentProcessor
 from fairlib import (
     settings, OpenAIAdapter, HierarchicalAgentRunner, ManagerPlanner,
     CodeExecutionTool, GradeCodeFromRubricTool, WorkingMemory, SimpleAgent
@@ -181,7 +182,8 @@ async def main(submissions_dir, rubric_path, output_dir, tests_path=None, run_te
     output_path = Path(output_dir)
     output_path.mkdir(exist_ok=True)
 
-    rubric_content = DocumentLoader.load_file_content(Path(rubric_path))
+    doc_proc = DocumentProcessor() # TODO:: TEST AND ENSURE THIS IS WORKING WITH REMOVAL OF DOC LOADER IN AUTO_GRADER UTILS
+    rubric_content = doc_proc.process_file(str(Path(rubric_path)))
     if not rubric_content:
         logger.critical(f"Could not load rubric from '{rubric_path}'. Exiting.")
         return
@@ -191,12 +193,12 @@ async def main(submissions_dir, rubric_path, output_dir, tests_path=None, run_te
         if not tests_path:
             logger.critical("--tests argument is required when running with execution. Exiting.")
             return
-        test_code_content = DocumentLoader.load_file_content(Path(tests_path))
+        test_code_content = doc_proc.process_file(str(Path(tests_path)))
         if not test_code_content:
             logger.critical(f"Could not load unit tests from '{tests_path}'. Exiting.")
             return
 
-    student_submissions = DocumentLoader.load_directory(submissions_dir)
+    student_submissions = doc_proc.load_documents_from_folder(submissions_dir)
     if not student_submissions:
         logger.warning(f"No submissions found in '{submissions_dir}'. Exiting.")
         return
