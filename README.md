@@ -133,6 +133,84 @@ The `demo_*.py` scripts are the best way to learn the framework's capabilities. 
   * `demo_multi_agent.py`: The most advanced demo. Learn how to orchestrate a team of specialized agents to solve a complex problem that's impossible for a single agent.
   * `demo_committee_of_agents_*.py`: Practical examples of the multi-agent architecture applied to autograding essays and code.
 
+## **🧾 NuExtract: Structured Data Extraction from Any File**
+
+The framework includes a lightweight utility to extract structured JSON from unstructured text or files using `numind/NuExtract-large`.
+
+### Supported formats
+- Documents: `.pdf`, `.docx`, `.pptx`, `.xlsx`, `.txt`, `.csv`, `.tsv`, `.sql`
+- Images: `.png`, `.jpg`, `.jpeg`, `.bmp`, `.gif`, `.tiff`, `.webp`
+
+All formats support OCR fallbacks to capture text inside embedded images (e.g., scanned PDFs, images in slides or spreadsheets).
+
+### System prerequisites for OCR
+- Install Tesseract OCR and Poppler (for PDF rasterization).
+
+Ubuntu/Debian:
+```bash
+sudo apt update
+sudo apt install -y tesseract-ocr poppler-utils
+```
+
+macOS (Homebrew):
+```bash
+brew install tesseract poppler
+```
+
+Python dependencies are included in `requirements.txt` (`pdfplumber`, `pdf2image`, `pytesseract`, `python-pptx`, etc.).
+
+### CLI usage
+Run the extractor without modifying your codebase:
+```bash
+python -m fair_llm.utils.nuextract --file /path/to/file.pdf --schema /path/to/schema.json
+```
+
+Provide raw text instead of a file:
+```bash
+python -m fair_llm.utils.nuextract --text "Some text to extract from" --schema '{"name": "", "date": ""}'
+```
+
+Add few-shot examples for better results (repeatable, supports `.jsonl`):
+```bash
+python -m fair_llm.utils.nuextract \
+  --file input.docx \
+  --schema schema.json \
+  --example ex1.json \
+  --example ex2.jsonl
+```
+
+Include user-provided context or disable OCR:
+```bash
+python -m fair_llm.utils.nuextract --file input.xlsx --schema schema.json \
+  --user-context "Project: Apollo; Locale: en-US" --output extracted.json
+
+python -m fair_llm.utils.nuextract --file input.pptx --schema schema.json --disable-ocr
+```
+
+### Python API
+Use directly from Python for tighter integration:
+```python
+from fair_llm.utils.nuextract import extract, extract_from_file
+
+# From text
+result = extract(
+    text="Invoice #123, Total: $45.67",
+    schema={"invoice_number": "", "total": ""},
+    examples=[{"invoice_number": "42", "total": "$10.00"}],
+    user_context="Currency: USD",
+)
+
+# From file with OCR fallback
+result2 = extract_from_file(
+    file_path="/path/to/invoice.pdf",
+    schema={"invoice_number": "", "total": ""},
+    user_context="Currency: USD",
+    ocr_fallback=True,
+)
+```
+
+By default the model `numind/NuExtract-large` is used, but it can be changed with `--model` or `model_name`.
+
 ## **📚 Learn with Our Developer's Guide**
 
 Our comprehensive developer's guide, **"A Guide to the FAIR Agentic Framework.docx"**, is written for developers of all skill levels—from newcomers to experienced AI engineers. Whether you're building your first chatbot with a tool or architecting a complex network of distributed agents, this guide will give you the principles and practical techniques you need.
