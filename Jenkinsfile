@@ -50,6 +50,7 @@ pipeline {
         sh ''' bash -c "
         source ${VENV}/bin/activate
         pip install pytest
+        pip install pytest-asyncio
         mkdir test_results
         pytest --junitxml=test_results/test-results.xml
         echo 'Finished Unit Tests'"
