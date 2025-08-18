@@ -1,69 +1,61 @@
 pipeline {
-    agent any 
-    
-    environment {
-    VENV = 'venv'
-    }
+  agent any
 
-    stages {
-            
-        stage('Checkout') {
-            steps {
-                // Jenkins automatically checks out the repository it's monitoring
-                checkout scm
-            }
-        }
-        stage('Setup Virtual Environment') {
-            steps {
-                sh ''' bash -c "
-                python3 -m venv ${VENV}
-                source ${VENV}/bin/activate
-                pip install --upgrade pip setuptools wheel
-                "
-                '''
-      }
-    }
-
-    stage('Install Dependencies') {
-      steps {
-        sh ''' bash -c "
-                source ${VENV}/bin/activate
-                ls .
-                pip install .
-                "
-            '''
-      }
-    }
-
-    stage('Build') {
-      steps {
-        sh ''' bash -c "
-        source ${VENV}/bin/activate
-        python3 -m compileall -q fairlib/"
-        '''
-        stash(name: 'compiled-results', includes: 'fairlib/**/*.pyc*')
-      }
-    }
-
-    stage('Run Unit Tests') {
-      steps {
-        sh ''' bash -c "
-        source ${VENV}/bin/activate
-        pip install pytest
-        pip install pytest-asyncio
-        mkdir test_results
-        pytest --junitxml=test_results/test-results.xml
-        echo 'Finished Unit Tests'"
-        '''
-      }
-    }
-
-
+  options {
+    timestamps()
+    ansiColor('xterm')
+    skipDefaultCheckout(true)
   }
+
+  environment {
+    PYTHON = 'python3'
+  }
+
+  stages {
+    stage('Checkout') {
+      steps {
+        checkout scm
+      }
+    }
+
+    stage('Set up Python with uv') {
+      steps {
+        sh '''
+          set -euxo pipefail
+          ${PYTHON} -V
+          # Install uv if not present
+          if ! command -v uv >/dev/null 2>&1; then
+            ${PYTHON} -m pip install --upgrade pip
+            ${PYTHON} -m pip install uv
+          fi
+          uv --version
+          # Create and sync environment from lockfile
+          uv sync --frozen
+        '''
+      }
+    }
+
+    stage('Test') {
+      steps {
+        sh '''
+          set -euxo pipefail
+          mkdir -p reports
+          # Use uv to run pytest inside the managed environment
+          uv run pytest -q --maxfail=1 --disable-warnings --junitxml=reports/junit.xml
+        '''
+      }
       post {
         always {
-            // Path matches your JUnit XML result files
-            junit 'test_results/*.xml'
+          junit 'reports/junit.xml'
+          archiveArtifacts artifacts: 'reports/**', onlyIfSuccessful: false
         }
+      }
     }
+  }
+
+  post {
+    always {
+      cleanWs()
+    }
+  }
 }
