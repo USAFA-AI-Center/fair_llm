@@ -9,7 +9,6 @@ pipeline {
 
   environment {
     PYTHON = 'python3'
-    VENV = '.venv'
   }
 
   stages {
@@ -19,15 +18,19 @@ pipeline {
       }
     }
 
-    stage('Set up Python') {
+    stage('Set up Python with uv') {
       steps {
         sh '''
           set -euxo pipefail
           ${PYTHON} -V
-          ${PYTHON} -m venv ${VENV}
-          . ${VENV}/bin/activate
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
+          # Install uv if not present
+          if ! command -v uv >/dev/null 2>&1; then
+            ${PYTHON} -m pip install --upgrade pip
+            ${PYTHON} -m pip install uv
+          fi
+          uv --version
+          # Create and sync environment from lockfile
+          uv sync --frozen
         '''
       }
     }
@@ -36,9 +39,9 @@ pipeline {
       steps {
         sh '''
           set -euxo pipefail
-          . ${VENV}/bin/activate
           mkdir -p reports
-          pytest -q --maxfail=1 --disable-warnings --junitxml=reports/junit.xml
+          # Use uv to run pytest inside the managed environment
+          uv run pytest -q --maxfail=1 --disable-warnings --junitxml=reports/junit.xml
         '''
       }
       post {
