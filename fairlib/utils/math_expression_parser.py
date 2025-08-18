@@ -1,4 +1,4 @@
-# fairlib.utils.math_expression_parser.py
+# utils/math_expression_parser.py
 
 import re
 
