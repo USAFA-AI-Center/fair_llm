@@ -4,6 +4,7 @@ import pickle
 import types
 import numpy as np
 import pytest
+import importlib, sys, types
 
 import fairlib.modules.memory.vector_faiss as vf_mod
 
@@ -102,7 +103,7 @@ def _index_cpu_to_gpu(resources, device, index_obj):
     return index_obj
 
 
-def _install_fake_faiss(monkeypatch):
+def _install_fake_faiss():
     fake = types.SimpleNamespace(
         IndexFlatIP=_FakeIndexFlatIP,
         IndexIDMap=_FakeIndexIDMap,
@@ -113,8 +114,9 @@ def _install_fake_faiss(monkeypatch):
         index_cpu_to_gpu=_index_cpu_to_gpu,
         omp_set_num_threads=lambda n: None,
     )
-    monkeypatch.setattr(vf_mod, "faiss", fake, raising=True)
-    monkeypatch.setattr(vf_mod, "_FAISS_AVAILABLE", True, raising=True)
+    sys.modules["faiss"] = fake
+    importlib.reload(vf_mod)
+
 
 
 def _install_no_torch(monkeypatch):
@@ -143,7 +145,7 @@ def test_importerror_when_faiss_missing(monkeypatch):
 
 
 def test_add_and_search_cpu_basic(tmp_path, monkeypatch):
-    _install_fake_faiss(monkeypatch)
+    _install_fake_faiss()
     _install_no_torch(monkeypatch)
     _patch_document(monkeypatch)
 
@@ -168,7 +170,7 @@ def test_add_and_search_cpu_basic(tmp_path, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_async_search(tmp_path, monkeypatch):
-    _install_fake_faiss(monkeypatch)
+    _install_fake_faiss()
     _install_no_torch(monkeypatch)
     _patch_document(monkeypatch)
 
@@ -182,7 +184,7 @@ async def test_async_search(tmp_path, monkeypatch):
 
 
 def test_search_edge_cases(tmp_path, monkeypatch):
-    _install_fake_faiss(monkeypatch)
+    _install_fake_faiss()
     _install_no_torch(monkeypatch)
     _patch_document(monkeypatch)
 
@@ -197,7 +199,7 @@ def test_search_edge_cases(tmp_path, monkeypatch):
 
 
 def test_dimension_mismatch_raises(tmp_path, monkeypatch):
-    _install_fake_faiss(monkeypatch)
+    _install_fake_faiss()
     _install_no_torch(monkeypatch)
     _patch_document(monkeypatch)
 
@@ -215,7 +217,7 @@ def test_dimension_mismatch_raises(tmp_path, monkeypatch):
 
 
 def test_persist_and_load_roundtrip(tmp_path, monkeypatch):
-    _install_fake_faiss(monkeypatch)
+    _install_fake_faiss()
     _install_no_torch(monkeypatch)
     _patch_document(monkeypatch)
 
@@ -242,7 +244,7 @@ def test_persist_and_load_roundtrip(tmp_path, monkeypatch):
 
 
 def test_gpu_path_when_available(tmp_path, monkeypatch):
-    _install_fake_faiss(monkeypatch)
+    _install_fake_faiss()
     _install_torch_cuda_available(monkeypatch, available=True)
     _patch_document(monkeypatch)
 
@@ -260,7 +262,7 @@ def test_gpu_path_when_available(tmp_path, monkeypatch):
 
 
 def test_gpu_not_available_disables_gpu(tmp_path, monkeypatch):
-    _install_fake_faiss(monkeypatch)
+    _install_fake_faiss()
     _install_torch_cuda_available(monkeypatch, available=False)
     _patch_document(monkeypatch)
 
