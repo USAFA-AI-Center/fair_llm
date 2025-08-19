@@ -3,7 +3,7 @@ import json
 import tempfile
 import torch
 
-from utils import nuextract
+from fairlib.utils import nuextract
 
 
 class FakeTokenizer:

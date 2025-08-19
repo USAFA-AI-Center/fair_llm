@@ -15,7 +15,7 @@ from unittest.mock import Mock, patch, MagicMock
 from typing import List, Dict
 
 # Import the modules to test
-from utils.autograder_utils import (
+from fairlib.utils.autograder_utils import (
     DocumentLoader,
     setup_knowledge_base,
     create_agent,
@@ -76,7 +76,7 @@ class TestDocumentLoader:
         finally:
             os.unlink(temp_path)
     
-    @patch('utils.autograder_utils.pypdf')
+    @patch('fairlib.utils.autograder_utils.pypdf')
     def test_load_file_content_pdf(self, mock_pypdf):
         """Test loading a PDF file."""
         mock_reader = Mock()
@@ -98,7 +98,7 @@ class TestDocumentLoader:
         finally:
             os.unlink(temp_path)
     
-    @patch('utils.autograder_utils.docx')
+    @patch('fairlib.utils.autograder_utils.docx')
     def test_load_file_content_docx(self, mock_docx):
         """Test loading a DOCX file."""
         mock_doc = Mock()
@@ -493,7 +493,7 @@ class TestDeterminism:
         set_global_seed(42)
         set_global_seed(None)
     
-    @patch('utils.autograder_utils.torch')
+    @patch('fairlib.utils.autograder_utils.torch')
     def test_set_global_seed_with_torch(self, mock_torch):
         """Test setting global seed with PyTorch available."""
         mock_torch.cuda.is_available.return_value = True
