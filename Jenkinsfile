@@ -20,6 +20,7 @@ pipeline {
     stage('Set up Python with uv') {
       steps {
         sh '''
+          #!/bin/bash
           set -euxo pipefail
           ${PYTHON} -V
           # Install uv if not present
@@ -37,6 +38,7 @@ pipeline {
     stage('Test') {
       steps {
         sh '''
+          #!/bin/bash
           set -euxo pipefail
           mkdir -p reports
           # Use uv to run pytest inside the managed environment
