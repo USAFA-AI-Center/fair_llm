@@ -20,12 +20,15 @@ pipeline {
     stage('Set up Python with uv') {
       steps {
         sh '''
-          set -eu
+          set -euxo pipefail
+          export HOME="${HOME:-/var/jenkins_home}"
+          # Add (don't clobber) PATH entries for uv and cargo
+          export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+
           ${PYTHON} -V
           # Install uv if not present
           if ! command -v uv >/dev/null 2>&1; then
             curl -LsSf https://astral.sh/uv/install.sh | sh
-            export PATH="$HOME/.cargo/bin:$PATH"
           fi
           uv --version
           # Create and sync environment from lockfile
@@ -37,9 +40,10 @@ pipeline {
     stage('Test') {
       steps {
         sh '''
-          set -eu
-          # Ensure uv is in PATH
-          export PATH="$HOME/.cargo/bin:$PATH"
+          set -euxo pipefail
+          export HOME="${HOME:-/var/jenkins_home}"
+          # Ensure uv is in PATH (both .local/bin and .cargo/bin)
+          export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
           mkdir -p reports
           # Use uv to run pytest inside the managed environment
           uv run pytest -q --maxfail=1 --disable-warnings --junitxml=reports/junit.xml
