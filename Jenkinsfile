@@ -24,8 +24,8 @@ pipeline {
           ${PYTHON} -V
           # Install uv if not present
           if ! command -v uv >/dev/null 2>&1; then
-            ${PYTHON} -m pip install --upgrade pip
-            ${PYTHON} -m pip install uv
+            curl -LsSf https://astral.sh/uv/install.sh | sh
+            export PATH="$HOME/.cargo/bin:$PATH"
           fi
           uv --version
           # Create and sync environment from lockfile
@@ -38,6 +38,8 @@ pipeline {
       steps {
         sh '''
           set -eu
+          # Ensure uv is in PATH
+          export PATH="$HOME/.cargo/bin:$PATH"
           mkdir -p reports
           # Use uv to run pytest inside the managed environment
           uv run pytest -q --maxfail=1 --disable-warnings --junitxml=reports/junit.xml
