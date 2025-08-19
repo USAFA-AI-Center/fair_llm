@@ -33,6 +33,8 @@ pipeline {
           uv --version
           # Create and sync environment from lockfile
           uv sync --frozen
+          # Install the package in development mode to fix import issues
+          uv run pip install -e .
         '''
       }
     }
