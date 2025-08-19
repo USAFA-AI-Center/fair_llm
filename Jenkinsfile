@@ -20,8 +20,7 @@ pipeline {
     stage('Set up Python with uv') {
       steps {
         sh '''
-          #!/bin/bash
-          set -euxo pipefail
+          set -eu
           ${PYTHON} -V
           # Install uv if not present
           if ! command -v uv >/dev/null 2>&1; then
@@ -38,8 +37,7 @@ pipeline {
     stage('Test') {
       steps {
         sh '''
-          #!/bin/bash
-          set -euxo pipefail
+          set -eu
           mkdir -p reports
           # Use uv to run pytest inside the managed environment
           uv run pytest -q --maxfail=1 --disable-warnings --junitxml=reports/junit.xml
