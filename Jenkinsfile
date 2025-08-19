@@ -1,68 +1,69 @@
 pipeline {
-  agent any
+    agent any 
+    
+    environment {
+    VENV = 'venv'
+    }
 
-  options {
-    timestamps()
-    skipDefaultCheckout(true)
-  }
-
-  environment {
-    PYTHON = 'python3'
-  }
-
-  stages {
-    stage('Checkout') {
-      steps {
-        checkout scm
+    stages {
+            
+        stage('Checkout') {
+            steps {
+                // Jenkins automatically checks out the repository it's monitoring
+                checkout scm
+            }
+        }
+        stage('Setup Virtual Environment') {
+            steps {
+                sh ''' bash -c "
+                python3 -m venv ${VENV}
+                source ${VENV}/bin/activate
+                pip install --upgrade pip setuptools wheel
+                "
+                '''
       }
     }
 
-    stage('Set up Python with uv') {
+    stage('Install Dependencies') {
       steps {
-        sh '''
-          set -euxo pipefail
-          export HOME="${HOME:-/var/jenkins_home}"
-          # Add (don't clobber) PATH entries for uv and cargo
-          export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+        sh ''' bash -c "
+                source ${VENV}/bin/activate
+                ls .
+                pip install .
+                "
+            '''
+      }
+    }
 
-          ${PYTHON} -V
-          # Install uv if not present
-          if ! command -v uv >/dev/null 2>&1; then
-            curl -LsSf https://astral.sh/uv/install.sh | sh
-          fi
-          uv --version
-          # Create and sync environment from lockfile
-          uv sync --frozen
-          # Install the package in development mode to fix import issues
-          uv run pip install -e .
+    stage('Build') {
+      steps {
+        sh ''' bash -c "
+        source ${VENV}/bin/activate
+        python3 -m compileall -q fairlib/"
+        '''
+        stash(name: 'compiled-results', includes: 'fairlib/**/*.pyc*')
+      }
+    }
+
+    stage('Run Unit Tests') {
+      steps {
+        sh ''' bash -c "
+        source ${VENV}/bin/activate
+        pip install pytest
+        pip install pytest-asyncio
+        mkdir test_results
+        pytest --junitxml=test_results/test-results.xml
+        echo 'Finished Unit Tests'"
         '''
       }
     }
 
-    stage('Test') {
-      steps {
-        sh '''
-          set -euxo pipefail
-          export HOME="${HOME:-/var/jenkins_home}"
-          # Ensure uv is in PATH (both .local/bin and .cargo/bin)
-          export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
-          mkdir -p reports
-          # Use uv to run pytest inside the managed environment
-          uv run pytest -q --maxfail=1 --disable-warnings --junitxml=reports/junit.xml
-        '''
-      }
+
+  }
       post {
         always {
-          junit 'reports/junit.xml'
-          archiveArtifacts artifacts: 'reports/**', onlyIfSuccessful: false
+            // Path matches your JUnit XML result files
+            junit 'test_results/*.xml'
         }
-      }
     }
-  }
-
-  post {
-    always {
-      cleanWs()
-    }
-  }
 }
