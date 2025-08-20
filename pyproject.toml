@@ -1,5 +1,11 @@
 [project]
 name = "fair-llm"
+authors = [
+    {name="Ryan R", email="rrabinow@uccs.edu"},
+    {name="Austin W", email="austin.w@ardentinc.com"},
+    {name="Eli G", email="elijah.g@ardentinc.com"},
+    {name=" Chad M", email="Chad.Mello@afacademy.af.edu"}
+]
 version = "0.1.0"
 requires-python = ">=3.11"
 dependencies = [
@@ -151,3 +157,6 @@ fairlib = [
     "utils/**/*.py",
 ]
 "*" = ["*.yml", "*.yaml", "*.json"]
+
+[project.urls]
+Homepage = "https://github.com/USAFA-AI-Center"
