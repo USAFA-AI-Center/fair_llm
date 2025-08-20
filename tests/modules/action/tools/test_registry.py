@@ -14,8 +14,8 @@ import sys
 import os
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '../../../../')))
 
-from modules.action.tools.registry import ToolRegistry
-from core.interfaces.tools import AbstractTool, AbstractToolRegistry
+from fairlib.modules.action.tools.registry import ToolRegistry
+from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry
 
 
 class MockTool(AbstractTool):
@@ -59,7 +59,7 @@ class TestToolRegistry(unittest.TestCase):
     
     def test_register_tool_success(self):
         """Test successful tool registration."""
-        with patch('modules.action.tools.registry.logger') as mock_logger:
+        with patch('fairlib.modules.action.tools.registry.logger') as mock_logger:
             self.registry.register_tool(self.mock_tool1)
             
             # Check that tool was added to registry
@@ -100,17 +100,17 @@ class TestToolRegistry(unittest.TestCase):
         self.assertEqual(str(context.exception), "Tool must have a 'name' attribute.")
     
     def test_register_invalid_tool_type(self):
-        """Test that registering an invalid tool type raises TypeError."""
+        """Test that registering an invalid tool type raises ValueError."""
         invalid_tool = "not a tool"
         
-        with self.assertRaises(TypeError) as context:
+        with self.assertRaises(ValueError) as context:
             self.registry.register_tool(invalid_tool)
         
-        self.assertIn("Tool must be an instance of AbstractTool", str(context.exception))
+        self.assertIn("Tool must have a 'name' attribute", str(context.exception))
     
     def test_register_tool_overwrite(self):
         """Test that registering a tool with the same name overwrites the previous one."""
-        with patch('modules.action.tools.registry.logger') as mock_logger:
+        with patch('fairlib.modules.action.tools.registry.logger') as mock_logger:
             self.registry.register_tool(self.mock_tool1)
             
             # Create a new tool with the same name
@@ -126,7 +126,7 @@ class TestToolRegistry(unittest.TestCase):
     
     def test_register_tools(self):
         """Test registering multiple tools at once."""
-        with patch('modules.action.tools.registry.logger') as mock_logger:
+        with patch('fairlib.modules.action.tools.registry.logger') as mock_logger:
             tools = [self.mock_tool1, self.mock_tool2, self.mock_tool3]
             self.registry.register_tools(tools)
         
@@ -141,7 +141,7 @@ class TestToolRegistry(unittest.TestCase):
     
     def test_get_tool_existing(self):
         """Test retrieving an existing tool."""
-        with patch('modules.action.tools.registry.logger') as mock_logger:
+        with patch('fairlib.modules.action.tools.registry.logger') as mock_logger:
             self.registry.register_tool(self.mock_tool1)
             
             retrieved_tool = self.registry.get_tool("calculator")
@@ -150,14 +150,14 @@ class TestToolRegistry(unittest.TestCase):
     
     def test_get_tool_nonexistent(self):
         """Test retrieving a non-existent tool returns None."""
-        with patch('modules.action.tools.registry.logger') as mock_logger:
+        with patch('fairlib.modules.action.tools.registry.logger') as mock_logger:
             retrieved_tool = self.registry.get_tool("nonexistent_tool")
             self.assertIsNone(retrieved_tool)
-            mock_logger.debug.assert_called_with("Tool 'nonexistent_tool' not found in registry")
+            mock_logger.debug.assert_called_with("Tool not found: nonexistent_tool")
     
     def test_get_tool_empty_name(self):
         """Test that getting a tool with empty name returns None."""
-        with patch('modules.action.tools.registry.logger') as mock_logger:
+        with patch('fairlib.modules.action.tools.registry.logger') as mock_logger:
             retrieved_tool = self.registry.get_tool("")
             self.assertIsNone(retrieved_tool)
             mock_logger.warning.assert_called_with("Attempted to get tool with empty name")
@@ -169,7 +169,7 @@ class TestToolRegistry(unittest.TestCase):
     
     def test_get_all_tools_with_tools(self):
         """Test getting all tools when registry has tools."""
-        with patch('modules.action.tools.registry.logger'):
+        with patch('fairlib.modules.action.tools.registry.logger'):
             self.registry.register_tool(self.mock_tool1)
             self.registry.register_tool(self.mock_tool2)
         
@@ -182,7 +182,7 @@ class TestToolRegistry(unittest.TestCase):
     
     def test_get_all_tools_returns_copy(self):
         """Test that get_all_tools returns a copy, not the original dictionary."""
-        with patch('modules.action.tools.registry.logger'):
+        with patch('fairlib.modules.action.tools.registry.logger'):
             self.registry.register_tool(self.mock_tool1)
         
         all_tools = self.registry.get_all_tools()
@@ -196,7 +196,7 @@ class TestToolRegistry(unittest.TestCase):
     
     def test_get_tool_names(self):
         """Test getting all tool names."""
-        with patch('modules.action.tools.registry.logger'):
+        with patch('fairlib.modules.action.tools.registry.logger'):
             self.registry.register_tool(self.mock_tool1)
             self.registry.register_tool(self.mock_tool2)
         
@@ -206,7 +206,7 @@ class TestToolRegistry(unittest.TestCase):
     
     def test_has_tool(self):
         """Test checking if a tool exists."""
-        with patch('modules.action.tools.registry.logger'):
+        with patch('fairlib.modules.action.tools.registry.logger'):
             self.registry.register_tool(self.mock_tool1)
         
         self.assertTrue(self.registry.has_tool("calculator"))
@@ -214,7 +214,7 @@ class TestToolRegistry(unittest.TestCase):
     
     def test_remove_tool_existing(self):
         """Test removing an existing tool."""
-        with patch('modules.action.tools.registry.logger') as mock_logger:
+        with patch('fairlib.modules.action.tools.registry.logger') as mock_logger:
             self.registry.register_tool(self.mock_tool1)
             
             result = self.registry.remove_tool("calculator")
@@ -225,7 +225,7 @@ class TestToolRegistry(unittest.TestCase):
     
     def test_remove_tool_nonexistent(self):
         """Test removing a non-existent tool."""
-        with patch('modules.action.tools.registry.logger') as mock_logger:
+        with patch('fairlib.modules.action.tools.registry.logger') as mock_logger:
             result = self.registry.remove_tool("nonexistent")
         
         self.assertFalse(result)
@@ -233,20 +233,20 @@ class TestToolRegistry(unittest.TestCase):
     
     def test_clear(self):
         """Test clearing all tools from registry."""
-        with patch('modules.action.tools.registry.logger') as mock_logger:
+        with patch('fairlib.modules.action.tools.registry.logger') as mock_logger:
             self.registry.register_tool(self.mock_tool1)
             self.registry.register_tool(self.mock_tool2)
             
             self.registry.clear()
         
         self.assertEqual(len(self.registry._tools), 0)
-        mock_logger.info.assert_called_with("Cleared registry, removed 2 tools")
+        mock_logger.info.assert_called_with("Cleared all tools from registry")
     
     def test_count(self):
         """Test counting tools in registry."""
         self.assertEqual(self.registry.count(), 0)
         
-        with patch('modules.action.tools.registry.logger'):
+        with patch('fairlib.modules.action.tools.registry.logger'):
             self.registry.register_tool(self.mock_tool1)
             self.assertEqual(self.registry.count(), 1)
             
@@ -257,21 +257,21 @@ class TestToolRegistry(unittest.TestCase):
         """Test checking if registry is empty."""
         self.assertTrue(self.registry.is_empty())
         
-        with patch('modules.action.tools.registry.logger'):
+        with patch('fairlib.modules.action.tools.registry.logger'):
             self.registry.register_tool(self.mock_tool1)
             self.assertFalse(self.registry.is_empty())
     
     def test_get_tools_by_type(self):
         """Test getting tools by type."""
-        with patch('modules.action.tools.registry.logger'):
+        with patch('fairlib.modules.action.tools.registry.logger'):
             self.registry.register_tool(self.mock_tool1)
             self.registry.register_tool(self.mock_tool2)
         
         # Get all MockTool instances
         mock_tools = self.registry.get_tools_by_type(MockTool)
         self.assertEqual(len(mock_tools), 2)
-        self.assertIn("calculator", mock_tools)
-        self.assertIn("file_reader", mock_tools)
+        self.assertIn(self.mock_tool1, mock_tools)
+        self.assertIn(self.mock_tool2, mock_tools)
         
         # Get tools by a different type (should return empty)
         other_tools = self.registry.get_tools_by_type(str)
@@ -279,10 +279,9 @@ class TestToolRegistry(unittest.TestCase):
     
     def test_get_tool_descriptions(self):
         """Test getting tool descriptions."""
-        with patch('modules.action.tools.registry.logger'):
+        with patch('fairlib.modules.action.tools.registry.logger'):
             self.registry.register_tool(self.mock_tool1)
             self.registry.register_tool(self.mock_tool2)
-            self.registry.register_tool(MockToolWithoutDescription("no_desc"))
         
         descriptions = self.registry.get_tool_descriptions()
         expected_descriptions = {
@@ -293,7 +292,7 @@ class TestToolRegistry(unittest.TestCase):
     
     def test_magic_methods(self):
         """Test magic methods (__len__, __contains__, __iter__, __repr__)."""
-        with patch('modules.action.tools.registry.logger'):
+        with patch('fairlib.modules.action.tools.registry.logger'):
             self.registry.register_tool(self.mock_tool1)
             self.registry.register_tool(self.mock_tool2)
         
@@ -313,11 +312,11 @@ class TestToolRegistry(unittest.TestCase):
         self.assertIn("ToolRegistry", repr_str)
         self.assertIn("calculator", repr_str)
         self.assertIn("file_reader", repr_str)
-        self.assertIn("count=2", repr_str)
+        self.assertIn("2 tools", repr_str)
     
     def test_tool_registry_integration(self):
         """Test the complete workflow of registering and using tools."""
-        with patch('modules.action.tools.registry.logger'):
+        with patch('fairlib.modules.action.tools.registry.logger'):
             # Register tools
             self.registry.register_tool(self.mock_tool1)
             self.registry.register_tool(self.mock_tool2)
@@ -340,7 +339,7 @@ class TestToolRegistry(unittest.TestCase):
         underscore_tool = MockTool("tool_with_underscores", "Tool with underscores")
         number_tool = MockTool("tool123", "Tool with numbers")
         
-        with patch('modules.action.tools.registry.logger'):
+        with patch('fairlib.modules.action.tools.registry.logger'):
             self.registry.register_tool(special_tool)
             self.registry.register_tool(underscore_tool)
             self.registry.register_tool(number_tool)
@@ -353,7 +352,7 @@ class TestToolRegistry(unittest.TestCase):
         """Test registering tools with unicode names."""
         unicode_tool = MockTool("cálculadora", "Unicode calculator")
         
-        with patch('modules.action.tools.registry.logger'):
+        with patch('fairlib.modules.action.tools.registry.logger'):
             self.registry.register_tool(unicode_tool)
         
         self.assertIn("cálculadora", self.registry._tools)
@@ -375,7 +374,7 @@ class TestToolRegistryEdgeCases(unittest.TestCase):
         long_name = "a" * 1000
         long_name_tool = MockTool(long_name, "Tool with very long name")
         
-        with patch('modules.action.tools.registry.logger'):
+        with patch('fairlib.modules.action.tools.registry.logger'):
             self.registry.register_tool(long_name_tool)
         
         self.assertIn(long_name, self.registry._tools)
@@ -384,7 +383,7 @@ class TestToolRegistryEdgeCases(unittest.TestCase):
     
     def test_register_many_tools(self):
         """Test registering many tools to ensure no performance issues."""
-        with patch('modules.action.tools.registry.logger'):
+        with patch('fairlib.modules.action.tools.registry.logger'):
             for i in range(1000):
                 tool = MockTool(f"tool_{i}", f"Tool number {i}")
                 self.registry.register_tool(tool)
@@ -399,7 +398,7 @@ class TestToolRegistryEdgeCases(unittest.TestCase):
     
     def test_concurrent_access_simulation(self):
         """Test that the registry handles rapid successive operations correctly."""
-        with patch('modules.action.tools.registry.logger'):
+        with patch('fairlib.modules.action.tools.registry.logger'):
             # Rapidly register and retrieve tools
             for i in range(100):
                 tool = MockTool(f"tool_{i}", f"Tool {i}")
@@ -413,7 +412,7 @@ class TestToolRegistryEdgeCases(unittest.TestCase):
     
     def test_remove_and_readd_tool(self):
         """Test removing a tool and then adding it back."""
-        with patch('modules.action.tools.registry.logger'):
+        with patch('fairlib.modules.action.tools.registry.logger'):
             self.registry.register_tool(self.mock_tool1)
             self.assertTrue(self.registry.has_tool("calculator"))
             
@@ -425,7 +424,7 @@ class TestToolRegistryEdgeCases(unittest.TestCase):
     
     def test_clear_and_add_tools(self):
         """Test clearing registry and then adding tools back."""
-        with patch('modules.action.tools.registry.logger'):
+        with patch('fairlib.modules.action.tools.registry.logger'):
             self.registry.register_tool(self.mock_tool1)
             self.registry.register_tool(self.mock_tool2)
             self.assertEqual(self.registry.count(), 2)

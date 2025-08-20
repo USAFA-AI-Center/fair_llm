@@ -2,7 +2,7 @@
 
 import yaml
 from pathlib import Path
-from core.config_schemas import AppSettings
+from fairlib.core.config_schemas import AppSettings
 
 def load_settings() -> AppSettings:
     """

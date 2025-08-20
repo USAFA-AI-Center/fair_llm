@@ -1,6 +1,6 @@
 import abc
 from typing import List, Union, Tuple
-from core.message import Message, Thought, Action, FinalAnswer
+from fairlib.core.message import Message, Thought, Action, FinalAnswer
 
 class AbstractPlanner(abc.ABC):
     """

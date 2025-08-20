@@ -21,10 +21,42 @@ of the application's architecture.
 from abc import ABC, abstractmethod
 from typing import List, Dict, Any, Optional
 import copy
+from dataclasses import dataclass
 
-from core.base_agent import BaseAgent
-from core.message import Message
-from core.interfaces.tools import AbstractTool, AbstractToolRegistry
+from fairlib.core.base_agent import BaseAgent
+from fairlib.core.message import Message
+from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry
+from datetime import datetime
+
+# --- AgentCapability Class ---
+
+@dataclass
+class AgentCapability:
+    """Defines the capabilities and limitations of an agent."""
+    name: str
+    primary_function: str
+    capabilities: List[str]
+    limitations: List[str]
+    input_format: str
+    output_format: str
+    example_tasks: List[str]
+    delegation_keywords: List[str]
+    tools: List[str]
+
+# --- DateContextMixin Class ---
+
+class DateContextMixin:
+    """Provides current date and time context for prompts."""
+    
+    def get_current_date_context(self) -> str:
+        """
+        Returns the current date and time context.
+        
+        Returns:
+            A string containing current date and time information.
+        """
+        now = datetime.now()
+        return f"Current date: {now.strftime('%Y-%m-%d')}, Current time: {now.strftime('%H:%M:%S')}"
 
 # --- Foundational PromptItem Class ---
 
