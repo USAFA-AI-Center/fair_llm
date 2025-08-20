@@ -1,8 +1,8 @@
-# fairlib.core.interfaces/executor.py
+# core/interfaces/executor.py
 
 from abc import ABC, abstractmethod
 from typing import Any
-from fairlib.core.interfaces.tools import AbstractToolRegistry
+from core.interfaces.tools import AbstractToolRegistry
 
 """
 This module defines the abstract interface for a tool-executing component.

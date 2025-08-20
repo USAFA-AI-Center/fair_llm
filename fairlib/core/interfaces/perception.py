@@ -1,4 +1,4 @@
-# fairlib.core.interfaces/perception.py
+# core/interfaces/perception.py
 """
 This module defines the abstract interface for an agent's Perception system.
 

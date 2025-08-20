@@ -1,4 +1,4 @@
-# fairlib.core.interfaces/security.py
+# core/interfaces/security.py
 """
 This module defines the abstract interface for a Security Manager.
 

@@ -1,4 +1,4 @@
-# fairlib.core.interfaces/llm.py
+# core/interfaces/llm.py
 """
 This module defines the abstract interfaces for language models.
 

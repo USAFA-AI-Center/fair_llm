@@ -1,4 +1,4 @@
-# fairlib.core.message.py
+# core/message.py
 """
 ================================================================================
                         Core Data Structures Module
@@ -7,7 +7,7 @@
 **Purpose:**
 This module contains the fundamental data structures that represent the flow of
 information and the internal state of an agent within the FAIR-LLM framework.
-These classes are used consistently across all fairlib.modules.to ensure a common,
+These classes are used consistently across all modules to ensure a common,
 predictable language for communication and reasoning.
 
 **Key Components:**
@@ -23,7 +23,7 @@ predictable language for communication and reasoning.
     -   These classes represent the distinct stages of the "Reason-Act" cognitive
         cycle.
     -   They are internal data structures primarily created and used by the
-        `Planner` and `SimpleAgent` fairlib.modules.to manage the agent's step-by-step
+        `Planner` and `SimpleAgent` modules to manage the agent's step-by-step
         reasoning process. They provide a structured way to handle the agent's
         internal monologue and decisions before a final `Message` is produced.
 """
@@ -38,7 +38,7 @@ Role = Literal["user", "assistant", "system", "tool"]
 @dataclass
 class Message:
     """
-    Represents a single message in a conversation. This is the fairlib.core.data object
+    Represents a single message in a conversation. This is the core data object
     for all interactions that are stored in an agent's memory.
     """
    

@@ -1,4 +1,4 @@
-# fairlib.core.types.py
+# core/types.py
 """
 This module defines fundamental, general-purpose data structures for the framework.
 
@@ -50,7 +50,7 @@ class Document:
 
 # --- Pydantic Schemas for Standardized Grading ---
 # These models enforce a consistent, structured output from the grading agents.
-# They are defined here as they are fairlib.core.data types for the autograder tools.
+# They are defined here as they are core data types for the autograder tools.
 
 class GradingCriterion(BaseModel):
     """A Pydantic model for a single criterion in a grading rubric."""
