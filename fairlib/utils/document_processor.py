@@ -2,8 +2,6 @@
 Document Processor
 """
 
-# TODO:: could live in utils for now, once vector store is integrated into framwork make sure no redundancies exist here
-
 import os
 import io
 import zipfile
