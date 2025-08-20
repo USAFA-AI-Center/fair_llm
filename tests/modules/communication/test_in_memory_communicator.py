@@ -233,23 +233,24 @@ class TestInMemoryCommunicator:
         self.communicator.register_agent(self.agent3_id)
         
         # Agent 1 sends to Agent 2
-        message1 = Message(sender_id=self.agent1_id, content="From 1 to 2")
+        message1 = self._create_message(self.agent1_id, "From 1 to 2")
         self.communicator.send_message(self.agent2_id, message1)
         
         # Agent 2 sends to Agent 3
-        message2 = Message(sender_id=self.agent2_id, content="From 2 to 3")
+        message2 = self._create_message(self.agent2_id, "From 2 to 3")
         self.communicator.send_message(self.agent3_id, message2)
         
         # Agent 3 broadcasts
-        message3 = Message(sender_id=self.agent3_id, content="Broadcast from 3")
+        message3 = self._create_message(self.agent3_id, "Broadcast from 3")
         self.communicator.broadcast(message3)
         
         # Check message queues
         assert len(self.communicator._message_queues[self.agent1_id]) == 1  # Broadcast
-        assert len(self.communicator._message_queues[self.agent2_id]) == 1  # From 1
+        assert len(self.communicator._message_queues[self.agent2_id]) == 2  # From 1 + Broadcast
         assert len(self.communicator._message_queues[self.agent3_id]) == 1  # From 2
         
         # Verify correct messages
         assert self.communicator._message_queues[self.agent1_id][0] == message3
-        assert self.communicator._message_queues[self.agent2_id][0] == message1
+        assert self.communicator._message_queues[self.agent2_id][0] == message1  # First message
+        assert self.communicator._message_queues[self.agent2_id][1] == message3  # Broadcast message
         assert self.communicator._message_queues[self.agent3_id][0] == message2
