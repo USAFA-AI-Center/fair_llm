@@ -6,6 +6,7 @@ authors = [
     {name="Eli G", email="elijah.g@ardentinc.com"},
     {name=" Chad M", email="Chad.Mello@afacademy.af.edu"}
 ]
+license = "MIT"
 version = "0.1.0"
 requires-python = ">=3.11"
 dependencies = [
@@ -144,7 +145,7 @@ build-backend = "setuptools.build_meta"
 [tool.setuptools]
 package-dir = {"" = "."}
 include-package-data = true
-
+license-files = ["LICENSE.md"]
 [tool.setuptools.packages.find]
 where = ["."]
 
@@ -160,3 +161,4 @@ fairlib = [
 
 [project.urls]
 Homepage = "https://github.com/USAFA-AI-Center"
+
