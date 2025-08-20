@@ -7,6 +7,11 @@ pipeline {
 
     stages {
             
+        stage('Pre-clean Workspace') {
+            steps {
+                cleanWs()   // Clean workspace before starting
+            }
+        }
         stage('Checkout') {
             steps {
                 // Jenkins automatically checks out the repository it's monitoring
@@ -62,8 +67,11 @@ pipeline {
   }
       post {
         always {
-            // Path matches your JUnit XML result files
+            // Collect the JUnit XML test reports
             junit 'test_results/*.xml'
+
+            // Clean workspace after finishing the pipeline
+            cleanWs()
         }
     }
 }
