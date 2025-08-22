@@ -17,7 +17,7 @@ class MockLLMUtils:
         return "Mock LLM response"
     
     @staticmethod
-    def log_message(message, level="info"):
+    def log_message(*args, **kwargs):
         pass
 
 # Create a proper logger mock
@@ -37,8 +37,11 @@ class MockLLMConfig:
     MAX_EDA_SUMMARY_FOR_CHART_CODE_GEN = 500
 
 # Mock the imports
-mock_llm_utils = MockLLMUtils()
-mock_llm_utils.logger = logger
+mock_llm_utils = type('MockLLMUtilsModule', (), {
+    'call_llm': MockLLMUtils.call_llm,
+    'log_message': MockLLMUtils.log_message,
+    'logger': logger
+})()
 sys.modules['llm_utils'] = mock_llm_utils
 sys.modules['llm_config'] = MockLLMConfig()
 
