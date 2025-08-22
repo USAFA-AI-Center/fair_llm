@@ -55,12 +55,12 @@ plt.savefig('test_chart.png', bbox_inches='tight', dpi=150)
     @staticmethod
     def log_message(message, level="info"):
         pass
-    
-    # Create a proper logger mock
-    logger = MagicMock()
-    logger.error = MagicMock(side_effect=lambda x: None)
-    logger.warning = MagicMock(side_effect=lambda x: None)
-    logger.info = MagicMock(side_effect=lambda x: None)
+
+# Create a proper logger mock
+logger = MagicMock()
+logger.error = MagicMock(side_effect=lambda x: None)
+logger.warning = MagicMock(side_effect=lambda x: None)
+logger.info = MagicMock(side_effect=lambda x: None)
 
 class MockLLMConfig:
     FINAL_MODEL_ASSISTANT = "mock_final_model"
@@ -73,7 +73,9 @@ class MockLLMConfig:
     MAX_EDA_SUMMARY_FOR_CHART_CODE_GEN = 500
 
 # Mock the imports
-sys.modules['llm_utils'] = MockLLMUtils()
+mock_llm_utils = MockLLMUtils()
+mock_llm_utils.logger = logger
+sys.modules['llm_utils'] = mock_llm_utils
 sys.modules['llm_config'] = MockLLMConfig()
 
 # Now import the modules
