@@ -58,9 +58,9 @@ plt.savefig('test_chart.png', bbox_inches='tight', dpi=150)
     
     # Create a proper logger mock
     logger = MagicMock()
-    logger.error = MagicMock()
-    logger.warning = MagicMock()
-    logger.info = MagicMock()
+    logger.error = MagicMock(side_effect=lambda x: None)
+    logger.warning = MagicMock(side_effect=lambda x: None)
+    logger.info = MagicMock(side_effect=lambda x: None)
 
 class MockLLMConfig:
     FINAL_MODEL_ASSISTANT = "mock_final_model"
