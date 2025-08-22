@@ -21,10 +21,19 @@ class MockLLMUtils:
         pass
 
 # Create a proper logger mock
+def mock_logger_error(*args, **kwargs):
+    pass
+
+def mock_logger_warning(*args, **kwargs):
+    pass
+
+def mock_logger_info(*args, **kwargs):
+    pass
+
 logger = MagicMock()
-logger.error = MagicMock(side_effect=lambda *args, **kwargs: None)
-logger.warning = MagicMock(side_effect=lambda *args, **kwargs: None)
-logger.info = MagicMock(side_effect=lambda *args, **kwargs: None)
+logger.error = mock_logger_error
+logger.warning = mock_logger_warning
+logger.info = mock_logger_info
 
 class MockLLMConfig:
     FINAL_MODEL_ASSISTANT = "mock_final_model"
