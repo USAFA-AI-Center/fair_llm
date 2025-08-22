@@ -22,9 +22,9 @@ class MockLLMUtils:
 
 # Create a proper logger mock
 logger = MagicMock()
-logger.error = MagicMock()
-logger.warning = MagicMock()
-logger.info = MagicMock()
+logger.error = MagicMock(side_effect=lambda *args, **kwargs: None)
+logger.warning = MagicMock(side_effect=lambda *args, **kwargs: None)
+logger.info = MagicMock(side_effect=lambda *args, **kwargs: None)
 
 class MockLLMConfig:
     FINAL_MODEL_ASSISTANT = "mock_final_model"
