@@ -15,12 +15,11 @@ import subprocess
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', 'fairlib', 'utils'))
 
 # Mock the dependencies that might not be available
-class MockLLMUtils:
-    @staticmethod
-    def call_llm(agent, prompt):
-        # Return realistic chart code based on the prompt
-        if "bar chart" in prompt.lower():
-            return """```python
+def mock_call_llm(*args, **kwargs):
+    # Return realistic chart code based on the prompt
+    prompt = args[1] if len(args) > 1 else kwargs.get('prompt', '')
+    if "bar chart" in prompt.lower():
+        return """```python
 import matplotlib.pyplot as plt
 plt.bar(labels_data, values_data)
 plt.title('Bar Chart')
@@ -28,15 +27,15 @@ plt.xlabel('Categories')
 plt.ylabel('Values')
 plt.savefig('test_chart.png', bbox_inches='tight', dpi=150)
 ```"""
-        elif "pie chart" in prompt.lower():
-            return """```python
+    elif "pie chart" in prompt.lower():
+        return """```python
 import matplotlib.pyplot as plt
 plt.pie(values_data, labels=labels_data, autopct='%1.1f%%')
 plt.title('Pie Chart')
 plt.savefig('test_chart.png', bbox_inches='tight', dpi=150)
 ```"""
-        elif "line chart" in prompt.lower():
-            return """```python
+    elif "line chart" in prompt.lower():
+        return """```python
 import matplotlib.pyplot as plt
 plt.plot(x_data, y_data)
 plt.title('Line Chart')
@@ -44,17 +43,16 @@ plt.xlabel('X Axis')
 plt.ylabel('Y Axis')
 plt.savefig('test_chart.png', bbox_inches='tight', dpi=150)
 ```"""
-        else:
-            return """```python
+    else:
+        return """```python
 import matplotlib.pyplot as plt
 plt.bar(labels_data, values_data)
 plt.title('Chart')
 plt.savefig('test_chart.png', bbox_inches='tight', dpi=150)
 ```"""
-    
-    @staticmethod
-    def log_message(message, level="info"):
-        pass
+
+def mock_log_message(*args, **kwargs):
+    pass
 
 # Create a proper logger mock
 logger = MagicMock()
@@ -73,8 +71,11 @@ class MockLLMConfig:
     MAX_EDA_SUMMARY_FOR_CHART_CODE_GEN = 500
 
 # Mock the imports
-mock_llm_utils = MockLLMUtils()
-mock_llm_utils.logger = logger
+mock_llm_utils = type('MockLLMUtilsModule', (), {
+    'call_llm': mock_call_llm,
+    'log_message': mock_log_message,
+    'logger': logger
+})()
 sys.modules['llm_utils'] = mock_llm_utils
 sys.modules['llm_config'] = MockLLMConfig()
 
