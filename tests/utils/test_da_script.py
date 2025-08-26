@@ -32,6 +32,9 @@ class MockLogger:
     def info(self, *args, **kwargs):
         pass
 
+# Create logger instance
+mock_logger = MockLogger()
+
 # Simple config mock
 class MockConfig:
     FINAL_MODEL_ASSISTANT = "mock_model"
@@ -47,7 +50,7 @@ class MockConfig:
 sys.modules['llm_utils'] = type('MockLLMUtils', (), {
     'call_llm': mock_call_llm,
     'log_message': mock_log_message,
-    'logger': MockLogger()
+    'logger': mock_logger
 })()
 sys.modules['llm_config'] = MockConfig()
 
