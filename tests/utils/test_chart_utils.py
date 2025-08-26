@@ -25,11 +25,11 @@ def mock_log_message(*args, **kwargs):
 
 # Simple logger mock
 class MockLogger:
-    def error(self, *args, **kwargs):
+    def error(self, message, *args, **kwargs):
         pass
-    def warning(self, *args, **kwargs):
+    def warning(self, message, *args, **kwargs):
         pass
-    def info(self, *args, **kwargs):
+    def info(self, message, *args, **kwargs):
         pass
 
 # Create logger instance
