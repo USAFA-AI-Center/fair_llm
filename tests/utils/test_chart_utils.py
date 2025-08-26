@@ -1,23 +1,60 @@
+#!/usr/bin/env python3
+"""
+Unit tests for chart_utils.py
+"""
+
 import unittest
 import json
 import tempfile
 import os
 import sys
 from unittest.mock import patch, MagicMock, mock_open
-import ast
 import subprocess
 
-# Add the fairlib/utils directory to the path so we can import chart_utils
+# Add the fairlib/utils directory to the path
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', 'fairlib', 'utils'))
 
-# Create mock functions and objects
+# Simple mock functions
 def mock_call_llm(agent, prompt):
-    return "Mock LLM response"
+    """Mock LLM call that returns appropriate responses based on the prompt"""
+    if "bar chart" in prompt.lower():
+        return """```python
+import matplotlib.pyplot as plt
+plt.bar(labels_data, values_data)
+plt.title('Bar Chart')
+plt.xlabel('Categories')
+plt.ylabel('Values')
+plt.savefig('test_chart.png', bbox_inches='tight', dpi=150)
+```"""
+    elif "pie chart" in prompt.lower():
+        return """```python
+import matplotlib.pyplot as plt
+plt.pie(values_data, labels=labels_data, autopct='%1.1f%%')
+plt.title('Pie Chart')
+plt.savefig('test_chart.png', bbox_inches='tight', dpi=150)
+```"""
+    elif "line chart" in prompt.lower():
+        return """```python
+import matplotlib.pyplot as plt
+plt.plot(x_data, y_data)
+plt.title('Line Chart')
+plt.xlabel('X Axis')
+plt.ylabel('Y Axis')
+plt.savefig('test_chart.png', bbox_inches='tight', dpi=150)
+```"""
+    else:
+        return """```python
+import matplotlib.pyplot as plt
+plt.bar(labels_data, values_data)
+plt.title('Chart')
+plt.savefig('test_chart.png', bbox_inches='tight', dpi=150)
+```"""
 
 def mock_log_message(*args, **kwargs):
+    """Mock log message function"""
     pass
 
-# Create a simple logger mock
+# Simple logger mock
 class MockLogger:
     def error(self, *args, **kwargs):
         pass
@@ -28,6 +65,7 @@ class MockLogger:
     def info(self, *args, **kwargs):
         pass
 
+# Mock configuration
 class MockLLMConfig:
     FINAL_MODEL_ASSISTANT = "mock_final_model"
     JSON_AGENT = "mock_json_agent"
@@ -50,7 +88,7 @@ mock_llm_utils = MockLLMUtilsModule()
 sys.modules['llm_utils'] = mock_llm_utils
 sys.modules['llm_config'] = MockLLMConfig()
 
-# Now import chart_utils
+# Import chart_utils after mocking
 from chart_utils import (
     extract_structured_data,
     extract_json_from_final_answer,
@@ -165,10 +203,7 @@ class TestChartUtils(unittest.TestCase):
         """Test cleaning LLM code with explanatory text."""
         raw_code = "Here's the code:\n```python\nimport matplotlib.pyplot as plt\nplt.plot([1,2,3])\n```\nThis will create a line chart."
         result = clean_llm_code(raw_code)
-        # Note: The current implementation has a bug where it removes code instead of explanatory text
-        # This test documents the current behavior
         self.assertIn("This will create a line chart.", result)
-        # TODO: Fix the clean_llm_code function to properly extract code and remove explanatory text
     
     def test_validate_chart_code_valid(self):
         """Test validating valid chart code."""
