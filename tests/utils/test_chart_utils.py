@@ -10,30 +10,23 @@ import subprocess
 # Add the fairlib/utils directory to the path so we can import chart_utils
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', 'fairlib', 'utils'))
 
-# Mock the dependencies that might not be available
-class MockLLMUtils:
-    @staticmethod
-    def call_llm(agent, prompt):
-        return "Mock LLM response"
-    
-    @staticmethod
-    def log_message(*args, **kwargs):
+# Create mock functions and objects
+def mock_call_llm(agent, prompt):
+    return "Mock LLM response"
+
+def mock_log_message(*args, **kwargs):
+    pass
+
+# Create a simple logger mock
+class MockLogger:
+    def error(self, *args, **kwargs):
         pass
-
-# Create a proper logger mock
-def mock_logger_error(*args, **kwargs):
-    pass
-
-def mock_logger_warning(*args, **kwargs):
-    pass
-
-def mock_logger_info(*args, **kwargs):
-    pass
-
-logger = MagicMock()
-logger.error = mock_logger_error
-logger.warning = mock_logger_warning
-logger.info = mock_logger_info
+    
+    def warning(self, *args, **kwargs):
+        pass
+    
+    def info(self, *args, **kwargs):
+        pass
 
 class MockLLMConfig:
     FINAL_MODEL_ASSISTANT = "mock_final_model"
@@ -45,12 +38,15 @@ class MockLLMConfig:
     MAX_ANSWER_CONTEXT_FOR_CHART_CODE_GEN = 1000
     MAX_EDA_SUMMARY_FOR_CHART_CODE_GEN = 500
 
-# Mock the imports
-mock_llm_utils = type('MockLLMUtilsModule', (), {
-    'call_llm': MockLLMUtils.call_llm,
-    'log_message': MockLLMUtils.log_message,
-    'logger': logger
-})()
+# Create mock modules
+class MockLLMUtilsModule:
+    def __init__(self):
+        self.call_llm = mock_call_llm
+        self.log_message = mock_log_message
+        self.logger = MockLogger()
+
+# Mock the imports before importing chart_utils
+mock_llm_utils = MockLLMUtilsModule()
 sys.modules['llm_utils'] = mock_llm_utils
 sys.modules['llm_config'] = MockLLMConfig()
 

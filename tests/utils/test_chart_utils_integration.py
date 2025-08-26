@@ -15,9 +15,8 @@ import subprocess
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', 'fairlib', 'utils'))
 
 # Mock the dependencies that might not be available
-def mock_call_llm(*args, **kwargs):
+def mock_call_llm(agent, prompt):
     # Return realistic chart code based on the prompt
-    prompt = args[1] if len(args) > 1 else kwargs.get('prompt', '')
     if "bar chart" in prompt.lower():
         return """```python
 import matplotlib.pyplot as plt
@@ -54,11 +53,18 @@ plt.savefig('test_chart.png', bbox_inches='tight', dpi=150)
 def mock_log_message(*args, **kwargs):
     pass
 
-# Create a proper logger mock
-logger = MagicMock()
-logger.error = MagicMock(side_effect=lambda x: None)
-logger.warning = MagicMock(side_effect=lambda x: None)
-logger.info = MagicMock(side_effect=lambda x: None)
+# Create a simple logger mock
+class MockLogger:
+    def error(self, *args, **kwargs):
+        pass
+    
+    def warning(self, *args, **kwargs):
+        pass
+    
+    def info(self, *args, **kwargs):
+        pass
+
+logger = MockLogger()
 
 class MockLLMConfig:
     FINAL_MODEL_ASSISTANT = "mock_final_model"
@@ -71,11 +77,11 @@ class MockLLMConfig:
     MAX_EDA_SUMMARY_FOR_CHART_CODE_GEN = 500
 
 # Mock the imports
-mock_llm_utils = type('MockLLMUtilsModule', (), {
-    'call_llm': mock_call_llm,
-    'log_message': mock_log_message,
-    'logger': logger
-})()
+import types
+mock_llm_utils = types.ModuleType('llm_utils')
+mock_llm_utils.call_llm = mock_call_llm
+mock_llm_utils.log_message = mock_log_message
+mock_llm_utils.logger = logger
 sys.modules['llm_utils'] = mock_llm_utils
 sys.modules['llm_config'] = MockLLMConfig()
 
