@@ -29,9 +29,23 @@ except ImportError:
     PDF_LIBS_AVAILABLE = False
     pdfplumber, convert_from_path, pytesseract = None, None, None
 
-import docx
-from pptx import Presentation
-from pptx.enum.shapes import MSO_SHAPE_TYPE
+# Conditional import for DOCX processing
+try:
+    import docx
+    DOCX_AVAILABLE = True
+except ImportError:
+    DOCX_AVAILABLE = False
+    docx = None
+
+# Conditional import for PPTX processing
+try:
+    from pptx import Presentation
+    from pptx.enum.shapes import MSO_SHAPE_TYPE
+    PPTX_AVAILABLE = True
+except ImportError:
+    PPTX_AVAILABLE = False
+    Presentation, MSO_SHAPE_TYPE = None, None
+
 import pandas as pd
 import openpyxl # For .xlsx file handling with pandas
 
@@ -89,10 +103,14 @@ def extract_text_with_fallback(file_path: str) -> List[Dict[str, Any]]:
                         except Exception as ocr_e: logger.warning(f"OCR failed for page {page_index+1} of {filename}: {ocr_e}")
                     segments.append({"text": text, "metadata": {"filename": filename, "page": page_index + 1}})
         except Exception as e:
-            st.error(f"Error processing PDF {filename}: {e}")
+            if STREAMLIT_AVAILABLE:
+                st.error(f"Error processing PDF {filename}: {e}")
             logger.error(f"PDF processing error for {filename}: {traceback.format_exc()}")
 
     elif ext == ".docx":
+        if not DOCX_AVAILABLE:
+            logger.warning("DOCX processing library (python-docx) not available. Skipping DOCX.")
+            return segments
         try:
             doc = docx.Document(file_path)
             full_text_parts = [par.text for par in doc.paragraphs if par.text.strip()]
@@ -111,10 +129,14 @@ def extract_text_with_fallback(file_path: str) -> List[Dict[str, Any]]:
                 if ocr_img_texts: full_text_parts.append("\n--- OCR Text from Images ---\n" + "\n".join(filter(None, ocr_img_texts)))
             segments.append({"text": "\n".join(full_text_parts), "metadata": {"filename": filename}})
         except Exception as e:
-            st.error(f"Error processing DOCX {filename}: {e}")
+            if STREAMLIT_AVAILABLE:
+                st.error(f"Error processing DOCX {filename}: {e}")
             logger.error(f"DOCX processing error for {filename}: {traceback.format_exc()}")
 
     elif ext == ".pptx":
+        if not PPTX_AVAILABLE:
+            logger.warning("PPTX processing library (python-pptx) not available. Skipping PPTX.")
+            return segments
         try:
             prs = Presentation(file_path)
             for slide_index, slide in enumerate(prs.slides):
@@ -134,7 +156,8 @@ def extract_text_with_fallback(file_path: str) -> List[Dict[str, Any]]:
                     if ocr_img_texts: slide_text_parts.append("\n--- OCR Text from Images ---\n" + "\n".join(filter(None, ocr_img_texts)))
                 segments.append({"text": "\n".join(filter(None,slide_text_parts)), "metadata": {"filename": filename, "slide": slide_index + 1}})
         except Exception as e:
-            st.error(f"Error processing PPTX {filename}: {e}")
+            if STREAMLIT_AVAILABLE:
+                st.error(f"Error processing PPTX {filename}: {e}")
             logger.error(f"PPTX processing error for {filename}: {traceback.format_exc()}")
 
     elif ext == ".xlsx":
@@ -146,10 +169,12 @@ def extract_text_with_fallback(file_path: str) -> List[Dict[str, Any]]:
                     sheet_text = df.to_string(index=False, na_rep='NaN') if not df.empty else f"Sheet '{sheet_name}' is empty."
                     segments.append({"text": sheet_text, "metadata": {"filename": filename, "sheet": sheet_name}})
                 except Exception as sheet_e:
-                    st.warning(f"Could not read sheet '{sheet_name}' from {filename}: {sheet_e}")
+                    if STREAMLIT_AVAILABLE:
+                        st.warning(f"Could not read sheet '{sheet_name}' from {filename}: {sheet_e}")
                     logger.warning(f"Error reading sheet '{sheet_name}' from {filename}: {sheet_e}")
         except Exception as e:
-            st.error(f"Error processing XLSX {filename}: {e}")
+            if STREAMLIT_AVAILABLE:
+                st.error(f"Error processing XLSX {filename}: {e}")
             logger.error(f"XLSX processing error for {filename}: {traceback.format_exc()}")
 
     else: # Handles .txt, .csv, .sql and any other as plain text
@@ -159,7 +184,8 @@ def extract_text_with_fallback(file_path: str) -> List[Dict[str, Any]]:
             try:
                 with open(file_path, "rb") as f_bin: text = f_bin.read().decode('latin-1', errors='replace')
             except Exception as e_bin:
-                st.error(f"Error processing text file {filename}: {e_bin}")
+                if STREAMLIT_AVAILABLE:
+                    st.error(f"Error processing text file {filename}: {e_bin}")
                 logger.error(f"Text file processing error for {filename}: {e_bin}")
                 text = ""
         segments.append({"text": text, "metadata": {"filename": filename}})
