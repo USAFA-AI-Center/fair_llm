@@ -8,8 +8,8 @@
 # Add your secret API keys for any third-party services here.
 # The framework will only initialize adapters for services that have a valid key.
 api_keys:
-  openai_api_key: "sk-proj-newpassword123456789abcdefghijklmnopqrstuvwxyz"
-  anthropic_api_key: "sk-ant-newpassword987654321zyxwvutsrqponmlkjihgfedcba"
+  openai_api_key: "your-openai-api-key-here"
+  anthropic_api_key: "your-anthropic-api-key-here"
 
 # --- Model Definitions ---
 # This section allows you to define aliases and settings for various models.
@@ -81,7 +81,7 @@ security:
 
 # --- Web Search Settings ---
 search_engine:
-  google_cse_search_api: "AIzaSyNewPassword123456789abcdefghijklmnopqrstuvwxyz"
+  google_cse_search_api: "your-google-search-api-key-here"
   google_cse_search_engine_id: "90033863cca814ace"
   web_search_cache_ttl: 3600
   web_search_cache_max_size: 1000

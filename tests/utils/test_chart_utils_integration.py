@@ -3,11 +3,7 @@ import sys
 import json
 from unittest.mock import patch, MagicMock
 
-# Mock the modules before importing chart_utils
-sys.modules['llm_utils'] = MagicMock()
-sys.modules['llm_config'] = MagicMock()
-
-# Now import the module under test
+# Import the module under test
 from fairlib.utils.chart_utils import (
     extract_structured_data, infer_chart_type, validate_chart_code,
     write_da_script, clean_llm_code

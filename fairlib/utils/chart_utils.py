@@ -7,15 +7,32 @@ from typing import Tuple, List, Dict
 import traceback
 from re import IGNORECASE, DOTALL, MULTILINE # Import specific flags
 
-from llm_utils import call_llm, log_message, logger
-from llm_config import (
-    FINAL_MODEL_ASSISTANT, JSON_AGENT, DEEPSEEK_32B_MODEL, EXTRACT_AGENT,
-    CHART_IMAGE_OUTPUT_FILENAME, CHART_SCRIPT_FILENAME,
-    MAX_ANSWER_CONTEXT_FOR_CHART_CODE_GEN, MAX_EDA_SUMMARY_FOR_CHART_CODE_GEN
-)
+# Import framework components
+from fairlib.core.prompts import PromptBuilder
+from fairlib.core.interfaces.llm import AbstractChatModel
+from fairlib.core.config import settings
+import logging
+
+# Set up logging
+logger = logging.getLogger(__name__)
+
+def log_message(message: str, level: str = "info"):
+    """Log a message with the specified level."""
+    if level == "error":
+        logger.error(message)
+    elif level == "warning":
+        logger.warning(message)
+    else:
+        logger.info(message)
+
+# Configuration constants - these should eventually be moved to settings.yml
+CHART_IMAGE_OUTPUT_FILENAME = "chart.png"
+CHART_SCRIPT_FILENAME = "chart_script.py"
+MAX_ANSWER_CONTEXT_FOR_CHART_CODE_GEN = 1000
+MAX_EDA_SUMMARY_FOR_CHART_CODE_GEN = 500
 
 
-def extract_structured_data(answer: str, attempt_llm_fix=True) -> dict:
+def extract_structured_data(answer: str, attempt_llm_fix=True, llm_model=None) -> dict:
     log_message(f"Attempting to extract structured data from answer (first 100 chars): {answer[:100]}...")
     match_direct = re.search(r'(\{[\s\S]*\})', answer)
     if match_direct:
@@ -27,19 +44,26 @@ def extract_structured_data(answer: str, attempt_llm_fix=True) -> dict:
         except json.JSONDecodeError as e:
             log_message(f"Direct JSON parsing failed: {e}. Content: '{json_candidate_str[:100]}...'", "warning")
 
-    if not attempt_llm_fix:
-        log_message("Skipping LLM fix for JSON extraction as per parameter.")
+    if not attempt_llm_fix or not llm_model:
+        log_message("Skipping LLM fix for JSON extraction as per parameter or no model provided.")
         return {}
 
     log_message("Direct JSON parsing failed or no clear block found, attempting LLM-assisted extraction/fixing.")
-    prompt = (f"The following text is expected to contain a JSON object. Please extract or reconstruct this JSON object. "
-              f"Focus on keys like 'x', 'y', 'labels', 'values', 'chart_type'.\n"
-              f"If the JSON is malformed, try to fix it. If no clear JSON is present, return an empty JSON object {{}}.\n"
-              f"Return ONLY the valid JSON object.\n\nText to process:\n{answer}")
-
-    json_str_from_llm = call_llm(JSON_AGENT, prompt)
-    if "LLM_ERROR:" in json_str_from_llm:
-        log_message(f"LLM ({JSON_AGENT}) failed during JSON extraction: {json_str_from_llm}", "error")
+    
+    # Use PromptBuilder for structured prompt creation
+    prompt_builder = PromptBuilder()
+    prompt_builder.add_system_instruction(
+        "You are a JSON extraction assistant. Extract or reconstruct JSON objects from text. "
+        "Focus on keys like 'x', 'y', 'labels', 'values', 'chart_type'. "
+        "If the JSON is malformed, try to fix it. If no clear JSON is present, return an empty JSON object {}."
+    )
+    prompt_builder.add_user_message(f"Extract JSON from this text:\n{answer}")
+    
+    try:
+        # Use the LLM model through the framework
+        json_str_from_llm = llm_model.invoke(prompt_builder.build_prompt_string())
+    except Exception as e:
+        log_message(f"LLM failed during JSON extraction: {e}", "error")
         return {}
 
     match_llm = re.search(r'(\{[\s\S]*\})', json_str_from_llm)
@@ -47,7 +71,7 @@ def extract_structured_data(answer: str, attempt_llm_fix=True) -> dict:
 
     try:
         data = json.loads(cleaned_json_str)
-        log_message(f"Successfully parsed JSON via LLM ({JSON_AGENT}): {list(data.keys()) if isinstance(data,dict) else 'Non-dict JSON'}")
+        log_message(f"Successfully parsed JSON via LLM: {list(data.keys()) if isinstance(data,dict) else 'Non-dict JSON'}")
         return data if isinstance(data, dict) else {}
     except json.JSONDecodeError:
         try:
@@ -58,12 +82,12 @@ def extract_structured_data(answer: str, attempt_llm_fix=True) -> dict:
             log_message(f"extract_structured_data: LLM-assisted parsing (json and ast) failed for: '{cleaned_json_str[:200]}...'. AST Error: {e_ast}", "warning")
             return {}
 
-def extract_json_from_final_answer(final_answer: str) -> dict:
-    log_message("Extracting JSON from final answer using primary JSON_AGENT.")
-    return extract_structured_data(final_answer, attempt_llm_fix=True)
+def extract_json_from_final_answer(final_answer: str, llm_model=None) -> dict:
+    log_message("Extracting JSON from final answer using LLM model.")
+    return extract_structured_data(final_answer, attempt_llm_fix=True, llm_model=llm_model)
 
 
-def perform_chart_focused_eda(documents: List[str], query: str) -> str:
+def perform_chart_focused_eda(documents: List[str], query: str, llm_model=None) -> str:
     log_message(f"Performing chart-focused EDA for query: '{query[:70]}...'")
     if not documents:
         log_message("No documents provided for EDA.", "warning")
@@ -71,7 +95,19 @@ def perform_chart_focused_eda(documents: List[str], query: str) -> str:
 
     concatenated_documents = "\n\n---\n\n".join([doc[:1000] for doc in documents[:10]])
 
-    eda_prompt = (
+    if not llm_model:
+        log_message("No LLM model provided for EDA.", "warning")
+        return "No LLM model available for Exploratory Data Analysis."
+
+    # Use PromptBuilder for structured prompt creation
+    prompt_builder = PromptBuilder()
+    prompt_builder.add_system_instruction(
+        "You are a data analysis assistant specializing in chart creation. "
+        "Analyze text snippets to identify data suitable for creating charts. "
+        "Focus on extracting numerical data, categories, and relationships that can be visualized."
+    )
+    
+    user_message = (
         f"User Query: \"{query}\"\n\n"
         f"Available Text Snippets (sample of {len(documents[:10])} snippets, up to 1000 chars each):\n{concatenated_documents}\n\n"
         "Task: Analyze these snippets to identify data suitable for creating a chart that addresses the user's query. Your analysis should cover:\n"
@@ -84,12 +120,13 @@ def perform_chart_focused_eda(documents: List[str], query: str) -> str:
         "   This structure should be easily translatable into variables like `labels_data`, `values_data` for a plotting script.\n\n"
         "Provide a concise and structured EDA summary focused *only* on information relevant to charting for the given query."
     )
+    prompt_builder.add_user_message(user_message)
 
-    eda_summary = call_llm(FINAL_MODEL_ASSISTANT, eda_prompt)
-
-    if "LLM_ERROR:" in eda_summary:
-        log_message(f"Chart-focused EDA failed: {eda_summary}", "error")
-        return f"Error during Exploratory Data Analysis: {eda_summary}"
+    try:
+        eda_summary = llm_model.invoke(prompt_builder.build_prompt_string())
+    except Exception as e:
+        log_message(f"Chart-focused EDA failed: {e}", "error")
+        return f"Error during Exploratory Data Analysis: {e}"
 
     log_message("Chart-focused EDA performed successfully.")
     return eda_summary
@@ -308,7 +345,8 @@ def generate_code_for_chart_visualization(
     data_vars_info_for_prompt_str: str,
     user_query: str,
     actual_chart_type: str,
-    json_extracted_data_is_sufficient: bool
+    json_extracted_data_is_sufficient: bool,
+    llm_model=None
 ) -> str:
     log_message(f"Generating Matplotlib chart code. Type: '{actual_chart_type}'. JSON sufficient: {json_extracted_data_is_sufficient}. Query: '{user_query[:70]}...'.")
 
@@ -360,11 +398,15 @@ def generate_code_for_chart_visualization(
         "7. Output: Provide ONLY the raw Python code for the script. No explanations, no comments outside of code, no markdown fences."
     )
 
-    initial_code_llm_output = call_llm(DEEPSEEK_32B_MODEL, generation_prompt)
+    if not llm_model:
+        log_message("No LLM model provided for chart code generation.", "warning")
+        return "No LLM model available for chart code generation."
 
-    if "LLM_ERROR:" in initial_code_llm_output:
-        logger.error(f"LLM error during Matplotlib chart code generation: {initial_code_llm_output}")
-        return initial_code_llm_output
+    try:
+        initial_code_llm_output = llm_model.invoke(generation_prompt)
+    except Exception as e:
+        log_message(f"LLM error during Matplotlib chart code generation: {e}", "error")
+        return f"LLM error during chart code generation: {e}"
 
     cleaned_code_pass1 = clean_llm_code(initial_code_llm_output, is_final_pass=False)
 
@@ -375,9 +417,10 @@ def generate_code_for_chart_visualization(
             "Extract ONLY the raw Python code. Remove all explanations, comments outside code, and markdown.\n\n"
             "Text:\n" + initial_code_llm_output
         )
-        final_pure_code_str = call_llm(EXTRACT_AGENT, extraction_prompt)
-        if "LLM_ERROR:" in final_pure_code_str:
-            log_message(f"EXTRACT_AGENT failed during Matplotlib code cleaning. Falling back. Error: {final_pure_code_str}", "error")
+        try:
+            final_pure_code_str = llm_model.invoke(extraction_prompt)
+        except Exception as e:
+            log_message(f"LLM failed during Matplotlib code cleaning. Falling back. Error: {e}", "error")
             final_pure_code_str = cleaned_code_pass1
     else:
         final_pure_code_str = cleaned_code_pass1
@@ -391,7 +434,8 @@ def fix_chart_code_llm(
     user_query: str,
     chart_type: str,
     data_vars_info_str: str,
-    json_extracted_data_is_sufficient: bool
+    json_extracted_data_is_sufficient: bool,
+    llm_model=None
 ) -> str:
     log_message(f"Attempting to fix Matplotlib chart code. Error: {error_message[:150]}... JSON sufficient: {json_extracted_data_is_sufficient}")
 
@@ -426,10 +470,14 @@ def fix_chart_code_llm(
         "Provide ONLY the corrected, complete Python code. No explanations, no markdown."
     )
 
-    fixed_code_llm_output = call_llm(DEEPSEEK_32B_MODEL, fix_prompt)
+    if not llm_model:
+        log_message("No LLM model provided for chart code fixing.", "warning")
+        return original_code
 
-    if "LLM_ERROR:" in fixed_code_llm_output:
-        logger.error(f"LLM error during Matplotlib chart code fixing: {fixed_code_llm_output}")
+    try:
+        fixed_code_llm_output = llm_model.invoke(fix_prompt)
+    except Exception as e:
+        log_message(f"LLM error during Matplotlib chart code fixing: {e}", "error")
         return original_code # Return original on LLM error to avoid breaking further
 
     return clean_llm_code(fixed_code_llm_output, is_final_pass=True)

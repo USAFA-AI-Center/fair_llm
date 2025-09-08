@@ -1,9 +1,12 @@
-import argparse
+# Removed argparse import as CLI functionality is removed from util module
 import io
 import json
 import os
 import zipfile
 from typing import Iterable, List, Optional, Tuple, Union
+
+# Import framework components
+from fairlib.core.prompts import PromptBuilder
 
 import torch
 from transformers import AutoModelForCausalLM, AutoTokenizer
@@ -81,19 +84,43 @@ def _build_prompt(
     examples: Optional[Iterable[Union[str, dict]]] = None,
     user_context: Optional[str] = None,
 ) -> str:
+    """
+    Build a prompt using the framework's PromptBuilder for structured data extraction.
+    """
+    # Use PromptBuilder for structured prompt creation
+    prompt_builder = PromptBuilder()
+    
+    # Add system instruction
+    prompt_builder.add_system_instruction(
+        "You are a structured data extraction assistant. Extract data from text according to the provided schema."
+    )
+    
+    # Add template/schema
     if isinstance(schema, dict):
-        schema = json.dumps(schema, indent=4)
-    prompt = "<|input|>\n### Template:\n" + json.dumps(json.loads(schema), indent=4) + "\n"
+        schema_str = json.dumps(schema, indent=4)
+    else:
+        schema_str = json.dumps(json.loads(schema), indent=4)
+    
+    prompt_builder.add_user_message(f"### Template:\n{schema_str}\n")
+    
+    # Add examples if provided
     if examples:
         for ex in examples:
             if isinstance(ex, dict):
-                ex = json.dumps(ex, indent=4)
-            if ex:
-                prompt += "### Example:\n" + json.dumps(json.loads(ex), indent=4) + "\n"
+                ex_str = json.dumps(ex, indent=4)
+            else:
+                ex_str = json.dumps(json.loads(ex), indent=4)
+            if ex_str:
+                prompt_builder.add_user_message(f"### Example:\n{ex_str}\n")
+    
+    # Add user context if provided
     if user_context:
-        prompt += "### UserContext:\n" + user_context.strip() + "\n"
-    prompt += "### Text:\n" + text + "\n<|output|>\n"
-    return prompt
+        prompt_builder.add_user_message(f"### UserContext:\n{user_context.strip()}\n")
+    
+    # Add the text to extract from
+    prompt_builder.add_user_message(f"### Text:\n{text}\n<|output|>\n")
+    
+    return prompt_builder.build_prompt_string()
 
 
 def extract(
@@ -494,99 +521,7 @@ def _load_examples_args(example_args: Optional[List[str]]) -> List[Union[str, di
     return results
 
 
-def _cli() -> None:
-    parser = argparse.ArgumentParser(description="NuExtract: extract structured data from text or files using a schema")
-    input_group = parser.add_mutually_exclusive_group(required=True)
-    input_group.add_argument("--file", type=str, help="Path to input file")
-    input_group.add_argument("--text", type=str, help="Raw input text")
-
-    parser.add_argument("--schema", type=str, required=True, help="Schema as JSON string or path to JSON file")
-    parser.add_argument("--example", action="append", default=[], help="Optional example(s) as JSON string or path (.json or .jsonl). Can be repeated")
-    parser.add_argument("--model", type=str, default="numind/NuExtract-large", help="Model name on Hugging Face hub")
-    parser.add_argument("--max-input-tokens", type=int, default=4000)
-    parser.add_argument("--max-new-tokens", type=int, default=512)
-    parser.add_argument("--output", type=str, default="", help="Optional path to write the extraction output")
-    parser.add_argument("--user-context", type=str, default="", help="Additional user-provided context to include in the prompt")
-    parser.add_argument("--user-context-file", type=str, default="", help="Path to a file containing user-provided context")
-    parser.add_argument("--disable-ocr", action="store_true", help="Disable OCR fallbacks for embedded images")
-
-    args = parser.parse_args()
-
-    schema_obj = _load_schema_arg(args.schema)
-    examples = _load_examples_args(args.example)
-
-    user_context = args.user_context or ""
-    if args.user_context_file:
-        try:
-            with open(args.user_context_file, "r", encoding="utf-8", errors="ignore") as f:
-                user_context += ("\n" if user_context else "") + f.read()
-        except Exception:
-            pass
-
-    if args.text is not None:
-        input_text = args.text
-    else:
-        # Read from file with OCR fallbacks if not disabled
-        result = extract_from_file(
-            file_path=args.file,
-            schema=schema_obj,
-            examples=examples,
-            model_name=args.model,
-            max_input_tokens=args.max_input_tokens,
-            max_new_tokens=args.max_new_tokens,
-            user_context=user_context or None,
-            ocr_fallback=not args.disable_ocr,
-        )
-        # Print or write output for file path flow and exit early
-        if isinstance(result, dict):
-            output_str = json.dumps(result, indent=2, ensure_ascii=False)
-        else:
-            output_str = str(result)
-        if args.output:
-            with open(args.output, "w", encoding="utf-8") as f:
-                f.write(output_str)
-        else:
-            try:
-                print(output_str)
-            except BrokenPipeError:  # pragma: no cover
-                try:
-                    os.close(1)
-                except Exception:
-                    pass
-        return
-
-    # Text pathway
-    result = extract(
-        text=input_text,
-        schema=schema_obj,
-        examples=examples,
-        model_name=args.model,
-        max_input_tokens=args.max_input_tokens,
-        max_new_tokens=args.max_new_tokens,
-        user_context=user_context or None,
-    )
-
-    # Print or write output
-    if isinstance(result, dict):
-        output_str = json.dumps(result, indent=2, ensure_ascii=False)
-    else:
-        output_str = str(result)
-
-    if args.output:
-        with open(args.output, "w", encoding="utf-8") as f:
-            f.write(output_str)
-    else:
-        try:
-            # Prefer writing without adding extra trailing newline if content already ends with one
-            print(output_str)
-        except BrokenPipeError:  # pragma: no cover - for unix pipes
-            try:
-                os.close(1)
-            except Exception:
-                pass
-
-
-if __name__ == "__main__":
-    _cli()
+# CLI functionality removed from util module as per framework standards
+# If CLI functionality is needed, it should be implemented in a separate script
 
 

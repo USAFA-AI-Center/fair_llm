@@ -19,7 +19,7 @@ class APIKeys(BaseModel):
     Fields are marked as Optional, allowing the application to function even
     if some keys are not provided (e.g., if only using local models).
     """
-    openai_api_key: Optional[str] = "None"
+    openai_api_key: Optional[str] = None
     """The API key for OpenAI services (e.g., 'sk-...')"""
     
     anthropic_api_key: Optional[str] = None
@@ -50,8 +50,80 @@ class SecuritySettings(BaseModel):
     enable_input_validation: bool = True
     """If True, the input validator will scan user prompts for malicious patterns."""
     
+    max_input_length: int = 10000
+    """Maximum allowed input length for security purposes."""
+    
     # placeholder for future sandboxing configuration
     # sandbox_type: str = "none" 
+
+
+class SearchEngineSettings(BaseModel):
+    """Schema for web search engine configuration."""
+    google_cse_search_api: Optional[str] = None
+    """Google Custom Search Engine API key."""
+    
+    google_cse_search_engine_id: Optional[str] = None
+    """Google Custom Search Engine ID."""
+    
+    web_search_cache_ttl: int = 3600
+    """Cache TTL for web search results in seconds."""
+    
+    web_search_cache_max_size: int = 1000
+    """Maximum number of cached search results."""
+    
+    web_search_max_results: int = 10
+    """Maximum number of search results to return."""
+
+
+class RAGSystemSettings(BaseModel):
+    """Schema for RAG (Retrieval-Augmented Generation) system configuration."""
+    
+    class PathsSettings(BaseModel):
+        files_directory: str = "./docs"
+        vector_store_dir: str = "./out/faiss_store"
+    
+    class DocumentProcessingSettings(BaseModel):
+        supported_extensions: List[str] = [".pdf", ".docx", ".txt", ".csv", ".xlsx", ".sql", ".pptx", ".md"]
+        max_chunk_chars: int = 1500
+        enable_ocr: bool = True
+        ocr_dpi: int = 200
+    
+    class EmbeddingsSettings(BaseModel):
+        embedding_model: str = "sentence-transformers/multi-qa-mpnet-base-dot-v1"
+        cross_encoder_model: str = "cross-encoder/ms-marco-MiniLM-L-6-v2"
+        batch_size: int = 64
+    
+    class RetrievalSettings(BaseModel):
+        default_top_k: int = 15
+        pool_multiplier: int = 3
+        max_initial_retrieval_docs: int = 75
+        rerank_enabled: bool = True
+    
+    class VectorStoreSettings(BaseModel):
+        backend: str = "faiss"
+        use_gpu: bool = False
+        index_type: str = "FLAT"
+    
+    paths: PathsSettings = Field(default_factory=PathsSettings)
+    document_processing: DocumentProcessingSettings = Field(default_factory=DocumentProcessingSettings)
+    embeddings: EmbeddingsSettings = Field(default_factory=EmbeddingsSettings)
+    retrieval: RetrievalSettings = Field(default_factory=RetrievalSettings)
+    vector_store: VectorStoreSettings = Field(default_factory=VectorStoreSettings)
+
+
+class CacheSettings(BaseModel):
+    """Schema for cache configuration."""
+    query_cache_enabled: bool = True
+    max_cache_size: int = 1000
+    cache_ttl: int = 3600
+    redis_url: Optional[str] = None
+
+
+class LLMSettings(BaseModel):
+    """Schema for LLM configuration."""
+    max_retries: int = 3
+    timeout: int = 120
+    streaming_enabled: bool = True
 
 
 class AppSettings(BaseModel):
@@ -82,3 +154,15 @@ class AppSettings(BaseModel):
     section is missing from the YAML file, a default `SecuritySettings` object
     is created.
     """
+    
+    search_engine: SearchEngineSettings = Field(default_factory=SearchEngineSettings)
+    """Web search engine configuration."""
+    
+    rag_system: RAGSystemSettings = Field(default_factory=RAGSystemSettings)
+    """RAG system configuration."""
+    
+    cache: CacheSettings = Field(default_factory=CacheSettings)
+    """Cache configuration."""
+    
+    llm: LLMSettings = Field(default_factory=LLMSettings)
+    """LLM configuration."""

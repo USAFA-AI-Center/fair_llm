@@ -5,11 +5,7 @@ import subprocess
 from unittest.mock import patch, MagicMock
 from io import StringIO
 
-# Mock the modules before importing chart_utils
-sys.modules['llm_utils'] = MagicMock()
-sys.modules['llm_config'] = MagicMock()
-
-# Now import the module under test
+# Import the module under test
 from fairlib.utils.chart_utils import (
     extract_structured_data, perform_chart_focused_eda, infer_chart_type,
     generate_code_for_chart_visualization, write_da_script, run_da_script_capture_error,
@@ -138,28 +134,33 @@ class TestChartUtils(unittest.TestCase):
         # The function writes to a file, so we just verify it doesn't raise an exception
         self.assertTrue(True)  # If we get here, the function executed successfully
 
-    @patch('fairlib.utils.chart_utils.call_llm')
     @patch('fairlib.utils.chart_utils.MAX_EDA_SUMMARY_FOR_CHART_CODE_GEN', 1000)
     @patch('fairlib.utils.chart_utils.MAX_ANSWER_CONTEXT_FOR_CHART_CODE_GEN', 1000)
     @patch('fairlib.utils.chart_utils.CHART_IMAGE_OUTPUT_FILENAME', 'test_chart.png')
-    def test_generate_code_for_chart_visualization(self, mock_call_llm):
+    def test_generate_code_for_chart_visualization(self):
         """Test generating code for chart visualization"""
-        mock_call_llm.return_value = "import matplotlib.pyplot as plt\nplt.bar([1,2,3], [4,5,6])\nplt.savefig('chart.png')"
+        # Create a mock LLM model
+        mock_llm = MagicMock()
+        mock_llm.invoke.return_value = "import matplotlib.pyplot as plt\nplt.bar([1,2,3], [4,5,6])\nplt.savefig('chart.png')"
+        
         result = generate_code_for_chart_visualization(
             final_answer_text="Here is the data",
             chart_eda_summary="EDA analysis complete",
             data_vars_info_for_prompt_str="Data variables info",
             user_query="Show me a bar chart",
             actual_chart_type="bar",
-            json_extracted_data_is_sufficient=True
+            json_extracted_data_is_sufficient=True,
+            llm_model=mock_llm
         )
         self.assertIsInstance(result, str)
         self.assertIn("import matplotlib.pyplot as plt", result)
 
-    @patch('fairlib.utils.chart_utils.call_llm')
-    def test_fix_chart_code_llm(self, mock_call_llm):
+    def test_fix_chart_code_llm(self):
         """Test fixing chart code with LLM"""
-        mock_call_llm.return_value = "import matplotlib.pyplot as plt\nplt.bar([1,2,3], [4,5,6])\nplt.savefig('chart.png')"
+        # Create a mock LLM model
+        mock_llm = MagicMock()
+        mock_llm.invoke.return_value = "import matplotlib.pyplot as plt\nplt.bar([1,2,3], [4,5,6])\nplt.savefig('chart.png')"
+        
         broken_code = "import matplotlib.pyplot as plt\nplt.bar([1,2,3\nplt.savefig('chart.png')"
         result = fix_chart_code_llm(
             original_code=broken_code,
@@ -167,18 +168,21 @@ class TestChartUtils(unittest.TestCase):
             user_query="Show me a bar chart",
             chart_type="bar",
             data_vars_info_str="Data variables info",
-            json_extracted_data_is_sufficient=True
+            json_extracted_data_is_sufficient=True,
+            llm_model=mock_llm
         )
         self.assertIsInstance(result, str)
         self.assertIn("import matplotlib.pyplot as plt", result)
 
-    @patch('fairlib.utils.chart_utils.call_llm')
-    def test_perform_chart_focused_eda(self, mock_call_llm):
+    def test_perform_chart_focused_eda(self):
         """Test performing chart-focused EDA"""
-        mock_call_llm.return_value = "EDA analysis complete"
+        # Create a mock LLM model
+        mock_llm = MagicMock()
+        mock_llm.invoke.return_value = "EDA analysis complete"
+        
+        documents = ["Document 1", "Document 2"]
         query = "Show me a bar chart"
-        answer = "Here is the data"
-        result = perform_chart_focused_eda(query, answer)
+        result = perform_chart_focused_eda(documents, query, llm_model=mock_llm)
         self.assertIsInstance(result, str)
 
     @patch('subprocess.run')

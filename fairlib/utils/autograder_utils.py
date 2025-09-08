@@ -83,6 +83,11 @@ from fairlib import (
     WorkingMemory
 )
 
+# Import existing document processing and vector store components
+from fairlib.utils.document_processor import extract_text_with_fallback, load_documents_from_folder
+from fairlib.modules.memory.vector_store import InMemoryVectorStore, ChromaDBVectorStore
+from fairlib.modules.memory.embedder import SentenceTransformerEmbedder
+
 logger = logging.getLogger(__name__)
 
 # --- Perception Module: Document Loading ---
@@ -95,7 +100,7 @@ class DocumentLoader:
     def load_file_content(file_path: Path) -> Optional[str]:
         """
         Loads text content from a single file, supporting various extensions.
-        Includes robust error handling for file operations and missing libraries.
+        Uses the existing document_processor functionality to avoid duplication.
         """
         # Immediately reject files with unsupported extensions.
         if file_path.suffix not in DocumentLoader.SUPPORTED_EXTENSIONS:
@@ -103,34 +108,17 @@ class DocumentLoader:
             return None
             
         try:
-            content = ""
-            # Handle PDF files, checking if the required library is available.
-            if file_path.suffix == '.pdf':
-                if not pypdf:
-                    logger.error(f"Cannot process PDF {file_path.name}, pypdf library is not installed.")
-                    return None
-                with open(file_path, 'rb') as f:
-                    reader = pypdf.PdfReader(f)
-                    content = "\n".join(page.extract_text() for page in reader.pages)
-            # Handle DOCX files, checking for its library.
-            elif file_path.suffix == '.docx':
-                if not docx:
-                    logger.error(f"Cannot process DOCX {file_path.name}, python-docx library is not installed.")
-                    return None
-                doc = docx.Document(file_path)
-                content = "\n".join(para.text for para in doc.paragraphs)
-            # A general-purpose handler for all other text-based formats.
-            else:
-                # Using errors='ignore' is a fallback for files with potential encoding issues.
-                with open(file_path, 'r', encoding='utf-8', errors='ignore') as f:
-                    content = f.read()
+            # Use the existing document_processor functionality
+            segments = extract_text_with_fallback(str(file_path))
+            if segments:
+                # Combine all segments into a single content string
+                content = "\n\n".join(segment["text"] for segment in segments if segment["text"].strip())
+                if content:
+                    logger.info(f"Successfully loaded content from: {file_path.name}")
+                    return content
             
-            if content:
-                logger.info(f"Successfully loaded content from: {file_path.name}")
-                return content
-            else:
-                logger.warning(f"No content extracted from {file_path.name}. File might be empty.")
-                return None
+            logger.warning(f"No content extracted from {file_path.name}. File might be empty.")
+            return None
         except Exception as e:
             # Catch-all for any other unexpected errors during file processing.
             logger.error(f"Failed to load or parse {file_path.name}: {e}", exc_info=True)
@@ -138,25 +126,18 @@ class DocumentLoader:
 
     @staticmethod
     def load_directory(directory_path: str) -> List[Document]:
-        """Loads all supported documents from a specified directory."""
-        dir_path = Path(directory_path)
-        if not dir_path.is_dir():
-            raise FileNotFoundError(f"Directory not found: {directory_path}")
-
-        loaded_docs = []
-        for file_path in dir_path.iterdir():
-            if file_path.is_file():
-                content = DocumentLoader.load_file_content(file_path)
-                if content:
-                    # Wraps the extracted text in the framework's `Document` object.
-                    doc = Document(page_content=content, metadata={"source": str(file_path)})
-                    loaded_docs.append(doc)
-                else:
-                    # Log if load_file_content returned None (either skipped unsupported or failed)
-                    # load_file_content already logs warnings/errors for specific reasons.
-                    logger.debug(f"Skipping file {file_path.name} as no content was loaded.")
-
-        return loaded_docs
+        """
+        Loads all supported documents from a specified directory.
+        Uses the existing document_processor functionality to avoid duplication.
+        """
+        try:
+            # Use the existing load_documents_from_folder function
+            documents = load_documents_from_folder(directory_path)
+            logger.info(f"Loaded {len(documents)} documents from {directory_path}")
+            return documents
+        except Exception as e:
+            logger.error(f"Failed to load documents from {directory_path}: {e}", exc_info=True)
+            return []
 
 # --- RAG Knowledge Base Setup ---
 def setup_knowledge_base(materials_path: str) -> Optional[LongTermMemory]:

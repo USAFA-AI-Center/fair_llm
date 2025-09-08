@@ -3,11 +3,7 @@ import sys
 import subprocess
 from unittest.mock import patch, MagicMock
 
-# Mock the modules before importing chart_utils
-sys.modules['llm_utils'] = MagicMock()
-sys.modules['llm_config'] = MagicMock()
-
-# Now import the module under test
+# Import the module under test
 from fairlib.utils.chart_utils import write_da_script, run_da_script_capture_error
 
 
