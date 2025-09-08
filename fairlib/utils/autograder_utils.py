@@ -132,7 +132,15 @@ class DocumentLoader:
         """
         try:
             # Use the existing load_documents_from_folder function
-            documents = load_documents_from_folder(directory_path)
+            chunks, sources = load_documents_from_folder(directory_path)
+            # Convert chunks and sources to Document objects
+            documents = []
+            for chunk, source in zip(chunks, sources):
+                doc = Document(
+                    page_content=chunk,
+                    metadata={"source": source}
+                )
+                documents.append(doc)
             logger.info(f"Loaded {len(documents)} documents from {directory_path}")
             return documents
         except Exception as e:

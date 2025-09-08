@@ -1,4 +1,3 @@
-import streamlit as st
 import os
 import io
 import zipfile
@@ -6,6 +5,19 @@ import re
 from typing import List, Dict, Any
 from PIL import Image
 import traceback
+
+# Optional import for streamlit - used for UI elements
+try:
+    import streamlit as st
+    STREAMLIT_AVAILABLE = True
+except ImportError:
+    STREAMLIT_AVAILABLE = False
+    # Create a mock st object for when streamlit is not available
+    class MockStreamlit:
+        def error(self, message): print(f"ERROR: {message}")
+        def warning(self, message): print(f"WARNING: {message}")
+        def info(self, message): print(f"INFO: {message}")
+    st = MockStreamlit()
 
 # Conditional import for PDF processing libraries
 try:
@@ -23,8 +35,20 @@ from pptx.enum.shapes import MSO_SHAPE_TYPE
 import pandas as pd
 import openpyxl # For .xlsx file handling with pandas
 
-from llm_utils import log_message, logger # Use the configured logger from llm_utils
-from llm_config import SUPPORTED_EXTENSIONS, MAX_SEMANTIC_CHUNK_CHARS, FILES_DIRECTORY
+import logging
+from fairlib.core.llm_config import SUPPORTED_EXTENSIONS, MAX_SEMANTIC_CHUNK_CHARS, FILES_DIRECTORY
+
+# Set up logging
+logger = logging.getLogger(__name__)
+
+def log_message(message: str, level: str = "info"):
+    """Log a message with the specified level."""
+    if level == "error":
+        logger.error(message)
+    elif level == "warning":
+        logger.warning(message)
+    else:
+        logger.info(message)
 
 
 def ensure_files_directory_exists() -> None:
@@ -185,7 +209,7 @@ def split_text_semantic(text: str, max_chars: int = MAX_SEMANTIC_CHUNK_CHARS) ->
     return result
 
 
-def load_documents_from_folder(folder_path: str, progress_bar, status_text) -> (List[str], List[str]):
+def load_documents_from_folder(folder_path: str, progress_bar=None, status_text=None) -> (List[str], List[str]):
     import time # Local import for this function
     log_message(f"Loading documents from folder: {folder_path}")
     all_chunks, all_sources = [], []
@@ -200,25 +224,30 @@ def load_documents_from_folder(folder_path: str, progress_bar, status_text) -> (
 
     if not paths:
         log_message("No supported files found in the document directory.")
-        st.info("No supported files found in the document directory.")
+        if STREAMLIT_AVAILABLE:
+            st.info("No supported files found in the document directory.")
         return [], []
 
     log_message(f"Found {len(paths)} files to process, total size {total_size_bytes/1e6:.2f} MB.")
     processed_bytes = 0
 
-    progress_bar.progress(0)
-    status_text.text("Starting document indexing...")
+    if progress_bar:
+        progress_bar.progress(0)
+    if status_text:
+        status_text.text("Starting document indexing...")
 
     start_time = time.time()
 
     for i, p in enumerate(paths):
         log_message(f"Processing file {i+1}/{len(paths)}: {p}")
-        status_text.text(f"Processing file {i+1}/{len(paths)}: {os.path.basename(p)}...")
+        if status_text:
+            status_text.text(f"Processing file {i+1}/{len(paths)}: {os.path.basename(p)}...")
         segments = []
         try:
             segments = extract_text_with_fallback(p)
         except Exception as e:
-            st.error(f"Critical error processing {p}: {e}")
+            if STREAMLIT_AVAILABLE:
+                st.error(f"Critical error processing {p}: {e}")
             logger.error(f"Critical file processing error for {p}: {traceback.format_exc()}")
 
         for seg_idx, seg in enumerate(segments):
@@ -244,15 +273,19 @@ def load_documents_from_folder(folder_path: str, progress_bar, status_text) -> (
         eta_h, rem_eta = divmod(eta_seconds, 3600)
         eta_m, eta_s = divmod(rem_eta, 60)
 
-        progress_bar.progress(min(fraction_processed, 1.0))
-        status_text.text(
-            f"Indexing {i+1}/{len(paths)} ({os.path.basename(p)}): "
-            f"{processed_bytes/1e6:.2f}/{total_size_bytes/1e6:.2f}MB processed. "
-            f"ETA: {int(eta_h)}h{int(eta_m)}m{int(eta_s)}s"
-        )
+        if progress_bar:
+            progress_bar.progress(min(fraction_processed, 1.0))
+        if status_text:
+            status_text.text(
+                f"Indexing {i+1}/{len(paths)} ({os.path.basename(p)}): "
+                f"{processed_bytes/1e6:.2f}/{total_size_bytes/1e6:.2f}MB processed. "
+                f"ETA: {int(eta_h)}h{int(eta_m)}m{int(eta_s)}s"
+            )
 
-    status_text.text("Document indexing complete.")
-    progress_bar.progress(1.0)
+    if status_text:
+        status_text.text("Document indexing complete.")
+    if progress_bar:
+        progress_bar.progress(1.0)
 
     log_message(f"Loaded {len(all_chunks)} chunks from {len(set(all_sources))} effective sources.")
     return all_chunks, all_sources

@@ -6,7 +6,7 @@ FAISS_STORE_DIR = "faiss_store" # Renamed to avoid conflict with a potential var
 FAISS_INDEX_PATH = os.path.join(FAISS_STORE_DIR, "index.faiss")
 FAISS_MAPPING_PATH = os.path.join(FAISS_STORE_DIR, "mapping.pkl")
 
-SUPPORTED_EXTENSIONS = {".pdf", ".docx", ".txt", ".csv", ".xlsx", ".sql", ".pptx"}
+SUPPORTED_EXTENSIONS = {".pdf", ".docx", ".txt", ".csv", ".xlsx", ".sql", ".pptx", ".py", ".md"}
 EMBEDDING_MODEL_NAME = "sentence-transformers/multi-qa-mpnet-base-dot-v1"
 CROSS_ENCODER_MODEL_NAME = "cross-encoder/ms-marco-MiniLM-L-6-v2"
 
