@@ -200,6 +200,29 @@ class PromptBuilder:
         """Helper to populate worker instructions from a dictionary."""
         for name, worker in workers.items():
             self.worker_instructions.append(WorkerInstruction(name, worker.role_description))
+    
+    def add_system_instruction(self, instruction: str):
+        """Add a system instruction to the prompt builder."""
+        if not self.role_definition:
+            self.role_definition = RoleDefinition(instruction)
+        else:
+            # Append to existing role definition
+            self.role_definition.text += f"\n\n{instruction}"
+    
+    def add_user_message(self, message: str):
+        """Add a user message to the prompt builder."""
+        # For compatibility, we'll store user messages in a simple list
+        if not hasattr(self, 'user_messages'):
+            self.user_messages = []
+        self.user_messages.append(message)
+    
+    def build_prompt_string(self) -> str:
+        """Build a complete prompt string including system and user messages."""
+        system_prompt = self.build_system_prompt_string()
+        if hasattr(self, 'user_messages') and self.user_messages:
+            user_content = "\n\n".join(self.user_messages)
+            return f"{system_prompt}\n\n{user_content}"
+        return system_prompt
             
     def build_system_prompt_string(self) -> str:
         """
