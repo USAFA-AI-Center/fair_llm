@@ -1,4 +1,4 @@
-# core/base_agent.py
+# fairlib.core.base_agent.py
 
 from abc import ABC, abstractmethod
 
@@ -18,7 +18,7 @@ class BaseAgent(ABC):
     predictable structure and entry point.
 
     By defining an abstract `arun` method, we guarantee that every agent has a
-    primary method for execution, which will contain its core reasoning loop
+    primary method for execution, which will contain its fairlib.core.reasoning loop
     (like a ReAct cycle, a plan-and-execute strategy, etc.).
     """
 
@@ -33,7 +33,7 @@ class BaseAgent(ABC):
         The primary asynchronous entry point for running the agent's logic.
 
         This method must be implemented by any concrete subclass. It should
-        contain the agent's core reasoning and action loop.
+        contain the agent's fairlib.core.reasoning and action loop.
 
         Args:
             user_input: The initial prompt or query from the user that kicks

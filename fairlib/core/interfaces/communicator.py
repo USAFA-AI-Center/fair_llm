@@ -1,3 +1,5 @@
+# fairlib.core.interfaces/communicator.py
+
 import abc
 from typing import Optional, List, Dict
 from collections import defaultdict
@@ -10,7 +12,7 @@ class AbstractCommunicator(abc.ABC):
     This class defines the essential contract for a communication system in a
     multi-agent framework. It ensures that agents can interact in a decoupled
     manner, allowing for different communication backbones (e.g., in-memory,
-    networked, pub/sub) to be swapped in without changing the agents' core logic.
+    networked, pub/sub) to be swapped in without changing the agents' fairlib.core.logic.
     """
 
     @abc.abstractmethod

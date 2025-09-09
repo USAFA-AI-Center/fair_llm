@@ -1,4 +1,4 @@
-# core/config.py
+# fairlib.core.config.py
 
 import yaml
 from pathlib import Path

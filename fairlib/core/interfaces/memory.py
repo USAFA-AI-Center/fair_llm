@@ -1,4 +1,4 @@
-# core/interfaces/memory.py
+# fairlib.core.interfaces/memory.py
 """
 This module defines the abstract interfaces for all memory-related components
 in the framework. These contracts ensure that different memory systems and their

@@ -1,3 +1,5 @@
+# fairlib.core.interfaces/planner.py
+
 import abc
 from typing import List, Union, Tuple
 from fairlib.core.message import Message, Thought, Action, FinalAnswer
@@ -8,7 +10,7 @@ class AbstractPlanner(abc.ABC):
 
     The Planner is the "brain" of the agent. Its primary responsibility is to
     analyze the current conversation history and decide on the next step. It
-    encapsulates the core reasoning logic of the agent.
+    encapsulates the fairlib.core.reasoning logic of the agent.
 
     A planner's decision can result in one of two outcomes:
     1.  A `FinalAnswer`: If the planner believes the user's request has been

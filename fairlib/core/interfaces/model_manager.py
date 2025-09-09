@@ -1,4 +1,4 @@
-# core/interfaces/model_manager.py
+# fairlib.core.interfaces/model_manager.py
 """
 This module defines the abstract interface for a Model Manager.
 

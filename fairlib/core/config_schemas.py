@@ -1,4 +1,4 @@
-# core/config_schemas.py
+# fairlib.core.config_schemas.py
 
 from pydantic import BaseModel, Field
 from typing import Optional, Dict, List

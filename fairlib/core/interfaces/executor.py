@@ -1,4 +1,4 @@
-# core/interfaces/executor.py
+# fairlib.core.interfaces/executor.py
 
 from abc import ABC, abstractmethod
 from typing import Any

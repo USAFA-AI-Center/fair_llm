@@ -1,3 +1,5 @@
+# fairlib.utils/vector_store_manager.py
+
 import streamlit as st
 import os
 import pickle

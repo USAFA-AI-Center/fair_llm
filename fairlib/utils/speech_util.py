@@ -1,3 +1,5 @@
+# fairlib.utils/speech_util.py
+
 import torch
 from transformers import AutoProcessor, AutoModelForSpeechSeq2Seq
 import sounddevice as sd

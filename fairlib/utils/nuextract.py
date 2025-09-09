@@ -1,4 +1,5 @@
-# Removed argparse import as CLI functionality is removed from util module
+# fairlib.utils/nuextract.py
+
 import io
 import json
 import os

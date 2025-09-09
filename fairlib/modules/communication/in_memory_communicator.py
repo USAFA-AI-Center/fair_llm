@@ -1,3 +1,5 @@
+# fairlib.modules.communication/in_memory_communicator.py
+
 from typing import Optional, List, Dict
 from collections import defaultdict
 from fairlib.core.interfaces.communicator import AbstractCommunicator

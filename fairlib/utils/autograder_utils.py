@@ -1,28 +1,8 @@
-# utils/autograder_utils.py
+# fairlib.utils/autograder_utils.py
 """
-================================================================================
-            Shared Utilities for the Multi-Agent Autograder Framework
-================================================================================
-
-**Purpose:**
 This module contains shared, reusable components for both the essay and programming
 autograders. By centralizing common logic, we make the overall framework more
-modular, maintainable, and easier to extend. This approach prevents code
-duplication and ensures that improvements to core functionalities benefit all
-tools that use them.
-
-**Components:**
-- **DocumentLoader:** A generic class to load text from various file formats
-  (`.txt`, `.docx`, `.pdf`, and common source code files).
-- **RAG Knowledge Base Setup:** A function to create and populate a vector store
-  from course materials, used for context-aware grading.
-- **Pydantic Schemas:** Data models (`GradingCriterion`, `FinalGrade`) that
-  provide a standardized, structured format for grading output, ensuring
-  consistency.
-- **Agent Factory:** A helper function (`create_agent`) to simplify the
-  instantiation of agents, encapsulating their standard setup.
-- **Reporting:** A function (`format_report`) to turn the final structured
-  JSON grade into a human-readable text report.
+modular, maintainable, and easier to extend.
 """
 import json
 import logging

@@ -1,36 +1,9 @@
 # fairlib.modules.planning/react_planner.py
 """
-================================================================================
-                        ReAct Planner Module
-================================================================================
-
-**Purpose:**
 This module provides the "brain" for an agent, containing the logic for how it
 reasons and decides what to do next. It implements the ReAct (Reason + Act)
 design pattern, which is a powerful technique for enabling language models to
 solve complex problems by thinking step-by-step and using tools.
-
-**Two Planners for Different Needs:**
-This module contains two distinct planner classes to accommodate the wide range
-of language models available:
-
-1.  **`ReActPlanner` (for powerful models):**
-    -   Uses a sophisticated prompt that requires the LLM to output its
-        decision as a structured JSON object.
-    -   Best For: High-end models like GPT-4, Claude 3 Opus, or other large,
-        instruction-following models that reliably adhere to complex formatting
-        rules.
-
-2.  **`SimpleReActPlanner` (for smaller/local models):**
-    -   Uses a simplified prompt that asks the LLM for a basic key-value
-        pair format instead of strict JSON.
-    -   Best For: Smaller, open-source models that may struggle with generating
-        perfect JSON.
-
-**Architectural Note:**
-This version uses the native chat message format (a list of Message
-objects) for interacting with LLMs. This is a more robust and modern approach
-than compiling the entire context into a single system prompt string.
 """
 import asyncio
 import json
