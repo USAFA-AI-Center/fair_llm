@@ -26,6 +26,21 @@ class APIKeys(BaseModel):
     """The API key for Anthropic services."""
 
 
+class SearchEngineSettings(BaseModel):
+    """
+    Schema for storing search engine related data.
+    """
+    google_cse_search_api: Optional[str] = None
+    """The API key for Google CSE Web searches."""
+    
+    google_cse_search_engine_id: Optional[str] = None
+    """ID of Google CSE search engine."""
+    
+    web_search_cache_ttl: Optional[int] = 3600
+    web_search_cache_max_size: Optional[int] = 1000
+    web_search_max_results: Optional[int] = 10
+
+
 class ModelSettings(BaseModel):
     """
     Schema for defining the settings of a single language model.

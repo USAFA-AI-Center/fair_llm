@@ -1,5 +1,10 @@
 # fairlib.core.prompts.py
 """
+================================================================================
+                    Core Prompt Engineering Infrastructure
+================================================================================
+
+**Purpose:**
 This module provides a structured, object-oriented system for building complex
 prompts for language models. It moves beyond static f-string templates to a
 composable and maintainable approach, treating prompt engineering as a fairlib.core.part
