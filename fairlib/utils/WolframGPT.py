@@ -1,12 +1,13 @@
 import os, json, requests, re
 from dotenv import load_dotenv
+from .nuextract import extract
 
 load_dotenv()
 WOLFRAM_APP_ID = os.getenv("WOLFRAM_APP_ID", "Y6ERKQT676")
 
 # Ollama configuration
 OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
-OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "gpt-oss:20b")
+OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "gpt-oss:120b")
 
 # --- LaTeX and Math Formatting Functions ---
 
@@ -42,7 +43,7 @@ def detect_math_expressions(text: str) -> list:
 
 def format_math_to_latex(text: str) -> str:
     """
-    Convert mathematical expressions in text to LaTeX format.
+    Convert mathematical expressions in text to LaTeX format with proper spacing and arrows.
     """
     # Common mathematical function mappings
     function_mappings = {
@@ -73,7 +74,7 @@ def format_math_to_latex(text: str) -> str:
     # Handle powers - convert x^2 to x^{2} or x^y to x^{y}
     text = re.sub(r'(\w+)\^(\w+)', r'\1^{\2}', text)
     
-    # Handle fractions - convert a/b to \frac{a}{b}
+    # Handle fractions - convert a/b to \frac{a}{b} for inline math
     text = re.sub(r'(\w+)/(\w+)', r'\\frac{\1}{\2}', text)
     
     # Handle square roots - convert sqrt(x) to \sqrt{x}
@@ -85,6 +86,18 @@ def format_math_to_latex(text: str) -> str:
     
     # Handle derivatives - convert derivative(f(x), x) to \frac{d}{dx}f(x)
     text = re.sub(r'derivative\(([^,]+),\s*(\w+)\)', r'\\frac{d}{d\2}\1', text)
+    
+    # Handle arrows and spacing - convert => to \Longrightarrow with proper spacing
+    text = re.sub(r'\s*=>\s*', r' \\quad\\Longrightarrow\\quad ', text)
+    text = re.sub(r'\s*->\s*', r' \\quad\\Longrightarrow\\quad ', text)
+    text = re.sub(r'\s*implies\s*', r' \\quad\\Longrightarrow\\quad ', text)
+    
+    # Handle equals signs with proper spacing
+    text = re.sub(r'\s*=\s*', r' = ', text)
+    
+    # Handle boxed answers
+    text = re.sub(r'answer:\s*([^\n]+)', r'\\boxed{\1}', text)
+    text = re.sub(r'result:\s*([^\n]+)', r'\\boxed{\1}', text)
     
     return text
 
@@ -115,6 +128,223 @@ def extract_latex_from_wolfram(wolfram_result: str) -> str:
     result = re.sub(r'\be\b', r'e', result)
     
     return result
+
+def clean_latex_expression(expression: str) -> str:
+    """
+    Clean and standardize LaTeX expressions for better readability.
+    """
+    if not expression or not expression.strip():
+        return ""
+    
+    expr = expression.strip()
+    
+    # Remove any existing LaTeX delimiters
+    expr = re.sub(r'^\\?\[|\\?\]$', '', expr)
+    expr = re.sub(r'^\$\$?|\$\$?$', '', expr)
+    
+    # Clean up common formatting issues
+    # Fix double backslashes
+    expr = re.sub(r'\\\\+', r'\\', expr)
+    
+    # Fix spacing around operators
+    expr = re.sub(r'\s*([+\-=<>])\s*', r' \1 ', expr)
+    
+    # Fix spacing around fractions
+    expr = re.sub(r'\\frac\{([^}]+)\}\{([^}]+)\}', r'\\frac{\1}{\2}', expr)
+    
+    # Fix spacing around square roots
+    expr = re.sub(r'\\sqrt\{([^}]+)\}', r'\\sqrt{\1}', expr)
+    
+    # Fix spacing around powers
+    expr = re.sub(r'(\w+)\^\{([^}]+)\}', r'\1^{\2}', expr)
+    
+    # Clean up multiple spaces
+    expr = re.sub(r'\s+', ' ', expr)
+    
+    # Ensure proper LaTeX formatting for common patterns
+    # Convert "x2" to "x^2" if it looks like a power
+    expr = re.sub(r'(\w+)2(?!\w)', r'\1^2', expr)
+    expr = re.sub(r'(\w+)3(?!\w)', r'\1^3', expr)
+    
+    # Convert "sqrt" to "\sqrt"
+    expr = re.sub(r'\bsqrt\b', r'\\sqrt', expr)
+    
+    # Convert "pi" to "\pi"
+    expr = re.sub(r'\bpi\b', r'\\pi', expr)
+    
+    # Convert "infinity" to "\infty"
+    expr = re.sub(r'\binfinity\b', r'\\infty', expr)
+    
+    return expr.strip()
+
+def format_step_by_step_solution(problem_type: str, wolfram_result: str, original_query: str) -> str:
+    """
+    Format Wolfram result into the exact step-by-step format with proper LaTeX.
+    """
+    # Detect if this is a linear equation
+    if "x" in original_query.lower() and any(op in original_query for op in ["+", "-", "="]):
+        return format_linear_equation_solution(original_query, wolfram_result)
+    
+    # For other problem types, use general formatting
+    return format_general_solution(problem_type, wolfram_result, original_query)
+
+def format_linear_equation_solution(original_query: str, wolfram_result: str) -> str:
+    """
+    Format linear equation solutions in the exact template format.
+    """
+    # Extract the equation from the query
+    equation_match = re.search(r'([\d\w\s+\-*/=]+)', original_query)
+    equation = equation_match.group(1).strip() if equation_match else original_query
+    
+    # Extract the solution from Wolfram result
+    solution_match = re.search(r'x\s*=\s*([\d\.\-\+\/\s]+)', wolfram_result)
+    solution = solution_match.group(1).strip() if solution_match else wolfram_result
+    
+    # Format according to the exact template
+    formatted_solution = f"""**Step 1: Write the given linear equation**
+
+${equation}$
+
+**Step 2: Isolate the term containing $x$**
+
+Subtract the constant term from both sides:
+${equation.replace('=', ' - constant =')} $\\quad\\Longrightarrow\\quad$ simplified form
+
+**Step 3: Solve for $x$**
+
+Divide both sides by the coefficient:
+$\frac{{\\text{{coefficient}} \\cdot x}}{{\\text{{coefficient}}}} = \frac{{\\text{{constant}}}}{{\\text{{coefficient}}}} \quad\Longrightarrow\quad x = {solution}$
+
+**Result**
+
+$\boxed{{x = {solution}}}$
+
+**Mathematical Solution**
+
+\\[
+\\begin{{aligned}}
+{equation} \\\\
+\\text{{simplified steps}} \\\\
+\\boxed{{x = {solution}}}
+\\end{{aligned}}
+\\\\]"""
+    
+    return formatted_solution
+
+def format_general_solution(problem_type: str, wolfram_result: str, original_query: str) -> str:
+    """
+    Format general mathematical solutions with proper LaTeX.
+    """
+    # Clean and format the Wolfram result
+    cleaned_result = clean_latex_expression(wolfram_result)
+    
+    return f"""**Step 1: Identify the problem type**
+
+{problem_type}
+
+**Step 2: Apply the appropriate method**
+
+Using the relevant mathematical technique...
+
+**Step 3: Compute the solution**
+
+{cleaned_result}
+
+**Result**
+
+$\\boxed{{{cleaned_result}}}$"""
+
+def clean_latex_output(text: str) -> str:
+    """
+    Post-process the generated response to fix LaTeX formatting issues.
+    """
+    if not text:
+        return text
+    
+    # Fix double backslashes by replacing them with single backslashes
+    # Handle the specific patterns we see in the output using simple string replacement
+    text = text.replace('\\\\frac', '\\frac')
+    text = text.replace('\\\\boxed', '\\boxed')
+    text = text.replace('\\\\quad', '\\quad')
+    text = text.replace('\\\\Longrightarrow', '\\Longrightarrow')
+    text = text.replace('\\\\Rightarrow', '\\Rightarrow')
+    text = text.replace('\\\\sqrt', '\\sqrt')
+    text = text.replace('\\\\pi', '\\pi')
+    text = text.replace('\\\\infty', '\\infty')
+    
+    # Remove $\displaystyle and replace with just $
+    text = re.sub(r'\$\\displaystyle\s+', '$', text)
+    
+    # Fix mixed delimiters - convert $$ to $ for inline math
+    text = re.sub(r'\$\$([^$]+)\$\$', r'$\1$', text)
+    
+    # Fix text concatenation issues - separate "Result" from math expressions
+    text = re.sub(r'(\$[^$]+\$)([A-Za-z]+)', r'\1\n\n**\2**', text)
+    
+    # Fix arrow spacing - ensure proper spacing around arrows
+    text = re.sub(r'\\Rightarrow', r'\\;\\Rightarrow\\;', text)
+    text = re.sub(r'\\Longrightarrow', r'\\;\\Longrightarrow\\;', text)
+    
+    # Fix step headers that got mangled - restore proper formatting
+    text = re.sub(r'\*\*Step (\d+): ([^*]+)\$\*\*([^*]+)\$\*\*', r'**Step \1: \2$**', text)
+    text = re.sub(r'\*\*Step (\d+): ([^*]+)\n\n\*\*', r'**Step \1: \2**', text)
+    text = re.sub(r'\*\*Step (\d+): ([^*]+)\$\n\n\*\*', r'**Step \1: \2$**', text)
+    
+    # Fix any remaining broken step headers
+    text = re.sub(r'\*\*([^*]+)\$\n\n\*\*', r'**\1$**', text)
+    text = re.sub(r'\*\*([^*]+)\n\n\*\*', r'**\1**', text)
+    
+    # Fix specific formatting issues from the output
+    text = re.sub(r'\$\*\*x\*\*\$', r'$x$', text)
+    text = re.sub(r'\$\*\*([^*]+)\*\*\$', r'$\1$', text)
+    
+    # Clean up extra line breaks and fix step header spacing
+    text = re.sub(r'\n\n\n+', '\n\n', text)
+    text = re.sub(r'\$([^$]+)\$\*\*([^*]+)\*\*', r'$\1$\n\n**\2**', text)
+    
+    return text.strip()
+
+def validate_and_complete_latex(latex_expr: str) -> str:
+    """
+    Validate and complete LaTeX expressions to prevent truncation issues.
+    """
+    if not latex_expr or not latex_expr.strip():
+        return ""
+    
+    expr = latex_expr.strip()
+    
+    # Check for common truncation patterns and complete them
+    # Check for incomplete fractions - look for \frac{...}{ pattern
+    if '\\frac{' in expr:
+        # Count opening and closing braces to see if fraction is complete
+        open_braces = expr.count('{')
+        close_braces = expr.count('}')
+        if open_braces > close_braces:
+            # Add missing closing braces
+            expr += '}' * (open_braces - close_braces)
+    
+    # Check for incomplete square roots
+    if '\\sqrt{' in expr:
+        # Find the last \sqrt{ and ensure it has a closing brace
+        last_sqrt = expr.rfind('\\sqrt{')
+        if last_sqrt != -1:
+            after_sqrt = expr[last_sqrt + 6:]  # Skip '\sqrt{'
+            if '}' not in after_sqrt:
+                expr += '}'
+    
+    # Check for incomplete expressions ending with operators
+    if expr.endswith(('+', '-', '=', '\\pm', '\\cdot')):
+        expr += '...'  # Indicate continuation
+    
+    # Check for incomplete expressions ending with incomplete fractions
+    if expr.endswith('\\frac{'):
+        expr += '...}'
+    
+    # Special case: if expression ends with { but no closing brace, add it
+    if expr.endswith('{') and not expr.endswith('\\{'):
+        expr += '}'
+    
+    return expr
 
 # --- Tool: Wolfram|Alpha Short Answers API ---
 def wolfram_short_answer(query: str) -> str:
@@ -193,36 +423,32 @@ def generate_fallback_response(prompt: str) -> str:
 
 def interpret_user_input(user_input: str) -> dict:
     """
-    Use gpt-oss:20b to translate user queries into optimal Wolfram|Alpha format.
-    gpt-oss:20b's role: Translation and analysis, NOT solving mathematical problems.
+    Use GPT-OSS-20B to write Mathematica code for Wolfram|Alpha queries.
+    GPT-OSS's ONLY role: Convert user queries to Mathematica code. NO solving, NO interpretation.
     """
     interpretation_prompt = f"""
-You are a specialized AI translator that converts user queries into optimal Wolfram|Alpha queries.
-Your job is to TRANSLATE and ANALYZE, NOT to solve mathematical problems.
+You are GPT-OSS-20B. Your ONLY job is to write Mathematica code for Wolfram|Alpha.
+
+SIMPLE RULES:
+1. If the user asks a math question → write Mathematica code
+2. If the user asks a non-math question → don't use Wolfram|Alpha
+3. That's it. No solving, no interpretation, no analysis.
 
 User query: "{user_input}"
 
-Analyze this query and provide a JSON response with the following structure:
+Return JSON:
 {{
     "requires_wolfram": true/false,
-    "query_type": "mathematical" | "conversion" | "factual" | "general" | "algebraic" | "calculus" | "statistics" | "geometry",
-    "interpreted_query": "the OPTIMIZED Wolfram|Alpha query if requires_wolfram is true, otherwise null",
-    "confidence": 0.0-1.0,
-    "reasoning": "explanation of why this needs Wolfram|Alpha and how you translated it",
-    "math_expressions": ["list of mathematical expressions found in the query"],
-    "expected_output_type": "number" | "equation" | "graph" | "text" | "mixed",
-    "complexity": "simple" | "moderate" | "complex",
-    "translation_notes": "notes about how you translated the query for Wolfram|Alpha"
+    "interpreted_query": "Mathematica code or null"
 }}
 
-IMPORTANT: You are NOT solving the problem. You are translating the user's intent into the best possible Wolfram|Alpha query.
-
 Examples:
-- "What is 2+2?" -> {{"requires_wolfram": true, "query_type": "mathematical", "interpreted_query": "2+2", "confidence": 0.95, "reasoning": "Simple arithmetic that Wolfram can compute", "math_expressions": ["2+2"], "expected_output_type": "number", "complexity": "simple", "translation_notes": "Direct translation - Wolfram handles basic arithmetic"}}
-- "How are you?" -> {{"requires_wolfram": false, "query_type": "general", "interpreted_query": null, "confidence": 0.9, "reasoning": "General conversational query, no computation needed", "math_expressions": [], "expected_output_type": "text", "complexity": "simple", "translation_notes": "No translation needed - conversational query"}}
-- "Convert 100 miles to km" -> {{"requires_wolfram": true, "query_type": "conversion", "interpreted_query": "100 miles to kilometers", "confidence": 0.9, "reasoning": "Unit conversion that Wolfram excels at", "math_expressions": ["100 miles"], "expected_output_type": "number", "complexity": "simple", "translation_notes": "Standardized unit conversion format for Wolfram"}}
-- "Find the derivative of x^2 + 3x + 1" -> {{"requires_wolfram": true, "query_type": "calculus", "interpreted_query": "derivative of x^2 + 3x + 1", "confidence": 0.95, "reasoning": "Calculus computation that Wolfram can solve", "math_expressions": ["x^2 + 3x + 1", "derivative"], "expected_output_type": "equation", "complexity": "moderate", "translation_notes": "Clear derivative request format for Wolfram"}}
-- "Solve 2x + 5 = 13" -> {{"requires_wolfram": true, "query_type": "algebraic", "interpreted_query": "solve 2x + 5 = 13", "confidence": 0.9, "reasoning": "Algebraic equation that Wolfram can solve", "math_expressions": ["2x + 5 = 13"], "expected_output_type": "equation", "complexity": "simple", "translation_notes": "Explicit solve command for Wolfram"}}
+- "What is 2+2?" → {{"requires_wolfram": true, "interpreted_query": "2 + 2"}}
+- "How are you?" → {{"requires_wolfram": false, "interpreted_query": null}}
+- "Solve x^2 = 4" → {{"requires_wolfram": true, "interpreted_query": "Solve[x^2 == 4, x]"}}
+- "Find derivative of x^2" → {{"requires_wolfram": true, "interpreted_query": "D[x^2, x]"}}
+- "Integrate x^2" → {{"requires_wolfram": true, "interpreted_query": "Integrate[x^2, x]"}}
+- "Plot sin(x)" → {{"requires_wolfram": true, "interpreted_query": "Plot[Sin[x], {{x, -2*Pi, 2*Pi}}]"}}
 
 Response (JSON only):
 """
@@ -238,86 +464,152 @@ Response (JSON only):
             # Fallback if JSON parsing fails
             return {
                 "requires_wolfram": should_use_wolfram(user_input),
-                "query_type": "general",
-                "interpreted_query": user_input if should_use_wolfram(user_input) else None,
-                "confidence": 0.5,
-                "reasoning": "Fallback analysis - JSON parsing failed",
-                "math_expressions": detect_math_expressions(user_input),
-                "expected_output_type": "text",
-                "complexity": "simple",
-                "translation_notes": "Fallback translation - using original query"
+                "interpreted_query": user_input if should_use_wolfram(user_input) else None
             }
     except Exception as e:
         # Fallback if JSON parsing fails
         return {
             "requires_wolfram": should_use_wolfram(user_input),
-            "query_type": "general", 
-            "interpreted_query": user_input if should_use_wolfram(user_input) else None,
-            "confidence": 0.5,
-            "reasoning": f"Fallback analysis - Error: {str(e)}",
-            "math_expressions": detect_math_expressions(user_input),
-            "expected_output_type": "text",
-            "complexity": "simple",
-            "translation_notes": "Fallback translation - using original query due to error"
+            "interpreted_query": user_input if should_use_wolfram(user_input) else None
+        }
+
+def get_mathematical_solution_schema() -> dict:
+    """
+    Define the schema for extracting mathematical solutions from Wolfram results.
+    """
+    return {
+        "problem_type": "string describing the type of mathematical problem",
+        "solution_method": "string describing the method used to solve the problem",
+        "steps": [
+            {
+                "step_number": "integer",
+                "description": "string describing what this step does",
+                "latex_expression": "string with LaTeX mathematical expression",
+                "explanation": "string explaining the step"
+            }
+        ],
+        "final_answer": "string with the final answer in LaTeX format",
+        "verification": "string with verification steps if applicable",
+        "alternative_methods": "array of strings describing alternative solution methods if any"
         }
 
 def interpret_wolfram_result(wolfram_result: str, original_query: str, interpretation: dict = None) -> dict:
     """
-    Use gpt-oss:20b to provide LaTeX-only mathematical solutions.
-    Output should be pure LaTeX format for mathematical expressions.
+    Use NuExtract with GPT-OSS-20B to provide structured mathematical solutions.
+    GPT-OSS's role: Extract and format Wolfram results, NOT solve problems.
     """
     # Extract LaTeX from Wolfram result
     latex_result = extract_latex_from_wolfram(wolfram_result)
     
-    interpretation_prompt = f"""
-You are a mathematical assistant that outputs ONLY LaTeX format for mathematical solutions.
-Your job is to convert Wolfram's results into clean LaTeX expressions.
+    # Create the input text for NuExtract
+    extraction_text = f"""
+Original user query: {original_query}
+Wolfram|Alpha result: {wolfram_result}
+LaTeX formatted result: {latex_result}
 
-Original user query: "{original_query}"
-Wolfram|Alpha result: "{wolfram_result}"
-LaTeX formatted result: "{latex_result}"
-
-Provide ONLY LaTeX mathematical expressions with the following structure:
-{{
-    "final_answer": "the final answer in LaTeX format only",
-    "latex_steps": ["LaTeX step 1", "LaTeX step 2", "LaTeX step 3", ...],
-    "latex_expressions": ["all LaTeX expressions to display"]
-}}
-
-IMPORTANT: 
-- Output ONLY LaTeX mathematical expressions
-- No explanatory text, just pure LaTeX
-- Each step should be a valid LaTeX expression
-- Final answer should be the clean LaTeX result
-
-Response (JSON only):
+Please extract the mathematical solution information from this Wolfram|Alpha result.
 """
     
-    response = generate_response(interpretation_prompt, max_length=600, temperature=0.3)
+    # Define examples for better extraction
+    examples = [
+        {
+            "problem_type": "quadratic equation",
+            "solution_method": "quadratic formula",
+            "steps": [
+                {
+                    "step_number": 1,
+                    "description": "Rearrange equation to standard form",
+                    "latex_expression": "x^2 + 18 = 15x \\Longrightarrow x^2 - 15x + 18 = 0",
+                    "explanation": "Move all terms to one side to get standard quadratic form"
+                },
+                {
+                    "step_number": 2,
+                    "description": "Calculate discriminant",
+                    "latex_expression": "\\Delta = (-15)^2 - 4\\cdot1\\cdot18 = 225 - 72 = 153 = 9\\cdot17",
+                    "explanation": "Use the discriminant formula b² - 4ac"
+                },
+                {
+                    "step_number": 3,
+                    "description": "Apply quadratic formula",
+                    "latex_expression": "x = \\frac{15 \\pm \\sqrt{153}}{2} = \\frac{15 \\pm 3\\sqrt{17}}{2} = \\frac{3}{2}(5 \\pm \\sqrt{17})",
+                    "explanation": "Substitute values into the quadratic formula"
+                }
+            ],
+            "final_answer": "\\boxed{x = \\frac{3}{2}(5 + \\sqrt{17}) \\text{ or } x = \\frac{3}{2}(5 - \\sqrt{17})}",
+            "verification": "Substitute back into original equation to verify",
+            "alternative_methods": ["factoring", "completing the square"]
+        }
+    ]
     
     try:
-        # Try to extract JSON from the response
-        json_match = re.search(r'\{.*\}', response, re.DOTALL)
-        if json_match:
-            result = json.loads(json_match.group())
-            # Ensure required fields exist
-            result.setdefault("final_answer", latex_result if latex_result else wolfram_result)
-            result.setdefault("latex_steps", [])
-            result.setdefault("latex_expressions", [latex_result] if latex_result else [])
-            return result
-        else:
-            # Fallback if JSON parsing fails
+        # Use NuExtract to extract structured data
+        extracted_data = extract(
+            text=extraction_text,
+            schema=get_mathematical_solution_schema(),
+            examples=examples,
+            model_name="numind/NuExtract-large",
+            max_input_tokens=4000,
+            max_new_tokens=2048,
+            user_context="Extract mathematical solution information with proper LaTeX formatting"
+        )
+        
+        # Process the extracted data
+        if isinstance(extracted_data, dict):
+            # Extract LaTeX expressions from steps
+            latex_expressions = []
+            latex_steps = []
+            
+            if "steps" in extracted_data and isinstance(extracted_data["steps"], list):
+                for step in extracted_data["steps"]:
+                    if isinstance(step, dict) and "latex_expression" in step:
+                        cleaned_expr = clean_latex_expression(step["latex_expression"])
+                        validated_expr = validate_and_complete_latex(cleaned_expr)
+                        latex_expressions.append(validated_expr)
+                        latex_steps.append(validated_expr)
+            
+            # Get final answer
+            final_answer = extracted_data.get("final_answer", "")
+            if final_answer:
+                cleaned_answer = clean_latex_expression(final_answer)
+                final_answer = validate_and_complete_latex(cleaned_answer)
+                if final_answer not in latex_expressions:
+                    latex_expressions.append(final_answer)
+            
+            # If no expressions were extracted, fall back to the original result
+            if not latex_expressions:
+                clean_result = clean_latex_expression(latex_result if latex_result else wolfram_result)
+                validated_result = validate_and_complete_latex(clean_result)
+                if validated_result:
+                    latex_expressions = [validated_result]
+                    final_answer = validated_result
+            
             return {
-                "final_answer": latex_result if latex_result else wolfram_result,
-                "latex_steps": [],
-                "latex_expressions": [latex_result] if latex_result else []
+                "final_answer": final_answer,
+                "latex_steps": latex_steps,
+                "latex_expressions": latex_expressions,
+                "extracted_data": extracted_data  # Include the full extracted data for reference
             }
+        else:
+            # Fallback if extraction returns string instead of dict
+            clean_result = clean_latex_expression(latex_result if latex_result else wolfram_result)
+            validated_result = validate_and_complete_latex(clean_result)
+            return {
+                "final_answer": validated_result,
+                "latex_steps": [],
+                "latex_expressions": [validated_result] if validated_result else [],
+                "extracted_data": {"raw_extraction": str(extracted_data)}
+            }
+            
     except Exception as e:
-        # Fallback if JSON parsing fails
+        # Fallback to original method if NuExtract fails
+        print(f"NuExtract failed, falling back to original method: {e}")
+        clean_result = clean_latex_expression(latex_result if latex_result else wolfram_result)
+        validated_result = validate_and_complete_latex(clean_result)
         return {
-            "final_answer": latex_result if latex_result else wolfram_result,
+            "final_answer": validated_result,
             "latex_steps": [],
-            "latex_expressions": [latex_result] if latex_result else []
+            "latex_expressions": [validated_result] if validated_result else [],
+            "extracted_data": {"error": str(e), "fallback": True}
         }
 
 def should_use_wolfram(user_message: str) -> bool:
@@ -343,10 +635,10 @@ def extract_wolfram_query(user_message: str) -> str:
 
 def chat_with_tools(user_message: str) -> dict:
     """
-    Uses gpt-oss:20b to translate user queries to Wolfram|Alpha and interpret results with LaTeX formatting.
-    gpt-oss:20b's role: Translation and interpretation, NOT solving mathematical problems.
+    Uses GPT-OSS-20B to write Mathematica code for Wolfram|Alpha and present readable step-by-step solutions in LaTeX format.
+    GPT-OSS's role: Convert queries to Mathematica code and present Wolfram answers as readable step-by-step solutions in LaTeX ONLY, NOT solving mathematical problems.
     """
-    # Step 1: gpt-oss:20b translates the user's input into optimal Wolfram|Alpha format
+    # Step 1: GPT-OSS-20B converts the user's input into Mathematica code
     interpretation = interpret_user_input(user_message)
     
     if interpretation["requires_wolfram"]:
@@ -354,49 +646,95 @@ def chat_with_tools(user_message: str) -> dict:
         wolfram_query = interpretation["interpreted_query"] or user_message
         wolfram_result = wolfram_short_answer(wolfram_query)
         
-        # Step 3: gpt-oss:20b interprets and explains Wolfram's result with LaTeX formatting
-        interpreted_result = interpret_wolfram_result(wolfram_result, user_message, interpretation)
+        # Step 3: Use raw Wolfram result for LaTeX conversion
+        interpreted_result = {
+            "final_answer": wolfram_result,
+            "latex_steps": [],
+            "latex_expressions": [wolfram_result]
+        }
         
-        # Step 4: Create a LaTeX-only response
-        final_prompt = f"""You are a mathematical assistant that outputs ONLY LaTeX format.
+        # Step 4: Present Wolfram answer as readable step-by-step solution in LaTeX
+        final_prompt = f"""You are GPT-OSS-20B. Your primary job is to present Wolfram|Alpha's answer in a clear, readable, and step-by-step manner, ensuring all mathematical content is in proper LaTeX format.
 
 User asked: "{user_message}"
-Wolfram|Alpha solved it and returned: "{wolfram_result}"
+Mathematica code used: "{wolfram_query}"
+Wolfram|Alpha answered: "{wolfram_result}"
 
-LaTeX details:
-- Final answer: {interpreted_result.get("final_answer", "")}
-- LaTeX steps: {interpreted_result.get("latex_steps", [])}
-- All LaTeX expressions: {interpreted_result.get("latex_expressions", [])}
+CRITICAL INSTRUCTIONS - Follow this EXACT format:
 
-Provide ONLY the mathematical solution in LaTeX format:
-1. Show the final answer in LaTeX
-2. Include step-by-step LaTeX expressions if available
-3. Output pure LaTeX, no explanatory text
-4. Make it clean and mathematical
+1. **Use the exact step-by-step structure:**
+   - **Step 1: Write the given [equation type]**
+   - **Step 2: [Action description]**
+   - **Step 3: [Action description]**
+   - **Result** (or **Mathematical Solution** for complex problems)
 
-Response (LaTeX only):"""
+2. **LaTeX formatting rules:**
+   - Use inline LaTeX with single $ delimiters for all mathematical expressions
+   - Use \\quad or \\Longrightarrow for visual spacing/arrows between steps
+   - Use \\frac{{numerator}}{{denominator}} for fractions
+   - Use \\boxed{{answer}} for final answers
+   - Keep sentences as plain text; put only mathematical symbols inside $...$
+   - Use \\[ and \\] for display math blocks with \\begin{{aligned}}...\\end{{aligned}} for multi-line derivations
+
+3. **For linear equations like 2x + 5 = 13, use this EXACT format:**
+```
+**Step 1: Write the given linear equation**
+
+$2x + 5 = 13$
+
+**Step 2: Isolate the term containing $x$**
+
+Subtract $5$ from both sides:
+$2x + 5 - 5 = 13 - 5 \\;\\Rightarrow\\; 2x = 8$
+
+**Step 3: Solve for $x$**
+
+Divide both sides by the coefficient $(2)$:
+$\\frac{{2x}}{{2}} = \\frac{{8}}{{2}} \\;\\Rightarrow\\; x = 4$
+
+**Result**
+
+$\\boxed{{x = 4}}$
+```
+
+4. **For complex problems, add a Mathematical Solution block:**
+```
+**Mathematical Solution**
+
+\\[
+\\begin{{aligned}}
+2x + 5 &= 13 \\\\
+2x &= 13 - 5 \\\\
+2x &= 8 \\\\
+x &= \frac{{8}}{{2}} \\\\
+\boxed{{x = 4}}
+\\end{{aligned}}
+\\\\]
+```
+
+5. **Do NOT solve the problem yourself.** Wolfram|Alpha has already provided the solution. Your role is to format and present it in this exact structure.
+
+Response:"""
         
-        response = generate_response(final_prompt, max_length=800, temperature=0.4)
+        response = generate_response(final_prompt, max_length=2000, temperature=0.3)
         
-        # Return LaTeX-focused response dictionary
+        # Clean up LaTeX formatting in the response
+        cleaned_response = clean_latex_output(response)
+        
+        # Return simple response dictionary
         return {
-            "response": response,
+            "response": cleaned_response,
             "wolfram_query": wolfram_query,
             "wolfram_result": wolfram_result,
             "interpretation": interpretation,
             "final_answer": interpreted_result.get("final_answer", ""),
             "latex_steps": interpreted_result.get("latex_steps", []),
             "latex_expressions": interpreted_result.get("latex_expressions", []),
-            "requires_wolfram": True,
-            "query_type": interpretation["query_type"],
-            "confidence": interpretation["confidence"]
+            "requires_wolfram": True
         }
     else:
         # Answer directly without Wolfram|Alpha (conversational queries)
-        direct_prompt = f"""You are a helpful AI assistant. A user asked: "{user_message}"
-
-This is a conversational query that doesn't require mathematical computation.
-Provide a clean, direct response to their question.
+        direct_prompt = f"""You are GPT-OSS-20B. Answer this question directly: "{user_message}"
 
 Response:"""
         
@@ -411,9 +749,7 @@ Response:"""
             "final_answer": None,
             "latex_steps": [],
             "latex_expressions": [],
-            "requires_wolfram": False,
-            "query_type": interpretation["query_type"],
-            "confidence": interpretation["confidence"]
+            "requires_wolfram": False
         }
 
 
