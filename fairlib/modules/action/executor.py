@@ -25,6 +25,31 @@ class ToolExecutor(AbstractToolExecutor):
                               inputs before they are passed to a tool, providing
                               a layer of protection.
         """
+
+        """
+        Initializes the ToolExecutor.
+
+        Args:
+            tool_registry: An object that holds all the tools available to the
+                           agent. This is how the executor finds the correct
+                           tool to run.
+            security_manager: An optional security component that can validate
+                              inputs before they are passed to a tool, providing
+                              a layer of protection.
+        """
+
+        """
+        Initializes the ToolExecutor.
+
+        Args:
+            tool_registry: An object that holds all the tools available to the
+                           agent. This is how the executor finds the correct
+                           tool to run.
+            security_manager: An optional security component that can validate
+                              inputs before they are passed to a tool, providing
+                              a layer of protection.
+        """
+
         self.tool_registry = tool_registry
         self.security_manager = security_manager
 
@@ -48,7 +73,48 @@ class ToolExecutor(AbstractToolExecutor):
             A string representing the result (the "observation") of the tool's
             execution, or an error message if something went wrong.
         """
+
+        """
+        Finds the specified tool in the registry and executes it with the
+        given input.
+
+        This method encapsulates the fairlib.core.logic of an agent's action phase:
+        1. Find the tool.
+        2. Perform a security check.
+        3. Run the tool.
+        4. Handle any errors gracefully.
+
+        Args:
+            tool_name: The name of the tool to execute, as decided by the
+                       agent's planner.
+            tool_input: The input string for the tool, also from the planner.
+
+        Returns:
+            A string representing the result (the "observation") of the tool's
+            execution, or an error message if something went wrong.
+        """
+
+        """
+        Finds the specified tool in the registry and executes it with the
+        given input.
+
+        This method encapsulates the fairlib.core.logic of an agent's action phase:
+        1. Find the tool.
+        2. Perform a security check.
+        3. Run the tool.
+        4. Handle any errors gracefully.
+
+        Args:
+            tool_name: The name of the tool to execute, as decided by the
+                       agent's planner.
+            tool_input: The input string for the tool, also from the planner.
+
+        Returns:
+            A string representing the result (the "observation") of the tool's
+            execution, or an error message if something went wrong.
+        """
         # Step 1: Find the tool in the registry.
+
         tool = self.tool_registry.get_tool(tool_name)
         if not tool:
             # If the agent hallucinates a tool that doesn't exist, we return

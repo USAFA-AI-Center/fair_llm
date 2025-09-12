@@ -17,6 +17,21 @@ class ModelSelector:
         For now, this uses simple heuristics. This can later be expanded
         to support ML-based selection, embeddings, usage logs, etc.
         """
+
+        """
+        Select a model ID based on task type, user, or other context.
+
+        For now, this uses simple heuristics. This can later be expanded
+        to support ML-based selection, embeddings, usage logs, etc.
+        """
+
+        """
+        Select a model ID based on task type, user, or other context.
+
+        For now, this uses simple heuristics. This can later be expanded
+        to support ML-based selection, embeddings, usage logs, etc.
+        """
+
         available_models = self.model_manager.list_models()
 
         # just return a matching one by prefix

@@ -37,7 +37,6 @@ class MockToolWithoutDescription(AbstractTool):
         self.name = name
     
     def use(self, tool_input: str) -> str:
-        """Mock implementation of the use method."""
         return f"Mock tool {self.name} processed: {tool_input}"
 
 
@@ -364,7 +363,6 @@ class TestToolRegistryEdgeCases(unittest.TestCase):
     """Test edge cases and boundary conditions for ToolRegistry."""
     
     def setUp(self):
-        """Set up test fixtures before each test method."""
         self.registry = ToolRegistry()
         self.mock_tool1 = MockTool("calculator", "A calculator tool")
         self.mock_tool2 = MockTool("file_reader", "A file reading tool")

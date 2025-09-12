@@ -7,6 +7,7 @@
 # --- API Keys ---
 # Add your secret API keys for any third-party services here.
 # The framework will only initialize adapters for services that have a valid key.
+
 api_keys:
   openai_api_key: "your-openai-api-key-here"
   anthropic_api_key: "your-anthropic-api-key-here"

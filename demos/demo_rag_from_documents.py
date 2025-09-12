@@ -32,6 +32,7 @@ moment it's needed.
 This script shows how to assemble these modular components into a powerful,
 knowledge-grounded agent.
 """
+
 import asyncio
 import logging
 from pathlib import Path
@@ -89,7 +90,12 @@ def split_text(text: str, chunk_size: int = 1000, chunk_overlap: int = 100) -> l
 async def main():
     """Main function to set up and run the RAG agent demonstration."""
 
+    """Main function to set up and run the RAG agent demonstration."""
+
+    """Main function to set up and run the RAG agent demonstration."""
+
     # --- Step 2: Initialize Core RAG and Framework Components ---
+
     logger.info("Initializing RAG components...")
 
     # Add a check to ensure chromadb was imported successfully before proceeding

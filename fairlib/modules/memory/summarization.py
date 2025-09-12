@@ -20,6 +20,27 @@ class SummarizingMemory(AbstractMemory):
     It works by keeping the first message, the most recent messages, and a
     generated summary of the messages in between.
     """
+
+    """
+    A memory class that automatically summarizes the conversation history
+    when it exceeds a specified length.
+
+    This strategy helps manage the token count sent to the LLM, enabling longer
+    conversations while saving on costs and preventing context window overflow.
+    It works by keeping the first message, the most recent messages, and a
+    generated summary of the messages in between.
+    """
+
+    """
+    A memory class that automatically summarizes the conversation history
+    when it exceeds a specified length.
+
+    This strategy helps manage the token count sent to the LLM, enabling longer
+    conversations while saving on costs and preventing context window overflow.
+    It works by keeping the first message, the most recent messages, and a
+    generated summary of the messages in between.
+    """
+
     def __init__(
         self,
         llm: AbstractChatModel,
@@ -36,7 +57,30 @@ class SummarizingMemory(AbstractMemory):
             messages_to_keep_at_end: The number of recent messages to preserve
                                      verbatim, ensuring recent context is not lost.
         """
+
+        """
+        Initializes the SummarizingMemory.
+
+        Args:
+            llm: An initialized chat model to be used for generating summaries.
+            max_history_length: The number of messages to hold before summarization
+                                is triggered.
+            messages_to_keep_at_end: The number of recent messages to preserve
+                                     verbatim, ensuring recent context is not lost.
+        """
+
+        """
+        Initializes the SummarizingMemory.
+
+        Args:
+            llm: An initialized chat model to be used for generating summaries.
+            max_history_length: The number of messages to hold before summarization
+                                is triggered.
+            messages_to_keep_at_end: The number of recent messages to preserve
+                                     verbatim, ensuring recent context is not lost.
+        """
         # The LLM is a dependency, as it's required to perform the summarization.
+
         self.llm = llm
         self.history: List[Message] = []
         self.max_history_length = max_history_length
@@ -57,8 +101,29 @@ class SummarizingMemory(AbstractMemory):
         If the history is too long, this method will block while it generates a
         summary. For non-blocking operations, use `aget_history`.
         """
-        # This is a simplified, blocking version. The async version is preferred.
-        # A real-world sync implementation might use `asyncio.run(self.aget_history())`.
+
+        """
+        Retrieves the conversation history.
+
+        If the history is too long, this method will block while it generates a
+        summary. For non-blocking operations, use `aget_history`.
+        """
+
+        """
+        Asynchronously retrieves the conversation history, summarizing it if necessary.
+        """
+
+        """
+        Retrieves the conversation history.
+
+        If the history is too long, this method will block while it generates a
+        summary. For non-blocking operations, use `aget_history`.
+        """
+
+        """
+        Asynchronously retrieves the conversation history, summarizing it if necessary.
+        """
+
         if len(self.history) <= self.max_history_length:
             return self.history
         else:

@@ -16,6 +16,9 @@ class WorkingMemory(AbstractMemory):
         self.history: List[Message] = []
         self.max_size = max_size
 
+    # These methods are part of the AbstractMemory interface but are less relevant
+    # for a pure RAG store. They could be implemented to log queries, for example.
+
     def add_message(self, message: Message):
         """Adds a message to the history and trims if it exceeds max_size."""
         self.history.append(message)
@@ -51,8 +54,6 @@ class LongTermMemory(AbstractMemory):
         """Retrieves the most relevant document chunks for a given query."""
         return self.vector_store.similarity_search(query, k=top_k)
 
-    # These methods are part of the AbstractMemory interface but are less relevant
-    # for a pure RAG store. They could be implemented to log queries, for example.
     def add_message(self, message: Message):
         pass
 

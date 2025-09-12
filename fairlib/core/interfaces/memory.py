@@ -16,9 +16,89 @@ class AbstractMemory(abc.ABC):
     """
     A high-level interface for an agent's conversational memory.
     """
+
+    """
+    An interface for a class that can convert text into numerical vectors.
+    """
+
+    """
+    An interface for a vector database that stores documents and their
+    embeddings for efficient similarity searching.
+    """
+
+    """
+    An interface for retrieving relevant documents from a vector store.
+    This acts as a bridge between the agent's tools and the vector store.
+    """
+
+    """
+    A high-level interface for an agent's conversational memory.
+    """
+
+    """
+    An interface for a class that can convert text into numerical vectors.
+    """
+
+    """
+    An interface for a vector database that stores documents and their
+    embeddings for efficient similarity searching.
+    """
+
+    """
+    An interface for retrieving relevant documents from a vector store.
+    This acts as a bridge between the agent's tools and the vector store.
+    """
+
     @abc.abstractmethod
     def add_message(self, message: Message):
         """Adds a message to the memory."""
+
+        """Retrieves the full conversational history."""
+
+        """Clears the memory of all messages."""
+
+        """Synchronously embeds a list of documents."""
+
+        """Synchronously embeds a single query text."""
+
+        """
+        Adds documents to the vector store. The implementation should handle
+        embedding the documents before storage.
+        """
+
+        """
+        Synchronously finds the `k` most similar document chunks to a given
+        query string. The implementation should handle embedding the query.
+        """
+
+        """Synchronously retrieves the top_k relevant documents for a query."""
+
+        """Asynchronously retrieves the top_k relevant documents for a query."""
+
+        """Adds a message to the memory."""
+
+        """Retrieves the full conversational history."""
+
+        """Clears the memory of all messages."""
+
+        """Synchronously embeds a list of documents."""
+
+        """Synchronously embeds a single query text."""
+
+        """
+        Adds documents to the vector store. The implementation should handle
+        embedding the documents before storage.
+        """
+
+        """
+        Synchronously finds the `k` most similar document chunks to a given
+        query string. The implementation should handle embedding the query.
+        """
+
+        """Synchronously retrieves the top_k relevant documents for a query."""
+
+        """Asynchronously retrieves the top_k relevant documents for a query."""
+
         ...
 
     async def aadd_message(self, message: Message):

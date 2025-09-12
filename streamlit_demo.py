@@ -60,7 +60,6 @@ def preprocess_latex_in_text(text: str) -> str:
     # Pattern 2: Handle general "equals" in mathematical contexts
     def replace_equals_in_math(match):
         content = match.group(0)
-        # Replace "equals" with "=" in mathematical contexts, preserving spaces
         content = content.replace('equals', ' = ')
         return f'${content}$'
     
@@ -86,7 +85,6 @@ def preprocess_latex_in_text(text: str) -> str:
     # Pattern 5: Expressions in single parentheses like (x^3 + 18 = 15x)
     def replace_parentheses(match):
         content = match.group(1)
-        # Only wrap if it contains mathematical symbols
         if any(char in content for char in ['^', '_', '+', '-', '*', '/', '=', '<', '>', '{', '}']):
             return f'${content}$'
         return match.group(0)
@@ -213,22 +211,6 @@ st.markdown("""
         font-size: 16px;
     }
 </style>
-""", unsafe_allow_html=True)
-
-# Initialize session state
-if "messages" not in st.session_state:
-    st.session_state.messages = []
-if "model_loaded" not in st.session_state:
-    st.session_state.model_loaded = False
-
-# Header
-st.markdown('<h1 class="main-header">🧮 WolframGPT Demo</h1>', unsafe_allow_html=True)
-st.markdown("**Chat with an AI that can use Wolfram|Alpha for mathematical computations!**")
-
-# Sidebar
-with st.sidebar:
-    st.header("📋 About")
-    st.markdown("""
     This demo uses the **GPT-OSS-120B** model to:
     
     - Answer general questions
@@ -346,13 +328,11 @@ if prompt := st.chat_input("Ask me anything! Try a math problem..."):
                         processed_response = preprocess_latex_in_text(main_response)
                         st.markdown(processed_response)
                     
-                    # Show LaTeX expressions if available
                     latex_expressions = response_dict.get('latex_expressions', [])
                     if latex_expressions:
                         st.markdown("**Mathematical Solution:**")
                         for expr in latex_expressions:
                             if expr and expr.strip():
-                                # Preprocess the expression to ensure proper LaTeX formatting
                                 processed_expr = preprocess_latex_in_text(expr)
                                 st.markdown(processed_expr)
                     
@@ -364,7 +344,6 @@ if prompt := st.chat_input("Ask me anything! Try a math problem..."):
                         processed_final = preprocess_latex_in_text(final_answer)
                         st.markdown(processed_final)
                     
-                    # Show structured extracted data if available
                     extracted_data = response_dict.get('extracted_data', {})
                     if extracted_data and not extracted_data.get('fallback', False):
                         with st.expander("🔍 Structured Solution Details"):
@@ -381,7 +360,6 @@ if prompt := st.chat_input("Ask me anything! Try a math problem..."):
                                         if 'explanation' in step:
                                             st.markdown(f"*{step['explanation']}*")
                                         if 'latex_expression' in step and step['latex_expression']:
-                                            # Preprocess the LaTeX expression to ensure proper formatting
                                             processed_step_expr = preprocess_latex_in_text(step['latex_expression'])
                                             st.markdown(processed_step_expr)
                             
@@ -427,4 +405,3 @@ st.markdown("""
     <p>Powered by <strong>GPT-OSS-120B</strong> and <strong>Wolfram|Alpha</strong></p>
     <p>Built with ❤️ using Streamlit</p>
 </div>
-""", unsafe_allow_html=True)

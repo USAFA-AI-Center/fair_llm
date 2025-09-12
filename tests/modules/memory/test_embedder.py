@@ -58,6 +58,23 @@ class _FakeSentenceTransformer:
 
     Created so we dont have to invoke model from scentence transformers.
     """
+
+    """
+    Lightweight fake that mimics the real API:
+    - .encode(list[str]) -> np.ndarray (2D)
+    - .encode(str)       -> np.ndarray (1D)
+
+    Created so we dont have to invoke model from scentence transformers.
+    """
+
+    """
+    Lightweight fake that mimics the real API:
+    - .encode(list[str]) -> np.ndarray (2D)
+    - .encode(str)       -> np.ndarray (1D)
+
+    Created so we dont have to invoke model from scentence transformers.
+    """
+
     def __init__(self, model_name):
         self.model_name = model_name
         self.calls = []
@@ -116,4 +133,3 @@ def test_retrieve_with_inmemory_vector_store():
 
     assert out3 == ["D0", "D1", "D2"]
     assert out5 == ["D0", "D1", "D2", "D3"]
-

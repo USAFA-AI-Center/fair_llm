@@ -169,7 +169,6 @@ def clean_latex_expression(expression: str) -> str:
     # Convert "sqrt" to "\sqrt"
     expr = re.sub(r'\bsqrt\b', r'\\sqrt', expr)
     
-    # Convert "pi" to "\pi"
     expr = re.sub(r'\bpi\b', r'\\pi', expr)
     
     # Convert "infinity" to "\infty"
@@ -467,7 +466,6 @@ Response (JSON only):
                 "interpreted_query": user_input if should_use_wolfram(user_input) else None
             }
     except Exception as e:
-        # Fallback if JSON parsing fails
         return {
             "requires_wolfram": should_use_wolfram(user_input),
             "interpreted_query": user_input if should_use_wolfram(user_input) else None

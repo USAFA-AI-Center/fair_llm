@@ -6,6 +6,24 @@ reasoning agent in the FAIR-LLM framework. It orchestrates the fundamental
 memory into a cohesive loop for multi-step reasoning.
 """
 
+# fairlib.modules.agent/simple_agent.py
+
+"""
+================================================================================
+                        The Simple Agent Module
+================================================================================
+
+**Purpose:**
+This module contains the `SimpleAgent`, the primary concrete implementation of a
+reasoning agent in the FAIR-LLM framework. It is the fairlib.core.workhorse that powers
+most single-agent and worker-agent systems.
+
+**How it Works:**
+The `SimpleAgent` orchestrates the fundamental "cognitive cycle" of an AI agent.
+It connects the "brain" (the Planner), the "hands" (the Tool Executor), and the
+"memory" into a cohesive loop, allowing the agent to perform multi-step reasoning
+to solve problems. This loop is commonly known as the ReAct (Reason + Act) pattern.
+"""
 import json
 from typing import List, Optional
 
@@ -50,6 +68,7 @@ class SimpleAgent(BaseAgent):
             stateless: If True, the agent clears its memory before each run,
                        making it suitable as a worker agent. Defaults to False.
         """
+
         self.llm = llm
         self.planner = planner
         self.tool_executor = tool_executor
@@ -83,7 +102,9 @@ class SimpleAgent(BaseAgent):
             Returns:
                 The agent's final response as a string.
             """
+
             # For stateless worker agents, clear memory at the start of each task.
+
             if self.stateless:
                 self.memory.clear()
 
@@ -103,6 +124,9 @@ class SimpleAgent(BaseAgent):
                     print(f"Thought: {final_answer_text}")
                     print("Action: Final Answer")
                     turn_messages.append(Message(role="assistant", content=final_answer_text))
+
+                # Add all messages from this turn to the main memory.
+
                     for msg in turn_messages:
                         self.memory.add_message(msg)
                     return final_answer_text
@@ -117,11 +141,12 @@ class SimpleAgent(BaseAgent):
                     return error_message
                 
                 assistant_response_content = ""
-                
+
                 # --- Create a history message that matches the specific  planner's format ---
 
                 # NOTE: This is a sort of fudge for now, need a better way of handling
                 #       specific planner needs or requirements - the agent should not have to care.       
+
                 if isinstance(self.planner, SimpleReActPlanner):
                     # Simple planner expects a plain text key-value format in history.             
                     assistant_response_content = (
@@ -171,4 +196,3 @@ class SimpleAgent(BaseAgent):
             final_response = "Agent stopped after reaching max steps."
             self.memory.add_message(Message(role="assistant", content=final_response))
             return final_response
-

@@ -221,12 +221,10 @@ if prompt := st.chat_input("Ask me anything! Try a math problem..."):
                         # Display LaTeX solution prominently
                         st.markdown("### 🧮 Mathematical Solution")
                         
-                        # Display final answer prominently
                         if result.get('final_answer'):
                             st.markdown("**Final Answer:**")
                             st.latex(result['final_answer'])
                         
-                        # Display step-by-step LaTeX solution
                         if result.get('latex_steps'):
                             st.markdown("**Step-by-Step Solution:**")
                             for i, latex_step in enumerate(result['latex_steps'], 1):
@@ -234,7 +232,6 @@ if prompt := st.chat_input("Ask me anything! Try a math problem..."):
                                     st.markdown(f"**Step {i}:**")
                                     st.latex(latex_step)
                         
-                        # Display all LaTeX expressions
                         if result['latex_expressions']:
                             st.markdown("**Mathematical Expressions:**")
                             for latex_expr in result['latex_expressions']:

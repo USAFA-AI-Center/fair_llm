@@ -9,6 +9,7 @@ command in your terminal like: `ollama run llama3`
 It also requires the 'httpx' library for async HTTP requests.
 You can install it with: `pip install httpx`
 """
+
 import asyncio
 import json
 from typing import List, Dict, Any, Generator, AsyncGenerator, Optional
@@ -33,6 +34,25 @@ class OllamaAdapter(AbstractChatModel):
     synchronous and asynchronous manner. It is designed to be a robust and
     performant component of the Model Abstraction Layer (MAL).
     """
+
+    """
+    An adapter for interacting with local models via the Ollama API.
+
+    This class handles communication with an Ollama server's '/api/chat'
+    endpoint, supporting single-shot and streaming interactions in both a
+    synchronous and asynchronous manner. It is designed to be a robust and
+    performant component of the Model Abstraction Layer (MAL).
+    """
+
+    """
+    An adapter for interacting with local models via the Ollama API.
+
+    This class handles communication with an Ollama server's '/api/chat'
+    endpoint, supporting single-shot and streaming interactions in both a
+    synchronous and asynchronous manner. It is designed to be a robust and
+    performant component of the Model Abstraction Layer (MAL).
+    """
+
     def __init__(self, model_name: str = "llama3", host: str = "http://localhost:11434"):
         """
         Initializes the OllamaAdapter.
@@ -45,6 +65,31 @@ class OllamaAdapter(AbstractChatModel):
         Raises:
             ImportError: If the 'httpx' library is not installed.
         """
+
+        """
+        Initializes the OllamaAdapter.
+
+        Args:
+            model_name (str): The name of the model to use that is served by
+                              Ollama (e.g., "llama3", "mistral").
+            host (str): The URL of the running Ollama server.
+
+        Raises:
+            ImportError: If the 'httpx' library is not installed.
+        """
+
+        """
+        Initializes the OllamaAdapter.
+
+        Args:
+            model_name (str): The name of the model to use that is served by
+                              Ollama (e.g., "llama3", "mistral").
+            host (str): The URL of the running Ollama server.
+
+        Raises:
+            ImportError: If the 'httpx' library is not installed.
+        """
+
         if not HTTPX_INSTALLED:
             raise ImportError(
                 "The 'httpx' library is not installed. "
@@ -60,7 +105,12 @@ class OllamaAdapter(AbstractChatModel):
         # The Ollama API expects a list of dictionaries, not our Message objects.
         # We assume our Message objects have a to_dict() method or similar serialization.
         dict_messages = [{"role": msg.role, "content": msg.content} for msg in messages]
-        
+
+        """
+        Returns a dictionary describing the capabilities of the model.
+        """
+        # Standard Ollama models do not support OpenAI-style function/tool calling.
+
         return {
             "model": self.model_name,
             "messages": dict_messages,
@@ -144,10 +194,6 @@ class OllamaAdapter(AbstractChatModel):
                 break
 
     def get_model_capabilities(self) -> Dict[str, Any]:
-        """
-        Returns a dictionary describing the capabilities of the model.
-        """
-        # Standard Ollama models do not support OpenAI-style function/tool calling.
         return {
             "function_calling": False,
             "tool_calling": False,

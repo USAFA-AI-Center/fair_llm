@@ -47,6 +47,7 @@ This hybrid approach gives you the best of both worlds: a fast, efficient
 framework at runtime and a fully-featured, discoverable API during development.
 ================================================================================
 """
+
 import importlib
 from typing import TYPE_CHECKING
 
@@ -164,10 +165,12 @@ __all__ = [
 # benefits of lazy loading while keeping the developer experience benefits of
 # static analysis and autocompletion.
 if TYPE_CHECKING:
+
     # Eagerly re-import all components for the type checker.
     # This list should be kept in sync with the _LAZY_LOAD_MAP.
 
     # Core Data Types
+
     from fairlib.core.types import Document, FinalGrade, GradingCriterion
     
     # Prompt Engineering
@@ -187,29 +190,24 @@ if TYPE_CHECKING:
     from fairlib.core.interfaces.perception import AbstractPerception
     from fairlib.core.interfaces.security import AbstractSecurityManager
     
-    # Agent Primitives & Orchestrators
     from fairlib.core.base_agent import BaseAgent
     from fairlib.modules.agent.simple_agent import SimpleAgent
     from fairlib.modules.agent.multi_agent_runner import HierarchicalAgentRunner
     
-    # Planners
     from fairlib.modules.agent.multi_agent_runner import ManagerPlanner
     from fairlib.modules.planning.react_planner import ReActPlanner, SimpleReActPlanner
     
-    # Memory & RAG Components
     from fairlib.modules.memory.base import LongTermMemory, WorkingMemory
     from fairlib.modules.memory.summarization import SummarizingMemory
     from fairlib.modules.memory.embedder import DummyEmbedder, SentenceTransformerEmbedder
     from fairlib.modules.memory.retriever import SimpleRetriever
     from fairlib.modules.memory.vector_store import ChromaDBVectorStore, InMemoryVectorStore
     
-    # Model Adapters (MAL)
     from fairlib.modules.mal.anthropic_adapter import AnthropicAdapter
     from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
     from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
     from fairlib.modules.mal.openai_adapter import OpenAIAdapter
     
-    # Tool Components
     from fairlib.modules.action.executor import ToolExecutor
     from fairlib.modules.action.tools.registry import ToolRegistry
     
@@ -225,7 +223,6 @@ if TYPE_CHECKING:
     from fairlib.modules.action.tools.graphing_tool import GraphingTool
     from fairlib.modules.action.tools.builtin_tools.data_extractor import WebDataExtractor
     
-    # Perception & Security
     from fairlib.modules.perception.text_parser import TextParser
     from fairlib.modules.perception.echo_preprocessor import EchoPreprocessor
     from fairlib.modules.security.basic_security_manager import BasicSecurityManager
@@ -241,6 +238,25 @@ def __getattr__(name: str):
     found in the module's globals. It allows us to intercept the import and
     load the requested component on-demand from the _LAZY_LOAD_MAP.
     """
+
+    """
+    Module-level 'getattr' function (PEP 562).
+
+    This function is called by the Python interpreter only when an attribute
+    (e.g., a class or function name) is accessed from this module but is not
+    found in the module's globals. It allows us to intercept the import and
+    load the requested component on-demand from the _LAZY_LOAD_MAP.
+    """
+
+    """
+    Module-level 'getattr' function (PEP 562).
+
+    This function is called by the Python interpreter only when an attribute
+    (e.g., a class or function name) is accessed from this module but is not
+    found in the module's globals. It allows us to intercept the import and
+    load the requested component on-demand from the _LAZY_LOAD_MAP.
+    """
+
     if name in _LAZY_LOAD_MAP:
         module_path = _LAZY_LOAD_MAP[name]
         try:
@@ -272,4 +288,21 @@ def __dir__():
     names are available in this module. We return the '__all__' list to ensure
     that all lazily-loaded components are discoverable by developer tools.
     """
+
+    """
+    Module-level '__dir__' function.
+
+    This is used by features like 'dir()' and IDE autocompletion to know what
+    names are available in this module. We return the '__all__' list to ensure
+    that all lazily-loaded components are discoverable by developer tools.
+    """
+
+    """
+    Module-level '__dir__' function.
+
+    This is used by features like 'dir()' and IDE autocompletion to know what
+    names are available in this module. We return the '__all__' list to ensure
+    that all lazily-loaded components are discoverable by developer tools.
+    """
+
     return __all__

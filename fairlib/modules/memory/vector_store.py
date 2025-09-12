@@ -25,6 +25,46 @@ Two implementations are provided in this module:
 Both classes adhere to the `AbstractVectorStore` contract.
 """
 
+"""
+==========================================
+Module: vector_store.py
+==========================================
+
+This module provides concrete implementations of the `AbstractVectorStore` interface,
+which defines a common interface for storing and querying document embeddings
+in Retrieval-Augmented Generation (RAG) systems.
+
+RAG systems depend on vector stores to store high-dimensional vector representations
+(aka "embeddings") of text and retrieve the most semantically similar content
+to a given query.
+
+Two implementations are provided in this module:
+1. InMemoryVectorStore – a lightweight, non-persistent store for quick prototyping.
+2. ChromaDBVectorStore – a production-ready vector store using ChromaDB as backend.
+
+Both classes adhere to the `AbstractVectorStore` contract.
+"""
+
+"""
+==========================================
+Module: vector_store.py
+==========================================
+
+This module provides concrete implementations of the `AbstractVectorStore` interface,
+which defines a common interface for storing and querying document embeddings
+in Retrieval-Augmented Generation (RAG) systems.
+
+RAG systems depend on vector stores to store high-dimensional vector representations
+(aka "embeddings") of text and retrieve the most semantically similar content
+to a given query.
+
+Two implementations are provided in this module:
+1. InMemoryVectorStore – a lightweight, non-persistent store for quick prototyping.
+2. ChromaDBVectorStore – a production-ready vector store using ChromaDB as backend.
+
+Both classes adhere to the `AbstractVectorStore` contract.
+"""
+
 # ----------------------------------------------------------------------
 # InMemoryVectorStore: Minimal demo implementation for debugging or learning
 # ----------------------------------------------------------------------
@@ -38,6 +78,25 @@ class InMemoryVectorStore(AbstractVectorStore):
         - No real vector math (no embedding comparisons or distance calculations)
         - No persistence (data is lost when process exits)
     """
+
+    """
+    A simple in-memory vector store. This class is useful for testing,
+    demos, or understanding how vector stores work without using an external DB.
+
+    Limitations:
+        - No real vector math (no embedding comparisons or distance calculations)
+        - No persistence (data is lost when process exits)
+    """
+
+    """
+    A simple in-memory vector store. This class is useful for testing,
+    demos, or understanding how vector stores work without using an external DB.
+
+    Limitations:
+        - No real vector math (no embedding comparisons or distance calculations)
+        - No persistence (data is lost when process exits)
+    """
+
     def __init__(self):
         # `vectors` stores empty placeholders for now, indexed by hashed document IDs.
         self.vectors: Dict[str, List[float]] = {}
@@ -54,6 +113,25 @@ class InMemoryVectorStore(AbstractVectorStore):
             documents: A list of text chunks to store.
             metadatas: Unused in this version, but kept for interface compatibility.
         """
+
+        """
+        Stores documents in memory using a hash of the text as a unique ID.
+        Note: Embedding generation is skipped here for simplicity.
+
+        Args:
+            documents: A list of text chunks to store.
+            metadatas: Unused in this version, but kept for interface compatibility.
+        """
+
+        """
+        Stores documents in memory using a hash of the text as a unique ID.
+        Note: Embedding generation is skipped here for simplicity.
+
+        Args:
+            documents: A list of text chunks to store.
+            metadatas: Unused in this version, but kept for interface compatibility.
+        """
+
         for doc in documents:
             doc_id = str(hash(doc))  # Use the hash of the text as a simple unique ID.
             self.documents[doc_id] = doc
@@ -72,6 +150,29 @@ class InMemoryVectorStore(AbstractVectorStore):
         Returns:
             A list of up to `k` documents.
         """
+
+        """
+        Returns the first `k` documents from memory. No similarity is computed.
+
+        Args:
+            query: Ignored in this implementation.
+            k: Number of documents to return.
+
+        Returns:
+            A list of up to `k` documents.
+        """
+
+        """
+        Returns the first `k` documents from memory. No similarity is computed.
+
+        Args:
+            query: Ignored in this implementation.
+            k: Number of documents to return.
+
+        Returns:
+            A list of up to `k` documents.
+        """
+
         return list(self.documents.values())[:k]
 
 
@@ -80,6 +181,34 @@ class InMemoryVectorStore(AbstractVectorStore):
 # ----------------------------------------------------------------------
 
 class ChromaDBVectorStore(AbstractVectorStore):
+    """
+    A full-featured vector store implementation backed by ChromaDB.
+
+    ChromaDB is a high-performance, open-source vector database that supports
+    similarity search, filtering, and more. This implementation uses ChromaDB's
+    native Python client.
+
+    Typical usage in a RAG pipeline:
+        - Embed incoming documents
+        - Add them to ChromaDB
+        - At query time, embed the query
+        - Run similarity search against stored vectors
+    """
+
+    """
+    A full-featured vector store implementation backed by ChromaDB.
+
+    ChromaDB is a high-performance, open-source vector database that supports
+    similarity search, filtering, and more. This implementation uses ChromaDB's
+    native Python client.
+
+    Typical usage in a RAG pipeline:
+        - Embed incoming documents
+        - Add them to ChromaDB
+        - At query time, embed the query
+        - Run similarity search against stored vectors
+    """
+
     """
     A full-featured vector store implementation backed by ChromaDB.
 
@@ -104,6 +233,27 @@ class ChromaDBVectorStore(AbstractVectorStore):
             client: A ChromaDB client object (typically from `chromadb.Client()`).
             collection_name: Name of the ChromaDB collection to use or create.
         """
+
+        """
+        Constructor for ChromaDBVectorStore.
+
+        Args:
+            embedder: An object that provides `embed_documents()` and `embed_query()` methods.
+                      Must implement AbstractEmbedder.
+            client: A ChromaDB client object (typically from `chromadb.Client()`).
+            collection_name: Name of the ChromaDB collection to use or create.
+        """
+
+        """
+        Constructor for ChromaDBVectorStore.
+
+        Args:
+            embedder: An object that provides `embed_documents()` and `embed_query()` methods.
+                      Must implement AbstractEmbedder.
+            client: A ChromaDB client object (typically from `chromadb.Client()`).
+            collection_name: Name of the ChromaDB collection to use or create.
+        """
+
         try:
             import chromadb  # Just to confirm the library is installed
         except ImportError:
@@ -124,6 +274,29 @@ class ChromaDBVectorStore(AbstractVectorStore):
         Raises:
             ValueError: If metadata is provided but is empty (ChromaDB requires non-empty metadata).
         """
+
+        """
+        Embeds documents using the provided embedder, and adds them to the ChromaDB collection.
+
+        Args:
+            documents: A list of raw document strings to embed and store.
+            metadatas: Optional metadata dictionaries. Each dict should contain at least one key-value pair.
+
+        Raises:
+            ValueError: If metadata is provided but is empty (ChromaDB requires non-empty metadata).
+        """
+
+        """
+        Embeds documents using the provided embedder, and adds them to the ChromaDB collection.
+
+        Args:
+            documents: A list of raw document strings to embed and store.
+            metadatas: Optional metadata dictionaries. Each dict should contain at least one key-value pair.
+
+        Raises:
+            ValueError: If metadata is provided but is empty (ChromaDB requires non-empty metadata).
+        """
+
         if not documents:
             return  # Nothing to do
 
@@ -157,6 +330,29 @@ class ChromaDBVectorStore(AbstractVectorStore):
         Returns:
             A list of up to `k` documents, sorted by similarity to the query.
         """
+
+        """
+        Performs semantic similarity search against the ChromaDB collection.
+
+        Args:
+            query: A natural language string.
+            k: The number of top documents to retrieve based on similarity.
+
+        Returns:
+            A list of up to `k` documents, sorted by similarity to the query.
+        """
+
+        """
+        Performs semantic similarity search against the ChromaDB collection.
+
+        Args:
+            query: A natural language string.
+            k: The number of top documents to retrieve based on similarity.
+
+        Returns:
+            A list of up to `k` documents, sorted by similarity to the query.
+        """
+
         if not query:
             return []
 

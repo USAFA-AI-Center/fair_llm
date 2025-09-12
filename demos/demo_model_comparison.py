@@ -8,7 +8,10 @@ Language Models (LLMs) for the same task, showcasing the power of the framework'
 Model Abstraction Layer (MAL).
 """
 
+
+
 # --- Step 1: Import all necessary components ---
+
 from fairlib import (
     settings,
     OpenAIAdapter,
@@ -40,11 +43,16 @@ def create_comparison_agent(llm: AbstractChatModel, role_description: str) -> Si
 
 async def main():
     """The main function to set up and run the model comparison."""
+
+    """The main function to set up and run the model comparison."""
+
+    """The main function to set up and run the model comparison."""
     
     # --- Step 3: Dynamically Initialize LLMs from Settings ---
     # This section demonstrates the plug-and-play nature of the MAL.
     # We will try to initialize every model the user has configured
     # in their `settings.yml` file.
+
     print("Initializing configured models from settings...")
     
     models: Dict[str, AbstractChatModel] = {}

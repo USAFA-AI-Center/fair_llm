@@ -63,6 +63,8 @@ async def main():
     top_k = 5
     rerank_k = min(top_k * pool_multiplier, max_initial_docs)
 
+    # remove created faiss directory
+
     try:
         llm = OpenAIAdapter(
             api_key=getattr(settings.api_keys, "openai_api_key"),
@@ -142,7 +144,6 @@ async def main():
             logger.error(f"Agent error for question '{q}': {e}", exc_info=True)
             print("🤖 Agent: I encountered an error and couldn't process your request.")
 
-    # remove created faiss directory
     try:
         if index_dir.exists() and index_dir.is_dir():
             shutil.rmtree(index_dir)

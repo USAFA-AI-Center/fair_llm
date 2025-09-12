@@ -24,6 +24,23 @@ class BasicSecurityManager(AbstractSecurityManager):
 
     It also includes a **non-secure** placeholder for code execution.
     """
+
+    """
+    A basic implementation of the security manager that validates text inputs
+    against a list of regular expression patterns to prevent simple prompt
+    injection attacks.
+
+    It also includes a **non-secure** placeholder for code execution.
+    """
+
+    """
+    A basic implementation of the security manager that validates text inputs
+    against a list of regular expression patterns to prevent simple prompt
+    injection attacks.
+
+    It also includes a **non-secure** placeholder for code execution.
+    """
+
     def __init__(self, patterns: Optional[List[Pattern]] = None):
         """
         Initializes the BasicSecurityManager.
@@ -32,6 +49,23 @@ class BasicSecurityManager(AbstractSecurityManager):
             patterns: An optional list of compiled regular expression patterns
                       to screen for. If None, uses the default list.
         """
+
+        """
+        Initializes the BasicSecurityManager.
+
+        Args:
+            patterns: An optional list of compiled regular expression patterns
+                      to screen for. If None, uses the default list.
+        """
+
+        """
+        Initializes the BasicSecurityManager.
+
+        Args:
+            patterns: An optional list of compiled regular expression patterns
+                      to screen for. If None, uses the default list.
+        """
+
         self.validation_patterns = patterns or DEFAULT_PROMPT_INJECTION_PATTERNS
         print("✅ BasicSecurityManager initialized.")
 
@@ -49,9 +83,40 @@ class BasicSecurityManager(AbstractSecurityManager):
         Returns:
             `True` if the input is considered safe, `False` otherwise.
         """
+
+        """
+        Validates the input text against a set of harmful patterns.
+
+        This implementation focuses on string-based prompt injection. It does not
+        currently use the 'schema' parameter.
+
+        Args:
+            input_data: The input data to validate.
+            schema: An optional schema (ignored in this implementation).
+
+        Returns:
+            `True` if the input is considered safe, `False` otherwise.
+        """
+
+        """
+        Validates the input text against a set of harmful patterns.
+
+        This implementation focuses on string-based prompt injection. It does not
+        currently use the 'schema' parameter.
+
+        Args:
+            input_data: The input data to validate.
+            schema: An optional schema (ignored in this implementation).
+
+        Returns:
+            `True` if the input is considered safe, `False` otherwise.
+        """
         # This basic validator only processes string inputs.
+
         if not isinstance(input_data, str):
-            # Non-string input is considered safe by this validator, as it's not a prompt.
+
+        # If no patterns are matched, the input is considered valid.
+
             return True
 
         # Check the input against each configured pattern.
@@ -60,7 +125,6 @@ class BasicSecurityManager(AbstractSecurityManager):
                 print(f"Validation failed: Detected potentially harmful pattern: {pattern.pattern}")
                 return False
         
-        # If no patterns are matched, the input is considered valid.
         return True
 
     def sandbox_code_execution(self, code: str, language: str = "python") -> Any:
@@ -73,6 +137,27 @@ class BasicSecurityManager(AbstractSecurityManager):
         to satisfy the interface for demonstration purposes. A real implementation
         should use a secure sandboxing technology like Docker containers or gVisor.
         """
+
+        """
+        Executes code using Python's built-in `exec`.
+
+        **WARNING**: This method is **NOT SECURE** and should **NOT** be used in
+        a production environment. It does not provide a true sandbox and can
+        execute arbitrary, potentially malicious code. It is included here only
+        to satisfy the interface for demonstration purposes. A real implementation
+        should use a secure sandboxing technology like Docker containers or gVisor.
+        """
+
+        """
+        Executes code using Python's built-in `exec`.
+
+        **WARNING**: This method is **NOT SECURE** and should **NOT** be used in
+        a production environment. It does not provide a true sandbox and can
+        execute arbitrary, potentially malicious code. It is included here only
+        to satisfy the interface for demonstration purposes. A real implementation
+        should use a secure sandboxing technology like Docker containers or gVisor.
+        """
+
         print("WARNING: Executing code in a non-secure environment.")
         if language.lower() == "python":
             try:

@@ -19,6 +19,9 @@ class AbstractEmbedder(abc.ABC):
     @abc.abstractmethod
     def embed_documents(self, texts: List[str]) -> List[List[float]]:
         """Embeds a list of documents into a list of vectors."""
+
+        """Embeds a single query string into a vector."""
+
         ...
 
     async def aembed_documents(self, texts: List[str]) -> List[List[float]]:

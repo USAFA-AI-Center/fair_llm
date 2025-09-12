@@ -18,6 +18,7 @@ reasoning process.
 
 This tool is the key component that enables the `FactChecker` agent.
 """
+
 import logging
 from fairlib import AbstractTool, SimpleRetriever
 from fairlib.core.types import Document
@@ -43,6 +44,23 @@ class KnowledgeBaseQueryTool(AbstractTool):
         Args:
             retriever: An initialized SimpleRetriever object.
         """
+
+        """
+        Initializes the tool with a retriever instance. The retriever is the
+        component that directly communicates with the vector store.
+        
+        Args:
+            retriever: An initialized SimpleRetriever object.
+        """
+
+        """
+        Initializes the tool with a retriever instance. The retriever is the
+        component that directly communicates with the vector store.
+        
+        Args:
+            retriever: An initialized SimpleRetriever object.
+        """
+
         self.retriever = retriever
     
     def use(self, tool_input: str) -> str:
@@ -56,6 +74,29 @@ class KnowledgeBaseQueryTool(AbstractTool):
             A formatted string containing the retrieved information, or a
             message indicating that no relevant information was found.
         """
+
+        """
+        Executes the RAG query against the knowledge base.
+
+        Args:
+            tool_input: The natural language query or claim to be verified.
+
+        Returns:
+            A formatted string containing the retrieved information, or a
+            message indicating that no relevant information was found.
+        """
+
+        """
+        Executes the RAG query against the knowledge base.
+
+        Args:
+            tool_input: The natural language query or claim to be verified.
+
+        Returns:
+            A formatted string containing the retrieved information, or a
+            message indicating that no relevant information was found.
+        """
+
         logger.info(f"Querying knowledge base for: '{tool_input}'")
         try:
             results = self.retriever.retrieve(query=tool_input, top_k=2)

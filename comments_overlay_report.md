@@ -1,0 +1,1467 @@
+# Comment Overlay Report
+Source: /home/ai-user/w-main
+Target: /home/ai-user/fair_llm
+Override existing comment blocks: True
+
+## Touched files
+- demos/demo_model_comparison.py
+  - block already present; skipped
+  - replaced existing comment above anchor (3 lines)
+  - inserted block above anchor at line 18
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (6 lines)
+  - inserted block above anchor at line 63
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+- demos/demo_committee_of_agents_essay_autograder.py
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 194
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 390
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+- demos/demo_advanced_calculator_calculus.py
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 26
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+- demos/demo_faiss_rag_from_readme.py
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 26
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+- demos/demo_rag_from_documents.py
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 70
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (3 lines)
+  - inserted block above anchor at line 166
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+- demos/demo_multi_agent.py
+  - block already present; skipped
+  - replaced existing comment above anchor (3 lines)
+  - inserted block above anchor at line 37
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+- demos/demo_structured_output.py
+  - block already present; skipped
+  - replaced existing comment above anchor (3 lines)
+  - inserted block above anchor at line 62
+  - block already present; skipped
+  - replaced existing comment above anchor (3 lines)
+  - inserted block above anchor at line 157
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 207
+  - replaced existing comment above anchor (2 lines)
+  - inserted block above anchor at line 244
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (3 lines)
+  - inserted block above anchor at line 292
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+- demos/demo_web_search_plot_agent.py
+  - block already present; skipped
+  - replaced existing comment above anchor (3 lines)
+  - inserted block above anchor at line 41
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 132
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (3 lines)
+  - inserted block above anchor at line 308
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 392
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (3 lines)
+  - inserted block above anchor at line 452
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (3 lines)
+  - inserted block above anchor at line 476
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 646
+  - replaced existing comment above anchor (3 lines)
+  - inserted block above anchor at line 478
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 666
+  - replaced existing comment above anchor (3 lines)
+  - inserted block above anchor at line 478
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 689
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 834
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (3 lines)
+  - inserted block above anchor at line 478
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 718
+  - block already present; skipped
+  - block already present; skipped
+- demos/demo_single_agent_calculator.py
+  - block already present; skipped
+  - replaced existing comment above anchor (4 lines)
+  - inserted block above anchor at line 32
+  - block already present; skipped
+  - replaced existing comment above anchor (12 lines)
+  - inserted block above anchor at line 77
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (10 lines)
+  - inserted block above anchor at line 106
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+- demos/demo_committee_of_agents_coding_autograder.py
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 176
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 355
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+- fairlib/__init__.py
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 100
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (6 lines)
+  - inserted block above anchor at line 273
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 356
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 405
+- tests/modules/memory/test_embedder.py
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 69
+  - block already present; skipped
+- tests/modules/action/tools/builtin_tools/test_data_extractor.py
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 182
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+- fairlib/core/message.py
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 55
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (2 lines)
+  - inserted block above anchor at line 168
+  - block already present; skipped
+  - replaced existing comment above anchor (2 lines)
+  - inserted block above anchor at line 199
+  - replaced existing comment above anchor (2 lines)
+  - inserted block above anchor at line 219
+  - block already present; skipped
+  - replaced existing comment above anchor (2 lines)
+  - inserted block above anchor at line 224
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 204
+- fairlib/core/config.py
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 29
+  - block already present; skipped
+  - block already present; skipped
+- fairlib/core/prompts.py
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 42
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - anchor not found for 'date_context = f" (Current date: {date_info['current_month']...'
+  - anchor not found for 'enhanced = text + date_context...'
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 189
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 216
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 267
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 330
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (4 lines)
+  - inserted block above anchor at line 451
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 335
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 500
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 535
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 564
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (5 lines)
+  - inserted block above anchor at line 589
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+- fairlib/core/config_schemas.py
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (6 lines)
+  - inserted block above anchor at line 134
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - anchor not found for 'supported_extensions: List[str] = Field(...'
+  - block already present; skipped
+  - block already present; skipped
+  - anchor not found for 'ocr_dpi: int = Field(default=200, ge=72, le=600)...'
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - anchor not found for 'backend: str = Field(default="faiss", pattern="^(faiss|chrom...'
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (6 lines)
+  - inserted block above anchor at line 243
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (6 lines)
+  - inserted block above anchor at line 271
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (6 lines)
+  - inserted block above anchor at line 295
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+- fairlib/core/base_agent.py
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (5 lines)
+  - inserted block above anchor at line 41
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 88
+- fairlib/core/types.py
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 18
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 59
+  - replaced existing comment above anchor (2 lines)
+  - inserted block above anchor at line 93
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+- fairlib/utils/document_processor.py
+  - replaced existing comment above anchor (3 lines)
+  - inserted block above anchor at line 6
+  - anchor not found for 'def __init__(self, config: Optional[Dict[str, Any]] = None):...'
+  - anchor not found for 'self.config = config or {}...'
+  - anchor not found for 'if CONFIG_AVAILABLE and hasattr(settings, 'rag_system'):...'
+  - anchor not found for 'self.files_directory = self.config.get(...'
+  - anchor not found for 'self.enable_ocr = self.config.get(...'
+  - anchor not found for 'if isinstance(self.supported_extensions, list):...'
+  - anchor not found for 'self.stats = {...'
+  - block already present; skipped
+  - block already present; skipped
+  - anchor not found for 'filename = file_data.get('name', 'unnamed_file')...'
+  - anchor not found for 'content = file_data.get('content') or file_data.get('data')...'
+  - replaced existing comment above anchor (3 lines)
+  - inserted block above anchor at line 25
+  - anchor not found for 'pass...'
+  - anchor not found for 'os.makedirs(os.path.dirname(file_path), exist_ok=True)...'
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 111
+  - anchor not found for 'extraction_methods = {...'
+  - block already present; skipped
+  - block already present; skipped
+  - anchor not found for 'self.stats["ocr_attempts"] += 1...'
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (3 lines)
+  - inserted block above anchor at line 25
+  - anchor not found for 'max_chars = max_chars or self.max_chunk_chars...'
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - anchor not found for 'documents: List[Document] = []...'
+  - block already present; skipped
+  - anchor not found for 'meta["segment_index"] = seg_idx...'
+  - anchor not found for 'src_label = meta.get("filename", "unknown")...'
+  - anchor not found for 'return self.stats.copy()...'
+  - anchor not found for 'self.stats = {...'
+- fairlib/utils/rag_prompts.py
+  - replaced existing comment above anchor (4 lines)
+  - inserted block above anchor at line 4
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 41
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 167
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 519
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 43
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 187
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 586
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 45
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 201
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 659
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 47
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 1000
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 49
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 217
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 51
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 230
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 53
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 243
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 795
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 55
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 256
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 57
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 268
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 59
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 280
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 1438
+- fairlib/utils/autograder_utils.py
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 50
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 102
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+- fairlib/config/settings.yml
+  - replaced existing comment above anchor (10 lines)
+  - inserted block above anchor at line 10
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+- fairlib/core/interfaces/model_manager.py
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 20
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 53
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 110
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 128
+- fairlib/core/interfaces/embedder.py
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 30
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+- fairlib/core/interfaces/llm.py
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 28
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 69
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 148
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 150
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 152
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 156
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 76
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 168
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 179
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 190
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 204
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 215
+  - block already present; skipped
+  - block already present; skipped
+- fairlib/core/interfaces/tools.py
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 28
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 71
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 81
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 83
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 85
+- fairlib/core/interfaces/executor.py
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 27
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 59
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 97
+- fairlib/core/interfaces/planner.py
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 37
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 98
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 111
+- fairlib/core/interfaces/memory.py
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 33
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 63
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 65
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 67
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 37
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 73
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 75
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 41
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 82
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 87
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 46
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 97
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 99
+- fairlib/core/interfaces/perception.py
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 20
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 56
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 111
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 125
+- fairlib/core/interfaces/security.py
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 20
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 58
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 126
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 138
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 152
+- fairlib/core/interfaces/communicator.py
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 26
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+- fairlib/modules/memory/embedder.py
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 20
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 64
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 110
+  - replaced existing comment above anchor (2 lines)
+  - inserted block above anchor at line 142
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+- fairlib/modules/memory/vector_store.py
+  - block already present; skipped
+  - replaced existing comment above anchor (5 lines)
+  - inserted block above anchor at line 51
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 90
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 125
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 164
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 211
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 246
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 288
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 344
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+- fairlib/modules/memory/summarization.py
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 33
+  - replaced existing comment above anchor (2 lines)
+  - inserted block above anchor at line 72
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 115
+  - block already present; skipped
+  - replaced existing comment above anchor (3 lines)
+  - inserted block above anchor at line 124
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+- fairlib/modules/memory/retriever.py
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 31
+  - replaced existing comment above anchor (2 lines)
+  - inserted block above anchor at line 59
+  - replaced existing comment above anchor (2 lines)
+  - inserted block above anchor at line 104
+  - replaced existing comment above anchor (2 lines)
+  - inserted block above anchor at line 154
+- fairlib/modules/mal/openai_adapter.py
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 38
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 78
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 148
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 152
+  - replaced existing comment above anchor (4 lines)
+  - inserted block above anchor at line 159
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 160
+  - block already present; skipped
+- fairlib/modules/mal/local_llama_adapter.py
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 24
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 70
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 104
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+- fairlib/modules/mal/anthropic_adapter.py
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 39
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 79
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 134
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+- fairlib/modules/mal/huggingface_adapter.py
+  - replaced existing comment above anchor (3 lines)
+  - inserted block above anchor at line 34
+  - replaced existing comment above anchor (3 lines)
+  - inserted block above anchor at line 63
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (3 lines)
+  - inserted block above anchor at line 63
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+- fairlib/modules/action/executor.py
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 40
+  - replaced existing comment above anchor (2 lines)
+  - inserted block above anchor at line 97
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+- fairlib/modules/security/basic_security_manager.py
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 35
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 60
+  - replaced existing comment above anchor (2 lines)
+  - inserted block above anchor at line 101
+  - replaced existing comment above anchor (3 lines)
+  - inserted block above anchor at line 119
+  - block already present; skipped
+  - replaced existing comment above anchor (3 lines)
+  - inserted block above anchor at line 119
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 151
+  - block already present; skipped
+  - block already present; skipped
+- fairlib/modules/perception/text_parser.py
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 27
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 53
+  - replaced existing comment above anchor (3 lines)
+  - inserted block above anchor at line 98
+  - block already present; skipped
+  - replaced existing comment above anchor (2 lines)
+  - inserted block above anchor at line 157
+- fairlib/modules/perception/echo_preprocessor.py
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 25
+  - replaced existing comment above anchor (3 lines)
+  - inserted block above anchor at line 69
+  - replaced existing comment above anchor (2 lines)
+  - inserted block above anchor at line 79
+- fairlib/modules/agent/simple_agent.py
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 27
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 104
+  - replaced existing comment above anchor (2 lines)
+  - inserted block above anchor at line 176
+  - block already present; skipped
+  - replaced existing comment above anchor (6 lines)
+  - inserted block above anchor at line 242
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+- fairlib/modules/agent/multi_agent_runner.py
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 68
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+- fairlib/modules/planning/react_planner.py
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 70
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 160
+  - replaced existing comment above anchor (4 lines)
+  - inserted block above anchor at line 174
+  - block already present; skipped
+  - replaced existing comment above anchor (5 lines)
+  - inserted block above anchor at line 204
+  - replaced existing comment above anchor (3 lines)
+  - inserted block above anchor at line 216
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 169
+  - replaced existing comment above anchor (3 lines)
+  - inserted block above anchor at line 183
+  - replaced existing comment above anchor (4 lines)
+  - inserted block above anchor at line 214
+  - replaced existing comment above anchor (5 lines)
+  - inserted block above anchor at line 215
+  - replaced existing comment above anchor (4 lines)
+  - inserted block above anchor at line 229
+  - replaced existing comment above anchor (7 lines)
+  - inserted block above anchor at line 232
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (2 lines)
+  - inserted block above anchor at line 418
+  - replaced existing comment above anchor (3 lines)
+  - inserted block above anchor at line 427
+  - block already present; skipped
+  - replaced existing comment above anchor (4 lines)
+  - inserted block above anchor at line 447
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (2 lines)
+  - inserted block above anchor at line 423
+  - replaced existing comment above anchor (3 lines)
+  - inserted block above anchor at line 431
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 453
+  - block already present; skipped
+- fairlib/modules/communication/in_memory_communicator.py
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 34
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+- fairlib/modules/learning/model_selector.py
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 27
+  - block already present; skipped
+- fairlib/modules/learning/base.py
+  - block already present; skipped
+  - replaced existing comment above anchor (19 lines)
+  - inserted block above anchor at line 37
+- fairlib/modules/action/tools/knowledge_tool.py
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 42
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 97
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 130
+  - block already present; skipped
+- fairlib/modules/action/tools/advanced_calculus_tool.py
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 45
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 120
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 131
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (3 lines)
+  - inserted block above anchor at line 177
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 141
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (3 lines)
+  - inserted block above anchor at line 187
+  - block already present; skipped
+  - block already present; skipped
+- fairlib/modules/action/tools/registry.py
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 29
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 62
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 106
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 195
+- fairlib/modules/action/tools/graphing_tool.py
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 63
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 134
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 148
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (3 lines)
+  - inserted block above anchor at line 316
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 150
+  - block already present; skipped
+  - replaced existing comment above anchor (3 lines)
+  - inserted block above anchor at line 152
+  - replaced existing comment above anchor (3 lines)
+  - inserted block above anchor at line 152
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 257
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (3 lines)
+  - inserted block above anchor at line 554
+  - replaced existing comment above anchor (3 lines)
+  - inserted block above anchor at line 627
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (3 lines)
+  - inserted block above anchor at line 259
+  - inserted block above anchor at line 271
+  - replaced existing comment above anchor (3 lines)
+  - inserted block above anchor at line 762
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 289
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 302
+  - block already present; skipped
+  - replaced existing comment above anchor (3 lines)
+  - inserted block above anchor at line 834
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 715
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 900
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 309
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 978
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 322
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 1040
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 1109
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (3 lines)
+  - inserted block above anchor at line 152
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (3 lines)
+  - inserted block above anchor at line 1193
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 152
+  - block already present; skipped
+  - block already present; skipped
+- fairlib/modules/action/tools/grading_tool.py
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 46
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 142
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 188
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 162
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 298
+- fairlib/modules/action/tools/code_execution_tool.py
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 62
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 121
+  - block already present; skipped
+- fairlib/modules/action/tools/builtin_tools/web_searcher.py
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 72
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (3 lines)
+  - inserted block above anchor at line 310
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+- fairlib/modules/action/tools/builtin_tools/data_extractor.py
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 204
+  - replaced existing comment above anchor (3 lines)
+  - inserted block above anchor at line 206
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (3 lines)
+  - inserted block above anchor at line 206
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (3 lines)
+  - inserted block above anchor at line 317
+  - replaced existing comment above anchor (3 lines)
+  - inserted block above anchor at line 339
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (3 lines)
+  - inserted block above anchor at line 361
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 209
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 236
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 260
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 287
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 289
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (5 lines)
+  - inserted block above anchor at line 735
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 291
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 317
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (1 lines)
+  - inserted block above anchor at line 321
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (6 lines)
+  - inserted block above anchor at line 1166
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (3 lines)
+  - inserted block above anchor at line 635
+  - block already present; skipped
+  - replaced existing comment above anchor (3 lines)
+  - inserted block above anchor at line 323
+  - block already present; skipped
+  - replaced existing comment above anchor (3 lines)
+  - inserted block above anchor at line 1478
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (3 lines)
+  - inserted block above anchor at line 1509
+  - block already present; skipped
+  - replaced existing comment above anchor (3 lines)
+  - inserted block above anchor at line 1509
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+  - block already present; skipped
+- fairlib/modules/action/tools/builtin_tools/weather.py
+  - block already present; skipped
+  - block already present; skipped
+  - replaced existing comment above anchor (2 lines)
+  - inserted block above anchor at line 29
+  - block already present; skipped
+  - replaced existing comment above anchor (6 lines)
+  - inserted block above anchor at line 75
+  - block already present; skipped
+  - block already present; skipped
+
+## Skipped / unchanged files
+- __init__.py
+- tests/modules/memory/test_vector_faiss.py
+- tests/modules/memory/test_retriever_rerank.py
+- tests/modules/memory/test_base.py
+- tests/modules/memory/test_vector_store.py
+- tests/modules/memory/test_summarization.py
+- tests/modules/memory/test_retriever.py
+- tests/modules/agent/test_simple_agent.py
+- tests/modules/action/tools/builtin_tools/test_web_searcher.py
+- fairlib/utils/math_expression_parser.py
+- fairlib/modules/memory/retriever_rerank.py
+- fairlib/modules/memory/vector_faiss.py
+- fairlib/modules/memory/base.py
+- fairlib/modules/action/tools/builtin_tools/safe_calculator.py
+- fairlib/modules/action/tools/builtin_tools/final_answer.py

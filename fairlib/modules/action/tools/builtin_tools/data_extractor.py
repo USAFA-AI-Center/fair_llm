@@ -55,8 +55,299 @@ class URLCleaner:
         url = re.sub(r'/;$', '/', url)  # Remove /; at end
         url = re.sub(r';\s*$', '', url)  # Remove trailing semicolon with whitespace
         url = re.sub(r',\s*$', '', url)  # Remove trailing comma with whitespace
+
+        """
+        Fetch content from URL
+        Returns: (content_bytes, content_type, metadata)
+        """
+
+        """Handle API documentation to construct valid API calls"""
         
-        # URL decode if needed
+        prompt = f"""
+Analyze this API documentation and construct a valid API URL to fetch data.
+
+User's Request: {user_context}
+
+Base URL: {base_url}
+
+Documentation Content:
+{json.dumps(content, indent=2)}
+
+Instructions:
+1. Identify the required and optional parameters
+2. Based on the user's request, determine appropriate values for each parameter
+3. Construct a complete, valid API URL
+4. If there are example values or formats shown, use them as guidance
+
+Output a JSON object with:
+{{
+    "url": "complete API URL",
+    "method": "GET or POST",
+    "headers": {{}},  // if any special headers needed
+    "explanation": "brief explanation of parameter choices"
+}}
+"""
+
+        """Handle data portal pages with multiple download options"""
+        
+        prompt = f"""
+Analyze this data portal content and identify the best data source to download.
+
+User's Request: {user_context}
+
+Available Content:
+{json.dumps(content, indent=2)}
+
+Instructions:
+1. Identify available data files or links
+2. Choose the most relevant one based on the user's request
+3. Prefer machine-readable formats (CSV, JSON) over PDFs
+4. If multiple options exist, choose the most comprehensive one
+
+Output a JSON object with:
+{{
+    "download_urls": ["url1", "url2"],  // in order of preference
+    "format": "csv/json/excel",
+    "explanation": "why these files were chosen"
+}}
+"""
+
+        """Handle form-based interfaces"""
+        
+        prompt = f"""
+This appears to be a form-based data interface. Construct the appropriate form submission.
+
+User's Request: {user_context}
+
+Form Elements Found:
+{json.dumps(content, indent=2)}
+
+Base URL: {base_url}
+
+Instructions:
+1. Identify form fields and their possible values
+2. Based on the user's request, fill in appropriate values
+3. Construct either a GET URL with parameters or POST data
+
+Output a JSON object with:
+{{
+    "url": "form submission URL",
+    "method": "GET or POST",
+    "params": {{}},  // for GET
+    "data": {{}},    // for POST
+    "explanation": "form field choices"
+}}
+"""
+
+        """Parse CSV content"""
+
+        """Parse JSON content into tabular format"""
+
+        """Use LLM to extract ANY type of structured data from text"""
+        
+        # Dynamically create extraction instructions based on context
+        prompt = f"""
+You are a data extraction expert. Analyze the following text and extract structured data.
+
+Context about what we're looking for: {context}
+
+Instructions:
+1. Identify what type of data is present (time series, categorical, numerical, etc.)
+2. Extract the actual data values, not descriptions
+3. Create appropriate column names based on the data you find
+4. Output ONLY valid JSON with 'columns' and 'rows' fields
+5. Include units in column names when applicable (e.g., 'temperature_celsius', 'price_usd')
+
+Examples of good extraction:
+- Time series: columns=['date', 'value', 'unit'], rows=[['2020', '15.2', 'C'], ...]
+- Comparison data: columns=['item', 'metric1', 'metric2'], rows=[['A', '10', '20'], ...]
+- Single metrics: columns=['metric', 'value', 'unit'], rows=[['speed', '100', 'mph'], ...]
+
+Text to analyze:
+{text}
+
+Output JSON:
+"""
+
+        """
+        Extract data using intelligent strategy selection
+        """
+
+        prompt = f"""
+Extract any structured data from this webpage based on the user's request.
+
+User's Request: {context}
+
+Webpage Content:
+{text}
+
+Instructions:
+1. Look for ANY data values, not just documentation
+2. Common patterns: tables, lists, statistics, measurements, prices, dates, etc.
+3. If you find parameter documentation instead of data, look for example values or sample data
+4. Create appropriate column names based on the data you find
+
+Output ONLY valid JSON with:
+{{
+    "columns": ["col1", "col2", ...],
+    "rows": [[val1, val2, ...], ...],
+    "data_type": "what kind of data this is"
+}}
+
+If no actual data is found, return:
+{{
+    "columns": [],
+    "rows": [],
+    "data_type": "no_data_found"
+}}
+"""
+
+        """
+        Fetch content from URL
+        Returns: (content_bytes, content_type, metadata)
+        """
+
+        """Handle API documentation to construct valid API calls"""
+        
+        prompt = f"""
+Analyze this API documentation and construct a valid API URL to fetch data.
+
+User's Request: {user_context}
+
+Base URL: {base_url}
+
+Documentation Content:
+{json.dumps(content, indent=2)}
+
+Instructions:
+1. Identify the required and optional parameters
+2. Based on the user's request, determine appropriate values for each parameter
+3. Construct a complete, valid API URL
+4. If there are example values or formats shown, use them as guidance
+
+Output a JSON object with:
+{{
+    "url": "complete API URL",
+    "method": "GET or POST",
+    "headers": {{}},  // if any special headers needed
+    "explanation": "brief explanation of parameter choices"
+}}
+"""
+
+        """Handle data portal pages with multiple download options"""
+        
+        prompt = f"""
+Analyze this data portal content and identify the best data source to download.
+
+User's Request: {user_context}
+
+Available Content:
+{json.dumps(content, indent=2)}
+
+Instructions:
+1. Identify available data files or links
+2. Choose the most relevant one based on the user's request
+3. Prefer machine-readable formats (CSV, JSON) over PDFs
+4. If multiple options exist, choose the most comprehensive one
+
+Output a JSON object with:
+{{
+    "download_urls": ["url1", "url2"],  // in order of preference
+    "format": "csv/json/excel",
+    "explanation": "why these files were chosen"
+}}
+"""
+
+        """Handle form-based interfaces"""
+        
+        prompt = f"""
+This appears to be a form-based data interface. Construct the appropriate form submission.
+
+User's Request: {user_context}
+
+Form Elements Found:
+{json.dumps(content, indent=2)}
+
+Base URL: {base_url}
+
+Instructions:
+1. Identify form fields and their possible values
+2. Based on the user's request, fill in appropriate values
+3. Construct either a GET URL with parameters or POST data
+
+Output a JSON object with:
+{{
+    "url": "form submission URL",
+    "method": "GET or POST",
+    "params": {{}},  // for GET
+    "data": {{}},    // for POST
+    "explanation": "form field choices"
+}}
+"""
+
+        """Parse CSV content"""
+
+        """Parse JSON content into tabular format"""
+
+        """Use LLM to extract ANY type of structured data from text"""
+        
+        # Dynamically create extraction instructions based on context
+        prompt = f"""
+You are a data extraction expert. Analyze the following text and extract structured data.
+
+Context about what we're looking for: {context}
+
+Instructions:
+1. Identify what type of data is present (time series, categorical, numerical, etc.)
+2. Extract the actual data values, not descriptions
+3. Create appropriate column names based on the data you find
+4. Output ONLY valid JSON with 'columns' and 'rows' fields
+5. Include units in column names when applicable (e.g., 'temperature_celsius', 'price_usd')
+
+Examples of good extraction:
+- Time series: columns=['date', 'value', 'unit'], rows=[['2020', '15.2', 'C'], ...]
+- Comparison data: columns=['item', 'metric1', 'metric2'], rows=[['A', '10', '20'], ...]
+- Single metrics: columns=['metric', 'value', 'unit'], rows=[['speed', '100', 'mph'], ...]
+
+Text to analyze:
+{text}
+
+Output JSON:
+"""
+
+        """
+        Extract data using intelligent strategy selection
+        """
+
+        prompt = f"""
+Extract any structured data from this webpage based on the user's request.
+
+User's Request: {context}
+
+Webpage Content:
+{text}
+
+Instructions:
+1. Look for ANY data values, not just documentation
+2. Common patterns: tables, lists, statistics, measurements, prices, dates, etc.
+3. If you find parameter documentation instead of data, look for example values or sample data
+4. Create appropriate column names based on the data you find
+
+Output ONLY valid JSON with:
+{{
+    "columns": ["col1", "col2", ...],
+    "rows": [[val1, val2, ...], ...],
+    "data_type": "what kind of data this is"
+}}
+
+If no actual data is found, return:
+{{
+    "columns": [],
+    "rows": [],
+    "data_type": "no_data_found"
+}}
+"""
+        
         try:
             from urllib.parse import unquote
             url = unquote(url)
@@ -147,6 +438,8 @@ class ContentFetcher:
 
 class GenericAPIConstructor:
     """Constructs API endpoints from documentation for ANY type of API"""
+
+    """Uses LLM to extract structured data from unstructured text"""
     
     def __init__(self, llm: AbstractChatModel):
         self.llm = llm
@@ -156,8 +449,17 @@ class GenericAPIConstructor:
         """
         Analyze extracted content and construct appropriate data retrieval strategy
         """
+
+        """
+        Analyze extracted content and construct appropriate data retrieval strategy
+        """
+
+        """
+        Analyze extracted content and construct appropriate data retrieval strategy
+        """
         
         # First, determine what type of content we have
+
         content_type = self._identify_content_type(extracted_content)
         
         if content_type == "api_documentation":
@@ -171,8 +473,13 @@ class GenericAPIConstructor:
     
     def _identify_content_type(self, content: Dict[str, Any]) -> str:
         """Identify what type of content we're dealing with"""
+
+        """Identify what type of content we're dealing with"""
+
+        """Identify what type of content we're dealing with"""
         
         # Check if it's API documentation
+
         if self._looks_like_api_docs(content):
             return "api_documentation"
         
@@ -188,8 +495,13 @@ class GenericAPIConstructor:
     
     def _looks_like_api_docs(self, content: Dict[str, Any]) -> bool:
         """Check if content appears to be API documentation"""
+
+        """Check if content appears to be API documentation"""
+
+        """Check if content appears to be API documentation"""
         
         # Look for common API documentation patterns
+
         api_indicators = [
             'parameter', 'endpoint', 'request', 'response', 'format',
             'api', 'method', 'authorization', 'query', 'param'
@@ -339,7 +651,25 @@ class HTMLDataParser:
     
     def extract_tables(self, html: str, url: str) -> List[ExtractedData]:
         """Extract all tables from HTML"""
+
+        """Extract structured data from lists and definition lists"""
+
+        """Find links that might lead to actual data"""
+
+        """Use LLM to extract any data present in the HTML"""
+
+        """Use LLM to extract any data present in the HTML"""
+        
+        # Clean HTML
+
         soup = BeautifulSoup(html, 'html.parser')
+
+        """Extract data based on content type - GENERAL PURPOSE"""
+
+        """Extract data from PDF files"""
+
+        """Extract data from Excel files"""
+
         extracted_data = []
         
         # Find all tables
@@ -459,9 +789,11 @@ class JSONDataParser:
                 )
             
             elif isinstance(data, dict):
+
                 # Check for specific data structures
                 
                 # Handle nested data arrays
+
                 for key, value in data.items():
                     if isinstance(value, list) and value:
                         if isinstance(value[0], (dict, list)):
@@ -628,6 +960,11 @@ class WebDataExtractor(AbstractTool):
             input_data = self._parse_input(tool_input)
             
             all_extracted_data = []
+
+        """
+        Use intelligent strategy selection based on content analysis
+        """
+
             strategies_tried = []
             
             for url_info in input_data['urls']:
@@ -713,9 +1050,6 @@ class WebDataExtractor(AbstractTool):
         return result
     
     def _intelligent_extract(self, url: str, context: str, original_input: str) -> Tuple[List[ExtractedData], List[str]]:
-        """
-        Use intelligent strategy selection based on content analysis
-        """
         strategies_tried = []
         
         # Strategy 1: Direct fetch and analyze
@@ -850,11 +1184,12 @@ class WebDataExtractor(AbstractTool):
                     script.decompose()
                 
                 text = soup.get_text(separator=' ', strip=True)
-                
+
                 # TODO:: This section needs some refactoring or more testing. Test with a large text block and see
                 # what the llm actually pulls out
 
                 # Let LLM figure out what data to extract based on context
+
                 llm_data = self.llm_extractor.extract_from_text(
                     text[:5000],  # Increased limit for better context
                     context,
@@ -1069,7 +1404,6 @@ class WebDataExtractor(AbstractTool):
         # Clean HTML
         soup = BeautifulSoup(html, 'html.parser')
         
-        # Remove script and style elements
         for script in soup(["script", "style"]):
             script.decompose()
         
@@ -1133,8 +1467,13 @@ If no actual data is found, return:
     def _format_results(self, extracted_data: List[ExtractedData], 
                        strategies: List[str]) -> str:
         """Format results with strategy information"""
+
+        """Format results with strategy information"""
+
+        """Format results with strategy information"""
         
         # Separate actual data from documentation
+
         actual_data = [d for d in extracted_data if self._contains_actual_data(d)]
         documentation = [d for d in extracted_data if not self._contains_actual_data(d)]
         
@@ -1161,8 +1500,9 @@ If no actual data is found, return:
                     data_dict['metadata']['data_range'] = self._get_date_range(data)
             
             result['extracted_data'].append(data_dict)
-        
-        # Format documentation (if no actual data found)
+
+        # Add suggestions if only documentation was found
+
         if not actual_data and documentation:
             for doc in documentation:
                 doc_dict = doc.model_dump()
@@ -1173,7 +1513,6 @@ If no actual data is found, return:
         # Generate summary
         result['summary'] = self._generate_summary(actual_data, documentation, strategies)
         
-        # Add suggestions if only documentation was found
         if not actual_data and documentation:
             result['suggestions'] = [
                 "Try searching for direct download links (CSV, JSON, Excel)",

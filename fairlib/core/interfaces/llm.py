@@ -23,9 +23,98 @@ class AbstractLanguageModel(abc.ABC):
     This interface is best suited for models that take a single string prompt
     and return a single string completion.
     """
+
+
+    """
+    An abstract interface for a chat-based language model.
+
+    This is the primary and more powerful interface used for building agents.
+    It operates on a list of `Message` objects, allowing it to understand
+    conversational history and roles (system, user, assistant, tool).
+    """
+
+
+
     @abc.abstractmethod
     def invoke(self, prompt: str, **kwargs: Any) -> str:
         """Makes a single, synchronous call to the language model."""
+
+        """Makes a single, asynchronous call to the language model."""
+
+        """
+        Creates a synchronous generator that streams chunks of the model's response.
+        """
+
+        """
+        Creates an asynchronous generator that streams chunks of the model's response.
+        """
+
+        """
+        Makes a single, synchronous call to the chat model with a list of messages.
+
+        Args:
+            messages: A list of `Message` objects representing the conversation.
+            **kwargs: Provider-specific options, e.g., `temperature`, `top_p`.
+
+        Returns:
+            A single `Message` object containing the assistant's complete response.
+        """
+
+        """
+        Makes a single, asynchronous call to the chat model with a list of messages.
+        
+        Args:
+            messages: A list of `Message` objects representing the conversation.
+            **kwargs: Provider-specific options.
+
+        Returns:
+            A single `Message` object containing the assistant's complete response.
+        """
+
+        """
+        Creates a synchronous generator that streams chunks of the model's response.
+
+        Each yielded item should be a `Message` object, allowing the content to be
+        built up incrementally.
+
+        Args:
+            messages: A list of `Message` objects representing the conversation.
+            **kwargs: Provider-specific options.
+
+        Yields:
+            `Message` objects representing chunks of the response.
+        """
+
+        """
+        Creates an asynchronous generator that streams chunks of the model's response.
+
+        Args:
+            messages: A list of `Message` objects representing the conversation.
+            **kwargs: Provider-specific options.
+
+        Yields:
+            `Message` objects representing chunks of the response.
+        """
+
+        """
+        Returns a dictionary describing the capabilities of the model.
+
+        This allows the framework to introspect the model and understand its features,
+        such as whether it supports function calling, tool use, or other specific
+        structured outputs.
+
+        Example:
+            return {"function_calling": True, "tool_calling": False}
+        """
+
+
+
+
+
+
+
+
+
         ...
 
     @abc.abstractmethod

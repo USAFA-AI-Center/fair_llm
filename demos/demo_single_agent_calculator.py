@@ -15,8 +15,33 @@ with it in a simple loop. For a more advanced example demonstrating multi-agent
 collaboration, see `demo_advanced_calculator_calculus.py`.
 """
 
+"""
+This script serves as a foundational tutorial for the FAIR-LLM framework.
+
+It demonstrates how to assemble and run a single, autonomous agent. This is the
+"Hello, World!" of the framework, showing the essential components and their
+interactions in the simplest possible configuration.
+
+We will build an agent that has one tool: a calculator. We will then interact
+with it in a simple loop. For a more advanced example demonstrating multi-agent
+collaboration, see `demo_advanced_calculator_calculus.py`.
+"""
+
+"""
+This script serves as a foundational tutorial for the FAIR-LLM framework.
+
+It demonstrates how to assemble and run a single, autonomous agent. This is the
+"Hello, World!" of the framework, showing the essential components and their
+interactions in the simplest possible configuration.
+
+We will build an agent that has one tool: a calculator. We will then interact
+with it in a simple loop. For a more advanced example demonstrating multi-agent
+collaboration, see `demo_advanced_calculator_calculus.py`.
+"""
+
 # --- Step 1: Import the necessary framework components ---
 # We import everything needed to build a single agent from the ground up.
+
 from fairlib import (
     settings,
     OpenAIAdapter,
@@ -78,6 +103,7 @@ async def main():
     #planner = ReActPlanner(llm, tool_registry)
     
     # For use with simple, local models
+
     planner = SimpleReActPlanner(llm, tool_registry)
 
     # modify the default role a bit:

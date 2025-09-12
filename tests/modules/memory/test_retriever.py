@@ -39,6 +39,9 @@ def test_retrieve_uses_vector_store_and_respects_top_k():
     assert out == ["DOC_0", "DOC_1", "DOC_2"]
     assert vs.last_sync["query"] == "hello world"
     assert vs.last_sync["k"] == 3
+
+    # Ensure kwargs were NOT forwarded by the retriever (current contract)
+
     assert vs.last_sync["kwargs"] == {}
 
 
@@ -60,7 +63,6 @@ def test_retrieve_ignores_extra_kwargs():
     out = r.retrieve("q", top_k=2, some_flag=True, threshold=0.7)
 
     assert out == ["DOC_0", "DOC_1"]
-    # Ensure kwargs were NOT forwarded by the retriever (current contract)
     assert vs.last_sync["kwargs"] == {}
 
 

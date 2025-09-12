@@ -26,6 +26,25 @@ class OpenAIAdapter(AbstractChatModel):
     and handles both synchronous and asynchronous operations for chat,
     streaming, and function/tool calling.
     """
+
+    """
+    An adapter for interacting with OpenAI's chat models.
+
+    This class provides a robust, async-first implementation of the
+    AbstractChatModel interface. It uses the official OpenAI Python library
+    and handles both synchronous and asynchronous operations for chat,
+    streaming, and function/tool calling.
+    """
+
+    """
+    An adapter for interacting with OpenAI's chat models.
+
+    This class provides a robust, async-first implementation of the
+    AbstractChatModel interface. It uses the official OpenAI Python library
+    and handles both synchronous and asynchronous operations for chat,
+    streaming, and function/tool calling.
+    """
+
     def __init__(self, api_key: Optional[str] = None, model_name: str = "gpt-4o"):
         """
         Initializes the OpenAIAdapter.
@@ -41,6 +60,37 @@ class OpenAIAdapter(AbstractChatModel):
             ValueError: If the API key is not provided either directly or as
                         an environment variable.
         """
+
+        """
+        Initializes the OpenAIAdapter.
+
+        Args:
+            api_key (Optional[str]): Your OpenAI API key. If not provided, it
+                                     will be read from the OPENAI_API_KEY
+                                     environment variable.
+            model_name (str): The name of the OpenAI model to use.
+
+        Raises:
+            ImportError: If the 'openai' library is not installed.
+            ValueError: If the API key is not provided either directly or as
+                        an environment variable.
+        """
+
+        """
+        Initializes the OpenAIAdapter.
+
+        Args:
+            api_key (Optional[str]): Your OpenAI API key. If not provided, it
+                                     will be read from the OPENAI_API_KEY
+                                     environment variable.
+            model_name (str): The name of the OpenAI model to use.
+
+        Raises:
+            ImportError: If the 'openai' library is not installed.
+            ValueError: If the API key is not provided either directly or as
+                        an environment variable.
+        """
+
         if not OPENAI_INSTALLED:
             raise ImportError(
                 "The 'openai' library is not installed. "
@@ -83,6 +133,35 @@ class OpenAIAdapter(AbstractChatModel):
         """
         Synchronously invokes the model to get a single response.
         """
+
+        """
+        Asynchronously invokes the model using a true async client.
+        """
+
+        """
+        Streams the model's response chunk by chunk synchronously.
+        """
+
+        """
+        Asynchronously streams the model's response chunk by chunk.
+        """
+
+        """
+        Synchronously invokes the model to get a single response.
+        """
+
+        """
+        Asynchronously invokes the model using a true async client.
+        """
+
+        """
+        Streams the model's response chunk by chunk synchronously.
+        """
+
+        """
+        Asynchronously streams the model's response chunk by chunk.
+        """
+
         openai_messages = self._prepare_messages(messages)
         try:
             response = self.sync_client.chat.completions.create(

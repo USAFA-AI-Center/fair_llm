@@ -77,6 +77,9 @@ def test_get_history_over_limit_sync_returns_placeholder_and_does_not_mutate_int
     out = mem.get_history()
 
     assert len(out) == 1 + 1 + 2
+
+    # 1) First message preserved
+
     assert out[0] is msgs[0]
     assert out[1].role == "system" and out[1].content == "...summary..."
     assert out[-2:] == msgs[-2:]  # last N intact
@@ -113,7 +116,6 @@ async def test_aget_history_over_limit_summarizes_and_formats_correctly():
 
     out = await mem.aget_history()
 
-    # 1) First message preserved
     assert out[0] is msgs[0]
     # 2) Middle is summary system message with wrapper text
     summary_msg = out[1]

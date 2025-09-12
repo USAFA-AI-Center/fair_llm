@@ -18,6 +18,7 @@ of the application's architecture.
   into a final prompt string. Its component lists (e.g., `tool_instructions`)
   are public attributes, allowing for direct access and manipulation.
 """
+
 from abc import ABC, abstractmethod
 from typing import List, Dict, Any, Optional
 import copy
@@ -34,6 +35,9 @@ from datetime import datetime
 @dataclass
 class AgentCapability:
     """Defines the capabilities and limitations of an agent."""
+
+    """Structured description of what an agent can do"""
+
     name: str
     primary_function: str
     capabilities: List[str]
@@ -48,7 +52,9 @@ class AgentCapability:
 
 class DateContextMixin:
     """Provides current date and time context for prompts."""
-    
+
+        """Add date context to any text"""
+
     def get_current_date_context(self) -> str:
         """
         Returns the current date and time context.
@@ -56,6 +62,9 @@ class DateContextMixin:
         Returns:
             A string containing current date and time information.
         """
+
+        """Get comprehensive date context"""
+
         now = datetime.now()
         return f"Current date: {now.strftime('%Y-%m-%d')}, Current time: {now.strftime('%H:%M:%S')}"
 
@@ -63,6 +72,9 @@ class DateContextMixin:
 
 class PromptItem(ABC):
     """An abstract base class for any component of a system prompt."""
+
+    """Mixin to add date context to any component"""
+    
     @abstractmethod
     def render(self) -> str:
         """Renders the component's content into a string."""
@@ -72,6 +84,11 @@ class PromptItem(ABC):
 
 class RoleDefinition(PromptItem):
     """Defines the agent's role, goal, and overall purpose."""
+
+    """Provides a single, specific instruction on how the LLM should format its response."""
+
+    """Provides a single few-shot example to guide the LLM's behavior."""
+
     def __init__(self, text: str):
         self.text = text
     def render(self) -> str:
@@ -117,6 +134,27 @@ class History:
     It deliberately formats certain message roles to match the patterns
     established in the planner's few-shot examples.
     """
+
+    """
+    Renders the conversation history for inclusion in a prompt.
+
+    This class plays a critical role in the ReAct loop by translating the
+    agent's internal memory (a list of `Message` objects) into the specific
+    textual format that the planner's Language Model is expecting to see.
+    It deliberately formats certain message roles to match the patterns
+    established in the planner's few-shot examples.
+    """
+
+    """
+    Renders the conversation history for inclusion in a prompt.
+
+    This class plays a critical role in the ReAct loop by translating the
+    agent's internal memory (a list of `Message` objects) into the specific
+    textual format that the planner's Language Model is expecting to see.
+    It deliberately formats certain message roles to match the patterns
+    established in the planner's few-shot examples.
+    """
+
     def __init__(self, history: List[Message]):
         """
         Initializes the History item.
@@ -125,6 +163,23 @@ class History:
             history: A list of `Message` objects representing the conversation
                      and reasoning steps so far.
         """
+
+        """
+        Initializes the History item.
+
+        Args:
+            history: A list of `Message` objects representing the conversation
+                     and reasoning steps so far.
+        """
+
+        """
+        Initializes the History item.
+
+        Args:
+            history: A list of `Message` objects representing the conversation
+                     and reasoning steps so far.
+        """
+
         self.history = history
 
     def render(self) -> str:
@@ -147,6 +202,47 @@ class History:
             A formatted string representing the conversation history, with each
             message on a new line, or a default string if the history is empty.
         """
+
+        """
+        Renders the list of messages into a single string.
+
+        This method intelligently formats messages to align with the ReAct
+        prompting style:
+        - Messages with `role="user"` are prefixed with "User Request:".
+        - Messages with `role="assistant"` are prefixed with "Thought:", as they
+          represent the agent's internal reasoning.
+        - Messages with `role="tool"` are prefixed with "Observation:", as they
+          represent the result of an action.
+
+        This explicit mapping is a deliberate design choice that is critical
+        for ensuring the LLM can correctly parse the history and follow the
+        Thought -> Action -> Observation pattern.
+
+        Returns:
+            A formatted string representing the conversation history, with each
+            message on a new line, or a default string if the history is empty.
+        """
+
+        """
+        Renders the list of messages into a single string.
+
+        This method intelligently formats messages to align with the ReAct
+        prompting style:
+        - Messages with `role="user"` are prefixed with "User Request:".
+        - Messages with `role="assistant"` are prefixed with "Thought:", as they
+          represent the agent's internal reasoning.
+        - Messages with `role="tool"` are prefixed with "Observation:", as they
+          represent the result of an action.
+
+        This explicit mapping is a deliberate design choice that is critical
+        for ensuring the LLM can correctly parse the history and follow the
+        Thought -> Action -> Observation pattern.
+
+        Returns:
+            A formatted string representing the conversation history, with each
+            message on a new line, or a default string if the history is empty.
+        """
+
         if not self.history:
             return "No history yet."
 
@@ -181,6 +277,28 @@ class PromptBuilder:
     Assembles a system prompt and combines it with conversation history
     to create a structured list of messages for a chat model.
     """
+
+        """
+        A concrete implementation of a tool registry that holds and manages a
+        collection of tools for an agent.
+
+        This implementation allows for tools to be dynamically registered, making it
+        flexible for creating agents with different capabilities.
+        """
+
+    """
+    Assembles a system prompt and combines it with conversation history
+    to create a structured list of messages for a chat model.
+    """
+
+        """
+        A concrete implementation of a tool registry that holds and manages a
+        collection of tools for an agent.
+
+        This implementation allows for tools to be dynamically registered, making it
+        flexible for creating agents with different capabilities.
+        """
+
     def __init__(self):
         self.role_definition: Optional[RoleDefinition] = None
         self.tool_instructions: List[ToolInstruction] = []
@@ -230,6 +348,12 @@ class PromptBuilder:
         Builds the static system prompt string from all configured items.
         This string contains the core instructions for the agent.
         """
+
+        """
+        Builds the static system prompt string from all configured items.
+        This string contains the fairlib.core.instructions for the agent.
+        """
+
         prompt_parts = []
         if self.role_definition:
             prompt_parts.append(f"# --- Role and Goal ---\n{self.role_definition.render()}")
@@ -284,8 +408,17 @@ if __name__ == "__main__":
                 echos back original query
             """
 
+            """
+                echos back original query
+            """
+
+            """
+                echos back original query
+            """
+
             # This is a hardcoded response for simulation purposes.
             # A real implementation would make an API call to a weather service here.
+
             return f"The mockup tool: {query}."
 
     class MockToolRegistry(AbstractToolRegistry):
@@ -313,6 +446,25 @@ if __name__ == "__main__":
             Args:
                 tool: An instance of a class that inherits from AbstractTool.
             """
+
+            """
+            Adds a tool instance to the registry, making it available for use.
+
+            The tool is stored using its `name` attribute as the key.
+
+            Args:
+                tool: An instance of a class that inherits from AbstractTool.
+            """
+
+            """
+            Adds a tool instance to the registry, making it available for use.
+
+            The tool is stored using its `name` attribute as the key.
+
+            Args:
+                tool: An instance of a class that inherits from AbstractTool.
+            """
+
             if not tool.name:
                 raise ValueError("Tool must have a name attribute.")
             print(f"Registering tool: {tool.name}")
@@ -328,6 +480,27 @@ if __name__ == "__main__":
             Returns:
                 The tool instance if found, otherwise None.
             """
+
+            """
+            Retrieves a single tool from the registry by its name.
+
+            Args:
+                name: The name of the tool to retrieve.
+
+            Returns:
+                The tool instance if found, otherwise None.
+            """
+
+            """
+            Retrieves a single tool from the registry by its name.
+
+            Args:
+                name: The name of the tool to retrieve.
+
+            Returns:
+                The tool instance if found, otherwise None.
+            """
+
             return self._tools.get(name)
 
         def get_all_tools(self) -> Dict[str, AbstractTool]:
@@ -338,6 +511,23 @@ if __name__ == "__main__":
                 A dictionary where keys are tool names and values are the
                 tool instances.
             """
+
+            """
+            Returns a dictionary of all tools currently in the registry.
+
+            Returns:
+                A dictionary where keys are tool names and values are the
+                tool instances.
+            """
+
+            """
+            Returns a dictionary of all tools currently in the registry.
+
+            Returns:
+                A dictionary where keys are tool names and values are the
+                tool instances.
+            """
+
             return self._tools
 
     # --- 2. Setup the Builder and Mock Data ---
@@ -354,6 +544,7 @@ if __name__ == "__main__":
     # --- 3. Manipulating the Prompt Items ---
 
     # Set the role directly
+
     builder.role_definition = RoleDefinition("You are a helpful AI assistant.")
 
     # Use the helper to add tools from the registry

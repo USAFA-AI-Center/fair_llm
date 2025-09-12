@@ -18,6 +18,23 @@ class ToolRegistry(AbstractToolRegistry):
     This implementation allows for tools to be dynamically registered, making it
     flexible for creating agents with different capabilities.
     """
+
+    """
+    A concrete implementation of a tool registry that holds and manages a
+    collection of tools for an agent.
+
+    This implementation allows for tools to be dynamically registered, making it
+    flexible for creating agents with different capabilities.
+    """
+
+    """
+    A concrete implementation of a tool registry that holds and manages a
+    collection of tools for an agent.
+
+    This implementation allows for tools to be dynamically registered, making it
+    flexible for creating agents with different capabilities.
+    """
+
     def __init__(self):
         """Initializes the ToolRegistry with an empty dictionary to store tools."""
         self._tools: Dict[str, AbstractTool] = {}
@@ -33,6 +50,25 @@ class ToolRegistry(AbstractToolRegistry):
         """
         if not hasattr(tool, 'name'):
             raise ValueError("Tool must have a 'name' attribute.")
+
+        """
+        Adds a tool instance to the registry, making it available for use.
+
+        The tool is stored using its `name` attribute as the key.
+
+        Args:
+            tool: An instance of a class that inherits from AbstractTool.
+        """
+
+        """
+        Adds a tool instance to the registry, making it available for use.
+
+        The tool is stored using its `name` attribute as the key.
+
+        Args:
+            tool: An instance of a class that inherits from AbstractTool.
+        """
+
         if not tool.name:
             raise ValueError("Tool must have a non-empty name attribute.")
         if not isinstance(tool, AbstractTool):
@@ -57,7 +93,27 @@ class ToolRegistry(AbstractToolRegistry):
         if not name:
             logger.warning("Attempted to get tool with empty name")
             return None
-            
+
+        """
+        Retrieves a single tool from the registry by its name.
+
+        Args:
+            name: The name of the tool to retrieve.
+
+        Returns:
+            The tool instance if found, otherwise None.
+        """
+
+        """
+        Retrieves a single tool from the registry by its name.
+
+        Args:
+            name: The name of the tool to retrieve.
+
+        Returns:
+            The tool instance if found, otherwise None.
+        """
+
         tool = self._tools.get(name)
         if tool:
             logger.debug(f"Retrieved tool: {name}")
@@ -128,6 +184,23 @@ class ToolRegistry(AbstractToolRegistry):
         Returns:
             The number of tools currently registered.
         """
+
+        """
+        Returns a dictionary of all tools currently in the registry.
+
+        Returns:
+            A dictionary where keys are tool names and values are the
+            tool instances.
+        """
+
+        """
+        Returns a dictionary of all tools currently in the registry.
+
+        Returns:
+            A dictionary where keys are tool names and values are the
+            tool instances.
+        """
+
         return len(self._tools)
 
     def is_empty(self) -> bool:
@@ -184,4 +257,3 @@ class ToolRegistry(AbstractToolRegistry):
     def __repr__(self) -> str:
         """Returns a string representation of the registry."""
         return f"ToolRegistry({len(self._tools)} tools: {list(self._tools.keys())})"
-

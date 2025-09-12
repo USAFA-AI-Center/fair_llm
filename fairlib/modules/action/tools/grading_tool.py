@@ -20,6 +20,7 @@ This module contains two distinct tools:
 - `GradeEssayFromRubricTool`: Tailored for grading written essays.
 - `GradeCodeFromRubricTool`: Tailored for grading programming assignments.
 """
+
 import json
 import logging
 from pydantic import ValidationError
@@ -55,6 +56,81 @@ You are a meticulous teaching assistant filling out a JSON grading form for an e
 ---
 Your JSON Output:
 """
+
+    # This prompt is a carefully engineered instruction set for the LLM. It constrains
+    # the model to act as a data-entry assistant, reducing the chance of creative
+    # or unformatted output.
+    EXTRACTION_PROMPT_TEMPLATE = """
+You are a meticulous teaching assistant filling out a JSON grading form for an essay. Your response MUST be ONLY the JSON object conforming to the schema. Evaluate the essay against each criterion using the rubric and all provided analyses.
+
+**Grading Rubric:** {rubric}
+**Content Analysis:** {content_feedback}
+**Writing Style Analysis:** {style_feedback}
+**Fact-Checking Results:** {fact_check_results}
+**JSON Schema to Generate:** ```json
+{schema}
+```
+**Full Essay to Grade:**
+---
+{essay}
+---
+Your JSON Output:
+"""
+
+    EXTRACTION_PROMPT_TEMPLATE = """
+You are a teaching assistant filling out a JSON grading form for a programming assignment. Your response MUST be ONLY the JSON object.
+
+**Grading Rubric:** {rubric}
+**Test Results:** {test_results}
+**Static Analysis:** {static_analysis}
+**Logic & Efficiency Review:** {logic_review}
+**JSON Schema to Generate:** ```json
+{schema}
+```
+**Full Code Submission:**
+---
+{code}
+---
+Your JSON Output:
+"""
+
+    # This prompt is a carefully engineered instruction set for the LLM. It constrains
+    # the model to act as a data-entry assistant, reducing the chance of creative
+    # or unformatted output.
+    EXTRACTION_PROMPT_TEMPLATE = """
+You are a meticulous teaching assistant filling out a JSON grading form for an essay. Your response MUST be ONLY the JSON object conforming to the schema. Evaluate the essay against each criterion using the rubric and all provided analyses.
+
+**Grading Rubric:** {rubric}
+**Content Analysis:** {content_feedback}
+**Writing Style Analysis:** {style_feedback}
+**Fact-Checking Results:** {fact_check_results}
+**JSON Schema to Generate:** ```json
+{schema}
+```
+**Full Essay to Grade:**
+---
+{essay}
+---
+Your JSON Output:
+"""
+
+    EXTRACTION_PROMPT_TEMPLATE = """
+You are a teaching assistant filling out a JSON grading form for a programming assignment. Your response MUST be ONLY the JSON object.
+
+**Grading Rubric:** {rubric}
+**Test Results:** {test_results}
+**Static Analysis:** {static_analysis}
+**Logic & Efficiency Review:** {logic_review}
+**JSON Schema to Generate:** ```json
+{schema}
+```
+**Full Code Submission:**
+---
+{code}
+---
+Your JSON Output:
+"""
+
     def __init__(self, llm: AbstractChatModel):
         self.llm = llm
 
@@ -69,6 +145,29 @@ Your JSON Output:
         Returns:
             A JSON string of the validated FinalGrade object, or an error message.
         """
+
+        """
+        Executes the structured JSON generation with a retry mechanism.
+
+        Args:
+            tool_input: A JSON string containing all necessary components
+                        (essay, rubric, and various feedback strings).
+
+        Returns:
+            A JSON string of the validated FinalGrade object, or an error message.
+        """
+
+        """
+        Executes the structured JSON generation with a retry mechanism.
+
+        Args:
+            tool_input: A JSON string containing all necessary components
+                        (essay, rubric, and various feedback strings).
+
+        Returns:
+            A JSON string of the validated FinalGrade object, or an error message.
+        """
+
         logger.info("RubricAligner is generating final structured grade for essay.")
         max_retries = 2
         last_error = ""
@@ -139,6 +238,29 @@ Your JSON Output:
         Returns:
             A JSON string of the validated FinalGrade object, or an error message.
         """
+
+        """
+        Executes the structured JSON generation for the code grade.
+        
+        Args:
+            tool_input: A JSON string containing all necessary components
+                        (code, rubric, test results, and reviews).
+
+        Returns:
+            A JSON string of the validated FinalGrade object, or an error message.
+        """
+
+        """
+        Executes the structured JSON generation for the code grade.
+        
+        Args:
+            tool_input: A JSON string containing all necessary components
+                        (code, rubric, test results, and reviews).
+
+        Returns:
+            A JSON string of the validated FinalGrade object, or an error message.
+        """
+
         logger.info("RubricAligner is generating final structured grade for code.")
         max_retries = 2
         last_error = ""

@@ -57,7 +57,31 @@ class GooglePSEProvider(SearchProvider):
         if kwargs.get("site"):
             params["siteSearch"] = kwargs["site"]
             params["siteSearchFilter"] = "i"
+
+        """
+        Performs a web search with the given query.
+        
+        Args:
+            tool_input: The search query
+            search_type: Type of search (general, news, academic, etc.)
+            extract_content: Whether to extract full content (not implemented in sync version)
             
+        Returns:
+            JSON string with search results
+        """
+
+        """
+        Performs a web search with the given query.
+        
+        Args:
+            tool_input: The search query
+            search_type: Type of search (general, news, academic, etc.)
+            extract_content: Whether to extract full content (not implemented in sync version)
+            
+        Returns:
+            JSON string with search results
+        """
+
         try:
             response = self.session.get(
                 self.base_url, 
@@ -279,8 +303,13 @@ class WebSearcherTool(AbstractTool):
     
     def _enhance_query(self, query: str, search_type: str) -> str:
         """Enhance query based on search type and content analysis"""
+
+        """Enhance query based on search type and content analysis"""
+
+        """Enhance query based on search type and content analysis"""
         
         # Base enhancements by search type
+
         enhancements = {
             SearchType.NEWS.value: f"{query} news {datetime.now().year}",
             SearchType.ACADEMIC.value: f"{query} research paper scholarly",

@@ -18,6 +18,33 @@ class InMemoryCommunicator(AbstractCommunicator):
     This implementation is ideal for testing and for applications where all
     agents are running within the same Python process.
     """
+
+    """
+    An in-memory implementation of the AbstractCommunicator for single-process,
+    multi-agent communication.
+
+    This communicator uses a simple dictionary of lists to act as a message
+    bus. Each agent has a dedicated message queue (a list) identified by its ID.
+    When a message is sent to an agent, it is appended to that agent's list.
+    When an agent checks for messages, it retrieves them from its list.
+
+    This implementation is ideal for testing and for applications where all
+    agents are running within the same Python process.
+    """
+
+    """
+    An in-memory implementation of the AbstractCommunicator for single-process,
+    multi-agent communication.
+
+    This communicator uses a simple dictionary of lists to act as a message
+    bus. Each agent has a dedicated message queue (a list) identified by its ID.
+    When a message is sent to an agent, it is appended to that agent's list.
+    When an agent checks for messages, it retrieves them from its list.
+
+    This implementation is ideal for testing and for applications where all
+    agents are running within the same Python process.
+    """
+
     def __init__(self):
         # A dictionary where each value is a list (message queue) for an agent.
         self._message_queues: Dict[str, List[Message]] = defaultdict(list)

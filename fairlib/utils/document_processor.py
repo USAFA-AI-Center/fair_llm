@@ -1,6 +1,19 @@
-# fairlib.utils/document_processor.py
+"""
+Document Processor
+"""
+
+"""
+Document Processor
+"""
+
+# TODO:: could live in utils for now, once vector store is integrated into framwork make sure no redundancies exist here
 
 import os
+
+        """
+        Load all supported files from a folder and return a flat list of Documents.
+        """
+
 import io
 import zipfile
 import re
@@ -8,7 +21,8 @@ from typing import List, Dict, Any
 from PIL import Image
 import traceback
 
-# Optional import for streamlit - used for UI elements
+            # Fallback to latin-1
+
 try:
     import streamlit as st
     STREAMLIT_AVAILABLE = True
@@ -66,8 +80,12 @@ def log_message(message: str, level: str = "info"):
     else:
         logger.info(message)
 
+        # Ensure files directory exists
 
 def ensure_files_directory_exists() -> None:
+
+        """Ensure the files directory exists"""
+
     os.makedirs(FILES_DIRECTORY, exist_ok=True)
 
 def save_uploaded_file(uploaded_file) -> str:
@@ -80,13 +98,46 @@ def save_uploaded_file(uploaded_file) -> str:
     return file_path
 
 def extract_text_with_fallback(file_path: str) -> List[Dict[str, Any]]:
+
+        """
+        Extract text from various file formats
+        
+        Args:
+            file_path: Path to the file to process
+            
+        Returns:
+            List of segments with text and metadata
+        """
+
+        """
+        Extract text from various file formats
+        
+        Args:
+            file_path: Path to the file to process
+            
+        Returns:
+            List of segments with text and metadata
+        """
+
     log_message(f"Extracting text from: {file_path}")
+
+        """Extract text from DOCX files"""
+
+        """Extract text from PPTX files"""
+
+        """Extract text from XLSX files"""
+
+        """Extract text from plain text files (txt, csv, sql, etc.)"""
+
     segments = []
     filename = os.path.basename(file_path)
     ext = os.path.splitext(file_path)[1].lower()
     ocr_available = PDF_LIBS_AVAILABLE # Relies on pytesseract being available too
 
     if ext == ".pdf":
+
+        """Extract text from PDF files"""
+
         if not PDF_LIBS_AVAILABLE:
             logger.warning("PDF processing libraries (pdfplumber, pdf2image, pytesseract) not available. Skipping PDF.")
             return segments
@@ -94,9 +145,14 @@ def extract_text_with_fallback(file_path: str) -> List[Dict[str, Any]]:
             with pdfplumber.open(file_path) as pdf:
                 for page_index, page in enumerate(pdf.pages):
                     text = page.extract_text(x_tolerance=1, y_tolerance=3) or ""
+
+                    # Try OCR if no text found and OCR is enabled
+
                     if not text.strip() and ocr_available:
                         try:
-                            # Ensure pytesseract is available before calling convert_from_path for OCR
+
+                # Extract text from images if OCR is enabled
+
                             if pytesseract:
                                 imgs = convert_from_path(file_path, dpi=200, first_page=page_index + 1, last_page=page_index + 1, grayscale=True)
                                 if imgs: text = pytesseract.image_to_string(imgs[0])
@@ -117,6 +173,11 @@ def extract_text_with_fallback(file_path: str) -> List[Dict[str, Any]]:
             doc = docx.Document(file_path)
             full_text_parts = [par.text for par in doc.paragraphs if par.text.strip()]
             if ocr_available and pytesseract: # Check for pytesseract here too
+
+        """Extract text from images in DOCX files using OCR"""
+
+        """Extract text from images in a PowerPoint slide"""
+
                 ocr_img_texts = []
                 try:
                     with zipfile.ZipFile(file_path) as z_docx:
@@ -143,6 +204,9 @@ def extract_text_with_fallback(file_path: str) -> List[Dict[str, Any]]:
             prs = Presentation(file_path)
             for slide_index, slide in enumerate(prs.slides):
                 slide_text_parts = []
+
+                # Extract text from shapes
+
                 for shape in slide.shapes:
                     if hasattr(shape, "text") and shape.text: slide_text_parts.append(shape.text.strip())
 
@@ -181,6 +245,9 @@ def extract_text_with_fallback(file_path: str) -> List[Dict[str, Any]]:
 
     else: # Handles .txt, .csv, .sql and any other as plain text
         try:
+
+            # Try UTF-8 first
+
             with open(file_path, "r", encoding="utf-8", errors="ignore") as f: text = f.read()
         except Exception:
             try:
@@ -207,6 +274,8 @@ def split_text_semantic(text: str, max_chars: int = MAX_SEMANTIC_CHUNK_CHARS) ->
                 result.append(part_text + delimiter)
         return [p.strip() for p in result if p.strip()]
 
+        # Split into initial chunks (paragraphs and sentences)
+
     initial_chunks = []
     paragraphs = re.split(r'\n\s*\n+', text.strip())
 
@@ -214,6 +283,8 @@ def split_text_semantic(text: str, max_chars: int = MAX_SEMANTIC_CHUNK_CHARS) ->
         if not para.strip(): continue
         sentences = _split_by_delimiters(para, r'([.!?])\s+')
         initial_chunks.extend(sentences)
+
+        # Combine into final chunks respecting max_chars
 
     final_chunks = []
     current_chunk = ""
@@ -242,6 +313,9 @@ def load_documents_from_folder(folder_path: str, progress_bar=None, status_text=
     log_message(f"Loading documents from folder: {folder_path}")
     all_chunks, all_sources = [], []
     total_size_bytes, paths = 0, []
+
+        # Find all supported files
+
     for root, _, files in os.walk(folder_path):
         for f_name in files:
             ext = os.path.splitext(f_name)[1].lower()
@@ -283,6 +357,9 @@ def load_documents_from_folder(folder_path: str, progress_bar=None, status_text=
             if not txt: continue
             for chunk_idx, chunk in enumerate(split_text_semantic(txt)):
                 all_chunks.append(chunk)
+
+                # Build source identifier and metadata
+
                 meta = seg["metadata"]
                 src_name = os.path.basename(p)
                 chunk_id_suffix = f" (Segment {seg_idx+1}, Chunk {chunk_idx+1})"

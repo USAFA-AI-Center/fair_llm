@@ -24,6 +24,35 @@ class Document:
                          the content, such as the source file, page number, or
                          other identifiers.
     """
+
+    """
+    Represents a single chunk of text content, typically used as context for
+    Retrieval-Augmented Generation (RAG) pipelines.
+
+    An external piece of knowledge, like a PDF or a text file, is often split
+    into multiple `Document` objects for easier processing and retrieval.
+
+    Attributes:
+        page_content (str): The actual text content of the document chunk.
+        metadata (dict): A dictionary holding arbitrary metadata associated with
+                         the content, such as the source file, page number, or
+                         other identifiers.
+    """
+
+    """
+    Represents a single chunk of text content, typically used as context for
+    Retrieval-Augmented Generation (RAG) pipelines.
+
+    An external piece of knowledge, like a PDF or a text file, is often split
+    into multiple `Document` objects for easier processing and retrieval.
+
+    Attributes:
+        page_content (str): The actual text content of the document chunk.
+        metadata (dict): A dictionary holding arbitrary metadata associated with
+                         the content, such as the source file, page number, or
+                         other identifiers.
+    """
+
     def __init__(self, page_content: str, metadata: Optional[Dict[str, Any]] = None):
         """
         Initializes a Document object.
@@ -33,7 +62,26 @@ class Document:
             metadata: An optional dictionary of metadata. If None is provided,
                       it defaults to an empty dictionary.
         """
+
+        """
+        Initializes a Document object.
+
+        Args:
+            page_content: The string content of the document.
+            metadata: An optional dictionary of metadata. If None is provided,
+                      it defaults to an empty dictionary.
+        """
+
+        """
+        Initializes a Document object.
+
+        Args:
+            page_content: The string content of the document.
+            metadata: An optional dictionary of metadata. If None is provided,
+                      it defaults to an empty dictionary.
+        """
         # The main text content of the document.
+
         self.page_content = page_content
 
         # This idiom ensures that self.metadata is always a dictionary,

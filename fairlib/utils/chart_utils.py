@@ -101,7 +101,6 @@ def perform_chart_focused_eda(documents: List[str], query: str, llm_model=None) 
         log_message("No LLM model provided for EDA.", "warning")
         return "No LLM model available for Exploratory Data Analysis."
 
-    # Use PromptBuilder for structured prompt creation
     prompt_builder = PromptBuilder()
     prompt_builder.add_system_instruction(
         "You are a data analysis assistant specializing in chart creation. "

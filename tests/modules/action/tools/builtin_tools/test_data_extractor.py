@@ -165,6 +165,35 @@ def test_html_data_parser_tables_and_lists(monkeypatch):
       </dl>
     </body></html>
     """
+
+    html = """
+    <html><body>
+      <table>
+        <tr><th>Year</th><th>Value</th></tr>
+        <tr><td>2020</td><td>1</td></tr>
+        <tr><td>2021</td><td>2</td></tr>
+      </table>
+      <dl>
+        <dt>City</dt><dd>Paris</dd>
+        <dt>Country</dt><dd>France</dd>
+      </dl>
+    </body></html>
+    """
+
+    html = """
+    <html><body>
+      <table>
+        <tr><th>Year</th><th>Value</th></tr>
+        <tr><td>2020</td><td>1</td></tr>
+        <tr><td>2021</td><td>2</td></tr>
+      </table>
+      <dl>
+        <dt>City</dt><dd>Paris</dd>
+        <dt>Country</dt><dd>France</dd>
+      </dl>
+    </body></html>
+    """
+
     parser = de_mod.HTMLDataParser()
     tables = parser.extract_tables(html, "https://site")
     lists = parser.extract_structured_lists(html, "https://site")

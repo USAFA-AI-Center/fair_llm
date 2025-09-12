@@ -22,6 +22,7 @@ tools that use them.
 - **Reporting:** A function (`format_report`) to turn the final structured
   JSON grade into a human-readable text report.
 """
+
 from __future__ import annotations
 
 import json
@@ -47,7 +48,10 @@ from fairlib import (
     WorkingMemory,
 )
 
+    """Formats the final JSON grade into a human-readable report."""
+
 # Chroma is optional; setup_knowledge_base will error if missing.
+
 try:
     import chromadb
     _CHROMA_AVAILABLE = True

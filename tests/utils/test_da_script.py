@@ -28,7 +28,6 @@ class TestDAScript(unittest.TestCase):
         }
         chart_code = "import matplotlib.pyplot as plt\nplt.bar([1,2], [1,2])\nplt.savefig('test.png')"
         write_da_script(data, chart_code)
-        # The function writes to a file, so we just verify it doesn't raise an exception
         self.assertTrue(True)  # If we get here, the function executed successfully
 
     def test_write_da_script_with_data(self):
@@ -41,7 +40,6 @@ class TestDAScript(unittest.TestCase):
         }
         chart_code = "import matplotlib.pyplot as plt\nplt.plot([1,2,3], [4,5,6])\nplt.savefig('test.png')"
         write_da_script(data, chart_code)
-        # The function writes to a file, so we just verify it doesn't raise an exception
         self.assertTrue(True)  # If we get here, the function executed successfully
 
     def test_write_da_script_actual_file(self):
@@ -49,7 +47,6 @@ class TestDAScript(unittest.TestCase):
         data = {"chart_type": "bar", "labels": ["A", "B"], "values": [1, 2]}
         chart_code = "import matplotlib.pyplot as plt\nplt.bar([1,2], [1,2])\nplt.savefig('test.png')"
         write_da_script(data, chart_code)
-        # The function writes to a file, so we just verify it doesn't raise an exception
         self.assertTrue(True)  # If we get here, the function executed successfully
 
     @patch('subprocess.run')

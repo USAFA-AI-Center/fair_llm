@@ -14,10 +14,18 @@ class AbstractCommunicator(abc.ABC):
     manner, allowing for different communication backbones (e.g., in-memory,
     networked, pub/sub) to be swapped in without changing the agents' fairlib.core.logic.
     """
-
     @abc.abstractmethod
     def send_message(self, recipient_agent_id: str, message: Message):
         """Sends a message to a specific agent."""
+
+        """Asynchronously sends a message to a specific agent."""
+
+        """Receives the next available message for a specific agent."""
+
+        """Asynchronously receives the next available message for a specific agent."""
+
+        """Sends a message to all agents in the system."""
+
         ...
 
     @abc.abstractmethod

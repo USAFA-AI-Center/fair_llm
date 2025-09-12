@@ -85,6 +85,9 @@ python demo_programming_autograder.py --submissions submissions/ --rubric rubric
 Note: The `--tests` argument is not needed when using `--no-run`.
 ================================================================================
 """
+
+# demo_committee_of_agents_coding_autograder.py
+# demo_committee_of_agents_coding_autograder.py
 import asyncio
 import logging
 import argparse
@@ -158,6 +161,24 @@ async def grade_single_submission(submission_doc, test_code, rubric, run_tests: 
     workflow_steps.append("Delegate to the `RubricAligner` with all information to get the final structured grade.")
     workflow_steps.append("Present the structured grade as your final answer.")
     
+    manager_prompt = f"""
+Please coordinate your team to grade the following programming assignment.
+Workflow: {" ".join([f"{i+1}. {step}" for i, step in enumerate(workflow_steps)])}
+
+**Rubric:** {rubric}
+**Unit Tests (for context, not execution unless CodeRunner is used):** ```python\n{test_code if run_tests else "N/A - Execution is disabled."}\n```
+**Student Code:** ```python\n{submission_text}\n```
+"""
+
+    manager_prompt = f"""
+Please coordinate your team to grade the following programming assignment.
+Workflow: {" ".join([f"{i+1}. {step}" for i, step in enumerate(workflow_steps)])}
+
+**Rubric:** {rubric}
+**Unit Tests (for context, not execution unless CodeRunner is used):** ```python\n{test_code if run_tests else "N/A - Execution is disabled."}\n```
+**Student Code:** ```python\n{submission_text}\n```
+"""
+
     manager_prompt = f"""
 Please coordinate your team to grade the following programming assignment.
 Workflow: {" ".join([f"{i+1}. {step}" for i, step in enumerate(workflow_steps)])}

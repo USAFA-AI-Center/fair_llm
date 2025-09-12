@@ -32,6 +32,7 @@ This version uses the native chat message format (a list of Message
 objects) for interacting with LLMs. This is a more robust and modern approach
 than compiling the entire context into a single system prompt string.
 """
+
 import asyncio
 import json
 import re
@@ -67,9 +68,50 @@ def _create_default_json_builder() -> PromptBuilder:
     explicitly tells the model that tool observations will arrive in 'system'
     messages, aligning it with the SimpleAgent's implementation.
     """
+
+    """
+    Creates a robust, high-quality prompt builder for powerful, JSON-based models.
+
+    This prompt is engineered for maximum consistency between the instructions
+    and the agent's real-world behavior, preventing common ReAct failures. It
+    explicitly tells the model that tool observations will arrive in 'system'
+    messages, aligning it with the SimpleAgent's implementation.
+    """
+
+    """
+    Creates a direct and robust prompt builder for smaller or less instruction-
+    compliant models.
+
+    This prompt is engineered for maximum clarity and consistency to prevent
+    common failure modes. It explicitly aligns the instructions and examples
+    with the agent's actual behavior (i.e., receiving tool results in a
+    'system' message).
+    """
+
+    """
+    Creates a robust, high-quality prompt builder for powerful, JSON-based models.
+
+    This prompt is engineered for maximum consistency between the instructions
+    and the agent's real-world behavior, preventing common ReAct failures. It
+    explicitly tells the model that tool observations will arrive in 'system'
+    messages, aligning it with the SimpleAgent's implementation.
+    """
+
+    """
+    Creates a direct and robust prompt builder for smaller or less instruction-
+    compliant models.
+
+    This prompt is engineered for maximum clarity and consistency to prevent
+    common failure modes. It explicitly aligns the instructions and examples
+    with the agent's actual behavior (i.e., receiving tool results in a
+    'system' message).
+    """
+
     builder = PromptBuilder()
 
-    # --- 1. Define the Core Role and Goal ---
+    # --- 1. Define the Core Role ---
+    # A simple, direct statement of the agent's purpose.
+
     builder.role_definition = RoleDefinition(
         "You are a precise, reasoning agent. Your purpose is to solve a user's request by breaking it down into a sequence of logical steps. At each step, you must reason about your goal and then act by selecting an appropriate tool."
     )
@@ -97,8 +139,10 @@ def _create_default_json_builder() -> PromptBuilder:
     )
     ])
 
-    # --- 3. Define the Explicit Reasoning Process ---
-    # This resolves the original contradiction by correctly explaining how observations are received.
+    # --- 3. Define the Explicit Decision-Making Process ---
+    # This tells the model HOW to think. It resolves the fairlib.core.contradiction by
+    # correctly stating that observations come from a 'system' message.
+
     builder.format_instructions.append(
         FormatInstruction(
             "# --- REASONING WORKFLOW ---\n"
@@ -110,8 +154,8 @@ def _create_default_json_builder() -> PromptBuilder:
         )
     )
 
-    # --- 4. Provide Clear, Consistent Examples ---
-    # These examples perfectly match the rules and agent behavior, creating a reliable pattern.
+    # A multi-step example to demonstrate sequential tool use.
+
     builder.examples.append(
         Example(
             '# --- Example 1: Simple, Single-Step Task ---\n'
@@ -154,8 +198,6 @@ def _create_default_simple_kv_builder() -> PromptBuilder:
     """
     builder = PromptBuilder()
 
-    # --- 1. Define the Core Role ---
-    # A simple, direct statement of the agent's purpose.
     builder.role_definition = RoleDefinition(
         "You are a helpful assistant that solves problems by reasoning and using tools in a step-by-step manner. You must strictly follow all formatting rules."
     )
@@ -176,9 +218,6 @@ def _create_default_simple_kv_builder() -> PromptBuilder:
         )
     )
 
-    # --- 3. Define the Explicit Decision-Making Process ---
-    # This tells the model HOW to think. It resolves the fairlib.core.contradiction by
-    # correctly stating that observations come from a 'system' message.
     builder.format_instructions.append(
         FormatInstruction(
             "# --- YOUR REASONING PROCESS ---\n"
@@ -213,7 +252,6 @@ def _create_default_simple_kv_builder() -> PromptBuilder:
         )
     )
 
-    # A multi-step example to demonstrate sequential tool use.
     builder.examples.append(
         Example(
             "# --- Example 2: Multi-Step Calculation ---\n"
@@ -246,11 +284,17 @@ class ReActPlanner(AbstractPlanner):
     The standard ReAct planner, designed for powerful, JSON-compliant models.
     It uses the native chat format to communicate with the LLM.
     """
+
+    """A simplified ReAct planner for smaller models, using the native chat format."""
+
     def __init__(self, llm: AbstractChatModel, 
                  tool_registry: AbstractToolRegistry, 
                  prompt_builder: PromptBuilder = None):
         
         """Initializes the ReActPlanner."""
+
+        """Initializes the SimpleReActPlanner."""
+
         self.llm = llm
         self.tool_registry = tool_registry
         self.prompt_builder = prompt_builder or _create_default_json_builder()
@@ -261,6 +305,11 @@ class ReActPlanner(AbstractPlanner):
         list of messages for the LLM. This avoids code duplication between
         plan and aplan.
         """
+
+        """
+        A helper method to prepare and build messages for the SimpleReActPlanner.
+        """
+
         local_builder = self.prompt_builder.clone()
         local_builder.add_tool_registry(self.tool_registry)
         local_builder.tool_instructions.append(
@@ -273,6 +322,11 @@ class ReActPlanner(AbstractPlanner):
         Synchronously generates the next reasoning step. This is a wrapper
         around the async 'aplan' method for use in synchronous contexts.
         """
+
+        """
+        Synchronously generates the next reasoning step by wrapping the async version.
+        """
+
         return asyncio.run(self.aplan(history, user_input))
 
     async def aplan(self, history: List[Message], user_input: str) -> Union[FinalAnswer, Tuple[Thought, Action]]:
@@ -280,10 +334,25 @@ class ReActPlanner(AbstractPlanner):
         Asynchronously generates the next plan for the agent by building the
         prompt and calling the async LLM method.
         """
-        # 1. Prepare the messages using the shared helper method.
+
+        """
+        Asynchronously generates the next plan for the agent.
+        """
+
+        """
+        Asynchronously generates the next plan for the agent by building the
+        prompt and calling the async LLM method.
+        """
+
+        """
+        Asynchronously generates the next plan for the agent.
+        """
+        # 1. Prepare messages using the shared helper.
+
         messages = self._prepare_and_build_messages(history, user_input)
-        
-        # 2. Call the asynchronous LLM method.
+
+        # 2. Call the async LLM method.
+
         response_message = await self.llm.ainvoke(messages)
         
         # 3. Parse the response.
@@ -295,6 +364,20 @@ class ReActPlanner(AbstractPlanner):
             Parses the raw response from the LLM, with intelligent fallback for
             conversational final answers.
             """
+
+        """
+        Parses the simplified key-value format, specifically looking for the
+        first valid thought/action block to prevent runaway generation loops.
+        """
+
+            """
+            Parses the raw response from the LLM, with intelligent fallback for
+            conversational final answers.
+            """
+
+                # Fallback for JSON or conversational responses
+                # (Existing fallback logic remains here...)
+
             try:
                 # --- Primary Path: Handle a perfect JSON response ---
                 response_data = json.loads(response_text.strip())
@@ -391,10 +474,8 @@ class SimpleReActPlanner(AbstractPlanner):
         # 1. Prepare messages using the shared helper.
         messages = self._prepare_and_build_messages(history, user_input)
         
-        # 2. Call the async LLM method.
         response_message = await self.llm.ainvoke(messages)
         
-        # 3. Parse the response.
         return self._parse_simplified_response(response_message.content)
     
 

@@ -172,7 +172,6 @@ class TestSpeechUtil(unittest.TestCase):
         # Mock KeyboardInterrupt during recording
         mock_rec.side_effect = KeyboardInterrupt()
         
-        # Execute the method
         result = self.speech_util.record_and_transcribe(duration=5, fs=16000)
         
         # Verify empty result on interruption
@@ -192,7 +191,6 @@ class TestSpeechUtil(unittest.TestCase):
         mock_temp_file_instance.name = "/tmp/test.wav"
         mock_temp_file.return_value.__enter__.return_value = mock_temp_file_instance
         
-        # Mock processor and model responses
         mock_inputs = MagicMock()
         mock_inputs.input_features = MagicMock()
         self.mock_processor.return_value = mock_inputs
@@ -204,7 +202,6 @@ class TestSpeechUtil(unittest.TestCase):
         # Execute with custom parameters
         result = self.speech_util.record_and_transcribe(duration=2, fs=8000)
         
-        # Verify the result
         self.assertEqual(result, "Custom test")
         
         # Verify custom parameters were used
@@ -216,10 +213,8 @@ class TestSpeechUtil(unittest.TestCase):
         mock_voices = [MagicMock(), MagicMock()]
         self.mock_tts_engine.getProperty.return_value = mock_voices
         
-        # Execute the method
         result = self.speech_util.get_available_voices()
         
-        # Verify the result
         self.assertEqual(result, mock_voices)
         self.mock_tts_engine.getProperty.assert_called_once_with('voices')
 
@@ -227,7 +222,6 @@ class TestSpeechUtil(unittest.TestCase):
         """Test setting voice for text-to-speech."""
         voice_id = "com.apple.speech.synthesis.voice.Alex"
         
-        # Execute the method
         self.speech_util.set_voice(voice_id)
         
         # Verify the voice was set
@@ -237,7 +231,6 @@ class TestSpeechUtil(unittest.TestCase):
         """Test setting speech rate for text-to-speech."""
         rate = 150
         
-        # Execute the method
         self.speech_util.set_speech_rate(rate)
         
         # Verify the rate was set
@@ -247,7 +240,6 @@ class TestSpeechUtil(unittest.TestCase):
         """Test text-to-speech functionality."""
         text = "Hello, this is a test message."
         
-        # Execute the method
         self.speech_util.speak(text)
         
         # Verify the text was spoken
@@ -258,7 +250,6 @@ class TestSpeechUtil(unittest.TestCase):
         """Test speaking empty text."""
         text = ""
         
-        # Execute the method
         self.speech_util.speak(text)
         
         # Verify the empty text was still processed
@@ -269,7 +260,6 @@ class TestSpeechUtil(unittest.TestCase):
         """Test speaking text with unicode characters."""
         text = "Hello 世界! This is a test with unicode: ñáéíóú"
         
-        # Execute the method
         self.speech_util.speak(text)
         
         # Verify the unicode text was processed
@@ -299,7 +289,6 @@ class TestSpeechUtil(unittest.TestCase):
         self.mock_model.generate.return_value = mock_generated_ids
         self.mock_processor.batch_decode.return_value = ["   Hello world   "]
         
-        # Execute the method
         result = self.speech_util.record_and_transcribe(duration=5, fs=16000)
         
         # Verify whitespace was stripped

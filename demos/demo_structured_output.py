@@ -31,7 +31,62 @@ form. Examples include:
     vital for building robust systems.
 """
 
+"""
+This module provides a tutorial on forcing an LLM to produce structured,
+validated JSON output based on a Pydantic schema.
+
+**The Use Case:**
+LLMs excel at understanding natural language, but many software applications
+require structured data (like JSON). This pattern is essential for any task
+that involves "reading" text and "understanding" it well enough to fill out a
+form. Examples include:
+* Parsing a resume to extract skills and work history.
+* Reading an email to create a calendar event.
+* Processing a product review to extract a rating, features mentioned, and sentiment.
+
+**The Workflow:**
+1.  **Define a Schema:** We will define a `UserProfile` class using Pydantic.
+    This class acts as our "form" or the desired structured format.
+2.  **Engineer a Prompt:** We'll create a highly specific prompt that instructs
+    the LLM to act as a data extraction engine. We will provide it with the
+    unstructured text and the JSON schema of our Pydantic model.
+3.  **Extract and Validate:** The agent will call the LLM, attempt to parse the
+    resulting JSON string, and use the Pydantic model to validate it.
+4.  **Retry on Failure:** If the LLM produces invalid JSON or data that doesn't
+    fit the schema, the agent will automatically retry, feeding the error back
+    to the LLM so it can correct its own mistake. This self-correction loop is
+    vital for building robust systems.
+"""
+
+"""
+This module provides a tutorial on forcing an LLM to produce structured,
+validated JSON output based on a Pydantic schema.
+
+**The Use Case:**
+LLMs excel at understanding natural language, but many software applications
+require structured data (like JSON). This pattern is essential for any task
+that involves "reading" text and "understanding" it well enough to fill out a
+form. Examples include:
+* Parsing a resume to extract skills and work history.
+* Reading an email to create a calendar event.
+* Processing a product review to extract a rating, features mentioned, and sentiment.
+
+**The Workflow:**
+1.  **Define a Schema:** We will define a `UserProfile` class using Pydantic.
+    This class acts as our "form" or the desired structured format.
+2.  **Engineer a Prompt:** We'll create a highly specific prompt that instructs
+    the LLM to act as a data extraction engine. We will provide it with the
+    unstructured text and the JSON schema of our Pydantic model.
+3.  **Extract and Validate:** The agent will call the LLM, attempt to parse the
+    resulting JSON string, and use the Pydantic model to validate it.
+4.  **Retry on Failure:** If the LLM produces invalid JSON or data that doesn't
+    fit the schema, the agent will automatically retry, feeding the error back
+    to the LLM so it can correct its own mistake. This self-correction loop is
+    vital for building robust systems.
+"""
+
 # --- Step 1: Import all necessary components from the FAIR-LLM framework ---
+
 from fairlib import settings, Message, OpenAIAdapter
 from fairlib.core.interfaces.llm import AbstractChatModel # Keep this as it's an interface, not a concrete class
 
@@ -72,7 +127,60 @@ Unstructured Source Text:
 Now extract the data and return ONLY the JSON object:
 """
 
+# --- Step 3: Engineer a specialized prompt for JSON extraction ---
+# This prompt is highly specific. It tells the LLM its role, what to do,
+# and most importantly, the exact JSON schema it needs to follow.
+EXTRACTION_PROMPT_TEMPLATE = """
+You are a highly efficient information extraction assistant. Your sole responsibility
+is to extract structured data from the provided unstructured text, and return a valid
+JSON object that strictly conforms to the JSON schema below.
+
+You must adhere to the following rules:
+- Do NOT include any commentary, explanation, or extra text.
+- Only return the raw JSON object—no Markdown, no preamble, no wrapping text.
+- Ensure all required fields are present and conform to the correct data types.
+- If a field is missing from the text or cannot be confidently extracted, use null or an appropriate default.
+- Booleans must be true/false, not "yes"/"no".
+- Dates must follow ISO 8601 format if specified in the schema (e.g., YYYY-MM-DD).
+- Strings must not contain leading/trailing whitespace.
+
+**Target JSON Schema:**
+```json
+{schema}
+Unstructured Source Text:
+{text}
+
+Now extract the data and return ONLY the JSON object:
+"""
+
+# --- Step 3: Engineer a specialized prompt for JSON extraction ---
+# This prompt is highly specific. It tells the LLM its role, what to do,
+# and most importantly, the exact JSON schema it needs to follow.
+EXTRACTION_PROMPT_TEMPLATE = """
+You are a highly efficient information extraction assistant. Your sole responsibility
+is to extract structured data from the provided unstructured text, and return a valid
+JSON object that strictly conforms to the JSON schema below.
+
+You must adhere to the following rules:
+- Do NOT include any commentary, explanation, or extra text.
+- Only return the raw JSON object—no Markdown, no preamble, no wrapping text.
+- Ensure all required fields are present and conform to the correct data types.
+- If a field is missing from the text or cannot be confidently extracted, use null or an appropriate default.
+- Booleans must be true/false, not "yes"/"no".
+- Dates must follow ISO 8601 format if specified in the schema (e.g., YYYY-MM-DD).
+- Strings must not contain leading/trailing whitespace.
+
+**Target JSON Schema:**
+```json
+{schema}
+Unstructured Source Text:
+{text}
+
+Now extract the data and return ONLY the JSON object:
+"""
+
 # --- Step 4: Create a dedicated agent for data extraction ---
+
 class ExtractionAgent:
 
     """
@@ -88,6 +196,23 @@ class ExtractionAgent:
         llm: The language model to use for extraction.
         max_retries: The maximum number of times to retry on validation failure.
         """
+
+        """
+        Initializes the ExtractionAgent.
+
+        Args:
+        llm: The language model to use for extraction.
+        max_retries: The maximum number of times to retry on validation failure.
+        """
+
+        """
+        Initializes the ExtractionAgent.
+
+        Args:
+        llm: The language model to use for extraction.
+        max_retries: The maximum number of times to retry on validation failure.
+        """
+
         self.llm = llm
         self.max_retries = max_retries
 
@@ -103,7 +228,32 @@ class ExtractionAgent:
         Returns:
             An instance of the Pydantic model if successful, otherwise None.
         """
+
+        """
+        Attempts to extract data from text, validate it against the output_model,
+        and retries on failure.
+
+        Args:
+            text: The unstructured text to extract information from.
+            output_model: The Pydantic model to validate against.
+
+        Returns:
+            An instance of the Pydantic model if successful, otherwise None.
+        """
+
+        """
+        Attempts to extract data from text, validate it against the output_model,
+        and retries on failure.
+
+        Args:
+            text: The unstructured text to extract information from.
+            output_model: The Pydantic model to validate against.
+
+        Returns:
+            An instance of the Pydantic model if successful, otherwise None.
+        """
         # Get the JSON schema from the Pydantic model.
+
         schema = json.dumps(output_model.model_json_schema(), indent=2)
         prompt = EXTRACTION_PROMPT_TEMPLATE.format(schema=schema, text=text)
 
@@ -135,8 +285,13 @@ class ExtractionAgent:
 
 async def main():
     """The main function to set up and run the extraction demo."""
+
+    """The main function to set up and run the extraction demo."""
+
+    """The main function to set up and run the extraction demo."""
     
     # --- Step 5: Initialize the LLM from the framework's components ---
+
     print("Initializing components...")
     llm = OpenAIAdapter(
         api_key=settings.api_keys.openai_api_key,

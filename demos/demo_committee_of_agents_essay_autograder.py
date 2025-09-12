@@ -94,6 +94,9 @@ generate a detailed `.txt` report for each one in the `graded_essays` folder.
 
 ================================================================================
 """
+
+
+
 import asyncio
 import logging
 import argparse
@@ -180,6 +183,27 @@ async def grade_single_essay(essay_doc, rubric, knowledge_base):
     **Student Essay to be Graded:**
     {essay_text}
     """
+
+    manager_prompt = f"""
+    Please coordinate your team to grade the following student essay based on the provided rubric.
+
+    Workflow Steps:
+    {"".join([f"{i+1}. {step}\n" for i, step in enumerate(workflow_steps)])}
+    **Rubric:**
+    {rubric}
+
+    **Student Essay to be Graded:**
+    {essay_text}
+    Please coordinate your team to grade the following student essay based on the provided rubric.
+
+    Workflow Steps:
+    {"".join([f"{i+1}. {step}\n" for i, step in enumerate(workflow_steps)])}
+    **Rubric:**
+    {rubric}
+
+    **Student Essay to be Graded:**
+    {essay_text}
+    """
     
     try:
         final_evaluation = await team_runner.arun(manager_prompt)
@@ -250,4 +274,3 @@ if __name__ == "__main__":
 
     # Run the main asynchronous function
     asyncio.run(main(args.essays, args.rubric, args.output, args.materials))
-

@@ -123,7 +123,6 @@ class TestChartUtils(unittest.TestCase):
         }
         chart_code = "import matplotlib.pyplot as plt\nplt.bar([1,2], [1,2])\nplt.savefig('test.png')"
         write_da_script(data, chart_code)
-        # The function writes to a file, so we just verify it doesn't raise an exception
         self.assertTrue(True)  # If we get here, the function executed successfully
 
     def test_write_da_script_empty_data(self):
@@ -131,7 +130,6 @@ class TestChartUtils(unittest.TestCase):
         data = {}
         chart_code = "import matplotlib.pyplot as plt\nplt.bar([1,2], [1,2])\nplt.savefig('test.png')"
         write_da_script(data, chart_code)
-        # The function writes to a file, so we just verify it doesn't raise an exception
         self.assertTrue(True)  # If we get here, the function executed successfully
 
     @patch('fairlib.utils.chart_utils.MAX_EDA_SUMMARY_FOR_CHART_CODE_GEN', 1000)
