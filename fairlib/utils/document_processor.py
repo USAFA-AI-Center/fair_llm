@@ -9,11 +9,6 @@ Document Processor
 # TODO:: could live in utils for now, once vector store is integrated into framwork make sure no redundancies exist here
 
 import os
-
-        """
-        Load all supported files from a folder and return a flat list of Documents.
-        """
-
 import io
 import zipfile
 import re
@@ -83,9 +78,7 @@ def log_message(message: str, level: str = "info"):
         # Ensure files directory exists
 
 def ensure_files_directory_exists() -> None:
-
-        """Ensure the files directory exists"""
-
+    """Ensure the files directory exists"""
     os.makedirs(FILES_DIRECTORY, exist_ok=True)
 
 def save_uploaded_file(uploaded_file) -> str:
@@ -98,46 +91,28 @@ def save_uploaded_file(uploaded_file) -> str:
     return file_path
 
 def extract_text_with_fallback(file_path: str) -> List[Dict[str, Any]]:
-
-        """
-        Extract text from various file formats
+    """
+    Extract text from various file formats
+    
+    Args:
+        file_path: Path to the file to process
         
-        Args:
-            file_path: Path to the file to process
-            
-        Returns:
-            List of segments with text and metadata
-        """
-
-        """
-        Extract text from various file formats
-        
-        Args:
-            file_path: Path to the file to process
-            
-        Returns:
-            List of segments with text and metadata
-        """
-
+    Returns:
+        List of segments with text and metadata
+    """
     log_message(f"Extracting text from: {file_path}")
 
-        """Extract text from DOCX files"""
-
-        """Extract text from PPTX files"""
-
-        """Extract text from XLSX files"""
-
-        """Extract text from plain text files (txt, csv, sql, etc.)"""
-
+    """Extract text from DOCX files"""
+    """Extract text from PPTX files"""
+    """Extract text from XLSX files"""
+    """Extract text from plain text files (txt, csv, sql, etc.)"""
+    
     segments = []
     filename = os.path.basename(file_path)
     ext = os.path.splitext(file_path)[1].lower()
     ocr_available = PDF_LIBS_AVAILABLE # Relies on pytesseract being available too
 
     if ext == ".pdf":
-
-        """Extract text from PDF files"""
-
         if not PDF_LIBS_AVAILABLE:
             logger.warning("PDF processing libraries (pdfplumber, pdf2image, pytesseract) not available. Skipping PDF.")
             return segments
@@ -167,18 +142,13 @@ def extract_text_with_fallback(file_path: str) -> List[Dict[str, Any]]:
 
     elif ext == ".docx":
         if not DOCX_AVAILABLE:
-            logger.warning("DOCX processing library (python-docx) not available. Skipping DOCX.")
-            return segments
-        try:
-            doc = docx.Document(file_path)
-            full_text_parts = [par.text for par in doc.paragraphs if par.text.strip()]
-            if ocr_available and pytesseract: # Check for pytesseract here too
-
-        """Extract text from images in DOCX files using OCR"""
-
-        """Extract text from images in a PowerPoint slide"""
-
-                ocr_img_texts = []
+                logger.warning("DOCX processing library (python-docx) not available. Skipping DOCX.")
+                return segments
+            try:
+                doc = docx.Document(file_path)
+                full_text_parts = [par.text for par in doc.paragraphs if par.text.strip()]
+                if ocr_available and pytesseract: # Check for pytesseract here too
+                    ocr_img_texts = []
                 try:
                     with zipfile.ZipFile(file_path) as z_docx:
                         for name in z_docx.namelist():
@@ -190,74 +160,72 @@ def extract_text_with_fallback(file_path: str) -> List[Dict[str, Any]]:
                                 except Exception as img_e: logger.warning(f"Could not OCR image {name} in {filename}: {img_e}")
                 except Exception as zip_e: logger.warning(f"Could not process zip for docx images {filename}: {zip_e}")
                 if ocr_img_texts: full_text_parts.append("\n--- OCR Text from Images ---\n" + "\n".join(filter(None, ocr_img_texts)))
-            segments.append({"text": "\n".join(full_text_parts), "metadata": {"filename": filename}})
-        except Exception as e:
-            if STREAMLIT_AVAILABLE:
-                st.error(f"Error processing DOCX {filename}: {e}")
-            logger.error(f"DOCX processing error for {filename}: {traceback.format_exc()}")
-
-    elif ext == ".pptx":
-        if not PPTX_AVAILABLE:
-            logger.warning("PPTX processing library (python-pptx) not available. Skipping PPTX.")
-            return segments
-        try:
-            prs = Presentation(file_path)
-            for slide_index, slide in enumerate(prs.slides):
-                slide_text_parts = []
-
-                # Extract text from shapes
-
-                for shape in slide.shapes:
-                    if hasattr(shape, "text") and shape.text: slide_text_parts.append(shape.text.strip())
-
-                if ocr_available and pytesseract: # Check for pytesseract
-                    ocr_img_texts = []
-                    for shape in slide.shapes:
-                        if shape.shape_type == MSO_SHAPE_TYPE.PICTURE:
-                            try:
-                                image_bytes = shape.image.blob
-                                img = Image.open(io.BytesIO(image_bytes))
-                                ocr_img_texts.append(pytesseract.image_to_string(img))
-                            except Exception as img_e: logger.warning(f"Could not OCR image on slide {slide_index+1} in {filename}: {img_e}")
-                    if ocr_img_texts: slide_text_parts.append("\n--- OCR Text from Images ---\n" + "\n".join(filter(None, ocr_img_texts)))
-                segments.append({"text": "\n".join(filter(None,slide_text_parts)), "metadata": {"filename": filename, "slide": slide_index + 1}})
-        except Exception as e:
-            if STREAMLIT_AVAILABLE:
-                st.error(f"Error processing PPTX {filename}: {e}")
-            logger.error(f"PPTX processing error for {filename}: {traceback.format_exc()}")
-
-    elif ext == ".xlsx":
-        try:
-            xls = pd.ExcelFile(file_path)
-            for sheet_name in xls.sheet_names:
-                try:
-                    df = pd.read_excel(xls, sheet_name=sheet_name, engine='openpyxl')
-                    sheet_text = df.to_string(index=False, na_rep='NaN') if not df.empty else f"Sheet '{sheet_name}' is empty."
-                    segments.append({"text": sheet_text, "metadata": {"filename": filename, "sheet": sheet_name}})
-                except Exception as sheet_e:
-                    if STREAMLIT_AVAILABLE:
-                        st.warning(f"Could not read sheet '{sheet_name}' from {filename}: {sheet_e}")
-                    logger.warning(f"Error reading sheet '{sheet_name}' from {filename}: {sheet_e}")
-        except Exception as e:
-            if STREAMLIT_AVAILABLE:
-                st.error(f"Error processing XLSX {filename}: {e}")
-            logger.error(f"XLSX processing error for {filename}: {traceback.format_exc()}")
-
-    else: # Handles .txt, .csv, .sql and any other as plain text
-        try:
-
-            # Try UTF-8 first
-
-            with open(file_path, "r", encoding="utf-8", errors="ignore") as f: text = f.read()
-        except Exception:
-            try:
-                with open(file_path, "rb") as f_bin: text = f_bin.read().decode('latin-1', errors='replace')
-            except Exception as e_bin:
+                segments.append({"text": "\n".join(full_text_parts), "metadata": {"filename": filename}})
+            except Exception as e:
                 if STREAMLIT_AVAILABLE:
-                    st.error(f"Error processing text file {filename}: {e_bin}")
-                logger.error(f"Text file processing error for {filename}: {e_bin}")
-                text = ""
-        segments.append({"text": text, "metadata": {"filename": filename}})
+                    st.error(f"Error processing DOCX {filename}: {e}")
+                logger.error(f"DOCX processing error for {filename}: {traceback.format_exc()}")
+
+        elif ext == ".pptx":
+            if not PPTX_AVAILABLE:
+                logger.warning("PPTX processing library (python-pptx) not available. Skipping PPTX.")
+                return segments
+            try:
+                prs = Presentation(file_path)
+                for slide_index, slide in enumerate(prs.slides):
+                    slide_text_parts = []
+
+                    # Extract text from shapes
+
+                    for shape in slide.shapes:
+                        if hasattr(shape, "text") and shape.text: slide_text_parts.append(shape.text.strip())
+
+                    if ocr_available and pytesseract: # Check for pytesseract
+                        ocr_img_texts = []
+                        for shape in slide.shapes:
+                            if shape.shape_type == MSO_SHAPE_TYPE.PICTURE:
+                                try:
+                                    image_bytes = shape.image.blob
+                                    img = Image.open(io.BytesIO(image_bytes))
+                                    ocr_img_texts.append(pytesseract.image_to_string(img))
+                                except Exception as img_e: logger.warning(f"Could not OCR image on slide {slide_index+1} in {filename}: {img_e}")
+                        if ocr_img_texts: slide_text_parts.append("\n--- OCR Text from Images ---\n" + "\n".join(filter(None, ocr_img_texts)))
+                    segments.append({"text": "\n".join(filter(None,slide_text_parts)), "metadata": {"filename": filename, "slide": slide_index + 1}})
+            except Exception as e:
+                if STREAMLIT_AVAILABLE:
+                    st.error(f"Error processing PPTX {filename}: {e}")
+                logger.error(f"PPTX processing error for {filename}: {traceback.format_exc()}")
+
+        elif ext == ".xlsx":
+            try:
+                xls = pd.ExcelFile(file_path)
+                for sheet_name in xls.sheet_names:
+                    try:
+                        df = pd.read_excel(xls, sheet_name=sheet_name, engine='openpyxl')
+                        sheet_text = df.to_string(index=False, na_rep='NaN') if not df.empty else f"Sheet '{sheet_name}' is empty."
+                        segments.append({"text": sheet_text, "metadata": {"filename": filename, "sheet": sheet_name}})
+                    except Exception as sheet_e:
+                        if STREAMLIT_AVAILABLE:
+                            st.warning(f"Could not read sheet '{sheet_name}' from {filename}: {sheet_e}")
+                        logger.warning(f"Error reading sheet '{sheet_name}' from {filename}: {sheet_e}")
+            except Exception as e:
+                if STREAMLIT_AVAILABLE:
+                    st.error(f"Error processing XLSX {filename}: {e}")
+                logger.error(f"XLSX processing error for {filename}: {traceback.format_exc()}")
+
+        else: # Handles .txt, .csv, .sql and any other as plain text
+            try:
+                # Try UTF-8 first
+                with open(file_path, "r", encoding="utf-8", errors="ignore") as f: text = f.read()
+            except Exception:
+                try:
+                    with open(file_path, "rb") as f_bin: text = f_bin.read().decode('latin-1', errors='replace')
+                except Exception as e_bin:
+                    if STREAMLIT_AVAILABLE:
+                        st.error(f"Error processing text file {filename}: {e_bin}")
+                    logger.error(f"Text file processing error for {filename}: {e_bin}")
+                    text = ""
+            segments.append({"text": text, "metadata": {"filename": filename}})
 
     return [s for s in segments if s["text"] and s["text"].strip()]
 

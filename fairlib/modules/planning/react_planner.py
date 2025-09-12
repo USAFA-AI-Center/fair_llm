@@ -70,34 +70,6 @@ def _create_default_json_builder() -> PromptBuilder:
     """
 
     """
-    Creates a robust, high-quality prompt builder for powerful, JSON-based models.
-
-    This prompt is engineered for maximum consistency between the instructions
-    and the agent's real-world behavior, preventing common ReAct failures. It
-    explicitly tells the model that tool observations will arrive in 'system'
-    messages, aligning it with the SimpleAgent's implementation.
-    """
-
-    """
-    Creates a direct and robust prompt builder for smaller or less instruction-
-    compliant models.
-
-    This prompt is engineered for maximum clarity and consistency to prevent
-    common failure modes. It explicitly aligns the instructions and examples
-    with the agent's actual behavior (i.e., receiving tool results in a
-    'system' message).
-    """
-
-    """
-    Creates a robust, high-quality prompt builder for powerful, JSON-based models.
-
-    This prompt is engineered for maximum consistency between the instructions
-    and the agent's real-world behavior, preventing common ReAct failures. It
-    explicitly tells the model that tool observations will arrive in 'system'
-    messages, aligning it with the SimpleAgent's implementation.
-    """
-
-    """
     Creates a direct and robust prompt builder for smaller or less instruction-
     compliant models.
 
@@ -360,65 +332,58 @@ class ReActPlanner(AbstractPlanner):
 
 
     def _parse_json_response(self, response_text: str) -> Union[FinalAnswer, Tuple[Thought, Action]]:
-            """
-            Parses the raw response from the LLM, with intelligent fallback for
-            conversational final answers.
-            """
-
+        """
+        Parses the raw response from the LLM, with intelligent fallback for
+        conversational final answers.
+        """
         """
         Parses the simplified key-value format, specifically looking for the
         first valid thought/action block to prevent runaway generation loops.
         """
+        # Fallback for JSON or conversational responses
+        # (Existing fallback logic remains here...)
 
-            """
-            Parses the raw response from the LLM, with intelligent fallback for
-            conversational final answers.
-            """
+        try:
+            # --- Primary Path: Handle a perfect JSON response ---
+            response_data = json.loads(response_text.strip())
+            thought_text = response_data.get("thought")
+            action_data = response_data.get("action")
 
-                # Fallback for JSON or conversational responses
-                # (Existing fallback logic remains here...)
+            if not thought_text or not action_data:
+                raise KeyError("The JSON response is missing 'thought' or 'action' keys.")
 
-            try:
-                # --- Primary Path: Handle a perfect JSON response ---
-                response_data = json.loads(response_text.strip())
-                thought_text = response_data.get("thought")
-                action_data = response_data.get("action")
+            tool_name = action_data.get("tool_name")
+            tool_input = action_data.get("tool_input")
 
-                if not thought_text or not action_data:
-                    raise KeyError("The JSON response is missing 'thought' or 'action' keys.")
+            if not tool_name or tool_input is None:
+                raise KeyError("The 'action' object is missing 'tool_name' or 'tool_input' keys.")
 
-                tool_name = action_data.get("tool_name")
-                tool_input = action_data.get("tool_input")
+            thought = Thought(text=str(thought_text))
 
-                if not tool_name or tool_input is None:
-                    raise KeyError("The 'action' object is missing 'tool_name' or 'tool_input' keys.")
+            if tool_name == "final_answer":
+                return FinalAnswer(text=str(tool_input))
+            
+            return thought, Action(tool_name=str(tool_name), tool_input=tool_input)
 
-                thought = Thought(text=str(thought_text))
+        except json.JSONDecodeError:
+            # --- Fallback Path: Handle a conversational final answer ---
+            # This is a common case where the LLM, especially after a successful
+            # tool use, responds with a plain sentence instead of the required JSON.
+            # We treat this as an implicit 'FinalAnswer'.
+            logger.info(
+                "Response was not valid JSON. Assuming a conversational Final Answer. Response: '%s'",
+                response_text
+            )
+            return FinalAnswer(text=response_text)
 
-                if tool_name == "final_answer":
-                    return FinalAnswer(text=str(tool_input))
-                
-                return thought, Action(tool_name=str(tool_name), tool_input=tool_input)
-
-            except json.JSONDecodeError:
-                # --- Fallback Path: Handle a conversational final answer ---
-                # This is a common case where the LLM, especially after a successful
-                # tool use, responds with a plain sentence instead of the required JSON.
-                # We treat this as an implicit 'FinalAnswer'.
-                logger.info(
-                    "Response was not valid JSON. Assuming a conversational Final Answer. Response: '%s'",
-                    response_text
-                )
-                return FinalAnswer(text=response_text)
-
-            except (KeyError, TypeError) as e:
-                # --- Fallback Path for malformed but valid JSON ---
-                logger.warning(
-                    "Could not parse ReAct JSON due to missing keys '%s'. Treating as Final Answer. Response: '%s'",
-                    e,
-                    response_text
-                )
-                return FinalAnswer(text=response_text)
+        except (KeyError, TypeError) as e:
+            # --- Fallback Path for malformed but valid JSON ---
+            logger.warning(
+                "Could not parse ReAct JSON due to missing keys '%s'. Treating as Final Answer. Response: '%s'",
+                e,
+                response_text
+            )
+            return FinalAnswer(text=response_text)
 
 
 class SimpleReActPlanner(AbstractPlanner):

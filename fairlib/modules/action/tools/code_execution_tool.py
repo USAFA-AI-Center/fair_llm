@@ -46,32 +46,8 @@ def sandbox_code_execution(code: str, tests: str) -> str:
     logger.warning("Executing code in a NON-SECURE sandbox. For demonstration purposes only.")
     temp_student_code_file = Path("temp_student_code.py")
     temp_tests_file = Path("temp_tests.py")
-
-        """
-        Parses input and calls the sandboxed execution function.
-        
-        Args:
-            tool_input: A JSON string containing 'student_code' and 'test_code'.
-
-        Returns:
-            The output from the code execution sandbox.
-        """
-
-        """
-        Parses input and calls the sandboxed execution function.
-        
-        Args:
-            tool_input: A JSON string containing 'student_code' and 'test_code'.
-
-        Returns:
-            The output from the code execution sandbox.
-        """
-
+    
     try:
-        # Write student code and test code to temporary files. This is a common
-        # pattern for command-line test runners like pytest.
-        temp_student_code_file.write_text(code, encoding='utf-8')
-        
         # Modify the test file to import from the temp student file name.
         # This assumes a convention in the test file, e.g., `from student_code import ...`
         # which we replace with `from temp_student_code import ...`

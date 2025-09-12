@@ -104,108 +104,90 @@ class RAGSystemSettings(BaseModel):
 # RAG System Configuration Classes
 # ===============================
 
-    class PathsSettings(BaseModel):
-
+class PathsSettings(BaseModel):
     """Schema for RAG system paths."""
-
-        files_directory: str = "./docs"
-
+    files_directory: str = "./docs"
     """Directory for storing uploaded documents"""
     
-        vector_store_dir: str = "./out/faiss_store"
-
+    vector_store_dir: str = "./out/faiss_store"
     """Directory for vector store files (e.g., FAISS)"""
 
 
-    class DocumentProcessingSettings(BaseModel):
-        supported_extensions: List[str] = [".pdf", ".docx", ".txt", ".csv", ".xlsx", ".sql", ".pptx", ".md"]
-
+class DocumentProcessingSettings(BaseModel):
+    """Schema for document processing configuration."""
+    
+    supported_extensions: List[str] = [".pdf", ".docx", ".txt", ".csv", ".xlsx", ".sql", ".pptx", ".md"]
     """List of supported file extensions for processing"""
     
-        max_chunk_chars: int = 1500
-
+    max_chunk_chars: int = 1500
     """Maximum characters per chunk when splitting documents"""
     
-        enable_ocr: bool = True
-        ocr_dpi: int = 200
-
+    enable_ocr: bool = True
+    ocr_dpi: int = 200
     """DPI setting for OCR processing"""
 
 
-    class EmbeddingsSettings(BaseModel):
-
+class EmbeddingsSettings(BaseModel):
     """Schema for embedding model configuration."""
-
-        embedding_model: str = "sentence-transformers/multi-qa-mpnet-base-dot-v1"
-
+    
+    embedding_model: str = "sentence-transformers/multi-qa-mpnet-base-dot-v1"
     """Model for generating document embeddings"""
     
-        cross_encoder_model: str = "cross-encoder/ms-marco-MiniLM-L-6-v2"
-
+    cross_encoder_model: str = "cross-encoder/ms-marco-MiniLM-L-6-v2"
     """Model for re-ranking retrieved documents"""
     
-        batch_size: int = 64
-
+    batch_size: int = 64
     """Batch size for embedding generation"""
 
 
-    class RetrievalSettings(BaseModel):
-
+class RetrievalSettings(BaseModel):
     """Schema for retrieval configuration."""
-
-        default_top_k: int = 15
-
+    
+    default_top_k: int = 15
     """Default number of documents to retrieve"""
     
-        pool_multiplier: int = 3
-
+    pool_multiplier: int = 3
     """Multiplier for initial retrieval pool size"""
     
-        max_initial_retrieval_docs: int = 75
-
+    max_initial_retrieval_docs: int = 75
     """Maximum documents in initial retrieval"""
     
-        rerank_enabled: bool = True
-
+    rerank_enabled: bool = True
     """Enable cross-encoder reranking"""
 
 
-    class VectorStoreSettings(BaseModel):
-        backend: str = "faiss"
-
+class VectorStoreSettings(BaseModel):
+    """Schema for vector store configuration."""
+    
+    backend: str = "faiss"
     """Vector store backend to use"""
     
-        use_gpu: bool = False
-
+    use_gpu: bool = False
     """Attempt to use GPU acceleration if available"""
     
-        index_type: str = "FLAT"
+    index_type: str = "FLAT"
+    """FAISS index type (for FAISS backend)"""
 
+
+class RAGSystemSettings(BaseModel):
     """
     Schema for the complete RAG (Retrieval-Augmented Generation) system.
     This is a generic configuration that can be used by any pipeline that needs RAG.
     """
-
+    
     paths: PathsSettings = Field(default_factory=PathsSettings)
-
     """File and storage paths"""
     
     document_processing: DocumentProcessingSettings = Field(default_factory=DocumentProcessingSettings)
-
     """Document processing settings"""
     
     embeddings: EmbeddingsSettings = Field(default_factory=EmbeddingsSettings)
-
     """Embedding model configuration"""
     
     retrieval: RetrievalSettings = Field(default_factory=RetrievalSettings)
-
     """Retrieval parameters"""
     
     vector_store: VectorStoreSettings = Field(default_factory=VectorStoreSettings)
-
-    """Vector store configuration"""
-
     """Vector store configuration"""
 
 
@@ -214,26 +196,18 @@ class RAGSystemSettings(BaseModel):
 # ===============================
 
 class CacheSettings(BaseModel):
-    """Schema for cache configuration."""
-
     """Schema for system-wide cache configuration."""
-
+    
     query_cache_enabled: bool = True
-
     """Enable query result caching"""
     
     max_cache_size: int = 1000
-
     """Maximum number of cached items"""
     
     cache_ttl: int = 3600
-
     """Cache time-to-live in seconds (0 = no expiry)"""
     
     redis_url: Optional[str] = None
-
-    """Redis URL for distributed caching (optional)"""
-
     """Redis URL for distributed caching (optional)"""
 
 
@@ -242,22 +216,15 @@ class CacheSettings(BaseModel):
 # ===============================
 
 class LLMSettings(BaseModel):
-    """Schema for LLM configuration."""
-
     """Schema for LLM-specific settings."""
-
+    
     max_retries: int = 3
-
     """Maximum retry attempts for LLM calls"""
     
     timeout: int = 120
-
     """Timeout in seconds for LLM calls"""
     
     streaming_enabled: bool = True
-
-    """Enable streaming responses where supported"""
-
     """Enable streaming responses where supported"""
 
 

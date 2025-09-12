@@ -14,34 +14,6 @@ This module also includes:
 - Proper prompt formatting for chat models (with fallback)
 """
 
-"""
-huggingface_adapter_fully_documented.py
-
-A flexible adapter for running local Hugging Face transformer models as chat agents.
-This module supports full precision and quantized models (via bitsandbytes),
-streaming output, and CLI interaction. It wraps HuggingFace's transformers pipeline
-into an interface that is agent-ready.
-
-This module also includes:
-- A CLI tool for interactive conversation with a model
-- Alias-based model lookup
-- Proper prompt formatting for chat models (with fallback)
-"""
-
-"""
-huggingface_adapter_fully_documented.py
-
-A flexible adapter for running local Hugging Face transformer models as chat agents.
-This module supports full precision and quantized models (via bitsandbytes),
-streaming output, and CLI interaction. It wraps HuggingFace's transformers pipeline
-into an interface that is agent-ready.
-
-This module also includes:
-- A CLI tool for interactive conversation with a model
-- Alias-based model lookup
-- Proper prompt formatting for chat models (with fallback)
-"""
-
 # Note: huggingface read token: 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
 
 import asyncio
@@ -49,18 +21,6 @@ import sys
 import argparse
 import os
 from typing import List, Dict, Any, AsyncIterator, Iterator, Optional
-
-        """
-        Formats a list of Message objects into a single, correctly formatted
-        prompt string using the tokenizer's chat template.
-        """
-
-        """
-        Formats a list of Message objects into a single, correctly formatted
-        prompt string using the tokenizer's chat template.
-        """
-        # This logic is restored from the original version you provided,
-        # ensuring compatibility and correctness.
 
 try:
     import torch
@@ -82,7 +42,6 @@ except ImportError:
 
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import Message
-
 
 TOKEN = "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"
 

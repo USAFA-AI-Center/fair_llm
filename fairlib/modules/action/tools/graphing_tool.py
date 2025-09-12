@@ -185,162 +185,6 @@ class GraphingTool(AbstractTool):
                     'data_analysis': data_analysis
                 }, indent=2)
 
-                # Handle month names
-                code += f"""
-# Handle month names
-month_order = ['January', 'February', 'March', 'April', 'May', 'June',
-               'July', 'August', 'September', 'October', 'November', 'December']
-
-# Check if months are in the data
-if df['{date_col}'].iloc[0] in month_order:
-    # Create numeric mapping for proper ordering
-    month_to_num = {{month: i for i, month in enumerate(month_order)}}
-    df['_month_order'] = df['{date_col}'].map(month_to_num)
-    df = df.sort_values('_month_order')
-    x_data = range(len(df))
-    x_labels = df['{date_col}']
-
-                # Regular date handling
-                code += f"""
-# Convert date column
-try:
-    df['{date_col}'] = pd.to_datetime(df['{date_col}'])
-    df = df.sort_values('{date_col}')
-    x_data = df['{date_col}']
-    x_labels = None
-except:
-    # If date parsing fails, try numeric conversion
-    df['{date_col}'] = pd.to_numeric(df['{date_col}'], errors='coerce')
-    df = df.sort_values('{date_col}')
-    x_data = df['{date_col}']
-    x_labels = None
-
-"""
-
-                code += f"""
-# Single line plot with months
-ax.plot(x_data, df['{y_col}'], marker='o', linewidth=2, markersize=8)
-ax.set_xticks(x_data)
-ax.set_xticklabels(x_labels, rotation=45, ha='right')
-ax.set_xlabel('{date_col}')
-ax.set_ylabel('{y_col}')
-
-# Add value labels on points
-for i, (x, y) in enumerate(zip(x_data, df['{y_col}'])):
-    ax.annotate(f'{{y:.2f}}', (x, y), textcoords="offset points", xytext=(0,10), ha='center')
-"""
-
-                code += f"""
-# Single line plot
-ax.plot(x_data, df['{y_col}'], marker='o', linewidth=2, markersize=6)
-ax.set_xlabel('{date_col if date_col else "Index"}')
-ax.set_ylabel('{y_col}')
-"""
-
-            return f"""
-# Scatter plot
-ax.scatter(df['{x_col}'], df['{y_col}'], alpha=0.6, s=50, edgecolor='black', linewidth=0.5)
-ax.set_xlabel('{x_col}')
-ax.set_ylabel('{y_col}')
-
-# Add trend line
-z = np.polyfit(df['{x_col}'].dropna(), df['{y_col}'].dropna(), 1)
-p = np.poly1d(z)
-ax.plot(df['{x_col}'].sort_values(), p(df['{x_col}'].sort_values()), "r--", alpha=0.8, label='Trend line')
-ax.legend()
-"""
-
-            return f"""
-# Box plot grouped by category
-df.boxplot(column={num_cols}, by='{cat_col}', ax=ax)
-ax.set_xlabel('{cat_col}')
-plt.suptitle('')  # Remove default title
-"""
-
-                # Handle month names
-                code += f"""
-# Handle month names
-month_order = ['January', 'February', 'March', 'April', 'May', 'June',
-               'July', 'August', 'September', 'October', 'November', 'December']
-
-# Check if months are in the data
-if df['{date_col}'].iloc[0] in month_order:
-    # Create numeric mapping for proper ordering
-    month_to_num = {{month: i for i, month in enumerate(month_order)}}
-    df['_month_order'] = df['{date_col}'].map(month_to_num)
-    df = df.sort_values('_month_order')
-    x_data = range(len(df))
-    x_labels = df['{date_col}']
-
-                # Regular date handling
-                code += f"""
-# Convert date column
-try:
-    df['{date_col}'] = pd.to_datetime(df['{date_col}'])
-    df = df.sort_values('{date_col}')
-    x_data = df['{date_col}']
-    x_labels = None
-except:
-    # If date parsing fails, try numeric conversion
-    df['{date_col}'] = pd.to_numeric(df['{date_col}'], errors='coerce')
-    df = df.sort_values('{date_col}')
-    x_data = df['{date_col}']
-    x_labels = None
-
-"""
-
-                code += f"""
-# Single line plot with months
-ax.plot(x_data, df['{y_col}'], marker='o', linewidth=2, markersize=8)
-ax.set_xticks(x_data)
-ax.set_xticklabels(x_labels, rotation=45, ha='right')
-ax.set_xlabel('{date_col}')
-ax.set_ylabel('{y_col}')
-
-# Add value labels on points
-for i, (x, y) in enumerate(zip(x_data, df['{y_col}'])):
-    ax.annotate(f'{{y:.2f}}', (x, y), textcoords="offset points", xytext=(0,10), ha='center')
-"""
-
-                code += f"""
-# Single line plot
-ax.plot(x_data, df['{y_col}'], marker='o', linewidth=2, markersize=6)
-ax.set_xlabel('{date_col if date_col else "Index"}')
-ax.set_ylabel('{y_col}')
-"""
-
-            return f"""
-# Scatter plot
-ax.scatter(df['{x_col}'], df['{y_col}'], alpha=0.6, s=50, edgecolor='black', linewidth=0.5)
-ax.set_xlabel('{x_col}')
-ax.set_ylabel('{y_col}')
-
-# Add trend line
-z = np.polyfit(df['{x_col}'].dropna(), df['{y_col}'].dropna(), 1)
-p = np.poly1d(z)
-ax.plot(df['{x_col}'].sort_values(), p(df['{x_col}'].sort_values()), "r--", alpha=0.8, label='Trend line')
-ax.legend()
-"""
-
-            return f"""
-# Box plot grouped by category
-df.boxplot(column={num_cols}, by='{cat_col}', ax=ax)
-ax.set_xlabel('{cat_col}')
-plt.suptitle('')  # Remove default title
-"""
-
-else:
-    x_data = range(len(df))
-    x_labels = df['{date_col}']
-
-"""
-
-else:
-    x_data = range(len(df))
-    x_labels = df['{date_col}']
-
-"""
-
             else:
                 return json.dumps({
                     'status': 'error',
@@ -723,7 +567,7 @@ result = 'Plot saved successfully'
 
         code = code.replace('{data_json}', json.dumps(data))
 
-            code += """
+        code += """
 # Format date axis
 if x_labels is None:
     fig.autofmt_xdate()
@@ -735,7 +579,7 @@ if x_labels is None:
 ax.grid(True, alpha=0.3, linestyle='--')
 """
 
-            code += """
+        code += """
 # Format date axis
 if x_labels is None:
     fig.autofmt_xdate()

@@ -48,8 +48,6 @@ from fairlib import (
     WorkingMemory,
 )
 
-    """Formats the final JSON grade into a human-readable report."""
-
 # Chroma is optional; setup_knowledge_base will error if missing.
 
 try:

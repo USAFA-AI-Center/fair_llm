@@ -960,11 +960,6 @@ class WebDataExtractor(AbstractTool):
             input_data = self._parse_input(tool_input)
             
             all_extracted_data = []
-
-        """
-        Use intelligent strategy selection based on content analysis
-        """
-
             strategies_tried = []
             
             for url_info in input_data['urls']:
