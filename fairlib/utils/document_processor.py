@@ -489,3 +489,76 @@ def load_documents_from_folder(
         f"Loaded {len(all_chunks)} chunks from {len(set(all_sources))} effective sources."
     )
     return all_chunks, all_sources
+
+
+class DocumentProcessor:
+    """
+    A class to process documents from various formats and convert them into Document objects.
+    This class wraps the standalone functions in this module for easier use.
+    """
+    
+    def __init__(self, config: dict = None):
+        """
+        Initialize the DocumentProcessor.
+        
+        Args:
+            config: Configuration dictionary. Currently supports:
+                - files_directory: Directory to process files from
+        """
+        self.config = config or {}
+        self.files_directory = self.config.get("files_directory", FILES_DIRECTORY)
+    
+    def load_documents_from_folder(self, folder_path: str = None, progress_bar=None, status_text=None):
+        """
+        Load documents from a folder and return them as Document objects.
+        
+        Args:
+            folder_path: Path to the folder containing documents. If None, uses self.files_directory
+            progress_bar: Optional progress bar for UI updates
+            status_text: Optional status text for UI updates
+            
+        Returns:
+            List[Document]: List of Document objects
+        """
+        from fairlib.core.types import Document
+        
+        if folder_path is None:
+            folder_path = self.files_directory
+            
+        chunks, sources = load_documents_from_folder(folder_path, progress_bar, status_text)
+        
+        # Convert chunks and sources to Document objects
+        documents = []
+        for chunk, source in zip(chunks, sources):
+            doc = Document(
+                page_content=chunk,
+                metadata={"source": source}
+            )
+            documents.append(doc)
+            
+        return documents
+    
+    def extract_text_from_file(self, file_path: str):
+        """
+        Extract text from a single file.
+        
+        Args:
+            file_path: Path to the file to process
+            
+        Returns:
+            List[Dict]: List of text segments with metadata
+        """
+        return extract_text_with_fallback(file_path)
+    
+    def split_text_semantic(self, text: str, max_chars: int = MAX_SEMANTIC_CHUNK_CHARS):
+        """
+        Split text into semantic chunks.
+        
+        Args:
+            text: Text to split
+            max_chars: Maximum characters per chunk
+            
+        Returns:
+            List[str]: List of text chunks
+        """
+        return split_text_semantic(text, max_chars)
