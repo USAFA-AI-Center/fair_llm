@@ -146,7 +146,8 @@ def extract_text_with_fallback(file_path: str) -> List[Dict[str, Any]]:
 
                     if not text.strip() and ocr_available:
                         try:
-
+                            # Mark OCR attempt
+                            ocr_attempted = True
                             # Extract text from images if OCR is enabled
 
                             if pytesseract:
@@ -159,18 +160,30 @@ def extract_text_with_fallback(file_path: str) -> List[Dict[str, Any]]:
                                 )
                                 if imgs:
                                     text = pytesseract.image_to_string(imgs[0])
+                                    ocr_success = True
                             else:
                                 logger.warning(
                                     f"Pytesseract not available for OCR on page {page_index+1} of {filename}"
                                 )
+                                ocr_success = False
                         except Exception as ocr_e:
                             logger.warning(
                                 f"OCR failed for page {page_index+1} of {filename}: {ocr_e}"
                             )
+                            ocr_success = False
+                    else:
+                        ocr_attempted = False
+                        ocr_success = False
+                    metadata = {"filename": filename, "page": page_index + 1}
+                    if ocr_attempted:
+                        metadata["ocr_attempt"] = True
+                    if ocr_success:
+                        metadata["ocr_success"] = True
+                    
                     segments.append(
                         {
                             "text": text,
-                            "metadata": {"filename": filename, "page": page_index + 1},
+                            "metadata": metadata,
                         }
                     )
         except Exception as e:
@@ -244,7 +257,8 @@ def extract_text_with_fallback(file_path: str) -> List[Dict[str, Any]]:
                 if ocr_available and pytesseract:  # Check for pytesseract
                     ocr_img_texts = []
                     for shape in slide.shapes:
-                        if shape.shape_type == MSO_SHAPE_TYPE.PICTURE:
+                        # Check if shape has shape_type attribute and is a picture
+                        if hasattr(shape, 'shape_type') and shape.shape_type == MSO_SHAPE_TYPE.PICTURE:
                             try:
                                 image_bytes = shape.image.blob
                                 img = Image.open(io.BytesIO(image_bytes))
@@ -504,39 +518,28 @@ class DocumentProcessor:
         Args:
             config: Configuration dictionary. Currently supports:
                 - files_directory: Directory to process files from
+                - supported_extensions: Set of supported file extensions
+                - max_chunk_chars: Maximum characters per chunk
+                - enable_ocr: Whether to enable OCR processing
+                - ocr_dpi: DPI for OCR processing
         """
         self.config = config or {}
         self.files_directory = self.config.get("files_directory", FILES_DIRECTORY)
-    
-    def load_documents_from_folder(self, folder_path: str = None, progress_bar=None, status_text=None):
-        """
-        Load documents from a folder and return them as Document objects.
+        self.supported_extensions = self.config.get("supported_extensions", SUPPORTED_EXTENSIONS)
+        self.max_chunk_chars = self.config.get("max_chunk_chars", MAX_SEMANTIC_CHUNK_CHARS)
+        self.enable_ocr = self.config.get("enable_ocr", False)
+        self.ocr_dpi = self.config.get("ocr_dpi", 150)
         
-        Args:
-            folder_path: Path to the folder containing documents. If None, uses self.files_directory
-            progress_bar: Optional progress bar for UI updates
-            status_text: Optional status text for UI updates
-            
-        Returns:
-            List[Document]: List of Document objects
-        """
-        from fairlib.core.types import Document
+        # Initialize statistics
+        self.stats = {
+            "files_processed": 0,
+            "total_chunks": 0,
+            "ocr_attempts": 0,
+            "ocr_successes": 0
+        }
         
-        if folder_path is None:
-            folder_path = self.files_directory
-            
-        chunks, sources = load_documents_from_folder(folder_path, progress_bar, status_text)
-        
-        # Convert chunks and sources to Document objects
-        documents = []
-        for chunk, source in zip(chunks, sources):
-            doc = Document(
-                page_content=chunk,
-                metadata={"source": source}
-            )
-            documents.append(doc)
-            
-        return documents
+        # Ensure files directory exists
+        os.makedirs(self.files_directory, exist_ok=True)
     
     def extract_text_from_file(self, file_path: str):
         """
@@ -550,15 +553,183 @@ class DocumentProcessor:
         """
         return extract_text_with_fallback(file_path)
     
-    def split_text_semantic(self, text: str, max_chars: int = MAX_SEMANTIC_CHUNK_CHARS):
+    def split_text_semantic(self, text: str, max_chars: int = None):
         """
         Split text into semantic chunks.
         
         Args:
             text: Text to split
-            max_chars: Maximum characters per chunk
+            max_chars: Maximum characters per chunk (uses self.max_chunk_chars if None)
             
         Returns:
             List[str]: List of text chunks
         """
-        return split_text_semantic(text, max_chars)
+        if max_chars is None:
+            max_chars = self.max_chunk_chars
+        chunks = split_text_semantic(text, max_chars)
+        self.stats["total_chunks"] += len(chunks)
+        return chunks
+    
+    def save_uploaded_file(self, uploaded_file):
+        """
+        Save an uploaded file to the files directory.
+        
+        Args:
+            uploaded_file: Dictionary with 'name' and 'content' keys
+                          content can be bytes or base64 string
+            
+        Returns:
+            str: Path to the saved file
+            
+        Raises:
+            ValueError: If content type is invalid or base64 is malformed
+        """
+        import base64
+        
+        # Ensure directory exists
+        os.makedirs(self.files_directory, exist_ok=True)
+        
+        file_path = os.path.join(self.files_directory, uploaded_file["name"])
+        
+        content = uploaded_file["content"]
+        
+        # Handle different content types
+        if isinstance(content, bytes):
+            # Direct bytes
+            with open(file_path, "wb") as f:
+                f.write(content)
+        elif isinstance(content, str):
+            # Try to decode as base64
+            try:
+                decoded_content = base64.b64decode(content)
+                with open(file_path, "wb") as f:
+                    f.write(decoded_content)
+            except Exception:
+                raise ValueError("Invalid base64 content")
+        else:
+            raise ValueError("Content must be bytes or base64 string")
+        
+        log_message(f"Saved uploaded file to {file_path}")
+        return file_path
+    
+    def extract_text_with_fallback(self, file_path: str):
+        """
+        Extract text from a file with fallback handling.
+        
+        Args:
+            file_path: Path to the file to process
+            
+        Returns:
+            List[Dict]: List of text segments with metadata
+        """
+        # Check if file extension is supported
+        ext = os.path.splitext(file_path)[1].lower()
+        if ext not in self.supported_extensions:
+            return []
+        
+        # Use the global function but with OCR settings from config
+        segments = extract_text_with_fallback(file_path)
+        
+        # Update statistics
+        if segments:
+            self.stats["files_processed"] += 1
+        
+        # Count OCR attempts and successes from the segments
+        for segment in segments:
+            if "ocr_attempt" in segment.get("metadata", {}):
+                self.stats["ocr_attempts"] += 1
+            if "ocr_success" in segment.get("metadata", {}):
+                self.stats["ocr_successes"] += 1
+        
+        return segments
+    
+    def process_file(self, file_path: str):
+        """
+        Process a single file and return Document objects.
+        
+        Args:
+            file_path: Path to the file to process
+            
+        Returns:
+            List[Document]: List of Document objects
+        """
+        from fairlib.core.types import Document
+        
+        segments = self.extract_text_with_fallback(file_path)
+        documents = []
+        
+        for seg_idx, segment in enumerate(segments):
+            text = segment["text"].strip()
+            if not text:
+                continue
+                
+            # Split into chunks
+            chunks = self.split_text_semantic(text)
+            
+            for chunk_idx, chunk in enumerate(chunks):
+                # Build metadata
+                metadata = segment["metadata"].copy()
+                metadata.update({
+                    "segment_index": seg_idx,
+                    "chunk_index": chunk_idx,
+                    "source": file_path
+                })
+                
+                # Create Document object
+                doc = Document(
+                    page_content=chunk,
+                    metadata=metadata
+                )
+                documents.append(doc)
+        
+        return documents
+    
+    def get_stats(self):
+        """
+        Get processing statistics.
+        
+        Returns:
+            dict: Statistics dictionary
+        """
+        return self.stats.copy()
+    
+    def load_documents_from_folder(self, folder_path: str = None, progress_callback=None):
+        """
+        Load documents from a folder and return them as Document objects.
+        
+        Args:
+            folder_path: Path to the folder containing documents. If None, uses self.files_directory
+            progress_callback: Optional callback function for progress updates
+            
+        Returns:
+            List[Document]: List of Document objects
+        """
+        from fairlib.core.types import Document
+        
+        if folder_path is None:
+            folder_path = self.files_directory
+            
+        # Find all supported files
+        file_paths = []
+        for root, _, files in os.walk(folder_path):
+            for f_name in files:
+                ext = os.path.splitext(f_name)[1].lower()
+                if ext in self.supported_extensions:
+                    file_paths.append(os.path.join(root, f_name))
+        
+        if not file_paths:
+            return []
+        
+        all_documents = []
+        for i, file_path in enumerate(file_paths):
+            # Process file
+            documents = self.process_file(file_path)
+            all_documents.extend(documents)
+            
+            # Call progress callback if provided
+            if progress_callback:
+                progress = (i + 1) / len(file_paths)
+                status = f"Processing {os.path.basename(file_path)}"
+                progress_callback(progress, status)
+        
+        return all_documents
