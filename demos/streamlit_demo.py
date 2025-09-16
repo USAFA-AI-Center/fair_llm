@@ -5,7 +5,7 @@ import re
 from pathlib import Path
 
 # Add the fair_llm directory to the Python path
-sys.path.append(str(Path(__file__).parent))
+sys.path.append(str(Path(__file__).parent.parent))
 
 try:
     from fairlib.utils.WolframGPT import chat_with_tools

@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 
 # Add the fair_llm directory to the Python path
-sys.path.append(str(Path(__file__).parent))
+sys.path.append(str(Path(__file__).parent.parent))
 
 # Configure Streamlit page
 st.set_page_config(
