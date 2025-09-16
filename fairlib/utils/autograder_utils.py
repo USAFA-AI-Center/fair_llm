@@ -32,7 +32,7 @@ from typing import List, Optional, Dict
 from pydantic import BaseModel, Field, ValidationError
 
 # Framework imports
-from fairlib.core.types import Document
+from fairlib.core.types import Document, FinalGrade, GradingCriterion
 from fairlib.utils.document_processor import DocumentProcessor
 
 from fairlib import (
@@ -112,19 +112,7 @@ def setup_knowledge_base(materials_path: str) -> Optional[LongTermMemory]:
 # ------------------------------------------------------------------------------
 # Pydantic Schemas for Standardized Grading
 # ------------------------------------------------------------------------------
-
-class GradingCriterion(BaseModel):
-    """A Pydantic model for a single criterion in a grading rubric."""
-    criterion: str = Field(..., description="The name of the grading criterion (e.g., 'Thesis Statement').")
-    score: int = Field(..., description="The score awarded for this criterion (out of the max score).")
-    max_score: int = Field(..., description="The maximum possible score for this criterion.")
-    justification: str = Field(..., description="A detailed justification, citing specific examples.")
-
-class FinalGrade(BaseModel):
-    """The main Pydantic model representing the complete, structured grade for a submission."""
-    graded_criteria: List[GradingCriterion] = Field(..., description="A list of all graded criteria.")
-    overall_feedback: str = Field(..., description="A high-level summary of strengths and areas for improvement.")
-    final_score: int = Field(..., description="The sum of all scores from the graded criteria.")
+# Note: GradingCriterion and FinalGrade are now imported from fairlib.core.types
 
 
 # ------------------------------------------------------------------------------

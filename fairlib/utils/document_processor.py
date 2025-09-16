@@ -72,11 +72,7 @@ import pandas as pd
 import openpyxl  # For .xlsx file handling with pandas
 
 import logging
-from fairlib.core.llm_config import (
-    SUPPORTED_EXTENSIONS,
-    MAX_SEMANTIC_CHUNK_CHARS,
-    FILES_DIRECTORY,
-)
+from fairlib.core.config import settings
 
 # Set up logging
 logger = logging.getLogger(__name__)
@@ -96,13 +92,13 @@ def log_message(message: str, level: str = "info"):
 
 def ensure_files_directory_exists() -> None:
     """Ensure the files directory exists"""
-    os.makedirs(FILES_DIRECTORY, exist_ok=True)
+    os.makedirs(settings.rag_system.paths.files_directory, exist_ok=True)
 
 
 def save_uploaded_file(uploaded_file) -> str:
     # Ensure directory exists (might be redundant if called after ensure_files_directory_exists)
-    os.makedirs(FILES_DIRECTORY, exist_ok=True)
-    file_path = os.path.join(FILES_DIRECTORY, uploaded_file.name)
+    os.makedirs(settings.rag_system.paths.files_directory, exist_ok=True)
+    file_path = os.path.join(settings.rag_system.paths.files_directory, uploaded_file.name)
     with open(file_path, "wb") as f:
         f.write(uploaded_file.getbuffer())
     log_message(f"Saved uploaded file to {file_path}")
@@ -337,8 +333,10 @@ def extract_text_with_fallback(file_path: str) -> List[Dict[str, Any]]:
 
 
 def split_text_semantic(
-    text: str, max_chars: int = MAX_SEMANTIC_CHUNK_CHARS
+    text: str, max_chars: int = None
 ) -> List[str]:
+    if max_chars is None:
+        max_chars = settings.rag_system.document_processing.max_chunk_chars
     log_message(
         f"Splitting text (length {len(text)}) semantically, max_chars {max_chars}."
     )
@@ -409,7 +407,7 @@ def load_documents_from_folder(
     for root, _, files in os.walk(folder_path):
         for f_name in files:
             ext = os.path.splitext(f_name)[1].lower()
-            if ext in SUPPORTED_EXTENSIONS:
+            if ext in settings.rag_system.document_processing.supported_extensions:
                 p = os.path.join(root, f_name)
                 paths.append(p)
                 try:
@@ -524,9 +522,9 @@ class DocumentProcessor:
                 - ocr_dpi: DPI for OCR processing
         """
         self.config = config or {}
-        self.files_directory = self.config.get("files_directory", FILES_DIRECTORY)
-        self.supported_extensions = self.config.get("supported_extensions", SUPPORTED_EXTENSIONS)
-        self.max_chunk_chars = self.config.get("max_chunk_chars", MAX_SEMANTIC_CHUNK_CHARS)
+        self.files_directory = self.config.get("files_directory", settings.rag_system.paths.files_directory)
+        self.supported_extensions = self.config.get("supported_extensions", settings.rag_system.document_processing.supported_extensions)
+        self.max_chunk_chars = self.config.get("max_chunk_chars", settings.rag_system.document_processing.max_chunk_chars)
         self.enable_ocr = self.config.get("enable_ocr", False)
         self.ocr_dpi = self.config.get("ocr_dpi", 150)
         
