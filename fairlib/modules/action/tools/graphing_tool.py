@@ -235,19 +235,8 @@ class GraphingTool(AbstractTool):
     
     def _convert_to_standard_format(self, data_content: Dict[str, Any]) -> Dict[str, Any]:
         """Convert various data formats to standard columns/rows format"""
-
-<<<<<<< HEAD
-        """Convert various data formats to standard columns/rows format"""
-
-        """Convert various data formats to standard columns/rows format"""
-        
-        # Format 1: Separate arrays for each dimension (e.g., months and anomalies)
-
-        if all(isinstance(v, list) for v in data_content.values()):
-=======
         # Format 1: Separate arrays for each dimension (e.g., months and anomalies)
         if isinstance(data_content, dict) and all(isinstance(v, list) for v in data_content.values()):
->>>>>>> temp-main-branch
             keys = list(data_content.keys())
             if len(keys) >= 2:
                 x_key = keys[0]
