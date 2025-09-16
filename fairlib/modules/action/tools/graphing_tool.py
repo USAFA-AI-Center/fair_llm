@@ -236,6 +236,7 @@ class GraphingTool(AbstractTool):
     def _convert_to_standard_format(self, data_content: Dict[str, Any]) -> Dict[str, Any]:
         """Convert various data formats to standard columns/rows format"""
 
+<<<<<<< HEAD
         """Convert various data formats to standard columns/rows format"""
 
         """Convert various data formats to standard columns/rows format"""
@@ -243,42 +244,41 @@ class GraphingTool(AbstractTool):
         # Format 1: Separate arrays for each dimension (e.g., months and anomalies)
 
         if all(isinstance(v, list) for v in data_content.values()):
+=======
+        # Format 1: Separate arrays for each dimension (e.g., months and anomalies)
+        if isinstance(data_content, dict) and all(isinstance(v, list) for v in data_content.values()):
+>>>>>>> temp-main-branch
             keys = list(data_content.keys())
             if len(keys) >= 2:
-                # Use first two keys as x and y
                 x_key = keys[0]
                 y_key = keys[1]
-                
                 x_values = data_content[x_key]
                 y_values = data_content[y_key]
-                
-                # Ensure equal length
                 min_len = min(len(x_values), len(y_values))
-                
                 return {
                     'columns': [x_key, y_key],
                     'rows': [[x_values[i], y_values[i]] for i in range(min_len)]
                 }
-        
+
         # Format 2: List of dictionaries
         elif isinstance(data_content, list) and data_content and isinstance(data_content[0], dict):
             columns = list(data_content[0].keys())
             rows = [[item.get(col) for col in columns] for item in data_content]
             return {'columns': columns, 'rows': rows}
-        
-        # Format 3: Single dictionary with nested structure
-        elif 'x' in data_content and 'y' in data_content:
+
+        # Format 3: Single dictionary with nested structure (x/y keys)
+        elif isinstance(data_content, dict) and 'x' in data_content and 'y' in data_content:
             return {
                 'columns': ['x', 'y'],
                 'rows': [[x, y] for x, y in zip(data_content['x'], data_content['y'])]
             }
-        
-        # If we can't convert, raise an error with helpful message
+
         raise ValueError(
             f"Unable to convert data format. Expected format: "
             f"{{'columns': ['col1', 'col2'], 'rows': [[val1, val2], ...]}}. "
-            f"Got keys: {list(data_content.keys())}"
+            f"Got type={type(data_content).__name__}, keys={getattr(data_content, 'keys', lambda: [])()}"
         )
+
     
     def _analyze_data(self, data: Dict[str, Any]) -> Dict[str, Any]:
         """Analyze data to determine characteristics and best plot type"""
@@ -353,26 +353,23 @@ class GraphingTool(AbstractTool):
         return False
     
     def _is_date_column(self, col_name: str, values: pd.Series) -> bool:
-        """Check if a column contains date/time data"""
-        # Check column name
         date_keywords = ['date', 'time', 'year', 'month', 'day', 'timestamp']
         if any(keyword in col_name.lower() for keyword in date_keywords):
             return True
-        
-        # Try parsing values as dates
+
+        s = values.astype(str).dropna()
+
+        if not s.empty and s.str.fullmatch(r"\d{4}").all():
+            year = pd.to_numeric(s, errors="coerce")
+            return year.between(1900, 2100).all()
+
         try:
-            pd.to_datetime(values.astype(str))
-            return True
-        except:
-            # Check if it's just years
-            try:
-                as_int = pd.to_numeric(values, errors='coerce')
-                if as_int.between(1900, 2100).all():
-                    return True
-            except:
-                pass
-        
-        return False
+            parsed = pd.to_datetime(s, format="mixed", errors="coerce")
+        except TypeError:
+            parsed = pd.to_datetime(s, errors="coerce")
+
+        return parsed.notna().mean() >= 0.8
+
     
     def _suggest_plot_type(self, analysis: Dict[str, Any], df: pd.DataFrame) -> str:
         """Suggest the best plot type based on data characteristics"""
@@ -393,7 +390,7 @@ class GraphingTool(AbstractTool):
                 return 'box'  # For many categories, box plot is clearer
         
         # Two numeric variables
-        elif num_numeric >= 2 and not analysis['has_time_series']:
+        elif num_numeric == 2 and not analysis['has_time_series']:
             return 'scatter'
         
         # Single numeric variable

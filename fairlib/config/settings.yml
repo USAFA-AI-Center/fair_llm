@@ -9,8 +9,13 @@
 # The framework will only initialize adapters for services that have a valid key.
 
 api_keys:
+<<<<<<< HEAD
   openai_api_key: "your-openai-api-key-here"
   anthropic_api_key: "your-anthropic-api-key-here"
+=======
+  openai_api_key: "YOUR_OPEN_AI_API_KEY"
+  anthropic_api_key: "YOUR_ANTHROPIC_API_KEY"
+>>>>>>> temp-main-branch
 
 # --- Model Definitions ---
 # This section allows you to define aliases and settings for various models.
@@ -82,8 +87,13 @@ security:
 
 # --- Web Search Settings ---
 search_engine:
+<<<<<<< HEAD
   google_cse_search_api: "your-google-search-api-key-here"
   google_cse_search_engine_id: "90033863cca814ace"
+=======
+  google_cse_search_api: "YOUR CSE API KEY"
+  google_cse_search_engine_id: "YOUR CSE ENGINE ID"
+>>>>>>> temp-main-branch
   web_search_cache_ttl: 3600
   web_search_cache_max_size: 1000
   web_search_max_results: 10

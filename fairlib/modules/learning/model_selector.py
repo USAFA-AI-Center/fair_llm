@@ -1,4 +1,4 @@
-from learning.base import AbstractModelManager
+from fairlib.modules.learning.base import AbstractModelManager
 from typing import Optional
 
 

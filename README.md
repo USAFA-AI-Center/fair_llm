@@ -53,7 +53,7 @@ The framework uses a centralized configuration file for API keys and model setti
 
 ### 4\. Run Your First Agent
 
-The following code (a corrected version from `demo_single_agent_calculator.py`) assembles and runs a simple agent that can use a calculator. Save it as `main.py` in the root of the project directory.
+The following code assembles and runs a simple agent that can use a calculator. Save it as `main.py` in the root of the project directory.
 
 ```python
 # main.py
