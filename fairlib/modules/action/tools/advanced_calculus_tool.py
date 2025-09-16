@@ -24,44 +24,6 @@ class AdvancedCalculusTool(AbstractTool):
     - All inputs must be valid Python-style math syntax.
     """
 
-    """
-    AdvancedCalculusTool enables symbolic differentiation and integration 
-    of mathematical expressions using the SymPy library.
-
-    Supported operations:
-    - Derivative:       derivative(expr, var)
-    - Indefinite integral: integral(expr, var)
-    - Definite integral:   integral(expr, var, lower_bound, upper_bound)
-
-    Example expressions:
-        "derivative(x**2 + sin(x), x)"
-        "integral(x**2, x)"
-        "integral(x**2, x, 0, 1)"
-
-    Note:
-    - Only supports one-variable expressions.
-    - All inputs must be valid Python-style math syntax.
-    """
-
-    """
-    AdvancedCalculusTool enables symbolic differentiation and integration 
-    of mathematical expressions using the SymPy library.
-
-    Supported operations:
-    - Derivative:       derivative(expr, var)
-    - Indefinite integral: integral(expr, var)
-    - Definite integral:   integral(expr, var, lower_bound, upper_bound)
-
-    Example expressions:
-        "derivative(x**2 + sin(x), x)"
-        "integral(x**2, x)"
-        "integral(x**2, x, 0, 1)"
-
-    Note:
-    - Only supports one-variable expressions.
-    - All inputs must be valid Python-style math syntax.
-    """
-
     name = "advanced_calculus_tool"
     description = (
         "A tool for computing derivatives and integrals using symbolic math. "
@@ -86,69 +48,6 @@ class AdvancedCalculusTool(AbstractTool):
         Returns:
         str: Result of symbolic computation or error message.
         """
-
-        """
-        Parses and executes a calculus command string.
-        
-        Parameters:
-        expression (str): The user command, such as 'derivative(x**2, x)' or
-                          'integral(x**2, x, 0, 1)'.
-                          
-        Returns:
-        str: Result of symbolic computation or error message.
-        """
-
-        """
-        Handles derivative computation.
-
-        Parameters:
-        command (str): A string like 'derivative(expr, x)'
-
-        Returns:
-        str: The derivative result or an error message.
-        """
-
-        """
-        Handles integral computation (indefinite or definite).
-
-        Parameters:
-        command (str): A string like 'integral(expr, x)' or 'integral(expr, x, a, b)'
-
-        Returns:
-        str: The integral result or an error message.
-        """
-
-        """
-        Parses and executes a calculus command string.
-        
-        Parameters:
-        expression (str): The user command, such as 'derivative(x**2, x)' or
-                          'integral(x**2, x, 0, 1)'.
-                          
-        Returns:
-        str: Result of symbolic computation or error message.
-        """
-
-        """
-        Handles derivative computation.
-
-        Parameters:
-        command (str): A string like 'derivative(expr, x)'
-
-        Returns:
-        str: The derivative result or an error message.
-        """
-
-        """
-        Handles integral computation (indefinite or definite).
-
-        Parameters:
-        command (str): A string like 'integral(expr, x)' or 'integral(expr, x, a, b)'
-
-        Returns:
-        str: The integral result or an error message.
-        """
-
         try:
             # Trim whitespace and normalize expression
             expression = expression.strip()
@@ -184,7 +83,6 @@ class AdvancedCalculusTool(AbstractTool):
             var = symbols(var_str)
 
             # Convert expression to a symbolic expression
-
             expr = sympify(expr_str)
 
             # Compute the symbolic derivative
