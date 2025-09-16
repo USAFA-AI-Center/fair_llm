@@ -10,7 +10,7 @@ import traceback
 from re import IGNORECASE, DOTALL, MULTILINE # Import specific flags
 
 # Import framework components
-from fairlib.core.prompts import PromptBuilder
+from fairlib.core.prompts import PromptBuilder, RoleDefinition
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.config import settings
 import logging
@@ -102,7 +102,7 @@ def perform_chart_focused_eda(documents: List[str], query: str, llm_model=None) 
         return "No LLM model available for Exploratory Data Analysis."
 
     prompt_builder = PromptBuilder()
-    prompt_builder.add_system_instruction(
+    prompt_builder.role_definition = RoleDefinition(
         "You are a data analysis assistant specializing in chart creation. "
         "Analyze text snippets to identify data suitable for creating charts. "
         "Focus on extracting numerical data, categories, and relationships that can be visualized."
@@ -121,10 +121,14 @@ def perform_chart_focused_eda(documents: List[str], query: str, llm_model=None) 
         "   This structure should be easily translatable into variables like `labels_data`, `values_data` for a plotting script.\n\n"
         "Provide a concise and structured EDA summary focused *only* on information relevant to charting for the given query."
     )
-    prompt_builder.add_user_message(user_message)
+    # Build the system prompt
+    system_prompt = prompt_builder.build_system_prompt_string()
+    
+    # Combine system prompt and user message
+    full_prompt = f"{system_prompt}\n\n{user_message}"
 
     try:
-        eda_summary = llm_model.invoke(prompt_builder.build_prompt_string())
+        eda_summary = llm_model.invoke(full_prompt)
     except Exception as e:
         log_message(f"Chart-focused EDA failed: {e}", "error")
         return f"Error during Exploratory Data Analysis: {e}"

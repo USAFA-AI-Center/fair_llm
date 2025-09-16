@@ -7,7 +7,7 @@ import zipfile
 from typing import Iterable, List, Optional, Tuple, Union
 
 # Import framework components
-from fairlib.core.prompts import PromptBuilder
+from fairlib.core.prompts import PromptBuilder, RoleDefinition
 
 import torch
 from transformers import AutoModelForCausalLM, AutoTokenizer
@@ -88,13 +88,19 @@ def _build_prompt(
     """
     Build a prompt using the framework's PromptBuilder for structured data extraction.
     """
-    # Use PromptBuilder for structured prompt creation
+    # Build the system prompt using PromptBuilder
     prompt_builder = PromptBuilder()
     
     # Add system instruction
-    prompt_builder.add_system_instruction(
+    prompt_builder.role_definition = RoleDefinition(
         "You are a structured data extraction assistant. Extract data from text according to the provided schema."
     )
+    
+    # Build the system prompt
+    system_prompt = prompt_builder.build_system_prompt_string()
+    
+    # Build the user message manually
+    user_parts = []
     
     # Add template/schema
     if isinstance(schema, dict):
@@ -102,7 +108,7 @@ def _build_prompt(
     else:
         schema_str = json.dumps(json.loads(schema), indent=4)
     
-    prompt_builder.add_user_message(f"### Template:\n{schema_str}\n")
+    user_parts.append(f"### Template:\n{schema_str}\n")
     
     # Add examples if provided
     if examples:
@@ -112,16 +118,19 @@ def _build_prompt(
             else:
                 ex_str = json.dumps(json.loads(ex), indent=4)
             if ex_str:
-                prompt_builder.add_user_message(f"### Example:\n{ex_str}\n")
+                user_parts.append(f"### Example:\n{ex_str}\n")
     
     # Add user context if provided
     if user_context:
-        prompt_builder.add_user_message(f"### UserContext:\n{user_context.strip()}\n")
+        user_parts.append(f"### UserContext:\n{user_context.strip()}\n")
     
     # Add the text to extract from
-    prompt_builder.add_user_message(f"### Text:\n{text}\n<|output|>\n")
+    user_parts.append(f"### Text:\n{text}\n<|output|>\n")
     
-    return prompt_builder.build_prompt_string()
+    user_message = "\n".join(user_parts)
+    
+    # Combine system prompt and user message
+    return f"{system_prompt}\n\n{user_message}"
 
 
 def extract(
