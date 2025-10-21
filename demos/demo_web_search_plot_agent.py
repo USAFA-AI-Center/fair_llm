@@ -1,9 +1,6 @@
 # demo_web_search_plot_agent.py
 import asyncio
-import datetime
 from typing import List, Any, Dict
-
-from fairlib.modules.agent.multi_agent_runner import _create_default_manager_prompt_builder
 
 """
 This script serves as a hands-on tutorial and demonstration of the framework's
@@ -24,7 +21,7 @@ comprehensive solution.
 # --- Step 1: Import all necessary components ---
 from fairlib import (
     settings,
-    OpenAIAdapter,
+    HuggingFaceAdapter,
     ManagerPlanner,
     ToolRegistry,
     WebSearcherTool,
@@ -438,12 +435,14 @@ def create_enhanced_agent(
 
 # --- Step 5: Main Function ---
 async def main():
+    # check if the web search tool can be used
+    if not settings.search_engine.google_cse_search_api or not settings.search_engine.google_cse_search_engine_id:
+        print("A google search engine API key as well as search engine ID needs to be set to run this demo. Exiting...")
+        return
+    
     print("Initializing fairlib.core.components...")
     
-    llm = OpenAIAdapter(
-       api_key=settings.api_keys.openai_api_key,
-       model_name=settings.models["openai_gpt4"].model_name
-    )
+    llm = HuggingFaceAdapter("dolphin3-qwen25-0.5b")
 
     web_search_config = {
         "google_api_key": settings.search_engine.google_cse_search_api,

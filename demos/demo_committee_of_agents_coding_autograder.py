@@ -1,5 +1,4 @@
 # demo_committee_of_agents_coding_autograder.py
-# demo_programming_autograder.py
 """
 ================================================================================
         Multi-Agent AI Programming Assignment Autograder
@@ -93,11 +92,11 @@ import json
 
 # --- Step 1: Import from the new fairlib.utils.module and the central fairlib API ---
 from fairlib.utils.autograder_utils import (
-    create_agent, format_report, FinalGrade
+    create_agent, format_report
 )
 from fairlib.utils.document_processor import DocumentProcessor
 from fairlib import (
-    settings, OpenAIAdapter, HierarchicalAgentRunner, ManagerPlanner,
+    HuggingFaceAdapter, HierarchicalAgentRunner, ManagerPlanner,
     CodeExecutionTool, GradeCodeFromRubricTool, WorkingMemory, SimpleAgent
 )
 
@@ -112,10 +111,7 @@ async def grade_single_submission(submission_doc, test_code, rubric, run_tests: 
     submission_filename = Path(submission_doc.metadata.get("source", "unknown_submission")).name
     logger.info(f"--- Starting code grading for: {submission_filename} (Run tests: {run_tests}) ---")
 
-    llm = OpenAIAdapter(
-        api_key=settings.api_keys.openai_api_key,
-        model_name=settings.models.get("openai_gpt4", {"model_name": "gpt-4o"}).model_name
-    )
+    llm = HuggingFaceAdapter("dolphin3-qwen25-3b")
 
     # --- Define the "Code Review Committee" ---
     # Agents are created dynamically based on whether execution is needed.

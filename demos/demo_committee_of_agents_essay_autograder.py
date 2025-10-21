@@ -102,11 +102,11 @@ import json
 
 # --- Step 1: Import from the new fairlib.utils.module and the central fairlib API ---
 from fairlib.utils.autograder_utils import (
-    setup_knowledge_base, create_agent, format_report, FinalGrade
+    setup_knowledge_base, create_agent, format_report
 )
 from fairlib.utils.document_processor import DocumentProcessor
 from fairlib import (
-    settings, OpenAIAdapter, HierarchicalAgentRunner, ManagerPlanner, SimpleRetriever,
+    HuggingFaceAdapter, HierarchicalAgentRunner, ManagerPlanner, SimpleRetriever,
     KnowledgeBaseQueryTool, GradeEssayFromRubricTool, WorkingMemory, SimpleAgent  
 )
 
@@ -123,7 +123,7 @@ async def grade_single_essay(essay_doc, rubric, knowledge_base):
     essay_filename = Path(essay_doc.metadata.get("source", "unknown_essay")).name
     logger.info(f"--- Starting essay grading for: {essay_filename} ---")
 
-    llm = OpenAIAdapter(api_key=settings.api_keys.openai_api_key, model_name=settings.models.get("openai_gpt4", {"model_name": "gpt-4o"}).model_name)
+    llm = HuggingFaceAdapter("dolphin3-qwen25-3b")
 
     # --- Create the "Grading Committee" using tools from the framework ---
     fact_checker_tools = [KnowledgeBaseQueryTool(SimpleRetriever(knowledge_base.vector_store))] if knowledge_base else []
@@ -196,7 +196,7 @@ async def main(essays_dir, rubric_path, output_dir, materials_dir):
     output_path = Path(output_dir)
     output_path.mkdir(exist_ok=True)
 
-    doc_proc = DocumentProcessor() # TODO:: TEST AND ENSURE THIS IS WORKING WITH REMOVAL OF DOC LOADER IN AUTO_GRADER UTILS
+    doc_proc = DocumentProcessor()
     rubric_content = doc_proc.process_file(str(Path(rubric_path)))
     if not rubric_content:
         logger.critical(f"Could not load rubric from '{rubric_path}'. Exiting.")

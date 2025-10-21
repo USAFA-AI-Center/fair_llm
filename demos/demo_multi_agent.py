@@ -1,4 +1,4 @@
-# multi_agent_demo.py
+# demo_multi_agent.py
 import asyncio
 
 """
@@ -20,7 +20,7 @@ comprehensive solution.
 # --- Step 1: Import all necessary components ---
 from fairlib import (
     settings,
-    OpenAIAdapter,
+    HuggingFaceAdapter,
     ToolRegistry,
     SafeCalculatorTool,
     WebSearcherTool,
@@ -58,14 +58,15 @@ async def main():
     """
     The main function to set up and run the multi-agent system.
     """
+    # check if the web search tool can be used
+    if not settings.search_engine.google_cse_search_api or not settings.search_engine.google_cse_search_engine_id:
+        print("A google search engine API key as well as search engine ID needs to be set to run this demo. Exiting...")
+        return
     # --- Step 2: Initialize Core Components ---
     # We load our settings using the validated Pydantic configuration loader.
     # This ensures all necessary API keys and model settings are present.
     print("Initializing fairlib.core.components...")
-    llm = OpenAIAdapter(
-        api_key=settings.api_keys.openai_api_key,
-        model_name=settings.models["openai_gpt4"].model_name
-    )
+    llm = HuggingFaceAdapter("dolphin3-qwen25-0.5b")
 
     # --- Step 3: Create Specialized Worker Agents ---
     # Here, we build our team of specialists. Each worker is a standard
@@ -74,9 +75,17 @@ async def main():
     print("Building the agent team...")
     
     # The Researcher: Its only tool is the WebSearcher. Its role is clearly defined.
+    web_search_config = {
+            "google_api_key": settings.search_engine.google_cse_search_api,
+            "google_search_engine_id": settings.search_engine.google_cse_search_engine_id,
+            "cache_ttl": settings.search_engine.web_search_cache_ttl,
+            "cache_max_size": settings.search_engine.web_search_cache_max_size,
+            "max_results": settings.search_engine.web_search_max_results,
+    }
+
     researcher = create_agent(
         llm,
-        [WebSearcherTool()],
+        [WebSearcherTool(config=web_search_config)],
         "A research agent that uses a web search tool to find current, real-time information like prices, news, and facts."
     )
 

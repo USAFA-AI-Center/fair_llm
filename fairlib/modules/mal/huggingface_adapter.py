@@ -44,8 +44,8 @@ except ImportError:
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import Message
 
-
-TOKEN = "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"
+# TODO:: This is currently a personal access token, get a lab wide token!
+TOKEN = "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"
 
 # Optional aliases for popular models
 MODEL_REGISTRY = {

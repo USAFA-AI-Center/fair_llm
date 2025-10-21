@@ -1,4 +1,4 @@
-# demos/demo_faiss_rag_from_readme.py
+# demo_faiss_rag_from_readme.py
 """
 ================================================================================
         FAISS RAG Demonstration (Async, Always Re-Rank, Full ReACT Loop)
@@ -18,7 +18,7 @@ import shutil
 
 from fairlib import (
     settings,
-    OpenAIAdapter,
+    HuggingFaceAdapter,
     ToolRegistry,
     ToolExecutor,
     WorkingMemory,
@@ -64,10 +64,7 @@ async def main():
     rerank_k = min(top_k * pool_multiplier, max_initial_docs)
 
     try:
-        llm = OpenAIAdapter(
-            api_key=getattr(settings.api_keys, "openai_api_key"),
-            model_name=settings.models.get("openai_gpt4", {"model_name": "gpt-4o"}).model_name
-        )
+        llm = HuggingFaceAdapter("dolphin3-qwen25-3b")
         embedder = SentenceTransformerEmbedder(model_name=embed_model)
     except Exception as e:
         logger.critical(f"Failed to initialize LLM or embedder: {e}", exc_info=True)
@@ -151,4 +148,13 @@ async def main():
         logger.warning(f"Could not remove FAISS store directory {index_dir}: {e}")
 
 if __name__ == "__main__":
+    # Ensure a dummy README.md exists for the demo to run out-of-the-box.
+    if not Path("README.md").exists():
+        Path("README.md").write_text(
+            "# FAIR-LLM Framework\n"
+            "FAIR-LLM is a Python framework for building modular agentic applications. "
+            "Its fairlib.core.principles are being Flexible, Agnostic, and Interoperable. "
+            "A key feature is the Model Abstraction Layer (MAL), which allows switching LLM providers easily. "
+            "It also supports multi-agent collaboration through a HierarchicalAgentRunner."
+        )
     asyncio.run(main())
