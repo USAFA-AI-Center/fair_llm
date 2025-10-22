@@ -81,8 +81,8 @@ security:
 
 # --- Web Search Settings ---
 search_engine:
-  google_cse_search_api: ""
-  google_cse_search_engine_id: ""
+  google_cse_search_api: "AIzaSyDwBG_MVzzMzF6eVzDCEbPUkhb8xF7KG3c"
+  google_cse_search_engine_id: "c45da21b2da154149"
   web_search_cache_ttl: 3600
   web_search_cache_max_size: 1000
   web_search_max_results: 10
