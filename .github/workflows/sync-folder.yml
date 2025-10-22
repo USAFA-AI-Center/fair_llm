@@ -3,7 +3,7 @@ name: Sync fair_llm demos to fair_llm_demos repo
 on:
   push:
     branches:
-      - demo-files-hot-fix
+      - main
     paths:
       - 'demos/**'
 
@@ -14,7 +14,7 @@ jobs:
       - name: Checkout source repo
         uses: actions/checkout@v4
         with:
-          ref: demo-files-hot-fix
+          ref: main
 
       - name: Checkout target repo
         uses: actions/checkout@v4
