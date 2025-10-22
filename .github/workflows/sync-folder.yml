@@ -22,7 +22,7 @@ jobs:
           repository: USAFA-AI-Center/fair_llm_demos
           token: ${{ secrets.PAT_TOKEN }}
           path: target-repo
-          ref: sync-demos-to-fair-llm
+          ref: main
 
       - name: Sync folder
         run: |
