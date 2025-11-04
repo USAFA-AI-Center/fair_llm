@@ -32,7 +32,7 @@ form. Examples include:
 """
 
 # --- Step 1: Import all necessary components from the FAIR-LLM framework ---
-from fairlib import settings, Message, OpenAIAdapter
+from fairlib import settings, Message, HuggingFaceAdapter
 from fairlib.core.interfaces.llm import AbstractChatModel # Keep this as it's an interface, not a concrete class
 
 # --- Step 2: Define the target data structure using Pydantic ---
@@ -138,10 +138,7 @@ async def main():
     
     # --- Step 5: Initialize the LLM from the framework's components ---
     print("Initializing components...")
-    llm = OpenAIAdapter(
-        api_key=settings.api_keys.openai_api_key,
-        model_name=settings.models["openai_gpt4"].model_name
-    )
+    llm = HuggingFaceAdapter("dolphin3-qwen25-0.5b")
     
     # --- Step 6: Create the agent and define the input text ---
     extraction_agent = ExtractionAgent(llm)

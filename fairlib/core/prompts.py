@@ -252,7 +252,9 @@ class PromptBuilder:
         messages.extend(history)
         
         if user_input:
-            messages.append(Message(role="user", content=user_input))
+            message = Message(role="user", content=user_input)
+            if message not in history:
+                messages.append(message)
             
         return messages
 
