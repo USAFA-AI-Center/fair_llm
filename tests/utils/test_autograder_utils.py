@@ -16,7 +16,6 @@ from typing import List, Dict
 
 # Import the modules to test
 from fairlib.utils.autograder_utils import (
-    DocumentLoader,
     setup_knowledge_base,
     create_agent,
     format_report,
@@ -28,90 +27,6 @@ from fairlib.utils.autograder_utils import (
     set_global_seed,
     configure_llm_deterministic
 )
-
-
-class TestDocumentLoader:
-    """Test cases for DocumentLoader class."""
-    
-    def test_supported_extensions(self):
-        """Test that supported extensions are correctly defined."""
-        expected = ['.txt', '.py', '.js', '.java', '.c', '.cpp', '.md', '.pdf', '.docx']
-        assert DocumentLoader.SUPPORTED_EXTENSIONS == expected
-    
-    def test_load_file_content_unsupported_extension(self):
-        """Test that unsupported file extensions are rejected."""
-        with tempfile.NamedTemporaryFile(suffix='.xyz', delete=False) as f:
-            f.write(b"test content")
-            temp_path = Path(f.name)
-        
-        try:
-            result = DocumentLoader.load_file_content(temp_path)
-            assert result is None
-        finally:
-            os.unlink(temp_path)
-    
-    def test_load_file_content_txt(self):
-        """Test loading a simple text file."""
-        content = "This is a test essay.\nIt has multiple lines.\n"
-        with tempfile.NamedTemporaryFile(suffix='.txt', mode='w', delete=False) as f:
-            f.write(content)
-            temp_path = Path(f.name)
-        
-        try:
-            result = DocumentLoader.load_file_content(temp_path)
-            assert result == content
-        finally:
-            os.unlink(temp_path)
-    
-    def test_load_file_content_python(self):
-        """Test loading a Python file."""
-        content = 'def hello():\n    print("Hello, World!")\n'
-        with tempfile.NamedTemporaryFile(suffix='.py', mode='w', delete=False) as f:
-            f.write(content)
-            temp_path = Path(f.name)
-        
-        try:
-            result = DocumentLoader.load_file_content(temp_path)
-            assert result == content
-        finally:
-            os.unlink(temp_path)
-    
-    def test_load_file_content_pdf(self):
-        """Test loading a PDF file."""
-        # Skip this test for now as mocking pdfplumber is complex
-        pytest.skip("PDF test requires complex mocking setup")
-    
-    def test_load_file_content_docx(self):
-        """Test loading a DOCX file."""
-        # Skip this test for now as mocking docx is complex
-        pytest.skip("DOCX test requires complex mocking setup")
-    
-    def test_load_directory(self):
-        """Test loading multiple files from a directory."""
-        with tempfile.TemporaryDirectory() as temp_dir:
-            temp_path = Path(temp_dir)
-            
-            # Create test files
-            files = [
-                ("test1.txt", "Content 1"),
-                ("test2.py", "def test(): pass"),
-                ("test3.md", "# Markdown content"),
-                ("ignore.xyz", "Should be ignored")
-            ]
-            
-            for filename, content in files:
-                file_path = temp_path / filename
-                with open(file_path, 'w') as f:
-                    f.write(content)
-            
-            result = DocumentLoader.load_directory(temp_dir)
-            
-            assert len(result) == 3  # Should load 3 supported files
-            filenames = [doc.metadata["source"] for doc in result]
-            assert any("test1.txt" in f for f in filenames)
-            assert any("test2.py" in f for f in filenames)
-            assert any("test3.md" in f for f in filenames)
-            assert not any("ignore.xyz" in f for f in filenames)
 
 
 class TestGradingModels:

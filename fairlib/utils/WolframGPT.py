@@ -1,13 +1,27 @@
 import os, json, requests, re
 from dotenv import load_dotenv
 from .nuextract import extract
+from fairlib.core.message import Message
+from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
 
 load_dotenv()
-WOLFRAM_APP_ID = os.getenv("WOLFRAM_APP_ID", "Y6ERKQT676")
+WOLFRAM_APP_ID = os.getenv("WOLFRAM_APP_ID")
+if not WOLFRAM_APP_ID:
+    raise ValueError("WOLFRAM_APP_ID must be set in .env file")
 
 # Ollama configuration
 OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "gpt-oss:120b")
+
+# Initialize OllamaAdapter lazily
+_ollama_adapter = None
+
+def _get_ollama_adapter():
+    """Get or create the OllamaAdapter instance."""
+    global _ollama_adapter
+    if _ollama_adapter is None:
+        _ollama_adapter = OllamaAdapter(model_name=OLLAMA_MODEL, host=OLLAMA_BASE_URL)
+    return _ollama_adapter
 
 # --- LaTeX and Math Formatting Functions ---
 
@@ -365,60 +379,41 @@ def wolfram_short_answer(query: str) -> str:
 
 def generate_response(prompt: str, max_length: int = 512, temperature: float = 0.7) -> str:
     """
-    Generate a response using Ollama's gpt-oss:20b model with fallback.
+    Generate a response using OllamaAdapter via MAL modules.
     """
     try:
-        # Prepare the request payload for Ollama
-        payload = {
-            "model": OLLAMA_MODEL,
-            "prompt": prompt,
-            "stream": False,
-            "options": {
-                "temperature": temperature,
-                "num_predict": max_length,
-                "stop": ["</s>", "\n\n\n"]
-            }
-        }
-        
-        # Make request to Ollama API
-        response = requests.post(
-            f"{OLLAMA_BASE_URL}/api/generate",
-            json=payload,
-            timeout=60
+        adapter = _get_ollama_adapter()
+        message = Message(role="user", content=prompt)
+        response = adapter.invoke(
+            [message],
+            temperature=temperature,
+            num_predict=max_length,
+            stop=["</s>", "\n\n\n"]
         )
-        
-        if response.status_code == 200:
-            result = response.json()
-            return result.get("response", "").strip()
-        else:
-            return f"Error: Ollama API returned status {response.status_code}: {response.text}"
-            
-    except requests.exceptions.ConnectionError:
-        # Fallback to simple rule-based responses when Ollama is not available
-        return generate_fallback_response(prompt)
-    except requests.exceptions.Timeout:
-        return "Error: Request to Ollama timed out. The model might be taking too long to respond."
+        return response.content.strip()
     except Exception as e:
-        return f"Error generating response: {str(e)}"
+        # Fallback to simple rule-based responses when Ollama is not available
+        return generate_fallback_response(prompt, str(e))
 
-def generate_fallback_response(prompt: str) -> str:
+def generate_fallback_response(prompt: str, error: str = "") -> str:
     """
     Generate a simple fallback response when Ollama is not available.
     """
     prompt_lower = prompt.lower()
+    error_msg = f" (Error: {error})" if error else ""
     
     # Simple rule-based responses for common queries
     if "hello" in prompt_lower or "hi" in prompt_lower:
-        return "Hello! I'm WolframGPT, but I'm currently running in fallback mode because Ollama is not available. Please install and start Ollama with the gpt-oss:20b model to get full AI capabilities."
+        return f"Hello! I'm WolframGPT, but I'm currently running in fallback mode because Ollama is not available{error_msg}. Please install and start Ollama with the {OLLAMA_MODEL} model to get full AI capabilities."
     
     elif "how are you" in prompt_lower:
-        return "I'm running in fallback mode because Ollama is not connected. To get full AI capabilities, please ensure Ollama is running with the gpt-oss:20b model."
+        return f"I'm running in fallback mode because Ollama is not connected{error_msg}. To get full AI capabilities, please ensure Ollama is running with the {OLLAMA_MODEL} model."
     
     elif "wolfram" in prompt_lower or "math" in prompt_lower or "calculate" in prompt_lower:
-        return "I can help with mathematical queries using Wolfram|Alpha, but I need Ollama running with gpt-oss:20b for proper AI interpretation. Please set up Ollama to get the full experience."
+        return f"I can help with mathematical queries using Wolfram|Alpha, but I need Ollama running with {OLLAMA_MODEL} for proper AI interpretation{error_msg}. Please set up Ollama to get the full experience."
     
     else:
-        return "I'm currently running in fallback mode because Ollama is not available. Please install and start Ollama with the gpt-oss:20b model to get full AI capabilities. For now, I can only provide basic responses."
+        return f"I'm currently running in fallback mode because Ollama is not available{error_msg}. Please install and start Ollama with the {OLLAMA_MODEL} model to get full AI capabilities. For now, I can only provide basic responses."
 
 def interpret_user_input(user_input: str) -> dict:
     """
