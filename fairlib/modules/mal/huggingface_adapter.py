@@ -44,9 +44,6 @@ except ImportError:
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import Message
 
-# TODO:: This is currently a personal access token, get a lab wide token!
-TOKEN = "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"
-
 # Optional aliases for popular models
 MODEL_REGISTRY = {
 
@@ -101,7 +98,7 @@ class HuggingFaceAdapter(AbstractChatModel):
         self.verbose = kwargs.pop("verbose", True)
         self.enable_streaming = stream
         
-        self.auth_token = auth_token or os.getenv("HUGGING_FACE_HUB_TOKEN") or TOKEN
+        self.auth_token = auth_token or os.getenv("HUGGING_FACE_HUB_TOKEN")
 
         if not TORCH_INSTALLED or not TRANSFORMERS_INSTALLED:
             raise ImportError("This adapter requires both 'torch' and 'transformers' libraries.")
