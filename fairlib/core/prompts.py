@@ -21,7 +21,8 @@ of the application's architecture.
 from abc import ABC, abstractmethod
 from typing import List, Dict, Any, Optional
 import copy
-import re
+import json
+from pathlib import Path
 from datetime import datetime
 from dataclasses import dataclass
 
@@ -183,21 +184,34 @@ class History:
                  rendered_parts.append(f"{prefix} {content}")
 
         return "\n\n".join(rendered_parts)
-
-# --- Refactored PromptBuilder ---
+    
 
 class PromptBuilder:
     """
     Assembles a system prompt and combines it with conversation history
     to create a structured list of messages for a chat model.
     """
-    def __init__(self):
+    def __init__(self, optimized_path: Optional[str] = None):
         self.role_definition: Optional[RoleDefinition] = None
         self.tool_instructions: List[ToolInstruction] = []
         self.worker_instructions: List[WorkerInstruction] = []
         self.format_instructions: List[FormatInstruction] = []
         self.examples: List[Example] = []
         self.date_context: DateContextMixin = DateContextMixin()
+
+        # fair_pormpt_optimzer interface
+        self._optimized = False
+        self._optimization_metadata: Dict[str, Any] = {}
+
+        # automatically load optimized prompts if given by user
+        if optimized_path:
+            path = Path(optimized_path)
+            if path.exists():
+                self._load_from_file(path)
+                print(f"Loaded {'optimized ' if self._optimized else ''}prompts from {path}")
+            else:
+                print(f"Optimized prompt file not found: {path}")
+
 
     def clone(self) -> 'PromptBuilder':
         """Creates a deep copy of this builder instance."""
@@ -257,6 +271,171 @@ class PromptBuilder:
                 messages.append(message)
             
         return messages
+    
+    def to_dict(self) -> Dict[str, Any]:
+        """
+        Serialize the PromptBuilder state to a dictionary.
+        
+        This creates the JSON contract format that fair_prompt_optimizer expects.
+        
+        Returns:
+            Dictionary representation of the PromptBuilder state
+        """
+        return {
+            "version": "1.0",
+            "role_definition": self.role_definition.text if self.role_definition else None,
+            "tool_instructions": [
+                {"name": t.name, "description": t.description}
+                for t in self.tool_instructions
+            ],
+            "worker_instructions": [
+                {"name": w.name, "role_description": w.role_description}
+                for w in self.worker_instructions
+            ],
+            "format_instructions": [f.text for f in self.format_instructions],
+            "examples": [e.text for e in self.examples],
+            "metadata": {
+                "optimized": self._optimized,
+                **self._optimization_metadata
+            }
+        }
+    
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> 'PromptBuilder':
+        """
+        Create a PromptBuilder from a dictionary.
+        
+        Args:
+            data: Dictionary with serialized PromptBuilder state
+            
+        Returns:
+            New PromptBuilder instance with the loaded state
+        """
+        builder = cls()
+        
+        if data.get("role_definition"):
+            builder.role_definition = RoleDefinition(data["role_definition"])
+        
+        for t in data.get("tool_instructions", []):
+            builder.tool_instructions.append(
+                ToolInstruction(t["name"], t["description"])
+            )
+        
+        for w in data.get("worker_instructions", []):
+            builder.worker_instructions.append(
+                WorkerInstruction(w["name"], w["role_description"])
+            )
+        
+        for f in data.get("format_instructions", []):
+            builder.format_instructions.append(FormatInstruction(f))
+        
+        for e in data.get("examples", []):
+            builder.examples.append(Example(e))
+        
+        # Load metadata
+        metadata = data.get("metadata", {})
+        builder._optimized = metadata.get("optimized", False)
+        builder._optimization_metadata = {
+            k: v for k, v in metadata.items() if k != "optimized"
+        }
+        
+        return builder
+    
+    def save(self, path: str) -> None:
+        """
+        Save the PromptBuilder state to a JSON file.
+        
+        Use this to export your prompts for optimization:
+            planner.prompt_builder.save("prompts/my_agent_base.json")
+        
+        Args:
+            path: Path to save the JSON file
+        """
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        
+        with open(path, 'w') as f:
+            json.dump(self.to_dict(), f, indent=2)
+        
+        print(f"Saved PromptBuilder to {path}")
+    
+    
+    def _load_from_file(self, path: Path) -> None:
+        """
+        Load state from a JSON file into this PromptBuilder instance.
+        
+        This is called automatically if optimized_path is provided to __init__.
+        
+        Args:
+            path: Path to the JSON file
+        """
+        with open(path, 'r') as f:
+            data = json.load(f)
+        
+        if data.get("role_definition"):
+            self.role_definition = RoleDefinition(data["role_definition"])
+        
+        if data.get("tool_instructions"):
+            self.tool_instructions = [
+                ToolInstruction(t["name"], t["description"])
+                for t in data["tool_instructions"]
+            ]
+        
+        if data.get("worker_instructions"):
+            self.worker_instructions = [
+                WorkerInstruction(w["name"], w["role_description"])
+                for w in data["worker_instructions"]
+            ]
+        
+        if data.get("format_instructions"):
+            self.format_instructions = [
+                FormatInstruction(f) for f in data["format_instructions"]
+            ]
+        
+        if data.get("examples"):
+            self.examples = [Example(e) for e in data["examples"]]
+        
+        metadata = data.get("metadata", {})
+        self._optimized = metadata.get("optimized", False)
+        self._optimization_metadata = {
+            k: v for k, v in metadata.items() if k != "optimized"
+        }
+
+    
+    @classmethod
+    def load(cls, path: str) -> 'PromptBuilder':
+        """
+        Load a PromptBuilder from a JSON file.
+        
+        This is an alternative to passing optimized_path to __init__.
+        
+        Example:
+            builder = PromptBuilder.load("prompts/optimized.json")
+        
+        Args:
+            path: Path to the JSON file
+            
+        Returns:
+            New PromptBuilder instance with loaded state
+        """
+        with open(path, 'r') as f:
+            data = json.load(f)
+        return cls.from_dict(data)
+    
+    @property
+    def is_optimized(self) -> bool:
+        """Check if this PromptBuilder is using optimized prompts."""
+        return self._optimized
+    
+    @property
+    def optimization_info(self) -> Dict[str, Any]:
+        """Get metadata about the optimization (if applicable)."""
+        if not self._optimized:
+            return {"optimized": False}
+        return {
+            "optimized": True,
+            **self._optimization_metadata
+        }
 
 
 # --- Standalone Demonstration ---
