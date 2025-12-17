@@ -116,6 +116,7 @@ _LAZY_LOAD_MAP = {
     "AnthropicAdapter": "fairlib.modules.mal.anthropic_adapter",
     "OllamaAdapter": "fairlib.modules.mal.local_llama_adapter",
     "HuggingFaceAdapter": "fairlib.modules.mal.huggingface_adapter",
+    "LoadBalancerAdapter": "fairlib.modules.mal.load_balancer_adapter",
 
     # Tool Components
     "ToolRegistry": "fairlib.modules.action.tools.registry",
@@ -208,6 +209,7 @@ if TYPE_CHECKING:
     from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
     from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
     from fairlib.modules.mal.openai_adapter import OpenAIAdapter
+    from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
     
     # Tool Components
     from fairlib.modules.action.executor import ToolExecutor
