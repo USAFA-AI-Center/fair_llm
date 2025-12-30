@@ -199,9 +199,21 @@ class PromptBuilder:
         self.examples: List[Example] = []
         self.date_context: DateContextMixin = DateContextMixin()
 
-        # fair_pormpt_optimzer interface
+        # fair_prompt_optimzer interface
+
+        # Config version
+        self._version: str = "1.0"
+
+        # Optimization Metadata
         self._optimized = False
         self._optimization_metadata: Dict[str, Any] = {}
+
+        # Agent/model configuration (for full agent reconstruction)
+        self._model_config: Optional[Dict[str, Any]] = None
+        self._agent_config: Optional[Dict[str, Any]] = None
+
+        # Store the raw config for any additional fields we might not explicitly handle
+        self._raw_config: Optional[Dict[str, Any]] = None
 
         # automatically load optimized prompts if given by user
         if optimized_path:
@@ -281,8 +293,8 @@ class PromptBuilder:
         Returns:
             Dictionary representation of the PromptBuilder state
         """
-        return {
-            "version": "1.0",
+        result = {
+            "version": self._version,
             "role_definition": self.role_definition.text if self.role_definition else None,
             "tool_instructions": [
                 {"name": t.name, "description": t.description}
@@ -294,83 +306,39 @@ class PromptBuilder:
             ],
             "format_instructions": [f.text for f in self.format_instructions],
             "examples": [e.text for e in self.examples],
-            "metadata": {
-                "optimized": self._optimized,
-                **self._optimization_metadata
-            }
         }
+        
+        if self._model_config:
+            result["model"] = self._model_config
+        
+        if self._agent_config:
+            result["agent"] = self._agent_config
+
+        result["metadata"] = {
+            "optimized": self._optimized,
+            **self._optimization_metadata
+        }
+        
+        return result
     
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> 'PromptBuilder':
         """
         Create a PromptBuilder from a dictionary.
         
-        Args:
-            data: Dictionary with serialized PromptBuilder state
-            
-        Returns:
-            New PromptBuilder instance with the loaded state
+        Supports the full FAIRConfig format from fair_prompt_optimizer,
+        preserving all data for agent reconstruction.
         """
         builder = cls()
-        
-        if data.get("role_definition"):
-            builder.role_definition = RoleDefinition(data["role_definition"])
-        
-        for t in data.get("tool_instructions", []):
-            builder.tool_instructions.append(
-                ToolInstruction(t["name"], t["description"])
-            )
-        
-        for w in data.get("worker_instructions", []):
-            builder.worker_instructions.append(
-                WorkerInstruction(w["name"], w["role_description"])
-            )
-        
-        for f in data.get("format_instructions", []):
-            builder.format_instructions.append(FormatInstruction(f))
-        
-        for e in data.get("examples", []):
-            builder.examples.append(Example(e))
-        
-        # Load metadata
-        metadata = data.get("metadata", {})
-        builder._optimized = metadata.get("optimized", False)
-        builder._optimization_metadata = {
-            k: v for k, v in metadata.items() if k != "optimized"
-        }
-        
+        builder._load_from_dict(data)
         return builder
     
-    def save(self, path: str) -> None:
-        """
-        Save the PromptBuilder state to a JSON file.
+    def _load_from_dict(self, data: Dict[str, Any]) -> None:
+        """Load state from a dictionary into this PromptBuilder instance."""
+        # Store raw config for reference
+        self._raw_config = data.copy()
         
-        Use this to export your prompts for optimization:
-            planner.prompt_builder.save("prompts/my_agent_base.json")
-        
-        Args:
-            path: Path to save the JSON file
-        """
-        path = Path(path)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        
-        with open(path, 'w') as f:
-            json.dump(self.to_dict(), f, indent=2)
-        
-        print(f"Saved PromptBuilder to {path}")
-    
-    
-    def _load_from_file(self, path: Path) -> None:
-        """
-        Load state from a JSON file into this PromptBuilder instance.
-        
-        This is called automatically if optimized_path is provided to __init__.
-        
-        Args:
-            path: Path to the JSON file
-        """
-        with open(path, 'r') as f:
-            data = json.load(f)
+        self._version = data.get("version", "1.0")
         
         if data.get("role_definition"):
             self.role_definition = RoleDefinition(data["role_definition"])
@@ -395,32 +363,65 @@ class PromptBuilder:
         if data.get("examples"):
             self.examples = [Example(e) for e in data["examples"]]
         
+        if data.get("model"):
+            self._model_config = data["model"]
+        
+        if data.get("agent"):
+            self._agent_config = data["agent"]
+        
         metadata = data.get("metadata", {})
         self._optimized = metadata.get("optimized", False)
         self._optimization_metadata = {
             k: v for k, v in metadata.items() if k != "optimized"
         }
+    
+    def _load_from_file(self, path: Path) -> None:
+        """
+        Load state from a JSON file into this PromptBuilder instance.
+        
+        Args:
+            path: Path to the JSON file
+        """
+        with open(path, 'r') as f:
+            data = json.load(f)
+        self._load_from_dict(data)
 
+    
+    def save(self, path: str) -> None:
+        """Save the PromptBuilder state to a JSON file."""
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        
+        with open(path, 'w') as f:
+            json.dump(self.to_dict(), f, indent=2)
+        
+        print(f"Saved PromptBuilder to {path}")
     
     @classmethod
     def load(cls, path: str) -> 'PromptBuilder':
         """
         Load a PromptBuilder from a JSON file.
         
-        This is an alternative to passing optimized_path to __init__.
-        
-        Example:
-            builder = PromptBuilder.load("prompts/optimized.json")
+        Alternative to passing optimized_path to __init__.
         
         Args:
             path: Path to the JSON file
             
         Returns:
-            New PromptBuilder instance with loaded state
+            New PromptBuilder instance with all loaded state
         """
         with open(path, 'r') as f:
             data = json.load(f)
         return cls.from_dict(data)
+    
+    # =========================================================================
+    # Properties for accessing configuration data
+    # =========================================================================
+    
+    @property
+    def version(self) -> str:
+        """Get the config version."""
+        return self._version
     
     @property
     def is_optimized(self) -> bool:
@@ -428,14 +429,123 @@ class PromptBuilder:
         return self._optimized
     
     @property
-    def optimization_info(self) -> Dict[str, Any]:
-        """Get metadata about the optimization (if applicable)."""
-        if not self._optimized:
-            return {"optimized": False}
+    def metadata(self) -> Dict[str, Any]:
+        """
+        Get the full optimization metadata.
+        
+        Returns:
+            Dictionary with optimization info (optimizer, optimized_at, 
+            num_training_examples, optimizer_config, etc.)
+        """
         return {
-            "optimized": True,
+            "optimized": self._optimized,
             **self._optimization_metadata
         }
+    
+    @property
+    def optimization_info(self) -> Dict[str, Any]:
+        """Alias for metadata property."""
+        return self.metadata
+    
+    @property
+    def model_config(self) -> Optional[Dict[str, Any]]:
+        """
+        Get the model configuration for agent reconstruction.
+        
+        Returns:
+            Dictionary with model_name, adapter, adapter_kwargs, or None
+            
+        Example:
+            {
+                "model_name": "dolphin3-qwen25-3b",
+                "adapter": "HuggingFaceAdapter",
+                "adapter_kwargs": {"device": "cuda"}
+            }
+        """
+        return self._model_config
+    
+    @property
+    def agent_config(self) -> Optional[Dict[str, Any]]:
+        """
+        Get the agent configuration for agent reconstruction.
+        
+        Returns:
+            Dictionary with agent_type, planner_type, max_steps, tools, or None
+            
+        Example:
+            {
+                "agent_type": "SimpleAgent",
+                "planner_type": "SimpleReActPlanner", 
+                "max_steps": 10,
+                "tools": ["SafeCalculatorTool", "WebSearchTool"]
+            }
+        """
+        return self._agent_config
+    
+    @property
+    def raw_config(self) -> Optional[Dict[str, Any]]:
+        """
+        Get the raw config dictionary as loaded from file.
+        
+        Useful for accessing any fields not explicitly handled by PromptBuilder.
+        
+        Returns:
+            The original dictionary loaded from the config file, or None
+        """
+        return self._raw_config
+    
+    # =========================================================================
+    # Convenience properties for agent reconstruction
+    # =========================================================================
+    
+    @property
+    def model_name(self) -> Optional[str]:
+        """Get the model name from model config."""
+        if self._model_config:
+            return self._model_config.get("model_name")
+        return None
+    
+    @property
+    def adapter(self) -> Optional[str]:
+        """Get the adapter type from model config."""
+        if self._model_config:
+            return self._model_config.get("adapter")
+        return None
+    
+    @property
+    def adapter_kwargs(self) -> Dict[str, Any]:
+        """Get the adapter kwargs from model config."""
+        if self._model_config:
+            return self._model_config.get("adapter_kwargs", {})
+        return {}
+    
+    @property
+    def agent_type(self) -> Optional[str]:
+        """Get the agent type from agent config."""
+        if self._agent_config:
+            return self._agent_config.get("agent_type")
+        return None
+    
+    @property
+    def planner_type(self) -> Optional[str]:
+        """Get the planner type from agent config."""
+        if self._agent_config:
+            return self._agent_config.get("planner_type")
+        return None
+    
+    @property
+    def max_steps(self) -> Optional[int]:
+        """Get the max steps from agent config."""
+        if self._agent_config:
+            return self._agent_config.get("max_steps")
+        return None
+    
+    @property
+    def tools(self) -> List[str]:
+        """Get the list of tool names from agent config."""
+        if self._agent_config:
+            return self._agent_config.get("tools", [])
+        return []
 
 
 # --- Standalone Demonstration ---
