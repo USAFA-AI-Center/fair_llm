@@ -38,7 +38,7 @@ async def main():
     # An agent is composed of several key parts, which we instantiate here.
 
     # a) The "Brain": The Language Model
-    llm = HuggingFaceAdapter("google/gemma-3-27b-it", quantized=False, torch_dtype=torch.float32)
+    llm = HuggingFaceAdapter("dolphin3-qwen25-3b")
 
     # b) The "Toolbelt": The Tool Registry and Tools
     # The registry holds all the tools the agent can use.
