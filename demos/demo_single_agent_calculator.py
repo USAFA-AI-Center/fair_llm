@@ -13,8 +13,6 @@ with it in a simple loop. For a more advanced example demonstrating multi-agent
 collaboration, see `demo_advanced_calculator_calculus.py`.
 """
 
-import torch
-
 # --- Step 1: Import the necessary framework components ---
 # We import everything needed to build a single agent from the ground up.
 from fairlib import (
