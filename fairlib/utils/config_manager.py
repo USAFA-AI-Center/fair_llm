@@ -24,10 +24,13 @@ import json
 from pathlib import Path
 from datetime import datetime
 from typing import Dict, Any
-from core.prompts import PromptBuilder
-from core.base_agent import BaseAgent
-from core.interfaces.llm import AbstractChatModel
-from modules.agent.multi_agent_runner import HierarchicalAgentRunner
+
+from fairlib import (
+    PromptBuilder,
+    BaseAgent,
+    AbstractChatModel,
+    HierarchicalAgentRunner
+)
 
 def _get_tool_registry() -> Dict[str, type]:
     """
@@ -44,37 +47,61 @@ def _get_tool_registry() -> Dict[str, type]:
         # "WebSearchTool": WebSearchTool,
     }
 
-
-# =============================================================================
-# Prompt Extraction (PromptBuilder → Dict)
-# =============================================================================
-
 def extract_prompts(builder: 'PromptBuilder') -> Dict[str, Any]:
     """
     Extract prompts from a PromptBuilder into a serializable dict.
-    
+
     This is the canonical serialization of PromptBuilder state.
     Maps exactly to the `prompts` section of config JSON.
     """
+    # Handle role_definition - could be RoleDefinition object or string
+    role_def = builder.role_definition
+    if role_def is None:
+        role_definition_text = None
+    elif hasattr(role_def, 'text'):
+        role_definition_text = role_def.text
+    else:
+        # It's a plain string
+        role_definition_text = str(role_def)
+
+    # Handle tool_instructions - could be ToolInstruction objects or dicts
+    tool_instructions = []
+    for ti in builder.tool_instructions:
+        if hasattr(ti, 'name') and hasattr(ti, 'description'):
+            tool_instructions.append({"name": ti.name, "description": ti.description})
+        elif isinstance(ti, dict):
+            tool_instructions.append(ti)
+
+    # Handle worker_instructions
+    worker_instructions = []
+    for wi in builder.worker_instructions:
+        if hasattr(wi, 'name') and hasattr(wi, 'role_description'):
+            worker_instructions.append({"name": wi.name, "role_description": wi.role_description})
+        elif isinstance(wi, dict):
+            worker_instructions.append(wi)
+
+    # Handle format_instructions - could be FormatInstruction objects or strings
+    format_instructions = []
+    for fi in builder.format_instructions:
+        if hasattr(fi, 'text'):
+            format_instructions.append(fi.text)
+        else:
+            format_instructions.append(str(fi))
+
+    # Handle examples - could be Example objects or strings
+    examples = []
+    for ex in builder.examples:
+        if hasattr(ex, 'text'):
+            examples.append(ex.text)
+        else:
+            examples.append(str(ex))
+
     return {
-        "role_definition": (
-            builder.role_definition.text 
-            if builder.role_definition else None
-        ),
-        "tool_instructions": [
-            {"name": ti.name, "description": ti.description}
-            for ti in builder.tool_instructions
-        ],
-        "worker_instructions": [
-            {"name": wi.name, "role_description": wi.role_description}
-            for wi in builder.worker_instructions
-        ],
-        "format_instructions": [
-            fi.text for fi in builder.format_instructions
-        ],
-        "examples": [
-            ex.text for ex in builder.examples
-        ],
+        "role_definition": role_definition_text,
+        "tool_instructions": tool_instructions,
+        "worker_instructions": worker_instructions,
+        "format_instructions": format_instructions,
+        "examples": examples,
     }
 
 
