@@ -35,11 +35,9 @@ from fairlib import (
 def _get_tool_registry() -> Dict[str, type]:
     """
     Returns a mapping of tool class names to their classes.
-    
-    Add new tools here as the framework grows.
     """
     from fairlib.modules.action.tools.builtin_tools.safe_calculator import SafeCalculatorTool
-    # Add more tool imports as needed:
+    # TODO:: Design choice, is it correct principle to export all of our tools here??
     # from fairlib.modules.action.tools.builtin_tools.web_search import WebSearchTool
     
     return {
