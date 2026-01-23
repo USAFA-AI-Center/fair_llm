@@ -23,7 +23,7 @@ from typing import List, Dict, Any, Optional
 import copy
 import re
 from datetime import datetime
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from fairlib.core.base_agent import BaseAgent
 from fairlib.core.message import Message
@@ -77,6 +77,51 @@ class Example(PromptItem):
     def render(self) -> str:
         return self.text
     
+class StrictFormatInstruction(FormatInstruction):
+    """
+    Format instruction with explicit DO/DON'T rules for smaller models.
+
+    Smaller models (3B-7B) often need very explicit formatting guidance
+    to avoid common mistakes like code fences, nested JSON, or multi-turn outputs.
+    """
+
+    @staticmethod
+    def json_output_rules() -> 'StrictFormatInstruction':
+        """Standard rules for JSON output without code fences."""
+        return StrictFormatInstruction(
+            "OUTPUT FORMAT RULES:\n"
+            "1. Output EXACTLY one Thought line and one Action line\n"
+            "2. Action must be a FLAT JSON object on a single line\n"
+            "3. Do NOT wrap JSON in code fences (no ```)\n"
+            "4. Do NOT nest the action inside another object\n"
+            "5. Do NOT output multiple turns at once"
+        )
+
+    @staticmethod
+    def delegation_rules(valid_workers: List[str]) -> 'StrictFormatInstruction':
+        """Rules specific to manager delegation."""
+        workers_str = ", ".join(valid_workers)
+        return StrictFormatInstruction(
+            "DELEGATION RULES:\n"
+            f"- Valid workers: {workers_str}\n"
+            "- You can ONLY use 'delegate' or 'final_answer' as tool_name\n"
+            "- You CANNOT use worker tools directly - you MUST delegate\n"
+            "- Delegate to ONE worker at a time, then wait for the result"
+        )
+
+    @staticmethod
+    def correct_format_example() -> 'StrictFormatInstruction':
+        """Shows correct vs incorrect format."""
+        return StrictFormatInstruction(
+            "CORRECT FORMAT:\n"
+            "Thought: [your reasoning here]\n"
+            'Action: {"tool_name": "delegate", "tool_input": {"worker_name": "WorkerName", "task": "task description"}}\n\n'
+            "WRONG FORMATS (do not do these):\n"
+            '- ```json\\n{...}\\n``` (no code fences)\n'
+            '- {"thought": "...", "action": {...}} (no nested structure)\n'
+            "- Multiple Thought/Action pairs in one response"
+        )
+    
 class DateContextMixin:
     """Mixin to add date context to any component"""
     
@@ -104,18 +149,162 @@ class DateContextMixin:
         enhanced = text + date_context
         return enhanced
     
+class DelegationExample(Example):
+    """
+    A single-turn delegation example for manager agents.
+    
+    Unlike multi-turn examples, these show ONE decision point at a time,
+    which smaller models handle much better.
+    """
+    
+    def __init__(self, 
+                 context: str,
+                 thought: str, 
+                 worker_name: str, 
+                 task: str,
+                 is_final_answer: bool = False):
+        """
+        Create a single-turn delegation example.
+        
+        Args:
+            context: The situation (e.g., "User Request: ..." or "Tool Observation: ...")
+            thought: The manager's reasoning
+            worker_name: Which worker to delegate to (or ignored if is_final_answer)
+            task: The task description (or the final answer text if is_final_answer)
+            is_final_answer: If True, creates a final_answer action instead of delegate
+        """
+        self.context = context
+        self.thought = thought
+        self.worker_name = worker_name
+        self.task = task
+        self.is_final_answer = is_final_answer
+        
+        # Build the example text
+        if is_final_answer:
+            action_json = f'{{"tool_name": "final_answer", "tool_input": "{task}"}}'
+        else:
+            action_json = f'{{"tool_name": "delegate", "tool_input": {{"worker_name": "{worker_name}", "task": "{task}"}}}}'
+        
+        text = f"{context}\n\nThought: {thought}\nAction: {action_json}"
+        super().__init__(text)
+    
+    @staticmethod
+    def initial_delegation(user_request: str, thought: str, worker_name: str, task: str) -> 'DelegationExample':
+        """Create an example for the first delegation step."""
+        return DelegationExample(
+            context=f"User Request: {user_request}",
+            thought=thought,
+            worker_name=worker_name,
+            task=task
+        )
+    
+    @staticmethod
+    def followup_delegation(observation: str, thought: str, worker_name: str, task: str) -> 'DelegationExample':
+        """Create an example for a follow-up delegation after receiving results."""
+        return DelegationExample(
+            context=f"Tool Observation: {observation}",
+            thought=thought,
+            worker_name=worker_name,
+            task=task
+        )
+    
+    @staticmethod
+    def final_answer_example(observation: str, thought: str, answer: str) -> 'DelegationExample':
+        """Create an example for providing the final answer."""
+        return DelegationExample(
+            context=f"Tool Observation: {observation}",
+            thought=thought,
+            worker_name="",
+            task=answer,
+            is_final_answer=True
+        )
+    
 @dataclass
 class AgentCapability:
-    """Structured description of what an agent can do"""
+    """
+    Structured description of what an agent can do.
+    
+    This provides a standardized way to describe agent capabilities
+    that can be used for:
+    - Generating worker instructions
+    - Creating delegation guidance
+    - Building agent descriptions
+    """
     name: str
     primary_function: str
-    capabilities: List[str]
-    limitations: List[str]
-    input_format: str
-    output_format: str
-    example_tasks: List[str]
-    delegation_keywords: List[str]  # Keywords that should trigger this agent
-    tools: List[str]  # Names of tools this agent has access to
+    capabilities: List[str] = field(default_factory=list)
+    limitations: List[str] = field(default_factory=list)
+    input_format: str = ""
+    output_format: str = ""
+    example_tasks: List[str] = field(default_factory=list)
+    delegation_keywords: List[str] = field(default_factory=list)
+    tools: List[str] = field(default_factory=list)
+    
+    def to_worker_instruction(self) -> WorkerInstruction:
+        """Convert to a WorkerInstruction for use in prompts."""
+        description = f"{self.primary_function}"
+        if self.input_format:
+            description += f" Input: {self.input_format}."
+        if self.output_format:
+            description += f" Output: {self.output_format}."
+        return WorkerInstruction(self.name, description)
+    
+    def to_detailed_description(self) -> str:
+        """Generate a detailed description for the agent."""
+        parts = [
+            f"AGENT: {self.name}",
+            f"PRIMARY FUNCTION: {self.primary_function}",
+        ]
+        
+        if self.capabilities:
+            parts.append("CAPABILITIES:")
+            parts.extend([f"- {cap}" for cap in self.capabilities])
+        
+        if self.limitations:
+            parts.append("LIMITATIONS:")
+            parts.extend([f"- {lim}" for lim in self.limitations])
+        
+        if self.input_format:
+            parts.append(f"INPUT FORMAT: {self.input_format}")
+        
+        if self.output_format:
+            parts.append(f"OUTPUT FORMAT: {self.output_format}")
+        
+        if self.tools:
+            parts.append(f"TOOLS: {', '.join(self.tools)}")
+        
+        if self.example_tasks:
+            parts.append("EXAMPLE TASKS:")
+            parts.extend([f"- {task}" for task in self.example_tasks])
+        
+        return "\n".join(parts)
+    
+class EnhancedWorkerInstruction(WorkerInstruction):
+    """
+    Worker instruction that includes capability details.
+    
+    Provides richer context about what a worker can do, which helps
+    the manager make better delegation decisions.
+    """
+    
+    def __init__(self, capability: AgentCapability):
+        self.capability = capability
+        super().__init__(capability.name, capability.primary_function)
+    
+    def render(self) -> str:
+        """Render with extended details."""
+        parts = [f"- {self.capability.name}: {self.capability.primary_function}"]
+        
+        if self.capability.input_format:
+            parts.append(f"  Input: {self.capability.input_format}")
+        
+        if self.capability.output_format:
+            parts.append(f"  Output: {self.capability.output_format}")
+        
+        if self.capability.delegation_keywords:
+            parts.append(f"  Use when: {', '.join(self.capability.delegation_keywords)}")
+        
+        return "\n".join(parts)
 
 class History:
     """
@@ -258,6 +447,149 @@ class PromptBuilder:
             
         return messages
 
+class ManagerPromptBuilder(PromptBuilder):
+    """
+    Specialized PromptBuilder for manager agents with strict formatting.
+    
+    This builder is optimized for smaller models (3B-7B) that need very
+    explicit formatting guidance. It includes:
+    - Strict JSON format rules (no code fences, no nesting)
+    - Single-turn examples (not multi-turn)
+    - Explicit DO/DON'T instructions
+    - Clear listing of valid actions
+    
+    Usage:
+        builder = ManagerPromptBuilder(strict_mode=True)
+        builder.set_role("You are a research team manager...")
+        builder.set_workflow(["Researcher", "DataExtractor", "Summarizer"])
+        builder.add_delegation_examples([...])
+    """
+    
+    def __init__(self, strict_mode: bool = True):
+        """
+        Initialize the manager prompt builder.
+        
+        Args:
+            strict_mode: If True, adds strict formatting rules for smaller models.
+        """
+        super().__init__()
+        self.strict_mode = strict_mode
+        self.workflow: List[str] = []
+    
+    def set_role(self, role_text: str):
+        """Set the manager's role definition."""
+        self.role_definition = RoleDefinition(role_text)
+        return self
+    
+    def set_workflow(self, worker_order: List[str]):
+        """
+        Set the expected workflow order for workers.
+        
+        Args:
+            worker_order: List of worker names in execution order.
+                          e.g., ["Researcher", "DataExtractor", "Summarizer"]
+        """
+        self.workflow = worker_order
+        return self
+    
+    def add_strict_format_rules(self):
+        """Add strict formatting rules optimized for smaller models."""
+        self.format_instructions.extend([
+            StrictFormatInstruction.json_output_rules(),
+            StrictFormatInstruction.correct_format_example(),
+        ])
+        
+        if self.workflow:
+            self.format_instructions.append(
+                StrictFormatInstruction.delegation_rules(self.workflow)
+            )
+        return self
+    
+    def add_workflow_guidance(self):
+        """Add guidance about the expected workflow."""
+        if self.workflow:
+            workflow_str = " → ".join(self.workflow) + " → final_answer"
+            self.format_instructions.append(FormatInstruction(
+                f"WORKFLOW ORDER:\n"
+                f"Always follow this order: {workflow_str}\n"
+                f"Complete each step before moving to the next."
+            ))
+        return self
+    
+    def add_delegation_example(self, 
+                               context: str, 
+                               thought: str, 
+                               worker_name: str, 
+                               task: str):
+        """Add a single-turn delegation example."""
+        self.examples.append(DelegationExample(
+            context=context,
+            thought=thought,
+            worker_name=worker_name,
+            task=task
+        ))
+        return self
+    
+    def add_final_answer_example(self, observation: str, thought: str, answer: str):
+        """Add an example showing how to provide the final answer."""
+        self.examples.append(DelegationExample.final_answer_example(
+            observation=observation,
+            thought=thought,
+            answer=answer
+        ))
+        return self
+    
+    def add_workflow_examples(self, user_request: str, workflow_steps: List[Dict[str, str]]):
+        """
+        Add examples for each step of a workflow.
+        
+        Args:
+            user_request: The initial user request
+            workflow_steps: List of dicts with keys:
+                - thought: The reasoning
+                - worker: Worker name (or None for final_answer)
+                - task: The task or answer
+                - observation: (optional) The observation that triggered this step
+        """
+        for i, step in enumerate(workflow_steps):
+            if i == 0:
+                # First step - triggered by user request
+                context = f"User Request: {user_request}"
+            else:
+                # Subsequent steps - triggered by observation
+                context = f"Tool Observation: {step.get('observation', 'Result received.')}"
+            
+            if step.get('worker'):
+                self.examples.append(DelegationExample(
+                    context=context,
+                    thought=step['thought'],
+                    worker_name=step['worker'],
+                    task=step['task']
+                ))
+            else:
+                # Final answer
+                self.examples.append(DelegationExample(
+                    context=context,
+                    thought=step['thought'],
+                    worker_name="",
+                    task=step['task'],
+                    is_final_answer=True
+                ))
+        return self
+    
+    def build_system_prompt_string(self) -> str:
+        """Build the prompt, adding strict rules if enabled."""
+        # Add strict format rules if not already present and strict_mode is on
+        if self.strict_mode:
+            has_strict_rules = any(
+                isinstance(f, StrictFormatInstruction) 
+                for f in self.format_instructions
+            )
+            if not has_strict_rules:
+                self.add_strict_format_rules()
+                self.add_workflow_guidance()
+        
+        return super().build_system_prompt_string()
 
 # --- Standalone Demonstration ---
 if __name__ == "__main__":
