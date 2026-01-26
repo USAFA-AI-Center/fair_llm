@@ -140,6 +140,17 @@ _LAZY_LOAD_MAP = {
     "TextParser": "fairlib.modules.perception.text_parser",
     "EchoPreprocessor": "fairlib.modules.perception.echo_preprocessor",
     "BasicSecurityManager": "fairlib.modules.security.basic_security_manager",
+
+    # MCP (Model Context Protocol) Components
+    "MCPClient": "fairlib.modules.mcp.client.mcp_client",
+    "MCPToolAdapter": "fairlib.modules.mcp.client.mcp_tool_adapter",
+    "MCPToolRegistry": "fairlib.modules.mcp.client.mcp_tool_registry",
+    "MCPServer": "fairlib.modules.mcp.server.mcp_server",
+    "CompositeToolRegistry": "fairlib.modules.action.tools.composite_registry",
+
+    # MCP Configuration Schemas
+    "MCPServerConfig": "fairlib.core.config_schemas",
+    "MCPSettings": "fairlib.core.config_schemas",
 }
 
 # The public API exposed by this module. This list is used by features like
@@ -231,6 +242,16 @@ if TYPE_CHECKING:
     from fairlib.modules.perception.text_parser import TextParser
     from fairlib.modules.perception.echo_preprocessor import EchoPreprocessor
     from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+
+    # MCP (Model Context Protocol) Components
+    from fairlib.modules.mcp.client.mcp_client import MCPClient
+    from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter
+    from fairlib.modules.mcp.client.mcp_tool_registry import MCPToolRegistry
+    from fairlib.modules.mcp.server.mcp_server import MCPServer
+    from fairlib.modules.action.tools.composite_registry import CompositeToolRegistry
+
+    # MCP Configuration Schemas
+    from fairlib.core.config_schemas import MCPServerConfig, MCPSettings
 
 # --- Runtime Lazy Loading Mechanism ---
 

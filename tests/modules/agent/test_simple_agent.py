@@ -33,7 +33,7 @@ def test_agent_reaches_final_answer_pytest(mock_components):
         tool_executor=mock_components["tool_executor"],
         memory=mock_components["memory"]
     )
-    
+
     # Configure the mock planner's async method to call 'search' tool and return finalanswer of weather. note: this loads two calls to aplan
     mock_components["planner"].aplan = AsyncMock(
         side_effect=[
@@ -41,14 +41,15 @@ def test_agent_reaches_final_answer_pytest(mock_components):
             FinalAnswer(text="It is sunny.")
         ]
     )
-    #Observation message is returned by tool executor
-    mock_components["tool_executor"].execute.return_value = "Observation: sunny"
+    # Observation message is returned by tool executor
+    # SimpleAgent uses aexecute when available (for MCP tool support)
+    mock_components["tool_executor"].aexecute = AsyncMock(return_value="Observation: sunny")
     mock_components["memory"].get_history.return_value = []
-    
+
     # Act
     result = asyncio.run(agent.arun("What's the weather?"))
 
     # Assert
     assert result == "It is sunny."
     mock_components["planner"].aplan.assert_awaited()
-    mock_components["tool_executor"].execute.assert_called_once_with("search", "weather")
+    mock_components["tool_executor"].aexecute.assert_awaited_once_with("search", "weather")
