@@ -96,6 +96,7 @@ class MCPToolAdapter(AbstractTool):
                 loop = asyncio.get_running_loop()
                 # We're in an async context - schedule on the running loop
                 # Use run_coroutine_threadsafe to safely run from sync context
+                # TODO:: potential deadlock risk
                 future = asyncio.run_coroutine_threadsafe(
                     self._client.call_tool(self._mcp_tool_name, arguments),
                     loop

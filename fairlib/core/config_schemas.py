@@ -195,7 +195,7 @@ class LLMSettings(BaseModel):
 
 
 # ===============================
-# MCP (Model Context Protocol) Configuration
+# MCP Configuration
 # ===============================
 
 class MCPServerConfig(BaseModel):
