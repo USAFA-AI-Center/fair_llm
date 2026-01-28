@@ -1,4 +1,5 @@
 # fairlib/modules/mcp/server/mcp_server.py
+# TODO:: extend too suport more than just tools. prompts, resources, etc.
 """
 MCP Server that exposes fair_llm tools to external MCP clients.
 
