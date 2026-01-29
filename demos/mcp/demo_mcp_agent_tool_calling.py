@@ -237,7 +237,7 @@ async def main():
 
     # Interactive mode
     print("\n" + "=" * 70)
-    print("Interactive Mode - Type your queries (or 'exit' to quit)")
+    print("Interactive Mode - Type your queries (or 'q' to quit)")
     print("=" * 70)
 
     while True:

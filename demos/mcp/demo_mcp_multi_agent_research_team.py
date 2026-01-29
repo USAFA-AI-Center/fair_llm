@@ -5,7 +5,7 @@
 ================================================================================
 
 This demo showcases the power of combining MCP (Model Context Protocol) with
-hierarchical multi-agent collaboration to create a sophisticated research team.
+hierarchical multi-agent collaboration to create a research team.
 
 HIGHLIGHTS:
 ===========
@@ -28,15 +28,13 @@ THE RESEARCH TEAM:
    - Can also use local filesystem tools for context
    - Returns relevant findings to the manager
 
-3. DATA EXTRACTOR AGENT
-   - Specializes in extracting structured data from web sources
-   - Uses WebDataExtractor to pull data from URLs, APIs, tables
-   - Can also use MCP filesystem tools to read local documents
-
-4. SUMMARIZER AGENT
+3. SUMMARIZER AGENT
    - Specializes in condensing and synthesizing information
    - Takes raw data/findings and produces clear summaries
    - Uses MCP filesystem tools to save reports if needed
+
+NOTE: Brave Search MCP returns text results that can be directly injected into
+LLM context, so no separate data extraction agent is needed.
 
 THE MCP ADVANTAGE:
 ==================
@@ -69,24 +67,24 @@ ARCHITECTURE:
                     |  Manager Agent   |
                     +--------+---------+
                              |
-           +-----------------+-----------------+
-           |                 |                 |
-    +------v------+   +------v------+   +------v------+
-    |  Researcher |   |DataExtractor|   | Summarizer  |
-    +------+------+   +------+------+   +------+------+
-           |                 |                 |
-    +------v------+   +------v------+   +------v------+
-    | Brave Search|   |  Filesystem |   |  Filesystem |
-    |   (SSE)     |   |   (stdio)   |   |   (stdio)   |
-    +-------------+   +-------------+   +-------------+
-         ^                  ^
-         |                  |
-    Remote Server      Local Server
-    (Docker)           (Python)
+                 +-----------+-----------+
+                 |                       |
+          +------v------+         +------v------+
+          |  Researcher |         | Summarizer  |
+          +------+------+         +------+------+
+                 |                       |
+          +------v------+         +------v------+
+          | Brave Search|         |  Filesystem |
+          |   (SSE)     |         |   (stdio)   |
+          +-------------+         +-------------+
+               ^                        ^
+               |                        |
+          Remote Server            Local Server
+          (Docker)                 (Python)
 
 EXAMPLE QUERY:
-"Research the current state of electric vehicle adoption in Europe,
- extract the latest market share data, and provide a summary with key insights."
+"Research the latest developments in AI agents and provide a summary
+ with key insights and trends."
 """
 import asyncio
 import os
@@ -98,7 +96,6 @@ from fairlib import (
     HuggingFaceAdapter,
     ToolRegistry,
     WebSearcherTool,
-    WebDataExtractor,
     ToolExecutor,
     WorkingMemory,
     SimpleReActPlanner,
@@ -379,20 +376,7 @@ async def main():
     )
     print("  - Researcher agent ready" + (" (with Brave Search SSE)" if has_brave_search else ""))
 
-    # 3b. DATA EXTRACTOR AGENT - Structured data extraction (filesystem only)
-    data_extractor = create_worker_agent(
-        llm,
-        [WebDataExtractor(llm)],
-        role_description=(
-            "A data extraction specialist that pulls structured data from web sources, "
-            "APIs, tables, and documents. Use this agent when you need to extract "
-            "specific data points, statistics, or tabular information from URLs or files."
-        ),
-        use_mcp_registry=fs_registry  # Uses filesystem for local data files
-    )
-    print("  - Data Extractor agent ready")
-
-    # 3c. SUMMARIZER AGENT - Synthesis and summarization (filesystem only)
+    # 3b. SUMMARIZER AGENT - Synthesis and summarization (filesystem only)
     # The summarizer doesn't need special tools - it uses the LLM's natural ability
     # to synthesize information. But we give it MCP access to save reports.
     summarizer = create_worker_agent(
@@ -410,7 +394,6 @@ async def main():
     # --- Step 4: Create the Manager Agent ---
     workers = {
         "Researcher": researcher,
-        "DataExtractor": data_extractor,
         "Summarizer": summarizer
     }
 
@@ -438,12 +421,11 @@ async def main():
     print("\nThe team consists of:")
     print("  - Manager: Coordinates the research effort")
     print("  - Researcher: Searches the web via Brave Search MCP (SSE)")
-    print("  - DataExtractor: Extracts structured data from sources")
     print("  - Summarizer: Synthesizes findings into reports")
     print("\nExample queries:")
     print('  - "Research the latest trends in AI and summarize the key developments"')
-    print('  - "Find data on global renewable energy adoption and extract key statistics"')
-    print('  - "What are the top programming languages in 2025? Get data and summarize."')
+    print('  - "What is the Model Context Protocol? Summarize its key features."')
+    print('  - "What are the top programming languages in 2025? Summarize the trends."')
     print("\nType 'exit' to quit.\n")
 
     while True:
