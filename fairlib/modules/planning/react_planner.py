@@ -56,6 +56,58 @@ from fairlib.core.prompts import (
 logger = logging.getLogger(__name__)
 
 
+# --- Helper functions for mandatory format instructions ---
+
+def _get_mandatory_json_format_instructions() -> List[FormatInstruction]:
+    """
+    Returns the MANDATORY format instructions for the JSON-based ReActPlanner.
+
+    These instructions are tightly coupled with the _parse_json_response() parser
+    and MUST be included in every prompt, regardless of user customization.
+    """
+    return [
+        FormatInstruction(
+            "# --- RESPONSE FORMAT (MANDATORY JSON) ---\n"
+            "Your entire response MUST be a single, valid JSON object.\n"
+            "This JSON object MUST have exactly two top-level keys: 'thought' and 'action'.\n\n"
+            "1.  `thought`: A string explaining your reasoning for the current step.\n"
+            "2.  `action`: An object containing the tool you will use, with two keys:\n"
+            "    -   `tool_name`: The string name of the tool to use (e.g., 'safe_calculator' or 'final_answer').\n"
+            "    -   `tool_input`: The string input for that tool."
+        ),
+        FormatInstruction(
+            "# --- JSON RULES ---\n"
+            "- ALWAYS use double quotes for all keys and string values.\n"
+            "- Do NOT include any text or markdown formatting (like ```json) outside of the main JSON object."
+        ),
+        FormatInstruction(
+            "# --- ABSOLUTE RULE ---\n"
+            "Under NO circumstances should you ever respond with anything other than the JSON object described above. Your adherence to this format is non-negotiable."
+        )
+    ]
+
+
+def _get_mandatory_simple_kv_format_instructions() -> List[FormatInstruction]:
+    """
+    Returns the MANDATORY format instructions for the SimpleReActPlanner.
+
+    These instructions are tightly coupled with the _parse_simplified_response() parser
+    and MUST be included in every prompt, regardless of user customization.
+    """
+    return [
+        FormatInstruction(
+            "# --- YOUR RESPONSE FORMAT (MANDATORY) ---\n"
+            "On every turn, you MUST provide your reasoning in a 'Thought' and your action in an 'Action' block.\n"
+            "Your response must use this exact key-value format:\n\n"
+            "Thought: [Your analysis and step-by-step reasoning for what to do next.]\n"
+            "Action:\n"
+            "tool_name: [The name of the ONE tool to use, or 'final_answer']\n"
+            "tool_input: [The input for that tool, or the complete final answer for the user.]\n\n"
+            "==> IMPORTANT: Your response MUST end immediately after the 'tool_input:' line."
+        )
+    ]
+
+
 # --- Helper functions to create default prompt builders ---
 
 def _create_default_json_builder() -> PromptBuilder:
@@ -245,23 +297,66 @@ class ReActPlanner(AbstractPlanner):
     """
     The standard ReAct planner, designed for powerful, JSON-compliant models.
     It uses the native chat format to communicate with the LLM.
+
+    Note: If you provide a custom prompt_builder, the mandatory JSON format
+    instructions will be automatically merged to ensure parser compatibility.
+    You can customize the role_definition and examples without breaking parsing.
     """
-    def __init__(self, llm: AbstractChatModel, 
-                 tool_registry: AbstractToolRegistry, 
+    def __init__(self, llm: AbstractChatModel,
+                 tool_registry: AbstractToolRegistry,
                  prompt_builder: PromptBuilder = None):
-        
-        """Initializes the ReActPlanner."""
+
+        """
+        Initializes the ReActPlanner.
+
+        Args:
+            llm: The language model to use for planning.
+            tool_registry: Registry of available tools.
+            prompt_builder: Optional custom prompt builder. If provided, mandatory
+                           format instructions will be automatically merged.
+                           You can safely customize role_definition and examples.
+        """
         self.llm = llm
         self.tool_registry = tool_registry
-        self.prompt_builder = prompt_builder or _create_default_json_builder()
+        # Store user's builder (or None) - we'll merge mandatory instructions at build time
+        self._user_prompt_builder = prompt_builder
+        self._default_builder = _create_default_json_builder()
+
+    @property
+    def prompt_builder(self) -> PromptBuilder:
+        """
+        Returns the prompt builder for customization.
+
+        This property ensures backward compatibility - users can access and modify
+        the prompt_builder after planner creation. Mandatory format instructions
+        will still be merged at build time.
+        """
+        if self._user_prompt_builder is not None:
+            return self._user_prompt_builder
+        return self._default_builder
+
+    @prompt_builder.setter
+    def prompt_builder(self, value: PromptBuilder):
+        """Allows setting a custom prompt builder after initialization."""
+        self._user_prompt_builder = value
 
     def _prepare_and_build_messages(self, history: List[Message], user_input: str) -> List[Message]:
         """
-        A helper method to contain the logic for preparing and building the
-        list of messages for the LLM. This avoids code duplication between
-        plan and aplan.
+        Prepares and builds the message list for the LLM.
+
+        IMPORTANT: Mandatory format instructions are always included to ensure
+        parser compatibility, regardless of whether a custom prompt_builder was provided.
         """
-        local_builder = self.prompt_builder.clone()
+        # Start with the user's builder or the default
+        if self._user_prompt_builder is not None:
+            local_builder = self._user_prompt_builder.clone()
+            # ALWAYS inject mandatory format instructions at the beginning
+            # This ensures the parser can understand the LLM's response
+            mandatory_instructions = _get_mandatory_json_format_instructions()
+            local_builder.format_instructions = mandatory_instructions + local_builder.format_instructions
+        else:
+            local_builder = self._default_builder.clone()
+
         local_builder.add_tool_registry(self.tool_registry)
         local_builder.tool_instructions.append(
             ToolInstruction("final_answer", "Use this tool to provide the final answer when the task is complete.")
@@ -339,22 +434,69 @@ class ReActPlanner(AbstractPlanner):
 
 
 class SimpleReActPlanner(AbstractPlanner):
-    """A simplified ReAct planner for smaller models, using the native chat format."""
-    def __init__(self, llm: AbstractChatModel, 
-                 tool_registry: AbstractToolRegistry, 
+    """
+    A simplified ReAct planner for smaller models, using key-value format.
+
+    Note: If you provide a custom prompt_builder, the mandatory key-value format
+    instructions will be automatically merged to ensure parser compatibility.
+    You can customize the role_definition and examples without breaking parsing.
+    """
+    def __init__(self, llm: AbstractChatModel,
+                 tool_registry: AbstractToolRegistry,
                  prompt_builder: PromptBuilder = None):
-        
-        """Initializes the SimpleReActPlanner."""
+
+        """
+        Initializes the SimpleReActPlanner.
+
+        Args:
+            llm: The language model to use for planning.
+            tool_registry: Registry of available tools.
+            prompt_builder: Optional custom prompt builder. If provided, mandatory
+                           format instructions will be automatically merged.
+                           You can safely customize role_definition and examples.
+        """
         self.llm = llm
         self.tool_registry = tool_registry
-        self.prompt_builder = prompt_builder or _create_default_simple_kv_builder()
+        # Store user's builder (or None) - we'll merge mandatory instructions at build time
+        self._user_prompt_builder = prompt_builder
+        self._default_builder = _create_default_simple_kv_builder()
 
-    def _prepare_and_build_messages(self, history: List[Message], 
+    @property
+    def prompt_builder(self) -> PromptBuilder:
+        """
+        Returns the prompt builder for customization.
+
+        This property ensures backward compatibility - users can access and modify
+        the prompt_builder after planner creation. Mandatory format instructions
+        will still be merged at build time.
+        """
+        if self._user_prompt_builder is not None:
+            return self._user_prompt_builder
+        return self._default_builder
+
+    @prompt_builder.setter
+    def prompt_builder(self, value: PromptBuilder):
+        """Allows setting a custom prompt builder after initialization."""
+        self._user_prompt_builder = value
+
+    def _prepare_and_build_messages(self, history: List[Message],
                                     user_input: str) -> List[Message]:
         """
-        A helper method to prepare and build messages for the SimpleReActPlanner.
+        Prepares and builds the message list for the LLM.
+
+        IMPORTANT: Mandatory format instructions are always included to ensure
+        parser compatibility, regardless of whether a custom prompt_builder was provided.
         """
-        local_builder = self.prompt_builder.clone()
+        # Start with the user's builder or the default
+        if self._user_prompt_builder is not None:
+            local_builder = self._user_prompt_builder.clone()
+            # ALWAYS inject mandatory format instructions at the beginning
+            # This ensures the parser can understand the LLM's response
+            mandatory_instructions = _get_mandatory_simple_kv_format_instructions()
+            local_builder.format_instructions = mandatory_instructions + local_builder.format_instructions
+        else:
+            local_builder = self._default_builder.clone()
+
         local_builder.add_tool_registry(self.tool_registry)
         local_builder.tool_instructions.append(
             ToolInstruction("final_answer", "Use this to provide the final answer when all steps are complete.")
