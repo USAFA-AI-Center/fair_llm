@@ -109,7 +109,7 @@ from fairlib import (
 )
 
 from fairlib.modules.mcp import create_mcp_enhanced_registry
-from fairlib.core.prompts import PromptBuilder, RoleDefinition, FormatInstruction, Example
+from fairlib.core.prompts import PromptBuilder, RoleDefinition, Example
 
 # Default Brave Search SSE URL (can be overridden via environment variable)
 DEFAULT_BRAVE_SSE_URL = "http://localhost:8080/sse"
@@ -117,10 +117,11 @@ DEFAULT_BRAVE_SSE_URL = "http://localhost:8080/sse"
 
 def create_mcp_tool_prompt_builder():
     """
-    Create a prompt builder optimized for MCP tool calling with smaller models.
+    Create a prompt builder for agents that use MCP tools.
 
-    This prompt builder provides clearer instructions and examples that help
-    models like Dolphin-3B properly format tool calls with JSON input.
+    MCP tools work exactly like any other tool - the agent just provides
+    a simple string as tool_input, and the MCPToolAdapter handles converting
+    it to whatever format the MCP server expects.
     """
     builder = PromptBuilder()
 
@@ -130,16 +131,9 @@ def create_mcp_tool_prompt_builder():
         "Always call a tool when you need information you don't have."
     )
 
-    builder.format_instructions.append(FormatInstruction(
-        "# RESPONSE FORMAT (MANDATORY)\n"
-        "You MUST respond with this exact format:\n\n"
-        "Thought: [Your reasoning about what tool to use]\n"
-        "Action:\n"
-        "tool_name: [exact tool name from the available tools list]\n"
-        "tool_input: [JSON input for the tool, e.g., {\"query\": \"search terms\"}]\n\n"
-        "IMPORTANT: For search tools, tool_input MUST be JSON with a \"query\" key.\n"
-        "When you have enough information, use tool_name: final_answer"
-    ))
+    # Note: We do NOT add custom format instructions.
+    # The SimpleReActPlanner automatically merges mandatory format instructions.
+    # MCP tools use simple string inputs, just like any other tool.
 
     builder.examples.append(Example(
         "# Example - Web Search:\n"
@@ -148,7 +142,7 @@ def create_mcp_tool_prompt_builder():
         "Thought: I need to search the web to find information about quantum computing.\n"
         "Action:\n"
         "tool_name: brave_brave-search_brave_web_search\n"
-        'tool_input: {"query": "what is quantum computing"}\n'
+        "tool_input: what is quantum computing\n"
     ))
 
     builder.examples.append(Example(
@@ -158,7 +152,7 @@ def create_mcp_tool_prompt_builder():
         "Thought: I need to read the README.md file to see its contents.\n"
         "Action:\n"
         "tool_name: fs_filesystem_read_file\n"
-        'tool_input: {"path": "README.md"}\n'
+        "tool_input: README.md\n"
     ))
 
     return builder

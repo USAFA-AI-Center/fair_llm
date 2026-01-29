@@ -44,10 +44,6 @@ PREREQUISITES:
 2. Start Brave Search MCP server:
    docker run -d -p 8080:8080 -e BRAVE_API_KEY="YOUR_KEY" \\
      --name brave-search-mcp shoofio/brave-search-mcp-sse:latest
-
-USAGE:
-======
-    python demos/mcp/demo_mcp_agent_tool_calling.py
 """
 import asyncio
 import os
@@ -55,25 +51,26 @@ import sys
 
 from fairlib import (
     HuggingFaceAdapter,
-    ToolRegistry,
     ToolExecutor,
     WorkingMemory,
     SimpleReActPlanner,
     SimpleAgent,
     MCPServerConfig,
 )
-from fairlib.core.prompts import PromptBuilder, RoleDefinition, FormatInstruction, Example
+from fairlib.core.prompts import PromptBuilder, RoleDefinition, Example
 
 # Default Brave Search SSE URL
 DEFAULT_BRAVE_SSE_URL = "http://localhost:8080/sse"
 
 
-def create_mcp_optimized_prompt_builder():
+def create_research_agent_prompt_builder():
     """
-    Create a prompt builder optimized for MCP tool calling.
+    Create a prompt builder for a research agent.
 
-    This helps smaller models (like Dolphin-3B) properly format tool calls
-    with JSON input for MCP tools.
+    This uses the STANDARD tool_input format (simple strings).
+    MCP tools look exactly the same as any other tool to the agent -
+    the MCPToolAdapter handles converting simple strings to the
+    JSON format that MCP servers expect.
     """
     builder = PromptBuilder()
 
@@ -83,19 +80,9 @@ def create_mcp_optimized_prompt_builder():
         "Always call a search tool when you need information from the web."
     )
 
-    builder.format_instructions.append(FormatInstruction(
-        "# RESPONSE FORMAT (MANDATORY)\n"
-        "You MUST respond with this exact format:\n\n"
-        "Thought: [Your reasoning about what tool to use]\n"
-        "Action:\n"
-        "tool_name: [exact tool name from the available tools list]\n"
-        "tool_input: [JSON input for the tool]\n\n"
-        "For web search: tool_input must be JSON like {\"query\": \"your search terms\"}\n"
-        "For file read: tool_input must be JSON like {\"path\": \"filename.txt\"}\n\n"
-        "When you have enough information to answer, use:\n"
-        "tool_name: final_answer\n"
-        "tool_input: [your complete answer to the user]"
-    ))
+    # Note: We do NOT add special format instructions here.
+    # The SimpleReActPlanner will automatically merge its mandatory
+    # format instructions, which use simple string tool_input.
 
     builder.examples.append(Example(
         "# Example - Web Search:\n"
@@ -104,7 +91,17 @@ def create_mcp_optimized_prompt_builder():
         "Thought: I need to search the web to find the latest AI trends.\n"
         "Action:\n"
         "tool_name: brave_brave-search_brave_web_search\n"
-        'tool_input: {"query": "latest AI trends 2025"}\n'
+        "tool_input: latest AI trends 2025\n"
+    ))
+
+    builder.examples.append(Example(
+        "# Example - Reading a file:\n"
+        "user: What's in the README file?\n"
+        "assistant: "
+        "Thought: I need to read the README file to see its contents.\n"
+        "Action:\n"
+        "tool_name: fs_filesystem_read_file\n"
+        "tool_input: README.md\n"
     ))
 
     return builder
@@ -182,7 +179,7 @@ async def run_agent_demo(llm, registry, query: str):
     print("-" * 60)
 
     # Create agent with MCP-optimized prompting
-    prompt_builder = create_mcp_optimized_prompt_builder()
+    prompt_builder = create_research_agent_prompt_builder()
     planner = SimpleReActPlanner(llm, registry, prompt_builder=prompt_builder)
     executor = ToolExecutor(registry)
     memory = WorkingMemory()
