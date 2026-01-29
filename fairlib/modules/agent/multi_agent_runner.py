@@ -67,10 +67,15 @@ def _get_mandatory_manager_format_instructions() -> List[FormatInstruction]:
             "# --- RESPONSE FORMAT (MANDATORY) ---\n"
             "Your response MUST contain EXACTLY ONE 'Thought' and ONE 'Action' block.\n"
             "The Action MUST be a single JSON object with 'tool_name' and 'tool_input'.\n\n"
+            "Thought: [Your reasoning about what to do next]\n"
+            "Action: {\"tool_name\": \"...\", \"tool_input\": ...}\n\n"
             "To delegate a task to a worker:\n"
             "Action: {\"tool_name\": \"delegate\", \"tool_input\": {\"worker_name\": \"WorkerName\", \"task\": \"The task description\"}}\n\n"
             "To provide a final answer:\n"
-            "Action: {\"tool_name\": \"final_answer\", \"tool_input\": \"Your complete answer here\"}"
+            "Action: {\"tool_name\": \"final_answer\", \"tool_input\": \"Your complete answer here\"}\n\n"
+            "==> CRITICAL: Your response MUST end immediately after your Action JSON. "
+            "Do NOT continue with more Thoughts or Actions. Do NOT simulate tool observations. "
+            "Output exactly ONE Thought and ONE Action, then STOP."
         ),
         FormatInstruction(
             "# --- YOUR DECISION PROCESS ---\n"
@@ -79,7 +84,8 @@ def _get_mandatory_manager_format_instructions() -> List[FormatInstruction]:
             "2. Look at the MOST RECENT message in the history. It will be a 'Tool Observation' from a worker if you have delegated a task.\n"
             "3. **Decide:** Based on the observation and the overall goal, what is the very next logical step?\n"
             "   - If you need more information to meet the goal, delegate the next sub-task to the correct worker.\n"
-            "   - If the observation gives you all the information needed to complete the goal, use the 'final_answer' tool to provide the complete, synthesized answer."
+            "   - If the observation gives you all the information needed to complete the goal, use the 'final_answer' tool to provide the complete, synthesized answer.\n"
+            "4. Output your Thought and Action, then STOP. Wait for the next turn."
         )
     ]
 

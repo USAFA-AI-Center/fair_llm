@@ -325,26 +325,15 @@ async def main():
     project_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     fs_registry, brave_registry = await setup_all_mcp_registries(project_dir)
 
-    # Combine registries for agents that need both
-    combined_registry = None
-    if fs_registry and brave_registry:
-        from fairlib.modules.action.tools.composite_registry import CompositeToolRegistry
-        combined_registry = CompositeToolRegistry([brave_registry, fs_registry])
-    elif brave_registry:
-        combined_registry = brave_registry
-    elif fs_registry:
-        combined_registry = fs_registry
-
     # --- Step 3: Create the Research Team ---
     print("\nBuilding the research team...")
 
-    # 3a. RESEARCHER AGENT - Web search specialist (uses Brave Search SSE)
-    # The Researcher primarily uses Brave Search for web queries
-    # Falls back to Google CSE if Brave Search is unavailable
-    researcher_tools = []
-
     # Check if we have Brave Search available via MCP
     has_brave_search = brave_registry is not None
+
+    # 3a. RESEARCHER AGENT - Web search specialist (uses Brave Search SSE ONLY)
+    # Give Researcher ONLY web search tools to avoid confusion with filesystem
+    researcher_tools = []
 
     # Fallback to Google CSE if no Brave Search
     if not has_brave_search:
@@ -363,31 +352,31 @@ async def main():
             }
             researcher_tools.append(WebSearcherTool(config=web_search_config))
 
-    # Researcher gets Brave Search (SSE) + filesystem (stdio) for hybrid access
+    # Researcher gets ONLY Brave Search (SSE) - no filesystem to avoid tool confusion
     researcher = create_worker_agent(
         llm,
         researcher_tools,
         role_description=(
-            "A research specialist that searches the web for current information, "
-            "news, statistics, and facts. Use the brave_web_search or brave_local_search "
-            "tools to find real-time data. Can also read local files for context."
+            "A web research specialist. Your ONLY job is to search the web for information. "
+            "You have access to web search tools. Use them to find current information, "
+            "news, statistics, and facts. Return the search results you find."
         ),
-        use_mcp_registry=combined_registry
+        use_mcp_registry=brave_registry  # ONLY web search, no filesystem
     )
     print("  - Researcher agent ready" + (" (with Brave Search SSE)" if has_brave_search else ""))
 
-    # 3b. SUMMARIZER AGENT - Synthesis and summarization (filesystem only)
-    # The summarizer doesn't need special tools - it uses the LLM's natural ability
-    # to synthesize information. But we give it MCP access to save reports.
+    # 3b. SUMMARIZER AGENT - Synthesis and summarization (no tools needed)
+    # The summarizer uses the LLM's natural ability to synthesize information.
+    # It receives text from the Researcher and produces summaries.
     summarizer = create_worker_agent(
         llm,
-        [],  # No special tools needed - relies on LLM capabilities
+        [],  # No tools needed - relies on LLM capabilities
         role_description=(
-            "A summarization specialist that takes raw research findings and data, "
-            "then produces clear, concise summaries with key insights and conclusions. "
-            "Use this agent when you need to synthesize information into a final report."
+            "A summarization specialist. You have NO tools available. "
+            "Your job is simple: read the task given to you and write a clear summary. "
+            "Do NOT try to use any tools. Just write your summary directly as the final answer."
         ),
-        use_mcp_registry=fs_registry  # Uses filesystem to save summaries
+        use_mcp_registry=None  # No tools needed for summarization
     )
     print("  - Summarizer agent ready")
 
@@ -483,27 +472,19 @@ async def demo_preset_query():
     project_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     fs_registry, brave_registry = await setup_all_mcp_registries(project_dir)
 
-    # Combine for Researcher (needs both search and filesystem)
-    combined_registry = None
-    if fs_registry and brave_registry:
-        from fairlib.modules.action.tools.composite_registry import CompositeToolRegistry
-        combined_registry = CompositeToolRegistry([brave_registry, fs_registry])
-    elif brave_registry:
-        combined_registry = brave_registry
-    elif fs_registry:
-        combined_registry = fs_registry
-
     # Create minimal team for demo
+    # Researcher gets ONLY Brave Search - no filesystem to avoid tool confusion
     researcher = create_worker_agent(
         llm, [],
-        "Research agent with Brave Search (SSE) and filesystem access",
-        use_mcp_registry=combined_registry
+        "A web research specialist. Search the web for information and return results.",
+        use_mcp_registry=brave_registry  # ONLY web search
     )
 
+    # Summarizer doesn't need tools - just synthesizes information passed to it
     summarizer = create_worker_agent(
         llm, [],
-        "Summarization agent for synthesizing information",
-        use_mcp_registry=fs_registry
+        "A summarization specialist. You have NO tools. Just write a summary directly as your final answer.",
+        use_mcp_registry=None  # No tools needed
     )
 
     workers = {"Researcher": researcher, "Summarizer": summarizer}
