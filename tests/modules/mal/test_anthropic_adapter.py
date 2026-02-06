@@ -3,11 +3,17 @@
 """
 Unit tests for the Anthropic adapter.
 All tests mock the Anthropic client — no real API calls needed.
+Requires the 'anthropic' package to be installed (optional dependency).
 """
 
 import pytest
 import asyncio
 from unittest.mock import MagicMock, AsyncMock, patch
+
+# Skip the entire module if the anthropic SDK is not installed.
+# The adapter guards this with try/except ImportError, so Anthropic and
+# AsyncAnthropic won't exist as module-level names to patch against.
+pytest.importorskip("anthropic", reason="anthropic SDK not installed")
 
 from fairlib.core.message import Message
 
