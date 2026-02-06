@@ -1,6 +1,6 @@
 # core/config_schemas.py
 from pydantic import BaseModel, Field
-from typing import Optional, Dict, List
+from typing import Optional, Dict, List, Literal
 
 """
 This module defines the canonical Pydantic schemas for the application's configuration.
@@ -186,12 +186,70 @@ class LLMSettings(BaseModel):
     """Schema for LLM-specific settings."""
     max_retries: int = Field(default=3, ge=0)
     """Maximum retry attempts for LLM calls"""
-    
+
     timeout: int = Field(default=120, ge=10)
     """Timeout in seconds for LLM calls"""
-    
+
     streaming_enabled: bool = True
     """Enable streaming responses where supported"""
+
+
+# ===============================
+# MCP Configuration
+# ===============================
+
+class MCPServerConfig(BaseModel):
+    """
+    Configuration for a single MCP server connection.
+
+    MCP servers can be connected via stdio (subprocess) or SSE (HTTP) transport.
+    """
+    name: str
+    """Unique identifier for this MCP server."""
+
+    transport: Literal["stdio", "sse"] = "stdio"
+    """Transport type: 'stdio' for subprocess, 'sse' for HTTP SSE."""
+
+    # For stdio transport
+    command: Optional[str] = None
+    """Command to launch the MCP server (e.g., 'npx', 'python')."""
+
+    args: Optional[List[str]] = None
+    """Arguments for the command (e.g., ['-y', '@modelcontextprotocol/server-filesystem'])."""
+
+    env: Optional[Dict[str, str]] = None
+    """Environment variables to pass to the subprocess."""
+
+    # For SSE transport
+    url: Optional[str] = None
+    """URL for SSE transport (e.g., 'http://localhost:8080/sse')."""
+
+    # Common options
+    timeout: int = Field(default=30, ge=1)
+    """Timeout in seconds for MCP operations."""
+
+    enabled: bool = True
+    """Whether this server is enabled."""
+
+
+class MCPSettings(BaseModel):
+    """
+    MCP (Model Context Protocol) configuration.
+
+    MCP allows fair_llm to connect to external tool servers and expose
+    its own tools to MCP clients like Claude Desktop.
+    """
+    enabled: bool = False
+    """Master switch for MCP support."""
+
+    servers: List[MCPServerConfig] = Field(default_factory=list)
+    """List of MCP servers to connect to."""
+
+    tool_prefix: str = "mcp"
+    """Prefix for MCP tool names to avoid conflicts (e.g., 'mcp_filesystem_read')."""
+
+    auto_discover: bool = True
+    """Automatically discover tools from connected servers at startup."""
 
 
 # ===============================
@@ -237,6 +295,9 @@ class AppSettings(BaseModel):
     
     cache: CacheSettings = Field(default_factory=CacheSettings)
     """System-wide cache configuration."""
-    
+
     llm: LLMSettings = Field(default_factory=LLMSettings)
     """LLM-specific settings."""
+
+    mcp: MCPSettings = Field(default_factory=MCPSettings)
+    """MCP (Model Context Protocol) configuration for external tool servers."""

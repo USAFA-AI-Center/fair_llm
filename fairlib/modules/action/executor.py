@@ -78,3 +78,36 @@ class ToolExecutor(AbstractToolExecutor):
 
         # Ensure the final output is always a string.
         return str(result)
+
+    async def aexecute(self, tool_name: str, tool_input: str) -> str:
+        """
+        Asynchronously executes a tool.
+
+        If the tool has an async `ause` method (e.g., MCP tools), it will be used.
+        Otherwise, falls back to the synchronous `use` method.
+
+        Args:
+            tool_name: The name of the tool to execute.
+            tool_input: The input string for the tool.
+
+        Returns:
+            A string representing the result of the tool's execution.
+        """
+        tool = self.tool_registry.get_tool(tool_name)
+        if not tool:
+            return f"Error: Tool '{tool_name}' not found."
+
+        if self.security_manager and not self.security_manager.validate_input(tool_input):
+            return f"Error: Input validation failed for tool '{tool_name}'. Execution halted."
+
+        try:
+            # Check if tool has async method
+            if hasattr(tool, 'ause'):
+                result = await tool.ause(tool_input)
+            else:
+                result = tool.use(tool_input)
+
+        except Exception as e:
+            return f"Error executing tool '{tool_name}': {e}"
+
+        return str(result)

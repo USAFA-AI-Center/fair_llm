@@ -55,30 +55,54 @@ from fairlib.core.prompts import (
 logger = logging.getLogger(__name__)
 
 
-def _create_default_manager_prompt_builder() -> PromptBuilder:
+def _get_mandatory_manager_format_instructions() -> List[FormatInstruction]:
     """
-    Creates a robust, algorithm-driven prompt builder for the ManagerPlanner.
+    Returns the MANDATORY format instructions for the ManagerPlanner.
+
+    These instructions are required for the parser to correctly interpret LLM output.
+    They will be automatically prepended to any user-provided format instructions.
     """
-    builder = PromptBuilder()
-    builder.role_definition = RoleDefinition(
-        "You are a manager agent. Your job is to analyze a user's request and delegate sub-tasks to your team of worker agents until the request is fully answered. You must follow the decision process and format rules perfectly."
-    )
-    builder.format_instructions.extend([
+    return [
         FormatInstruction(
-            "# --- RESPONSE FORMAT ---\n"
+            "# --- RESPONSE FORMAT (MANDATORY) ---\n"
             "Your response MUST contain EXACTLY ONE 'Thought' and ONE 'Action' block.\n"
-            "The Action MUST be a single JSON object with 'tool_name' and 'tool_input'."
+            "The Action MUST be a single JSON object with 'tool_name' and 'tool_input'.\n\n"
+            "Thought: [Your reasoning about what to do next]\n"
+            "Action: {\"tool_name\": \"...\", \"tool_input\": ...}\n\n"
+            "To delegate a task to a worker:\n"
+            "Action: {\"tool_name\": \"delegate\", \"tool_input\": {\"worker_name\": \"WorkerName\", \"task\": \"The task description\"}}\n\n"
+            "To provide a final answer:\n"
+            "Action: {\"tool_name\": \"final_answer\", \"tool_input\": \"Your complete answer here\"}\n\n"
+            "==> CRITICAL: Your response MUST end immediately after your Action JSON. "
+            "Do NOT continue with more Thoughts or Actions. Do NOT simulate tool observations. "
+            "Output exactly ONE Thought and ONE Action, then STOP."
         ),
         FormatInstruction(
             "# --- YOUR DECISION PROCESS ---\n"
             "On every turn, you must follow these steps:\n"
             "1. Look at the original 'User Request' to understand the overall goal.\n"
             "2. Look at the MOST RECENT message in the history. It will be a 'Tool Observation' from a worker if you have delegated a task.\n"
-            "3. **Decide:** Based on the observation and the overall goal, what is the very next logical step? \n"
+            "3. **Decide:** Based on the observation and the overall goal, what is the very next logical step?\n"
             "   - If you need more information to meet the goal, delegate the next sub-task to the correct worker.\n"
-            "   - If the observation gives you all the information needed to complete the goal, use the 'final_answer' tool to provide the complete, synthesized answer."
+            "   - If the observation gives you all the information needed to complete the goal, use the 'final_answer' tool to provide the complete, synthesized answer.\n"
+            "4. Output your Thought and Action, then STOP. Wait for the next turn."
         )
-    ])
+    ]
+
+
+def _create_default_manager_prompt_builder() -> PromptBuilder:
+    """
+    Creates a robust, algorithm-driven prompt builder for the ManagerPlanner.
+
+    Note: The mandatory format instructions are NOT included here because they
+    are automatically merged in ManagerPlanner._prepare_and_build_messages().
+    This allows the default builder to be customized without breaking the parser.
+    """
+    builder = PromptBuilder()
+    builder.role_definition = RoleDefinition(
+        "You are a manager agent. Your job is to analyze a user's request and delegate sub-tasks to your team of worker agents until the request is fully answered. You must follow the decision process and format rules perfectly."
+    )
+    # Note: Mandatory format instructions are merged automatically in aplan()
     builder.examples.append(
         Example(
             "User Request: Find the current price of gold and calculate how much 10 ounces would cost.\n\n"
@@ -99,21 +123,67 @@ class ManagerPlanner(AbstractPlanner):
     """
     A specialized planner for a manager agent that delegates tasks.
     This version uses robust JSON parsing and is truly asynchronous.
+
+    The planner automatically merges mandatory format instructions with any
+    user-provided prompt_builder, ensuring the parser always works correctly.
     """
     def __init__(self, llm: AbstractChatModel,
-                 workers: Dict[str, BaseAgent], 
+                 workers: Dict[str, BaseAgent],
                  prompt_builder: PromptBuilder = None):
         self.llm = llm
         self.workers = workers
-        self.prompt_builder = prompt_builder or _create_default_manager_prompt_builder()
+        # Store user's builder separately to allow merging mandatory instructions
+        self._user_prompt_builder = prompt_builder
+        self._default_builder = _create_default_manager_prompt_builder()
+
+    @property
+    def prompt_builder(self) -> PromptBuilder:
+        """
+        Returns the effective prompt builder (user-provided or default).
+
+        For backward compatibility with code that accesses planner.prompt_builder directly.
+        """
+        if self._user_prompt_builder is not None:
+            return self._user_prompt_builder
+        return self._default_builder
+
+    @prompt_builder.setter
+    def prompt_builder(self, value: PromptBuilder):
+        """
+        Set a custom prompt builder.
+
+        Note: Mandatory format instructions will still be automatically merged.
+        """
+        self._user_prompt_builder = value
+
+    def _prepare_and_build_messages(self, history: List[Message], user_input: str) -> List[Dict[str, str]]:
+        """
+        Prepare the prompt builder and build messages for the LLM.
+
+        This method ensures mandatory format instructions are always included,
+        even when a custom prompt_builder is provided.
+        """
+        if self._user_prompt_builder is not None:
+            # User provided custom builder - merge mandatory instructions
+            local_builder = self._user_prompt_builder.clone()
+            mandatory_instructions = _get_mandatory_manager_format_instructions()
+            # Prepend mandatory instructions to user's instructions
+            local_builder.format_instructions = mandatory_instructions + local_builder.format_instructions
+        else:
+            # Use default builder - also needs mandatory instructions merged
+            local_builder = self._default_builder.clone()
+            mandatory_instructions = _get_mandatory_manager_format_instructions()
+            local_builder.format_instructions = mandatory_instructions + local_builder.format_instructions
+
+        # Add worker information
+        local_builder.add_worker_dict(self.workers)
+        return local_builder.build_message_list(history, user_input)
 
     async def aplan(self, history: List[Message], user_input: str) -> Union[FinalAnswer, Tuple[Thought, Action]]:
         """
         Asynchronously generates the manager's next plan.
         """
-        local_builder = self.prompt_builder.clone()
-        local_builder.add_worker_dict(self.workers)
-        messages = local_builder.build_message_list(history, user_input)
+        messages = self._prepare_and_build_messages(history, user_input)
         
         # Use the proper async LLM call
         response_message = await self.llm.ainvoke(messages)

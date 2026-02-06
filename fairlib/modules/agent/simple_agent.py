@@ -157,7 +157,11 @@ class SimpleAgent(BaseAgent):
                 turn_messages.append(Message(role="assistant", content=assistant_response_content))
 
                 try:
-                    observation_output = self.tool_executor.execute(action.tool_name, action.tool_input)
+                    # Use async execution if available (for MCP tools, etc.)
+                    if hasattr(self.tool_executor, 'aexecute'):
+                        observation_output = await self.tool_executor.aexecute(action.tool_name, action.tool_input)
+                    else:
+                        observation_output = self.tool_executor.execute(action.tool_name, action.tool_input)
                     print(f"Observation: {observation_output}")
                 except Exception as e:
                     observation_output = f"Error: {e}"
