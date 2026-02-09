@@ -144,17 +144,22 @@ class HuggingFaceAdapter(AbstractChatModel):
 
         self.tokenizer = AutoTokenizer.from_pretrained(self.model_name, **loading_args)
 
-        torch_dtype = kwargs.pop("torch_dtype", torch.float16)
+        dtype = kwargs.pop("torch_dtype", kwargs.pop("dtype", torch.float16))
         device_map = kwargs.pop("device_map", "auto")
 
         model_kwargs = {"device_map": device_map, **loading_args}
 
         if quantized:
             model_kwargs["quantization_config"] = BitsAndBytesConfig(
-                load_in_4bit=True, bnb_4bit_compute_dtype=torch_dtype
+                load_in_4bit=True, bnb_4bit_compute_dtype=dtype
             )
         else:
-            model_kwargs["torch_dtype"] = torch_dtype
+            # [v5 CHANGE] In transformers v5, `torch_dtype` was renamed to `dtype`
+            # in from_pretrained(). Using the old name emits a deprecation warning.
+            if TRANSFORMERS_V5:
+                model_kwargs["dtype"] = dtype
+            else:
+                model_kwargs["torch_dtype"] = dtype
 
         # [v5 CHANGE] Auto-enable Scaled Dot-Product Attention (SDPA) on v5.
         # v5 exposes the attn_implementation kwarg on from_pretrained(). Setting
@@ -239,9 +244,22 @@ class HuggingFaceAdapter(AbstractChatModel):
         output is garbled. return_full_text=False works correctly on both v4 and v5.
         """
         prompt_string = self._format_prompt(messages)
-        generation_args = {**self.default_gen_kwargs, **kwargs}
-        generation_args["return_full_text"] = False
-        result = self.generator(prompt_string, **generation_args)
+
+        # [v5 CHANGE] In v5, passing generation kwargs (max_new_tokens, temperature, etc.)
+        # as loose arguments alongside the pipeline's built-in generation_config is
+        # deprecated. We wrap them in a GenerationConfig object instead. We also set
+        # max_length=None to avoid the "both max_new_tokens and max_length set" warning
+        # (the model's default generation_config has max_length=20).
+        # On v4, we pass all generation kwargs directly as before.
+        if TRANSFORMERS_V5:
+            from transformers import GenerationConfig
+            merged_kwargs = {**self.default_gen_kwargs, **kwargs, "max_length": None}
+            gen_config = GenerationConfig(**merged_kwargs)
+            result = self.generator(prompt_string, generation_config=gen_config, return_full_text=False)
+        else:
+            generation_args = {**self.default_gen_kwargs, **kwargs, "return_full_text": False}
+            result = self.generator(prompt_string, **generation_args)
+
         assistant_reply = result[0]['generated_text'].strip()
         return Message(role="assistant", content=assistant_reply)
 

@@ -234,8 +234,16 @@ class TestInvoke:
         mocks["generator"].return_value = [{"generated_text": "reply"}]
         adapter.invoke([Message(role="user", content="hi")], max_new_tokens=512, temperature=0.1)
         _, kwargs = mocks["generator"].call_args
-        assert kwargs["max_new_tokens"] == 512
-        assert kwargs["temperature"] == 0.1
+        # On v5, generation params are wrapped in a GenerationConfig object
+        # rather than passed as loose kwargs to the pipeline.
+        from fairlib.modules.mal.huggingface_adapter import TRANSFORMERS_V5
+        if TRANSFORMERS_V5:
+            gen_config = kwargs["generation_config"]
+            assert gen_config.max_new_tokens == 512
+            assert gen_config.temperature == 0.1
+        else:
+            assert kwargs["max_new_tokens"] == 512
+            assert kwargs["temperature"] == 0.1
 
     def test_ainvoke(self):
         adapter, mocks = _make_adapter()

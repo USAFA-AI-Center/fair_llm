@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 # demo_multi_agent_research_team_showcase.py
 """
 ================================================================================
@@ -7,11 +6,9 @@
 
 PURPOSE:
     This demo is a TEACHING TOOL designed to walk students through every major
-    class available in the FAIR-LLM framework. It builds a fully functional
-    multi-agent research team while explaining each building block along the way.
+    class available in the FAIR-LLM framework.
 
     By the end of this demo, you will understand how to:
-    - Import and use every key class from `fairlib`
     - Build custom prompts with the PromptBuilder system
     - Create specialized worker agents with focused tool sets
     - Orchestrate a hierarchical manager-worker team
@@ -39,9 +36,6 @@ MCP VALUE PROPOSITION:
 
 PREREQUISITES:
 ==============
-    Required:
-        pip install fairlib   (or run from repository root)
-
     Optional (for MCP web search):
         pip install mcp
         docker run -d -p 8080:8080 \\
@@ -67,8 +61,7 @@ from typing import Optional
 # SECTION 1: THE FAIRLIB IMPORT CATALOG
 # ==============================================================================
 # Everything below can be imported directly from `fairlib`. This single import
-# point is powered by lazy-loading (see fairlib/__init__.py), so only the
-# classes you actually USE get loaded into memory.
+# point is powered by lazy-loading (see fairlib/__init__.py)
 #
 # We organize them here by category so you can see the full toolkit at a glance.
 
@@ -155,12 +148,7 @@ from fairlib import SafeCalculatorTool, WebSearcherTool
 #   CompositeToolRegistry - Merges local tools + MCP tools into one registry
 from fairlib import MCPServerConfig, CompositeToolRegistry
 
-# --- 1k. Perception & Security (not used in this demo, listed for reference) ---
-#   TextParser           - Parses and preprocesses text input
-#   EchoPreprocessor     - Passthrough preprocessor (for testing)
-#   BasicSecurityManager - Input validation and safety checks
-
-# --- 1l. Advanced Prompt Components (imported from sub-module) ---
+# --- 1k. Advanced Prompt Components (imported from sub-module) ---
 # These are specialized prompt items for manager agents.
 from fairlib.core.prompts import (
     ManagerPromptBuilder,       # Builder optimized for manager delegation prompts
@@ -229,7 +217,7 @@ def create_worker_agent(
     llm,
     tools,
     role_description: str,
-    use_simple_planner: bool = True,
+    use_simple_planner: bool = False,
     mcp_registry=None,
     max_steps: int = 5,
 ):
@@ -434,11 +422,12 @@ async def build_research_team(llm):
         llm,
         researcher_tools,
         role_description=(
-            "A web research specialist. Your ONLY job is to search the web for "
-            "information. Use your search tools to find current data, news, and facts. "
-            "Return the raw findings you discover."
+            "A web research specialist. Search the web ONCE, then immediately "
+            "return the results as your final answer. Do NOT search multiple times. "
+            "One search is enough — return what you find."
         ),
         mcp_registry=researcher_mcp,
+        max_steps=3,
     )
     researcher.capability = researcher_capability
     print(f"    Researcher agent ready [{search_source}]")
@@ -448,10 +437,12 @@ async def build_research_team(llm):
         llm,
         [SafeCalculatorTool()],
         role_description=(
-            "A mathematical analyst. Your ONLY job is to perform calculations. "
-            "Use the safe_calculator tool to compute results. Return the "
-            "numerical answer with a brief explanation."
+            "A mathematical analyst. You have ONLY one tool: safe_calculator. "
+            "Use it to evaluate math expressions. Do NOT try to use any other tool. "
+            "If given a number to calculate, pass the expression to safe_calculator "
+            "and return the result as your final answer."
         ),
+        max_steps=3,
     )
     analyst.capability = analyst_capability
     print("    Analyst agent ready [SafeCalculatorTool]")
@@ -484,8 +475,10 @@ async def build_research_team(llm):
         "Writer": writer,
     }
 
-    # Option A: Use the ManagerPromptBuilder with strict mode (recommended)
-    manager_builder = ManagerPromptBuilder(strict_mode=True)
+    # We use strict_mode=False so we can add StrictFormatInstruction items
+    # MANUALLY below. With strict_mode=True, the builder adds them automatically
+    # behind the scenes — but we want students to see every class in action.
+    manager_builder = ManagerPromptBuilder(strict_mode=False)
     manager_builder.set_role(
         "You are the manager of a research team. Your job is to break down "
         "complex user requests into sub-tasks and delegate them to the right "
@@ -501,28 +494,64 @@ async def build_research_team(llm):
             EnhancedWorkerInstruction(cap)
         )
 
-    # Add delegation examples so the manager knows the expected pattern
-    manager_builder.add_workflow_examples(
-        user_request="Find the current price of gold and calculate how many ounces I can buy with $10,000",
-        workflow_steps=[
-            {
-                "thought": "I need to find the price of gold first. The Researcher can search for this.",
-                "worker": "Researcher",
-                "task": "Find the current price of one ounce of gold in USD",
-            },
-            {
-                "observation": "Result from Researcher: Gold is currently $2,350 per ounce.",
-                "thought": "Now I need the Analyst to calculate how many ounces $10,000 can buy.",
-                "worker": "Analyst",
-                "task": "Calculate 10000 / 2350",
-            },
-            {
-                "observation": "Result from Analyst: 10000 / 2350 = 4.2553",
-                "thought": "I have all the information. Let me provide the final answer.",
-                "worker": None,
-                "task": "Based on the current price of $2,350/oz, you can buy approximately 4.26 ounces of gold with $10,000.",
-            },
-        ],
+    # --- StrictFormatInstruction ---
+    # These provide explicit DO/DON'T formatting rules that help smaller models
+    # (3B-7B) produce correctly structured output. Each static method returns
+    # a pre-built instruction targeting a specific failure mode.
+    #
+    #   .json_output_rules()        - "Output flat JSON, no code fences"
+    #   .delegation_rules(workers)  - "Only use delegate or final_answer"
+    #   .correct_format_example()   - "Correct vs incorrect format examples"
+
+    manager_builder.format_instructions.append(
+        StrictFormatInstruction.json_output_rules()
+    )
+    manager_builder.format_instructions.append(
+        StrictFormatInstruction.delegation_rules(["Researcher", "Analyst", "Writer"])
+    )
+    manager_builder.format_instructions.append(
+        StrictFormatInstruction.correct_format_example()
+    )
+    # Also add the workflow guidance (normally auto-added by strict_mode)
+    manager_builder.add_workflow_guidance()
+
+    # Add delegation examples using DelegationExample directly.
+    # DelegationExample is a subclass of Example that creates single-turn
+    # few-shot examples showing the manager how to delegate. Each example
+    # shows ONE decision point: a context, a thought, and an action.
+    #
+    # There are three static factory methods for common patterns:
+    #   .initial_delegation()   - First step: user request → delegate
+    #   .followup_delegation()  - Middle step: observation → delegate next
+    #   .final_answer_example() - Last step: observation → final answer
+
+    # Example 1: The manager receives the user request and delegates to Researcher
+    manager_builder.examples.append(
+        DelegationExample.initial_delegation(
+            user_request="Find the current price of gold and calculate how many ounces I can buy with $10,000",
+            thought="I need to find the price of gold first. The Researcher can search for this.",
+            worker_name="Researcher",
+            task="Find the current price of one ounce of gold in USD",
+        )
+    )
+
+    # Example 2: The manager receives the Researcher's result and delegates to Analyst
+    manager_builder.examples.append(
+        DelegationExample.followup_delegation(
+            observation="Result from Researcher: Gold is currently $2,350 per ounce.",
+            thought="Now I need the Analyst to calculate how many ounces $10,000 can buy.",
+            worker_name="Analyst",
+            task="Calculate 10000 / 2350",
+        )
+    )
+
+    # Example 3: The manager has all the information and provides the final answer
+    manager_builder.examples.append(
+        DelegationExample.final_answer_example(
+            observation="Result from Analyst: 10000 / 2350 = 4.2553",
+            thought="I have all the information. Let me provide the final answer.",
+            answer="Based on the current price of $2,350/oz, you can buy approximately 4.26 ounces of gold with $10,000.",
+        )
     )
 
     # Preview the built prompt (for educational purposes)
@@ -666,7 +695,15 @@ async def main():
     print("    (You could swap this for OpenAIAdapter, AnthropicAdapter, or")
     print("     OllamaAdapter without changing ANY agent code.)")
 
-    llm = HuggingFaceAdapter("dolphin3-qwen25-3b")
+    # Qwen 2.5 14B Instruct: strong instruction following and JSON output,
+    # which is critical for the manager's structured delegation format.
+    # Requires ~28 GB VRAM in fp16 (fits on A6000/A100/etc.).
+    # For smaller GPUs, try "qwen25-7b" (~14 GB) or "dolphin3-qwen25-3b" (~6 GB).
+    #
+    # max_new_tokens=512 gives the model enough room to generate complete
+    # JSON actions. The default (256) is too short when the system prompt
+    # plus conversation history is long.
+    llm = HuggingFaceAdapter("qwen25-14b", max_new_tokens=512)
     print(f"    LLM ready: {llm.model_name}")
 
     # ------------------------------------------------------------------
