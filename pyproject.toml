@@ -161,6 +161,9 @@ fairlib = [
 ]
 "*" = ["*.yml", "*.yaml", "*.json"]
 
+[project.optional-dependencies]
+test = ["pytest>=8.0", "pytest-asyncio>=0.23"]
+
 [project.urls]
 Homepage = "https://github.com/USAFA-AI-Center"
 
