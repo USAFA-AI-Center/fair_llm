@@ -21,10 +21,17 @@ jobs:
       - name: Install dependencies
         run: pip install -e ".[test]"
 
-      - name: Run MAL unit tests
-        run: pytest tests/modules/mal/ --ignore=tests/modules/mal/test_hf_adapter_robustness.py -v
+      - name: Run MAL unit tests (contract tests only)
+        run: >
+          pytest tests/modules/mal/
+          --ignore=tests/modules/mal/test_hf_regression.py
+          --ignore=tests/modules/mal/test_openai_regression.py
+          --ignore=tests/modules/mal/test_anthropic_regression.py
+          --ignore=tests/modules/mal/test_ollama_regression.py
+          --ignore=tests/modules/mal/test_load_balancer_regression.py
+          -v
 
-  gpu-robustness-tests:
+  gpu-regression-tests:
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: [self-hosted, gpu]
     steps:
@@ -38,5 +45,5 @@ jobs:
       - name: Install dependencies
         run: pip install -e ".[test]"
 
-      - name: Run GPU robustness tests
-        run: python tests/modules/mal/test_hf_adapter_robustness.py
+      - name: Run HuggingFace regression tests
+        run: pytest tests/modules/mal/test_hf_regression.py -v --tb=short
