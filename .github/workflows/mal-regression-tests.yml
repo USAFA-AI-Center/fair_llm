@@ -32,7 +32,6 @@ jobs:
           -v
 
   gpu-regression-tests:
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: [self-hosted, gpu]
     steps:
       - uses: actions/checkout@v4
