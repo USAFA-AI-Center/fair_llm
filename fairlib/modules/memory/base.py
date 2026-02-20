@@ -1,10 +1,13 @@
 # memory/base.py
 
+import logging
 from typing import List
 from abc import ABC, abstractmethod
 from fairlib.core.message import Message
 from fairlib.core.interfaces.memory import AbstractMemory, AbstractVectorStore
 from typing import Union, Optional, List, Dict, Any
+
+logger = logging.getLogger(__name__)
 
 
 class WorkingMemory(AbstractMemory):
@@ -61,5 +64,5 @@ class LongTermMemory(AbstractMemory):
 
     def clear(self):
         # Clearing a long-term memory is a destructive action, handle with care.
-        print("Warning: Clearing long-term memory is not implemented by default.")
+        logger.warning("Clearing long-term memory is not implemented by default.")
         pass

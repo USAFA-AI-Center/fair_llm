@@ -1,7 +1,10 @@
 # action/tools/registry.py
 
+import logging
 from typing import Dict, Optional
 from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry
+
+logger = logging.getLogger(__name__)
 
 """
 This module provides a concrete implementation of the AbstractToolRegistry.
@@ -30,7 +33,7 @@ class ToolRegistry(AbstractToolRegistry):
         """
         if not tool.name:
             raise ValueError("Tool must have a name attribute.")
-        print(f"Registering tool: {tool.name}")
+        logger.debug(f"Registering tool: {tool.name}")
         self._tools[tool.name] = tool
 
     def get_tool(self, name: str) -> Optional[AbstractTool]:

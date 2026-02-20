@@ -23,11 +23,14 @@ from typing import List, Dict, Any, Optional
 import copy
 import re
 from datetime import datetime
+import logging
 from dataclasses import dataclass, field
 
 from fairlib.core.base_agent import BaseAgent
 from fairlib.core.message import Message
 from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry
+
+logger = logging.getLogger(__name__)
 
 # --- Foundational PromptItem Class ---
 
@@ -639,7 +642,7 @@ if __name__ == "__main__":
             """
             if not tool.name:
                 raise ValueError("Tool must have a name attribute.")
-            print(f"Registering tool: {tool.name}")
+            logger.debug(f"Registering tool: {tool.name}")
             self._tools[tool.name] = tool
 
         def get_tool(self, name: str) -> Optional[AbstractTool]:

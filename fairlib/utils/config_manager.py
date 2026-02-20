@@ -21,9 +21,12 @@ runtime.
 """
 
 import json
+import logging
 from pathlib import Path
 from datetime import datetime
 from typing import Dict, Any
+
+logger = logging.getLogger(__name__)
 
 from fairlib import (
     PromptBuilder,
@@ -234,7 +237,7 @@ def save_agent_config(agent: 'BaseAgent', path: str) -> Dict[str, Any]:
     with open(filepath, 'w') as f:
         json.dump(config, f, indent=2)
     
-    print(f"Saved agent configuration to {filepath}")
+    logger.info(f"Saved agent configuration to {filepath}")
     return config
 
 
@@ -290,7 +293,7 @@ def load_agent(path: str, llm: 'AbstractChatModel') -> 'BaseAgent':
         if tool_name in tool_classes:
             tool_registry.register_tool(tool_classes[tool_name]())
         else:
-            print(f"Warning: Unknown tool '{tool_name}', skipping")
+            logger.warning(f"Unknown tool '{tool_name}', skipping")
     
     # --- Build Planner with PromptBuilder ---
     planner = SimpleReActPlanner(llm, tool_registry)
@@ -332,7 +335,7 @@ def load_prompts_into_agent(path: str, agent: 'BaseAgent'):
     
     if hasattr(agent, 'planner') and hasattr(agent.planner, 'prompt_builder'):
         apply_prompts(prompts, agent.planner.prompt_builder)
-        print(f"Loaded prompts into agent from {path}")
+        logger.info(f"Loaded prompts into agent from {path}")
     else:
         raise ValueError("Agent does not have a planner with prompt_builder")
 
@@ -370,7 +373,7 @@ def save_multi_agent_config(runner: 'HierarchicalAgentRunner', path: str) -> Dic
     with open(filepath, 'w') as f:
         json.dump(config, f, indent=2)
     
-    print(f"Saved multi-agent configuration to {filepath}")
+    logger.info(f"Saved multi-agent configuration to {filepath}")
     return config
 
 
@@ -467,8 +470,13 @@ def load_agent_from_config_dict(config: Dict[str, Any], llm: 'AbstractChatModel'
         if tool_name in tool_classes:
             tool_registry.register_tool(tool_classes[tool_name]())
     
-    # Build planner
-    planner = SimpleReActPlanner(llm, tool_registry)
+    # Build planner — respect the saved planner_type
+    planner_type = agent_spec.get("planner_type", "SimpleReActPlanner")
+    if planner_type == "ReActPlanner":
+        from fairlib import ReActPlanner
+        planner = ReActPlanner(llm, tool_registry)
+    else:
+        planner = SimpleReActPlanner(llm, tool_registry)
     apply_prompts(prompts, planner.prompt_builder)
     
     # Build agent

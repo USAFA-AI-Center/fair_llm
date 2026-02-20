@@ -18,6 +18,7 @@ to solve problems. This loop is commonly known as the ReAct (Reason + Act) patte
 """
 
 import json
+import logging
 from typing import List, Optional
 
 from fairlib.core.base_agent import BaseAgent
@@ -29,7 +30,9 @@ from fairlib.core.message import Action, FinalAnswer, Message, Thought
 from fairlib.core.prompts import AgentCapability
 
 # this kinda violates a pure, abstract design - I'll need to fix this later.
-from fairlib.modules.planning.react_planner import ReActPlanner, SimpleReActPlanner 
+from fairlib.modules.planning.react_planner import ReActPlanner, SimpleReActPlanner
+
+logger = logging.getLogger(__name__)
 
 
 class SimpleAgent(BaseAgent):
@@ -102,7 +105,7 @@ class SimpleAgent(BaseAgent):
             current_request = user_input
             
             for step in range(self.max_steps):
-                print(f"--- Step {step + 1}/{self.max_steps} ---")
+                logger.info(f"--- Step {step + 1}/{self.max_steps} ---")
                 
                 history = self.memory.get_history()
                 
@@ -111,8 +114,8 @@ class SimpleAgent(BaseAgent):
 
                 if isinstance(plan_result, FinalAnswer):
                     final_answer_text = plan_result.text
-                    print(f"Thought: {final_answer_text}")
-                    print("Action: Final Answer")
+                    logger.info(f"Thought: {final_answer_text}")
+                    logger.info("Action: Final Answer")
                     turn_messages.append(Message(role="assistant", content=final_answer_text))
                     for msg in turn_messages:
                         self.memory.add_message(msg)
@@ -120,11 +123,11 @@ class SimpleAgent(BaseAgent):
 
                 try:
                     thought, action = plan_result
-                    print(f"Thought: {thought.text}")
-                    print(f"Action: Using tool '{action.tool_name}' with input '{action.tool_input}'")
+                    logger.info(f"Thought: {thought.text}")
+                    logger.info(f"Action: Using tool '{action.tool_name}' with input '{action.tool_input}'")
                 except (ValueError, TypeError):
                     error_message = "Error: The planner returned a malformed response. Ending task."
-                    print(error_message)
+                    logger.error(error_message)
                     return error_message
                 
                 assistant_response_content = ""
@@ -162,10 +165,10 @@ class SimpleAgent(BaseAgent):
                         observation_output = await self.tool_executor.aexecute(action.tool_name, action.tool_input)
                     else:
                         observation_output = self.tool_executor.execute(action.tool_name, action.tool_input)
-                    print(f"Observation: {observation_output}")
+                    logger.info(f"Observation: {observation_output}")
                 except Exception as e:
                     observation_output = f"Error: {e}"
-                    print(observation_output)
+                    logger.error(observation_output)
 
                 # This creates the 'Observation' message for the LLM to react to in the next step.
                 observation_message = Message(

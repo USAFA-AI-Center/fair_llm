@@ -238,14 +238,31 @@ class ManagerPlanner(AbstractPlanner):
         summarizing user input before passing it to the manager prompt.
         """
         try:
-            # First, try to find a JSON blob in the text, as manager prompts
-            # can sometimes elicit conversational text before the JSON.
-            json_match = re.search(r'\{.*\}', response_text, re.DOTALL)
-            if not json_match:
+            # Find the LAST top-level JSON object in the response.
+            # Using rfind avoids the greedy-regex bug where a '{' in the
+            # thought text causes the match to span across thought + action.
+            last_open = response_text.rfind('{')
+            if last_open == -1:
                 raise ValueError("No JSON object found in the response.")
 
-            action_json_str = json_match.group(0)
-            thought_text = response_text.split(action_json_str)[0].strip()
+            # Walk backwards to find the outermost '{' that pairs with the final '}'
+            depth = 0
+            json_start = None
+            for i in range(len(response_text) - 1, -1, -1):
+                if response_text[i] == '}':
+                    depth += 1
+                    if json_start is None:
+                        json_start = i
+                elif response_text[i] == '{':
+                    depth -= 1
+                    if depth == 0:
+                        json_start_idx = i
+                        break
+            else:
+                raise ValueError("No balanced JSON object found in the response.")
+
+            action_json_str = response_text[json_start_idx:json_start + 1]
+            thought_text = response_text[:json_start_idx].strip()
             thought_text = re.sub(r'\*?\s*Thought\s*\*?:\s*', '', thought_text, flags=re.IGNORECASE).strip()
 
             action_data = json.loads(action_json_str)
@@ -306,17 +323,34 @@ class HierarchicalAgentRunner:
                 worker_name = action.tool_input.get("worker_name")
                 task = action.tool_input.get("task")
                 
-                if worker_name in self.workers and task:
-                    logger.info(f"Manager Action: Delegating task to '{worker_name}': '{task}'")
-                    worker = self.workers[worker_name]
-                    worker_result = await worker.arun(task)
-                    observation = f"Result from {worker_name}: {worker_result}"
+                # Case-insensitive worker lookup: LLMs may output
+                # "safetyguard" instead of "SafetyGuard".
+                resolved_name = None
+                if worker_name:
+                    for registered_name in self.workers:
+                        if registered_name.lower() == worker_name.lower():
+                            resolved_name = registered_name
+                            break
+
+                if resolved_name and task:
+                    logger.info(f"Manager Action: Delegating task to '{resolved_name}': '{task}'")
+                    worker = self.workers[resolved_name]
+                    try:
+                        worker_result = await worker.arun(task)
+                    except Exception as e:
+                        worker_result = f"Error: Worker '{resolved_name}' failed with exception: {e}"
+                        logger.error(worker_result)
+                    observation = f"Result from {resolved_name}: {worker_result}"
                     logger.info(f"Observation for Manager: {observation}")
                     # Use the 'system' role to provide observations from workers
                     self.manager.memory.add_message(Message(role="system", content=observation))
 
                 else:
-                    error_msg = f"Error: Manager delegation failed. Worker '{worker_name}' not found or task not specified."
+                    available = ", ".join(self.workers.keys())
+                    error_msg = (
+                        f"Error: Manager delegation failed. Worker '{worker_name}' not found or task not specified. "
+                        f"Available workers: {available}"
+                    )
                     logger.error(error_msg)
                     self.manager.memory.add_message(Message(role="tool", content=error_msg, name="delegate"))
             else:
