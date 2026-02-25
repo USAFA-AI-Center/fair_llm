@@ -222,10 +222,6 @@ class TestInvoke:
         adapter, mocks = _make_adapter()
         mocks["generator"].return_value = [{"generated_text": "reply"}]
         adapter.invoke([Message(role="user", content="hi")])
-        call_kwargs = mocks["generator"].call_args
-        assert call_kwargs[1].get("return_full_text") is False or \
-               call_kwargs[0][1] if len(call_kwargs[0]) > 1 else True
-        # More reliable: check kwargs directly
         _, kwargs = mocks["generator"].call_args
         assert kwargs["return_full_text"] is False
 

@@ -1,11 +1,10 @@
 # memory/base.py
 
 import logging
-from typing import List
+from typing import List, Union, Optional, Dict, Any
 from abc import ABC, abstractmethod
 from fairlib.core.message import Message
 from fairlib.core.interfaces.memory import AbstractMemory, AbstractVectorStore
-from typing import Union, Optional, List, Dict, Any
 
 logger = logging.getLogger(__name__)
 

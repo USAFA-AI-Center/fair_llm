@@ -1,14 +1,13 @@
 # action/tools/registry.py
+"""
+This module provides a concrete implementation of the AbstractToolRegistry.
+"""
 
 import logging
 from typing import Dict, Optional
 from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry
 
 logger = logging.getLogger(__name__)
-
-"""
-This module provides a concrete implementation of the AbstractToolRegistry.
-"""
 
 class ToolRegistry(AbstractToolRegistry):
     """
