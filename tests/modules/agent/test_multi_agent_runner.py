@@ -116,10 +116,12 @@ def test_parse_json_malformed_falls_back_to_final(monkeypatch):
     _patch_core_types(monkeypatch)
     mp = mr_mod.ManagerPlanner(llm=None, workers={}, prompt_builder=_FakePromptBuilder())
 
-    out = mp._parse_json_response("No JSON at all here")
+    # Plain conversational text with no JSON passes through as-is (sanitized)
+    out = mp._parse_json_response("I can help you with that question about calculus.")
     assert isinstance(out, _Final)
-    assert "No JSON" in out.text
+    assert "calculus" in out.text
 
+    # Truncated JSON still falls back
     out2 = mp._parse_json_response('Thought: hi\n{"tool_name":')
     assert isinstance(out2, _Final)
 
@@ -240,3 +242,66 @@ async def test_runner_max_steps_exhausted(monkeypatch):
 
     out = await runner.arun("x")
     assert "could not complete" in out
+
+
+# ── Sanitization and first-JSON-extraction tests ─────────────────────────
+
+def test_parse_json_malformed_strips_thought_prefix(monkeypatch):
+    """Thought: prefix is stripped from fallback responses."""
+    _patch_core_types(monkeypatch)
+    mp = mr_mod.ManagerPlanner(llm=None, workers={}, prompt_builder=_FakePromptBuilder())
+
+    # No valid JSON, starts with "Thought:" — the prefix should be stripped
+    out = mp._parse_json_response(
+        "Thought: I need to think about the student's work on derivatives carefully."
+    )
+    assert isinstance(out, _Final)
+    assert not out.text.startswith("Thought:")
+    assert "derivatives" in out.text
+
+
+def test_parse_json_malformed_strips_action_json(monkeypatch):
+    """Raw Action: JSON blocks are stripped from fallback responses."""
+    _patch_core_types(monkeypatch)
+    mp = mr_mod.ManagerPlanner(llm=None, workers={}, prompt_builder=_FakePromptBuilder())
+
+    # Thought text followed by Action JSON that fails to parse (truncated tool_input)
+    raw = (
+        "Thought: The student needs help with recursion.\n"
+        'Action: {"tool_name": "delegate", "tool_input": '
+    )
+    out = mp._parse_json_response(raw)
+    assert isinstance(out, _Final)
+    assert "tool_name" not in out.text
+    assert "delegate" not in out.text.lower()
+
+
+def test_parse_json_malformed_empty_after_strip(monkeypatch):
+    """Generic message returned when nothing useful remains after stripping."""
+    _patch_core_types(monkeypatch)
+    mp = mr_mod.ManagerPlanner(llm=None, workers={}, prompt_builder=_FakePromptBuilder())
+
+    # Only internal reasoning, no conversational content
+    raw = 'Thought:\nAction: {"tool_name": "delegate"'
+    out = mp._parse_json_response(raw)
+    assert isinstance(out, _Final)
+    assert "rephrase" in out.text.lower()
+
+
+def test_parse_json_first_action_preferred(monkeypatch):
+    """When multiple Action blocks exist, the first valid one is used."""
+    _patch_core_types(monkeypatch)
+    mp = mr_mod.ManagerPlanner(llm=None, workers={}, prompt_builder=_FakePromptBuilder())
+
+    # Simulate an action loop: first Action is valid, second is degraded
+    raw = (
+        "Thought: delegate to safety guard.\n"
+        'Action: {"tool_name": "delegate", "tool_input": {"worker_name": "SafetyGuard", "task": "Check safety"}}\n'
+        "Thought: still thinking...\n"
+        'Action: {"tool_name": "delegate", "tool_input": {"worker_name": "BROKEN", "task": "bad"}}\n'
+    )
+    out = mp._parse_json_response(raw)
+    assert isinstance(out, tuple)
+    thought, action = out
+    assert action.tool_name == "delegate"
+    assert action.tool_input["worker_name"] == "SafetyGuard"

@@ -195,6 +195,46 @@ class ManagerPlanner(AbstractPlanner):
         """Synchronous wrapper for aplan."""
         return asyncio.run(self.aplan(history, user_input))
 
+    @staticmethod
+    def _sanitize_fallback_response(response_text: str) -> str:
+        """Strip internal reasoning artifacts before returning a fallback FinalAnswer.
+
+        When JSON parsing fails, the raw LLM output may contain Thought chains,
+        Action JSON blocks, and worker names that should never reach the user.
+        This method removes those patterns and returns only conversational text.
+        If nothing useful remains, a generic safe message is returned.
+        """
+        text = response_text
+
+        # Strip everything before and including "Action:" lines (internal reasoning)
+        action_match = re.search(r'(?:^|\n)\s*Action\s*:', text)
+        if action_match:
+            text = text[:action_match.start()].strip()
+
+        # Strip "Thought:" prefix if it starts the response
+        text = re.sub(r'^\s*\*?\s*Thought\s*\*?\s*:\s*', '', text, flags=re.IGNORECASE).strip()
+
+        # Strip raw JSON blocks that look like tool calls
+        text = re.sub(
+            r'\{[^{}]*"tool_name"[^{}]*\}',
+            '', text, flags=re.DOTALL,
+        ).strip()
+
+        # Strip framework-internal protocol terms (these are fairlib's own
+        # delegation keywords, NOT application-specific agent names).
+        text = re.sub(
+            r'\b(delegate|final_answer)\b',
+            '', text, flags=re.IGNORECASE,
+        ).strip()
+
+        if not text or len(text) < 10:
+            return (
+                "I need a moment to think about this differently. "
+                "Could you rephrase or provide more details?"
+            )
+
+        return text
+
     def _parse_json_response(self, response_text: str) -> Union[FinalAnswer, Tuple[Thought, Action]]:
         """
         Parses the raw JSON response from the LLM, assuming the entire response
@@ -238,41 +278,74 @@ class ManagerPlanner(AbstractPlanner):
         summarizing user input before passing it to the manager prompt.
         """
         try:
-            # Find the LAST top-level JSON object in the response.
-            # Using rfind avoids the greedy-regex bug where a '{' in the
-            # thought text causes the match to span across thought + action.
-            last_open = response_text.rfind('{')
-            if last_open == -1:
+            from fairlib.utils.json_utils import safe_json_loads
+
+            # --- Strategy 1: Try the FIRST JSON object after "Action:" ---
+            # When the LLM loops and emits multiple Action blocks, the first
+            # one is usually valid while subsequent copies degrade.
+            first_action = re.search(r'Action\s*:\s*(\{)', response_text)
+            first_open = first_action.start(1) if first_action else response_text.find('{')
+
+            if first_open == -1:
                 raise ValueError("No JSON object found in the response.")
 
-            # Walk backwards to find the outermost '{' that pairs with the final '}'
+            # Walk forward from first_open matching braces
             depth = 0
-            json_start = None
-            for i in range(len(response_text) - 1, -1, -1):
-                if response_text[i] == '}':
+            json_end = None
+            for i in range(first_open, len(response_text)):
+                if response_text[i] == '{':
                     depth += 1
-                    if json_start is None:
-                        json_start = i
-                elif response_text[i] == '{':
+                elif response_text[i] == '}':
                     depth -= 1
                     if depth == 0:
-                        json_start_idx = i
+                        json_end = i
                         break
-            else:
-                raise ValueError("No balanced JSON object found in the response.")
 
-            action_json_str = response_text[json_start_idx:json_start + 1]
-            thought_text = response_text[:json_start_idx].strip()
-            thought_text = re.sub(r'\*?\s*Thought\s*\*?:\s*', '', thought_text, flags=re.IGNORECASE).strip()
+            first_valid = False
+            if json_end is not None:
+                first_json_str = response_text[first_open:json_end + 1]
+                try:
+                    first_data = safe_json_loads(first_json_str)
+                    if first_data.get("tool_name") and first_data.get("tool_input") is not None:
+                        action_json_str = first_json_str
+                        json_start_idx = first_open
+                        action_data = first_data
+                        first_valid = True
+                except (json.JSONDecodeError, AttributeError):
+                    pass
 
-            from fairlib.utils.json_utils import safe_json_loads
-            action_data = safe_json_loads(action_json_str)
+            # --- Strategy 2 (fallback): Try the LAST JSON object ---
+            # Using rfind avoids the greedy-regex bug where a '{' in the
+            # thought text causes the match to span across thought + action.
+            if not first_valid:
+                depth = 0
+                json_start = None
+                json_start_idx = None
+                for i in range(len(response_text) - 1, -1, -1):
+                    if response_text[i] == '}':
+                        depth += 1
+                        if json_start is None:
+                            json_start = i
+                    elif response_text[i] == '{':
+                        depth -= 1
+                        if depth == 0:
+                            json_start_idx = i
+                            break
+
+                if json_start_idx is None or json_start is None:
+                    raise ValueError("No balanced JSON object found in the response.")
+
+                action_json_str = response_text[json_start_idx:json_start + 1]
+                action_data = safe_json_loads(action_json_str)
+
             tool_name = action_data.get("tool_name")
             tool_input = action_data.get("tool_input")
 
             if not tool_name or tool_input is None:
                 raise KeyError("Parsed action JSON is missing 'tool_name' or 'tool_input'.")
 
+            thought_text = response_text[:json_start_idx].strip()
+            thought_text = re.sub(r'\*?\s*Thought\s*\*?:\s*', '', thought_text, flags=re.IGNORECASE).strip()
             thought = Thought(text=thought_text if thought_text else "No thought provided.")
 
             if tool_name == "final_answer":
@@ -281,12 +354,10 @@ class ManagerPlanner(AbstractPlanner):
             return thought, Action(tool_name=tool_name, tool_input=tool_input)
 
         except (json.JSONDecodeError, KeyError, ValueError) as e:
-            # NOTE: This fallback is the mechanism that enables prompt injection
-            # attacks — see docstring above for details and mitigation options.
             logger.warning(
                 f"ManagerPlanner could not parse response due to '{e}'. Treating as Final Answer. Response: '{response_text}'"
             )
-            return FinalAnswer(text=response_text)
+            return FinalAnswer(text=self._sanitize_fallback_response(response_text))
 
 
 class HierarchicalAgentRunner:

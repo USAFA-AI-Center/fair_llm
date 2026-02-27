@@ -85,6 +85,7 @@ Copy from template, add API keys. Controls model selection, RAG settings, securi
 
 ## Coding Rules
 
+- **fairlib must remain domain-agnostic.** Never hardcode application-specific names (agent names, tool names, topic strings, etc.) from downstream projects like fair_llm_tutor or fair_prompt_optimizer. If sanitization or filtering is needed, operate on fairlib's own protocol terms (e.g. `delegate`, `final_answer`, `tool_name`) or accept patterns via configuration — never pattern-match for specific end-user agents or domains.
 - Always use the abstract interfaces when adding new components — never bypass the interface layer
 - New MAL adapters must implement `AbstractChatModel` (invoke, ainvoke, stream, astream)
 - New tools must implement `AbstractTool` and register with `ToolRegistry`
