@@ -265,7 +265,8 @@ class ManagerPlanner(AbstractPlanner):
             thought_text = response_text[:json_start_idx].strip()
             thought_text = re.sub(r'\*?\s*Thought\s*\*?:\s*', '', thought_text, flags=re.IGNORECASE).strip()
 
-            action_data = json.loads(action_json_str)
+            from fairlib.utils.json_utils import safe_json_loads
+            action_data = safe_json_loads(action_json_str)
             tool_name = action_data.get("tool_name")
             tool_input = action_data.get("tool_input")
 

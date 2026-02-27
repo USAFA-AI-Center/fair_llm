@@ -392,7 +392,8 @@ class ReActPlanner(AbstractPlanner):
             """
             try:
                 # --- Primary Path: Handle a perfect JSON response ---
-                response_data = json.loads(response_text.strip())
+                from fairlib.utils.json_utils import safe_json_loads
+                response_data = safe_json_loads(response_text.strip())
                 thought_text = response_data.get("thought")
                 action_data = response_data.get("action")
 
@@ -409,7 +410,7 @@ class ReActPlanner(AbstractPlanner):
 
                 if tool_name == "final_answer":
                     return FinalAnswer(text=str(tool_input))
-                
+
                 return thought, Action(tool_name=str(tool_name), tool_input=tool_input)
 
             except json.JSONDecodeError:
@@ -557,7 +558,8 @@ class SimpleReActPlanner(AbstractPlanner):
                 # Fallback for JSON or conversational responses
                 # (Existing fallback logic remains here...)
                 try:
-                    response_data = json.loads(response_text.strip())
+                    from fairlib.utils.json_utils import safe_json_loads
+                    response_data = safe_json_loads(response_text.strip())
                     thought_text = response_data.get("thought")
                     action_data = response_data.get("action")
                     tool_name = action_data.get("tool_name")
