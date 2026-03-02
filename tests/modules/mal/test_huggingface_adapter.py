@@ -719,3 +719,411 @@ class TestErrorHandling:
                 HuggingFaceAdapter(model_name="fake/model", verbose=False)
             captured = capsys.readouterr()
             assert "[HuggingFaceAdapter] ERROR" not in captured.out
+
+    # --- Exception chaining ---
+
+    def test_exception_chaining_preserved(self):
+        """All _raise_with_print errors should chain the original exception via __cause__."""
+        with patch("fairlib.modules.mal.huggingface_adapter.AutoTokenizer") as mock_tok_cls, \
+             patch("fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM"), \
+             patch("fairlib.modules.mal.huggingface_adapter.pipeline"), \
+             patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch, \
+             patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True), \
+             patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", True), \
+             patch("fairlib.modules.mal.huggingface_adapter.BitsAndBytesConfig"):
+            mock_torch.float16 = "float16"
+            original = OSError("404 Client Error: Not Found")
+            mock_tok_cls.from_pretrained.side_effect = original
+            from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
+            with pytest.raises(RuntimeError) as exc_info:
+                HuggingFaceAdapter(verbose=False)
+            assert exc_info.value.__cause__ is original
+
+    # --- Model network error ---
+
+    def test_model_network_error(self):
+        """Model download failure with generic OSError gets network-related message."""
+        with patch("fairlib.modules.mal.huggingface_adapter.AutoTokenizer") as mock_tok_cls, \
+             patch("fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM") as mock_model_cls, \
+             patch("fairlib.modules.mal.huggingface_adapter.pipeline"), \
+             patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch, \
+             patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True), \
+             patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", True), \
+             patch("fairlib.modules.mal.huggingface_adapter.BitsAndBytesConfig"):
+            mock_torch.float16 = "float16"
+            mock_tok_cls.from_pretrained.return_value = MagicMock()
+            mock_model_cls.from_pretrained.side_effect = OSError("Connection error")
+            from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
+            with pytest.raises(RuntimeError, match="internet connection"):
+                HuggingFaceAdapter(verbose=False)
+
+    # --- Generic/unexpected exception fallbacks ---
+
+    def test_tokenizer_unexpected_error(self):
+        """Generic exceptions during tokenizer load get a clear message."""
+        with patch("fairlib.modules.mal.huggingface_adapter.AutoTokenizer") as mock_tok_cls, \
+             patch("fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM"), \
+             patch("fairlib.modules.mal.huggingface_adapter.pipeline"), \
+             patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch, \
+             patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True), \
+             patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", True), \
+             patch("fairlib.modules.mal.huggingface_adapter.BitsAndBytesConfig"):
+            mock_torch.float16 = "float16"
+            mock_tok_cls.from_pretrained.side_effect = TypeError("unexpected kwarg")
+            from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
+            with pytest.raises(RuntimeError, match="Unexpected error loading tokenizer"):
+                HuggingFaceAdapter(verbose=False)
+
+    def test_model_unexpected_error(self):
+        """Generic exceptions during model load get a clear message."""
+        with patch("fairlib.modules.mal.huggingface_adapter.AutoTokenizer") as mock_tok_cls, \
+             patch("fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM") as mock_model_cls, \
+             patch("fairlib.modules.mal.huggingface_adapter.pipeline"), \
+             patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch, \
+             patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True), \
+             patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", True), \
+             patch("fairlib.modules.mal.huggingface_adapter.BitsAndBytesConfig"):
+            mock_torch.float16 = "float16"
+            mock_tok_cls.from_pretrained.return_value = MagicMock()
+            mock_model_cls.from_pretrained.side_effect = TypeError("weird model error")
+            from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
+            with pytest.raises(RuntimeError, match="Unexpected error loading model"):
+                HuggingFaceAdapter(verbose=False)
+
+    # --- ainvoke error handling ---
+
+    def test_ainvoke_returns_error_message(self):
+        """ainvoke should catch exceptions and return error Message."""
+        adapter, mocks = _make_adapter()
+        mocks["generator"].side_effect = RuntimeError("ainvoke failure")
+        result = asyncio.run(adapter.ainvoke([Message(role="user", content="hi")]))
+        assert isinstance(result, Message)
+        assert result.role == "assistant"
+        assert "Error:" in result.content
+
+    # --- Stream OOM ---
+
+    def test_stream_oom_returns_helpful_message(self):
+        """Stream OOM should return a Message with GPU-specific guidance."""
+        adapter, mocks = _make_adapter(stream=True)
+        mocks["tokenizer"].side_effect = RuntimeError(
+            "CUDA out of memory. Tried to allocate 512 MiB"
+        )
+        results = list(adapter.stream([Message(role="user", content="hi")]))
+        assert len(results) == 1
+        assert "GPU out of memory" in results[0].content
+        assert "max_new_tokens" in results[0].content
+
+    # --- Verbose printing for different error types ---
+
+    def test_verbose_prints_oom_error(self, capsys):
+        """Verbose mode prints OOM error before raising."""
+        with patch("fairlib.modules.mal.huggingface_adapter.AutoTokenizer") as mock_tok_cls, \
+             patch("fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM") as mock_model_cls, \
+             patch("fairlib.modules.mal.huggingface_adapter.pipeline"), \
+             patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch, \
+             patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True), \
+             patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", True), \
+             patch("fairlib.modules.mal.huggingface_adapter.BitsAndBytesConfig"):
+            mock_torch.float16 = "float16"
+            mock_tok_cls.from_pretrained.return_value = MagicMock()
+            mock_model_cls.from_pretrained.side_effect = RuntimeError(
+                "CUDA out of memory. Tried to allocate 2.00 GiB"
+            )
+            from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
+            with pytest.raises(RuntimeError):
+                HuggingFaceAdapter(verbose=True)
+            captured = capsys.readouterr()
+            assert "[HuggingFaceAdapter] ERROR" in captured.out
+            assert "GPU out of memory" in captured.out
+
+    def test_verbose_prints_gated_repo_error(self, capsys):
+        """Verbose mode prints gated repo error with fix instructions."""
+        with patch("fairlib.modules.mal.huggingface_adapter.AutoTokenizer") as mock_tok_cls, \
+             patch("fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM"), \
+             patch("fairlib.modules.mal.huggingface_adapter.pipeline"), \
+             patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch, \
+             patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True), \
+             patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", True), \
+             patch("fairlib.modules.mal.huggingface_adapter.BitsAndBytesConfig"):
+            mock_torch.float16 = "float16"
+            mock_tok_cls.from_pretrained.side_effect = OSError(
+                "You are trying to access a gated repo."
+            )
+            from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
+            with pytest.raises(RuntimeError):
+                HuggingFaceAdapter(verbose=True)
+            captured = capsys.readouterr()
+            assert "[HuggingFaceAdapter] ERROR" in captured.out
+            assert "gated model" in captured.out
+            assert "HF_TOKEN" in captured.out
+
+    def test_verbose_prints_quant_library_error(self, capsys):
+        """Verbose mode prints missing quantization library with pip install hints."""
+        with patch("fairlib.modules.mal.huggingface_adapter.AutoTokenizer") as mock_tok_cls, \
+             patch("fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM") as mock_model_cls, \
+             patch("fairlib.modules.mal.huggingface_adapter.pipeline"), \
+             patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch, \
+             patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True), \
+             patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", True), \
+             patch("fairlib.modules.mal.huggingface_adapter.BitsAndBytesConfig"):
+            mock_torch.float16 = "float16"
+            mock_tok_cls.from_pretrained.return_value = MagicMock()
+            mock_model_cls.from_pretrained.side_effect = ImportError(
+                "No module named 'auto_gptq'"
+            )
+            from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
+            with pytest.raises(ImportError):
+                HuggingFaceAdapter(verbose=True)
+            captured = capsys.readouterr()
+            assert "[HuggingFaceAdapter] ERROR" in captured.out
+            assert "pip install" in captured.out
+
+
+# ===========================================================================
+# TestReconcileModelDtypes
+# ===========================================================================
+
+class TestReconcileModelDtypes:
+    """Verify FP8 parameter detection and auto-casting."""
+
+    def test_no_fp8_params_noop(self):
+        """Model with no FP8 parameters should be untouched."""
+        adapter, mocks = _make_adapter()
+        import torch
+        param1 = MagicMock()
+        param1.dtype = torch.bfloat16
+        param1.data = MagicMock()
+        param2 = MagicMock()
+        param2.dtype = torch.bfloat16
+        param2.data = MagicMock()
+        adapter.model.named_parameters.return_value = [
+            ("layer1.weight", param1),
+            ("layer2.weight", param2),
+        ]
+        adapter.model.parameters.return_value = [param1, param2]
+        adapter._reconcile_model_dtypes()
+        param1.data.to.assert_not_called()
+        param2.data.to.assert_not_called()
+
+    def test_fp8_params_cast_to_dominant_dtype(self):
+        """FP8 parameters should be cast to the most common non-FP8 dtype."""
+        adapter, mocks = _make_adapter()
+        import torch
+
+        bf16_param1 = MagicMock()
+        bf16_param1.dtype = torch.bfloat16
+        bf16_param2 = MagicMock()
+        bf16_param2.dtype = torch.bfloat16
+
+        fp8_param = MagicMock()
+        fp8_param.dtype = MagicMock()
+        fp8_param.dtype.__str__ = lambda self: "torch.float8_e4m3fn"
+        fp8_param.data = MagicMock()
+        fp8_param.data.to.return_value = MagicMock()
+
+        adapter.model.named_parameters.return_value = [
+            ("layer1.weight", bf16_param1),
+            ("layer2.weight", bf16_param2),
+            ("expert.weight", fp8_param),
+        ]
+        adapter.model.parameters.return_value = [bf16_param1, bf16_param2, fp8_param]
+
+        original_data = fp8_param.data  # capture before reassignment
+        adapter._reconcile_model_dtypes()
+        original_data.to.assert_called_once_with(dtype=torch.bfloat16)
+
+    def test_fp8_params_verbose_prints_message(self, capsys):
+        """When verbose=True, FP8 casting should print an informational message."""
+        adapter, mocks = _make_adapter(verbose=True)
+        import torch
+
+        bf16_param = MagicMock()
+        bf16_param.dtype = torch.bfloat16
+
+        fp8_param = MagicMock()
+        fp8_param.dtype = MagicMock()
+        fp8_param.dtype.__str__ = lambda self: "torch.float8_e4m3fn"
+        fp8_param.data = MagicMock()
+        fp8_param.data.to.return_value = MagicMock()
+
+        adapter.model.named_parameters.return_value = [
+            ("layer.weight", bf16_param),
+            ("expert.weight", fp8_param),
+        ]
+        adapter.model.parameters.return_value = [bf16_param, fp8_param]
+
+        adapter._reconcile_model_dtypes()
+        captured = capsys.readouterr()
+        assert "FP8" in captured.out
+        assert "1" in captured.out
+
+    def test_all_fp8_falls_back_to_bfloat16(self):
+        """If ALL params are FP8 (no non-FP8 majority), fallback to bfloat16."""
+        adapter, mocks = _make_adapter()
+        import torch
+
+        fp8_param1 = MagicMock()
+        fp8_param1.dtype = MagicMock()
+        fp8_param1.dtype.__str__ = lambda self: "torch.float8_e5m2"
+        fp8_param1.data = MagicMock()
+        fp8_param1.data.to.return_value = MagicMock()
+
+        fp8_param2 = MagicMock()
+        fp8_param2.dtype = MagicMock()
+        fp8_param2.dtype.__str__ = lambda self: "torch.float8_e4m3fn"
+        fp8_param2.data = MagicMock()
+        fp8_param2.data.to.return_value = MagicMock()
+
+        adapter.model.named_parameters.return_value = [
+            ("a.weight", fp8_param1),
+            ("b.weight", fp8_param2),
+        ]
+        adapter.model.parameters.return_value = [fp8_param1, fp8_param2]
+
+        original_data1 = fp8_param1.data  # capture before reassignment
+        original_data2 = fp8_param2.data
+        adapter._reconcile_model_dtypes()
+        original_data1.to.assert_called_once_with(dtype=torch.bfloat16)
+        original_data2.to.assert_called_once_with(dtype=torch.bfloat16)
+
+
+# ===========================================================================
+# TestIsOomError
+# ===========================================================================
+
+class TestIsOomError:
+    """Verify OOM detection logic."""
+
+    def test_runtime_error_with_cuda_oom_text(self):
+        adapter, _ = _make_adapter()
+        err = RuntimeError("CUDA out of memory. Tried to allocate 2.00 GiB")
+        assert adapter._is_oom_error(err) is True
+
+    def test_runtime_error_without_oom_text(self):
+        adapter, _ = _make_adapter()
+        err = RuntimeError("some other runtime error")
+        assert adapter._is_oom_error(err) is False
+
+    def test_non_runtime_error(self):
+        adapter, _ = _make_adapter()
+        err = ValueError("not an OOM")
+        assert adapter._is_oom_error(err) is False
+
+    def test_case_insensitive_match(self):
+        adapter, _ = _make_adapter()
+        err = RuntimeError("cuda OUT OF MEMORY error occurred")
+        assert adapter._is_oom_error(err) is True
+
+
+# ===========================================================================
+# TestDtypeDefaults
+# ===========================================================================
+
+class TestDtypeDefaults:
+    """Verify the dtype='auto' default and quantization coercion."""
+
+    def test_default_dtype_is_auto(self):
+        """When no dtype is passed, model loads with dtype='auto'."""
+        with patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_V5", False), \
+             patch("fairlib.modules.mal.huggingface_adapter.AutoTokenizer") as mock_tok_cls, \
+             patch("fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM") as mock_model_cls, \
+             patch("fairlib.modules.mal.huggingface_adapter.pipeline"), \
+             patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch, \
+             patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True), \
+             patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", True), \
+             patch("fairlib.modules.mal.huggingface_adapter.BitsAndBytesConfig"):
+            mock_torch.float16 = "float16"
+            mock_tok_cls.from_pretrained.return_value = MagicMock()
+            mock_model_cls.from_pretrained.return_value = MagicMock()
+
+            from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
+            HuggingFaceAdapter(verbose=False)
+
+            _, kwargs = mock_model_cls.from_pretrained.call_args
+            assert kwargs["torch_dtype"] == "auto"
+
+    def test_quantized_coerces_auto_to_float16(self):
+        """When quantized=True and dtype is 'auto', compute_dtype should be torch.float16."""
+        with patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_V5", False), \
+             patch("fairlib.modules.mal.huggingface_adapter.AutoTokenizer") as mock_tok_cls, \
+             patch("fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM") as mock_model_cls, \
+             patch("fairlib.modules.mal.huggingface_adapter.pipeline"), \
+             patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch, \
+             patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True), \
+             patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", True), \
+             patch("fairlib.modules.mal.huggingface_adapter.BitsAndBytesConfig") as mock_bnb:
+            import torch as real_torch
+            mock_torch.float16 = real_torch.float16
+            mock_torch.dtype = real_torch.dtype
+            mock_tok_cls.from_pretrained.return_value = MagicMock()
+            mock_model_cls.from_pretrained.return_value = MagicMock()
+
+            from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
+            HuggingFaceAdapter(quantized=True, verbose=False)
+
+            _, bnb_kwargs = mock_bnb.call_args
+            assert bnb_kwargs["bnb_4bit_compute_dtype"] == real_torch.float16
+
+    def test_explicit_dtype_passed_to_quantization(self):
+        """When an explicit torch.dtype is provided with quantized=True, it should be used."""
+        with patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_V5", False), \
+             patch("fairlib.modules.mal.huggingface_adapter.AutoTokenizer") as mock_tok_cls, \
+             patch("fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM") as mock_model_cls, \
+             patch("fairlib.modules.mal.huggingface_adapter.pipeline"), \
+             patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch, \
+             patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True), \
+             patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", True), \
+             patch("fairlib.modules.mal.huggingface_adapter.BitsAndBytesConfig") as mock_bnb:
+            import torch as real_torch
+            mock_torch.float16 = real_torch.float16
+            mock_torch.bfloat16 = real_torch.bfloat16
+            mock_torch.dtype = real_torch.dtype
+            mock_tok_cls.from_pretrained.return_value = MagicMock()
+            mock_model_cls.from_pretrained.return_value = MagicMock()
+
+            from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
+            HuggingFaceAdapter(quantized=True, torch_dtype=real_torch.bfloat16, verbose=False)
+
+            _, bnb_kwargs = mock_bnb.call_args
+            assert bnb_kwargs["bnb_4bit_compute_dtype"] == real_torch.bfloat16
+
+
+# ===========================================================================
+# TestRaiseWithPrint
+# ===========================================================================
+
+class TestRaiseWithPrint:
+    """Verify the _raise_with_print helper directly."""
+
+    def test_raises_runtime_error_by_default(self):
+        adapter, _ = _make_adapter()
+        with pytest.raises(RuntimeError, match="test message"):
+            adapter._raise_with_print("test message")
+
+    def test_raises_custom_exception_type(self):
+        adapter, _ = _make_adapter()
+        with pytest.raises(ImportError, match="missing dep"):
+            adapter._raise_with_print("missing dep", exc_type=ImportError)
+
+    def test_chains_cause_exception(self):
+        adapter, _ = _make_adapter()
+        original = ValueError("original error")
+        with pytest.raises(RuntimeError) as exc_info:
+            adapter._raise_with_print("wrapper", cause=original)
+        assert exc_info.value.__cause__ is original
+
+    def test_verbose_true_prints(self, capsys):
+        adapter, _ = _make_adapter(verbose=True)
+        with pytest.raises(RuntimeError):
+            adapter._raise_with_print("visible error")
+        captured = capsys.readouterr()
+        assert "[HuggingFaceAdapter] ERROR" in captured.out
+        assert "visible error" in captured.out
+
+    def test_verbose_false_suppresses_print(self, capsys):
+        adapter, _ = _make_adapter(verbose=False)
+        with pytest.raises(RuntimeError):
+            adapter._raise_with_print("hidden error")
+        captured = capsys.readouterr()
+        assert captured.out == ""
