@@ -467,6 +467,7 @@ class HuggingFaceAdapter(AbstractChatModel):
         differently (which v5 does in some cases), the slice index is wrong and
         output is garbled. return_full_text=False works correctly on both v4 and v5.
         """
+        self._check_context_window_usage(messages)
         try:
             prompt_string = self._format_prompt(messages)
 
@@ -599,12 +600,20 @@ class HuggingFaceAdapter(AbstractChatModel):
             print(error_msg)
             yield Message(role="assistant", content=f"Error: {error_msg}")
 
+    def estimate_token_count(self, text: str) -> int:
+        """Uses the real tokenizer for accurate token counting."""
+        return len(self.tokenizer.encode(text))
+
     def get_model_capabilities(self) -> Dict[str, Any]:
-        return {
+        capabilities = {
             "function_calling": False,
             "streaming": self.enable_streaming,
-            "tool_calling": False
+            "tool_calling": False,
         }
+        max_len = getattr(self.tokenizer, "model_max_length", None)
+        if isinstance(max_len, int) and max_len < 10_000_000:
+            capabilities["max_context_window"] = max_len
+        return capabilities
 
 
 def run_cli():

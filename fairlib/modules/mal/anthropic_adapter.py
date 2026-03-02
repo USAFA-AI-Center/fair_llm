@@ -83,6 +83,7 @@ class AnthropicAdapter(AbstractChatModel):
         """
         Asynchronously invokes the model to get a single response.
         """
+        self._check_context_window_usage(messages)
         system_prompt, anthropic_messages = self._prepare_messages(messages)
         try:
             # Use the async client for a non-blocking API call
