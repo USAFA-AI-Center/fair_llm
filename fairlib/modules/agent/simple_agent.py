@@ -107,7 +107,7 @@ class SimpleAgent(BaseAgent):
             for step in range(self.max_steps):
                 logger.info(f"--- Step {step + 1}/{self.max_steps} ---")
                 
-                history = self.memory.get_history()
+                history = await self.memory.aget_history()
                 
                 # The planner generates a plan based on the history.
                 plan_result = await self.planner.aplan(history, current_request)

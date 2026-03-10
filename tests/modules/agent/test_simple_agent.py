@@ -44,7 +44,7 @@ def test_agent_reaches_final_answer_pytest(mock_components):
     # Observation message is returned by tool executor
     # SimpleAgent uses aexecute when available (for MCP tool support)
     mock_components["tool_executor"].aexecute = AsyncMock(return_value="Observation: sunny")
-    mock_components["memory"].get_history.return_value = []
+    mock_components["memory"].aget_history = AsyncMock(return_value=[])
 
     # Act
     result = asyncio.run(agent.arun("What's the weather?"))
@@ -53,3 +53,23 @@ def test_agent_reaches_final_answer_pytest(mock_components):
     assert result == "It is sunny."
     mock_components["planner"].aplan.assert_awaited()
     mock_components["tool_executor"].aexecute.assert_awaited_once_with("search", "weather")
+
+
+def test_agent_calls_aget_history_not_get_history(mock_components):
+    """SimpleAgent.arun() must call aget_history (async) not get_history (sync)."""
+    agent = SimpleAgent(
+        llm=mock_components["llm"],
+        planner=mock_components["planner"],
+        tool_executor=mock_components["tool_executor"],
+        memory=mock_components["memory"]
+    )
+
+    mock_components["planner"].aplan = AsyncMock(
+        return_value=FinalAnswer(text="Done.")
+    )
+    mock_components["memory"].aget_history = AsyncMock(return_value=[])
+
+    asyncio.run(agent.arun("test"))
+
+    mock_components["memory"].aget_history.assert_awaited_once()
+    mock_components["memory"].get_history.assert_not_called()

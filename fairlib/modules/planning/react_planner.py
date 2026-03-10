@@ -592,4 +592,44 @@ class SimpleReActPlanner(AbstractPlanner):
                 e,
                 response_text
             )
-            return FinalAnswer(text=response_text)
+            return FinalAnswer(text=self._sanitize_fallback(response_text))
+
+    @staticmethod
+    def _sanitize_fallback(response_text: str) -> str:
+        """Strip internal reasoning artifacts before returning a fallback FinalAnswer.
+
+        When parsing fails, the raw LLM output may contain Thought chains,
+        Action blocks, and tool names that should never reach the user.
+        """
+        text = response_text
+
+        # Strip everything from "Action:" onwards (internal reasoning)
+        action_match = re.search(r'(?:^|\n)\s*Action\s*:', text)
+        if action_match:
+            text = text[:action_match.start()].strip()
+
+        # Strip "Thought:" prefix
+        text = re.sub(r'^\s*\*?\s*Thought\s*\*?\s*:\s*', '', text, flags=re.IGNORECASE).strip()
+
+        # Strip raw JSON blocks that look like tool calls
+        text = re.sub(
+            r'\{[^{}]*"tool_name"[^{}]*\}',
+            '', text, flags=re.DOTALL,
+        ).strip()
+
+        # Strip "Final Answer:" prefix
+        text = re.sub(r'^\s*Final\s+Answer\s*:\s*', '', text, flags=re.IGNORECASE).strip()
+
+        # Strip framework protocol terms
+        text = re.sub(
+            r'\b(delegate|final_answer|tool_name|tool_input)\b',
+            '', text, flags=re.IGNORECASE,
+        ).strip()
+
+        if not text or len(text) < 10:
+            return (
+                "I need a moment to think about this differently. "
+                "Could you rephrase or provide more details?"
+            )
+
+        return text
