@@ -56,6 +56,16 @@ from fairlib.core.prompts import (
 logger = logging.getLogger(__name__)
 
 
+class PlannerParseError(ValueError):
+    """Raised when the planner cannot extract any usable content from the LLM response.
+
+    Subclass of ValueError for backward compatibility.  Callers that catch
+    ``ValueError`` will still handle this, but callers that need to
+    distinguish *empty/garbage* responses from ordinary parse hiccups can
+    catch ``PlannerParseError`` specifically.
+    """
+
+
 # --- Helper functions for mandatory format instructions ---
 
 def _get_mandatory_json_format_instructions() -> List[FormatInstruction]:
@@ -586,6 +596,8 @@ class SimpleReActPlanner(AbstractPlanner):
             else:
                 return thought, Action(tool_name=tool_name, tool_input=tool_input)
                 
+        except PlannerParseError:
+            raise  # Empty/garbage response — let caller handle retry
         except ValueError as e:
             logger.warning(
                 "Could not parse simplified ReAct response due to '%s'. Treating as Final Answer. Response: '%s'",
@@ -627,9 +639,8 @@ class SimpleReActPlanner(AbstractPlanner):
         ).strip()
 
         if not text or len(text) < 10:
-            return (
-                "I need a moment to think about this differently. "
-                "Could you rephrase or provide more details?"
+            raise PlannerParseError(
+                "LLM response contained no usable content after sanitization."
             )
 
         return text

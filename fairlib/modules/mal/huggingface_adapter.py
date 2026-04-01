@@ -182,7 +182,7 @@ class HuggingFaceAdapter(AbstractChatModel):
         self._reconcile_model_dtypes()
 
         self.default_gen_kwargs = {
-            "max_new_tokens": kwargs.pop("max_new_tokens", 256),
+            "max_new_tokens": kwargs.pop("max_new_tokens", 2048),
             "temperature": kwargs.pop("temperature", 0.7),
             "top_p": kwargs.pop("top_p", 0.9),
             "do_sample": True

@@ -57,6 +57,7 @@ from typing import TYPE_CHECKING
 from fairlib.core.config import settings
 from fairlib.core.types import Document
 from fairlib.core.message import Message, Thought, Action, Observation, FinalAnswer
+from fairlib.modules.planning.react_planner import PlannerParseError
 
 # --- Lazy Loading Configuration ---
 # This dictionary maps the string names of components to the module paths where
@@ -164,6 +165,7 @@ __all__ = [
     "Action",
     "Observation",
     "FinalAnswer",
+    "PlannerParseError",
     # Lazily loaded components (all keys from the map)
     *_LAZY_LOAD_MAP.keys(),
 ]

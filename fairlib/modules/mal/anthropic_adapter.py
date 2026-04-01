@@ -69,14 +69,19 @@ class AnthropicAdapter(AbstractChatModel):
             A tuple containing the system prompt string and the list of user/assistant
             messages.
         """
-        system_prompt = ""
-        if messages and messages[0].role == "system":
-            # Extract the system prompt and remove it from the message list
-            system_prompt = messages[0].content
-            messages = messages[1:]
-        
+        # Collect all system messages into the system prompt;
+        # Anthropic only allows system as a top-level parameter.
+        system_parts = []
+        non_system = []
+        for msg in messages:
+            if msg.role == "system":
+                system_parts.append(msg.content)
+            else:
+                non_system.append(msg)
+        system_prompt = "\n\n".join(system_parts)
+
         # Convert the remaining Message objects to the required dictionary format.
-        anthropic_messages = [{"role": msg.role, "content": msg.content} for msg in messages]
+        anthropic_messages = [{"role": msg.role, "content": msg.content or ""} for msg in non_system]
         return system_prompt, anthropic_messages
 
     async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:

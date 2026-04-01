@@ -27,6 +27,7 @@ from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.message import Action, FinalAnswer, Message, Thought
+from fairlib.modules.planning.react_planner import PlannerParseError
 from fairlib.core.prompts import AgentCapability
 
 # this kinda violates a pure, abstract design - I'll need to fix this later.
@@ -104,13 +105,51 @@ class SimpleAgent(BaseAgent):
             turn_messages: List[Message] = [Message(role="user", content=user_input)]
             current_request = user_input
             
+            _consecutive_parse_failures = 0
+
             for step in range(self.max_steps):
                 logger.info(f"--- Step {step + 1}/{self.max_steps} ---")
-                
+
                 history = await self.memory.aget_history()
-                
+
                 # The planner generates a plan based on the history.
-                plan_result = await self.planner.aplan(history, current_request)
+                try:
+                    plan_result = await self.planner.aplan(history, current_request)
+                    _consecutive_parse_failures = 0
+                except PlannerParseError:
+                    _consecutive_parse_failures += 1
+                    if _consecutive_parse_failures < 2:
+                        logger.warning(
+                            "Planner returned empty/unparseable response "
+                            "(attempt %d). Retrying.",
+                            _consecutive_parse_failures,
+                        )
+                        retry_msg = Message(
+                            role="system",
+                            content=(
+                                "Your previous response was empty or could not "
+                                "be parsed. Restate your thought process and "
+                                "try again."
+                            ),
+                        )
+                        self.memory.add_message(retry_msg)
+                        continue
+                    else:
+                        logger.error(
+                            "Planner failed %d consecutive times. "
+                            "Returning degraded fallback.",
+                            _consecutive_parse_failures,
+                        )
+                        self._degraded = True
+                        fallback = (
+                            "I'm having difficulty processing this right now. "
+                            "Could you try rephrasing your question or "
+                            "breaking it into smaller parts?"
+                        )
+                        self.memory.add_message(
+                            Message(role="assistant", content=fallback)
+                        )
+                        return fallback
 
                 if isinstance(plan_result, FinalAnswer):
                     final_answer_text = plan_result.text
