@@ -73,6 +73,7 @@ class SimpleAgent(BaseAgent):
         self.stateless = stateless
         self.capability = capability
         self.role_description: str = "A helpful AI assistant."
+        self._last_run_trace: List[dict] = []
 
     async def arun(self, user_input: str) -> str:
             """
@@ -102,9 +103,11 @@ class SimpleAgent(BaseAgent):
             if self.stateless:
                 self.memory.clear()
 
+            self._last_run_trace = []
+
             turn_messages: List[Message] = [Message(role="user", content=user_input)]
             current_request = user_input
-            
+
             _consecutive_parse_failures = 0
 
             for step in range(self.max_steps):
@@ -155,6 +158,11 @@ class SimpleAgent(BaseAgent):
                     final_answer_text = plan_result.text
                     logger.info(f"Thought: {final_answer_text}")
                     logger.info("Action: Final Answer")
+                    self._last_run_trace.append({
+                        "step": step + 1,
+                        "is_final_answer": True,
+                        "text": final_answer_text,
+                    })
                     turn_messages.append(Message(role="assistant", content=final_answer_text))
                     for msg in turn_messages:
                         self.memory.add_message(msg)
@@ -209,6 +217,15 @@ class SimpleAgent(BaseAgent):
                     observation_output = f"Error: {e}"
                     logger.error(observation_output)
 
+                self._last_run_trace.append({
+                    "step": step + 1,
+                    "thought": thought.text,
+                    "tool": action.tool_name,
+                    "tool_input": action.tool_input,
+                    "observation": str(observation_output)[:2000],
+                    "is_final_answer": False,
+                })
+
                 # This creates the 'Observation' message for the LLM to react to in the next step.
                 observation_message = Message(
                     role="system",
@@ -226,6 +243,12 @@ class SimpleAgent(BaseAgent):
                 current_request = ""
 
             final_response = "Agent stopped after reaching max steps."
+            self._last_run_trace.append({
+                "step": self.max_steps,
+                "is_final_answer": True,
+                "text": final_response,
+                "max_steps_reached": True,
+            })
             self.memory.add_message(Message(role="assistant", content=final_response))
             return final_response
 
