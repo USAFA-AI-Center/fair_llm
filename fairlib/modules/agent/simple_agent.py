@@ -154,15 +154,20 @@ class SimpleAgent(BaseAgent):
                         )
                         return fallback
 
+                parse_error = getattr(self.planner, "last_parse_error", None)
+
                 if isinstance(plan_result, FinalAnswer):
                     final_answer_text = plan_result.text
                     logger.info(f"Thought: {final_answer_text}")
                     logger.info("Action: Final Answer")
-                    self._last_run_trace.append({
+                    trace_entry = {
                         "step": step + 1,
                         "is_final_answer": True,
                         "text": final_answer_text,
-                    })
+                    }
+                    if parse_error:
+                        trace_entry["parse_error"] = parse_error
+                    self._last_run_trace.append(trace_entry)
                     turn_messages.append(Message(role="assistant", content=final_answer_text))
                     for msg in turn_messages:
                         self.memory.add_message(msg)
@@ -217,14 +222,17 @@ class SimpleAgent(BaseAgent):
                     observation_output = f"Error: {e}"
                     logger.error(observation_output)
 
-                self._last_run_trace.append({
+                trace_entry = {
                     "step": step + 1,
                     "thought": thought.text,
                     "tool": action.tool_name,
                     "tool_input": action.tool_input,
                     "observation": str(observation_output)[:2000],
                     "is_final_answer": False,
-                })
+                }
+                if parse_error:
+                    trace_entry["parse_error"] = parse_error
+                self._last_run_trace.append(trace_entry)
 
                 # This creates the 'Observation' message for the LLM to react to in the next step.
                 observation_message = Message(

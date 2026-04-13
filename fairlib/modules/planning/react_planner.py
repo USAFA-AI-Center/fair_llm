@@ -385,12 +385,15 @@ class ReActPlanner(AbstractPlanner):
         Asynchronously generates the next plan for the agent by building the
         prompt and calling the async LLM method.
         """
+        # Reset parse-error state for this call (see AbstractPlanner contract).
+        self.last_parse_error = None
+
         # 1. Prepare the messages using the shared helper method.
         messages = self._prepare_and_build_messages(history, user_input)
-        
+
         # 2. Call the asynchronous LLM method.
         response_message = await self.llm.ainvoke(messages)
-        
+
         # 3. Parse the response.
         return self._parse_json_response(response_message.content)
 
@@ -423,7 +426,7 @@ class ReActPlanner(AbstractPlanner):
 
                 return thought, Action(tool_name=str(tool_name), tool_input=tool_input)
 
-            except json.JSONDecodeError:
+            except json.JSONDecodeError as e:
                 # --- Fallback Path: Handle a conversational final answer ---
                 # This is a common case where the LLM, especially after a successful
                 # tool use, responds with a plain sentence instead of the required JSON.
@@ -432,6 +435,11 @@ class ReActPlanner(AbstractPlanner):
                     "Response was not valid JSON. Assuming a conversational Final Answer. Response: '%s'",
                     response_text
                 )
+                self.last_parse_error = {
+                    "type": "JSONDecodeError",
+                    "detail": str(e),
+                    "raw_response": response_text,
+                }
                 return FinalAnswer(text=response_text)
 
             except (KeyError, TypeError) as e:
@@ -441,6 +449,11 @@ class ReActPlanner(AbstractPlanner):
                     e,
                     response_text
                 )
+                self.last_parse_error = {
+                    "type": type(e).__name__,
+                    "detail": str(e),
+                    "raw_response": response_text,
+                }
                 return FinalAnswer(text=response_text)
 
 
@@ -536,17 +549,20 @@ class SimpleReActPlanner(AbstractPlanner):
         """
         return asyncio.run(self.aplan(history, user_input))
 
-    async def aplan(self, history: List[Message], 
+    async def aplan(self, history: List[Message],
                     user_input: str) -> Union[FinalAnswer, Tuple[Thought, Action]]:
         """
         Asynchronously generates the next plan for the agent.
         """
+        # Reset parse-error state for this call (see AbstractPlanner contract).
+        self.last_parse_error = None
+
         # 1. Prepare messages using the shared helper.
         messages = self._prepare_and_build_messages(history, user_input)
-        
+
         # 2. Call the async LLM method.
         response_message = await self.llm.ainvoke(messages)
-        
+
         # 3. Parse the response.
         return self._parse_simplified_response(response_message.content)
     
@@ -596,7 +612,12 @@ class SimpleReActPlanner(AbstractPlanner):
             else:
                 return thought, Action(tool_name=tool_name, tool_input=tool_input)
                 
-        except PlannerParseError:
+        except PlannerParseError as e:
+            self.last_parse_error = {
+                "type": "PlannerParseError",
+                "detail": str(e),
+                "raw_response": response_text,
+            }
             raise  # Empty/garbage response — let caller handle retry
         except ValueError as e:
             logger.warning(
@@ -604,6 +625,11 @@ class SimpleReActPlanner(AbstractPlanner):
                 e,
                 response_text
             )
+            self.last_parse_error = {
+                "type": "ValueError",
+                "detail": str(e),
+                "raw_response": response_text,
+            }
             return FinalAnswer(text=self._sanitize_fallback(response_text))
 
     @staticmethod
