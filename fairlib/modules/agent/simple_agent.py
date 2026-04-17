@@ -121,6 +121,24 @@ class SimpleAgent(BaseAgent):
                     _consecutive_parse_failures = 0
                 except PlannerParseError:
                     _consecutive_parse_failures += 1
+                    # Capture whatever reasoning we can recover so the trace
+                    # reflects every turn — including the ones we retry past.
+                    retry_parse_error = getattr(
+                        self.planner, "last_parse_error", None
+                    )
+                    retry_entry: dict = {
+                        "step": step + 1,
+                        "is_final_answer": False,
+                        "parse_error_retry": True,
+                    }
+                    if retry_parse_error:
+                        retry_entry["parse_error"] = retry_parse_error
+                        recovered_thought = retry_parse_error.get("raw_thought")
+                        if recovered_thought:
+                            retry_entry["thought"] = recovered_thought
+                            retry_entry["thought_recovered"] = True
+                    self._last_run_trace.append(retry_entry)
+
                     if _consecutive_parse_failures < 2:
                         logger.warning(
                             "Planner returned empty/unparseable response "
@@ -167,6 +185,12 @@ class SimpleAgent(BaseAgent):
                     }
                     if parse_error:
                         trace_entry["parse_error"] = parse_error
+                        # Surface the recovered Thought so the trace still
+                        # shows the agent's reasoning on parse-failure turns.
+                        recovered_thought = parse_error.get("raw_thought")
+                        if recovered_thought:
+                            trace_entry["thought"] = recovered_thought
+                            trace_entry["thought_recovered"] = True
                     self._last_run_trace.append(trace_entry)
                     turn_messages.append(Message(role="assistant", content=final_answer_text))
                     for msg in turn_messages:

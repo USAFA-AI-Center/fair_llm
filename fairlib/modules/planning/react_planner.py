@@ -36,7 +36,7 @@ import asyncio
 import json
 import re
 import logging
-from typing import Union, List, Tuple
+from typing import Optional, Union, List, Tuple
 
 # --- Core Framework Imports ---
 from fairlib.core.interfaces.llm import AbstractChatModel
@@ -64,6 +64,54 @@ class PlannerParseError(ValueError):
     distinguish *empty/garbage* responses from ordinary parse hiccups can
     catch ``PlannerParseError`` specifically.
     """
+
+
+# Anchors that mark the end of a free-form "Thought:" block when the LLM
+# fails to emit a well-formed ReAct structure. Ordered by how strongly
+# each anchor terminates reasoning text.
+_THOUGHT_TERMINATOR_PATTERN = re.compile(
+    r"(?:\n\s*)?(?:Action\s*:|Final\s+Answer\s*:|tool_name\s*:|```)",
+    re.IGNORECASE,
+)
+
+# Permissive match for the Thought: line — allows markdown emphasis
+# (e.g. **Thought**:), missing newlines, and ignores case.
+_THOUGHT_HEADER_PATTERN = re.compile(
+    r"\*{0,2}\s*Thought\s*\*{0,2}\s*:\s*",
+    re.IGNORECASE,
+)
+
+# Cap on recovered thought size so pathological outputs cannot bloat the trace.
+_MAX_RECOVERED_THOUGHT_CHARS = 4000
+
+
+def _extract_thought_text(raw: str) -> Optional[str]:
+    """Recover the free-form Thought block from a malformed ReAct response.
+
+    This is used on parse-failure paths so the agent's reasoning is still
+    surfaced in the trace, even when the structured Action block is
+    missing or malformed. Returns ``None`` when no Thought header is
+    present.
+    """
+    if not raw:
+        return None
+
+    header = _THOUGHT_HEADER_PATTERN.search(raw)
+    if header is None:
+        return None
+
+    body = raw[header.end():]
+    terminator = _THOUGHT_TERMINATOR_PATTERN.search(body)
+    if terminator is not None:
+        body = body[: terminator.start()]
+
+    body = body.strip()
+    if not body:
+        return None
+
+    if len(body) > _MAX_RECOVERED_THOUGHT_CHARS:
+        body = body[:_MAX_RECOVERED_THOUGHT_CHARS].rstrip() + "…"
+    return body
 
 
 # --- Helper functions for mandatory format instructions ---
@@ -439,6 +487,7 @@ class ReActPlanner(AbstractPlanner):
                     "type": "JSONDecodeError",
                     "detail": str(e),
                     "raw_response": response_text,
+                    "raw_thought": _extract_thought_text(response_text),
                 }
                 return FinalAnswer(text=response_text)
 
@@ -449,10 +498,20 @@ class ReActPlanner(AbstractPlanner):
                     e,
                     response_text
                 )
+                # Prefer the "thought" key from the parsed (but incomplete)
+                # JSON; fall back to regex extraction when absent.
+                json_thought = (
+                    response_data.get("thought")
+                    if isinstance(response_data, dict) else None
+                )
                 self.last_parse_error = {
                     "type": type(e).__name__,
                     "detail": str(e),
                     "raw_response": response_text,
+                    "raw_thought": (
+                        str(json_thought).strip() if json_thought
+                        else _extract_thought_text(response_text)
+                    ),
                 }
                 return FinalAnswer(text=response_text)
 
@@ -617,6 +676,7 @@ class SimpleReActPlanner(AbstractPlanner):
                 "type": "PlannerParseError",
                 "detail": str(e),
                 "raw_response": response_text,
+                "raw_thought": _extract_thought_text(response_text),
             }
             raise  # Empty/garbage response — let caller handle retry
         except ValueError as e:
@@ -625,12 +685,27 @@ class SimpleReActPlanner(AbstractPlanner):
                 e,
                 response_text
             )
+            recovered_thought = _extract_thought_text(response_text)
             self.last_parse_error = {
                 "type": "ValueError",
                 "detail": str(e),
                 "raw_response": response_text,
+                "raw_thought": recovered_thought,
             }
-            return FinalAnswer(text=self._sanitize_fallback(response_text))
+            try:
+                sanitized = self._sanitize_fallback(response_text)
+            except PlannerParseError as pe:
+                # Escalate: content was unrecoverable after sanitization.
+                # Update last_parse_error to reflect the real outcome so the
+                # trace accurately labels the failure mode.
+                self.last_parse_error = {
+                    "type": "PlannerParseError",
+                    "detail": str(pe),
+                    "raw_response": response_text,
+                    "raw_thought": recovered_thought,
+                }
+                raise
+            return FinalAnswer(text=sanitized)
 
     @staticmethod
     def _sanitize_fallback(response_text: str) -> str:
