@@ -14,6 +14,8 @@ class TestAdvancedCalculusTool:
         """Extract the mathematical expression from the tool result."""
         if "is:\n" in result:
             return result.split("is:\n")[1].strip()
+        if " is: " in result:
+            return result.split(" is: ", 1)[1].strip()
         return result
         
     def _compare_expressions(self, result: str, expected: str) -> bool:

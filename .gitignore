@@ -10,6 +10,10 @@ __pycache__/
 .claude
 CLAUDE.md
 
+# Chart generation artifacts (written by fairlib/utils/chart_utils.py)
+/chart_script.py
+/chart.png
+
 # Distribution / packaging
 .Python
 build/

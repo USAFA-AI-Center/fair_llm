@@ -100,7 +100,7 @@ _LAZY_LOAD_MAP = {
     # Planners
     "ReActPlanner": "fairlib.modules.planning.react_planner",
     "SimpleReActPlanner": "fairlib.modules.planning.react_planner",
-"ManagerPlanner": "fairlib.modules.agent.multi_agent_runner",
+    "ManagerPlanner": "fairlib.modules.agent.multi_agent_runner",
 
     # Memory & RAG Components
     "WorkingMemory": "fairlib.modules.memory.base",
@@ -209,6 +209,7 @@ if TYPE_CHECKING:
     # Planners
     from fairlib.modules.agent.multi_agent_runner import ManagerPlanner
     from fairlib.modules.planning.react_planner import ReActPlanner, SimpleReActPlanner
+
     # Memory & RAG Components
     from fairlib.modules.memory.base import LongTermMemory, WorkingMemory
     from fairlib.modules.memory.summarization import SummarizingMemory
