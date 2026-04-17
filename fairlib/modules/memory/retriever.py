@@ -30,7 +30,7 @@ class SimpleRetriever(AbstractRetriever):
         self.vector_store = vector_store
         print("✅ SimpleRetriever initialized.")
 
-    def retrieve(self, query: str, top_k: int = 5, **kwargs: Any) -> List[Document]:
+    def retrieve(self, query: str, top_k: int = 2, **kwargs: Any) -> List[Document]:
         """
         Synchronously retrieves the top_k relevant documents for a query.
 
