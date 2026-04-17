@@ -450,6 +450,52 @@ class TestGetModelCapabilities:
         caps = adapter.get_model_capabilities()
         assert caps["streaming"] is True
 
+    def test_max_context_window_takes_min_of_tokenizer_and_config(self):
+        """When both sources report an int, use the smaller value.
+
+        Regression guard for Qwen-style setups where the tokenizer advertises
+        a 128K sliding-window context but the model's actual positional
+        embeddings stop at 32K.
+        """
+        adapter, mocks = _make_adapter()
+        mocks["tokenizer"].model_max_length = 131072
+        mocks["model"].config.max_position_embeddings = 32768
+
+        caps = adapter.get_model_capabilities()
+
+        assert caps["max_context_window"] == 32768
+
+    def test_max_context_window_tokenizer_only(self):
+        """Falls back to tokenizer value when config has no positional cap."""
+        adapter, mocks = _make_adapter()
+        mocks["tokenizer"].model_max_length = 4096
+        mocks["model"].config.max_position_embeddings = None
+
+        caps = adapter.get_model_capabilities()
+
+        assert caps["max_context_window"] == 4096
+
+    def test_max_context_window_config_only(self):
+        """Falls back to config value when tokenizer reports sentinel."""
+        adapter, mocks = _make_adapter()
+        # 1e30-style sentinel HF uses to mean "no bound" — fails < 10_000_000
+        mocks["tokenizer"].model_max_length = 1_000_000_000_000_000_019_884_624_838_656
+        mocks["model"].config.max_position_embeddings = 8192
+
+        caps = adapter.get_model_capabilities()
+
+        assert caps["max_context_window"] == 8192
+
+    def test_max_context_window_omitted_when_neither_source_valid(self):
+        """No key emitted when both sources fail the sanity guard."""
+        adapter, mocks = _make_adapter()
+        mocks["tokenizer"].model_max_length = 1_000_000_000_000_000_019_884_624_838_656
+        mocks["model"].config.max_position_embeddings = None
+
+        caps = adapter.get_model_capabilities()
+
+        assert "max_context_window" not in caps
+
 
 # ===========================================================================
 # TestErrorHandling

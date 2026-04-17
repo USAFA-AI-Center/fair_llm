@@ -610,9 +610,21 @@ class HuggingFaceAdapter(AbstractChatModel):
             "streaming": self.enable_streaming,
             "tool_calling": False,
         }
-        max_len = getattr(self.tokenizer, "model_max_length", None)
-        if isinstance(max_len, int) and max_len < 10_000_000:
-            capabilities["max_context_window"] = max_len
+        # Some tokenizers advertise a 128K-style context via sliding-window
+        # scaling (e.g. YaRN) that is not active by default. The model's
+        # max_position_embeddings is the hard positional limit and is the
+        # safer upper bound. Take the minimum of the two to avoid warning
+        # users they're "fine" well past the real cliff.
+        tokenizer_max = getattr(self.tokenizer, "model_max_length", None)
+        model_config = getattr(self.model, "config", None)
+        config_max = getattr(model_config, "max_position_embeddings", None)
+
+        candidates = [
+            v for v in (tokenizer_max, config_max)
+            if isinstance(v, int) and 0 < v < 10_000_000
+        ]
+        if candidates:
+            capabilities["max_context_window"] = min(candidates)
         return capabilities
 
 
