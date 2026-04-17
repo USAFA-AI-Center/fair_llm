@@ -44,7 +44,6 @@ class KnowledgeBaseQueryTool(AbstractTool):
             retriever: An initialized SimpleRetriever object.
 
             top_k: The number of results from the vector store to return.
-
         """
         self.retriever = retriever
         self.top_k = top_k
