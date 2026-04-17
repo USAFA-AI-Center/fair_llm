@@ -35,15 +35,18 @@ class KnowledgeBaseQueryTool(AbstractTool):
     # The description helps the agent's planner understand when to use this tool.
     description = "Queries course materials to verify claims or find information relevant to a topic."
     
-    def __init__(self, retriever: SimpleRetriever): # TODO:: SHOULD THIS ACCEPT THE ABSTRACT CLASS CONTRACT? NOT THE SIMLE RETRIEVER?
+    def __init__(self, retriever: SimpleRetriever, top_k: int = 2): # TODO:: SHOULD THIS ACCEPT THE ABSTRACT CLASS CONTRACT? NOT THE SIMLE RETRIEVER?
         """
         Initializes the tool with a retriever instance. The retriever is the
         component that directly communicates with the vector store.
         
         Args:
             retriever: An initialized SimpleRetriever object.
+
+            top_k: The number of results from the vector store to return.
         """
         self.retriever = retriever
+        self.top_k = top_k
     
     def use(self, tool_input: str) -> str:
         """
@@ -58,7 +61,7 @@ class KnowledgeBaseQueryTool(AbstractTool):
         """
         logger.info(f"Querying knowledge base for: '{tool_input}'")
         try:
-            results = self.retriever.retrieve(query=tool_input, top_k=2)
+            results = self.retriever.retrieve(query=tool_input, top_k=self.top_k)
 
             if not results:
                 return "Observation: No relevant information was found in the knowledge base for this query."
