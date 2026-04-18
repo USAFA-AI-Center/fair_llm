@@ -127,14 +127,33 @@ There are at least three good ways to read this document.
   points.
 \end{itemize}
 
+A useful way to stay oriented is to read with one of three lenses in mind.
+
+\begin{itemize}
+\item
+  \textbf{Starter view:} ask, ``What is the smallest thing I can run and truly
+  understand?''
+\item
+  \textbf{Builder view:} ask, ``Which parts would I change if I wanted a
+  different behavior, tool set, or memory pattern?''
+\item
+  \textbf{Architect view:} ask, ``Why is the framework decomposed this way, and
+  what tradeoffs does that decomposition buy me later?''
+\end{itemize}
+
 You will get the most out of the guide if you pair it with the companion demo
 code. FAIR is easiest to learn when you move back and forth between explanation
 and example. Read a section, find the corresponding demo, and look for the same
-pattern in real code. You do not need to memorize every class or every file.
-You do need to become comfortable recognizing the recurring architectural
-shapes: planner plus registry plus executor plus memory, a retriever behind a
-knowledge tool, a manager delegating to workers, a schema driving structured
-output, or a registry being expanded with MCP tools.
+pattern in real code. Then change something small. Rename a role. Add one tool.
+Swap one adapter. That tiny act of modification is usually the moment when the
+framework stops feeling like someone else's architecture and starts feeling like
+something you can actually build with.
+
+You do not need to memorize every class or every file. You do need to become
+comfortable recognizing the recurring architectural shapes: planner plus
+registry plus executor plus memory, a retriever behind a knowledge tool, a
+manager delegating to workers, a schema driving structured output, or a
+registry being expanded with MCP tools.
 
 \section{A Roadmap Toward Understanding}\label{a-roadmap-toward-understanding}
 

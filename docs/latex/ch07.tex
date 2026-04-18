@@ -31,6 +31,13 @@ it. We will examine where ReAct shines, where it becomes inefficient or brittle,
 and how a more explicit plan-and-execute style can improve performance on longer,
 more dependent workflows.
 
+
+Before diving in, it helps to say something reassuring: you do \emph{not} need a
+more elaborate planning architecture just because you can imagine one. Many
+useful FAIR agents will remain single-loop ReAct systems. This chapter matters
+because it teaches architectural judgment, not because every project should end
+up with an extra planner, validator, and executor layer.
+
 \section{A Critical Look at the ReAct Planner}\label{a-critical-look-at-the-react-planner}
 
 The ReActPlanner and its simpler counterpart, the SimpleReActPlanner,

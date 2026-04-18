@@ -44,7 +44,26 @@ but to help you understand \emph{why each one exists}, what architectural lesson
 captures, and which demos you should study first depending on what you want to
 build.
 
+\section{Your First 90 Minutes with FAIR}\label{ch13-first-90-minutes}
+
+A newcomer often benefits from a very concrete plan. Here is a good first
+session:
+
+\begin{enumerate}
+\item get the environment working and verify imports,
+\item run \texttt{demo\_single\_agent\_calculator.py},
+\item trace the agent assembly from adapter to registry to executor to memory,
+\item change one visible behavior such as the role definition or tool description,
+  and
+\item rerun the demo and observe what changed.
+\end{enumerate}
+
+That sequence is intentionally small. It gives a beginner an early win while
+still teaching the architectural pattern that will reappear throughout the rest
+of the repository.
+
 \section{The Public Package and the Public Demo Repository}
+
 
 For new users, one of the most important things to understand is that the package
 name, the import name, and the demo repository are related, but they are not the
@@ -568,7 +587,56 @@ sandboxing mechanism in any serious deployment.
 how FAIR can support structured evaluation workflows while still respecting real
 engineering constraints such as testing, evidence, and security.
 
+\section{MCP and External Tooling Demos}
+
+\subsection{\texttt{mcp/demo\_mcp\_single\_agent.py}}
+
+\textbf{Focus.} This is a clean bridge from local FAIR tools to externally
+served tools. It is one of the best demos for learners who want to understand
+how FAIR can remain familiar even when capabilities live outside the current
+Python process.
+
+\textbf{What it teaches.} The demo shows a single FAIR agent using an
+MCP-backed registry so outside capabilities can appear in the agent workflow as
+usable tools. That helps beginners see that MCP is not a separate world so much
+as a standard way to expose capabilities to the same planning and execution loop
+already learned in earlier demos.
+
+\textbf{Why it matters.} Many real agentic systems eventually need access to
+services that are not defined as local classes. This demo makes that transition
+feel much less intimidating.
+
+\subsection{\texttt{mcp/demo\_mcp\_agent\_tool\_calling.py}}
+
+\textbf{Focus.} This demo emphasizes tool use through an MCP-connected setup and
+is especially useful when teaching how the planner's decision process can stay
+familiar even as the tool transport changes.
+
+\textbf{What it teaches.} A student can compare this directly against a local
+single-agent tool demo and notice what stays the same: the agent still reasons,
+selects a named tool, receives an observation, and continues. The difference is
+in how the capability is exposed, not in the cognitive pattern.
+
+\textbf{Why it matters.} This is one of the simplest ways to help newcomers see
+why protocol-based interoperability is exciting instead of abstract.
+
+\subsection{\texttt{mcp/demo\_multi\_agent\_research\_team.py}}
+
+\textbf{Focus.} This is one of the richer demos in the entire public repository.
+It combines multi-agent decomposition with externally exposed capabilities and is
+best treated as a capstone-style reading experience rather than a first stop.
+
+\textbf{What it teaches.} The demo shows how FAIR can coordinate multiple
+specialized roles while also reaching beyond local process boundaries for tools
+or resources. For moderate to advanced readers, it is especially valuable as a
+systems-integration example.
+
+\textbf{Why it matters.} This demo shows students what the framework starts to
+look like when it grows from classroom agent patterns into something closer to a
+real research or mission workflow.
+
 \section{User-Facing Application Demos}
+
 
 \subsection{\texttt{demo\_streamlit\_simple.py}}
 
@@ -647,7 +715,25 @@ A learner usually benefits from first seeing a small, complete loop, then a slig
 richer loop, then a backend abstraction, then a team of agents, then knowledge
 integration, then typed outputs, and finally more specialized applications.
 
+\section{Three Excellent First Modifications}
+
+Once you have one demo running, do not stop at successful execution. Make one of
+these small changes immediately:
+
+\begin{enumerate}
+\item change an agent's role definition and see how the tone and reasoning shift,
+\item add a second tool to a simple agent and watch how the planner chooses,
+  or
+\item replace the source documents in a RAG demo with something from your own
+  project or course.
+\end{enumerate}
+
+These are small edits, but they produce the most important psychological shift
+for a learner: the demos stop feeling like fixed exhibits and start feeling like
+materials you can shape.
+
 \section{Final Thought}
+
 
 The public FAIR package and the public demo repository together form a practical
 on-ramp into agentic development. The package gives you the reusable machinery. The
