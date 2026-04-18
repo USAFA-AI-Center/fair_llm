@@ -270,6 +270,13 @@ fair_llm/
 ├── requirements.txt
 └── uv.lock
 ```
+## 👥 Contributors
+
+Developed by the USAFA AI Center team:
+- Ryan R (rrabinow@uccs.edu)
+- Austin W (austin.w@ardentinc.com)
+- Eli G (elijah.g@ardentinc.com)
+- Chad M (Chad.Mello@afacademy.af.edu)
 
 ## **🤝 Contributing**
 
