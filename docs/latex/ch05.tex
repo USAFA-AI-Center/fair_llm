@@ -1,0 +1,314 @@
+\chapter{Core Framework Modules (A Deep Dive)}\label{chapter-5-core-framework-modules-a-deep-dive}
+
+This chapter is the guided walk through the FAIR codebase. It is written for the
+moment when the framework stops being only an idea and starts becoming a real
+set of files, modules, and responsibilities in your editor. For students and
+new contributors, that moment can be intimidating. A codebase can feel much
+larger than it really is until someone explains how the pieces are grouped and
+why they exist.
+
+The point of this chapter is not to force you to memorize every file. It is to
+help you orient yourself quickly. If you know where interfaces live, where the
+agent loop lives, where prompt assembly happens, where tools are registered, and
+where retrieval components sit, you can learn the rest much faster.
+
+You should read this chapter as both a map and a reference. Skim it once to get
+your bearings. Then come back to the relevant sections as you work through the
+demos or begin extending the framework yourself.
+
+\section{The Architectural Heart: core/interfaces/}\label{the-architectural-heart-coreinterfaces}
+
+The single most important directory for understanding the
+framework's power and flexibility is core/interfaces/.
+This folder contains the architectural DNA of the entire system. Each
+file defines an Abstract Base Class (ABC), which is not a piece of
+working code but a "contract" or a "blueprint." Any component that wants
+to perform a specific role in the framework (like being a planner or a
+memory system) \emph{must} promise to follow the rules of its
+corresponding interface. This interface-driven design is the key to
+achieving the framework's core principles:
+
+\begin{itemize}
+\item
+  \textbf{Flexibility \& Modularity}: Because agents interact with the
+  abstract interfaces, not the concrete implementations, you can
+  "unplug" one component and "plug in" another without rewriting the
+  agent's logic. For example, you can swap a simple
+  WorkingMemory for the more advanced SummarizingMemory because both
+  honor the AbstractMemory contract.
+\item
+  \textbf{Agnosticism}: This is most evident with the AbstractChatModel.
+  The ReActPlanner doesn't know or care if
+  it's talking to OpenAI or a local Hugging Face model;
+  it only knows it's talking to something that fulfills
+  the AbstractChatModel contract. This prevents vendor lock-in and
+  allows you to choose the best tool for the job.
+\item
+  \textbf{Extensibility}: If you want to create a new tool or connect to
+  a new vector database, you simply need to create a new class that
+  inherits from the appropriate ABC and implements the required methods.
+  The framework will instantly know how to work with your new component.
+\end{itemize}
+
+\section{The Data of Conversation: core/message.py and core/types.py}\label{the-data-of-conversation-coremessage.py-and-coretypes.py}
+
+Data structures are the lifeblood of the framework, flowing between
+every component.
+
+\begin{itemize}
+\item
+  \textbf{core/message.py}: This module defines the objects that
+  represent the dynamic, turn-by-turn flow of an agent's
+  reasoning process.
+
+  \begin{itemize}
+  \item
+    \textbf{Message}: This is the universal data object for
+    conversation. Every interaction---from the user, to the
+    agent's internal thought, to the
+    tool's output---is encapsulated in a Message object
+    with a specific role (user, assistant, system, tool). This
+    standardized structure is critical for how memory is stored and how
+    prompts are built.
+  \item
+    \textbf{Thought, Action, FinalAnswer}: These are not generic
+    messages; they are the specific, structured outputs of the Planner.
+    They represent the discrete stages of the ReAct cognitive cycle. A
+    Thought is the agent's internal monologue ("what
+    should I do next?"). An Action is its decision ("I will use this
+    tool with this input."). A FinalAnswer is its conclusion
+    ("I'm done."). The SimpleAgent's job
+    is to interpret these specific objects to orchestrate the loop.
+  \end{itemize}
+\item
+  \textbf{core/types.py}: This module defines more static,
+  application-level data structures.
+
+  \begin{itemize}
+  \item
+    \textbf{Document}: This is the standard representation for a chunk
+    of external knowledge. When you load a file for a RAG pipeline,
+    it's split into Document objects, each containing
+    text (page\_content) and metadata.
+  \item
+    \textbf{FinalGrade, GradingCriterion}: These Pydantic models are a
+    perfect example of enforcing structure. By defining the exact JSON
+    schema for a grade report, they allow tools like the
+    GradeEssayFromRubricTool to have a clear target, ensuring reliable,
+    validated, and machine-readable output from the LLM.
+  \end{itemize}
+\end{itemize}
+
+\section{The Brain: The Cognitive and Planning Modules}\label{the-brain-the-cognitive-and-planning-modules}
+
+This is where the agent "thinks." The process involves a tight
+collaboration between the planner, the prompt builder, and the
+underlying language model.
+
+\begin{itemize}
+\item
+  \textbf{modules/planning/react\_planner.py}: This file contains the
+  concrete implementations of the AbstractPlanner interface.
+
+  \begin{itemize}
+  \item
+    ReActPlanner and SimpleReActPlanner are the default reasoning
+    engines. Their core responsibility is to take the conversation
+    history and generate the next (Thought, Action) pair or a
+    FinalAnswer. The key difference between them lies in the complexity
+    of the output format they expect from the LLM (structured JSON vs.
+    simple key-value pairs), which makes them suitable for different
+    classes of models.
+  \end{itemize}
+\item
+  \texttt{core/prompts.py}: The complete prompt engineering system lives in a single
+  module in the core layer. \texttt{PromptBuilder} (and its subclass
+  \texttt{ManagerPromptBuilder}) are defined alongside all prompt item types:
+  \texttt{RoleDefinition}, \texttt{FormatInstruction}, \texttt{StrictFormatInstruction},
+  \texttt{ToolInstruction}, \texttt{WorkerInstruction}, \texttt{EnhancedWorkerInstruction},
+  \texttt{Example}, \texttt{DelegationExample}, \texttt{History}, and
+  \texttt{AgentCapability}. The prompt builder
+  assembles reusable components into a system prompt, while the planner
+  decides how that prompt is combined with history and the current user
+  turn.
+\item
+  \textbf{modules/agent/simple\_agent.py}: The SimpleAgent is the
+  conductor of the cognitive orchestra. Its arun method contains the
+  main ReAct loop. It retrieves history from \textbf{Memory}, passes it
+  to the \textbf{Planner} to get a decision, hands the resulting Action
+  to the \textbf{ToolExecutor}, and then formats the
+  tool's output as an "Observation" to be stored back in
+  \textbf{Memory} for the next loop. This class is the glue that binds
+  the agent's "anatomy" together.
+\item
+  \textbf{modules/agent/multi\_agent\_runner.py}: This module showcases
+  a more advanced cognitive architecture. The HierarchicalAgentRunner
+  acts as a meta-conductor for a team of agents. It uses a
+  ManagerPlanner, a specialized planner whose prompt is engineered
+  \emph{not} to use tools directly, but to delegate tasks to worker
+  agents. This demonstrates the power of the framework's
+  modularity: by simply swapping the planner and providing a list of
+  workers, you can elevate a SimpleAgent to a ManagerAgent.
+\end{itemize}
+
+\section{The Agent's Body: Perception, Action, and Memory}\label{the-agents-body-perception-action-and-memory}
+
+These modules represent how the agent perceives, acts upon, and
+remembers its environment.
+
+\begin{itemize}
+\item
+  \textbf{The Senses (modules/perception/)}: This is the
+  agent's first point of contact with the world.
+  Components like TextParser implement the AbstractPerception interface
+  to clean, normalize, and prepare raw data before it's
+  passed to the brain.
+\item
+  \textbf{The Hands (modules/action/)}: This is how the agent gets
+  things done.
+
+  \begin{itemize}
+  \item
+    The ToolExecutor is the component that runs the tools. It takes an
+    Action object from the agent, finds the correct tool in the
+    ToolRegistry, and calls its use() method.
+  \item
+    The ToolRegistry is a simple but vital dictionary that holds all the
+    tools an agent is equipped with.
+  \item
+    The tools themselves (SafeCalculatorTool, WebSearcherTool,
+    KnowledgeBaseQueryTool, etc.) are the individual "appendages." Each
+    is a self-contained class that inherits from AbstractTool and
+    performs one specific function.
+  \end{itemize}
+\item
+  \textbf{The Memory (modules/memory/)}: An agent's
+  power is tied to its memory.
+
+  \begin{itemize}
+  \item
+    WorkingMemory provides short-term context, holding the list of
+    Message objects for the current conversation.
+  \item
+    The RAG pipeline provides long-term, searchable knowledge. In the
+    current codebase the main collaboration chain is:
+
+    \begin{enumerate}
+    \def\labelenumi{\arabic{enumi}.}
+    \item
+      1. \texttt{DocumentProcessor} extracts and chunks source files into
+      \texttt{Document} objects.
+    \item
+      2. \texttt{SentenceTransformerEmbedder} turns those chunks into
+      embeddings.
+    \item
+      3. \texttt{ChromaDBVectorStore} or \texttt{FaissVectorStore} stores the vectors
+      and source payloads.
+    \item
+      4. \texttt{SimpleRetriever} or \texttt{CrossEncoderRerankingRetriever} retrieves
+      relevant context, and \texttt{KnowledgeBaseQueryTool} exposes that
+      capability to the agent.
+    \end{enumerate}
+  \item
+    SummarizingMemory is an advanced component that uses an LLM to
+    automatically compress long conversation histories, elegantly
+    solving the problem of a limited context window.
+  \end{itemize}
+\end{itemize}
+
+\section{The Gateway to the World: The Model Abstraction Layer (modules/mal/)}\label{the-gateway-to-the-world-the-model-abstraction-layer-modulesmal}
+
+The MAL is the key to the framework's ``Agnostic''
+principle. Each adapter is a concrete implementation of the
+\texttt{AbstractChatModel} interface. Its job is to act as a translator,
+converting the framework's internal, standardized \texttt{Message} objects
+into the specific API format required by each LLM provider, and then
+translating the provider's response back into a \texttt{Message} object. The
+benefit is immense: your agent's logic remains completely decoupled from
+the specific LLM it is using.
+
+The current adapters are:
+
+\begin{itemize}
+\item \textbf{\texttt{OpenAIAdapter}} --- connects to OpenAI's chat completion API (e.g., GPT-4o).
+\item \textbf{\texttt{AnthropicAdapter}} --- connects to Anthropic's Claude models.
+\item \textbf{\texttt{HuggingFaceAdapter}} --- runs models locally via the Transformers library.
+  Supports both v4 and v5 code paths, including SDPA attention and async streaming on v5.
+\item \textbf{\texttt{OllamaAdapter}} --- connects to a locally running Ollama server for
+  locally hosted open models.
+\item \textbf{\texttt{LoadBalancerAdapter}} --- connects to a \texttt{vllm\_load\_manager} service
+  that distributes inference requests across one or more GPU nodes. This adapter is designed
+  for shared lab or classroom infrastructure where multiple agents or users need to share a
+  centralized inference backend. It validates the model against the manager's supported-models
+  endpoint at initialization and retries once on transient failures.
+\end{itemize}
+
+All adapters expose the same \texttt{invoke} / \texttt{ainvoke} / \texttt{stream} /
+\texttt{astream} interface, so swapping one for another requires no changes to the planner,
+agent, or tool code above it.
+
+\section{The MCP Integration Layer (modules/mcp/)}\label{the-mcp-integration-layer-modulesmcp}
+
+The \texttt{modules/mcp/} package gives FAIR agents first-class access to tools
+provided by external Model Context Protocol (MCP) servers. This is more than a
+demo convenience: the entire MCP client and server infrastructure lives inside the
+\texttt{fairlib} package and is importable directly from \texttt{fairlib}.
+
+\begin{itemize}
+\item
+  \textbf{\texttt{modules/mcp/client/mcp\_client.py} --- \texttt{MCPClient}:} The
+  low-level async client that manages the lifecycle of a connection to an MCP
+  server (either \texttt{stdio} subprocess or \texttt{SSE} HTTP transport). It
+  handles session initialization, capability negotiation, and tool invocation.
+\item
+  \textbf{\texttt{modules/mcp/client/mcp\_tool\_adapter.py} --- \texttt{MCPToolAdapter}:}
+  Wraps an individual MCP tool so it satisfies the \texttt{AbstractTool} interface.
+  This is the bridge that allows an MCP-provided tool to be registered in a
+  standard \texttt{ToolRegistry} or a \texttt{CompositeToolRegistry}.
+\item
+  \textbf{\texttt{modules/mcp/client/mcp\_tool\_registry.py} --- \texttt{MCPToolRegistry}:}
+  A full \texttt{AbstractToolRegistry} implementation that discovers and wraps all
+  tools exposed by one or more MCP servers. Supports an optional \texttt{tool\_prefix}
+  to avoid name collisions when combining local and MCP tools.
+\item
+  \textbf{\texttt{modules/mcp/server/mcp\_server.py} --- \texttt{MCPServer}:}
+  Allows a FAIR agent or tool to be exposed as an MCP server, making it callable
+  by other MCP clients such as Claude Desktop.
+\item
+  \textbf{\texttt{CompositeToolRegistry}} (in \texttt{modules/action/tools/composite\_registry.py}):
+  Merges multiple \texttt{AbstractToolRegistry} instances into a single interface
+  for the \texttt{ToolExecutor}. This is the standard way to combine a local
+  \texttt{ToolRegistry} with an \texttt{MCPToolRegistry} so the planner can
+  address both transparently.
+\item
+  \textbf{\texttt{create\_mcp\_enhanced\_registry}} (in \texttt{modules/mcp/\_\_init\_\_.py}):
+  A convenience helper that takes a list of \texttt{MCPServerConfig} objects and
+  a local registry, connects to the specified servers, and returns a ready-to-use
+  \texttt{CompositeToolRegistry}.
+\end{itemize}
+
+MCP connections are configured with \texttt{MCPServerConfig} Pydantic objects
+(importable from \texttt{fairlib}). Each config specifies the transport
+(\texttt{stdio} or \texttt{sse}), the command or URL, and any environment
+variables the server needs. A global \texttt{MCPSettings} section in
+\texttt{settings.yml} can hold a list of server configs to connect at startup.
+
+\section{The Developer's Toolkit: the \texttt{fairlib}
+Import Surface and the
+Demos}\label{the-developers-toolkit-the-fairlib-import-surface-and-the-demos}
+
+\begin{itemize}
+\item
+  The primary user-facing API is the package import surface exposed
+  through \texttt{fairlib/\_\_init\_\_.py}. It uses lazy loading to make common
+  components discoverable from \texttt{from fairlib import ...}, while the
+  deeper module layout remains available for direct imports when a
+  developer wants tighter control or needs a more specific component.
+\item
+  The \texttt{demo\_*.py} scripts are executable documentation. They show the
+  intended usage patterns for calculator agents, RAG agents,
+  manager-worker systems, autograder-style committees, model comparison,
+  and structured extraction. Read them as executable documentation: they show
+  how the framework is assembled in practice and are often the fastest route
+  from abstract understanding to working intuition.
+\end{itemize}

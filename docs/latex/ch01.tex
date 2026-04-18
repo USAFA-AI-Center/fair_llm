@@ -1,0 +1,364 @@
+\chapter{The FAIR Agentic Framework Explained}
+
+Welcome to FAIR. If you are new to agentic development, this is the right place
+to start. The goal of this chapter is to make the framework feel approachable
+before it feels technical. We will clarify what an agent is, why frameworks
+matter, how FAIR is organized, and how the companion demos fit into the bigger
+picture. By the end of the chapter, you should have a working mental model of
+what you are building when you build with FAIR.
+
+\section{What Is an AI Agent? (And Why You Need a Framework)}\label{part-1-what-is-an-ai-agent-and-why-you-need-a-framework}
+
+A plain chat application sends a prompt to a model and returns the model's
+reply. That can be useful, but it is limited. An \textbf{AI agent} is a larger
+system that wraps the model in a decision-making loop. Instead of responding
+once and stopping, the system can inspect context, reason about what to do
+next, perform an action, observe the result, and then continue.
+
+That shift matters because many real tasks are not solved in one step.
+Sometimes the model needs to calculate something precisely. Sometimes it needs
+to search for current information. Sometimes it needs to consult a knowledge
+base, read a file, or ask another specialized agent to handle part of the work.
+An agentic system gives the model a structured way to do those things.
+
+At a high level, an agent can:
+
+\begin{itemize}
+\item
+  \textbf{Perceive:} take in a user's request and any relevant context;
+\item
+  \textbf{Reason:} decide what the next useful step should be;
+\item
+  \textbf{Act:} use a tool or delegate work;
+\item
+  \textbf{Observe:} inspect the result of that action; and
+\item
+  \textbf{Continue or finish:} either take another step or produce a final
+  answer.
+\end{itemize}
+
+Once you start building this kind of loop yourself, you quickly discover that
+most of the difficulty is not in calling the model. The difficulty lies in all
+the surrounding machinery: keeping history in a usable form, exposing tools,
+parsing model outputs, handling failures, structuring prompts, and keeping the
+whole system modular enough that you can change one piece without breaking the
+rest.
+
+That is why frameworks matter. A good framework does not remove engineering. It
+organizes it. FAIR gives you a set of reusable parts that make agentic systems
+far easier to reason about, extend, and teach.
+
+\section{Introducing the FAIR Framework}\label{part-2-introducing-the-fair-framework}
+
+The FAIR Agentic Framework is a Python-based system for building modular,
+tool-using, reasoning-oriented agents. In practice, FAIR revolves around a
+small set of reusable primitives: model adapters, planners, prompt builders,
+memory objects, tool registries, tool executors, and agent runners. These parts
+can be composed in different ways to support very small demos as well as more
+ambitious systems.
+
+The name FAIR captures the framework's core design posture:
+
+\begin{itemize}
+\item
+  \textbf{Flexible:} components are modular and meant to be recombined. You can
+  add tools, swap planners, change model providers, or alter memory behavior
+  without rewriting the entire stack.
+\item
+  \textbf{Agnostic:} FAIR does not lock you into one language-model vendor.
+  Through the Model Abstraction Layer (MAL), the same agent architecture can be
+  used with OpenAI, Anthropic, Ollama, Hugging Face models, and other adapters.
+\item
+  \textbf{Interoperable:} the framework is built around clear interfaces and
+  shared message types, which makes it easier for planners, tools, memory, and
+  orchestration logic to work together consistently.
+\item
+  \textbf{Reasoning:} FAIR is built around explicit reasoning loops such as
+  ReAct, which means the framework treats multi-step problem solving as a first-
+  class concern rather than an afterthought.
+\end{itemize}
+
+For students and newer developers, FAIR offers a second benefit that is easy to
+overlook: it gives repeated architectural shape to different kinds of projects.
+A calculator demo, a RAG demo, a worker committee, and a structured-output
+workflow all feel related because they are built from the same family of parts.
+That consistency makes the framework much easier to learn.
+
+\subsection{Why FAIR Is Friendly to New Builders}\label{why-fair-is-friendly-to-new-builders}
+
+A framework becomes beginner-friendly not because it hides everything, but
+because it introduces complexity in a controlled way. FAIR helps in several
+practical ways:
+
+\begin{itemize}
+\item
+  \textbf{Shared architecture across projects:} once you understand the basic
+  loop of planner plus registry plus executor plus memory, you can recognize the
+  same pattern in many demos.
+\item
+  \textbf{Clear extension points:} tools, retrievers, prompt components,
+  adapters, and planners all live behind explicit interfaces or recognizable
+  component boundaries.
+\item
+  \textbf{A usable public API:} the \texttt{fairlib} import surface exposes the
+  main components you will use most often, which lowers the barrier to getting a
+  first prototype running.
+\item
+  \textbf{Companion demos as executable examples:} the demo set does not merely
+  show what the framework can do. It shows how the parts are assembled in real
+  code.
+\end{itemize}
+
+\section{The Anatomy of a FAIR Agent}\label{part-3-the-anatomy-of-a-fair-agent}
+
+The easiest way to understand FAIR is to think in terms of roles played by the
+major modules.
+
+\begin{itemize}
+\item
+  \textbf{The brain: planning and prompting.}
+  The planner decides the next step. In the default setup, that means a
+  \texttt{ReActPlanner} or \texttt{SimpleReActPlanner} calling an LLM and turning
+  the result into either a \texttt{(Thought, Action)} pair or a
+  \texttt{FinalAnswer}. Prompt construction is handled by the prompting layer,
+  especially \texttt{PromptBuilder} and the reusable prompt items defined in
+  \texttt{core/prompts.py}.
+\item
+  \textbf{The model interface: the MAL layer.}
+  FAIR uses message-oriented adapters so that the rest of the framework can talk
+  to a common abstraction instead of provider-specific SDKs. This is what makes
+  it possible to change the model backend without redesigning the agent.
+\item
+  \textbf{The hands: tools and execution.}
+  Tools give the agent ways to act on the world. A tool has a name, a
+  description, and a \texttt{use()} method. The \texttt{ToolRegistry} holds the
+  available tools, and the \texttt{ToolExecutor} looks them up and runs them.
+  Built-in examples in the codebase include \texttt{SafeCalculatorTool},
+  \texttt{WebSearcherTool}, \texttt{WeatherTool}, \texttt{GraphingTool},
+  \texttt{KnowledgeBaseQueryTool}, \texttt{GradeEssayFromRubricTool},
+  \texttt{GradeCodeFromRubricTool}, and \texttt{CodeExecutionTool}.
+\item
+  \textbf{The memory: short-term and retrieval-oriented context.}
+  \texttt{WorkingMemory} stores the current conversation history. When longer
+  interactions need compression, \texttt{SummarizingMemory} provides an alternate
+  strategy. For grounded retrieval workflows, long-term knowledge can be stored
+  through vector-store-backed components such as \texttt{ChromaDBVectorStore} and
+  \texttt{FaissVectorStore}.
+\item
+  \textbf{The senses: preprocessing and perception.}
+  FAIR includes explicit extension points for preprocessing and input handling,
+  such as \texttt{TextParser} and \texttt{EchoPreprocessor}. These are reminders
+  that an agent does not have to accept raw user text without any preparation.
+\item
+  \textbf{The immune system: security and validation.}
+  \texttt{BasicSecurityManager} provides a simple validation hook, and the tool
+  executor can use it before sending model-generated input into a tool. This is
+  useful, but it is not a substitute for real operational isolation. Sensitive
+  tools still require careful deployment choices.
+\end{itemize}
+
+\section{Understanding MCP and Why It Matters}\label{understanding-mcp-and-why-it-matters}
+
+As agentic systems become more useful, they also become more connected. A real
+agent may need access to files, search, databases, APIs, lab data, internal
+services, or organization-specific tools that were not written inside the same
+Python project. That raises an important design question: how should those
+external capabilities be exposed to the agent in a clean, reusable, and
+standardized way? One increasingly important answer is \textbf{MCP}.
+
+\subsection{What MCP Is}\label{what-mcp-is}
+
+\textbf{MCP} stands for \textbf{Model Context Protocol}. In general terms, MCP
+is an open standard for connecting language-model applications to external
+systems in a consistent way. Instead of inventing a one-off integration every
+time you want an agent to talk to a filesystem, a database, a search service,
+or a custom tool server, MCP provides a shared protocol for exposing those
+capabilities.
+
+For a new developer, the simplest way to think about MCP is this: it gives AI
+applications a common way to discover and use outside tools and context. In the
+same way that a standard electrical plug or a standard USB port makes it easier
+to connect devices, MCP makes it easier to connect agents to useful external
+services without rebuilding that connection pattern from scratch for every
+project.
+
+This matters because standardization lowers friction. When a protocol becomes
+widely adopted, developers do not have to keep learning a completely different
+integration style for every vendor, tool provider, or application stack. They
+can instead learn the protocol once and then reuse that mental model across many
+systems. That is one reason MCP is worth learning early: it is increasingly
+being treated as an \textbf{industry standard} for exposing tools and context to
+LLM-based applications.
+
+\subsection{The Basic MCP Mental Model}\label{the-basic-mcp-mental-model}
+
+At a high level, MCP introduces a client-server style relationship.
+
+\begin{itemize}
+\item
+  An \textbf{MCP server} exposes capabilities such as tools, resources, or
+  other useful interfaces.
+\item
+  An \textbf{MCP client} connects to that server and makes those capabilities
+  available to an application.
+\item
+  The \textbf{agent framework}---in this case FAIR---can then present those
+  capabilities to the planner as things the agent may use while solving a task.
+\end{itemize}
+
+That means a file reader served by a local process, or a search capability
+served over the network, can be surfaced to the agent in a more standardized
+way. The demos included with FAIR illustrate this with transports such as
+\texttt{stdio} and \texttt{SSE}. You do not need to memorize those transport
+details yet. The important beginner insight is that MCP gives the framework a
+well-defined bridge to external capabilities.
+
+\subsection{How MCP Fits into FAIR}\label{how-mcp-fits-into-fair}
+
+FAIR tools do not have to come only from local Python classes. FAIR still works
+very well with native, in-process tools such as a calculator or a custom Python
+utility. Those are often the best way to start because they are easy to inspect,
+modify, and debug. MCP extends that picture rather than replacing it.
+
+In the companion demos, MCP-backed registries expose externally hosted or
+out-of-process tools to the same overall agent workflow. From the agent's point
+of view, a filesystem tool served over \texttt{stdio} or a search service
+exposed over \texttt{SSE} still appears as an available tool with a name and a
+description. The planner can decide to use it, the executor can run it, and the
+agent can observe the result just as it would with a local FAIR tool.
+
+This is a powerful idea for students to absorb early. FAIR is not limited to
+``whatever tool classes happen to live in your current project.'' It can work
+with local tools, composite registries, retrieval systems, and MCP-enabled tool
+ecosystems. That makes the framework much more realistic for modern agentic
+engineering, where useful capabilities often live outside the immediate codebase.
+
+\section{How It Works: The ReAct Cycle in Action}\label{part-4-how-it-works---the-react-cycle-in-action}
+
+The default FAIR execution pattern is the \textbf{Reason + Act} loop, usually
+called \textbf{ReAct}. In plain terms, the agent thinks about the next step,
+performs an action, inspects the result, and repeats until it has enough
+information to answer.
+
+Consider a simple request from the calculator demo:
+
+\textbf{User:} ``What is (100 + 50) / 25?''
+
+\begin{enumerate}
+\def\labelenumi{\arabic{enumi}.}
+\item
+  \textbf{Plan.} The planner sees that the task requires exact arithmetic and
+  decides to use \texttt{safe\_calculator}.
+\item
+  \textbf{Act.} The planner emits an \texttt{Action} naming the tool and giving
+  it the expression as input.
+\item
+  \textbf{Execute.} The \texttt{ToolExecutor} finds the calculator in the
+  registry and calls its \texttt{use()} method.
+\item
+  \textbf{Observe.} The calculator returns a string result such as
+  ``The result of '(100 + 50) / 25' is 6.0''. The agent stores that as an
+  observation in memory.
+\item
+  \textbf{Plan again.} Now the planner sees the observation and recognizes that
+  it has what it needs. It emits a \texttt{FinalAnswer}.
+\item
+  \textbf{Respond.} The agent returns the final text to the user.
+\end{enumerate}
+
+This loop is simple enough to understand quickly, but powerful enough to support
+many useful workflows. It is also the foundation on which more advanced FAIR
+patterns are built. Multi-agent systems, retrieval, structured output, and even
+MCP-backed tools still depend on this core rhythm of reasoning, action, and
+feedback.
+
+\section{Getting Started: Your First FAIR Agent}\label{part-5-getting-started---your-first-agent}
+
+The best way to start with FAIR is to run a small demo, then read the code with
+this chapter in mind. The calculator demos are especially good first stops
+because they expose the basic architecture without too many moving parts.
+
+A typical first agent setup follows a recognizable pattern:
+
+\begin{enumerate}
+\def\labelenumi{\arabic{enumi}.}
+\item
+  choose a model adapter;
+\item
+  create a \texttt{ToolRegistry} and register one or more tools;
+\item
+  create a \texttt{ToolExecutor};
+\item
+  create a memory object such as \texttt{WorkingMemory};
+\item
+  create a planner using the model and registry; and
+\item
+  assemble everything into a \texttt{SimpleAgent}.
+\end{enumerate}
+
+You will see this pattern in the demo scripts again and again. That is not an
+accident. Repetition is how the framework teaches you its architecture.
+
+\subsection{A Minimal First Example}\label{a-minimal-first-example}
+
+\begin{lstlisting}[language=Python]
+from fairlib import (
+    HuggingFaceAdapter,
+    ToolRegistry,
+    ToolExecutor,
+    WorkingMemory,
+    SimpleAgent,
+    SimpleReActPlanner,
+    SafeCalculatorTool,
+)
+
+llm = HuggingFaceAdapter("dolphin3-qwen25-3b")
+
+registry = ToolRegistry()
+registry.register_tool(SafeCalculatorTool())
+
+executor = ToolExecutor(registry)
+memory = WorkingMemory()
+planner = SimpleReActPlanner(llm, registry)
+
+agent = SimpleAgent(
+    llm=llm,
+    planner=planner,
+    tool_executor=executor,
+    memory=memory,
+    max_steps=5,
+)
+\end{lstlisting}
+
+That small block of code captures the heart of FAIR. Once you understand it,
+new capabilities feel like additions to the same architecture rather than a
+completely different framework.
+
+\subsection{How to Learn Faster from the Demos}\label{how-to-learn-faster-from-the-demos}
+
+As you work through the companion demos, ask the same questions each time:
+
+\begin{itemize}
+\item
+  What tools are available to the agent?
+\item
+  Which planner is being used, and why?
+\item
+  Is the agent stateful or stateless?
+\item
+  What role does memory play in this example?
+\item
+  Is the agent acting alone, using retrieval, or collaborating with other
+  agents?
+\end{itemize}
+
+That habit will help you move from copying examples to understanding design.
+FAIR becomes much easier once you recognize the recurring structure beneath the
+surface differences between demos.
+
+\section{What Comes Next}\label{what-comes-next}
+
+This chapter introduced the major pieces of the framework at a conceptual level.
+The next chapter slows down and traces the actual execution flow in more detail.
+That is where the framework starts to feel less like a list of classes and more
+like a living system.

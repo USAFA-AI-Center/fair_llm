@@ -1,0 +1,374 @@
+\chapter{The Prompt Engineering Workbench - Advanced Techniques}\label{chapter-6-the-prompt-engineering-workbench---advanced-techniques}
+
+Prompts are the source code for agent behavior. While the underlying
+Large Language Model (LLM) provides the raw intelligence, it is the
+quality, structure, and precision of the prompt that channels that
+intelligence into reliable, predictable, and effective action. In the
+FAIR framework, prompt engineering is not an afterthought; it is a core
+architectural discipline.
+
+This chapter moves beyond the basics of prompt design. We will treat the
+prompt system as a \emph{workbench}, dissecting the tools it provides
+for crafting sophisticated instructions. You will learn not only how to
+use the existing components but also how to extend the framework with
+your own custom prompt logic. We will cover:
+
+\begin{itemize}
+\item
+  \textbf{Assembling Complex Prompts with PromptBuilder}: Mastering the
+  pattern of combining static, reusable prompt components with dynamic,
+  task-specific data.
+\item
+  \textbf{Extending the Framework}: A guide to creating your own custom
+  PromptItem types to encapsulate domain-specific instructions.
+\item
+  \textbf{Dynamic Prompts}: Techniques for creating flexible prompt
+  templates that separate static structure from runtime data.
+\item
+  \textbf{Context Reinforcement}: An advanced strategy for combating
+  "instruction drift" and keeping the agent on track during long and
+  complex tasks.
+\end{itemize}
+
+\section{Assembling Complex Prompts with PromptBuilder}\label{assembling-complex-prompts-with-promptbuilder}
+
+A key challenge in building agentic systems is managing prompt
+complexity. A simple f-string that works for a single-turn request
+quickly becomes unmanageable and brittle when dealing with multi-step
+reasoning, tool descriptions, and strict formatting constraints. The
+FAIR framework addresses this with the PromptBuilder class, which
+encourages a modular and hybrid approach to prompt construction.
+
+The core pattern, demonstrated effectively in the autograder demos
+(demo\_committee\_of\_agents\_essay\_autograder.py), is to use the
+PromptBuilder to assemble the static, reusable parts of the prompt while
+using simple f-strings at the very last moment to inject dynamic,
+task-specific data.
+
+Consider the RubricAligner agent in the essay grading demo. Its role is
+always the same: to fill out a JSON grade. However, the content it
+analyzes---the essay, the rubric, and feedback from other
+agents---changes with every run.
+
+The implementation looks like this:
+
+\begin{enumerate}
+\def\labelenumi{\arabic{enumi}.}
+\item
+  \textbf{Static Prompt Template}: A detailed f-string template is
+  defined, containing the agent's instructions and
+  placeholders for dynamic data.
+\item
+  \textbf{Dynamic Data Injection}: Before calling the LLM, the
+  application populates this template with the specific rubric,
+  content\_feedback, style\_feedback, and essay for the current grading
+  task.
+\end{enumerate}
+
+This hybrid approach provides the best of both worlds: the PromptBuilder
+can manage the complex, static instructions about the
+agent's role and output format, while the final f-string
+injection provides a clear and simple way to insert the data that
+changes with each execution.
+
+\section{Extending the Framework - Creating Custom PromptItem Types}\label{extending-the-framework---creating-custom-promptitem-types}
+
+The PromptBuilder is designed to be extensible. You are not limited to
+the default PromptItem types (RoleDefinition, ToolInstruction, etc.).
+You can create your own domain-specific prompt components by inheriting
+from the PromptItem abstract base class in core/prompts.py and
+implementing a render() method that returns a string.
+
+This allows you to encapsulate reusable chunks of your prompt logic into
+clean, self-contained classes.
+
+\subsection{Example: Creating a Constraints Item}\label{example-creating-a-constraints-item}
+
+Imagine you are building an agent that must adhere to a specific set of
+operational constraints (e.g., "Do not use personally identifiable
+information," "All financial calculations must be double-checked"). You
+can create a custom PromptItem to render these constraints consistently.
+
+
+\begin{lstlisting}[language=Python]
+# In a new file, e.g., 'custom_prompts.py'
+from core.prompts import PromptItem
+from typing import List
+
+class Constraints(PromptItem):
+    """A custom prompt item to render a list of constraints."""
+    def __init__(self, constraints_list: List[str]):
+        self.constraints = constraints_list
+    def render(self) -> str:
+        if not self.constraints:
+            return ""
+        rendered_constraints = "\n".join(f"- {c}" for c in self.constraints)
+        return f"# --- OPERATIONAL CONSTRAINTS ---\n{rendered_constraints}"
+
+# In your agent setup code
+from custom_prompts import Constraints
+# ... create planner ...
+my_constraints = Constraints([
+    "Do not access external websites unless explicitly told.",
+    "All outputs must be formatted in Markdown.",
+])
+
+# Add your custom component to the builder's list
+planner.prompt_builder.format_instructions.append(my_constraints)
+\end{lstlisting}
+
+
+Now, every time this planner builds a prompt, it will automatically
+include the formatted list of operational constraints, ensuring
+consistency and making your main application code cleaner.
+
+\section{Dynamic Prompts - Delayed Formatting and Value Injection}\label{dynamic-prompts---delayed-formatting-and-value-injection}
+
+For maximum flexibility, you can design a custom PromptItem that acts as
+a template with placeholders, allowing you to separate the static
+structure of your prompt from the dynamic data that fills it at runtime.
+
+This pattern is useful when parts of your prompt depend on application
+state that is only known just before the planner is called.
+
+\subsection{Example: A Dynamic GoalDefinition Item}\label{example-a-dynamic-goaldefinition-item}
+
+Let's create a PromptItem that can be updated with a
+specific goal and context at runtime.
+
+
+\begin{lstlisting}[language=Python]
+# In 'custom_prompts.py'
+from core.prompts import PromptItem
+
+class DynamicGoal(PromptItem):
+    """A prompt item with placeholders for runtime data."""
+    def __init__(self, template: str):
+        # The template string, e.g., "Your goal is to {goal}. The user's ID is {user_id}."
+        self.template = template
+        self.values = {}
+    def set_values(self, **kwargs):
+        """Injects data into the item before rendering."""
+        self.values.update(kwargs)
+    def render(self) -> str:
+        try:
+            return self.template.format(**self.values)
+        except KeyError as e:
+            # Handle cases where a placeholder was not provided
+            return f"Error: Missing placeholder value in prompt: {e}"
+
+# In your agent setup code
+from custom_prompts import DynamicGoal
+# ... create planner ...
+dynamic_goal_item = DynamicGoal("Primary objective: {goal}. Context: {context}.")
+# Add the dynamic item to the prompt builder
+planner.prompt_builder.role_definition = dynamic_goal_item
+# --- In your main application loop, just before calling the agent ---
+# Set the dynamic values for this specific run
+dynamic_goal_item.set_values(
+    goal="Summarize the attached document",
+    context="The user is a financial analyst."
+)
+# Now, when you call agent.arun(), the prompt will be correctly populated.
+# response = await agent.arun(user_input)
+\end{lstlisting}
+
+
+This technique gives you the power of structured prompt building while
+retaining the ability to inject highly dynamic, request-specific
+information at the last possible moment.
+
+\section{Context Reinforcement: Keeping the Agent on Track}\label{context-reinforcement-keeping-the-agent-on-track}
+
+A common failure mode in agents that perform long, multi-step tasks is
+"instruction drift" or "context drift." After many turns of reasoning
+and observing tool outputs, the LLM can effectively "forget" the
+initial, high-level instructions from the original system prompt.
+
+To combat this, you can implement a strategy of \emph{\textbf{context
+reinforcement}}, where you strategically re-inject key instructions or
+constraints into the conversation history. This acts as a "nudge" to
+keep the LLM focused on the most important rules.
+
+\subsection{Blueprint for a Reinforcement-Aware Agent:}\label{blueprint-for-a-reinforcement-aware-agent}
+
+\begin{enumerate}
+\def\labelenumi{\arabic{enumi}.}
+\item
+  \textbf{Create a ReinforcementPrompt Component}: This would be a
+  simple data class that holds the Message to be injected and a
+  frequency (e.g., inject\_every\_n\_turns = 4).
+\item
+  \textbf{Build a ReinforcementAwareAgent}: This custom agent class
+  would inherit from SimpleAgent but override the arun method.
+\item
+  \textbf{Modify the arun Loop}: Inside the new arun method, before
+  calling the planner, the agent would check the current turn number
+  against the ReinforcementPrompt's frequency. If
+  it's a reinforcement turn, it would manually insert
+  the reminder Message into the history list that gets passed to the
+  planner.
+\end{enumerate}
+
+\subsection{Example ReinforcementAwareAgent Logic Snippet:}\label{example-reinforcementawareagent-logic-snippet}
+
+
+\begin{lstlisting}[language=Python]
+# Inside the new arun method's loop
+if self.reinforcement_prompt and (step %
+        self.reinforcement_prompt.frequency == 0) and step > 0:
+    # Get the history, inject the reminder, and pass the modified history to the planner
+    history_with_reminder = self.memory.get_history()
+    history_with_reminder.append(self.reinforcement_prompt.message)
+    plan_result = await self.planner.aplan(history_with_reminder,
+                                           current_request)
+else:
+    # Normal planning call
+    plan_result = await self.planner.aplan(self.memory.get_history(),
+                                           current_request)
+\end{lstlisting}
+
+
+This technique ensures that critical constraints---such as "You must
+output valid JSON" or "You must use the final\_answer tool when
+finished"---remain top-of-mind for the LLM, dramatically improving the
+reliability of agents engaged in long-horizon tasks.
+
+
+\section{Specialized Prompt Classes for Smaller Models and Manager Agents}\label{specialized-prompt-classes}
+
+The classes covered so far --- \texttt{RoleDefinition}, \texttt{FormatInstruction},
+\texttt{Example}, and \texttt{ToolInstruction} --- are the everyday vocabulary of
+prompt construction and work well with capable instruction-following models. As
+soon as you move to smaller local models (3--7B parameters) or build manager
+agents that must delegate reliably, you will find that generic instructions leave
+too much room for formatting drift. FAIR provides three additional classes in
+\texttt{core/prompts.py} designed specifically for these situations.
+
+\subsection{\texttt{StrictFormatInstruction}}\label{strictformatinstruction}
+
+\texttt{StrictFormatInstruction} is a subclass of \texttt{FormatInstruction} that
+adds static factory methods for generating highly explicit DO/DON'T rules.
+Smaller models often fail silently by wrapping JSON in code fences, nesting objects
+incorrectly, or emitting multiple Thought/Action pairs in one response.
+\texttt{StrictFormatInstruction} counteracts this with unambiguous positive and
+negative examples baked directly into the instruction text.
+
+Three factory methods cover the most common scenarios:
+
+\begin{lstlisting}
+from fairlib import PromptBuilder, StrictFormatInstruction
+
+builder = PromptBuilder()
+
+# Rules that prevent code fences, nested JSON, and multi-turn output
+builder.format_instructions.append(
+    StrictFormatInstruction.json_output_rules()
+)
+
+# Rules that enumerate valid worker names and forbid using worker tools directly
+builder.format_instructions.append(
+    StrictFormatInstruction.delegation_rules(["Researcher", "Analyst", "Writer"])
+)
+
+# A concrete correct-vs-wrong example rendered inline in the prompt
+builder.format_instructions.append(
+    StrictFormatInstruction.correct_format_example()
+)
+\end{lstlisting}
+
+These three methods are additive: apply all three when prompting a small manager
+model, or just \texttt{json\_output\_rules} for a worker that only needs to avoid
+code fences.
+
+\subsection{\texttt{DelegationExample}}\label{delegationexample}
+
+Standard \texttt{Example} objects work well for multi-turn demonstrations, but
+manager agents benefit from single-turn examples that show one decision at a time.
+\texttt{DelegationExample} generates exactly that format: a context line (either a
+user request or a tool observation), a Thought, and a single flat JSON Action, all
+in one block.
+
+\begin{lstlisting}
+from fairlib import PromptBuilder, DelegationExample
+
+builder = PromptBuilder()
+
+# First step example -- triggered by the user request
+builder.examples.append(
+    DelegationExample.initial_delegation(
+        user_request="Find the price of gold and calculate the cost of 10 oz.",
+        thought="I need to find the current gold price first. I will delegate this to the Researcher.",
+        worker_name="Researcher",
+        task="Find the current price of one troy ounce of gold in USD."
+    )
+)
+
+# Follow-up step -- triggered by an observation
+builder.examples.append(
+    DelegationExample.followup_delegation(
+        observation="The current price of gold is $2,300 per ounce.",
+        thought="I have the price. Now I need to calculate 2300 * 10. I will delegate to the Analyst.",
+        worker_name="Analyst",
+        task="Calculate 2300 * 10."
+    )
+)
+
+# Final answer example
+builder.examples.append(
+    DelegationExample.final_answer_example(
+        observation="The result of 2300 * 10 is 23000.",
+        thought="I have all the information I need. I can now provide the final answer.",
+        answer="Based on a current gold price of $2,300 per ounce, 10 ounces of gold would cost $23,000."
+    )
+)
+\end{lstlisting}
+
+Using single-turn examples instead of multi-turn narratives has a measurable
+effect on smaller models: it narrows the pattern they need to match at each step
+and makes it harder for them to hallucinate a second Thought/Action pair within
+the same response.
+
+\subsection{\texttt{ManagerPromptBuilder}}\label{managerpromptbuilder}
+
+\texttt{ManagerPromptBuilder} is a \texttt{PromptBuilder} subclass that assembles
+all of the above into a single, opinionated builder designed for manager agents.
+When \texttt{strict\_mode=True} (the default), calling
+\texttt{build\_system\_prompt\_string()} automatically appends
+\texttt{StrictFormatInstruction.json\_output\_rules()},
+\texttt{StrictFormatInstruction.correct\_format\_example()}, and
+\texttt{StrictFormatInstruction.delegation\_rules(workflow)} if a workflow has been
+set. This means you only need to provide the role, the worker list, and the examples.
+
+\begin{lstlisting}
+from fairlib import ManagerPromptBuilder, DelegationExample
+
+builder = ManagerPromptBuilder(strict_mode=True)
+
+builder.set_role(
+    "You are a research team manager. Delegate each sub-task to the right worker."
+)
+builder.set_workflow(["Researcher", "Analyst", "Writer"])
+
+builder.add_delegation_example(
+    context="User Request: Summarize last quarter's AI funding news.",
+    thought="I need current news first. I will delegate to the Researcher.",
+    worker_name="Researcher",
+    task="Search for AI startup funding news from the last quarter."
+)
+
+builder.add_final_answer_example(
+    observation="The Writer has produced a two-paragraph summary.",
+    thought="All steps are complete. I will present the final summary.",
+    answer="Here is a summary of last quarter's AI funding landscape: ..."
+)
+
+# Pass builder to ManagerPlanner
+from fairlib import ManagerPlanner
+planner = ManagerPlanner(llm, workers, prompt_builder=builder)
+\end{lstlisting}
+
+\texttt{ManagerPromptBuilder} is particularly valuable when targeting a smaller
+local model as the manager in a multi-agent system. Larger models such as GPT-4o
+or Claude typically produce correct delegation format without these scaffolds, but
+7B-class models benefit substantially from the added structure.

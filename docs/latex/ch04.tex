@@ -1,0 +1,244 @@
+\chapter{The Expert's Guide - Building a Self-Diagnosing Agent}\label{chapter-4-the-experts-guide---building-a-self-diagnosing-agent}
+
+In the previous chapters, we have explored agents that use tools to act
+upon the world. This chapter pushes further into that concept, guiding
+you through an expert-level project: building a system of agents that
+can reason about, generate code for, and diagnose bugs \emph{in other
+agents}. This is a "\emph{meta-cognitive}" task where the AI system
+turns its analytical capabilities inward, examining its own kind to find
+and explain flaws.
+
+This is more than a theoretical exercise. Building a system that can
+automate bug diagnosis demonstrates a mastery of the FAIR
+framework's most advanced patterns, particularly the
+"committee of agents" architecture. It is a testament to the idea that
+complex problems are best solved not by a single monolithic "God agent,"
+but by a collaborative team of specialists, each excelling at a specific
+part of the problem.
+
+\section{The Architectural Blueprint - A Committee of Diagnosticians}\label{the-architectural-blueprint---a-committee-of-diagnosticians}
+
+The task of diagnosing a bug is not a single action but a multi-stage
+investigation requiring distinct skills. Therefore, we will architect
+our solution as a "committee of agents," managed by a lead orchestrator.
+This pattern is implemented using the HierarchicalAgentRunner and a
+specialized ManagerPlanner.
+
+The committee consists of the following specialists:
+
+\begin{itemize}
+\item
+  \textbf{DiagnosisManager (The Orchestrator):} This is the team lead.
+  It does not perform any analysis itself; its sole purpose is to
+  understand the overall goal (diagnose the bug) and delegate each step
+  of the investigation to the appropriate specialist worker. It is a
+  SimpleAgent equipped with a ManagerPlanner.
+\item
+  \textbf{HypothesisAgent (The Theorist):} This agent's
+  job is to form a clear, testable hypothesis about the cause of a bug.
+  It receives the initial bug report and must have the ability to read
+  the relevant source code files to understand the context and pinpoint
+  a likely cause.
+\item
+  \textbf{TestGeneratorAgent (The Coder):} A code-generation specialist.
+  It receives the hypothesis from the HypothesisAgent and its only job
+  is to write a unit test (using a library like pytest) that will either
+  prove or disprove that hypothesis. This requires an extremely precise
+  prompt to ensure it generates valid, executable code.
+\item
+  \textbf{TestExecutorAgent (The Operator):} A secure worker whose only
+  tool is the CodeExecutionTool. It takes the unit test code generated
+  by the TestGeneratorAgent, executes it against the buggy code, and
+  reports the raw results (pass, fail, or error) back to the manager.
+\item
+  \textbf{ReportSynthesizerAgent (The Scribe):} The final agent in the
+  chain. It takes all the artifacts from the investigation---the initial
+  report, the hypothesis, the generated test code, and the execution
+  results---and synthesizes them into a clear, human-readable final
+  diagnosis for the developer.
+\end{itemize}
+
+\section{Engineering the Tools for Diagnosis}\label{engineering-the-tools-for-diagnosis}
+
+A specialized team needs specialized tools. This system relies on two
+critical tool categories:
+
+\subsection{The CodeExecutionTool}\label{the-codeexecutiontool}
+
+This tool is the core of the TestExecutorAgent's
+capabilities. As implemented in
+modules/action/tools/code\_execution\_tool.py, it takes a string of
+Python code (the unit test) and executes it, returning the output from
+stdout and stderr.
+
+\textbf{CRITICAL SECURITY WARNING:} As stressed throughout this guide
+and in the tool's documentation, the default
+CodeExecutionTool uses a simple subprocess call. This is \textbf{NOT
+SECURE} for production use. Executing untrusted code requires a robust
+sandboxing solution like Docker, gVisor, or Firecracker to prevent
+malicious code from harming the host system. \textsuperscript{8}
+
+\subsection{The FileContentTool (Hypothetical)}\label{the-filecontenttool-hypothetical}
+
+For the HypothesisAgent to form an educated guess, it must be able to
+read the source code of the framework. We would need to equip it with a
+tool, let's call it FileContentTool, that can read the
+contents of a given file path. This is a straightforward tool to
+implement and is analogous to the DocumentLoader used in the RAG demos.
+
+\section{The Master Plan: Orchestration with the DiagnosisManager}\label{the-master-plan-orchestration-with-the-diagnosismanager}
+
+The entire diagnostic process is orchestrated by the DiagnosisManager.
+Its behavior is defined not by Python code, but by the prompt given to
+its ManagerPlanner. This prompt defines the master plan for the entire
+operation.
+
+An example of the ManagerPlanner's prompt builder for
+the DiagnosisManager would be engineered to force delegation in a
+specific sequence:
+
+
+\begin{lstlisting}[language=Python]
+# In a setup script for the DiagnosisManager:
+manager_planner.prompt_builder.role_definition = RoleDefinition(
+    "You are a Diagnosis Manager. Your job is to orchestrate a team of "
+    "agents to diagnose a bug. You must delegate tasks in a specific "
+    "sequence."
+)
+
+manager_planner.prompt_builder.examples.append(
+    Example(
+        """
+User Request: [Bug Report] The SimpleAgent is failing with a
+timeout when I give it a complex calculus problem.
+
+Thought: The user has reported a bug. My first step is to form a
+hypothesis. I will delegate this to the HypothesisAgent.
+
+Action: {"tool_name": "delegate", "tool_input": {"worker_name":
+"HypothesisAgent", "task": "Form a hypothesis for why the SimpleAgent
+times out on complex calculus problems. Read the source code for
+SimpleAgent and AdvancedCalculusTool to inform your hypothesis."}}
+
+Tool Observation: Result from HypothesisAgent: The probable cause is
+that the ReAct loop does not have a step to simplify a complex calculus
+problem before passing it to the AdvancedCalculusTool. The tool likely
+fails on the unsimplified expression.
+
+Thought: I have a clear hypothesis. Now I need a unit test to verify it.
+I will delegate this to the TestGeneratorAgent.
+
+Action: {"tool_name": "delegate", "tool_input": {"worker_name":
+"TestGeneratorAgent", "task": "Write a pytest unit test that recreates
+the timeout failure by passing a complex, unsimplified calculus problem
+to a SimpleAgent equipped with an AdvancedCalculusTool. The test should
+assert that the agent's run method fails or times out."}}
+
+Tool Observation: Result from TestGeneratorAgent: [Contains a full
+string of Python pytest code]
+
+Thought: I have the test code. Now I must execute it to see if it fails
+as expected. I will delegate this to the TestExecutorAgent.
+
+Action: {"tool_name": "delegate", "tool_input": {"worker_name":
+"TestExecutorAgent", "task": "Execute this pytest code and return the
+full output."}}
+
+Tool Observation: Result from TestExecutorAgent: [Pytest output
+showing the test failed as expected with a timeout]
+
+Thought: The test has confirmed the hypothesis. The investigation is
+complete. I now have all the necessary components (bug report,
+hypothesis, test code, and results) to write the final report. I will
+delegate this to the ReportSynthesizerAgent.
+
+Action: {"tool_name": "delegate", "tool_input": {"worker_name":
+"ReportSynthesizerAgent", "task": "Synthesize all the information into a
+final bug diagnosis report."}}
+
+Tool Observation: Result from ReportSynthesizerAgent: [A full,
+formatted diagnosis report]
+
+Thought: I have the final report. The task is complete.
+
+Action: {"tool_name": "final_answer", "tool_input": "[The final
+diagnosis report from the synthesizer]"}
+        """
+    )
+)
+\end{lstlisting}
+
+This example-driven prompt forces the DiagnosisManager to follow the
+exact workflow we designed, converting a complex debugging problem into
+a manageable, linear sequence of expert tasks.
+
+\section{Assembling the Committee in Code}\label{assembling-the-committee-in-code}
+
+Bringing this system to life uses the same patterns demonstrated in the
+autograder demos (demo\_committee\_of\_agents\_coding\_autograder.py and
+demo\_committee\_of\_agents\_essay\_autograder.py). We would use a
+factory function to create our specialized worker agents and then wire
+them into the HierarchicalAgentRunner.
+
+
+\begin{lstlisting}[language=Python]
+# A conceptual script for running the diagnosis committee
+from fairlib import (
+    HierarchicalAgentRunner,
+    ManagerPlanner,
+    SimpleAgent,
+    # ... other necessary imports
+)
+
+# Assume 'create_agent' is a helper function like in the autograder demos
+# Assume CodeExecutionTool and FileContentTool are defined and imported
+# 1. Initialize the LLM
+llm = OpenAIAdapter(...)
+# 2. Create the worker agents
+hypothesis_agent = create_agent(llm, "A diagnostician that forms hypotheses about bugs.", [FileContentTool()])
+test_generator_agent = create_agent(llm, "A coding agent that only writes pytest unit tests.", [])
+test_executor_agent = create_agent(llm, "A secure execution agent.", [CodeExecutionTool()])
+report_synthesizer_agent = create_agent(llm, "A technical writer that synthesizes reports.", [])
+workers = {
+    "HypothesisAgent": hypothesis_agent,
+    "TestGeneratorAgent": test_generator_agent,
+    "TestExecutorAgent": test_executor_agent,
+    "ReportSynthesizerAgent": report_synthesizer_agent,
+}
+
+# 3. Create the Manager Agent
+manager_memory = WorkingMemory()
+# The manager_planner would be configured with the detailed prompt shown in the previous section
+manager_planner = ManagerPlanner(llm, workers)
+manager_agent = SimpleAgent(
+    llm=llm,
+    planner=manager_planner,
+    tool_executor=None,  # The manager delegates, it does not execute tools
+    memory=manager_memory
+)
+
+# 4. Create and run the orchestrator
+team_runner = HierarchicalAgentRunner(manager_agent, workers)
+# 5. Kick off the diagnosis
+bug_report = "The agent is failing with a timeout on complex calculus problems."
+final_diagnosis = await team_runner.arun(bug_report)
+print(final_diagnosis)
+\end{lstlisting}
+
+
+\section{}\label{section-1}
+
+\section{Conclusion: A Framework for Complex Problem-Solving}\label{conclusion-a-framework-for-complex-problem-solving}
+
+This chapter has provided a blueprint for one of the most advanced
+applications of an agentic framework: a system that can diagnose itself.
+While a full implementation requires careful engineering, especially
+around security, the architectural pattern is clear and achievable with
+the FAIR framework.
+
+By using a committee of specialized agents, orchestrated by a manager
+that follows a clear plan, we can break down an incredibly complex and
+abstract problem---software debugging---into a series of concrete,
+manageable steps. This meta-cognitive capability showcases the true
+power of multi-agent systems and provides a robust pattern for tackling
+almost any complex, multi-domain challenge.

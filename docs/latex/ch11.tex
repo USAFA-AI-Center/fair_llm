@@ -1,0 +1,533 @@
+\chapter{The Agent's Toolkit: Building and Integrating Tools}\label{chapter-11-the-agents-toolkit-building-and-integrating-tools}
+
+Tools are where an agent stops merely talking about work and begins doing work.
+A planner can reason beautifully, but without tools it remains confined to what
+the base model already knows and whatever it can express as text. The moment you
+add tools, the agent can calculate, retrieve, search, extract, grade, graph,
+read, write, and interact with systems beyond the model itself.
+
+For beginners, tool building is one of the most important topics in the whole
+guide because it changes how you think about agents. An agent is not just a
+prompt with a personality. It is a reasoning loop connected to capabilities. The
+quality of those capabilities, and the clarity with which you expose them to the
+planner, has a huge effect on how useful the agent becomes.
+
+This chapter explains how FAIR tools work, how to design them well, how to
+register them, and how MCP-based tools fit into the same overall picture. The
+goal is not only to show you the interface. The goal is to help you build tools
+that planners can select reliably and that developers can maintain safely.
+
+\section{Why Tools Matter}\label{why-tools-matter}
+
+A language model is good at pattern completion and often surprisingly good at
+reasoning, but there are limits to what it should be trusted to do on its own.
+Some tasks require exact arithmetic. Some require access to live information.
+Some require deterministic program logic. Some require reading from systems the
+model cannot otherwise see. Tools exist to close that gap.
+
+In FAIR, a tool can serve at least four major roles:
+
+\begin{itemize}
+\item
+  \textbf{Precision:} use code to do something the model should not approximate,
+  such as arithmetic or symbolic manipulation.
+\item
+  \textbf{Access:} reach information or services outside the model's frozen
+  knowledge, such as weather, web search, or a document store.
+\item
+  \textbf{Control:} ensure that a complex or sensitive action happens through a
+  bounded piece of code rather than through free-form model behavior.
+\item
+  \textbf{Structure:} turn messy capabilities into named, reusable components
+  that can be shared across agents and demos.
+\end{itemize}
+
+When you are designing an agent, a good question to ask is not only ``What
+should this agent know?'' but also ``What should this agent be able to \emph{do}
+through tools?'' That shift in thinking often leads to better designs.
+
+\section{What a FAIR Tool Is}\label{what-a-fair-tool-is}
+
+At the local framework level, a FAIR tool is a Python class that follows the
+contract defined by \texttt{AbstractTool} in
+\texttt{fairlib/core/interfaces/tools.py}. That contract is intentionally simple.
+A tool exposes:
+
+\begin{itemize}
+\item
+  a \texttt{name}, which is the identifier the planner will use;
+\item
+  a \texttt{description}, which tells the planner what the tool is for; and
+\item
+  a \texttt{use(self, tool\_input: str) -> str} method, which performs the
+  action and returns the observation as a string.
+\end{itemize}
+
+That simplicity is important. It means tools are easy to reason about and easy
+to register. It also means the planner can treat many capabilities uniformly.
+Whether the tool is a calculator, a retriever-backed knowledge query, a grading
+utility, or a plotting helper, the agent sees the same conceptual interface:
+choose a tool name, send it input, get back an observation.
+
+\subsection{The Three Fields Every Beginner Should Care About}\label{the-three-fields-every-beginner-should-care-about}
+
+\begin{enumerate}
+\def\labelenumi{\arabic{enumi}.}
+\item
+  \textbf{The tool name.}
+  This should be stable, descriptive, and machine-friendly. Use snake case and
+  keep it clear enough that both humans and models can infer its purpose.
+\item
+  \textbf{The description.}
+  This is often the single most important part of the tool. The planner chooses
+  tools largely by matching the user's need against the descriptions available
+  in the prompt. A vague description leads to vague tool usage.
+\item
+  \textbf{The \texttt{use()} implementation.}
+  This is where your deterministic program logic lives. It should validate its
+  input, handle failures gracefully, and return a result the agent can reason
+  over on the next loop.
+\end{enumerate}
+
+\section{The Tool Lifecycle in FAIR}\label{the-tool-lifecycle-in-fair}
+
+A good way to learn tools is to follow the full lifecycle from idea to use.
+Most FAIR tools pass through the same stages.
+
+\subsection{1. Identify the Capability}\label{identify-the-capability}
+
+Start with the problem, not the class. Ask what concrete capability is missing
+from the agent. Does it need exact math? File access? Retrieval from a local
+knowledge base? Safe code execution for a lab setting? External search?
+
+A tool should generally have a narrow and understandable purpose. Beginners are
+sometimes tempted to create one giant ``do everything'' tool. That usually makes
+life harder for both the planner and the human developer. Smaller, well-defined
+tools are easier to describe, easier to test, and easier to reuse.
+
+\subsection{2. Design the Interface}\label{design-the-interface}
+
+Before writing code, decide:
+
+\begin{itemize}
+\item
+  what the tool is called;
+\item
+  what kinds of requests should cause the planner to choose it;
+\item
+  what input format it expects; and
+\item
+  what the returned observation should look like.
+\end{itemize}
+
+That last point matters more than many newcomers expect. The output of a tool is
+not only for the human reader. It becomes context for the next reasoning step.
+A good tool observation should therefore be clear, informative, and easy for the
+planner to build on.
+
+\subsection{3. Implement the Tool Class}\label{implement-the-tool-class}
+
+Here is a small example of a local FAIR tool that writes text into a controlled
+output directory. It is intentionally simple, but it illustrates the main ideas.
+
+\begin{lstlisting}[language=Python]
+import json
+from pathlib import Path
+from fairlib.core.interfaces.tools import AbstractTool
+
+class FileWriterTool(AbstractTool):
+    name = "file_writer"
+    description = (
+        "Use this tool to write text content to a file inside the safe output "
+        "directory. Provide JSON with keys 'filename' and 'content'. "
+        "Use it when the user asks you to save notes, text, reports, or code."
+    )
+
+    def __init__(self, base_directory: str = "agent_output"):
+        self.base_path = Path(base_directory)
+        self.base_path.mkdir(parents=True, exist_ok=True)
+
+    def use(self, tool_input: str) -> str:
+        try:
+            data = json.loads(tool_input)
+            filename = data.get("filename")
+            content = data.get("content")
+
+            if not filename or not isinstance(filename, str):
+                return "Error: 'filename' must be a non-empty string."
+            if content is None:
+                return "Error: 'content' is required."
+
+            safe_filename = Path(filename).name
+            output_path = self.base_path / safe_filename
+            output_path.write_text(str(content), encoding="utf-8")
+            return f"Success: wrote content to {output_path}"
+
+        except json.JSONDecodeError:
+            return (
+                "Error: tool_input must be valid JSON with keys "
+                "'filename' and 'content'."
+            )
+        except Exception as e:
+            return f"Error: {e}"
+\end{lstlisting}
+
+\subsection{4. Register the Tool}\label{register-the-tool}
+
+A tool is not available to the agent until it has been placed in a
+\texttt{ToolRegistry}. The registry is the catalog of capabilities the planner
+will see and the executor will use.
+
+\begin{lstlisting}[language=Python]
+from fairlib import (
+    ToolRegistry,
+    ToolExecutor,
+    WorkingMemory,
+    SimpleAgent,
+    ReActPlanner,
+    OpenAIAdapter,
+)
+from my_project.file_writer_tool import FileWriterTool
+
+llm = OpenAIAdapter("gpt-4")
+registry = ToolRegistry()
+registry.register_tool(FileWriterTool())
+
+executor = ToolExecutor(registry)
+memory = WorkingMemory()
+planner = ReActPlanner(llm, registry)
+
+agent = SimpleAgent(
+    llm=llm,
+    planner=planner,
+    tool_executor=executor,
+    memory=memory,
+)
+\end{lstlisting}
+
+Once the registry is passed into the planner, the tool descriptions become part
+of the planner's available-capability context. Once the same registry is passed
+into the executor, the action emitted by the planner can actually be carried
+out.
+
+\subsection{5. Let the Agent Use It}\label{let-the-agent-use-it}
+
+If the user asks something like ``Save this summary as notes.txt,'' the planner
+can match that request against the \texttt{file\_writer} description, emit an
+action for that tool, and let the executor run it. On the next loop, the tool's
+success or error string becomes an observation. The planner then decides whether
+to continue, repair, or finalize.
+
+This is the pattern to remember: \textbf{descriptions drive selection, code
+performs the work, observations drive the next step.}
+
+\section{Why the Description Matters So Much}\label{why-the-description-matters-so-much}
+
+Many tool bugs are really description bugs. A developer may build a perfectly
+functional tool and then wonder why the planner never chooses it, chooses it at
+the wrong time, or feeds it the wrong kind of input. Often the issue is that the
+description does not teach the model enough about when and how to use the tool.
+
+A good tool description usually answers four questions:
+
+\begin{itemize}
+\item
+  \textbf{What does this tool do?}
+\item
+  \textbf{When should it be used?}
+\item
+  \textbf{What input format does it expect?}
+\item
+  \textbf{What kinds of tasks or questions is it especially good for?}
+\end{itemize}
+
+Compare these two styles:
+
+\begin{itemize}
+\item
+  \textbf{Weak:} ``Writes a file.''
+\item
+  \textbf{Stronger:} ``Use this tool to write notes, reports, code, or text to a
+  file in the safe output directory. Provide JSON with keys 'filename' and
+  'content'. Use it when the user asks you to save or export generated text.''
+\end{itemize}
+
+The second version gives the planner many more anchors: what the tool is for,
+what language is likely to signal it, and what input structure it expects.
+
+\section{Complex Inputs: Why JSON Is a Common Pattern}\label{complex-inputs-why-json-is-a-common-pattern}
+
+The \texttt{use()} contract accepts a single string, but that does not mean your
+tool must be limited to one trivial argument. In FAIR, the common pattern for
+multi-field inputs is to serialize them as JSON inside \texttt{tool\_input}.
+
+This is how several more advanced tools in the framework operate. It is also a
+good beginner pattern because it scales naturally:
+
+\begin{itemize}
+\item
+  a calculator may only need a plain expression string;
+\item
+  a file writer may need \texttt{filename} plus \texttt{content};
+\item
+  a grader may need submission text, rubric information, and additional
+  instructions; and
+\item
+  a code-execution tool may need source code, language, and execution metadata.
+\end{itemize}
+
+If your tool expects structured input, say so directly in the description and
+validate it inside the tool.
+
+\section{Dependency Injection and Reusable Tools}\label{dependency-injection-and-reusable-tools}
+
+Tools do not have to be stateless. In fact, many of the most useful FAIR tools
+are configured with dependencies when they are constructed. This is a healthy
+design pattern because it keeps the tool itself generic while letting the
+application decide what backend or resource it should use.
+
+A good example is \texttt{KnowledgeBaseQueryTool}, which takes a retriever rather
+than being hardcoded to one storage backend. That means the same tool concept
+can sit on top of ChromaDB, FAISS, reranked retrieval, or some future retrieval
+path.
+
+\begin{lstlisting}[language=Python]
+from fairlib import ToolRegistry, KnowledgeBaseQueryTool, SimpleRetriever
+
+retriever = SimpleRetriever(vector_store)
+knowledge_tool = KnowledgeBaseQueryTool(retriever)
+
+registry = ToolRegistry()
+registry.register_tool(knowledge_tool)
+\end{lstlisting}
+
+This is worth noticing as a design lesson. A tool often represents a capability,
+not a single hardwired implementation.
+
+\section{Built-In Tools as Learning Examples}\label{built-in-tools-as-learning-examples}
+
+The FAIR codebase already contains several useful examples that new developers
+should study:
+
+\begin{itemize}
+\item
+  \textbf{\texttt{SafeCalculatorTool}:} a clean example of a narrow,
+  deterministic tool.
+\item
+  \textbf{\texttt{AdvancedCalculusTool}:} a more specialized mathematical tool.
+\item
+  \textbf{\texttt{WebSearcherTool}:} an example of a tool that reaches outside
+  the model's static knowledge.
+\item
+  \textbf{\texttt{WeatherTool}:} a simple example of structured external lookup.
+\item
+  \textbf{\texttt{GraphingTool}:} a capability that produces a concrete artifact.
+\item
+  \textbf{\texttt{KnowledgeBaseQueryTool}:} a retrieval-backed tool for RAG.
+\item
+  \textbf{\texttt{GradeEssayFromRubricTool}} and
+  \textbf{\texttt{GradeCodeFromRubricTool}:} examples of tools that wrap more
+  involved evaluation logic.
+\item
+  \textbf{\texttt{CodeExecutionTool}:} an important example for discussing risk,
+  validation, and sandboxing requirements.
+\item
+  \textbf{\texttt{WebDataExtractor}:} a tool for fetching and extracting structured
+  data from web pages, demonstrating how to wrap HTTP-based capabilities.
+\item
+  \textbf{\texttt{CompositeToolRegistry}:} not a tool itself, but a registry that
+  merges multiple \texttt{AbstractToolRegistry} instances into one. It is the
+  standard pattern for combining local tools with MCP-backed tools so the executor
+  and planner see a single unified toolbelt. See the MCP section below for usage.
+\end{itemize}
+
+Reading these tools is one of the fastest ways to build intuition for your own.
+Try to notice how their descriptions differ, how much validation they perform,
+and what kind of observation strings they return.
+
+\section{MCP Tools: Extending FAIR Beyond Local Classes}\label{mcp-tools-extending-fair-beyond-local-classes}
+
+FAIR's local tool pattern is only one half of the modern story. MCP support
+is now a first-class capability built directly into the \texttt{fairlib} package.
+An agent can work with tools provided by external or out-of-process MCP servers
+using the same planner, executor, and registry interfaces it uses for local tools.
+The entire MCP client and server infrastructure lives in
+\texttt{fairlib/modules/mcp/} and is importable directly from \texttt{fairlib}.
+
+\subsection{The Big Idea Behind MCP}\label{the-big-idea-behind-mcp}
+
+\textbf{Model Context Protocol (MCP)} provides a standardized way for tools to
+be exposed by a server and consumed by a client. In practical terms, it means
+that another service can publish usable tools over a well-defined protocol, and
+your agent can bring those tools into its workflow without custom ad hoc glue
+for every new integration.
+
+For students, the most useful way to think about this: MCP turns tools into
+network-reachable or process-reachable capabilities that still look like ordinary
+FAIR tools to the planner.
+
+\subsection{The MCP Module Inside fairlib}\label{the-mcp-module-inside-fairlib}
+
+All MCP components are importable from \texttt{fairlib}:
+
+\begin{itemize}
+\item
+  \textbf{\texttt{MCPServerConfig}} --- a Pydantic config object that describes how
+  to connect to one MCP server. Set \texttt{transport} to \texttt{"stdio"} for
+  subprocess servers or \texttt{"sse"} for HTTP servers. For stdio servers,
+  provide \texttt{command} and \texttt{args}; for SSE servers, provide \texttt{url}.
+\item
+  \textbf{\texttt{MCPToolRegistry}} --- an \texttt{AbstractToolRegistry} implementation
+  that connects to one or more MCP servers and wraps each discovered tool as an
+  \texttt{MCPToolAdapter} (which in turn satisfies \texttt{AbstractTool}). Use an
+  optional \texttt{tool\_prefix} to prevent name collisions with local tools.
+\item
+  \textbf{\texttt{CompositeToolRegistry}} --- merges any number of
+  \texttt{AbstractToolRegistry} instances into one. Hand this to the
+  \texttt{ToolExecutor} and the planner sees a unified tool list regardless of
+  whether each tool comes from a local class or a remote MCP server.
+\item
+  \textbf{\texttt{create\_mcp\_enhanced\_registry}} --- a convenience coroutine in
+  \texttt{fairlib.modules.mcp} that accepts a local registry and a list of
+  \texttt{MCPServerConfig} objects, connects to each server, and returns a ready-to-use
+  \texttt{CompositeToolRegistry}.
+\item
+  \textbf{\texttt{MCPServer}} --- allows a FAIR agent or tool to be \emph{served} as
+  an MCP server so that other MCP clients (including Claude Desktop) can call it.
+\end{itemize}
+
+\texttt{MCPSettings} in \texttt{settings.yml} holds a list of server configs to
+connect at startup, making it easy to wire up MCP servers through configuration
+rather than code.
+
+\subsection{Two Integration Patterns}\label{two-mcp-integration-patterns}
+
+\paragraph{Pattern 1: Helper-driven combined registry.}
+The simplest path uses \texttt{create\_mcp\_enhanced\_registry}:
+
+\begin{lstlisting}
+from fairlib import (
+    ToolRegistry, SafeCalculatorTool, MCPServerConfig
+)
+from fairlib.modules.mcp import create_mcp_enhanced_registry
+
+local_registry = ToolRegistry()
+local_registry.register_tool(SafeCalculatorTool())
+
+mcp_config = MCPServerConfig(
+    name="filesystem",
+    transport="stdio",
+    command="python",
+    args=["demos/mcp/mcp_filesystem_server.py"]
+)
+
+# Returns a CompositeToolRegistry containing both local and MCP tools
+combined_registry = await create_mcp_enhanced_registry(
+    local_registry=local_registry,
+    server_configs=[mcp_config]
+)
+
+executor = ToolExecutor(combined_registry)
+planner = SimpleReActPlanner(llm, combined_registry)
+\end{lstlisting}
+
+\paragraph{Pattern 2: Explicit registry composition.}
+For tighter control, build the registries separately and combine them manually:
+
+\begin{lstlisting}
+from fairlib import (
+    MCPServerConfig, CompositeToolRegistry, ToolRegistry
+)
+from fairlib.modules.mcp.client.mcp_tool_registry import MCPToolRegistry
+
+local_registry = ToolRegistry()
+local_registry.register_tool(SafeCalculatorTool())
+
+mcp_registry = MCPToolRegistry(tool_prefix="brave")
+brave_config = MCPServerConfig(
+    name="brave-search",
+    transport="sse",
+    url="http://localhost:3000/sse"
+)
+await mcp_registry.add_server(brave_config)
+
+combined = CompositeToolRegistry([local_registry, mcp_registry])
+executor = ToolExecutor(combined)
+\end{lstlisting}
+
+Both patterns result in a registry the planner and executor use identically to a
+plain \texttt{ToolRegistry}. The MCP complexity is entirely encapsulated behind
+the \texttt{AbstractToolRegistry} interface.
+
+\subsection{Why This Matters Architecturally}\label{why-this-matters-architecturally}
+
+MCP matters because it widens the tool horizon without compromising the agent
+design. FAIR's planning loop, registry concept, and executor remain unchanged.
+What changes is where capabilities live. A classroom demo can start with one local
+tool; the same agent design can later pull in filesystem access, web search from
+a Brave Search Docker container, or any other MCP-compatible service with minimal
+code change.
+
+MCP is also a strong example of the interoperability principle: FAIR does not
+require every capability to be reimplemented in one style. Its job is to let
+agents reason over capabilities cleanly, whether those capabilities come from
+local classes, retrieval systems, or external tool servers.
+
+\section{Best Practices for Tool Builders}\label{best-practices-for-tool-builders}
+
+\begin{itemize}
+\item
+  \textbf{Keep each tool narrow.} A planner usually performs better with several
+  clear tools than with one sprawling, ambiguous tool.
+\item
+  \textbf{Write descriptions for the planner.} Think about how the model will
+  decide when to use the tool.
+\item
+  \textbf{Validate inputs aggressively.} Tool input is model-generated text. It
+  should be treated as untrusted.
+\item
+  \textbf{Return useful observations.} A good observation helps the next
+  reasoning step succeed.
+\item
+  \textbf{Handle failures as strings, not crashes.} A returned error can become
+  context for repair. A crashed process usually ends the loop.
+\item
+  \textbf{Prefer explicit formats for complex inputs.} JSON is common because it
+  scales cleanly and makes validation easier.
+\item
+  \textbf{Test tools outside the agent first.} If a tool is unreliable by
+  itself, it will be worse once a planner starts using it automatically.
+\end{itemize}
+
+\section{Security Notes You Should Take Seriously}\label{security-notes-you-should-take-seriously}
+
+Tool execution is where an agent starts touching real systems, which means this
+is where risks become concrete.
+
+\begin{itemize}
+\item
+  \textbf{Filesystem and code tools are sensitive.} Restrict paths, validate
+  arguments, and avoid broad privileges.
+\item
+  \textbf{The current \texttt{CodeExecutionTool} should be treated as a lab or
+  demo capability unless it is wrapped in a real sandbox.} If execution matters
+  in a higher-trust environment, use proper isolation such as containers or more
+  hardened sandboxing approaches.
+\item
+  \textbf{Least privilege should be the default.} A tool should only be able to
+  do the one job it was created to do.
+\item
+  \textbf{External tool servers deserve the same caution.} MCP expands
+  capability, but it also expands the surface area of what the agent can reach.
+  Be deliberate about which servers you trust and what they expose.
+\end{itemize}
+
+\section{Closing Perspective}\label{closing-perspective}
+
+Learning to build tools changes the kind of systems you can build with FAIR. It
+is the difference between a model that can speak and a system that can act in a
+bounded, inspectable, and reusable way. Once you become comfortable designing
+capabilities as tools, the rest of the framework starts making even more sense.
+Planners choose among capabilities. Executors carry them out. Observations feed
+back into reasoning. That cycle is the heart of agentic development, and tools
+are the bridge that make it useful.

@@ -1,0 +1,389 @@
+\chapter{Advanced Capabilities - From Single Agents to Collaborative Systems}\label{chapter-3-advanced-capabilities---from-single-agents-to-collaborative-systems}
+
+Once you understand the single-agent loop, FAIR starts to open up in exciting
+ways. The framework is not limited to one model, one tool, and one answer path.
+It can support teams of specialized agents, retrieval-grounded reasoning,
+validated structured output, and execution patterns that are much closer to the
+needs of real applications.
+
+This chapter introduces several of those higher-leverage patterns. It is meant
+to feel practical. These are not abstract ideas added for completeness. They are
+patterns you are likely to use when a basic single-agent assistant stops being
+enough.
+
+As you move through the sections, pay attention to the reason each pattern
+exists. FAIR does not add complexity just to be clever. Each advanced pattern is
+a response to a real limitation: one agent is not always the right agent,
+base-model knowledge is not always the right source of truth, free-form text is
+not always the right output format, and unrestricted execution is never the
+right security posture.
+
+\section{Multi-Agent Collaboration: The "Committee of Agents"}\label{multi-agent-collaboration-the-committee-of-agents}
+
+\subsection{Philosophy:}\label{philosophy}
+
+A single, general-purpose agent, no matter how powerful the underlying
+LLM, will eventually fail when faced with a sufficiently complex,
+multi-domain task. The principle of separation of concerns is as vital
+in AI engineering as it is in traditional software engineering. Instead
+of creating one monolithic "\emph{God agent}," the FAIR framework
+encourages building a team of specialized agents, each with a narrow
+role and a limited set of tools. This approach, outlined in the
+\emph{\textbf{Agentic System Design Blueprint.pdf}}, leads to systems
+that are more robust, easier to debug, and more reliable.
+
+\subsection{Technical Implementation:}\label{technical-implementation}
+
+This pattern is primarily implemented by three key components, which you
+can see in action in demo\_multi\_agent.py and the more complex
+autograder scripts.
+
+\begin{itemize}
+\item
+  \textbf{The Orchestrator (HierarchicalAgentRunner):} Found in
+  modules/agent/multi\_agent\_runner.py, this class is the master
+  conductor. It does not have its own reasoning logic; instead, it
+  facilitates the conversation between a Manager and its Workers. The
+  arun() method manages the entire workflow. Its core responsibility is
+  to:
+
+  \begin{enumerate}
+  \def\labelenumi{\arabic{enumi}.}
+  \item
+    Pass the initial user request to the Manager agent.
+  \item
+    Receive a "delegate" action from the Manager.
+  \item
+    Find the specified Worker agent from its dictionary of workers.
+  \item
+    Invoke the Worker agent with the delegated task.
+  \item
+    Wait for the Worker to complete its internal ReAct loop and return a
+    final answer.
+  \item
+    Package the Worker's answer into a standardized
+    "Observation" message and pass it back to the Manager for its next
+    planning step
+  \end{enumerate}
+\item
+  \textbf{The "Brain" of the Manager (ManagerPlanner):} This specialized
+  planner, found in modules/agent/multi\_agent\_runner.py, is what makes
+  the hierarchical system work. Its prompt, built by
+  \_create\_default\_manager\_prompt\_builder(), is fundamentally
+  different from a standard ReActPlanner prompt:
+
+  \begin{itemize}
+  \item
+    \textbf{It has no direct tools:} Its prompt does not instruct it to
+    use tools like calculators or web searchers. The list of available
+    tools is intentionally omitted.
+  \item
+    \textbf{Its only action is delegation:} The examples and format
+    instructions are engineered to make the LLM output one of two
+    actions: delegate (to a worker) or final\_answer. The delegate
+    action is not a real "tool" in a registry; it's a
+    special command interpreted directly by the HierarchicalAgentRunner.
+  \item
+    \textbf{It thinks about team strategy:} The prompt forces the
+    manager to reason about \emph{who} on its team is best suited for a
+    sub-task. It does this by receiving the list of workers and their
+    role\_description attributes, which are injected directly into the
+    prompt, giving it a manifest of its team's
+    capabilities.
+  \end{itemize}
+\item
+  \textbf{The Workers (SimpleAgent):} The workers in this pattern are
+  typically "stateless" SimpleAgent instances. They are configured with
+  a very narrow RoleDefinition and a limited set of specialized tools,
+  allowing them to excel at their specific function without being
+  distracted by irrelevant capabilities.
+\end{itemize}
+
+
+Let's trace the workflow from \texttt{demo\_multi\_agent.py}
+where the user asks: ``My budget is \$5,000. Please find the current
+price of Bitcoin and then calculate exactly how many Bitcoins I can
+afford to buy.''
+
+
+\begin{enumerate}
+\def\labelenumi{\arabic{enumi}.}
+\item
+  \textbf{Manager's First Turn:} The
+  HierarchicalAgentRunner passes the query to the ManagerAgent. Its
+  ManagerPlanner sees the two-part request.
+
+  \begin{itemize}
+  \item
+    \textbf{Thought:} "I need to find the price of Bitcoin first. The
+    ' Researcher'agent is described as
+    a specialist for finding real-time information. I will delegate this
+    task to it."
+  \item
+    \textbf{Action:} \texttt{\{"tool\_name": "delegate", "tool\_input":
+    \{"worker\_name": "Researcher", "task": "Find the current price of
+    one Bitcoin."\}\}}
+  \end{itemize}
+\item
+  \textbf{Researcher's Turn:} The
+  HierarchicalAgentRunner invokes the Researcher agent. The Researcher,
+  equipped only with the WebSearcherTool, runs its own internal ReAct
+  loop and returns the answer: "According to top search results, the
+  current price of Bitcoin is \$65,000 USD."
+\item
+  \textbf{Manager's Second Turn:} The runner packages
+  the researcher's output into an observation for the
+  manager.
+
+  \begin{itemize}
+  \item
+    \textbf{History now contains:} system: Observation: Result from
+    Researcher: According to top search results, the current price of
+    Bitcoin is \$65,000 USD.
+  \item
+    \textbf{Thought:} "I have the price. Now I need to perform the
+    calculation. The ' Analyst'agent is
+    described as a specialist for mathematical calculations. I will
+    delegate the calculation to it."
+  \item
+    \textbf{Action:} \texttt{\{"tool\_name": "delegate", "tool\_input":
+    \{"worker\_name": "Analyst", "task": "Calculate 5000 / 65000."\}\}}
+  \end{itemize}
+\item
+  \textbf{Analyst's Turn:} The Analyst agent is invoked.
+  It uses its SafeCalculatorTool and returns the result: "The result of
+  '5000 / 65000' is 0.0769..."
+\item
+  \textbf{Manager's Final Turn:} The manager receives
+  the final piece of information.
+
+  \begin{itemize}
+  \item
+    \textbf{History now contains:} system: Observation: Result from
+    Analyst: The result of '5000 /
+    65000' is 0.0769...
+  \item
+    \textbf{Thought:} "I now have all the information required to answer
+    the user's original request. I will synthesize the
+    findings into a final answer."
+  \item
+    \textbf{Action:} \{"tool\_name": "final\_answer", "tool\_input":
+    "Based on a budget of \$5,000 and a Bitcoin price of \$65,000, you
+    can afford approximately 0.0769 Bitcoins."\}
+  \end{itemize}
+\end{enumerate}
+
+This structured delegation ensures that the right agent performs the
+right task, leading to a more reliable and accurate outcome than a
+single agent could achieve.
+
+\section{Grounding Agents in Reality: Advanced RAG}\label{grounding-agents-in-reality-advanced-rag}
+
+\subsection{Philosophy:}\label{philosophy-1}
+
+An LLM's knowledge is static and general.
+Retrieval-Augmented Generation (RAG) is the process of providing the LLM
+with specific, timely, and relevant context to "ground" its response in
+a source of truth. This is the single most effective technique for
+mitigating factual "hallucinations" and making agents experts on
+specific, private, or up-to-date information.
+
+\subsection{The Technical RAG Pipeline:}\label{the-technical-rag-pipeline}
+
+FAIR supports two practical RAG paths. The lighter
+ChromaDB path is demonstrated in \texttt{demo\_rag\_from\_documents.py}, while
+a more production-oriented FAISS path with optional reranking is
+demonstrated in \texttt{demo\_faiss\_rag\_from\_readme.py}.
+
+Phase 1: Ingestion (Building the Knowledge Base)
+
+This is the offline process of preparing your knowledge for the agent.
+
+\begin{enumerate}
+\def\labelenumi{\arabic{enumi}.}
+\item
+  1. Loading + Extraction (\texttt{DocumentProcessor}): The current framework
+  uses \texttt{utils/document\_processor.py} as the main ingestion utility. It
+  can extract text from PDF, DOCX, PPTX, XLSX, TXT, CSV, SQL, and
+  Markdown-like inputs, and it can optionally OCR images and image-based
+  pages.
+\item
+  2. Chunking (\texttt{split\_text\_semantic}): Instead of a separate
+  \texttt{DocumentLoader}, the \texttt{DocumentProcessor} now owns the default
+  chunking path. It splits extracted text into \texttt{Document} objects with
+  source-aware metadata.
+\item
+  3. Embedding (\texttt{SentenceTransformerEmbedder}): Each chunk is converted
+  into a dense vector using a sentence-transformer model.
+\item
+  4. Storing (\texttt{ChromaDBVectorStore} or \texttt{FaissVectorStore}): ChromaDB is
+  the simpler in-memory/persistent vector-database path. FAISS is the
+  more explicit index-based path and supports persistence plus optional
+  GPU use.
+\end{enumerate}
+
+Phase 2: Retrieval (Using the Knowledge Base at Runtime)
+
+This is the online process that happens when the user interacts with the
+agent.
+
+\begin{enumerate}
+\def\labelenumi{\arabic{enumi}.}
+\item
+  1. User Query: The user asks a question that requires grounded
+  knowledge.
+\item
+  2. Planning: The planner decides that the agent should use
+  \texttt{KnowledgeBaseQueryTool} rather than answer from the base model alone.
+\item
+  3. Execution: The tool calls a retriever. In the basic path this is
+  \texttt{SimpleRetriever}; in the FAISS demo the retriever can be wrapped by
+  \texttt{CrossEncoderRerankingRetriever} for a second-stage rerank.
+\item
+  4. Retrieval: The retriever embeds the query, performs similarity
+  search, and returns the most relevant chunks or \texttt{Document} objects.
+\item
+  5. Observation: The tool formats the retrieved text into an
+  observation string and returns it to the agent loop.
+\item
+  6. Generation: The planner runs again with grounded context now
+  present in memory, allowing the LLM to synthesize a better final
+  answer.
+\end{enumerate}
+
+\section{Enforcing Structure: Reliable JSON Output and Pydantic Validation}\label{enforcing-structure-reliable-json-output-and-pydantic-validation}
+
+\subsection{Philosophy:}\label{philosophy-2}
+
+For reliable systems, you cannot trust an LLM to "probably" return data
+in the right format. You must compel it. This is essential for any task
+involving data extraction, API calls, or interactions that require a
+predictable, machine-readable output.
+
+\subsection{Technical Implementation (demo\_structured\_output.py):}\label{technical-implementation-demo_structured_output.py}
+
+The framework demonstrates a powerful and robust pattern for achieving
+this, centered on Pydantic and a self-correction loop.
+
+\begin{itemize}
+\item
+  \textbf{Step 1: Define the Schema with Pydantic:} You first define
+  your target data structure as a Pydantic BaseModel. This class, like
+  UserProfile in the demo, acts as the canonical schema, defining the
+  exact fields, data types, and descriptions for the data you want to
+  extract.
+\end{itemize}
+
+
+\begin{lstlisting}[language=Python]
+class UserProfile(BaseModel):
+    name: str = Field(..., description="The full name of the user.")
+    age: int = Field(..., description="The age of the user.")
+    interests: List[str] = Field(..., description="A list of the user's hobbies.")
+\end{lstlisting}
+
+\begin{itemize}
+\item
+  \textbf{Step 2: Engineer a Hyper-Specific Prompt:} A generic prompt
+  will not work. You must create a prompt that acts as a strict contract
+  with the LLM. The EXTRACTION\_PROMPT\_TEMPLATE in the demo is a
+  masterclass in this, containing several key instructions:
+
+  \begin{itemize}
+  \item
+    \textbf{Role Definition:} "You are a highly efficient information
+    extraction assistant."
+  \item
+    \textbf{Negative Constraints:} "Do NOT include any commentary,
+    explanation, or extra text."
+  \item
+    \textbf{Format Rules:} "Only return the raw JSON object---no
+    Markdown, no preamble."
+  \item
+    \textbf{Schema Injection:} The prompt dynamically includes the JSON
+    schema generated from your Pydantic model, telling the LLM the exact
+    structure it must produce.
+  \end{itemize}
+\item
+  \textbf{Step 3: The Self-Correction Loop:} This is the most critical
+  part of the pattern. The ExtractionAgent in the demo
+  doesn't just call the LLM once; it tries, validates,
+  and retries on failure.
+\end{itemize}
+
+
+\begin{lstlisting}[language=Python]
+# Inside the agent's extraction method...
+for attempt in range(max_retries):
+    try:
+        # Call the LLM with the engineered prompt
+        response_text = self.llm.chat(...)
+        # Attempt to validate the response against the Pydantic model
+        validated_output = UserProfile.model_validate_json(response_text)
+        # If successful, return the validated data
+        return validated_output
+    except ValidationError as e:
+        # If validation fails, the Pydantic error is a perfect
+        # piece of feedback for the LLM.
+        print(f"Validation Failed: {e}")
+        # Append the error to the prompt and retry
+        prompt += f"\n\nERROR MESSAGE:\n{e}\nPlease correct the output and try again."
+\end{lstlisting}
+
+When validation fails, the ValidationError from Pydantic provides a
+detailed, machine-readable explanation of what went wrong (e.g., "Field
+' age'is not a valid integer"). By
+feeding this precise error message back to the LLM in the next attempt,
+the agent asks the model to correct its own mistake, dramatically
+increasing the probability of getting valid JSON on the second or third
+try.
+
+\section{Practical Security Considerations}\label{practical-security-considerations}
+
+\subsection{Philosophy:}\label{philosophy-3}
+
+An agent that can execute code (CodeExecutionTool) or access external
+data sources has a significantly larger attack surface than a simple
+chatbot. Security cannot be an afterthought; it must be a foundational
+component of the agent's design.
+
+\subsection{Technical Implementation:}\label{technical-implementation-1}
+
+\begin{itemize}
+\item
+  \textbf{Input Validation (The First Line of Defense):} The
+  BasicSecurityManager in modules/security/basic\_security\_manager.py
+  provides a first line of defense. It inspects text inputs against a
+  list of regular expression patterns designed to catch basic prompt
+  injection attacks (e.g., "ignore previous instructions"). While not
+  foolproof against sophisticated attacks, it serves as an essential,
+  easy-to-implement safeguard.
+\item
+  \textbf{Secure Execution and Sandboxing (Non-Negotiable):} The
+  framework explicitly warns that the default CodeExecutionTool is
+  \textbf{NOT SECURE}. Its use of Python's subprocess
+  module is a functional placeholder for demos. Running subprocess
+  executes commands directly on the host machine, meaning a malicious
+  code submission could access the filesystem, network, or environment
+  variables, posing a severe security risk.
+\end{itemize}
+
+A production-grade implementation \textbf{must} replace this with a
+robust sandboxing technology that provides true isolation. As outlined
+in InitialNotes.txt and the Agentic System Design Blueprint.pdf, this
+involves:
+
+\begin{itemize}
+\item
+  \textbf{Containerization (Docker):} Running each piece of code in an
+  isolated, ephemeral Docker container with a restricted filesystem and
+  no network access by default.
+\item
+  \textbf{MicroVMs (gVisor, Firecracker):} For an even higher level of
+  security, these technologies provide a dedicated guest kernel for each
+  execution, creating a strong boundary between the
+  agent's code and the host system.
+\end{itemize}
+
+\textbf{Note}: Implementing a true sandbox is the single most important
+security measure for any agent that is permitted to execute code.

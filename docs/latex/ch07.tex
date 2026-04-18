@@ -1,0 +1,372 @@
+\chapter{The Architect's Room - Advanced Planning and Orchestration}\label{chapter-7-the-architects-room---advanced-planning-and-orchestration}
+
+By this point in the guide, you have seen how effective the default ReAct loop
+can be. It is one of FAIR's strengths because it is understandable, adaptable,
+and surprisingly capable for many day-to-day agent tasks. Still, good
+engineering means knowing where a design begins to strain.
+
+This chapter is about that moment. It is about recognizing when step-by-step,
+reactive reasoning is sufficient and when a task calls for something more
+deliberate. Many beginners first encounter planning architectures as if they are
+simply ``more advanced'' and therefore automatically better. That is not the
+right lesson. The right lesson is architectural fit. A planning strategy should
+match the shape of the task.
+
+What follows is therefore not a rejection of ReAct. It is a more mature view of
+it. We will examine where ReAct shines, where it becomes inefficient or brittle,
+and how a more explicit plan-and-execute style can improve performance on longer,
+more dependent workflows.
+
+\section{A Critical Look at the ReAct Planner}\label{a-critical-look-at-the-react-planner}
+
+The ReActPlanner and its simpler counterpart, the SimpleReActPlanner,
+are the workhorses of the FAIR framework. Their logic, as
+we've seen, is to decide on the single best \emph{next}
+step. This iterative, reactive approach is powerful for its simplicity
+and its ability to adapt to new information after every single action.
+However, for tasks that require foresight and have many dependencies,
+this model reveals several inherent limitations:
+
+\begin{itemize}
+\item
+  \textbf{Myopia (Short-Sightedness):} The ReAct planner is
+  fundamentally "myopic"---it only sees one step ahead. It generates a
+  single (Thought, Action) pair at a time. For a task like "Research the
+  top three competitors for product X, analyze their market share, and
+  write a summary report," a reactive agent might successfully research
+  the first competitor but has no initial awareness of the subsequent
+  analysis or writing steps. It can get lost in the details of one
+  sub-task without a clear vision of the full path to completion.
+\item
+  \textbf{Inefficiency and High Cost:} The reactive cycle requires a
+  full LLM call for \emph{every single step}. To find and analyze three
+  competitors, a ReAct agent might make six or more expensive LLM calls
+  (one to decide to search, one to decide to analyze, and so on for each
+  competitor). This not only increases latency and operational costs but
+  is also computationally wasteful for tasks where the overall sequence
+  of actions could have been determined upfront.
+\item
+  \textbf{Instruction Drift and Derailment:} In very long action chains,
+  ReAct agents can suffer from "instruction drift." After ten or fifteen
+  steps, the original user request is buried deep in the conversation
+  history. The agent's attention may be captured by the
+  most recent tool observation, causing it to lose sight of the
+  overarching goal and wander off-task. It can become difficult to
+  maintain a consistent strategy over a long and complex workflow.
+\end{itemize}
+
+While ReAct is a great tool for many jobs, these limitations make it
+less suitable for complex, long-horizon tasks where a complete strategy
+can and should be formulated before taking the first step.
+
+\section{The Plan-and-Execute Paradigm}\label{the-plan-and-execute-paradigm}
+
+The Plan-and-Execute model offers a solution to the limitations of
+ReAct. It fundamentally changes the agent's workflow by
+separating the cognitive load of \emph{planning} from the mechanical
+process of \emph{execution}.
+
+The paradigm works in two distinct phases:
+
+\begin{enumerate}
+\def\labelenumi{\arabic{enumi}.}
+\item
+  \textbf{PLANNING PHASE:} When the agent receives a complex request, it
+  makes a single, high-level call to a specialized PlanGenerator. The
+  goal of this call is not to decide the \emph{next} action, but to
+  produce a \textbf{complete, structured, multi-step plan} that outlines
+  every action required to fulfill the user's request
+  from start to finish. This plan is a static data object, like a
+  detailed project plan or a recipe.
+\item
+  \textbf{EXECUTION PHASE:} Once the plan is generated and validated, a
+  separate PlanExecutor component takes over. The executor is a simple,
+  deterministic loop. It reads the plan and iterates through each step,
+  calling the necessary tools with the specified inputs. Crucially, the
+  executor does not need to call the LLM during this phase (unless a
+  tool itself calls an LLM). It simply follows the instructions laid out
+  in the plan.
+\end{enumerate}
+
+This separation provides enormous benefits for complex tasks: it is far
+more efficient (one LLM call for planning, many cheap tool calls for
+execution), it is more reliable (the full strategy is defined upfront),
+and it is easier to debug (you can inspect the entire plan before a
+single action is taken).
+
+\section{Blueprint for a Plan-and-Execute System in FAIR}\label{blueprint-for-a-plan-and-execute-system-in-fair}
+
+Integrating this powerful paradigm into the FAIR framework is a matter
+of architecting new components that still honor the
+framework's core interfaces. Here is a detailed
+blueprint for building your own Plan-and-Execute system.
+
+\subsection{Step 1: Defining the Plan Schema with Pydantic}\label{step-1-defining-the-plan-schema-with-pydantic}
+
+Before we can generate a plan, we need to define what a "plan" is. A
+structured schema is non-negotiable for reliability. Using Pydantic,
+just as we did for FinalGrade in the autograder demos, we can create a
+canonical data structure for our plans. This ensures that the output
+from our planner is always valid and predictable.
+
+We'll define two models in a file like core/types.py or
+a new core/plan\_types.py:
+
+
+\begin{lstlisting}[language=Python]
+# In a file like core/plan_types.py
+from pydantic import BaseModel, Field
+from typing import List, Dict, Any, Optional
+
+class PlanStep(BaseModel):
+    """Represents a single, executable step in a larger plan."""
+    step_id: int = Field(..., description="A unique sequential identifier for this step, starting from 1.")
+    description: str = Field(..., description="A natural language description of what this step accomplishes.")
+    tool_name: str = Field(..., description="The name of the tool to be executed for this step.")
+    tool_input: Dict[str, Any] = Field(..., description="The arguments for the tool, provided as a dictionary.")
+    dependencies: List[int] = Field(default_factory=list, description="A list of step_ids that must be completed before this step can run.")
+    output_variable: Optional[str] = Field(None, description="The variable name to store the output of this step, for use in later steps.")
+
+class ExecutionPlan(BaseModel):
+    """Represents a complete, multi-step plan to achieve a user's goal."""
+    goal: str = Field(..., description="The original, high-level goal this plan is designed to achieve.")
+    steps: List[PlanStep] = Field(..., description="The ordered list of steps to be executed.")
+\end{lstlisting}
+
+This schema gives us a rich, expressive way to define complex workflows,
+including dependencies between steps.
+
+\subsection{Step 2: Engineering the Plan-Generation Prompt}\label{step-2-engineering-the-plan-generation-prompt}
+
+With a clear schema, we can now engineer a prompt for a new planner.
+This prompt must instruct the LLM to act as a meticulous project planner
+and to output a JSON object that conforms \emph{exactly} to our
+ExecutionPlan schema. This is a high-stakes prompt that requires
+clarity, strong format instructions, and a good example.
+
+Here's what the core of a plan-generation prompt might look like:
+
+
+\begin{lstlisting}[language={}]
+# --- ROLE AND GOAL ---
+
+You are an expert project planner. Your job is to analyze a user's request
+and decompose it into a complete, step-by-step plan. Your output MUST be a
+single, valid JSON object that conforms to the provided ExecutionPlan schema.
+
+# --- AVAILABLE TOOLS ---
+- web_searcher: Searches the web for information. Input: {"query": "..."}
+- safe_calculator: Evaluates mathematical expressions. Input: {"expression": "..."}
+- report_writer: Writes a summary report from text. Input: {"text_to_summarize": "..."}
+# (Additional tools would be listed here)
+
+# --- OUTPUT SCHEMA (MANDATORY) ---
+
+Your entire response must be a JSON object matching this Pydantic schema:
+
+{
+    "goal": "The user's original request.",
+    "steps": [
+        {
+            "step_id": 1,
+            "description": "First logical step.",
+            "tool_name": "...",
+            "tool_input": {...},
+            "dependencies": [],
+            "output_variable": "result_of_step_1"
+        },
+        {
+            "step_id": 2,
+            "description": "Second step, uses result of the first.",
+            "tool_name": "...",
+            "tool_input": {
+                "some_argument": "Use output from step 1: @result_of_step_1"
+            },
+            "dependencies": [1],
+            "output_variable": "..."
+        }
+    ]
+}
+
+# --- EXAMPLE WORKFLOW ---
+
+User Request: "Research the market cap of Apple and Microsoft, and report which is larger."
+
+{
+    "goal": "Research the market cap of Apple and Microsoft, and report which is larger.",
+    "steps": [
+        {
+            "step_id": 1,
+            "description": "Find the current market cap of Apple Inc.",
+            "tool_name": "web_searcher",
+            "tool_input": {"query": "current market cap of Apple Inc."},
+            "dependencies": [],
+            "output_variable": "apple_market_cap"
+        },
+        {
+            "step_id": 2,
+            "description": "Find the current market cap of Microsoft Corporation.",
+            "tool_name": "web_searcher",
+            "tool_input": {"query": "current market cap of Microsoft Corporation."},
+            "dependencies": [],
+            "output_variable": "microsoft_market_cap"
+        },
+        {
+            "step_id": 3,
+            "description": "Compare the two market caps and write a final report.",
+            "tool_name": "report_writer",
+            "tool_input": {
+                "text_to_summarize": "@apple_market_cap vs @microsoft_market_cap."
+            },
+            "dependencies": [1, 2],
+            "output_variable": "final_report"
+        }
+    ]
+}
+\end{lstlisting}
+
+Notice the @output\_variable syntax. This is a convention
+we've invented to allow the plan to reference the
+outputs of previous steps, making it dynamic.
+
+\subsection{Step 3: Creating the PlanGenerator}\label{step-3-creating-the-plangenerator}
+
+Now we create a new planner class, PlanGenerator, that implements the
+AbstractPlanner interface. Its aplan method, however, will not return a
+(Thought, Action) tuple. Instead, its job is to call the LLM with the
+plan-generation prompt and return a validated ExecutionPlan object.
+
+
+\begin{lstlisting}[language=Python]
+# In a new file like modules/planning/plan_and_execute_planner.py
+from core.interfaces.planner import AbstractPlanner
+from core.interfaces.llm import AbstractChatModel
+from core.message import Message
+from core.types import ExecutionPlan  # Assuming we defined this
+import json
+
+class PlanGenerator(AbstractPlanner):
+    def __init__(self, llm: AbstractChatModel, prompt_template: str):
+        self.llm = llm
+        self.prompt_template = prompt_template
+
+    async def aplan(self, user_request: str, **kwargs) -> ExecutionPlan:
+        """Generates a structured, multi-step plan."""
+        # 1. Inject the schema and user request into the prompt
+        prompt = self.prompt_template.format(
+            schema=ExecutionPlan.model_json_schema(),
+            user_request=user_request
+        )
+        # 2. Call the LLM
+        response_message = await self.llm.ainvoke([Message(role="user", content=prompt)])
+        response_text = response_message.content
+        # 3. Validate and return (self-correction loop)
+        try:
+            if "```json" in response_text:
+                response_text = response_text.split("```json")[1].split("```")[0]
+            plan = ExecutionPlan.model_validate_json(response_text)
+            return plan
+        except (json.JSONDecodeError, ValidationError) as e:
+            print(f"Plan validation failed: {e}")
+            raise  # Or handle with a retry
+
+# The synchronous `plan` method would just wrap `aplan`.
+\end{lstlisting}
+
+
+\subsection{Step 4: Building the PlanExecutorAgent}\label{step-4-building-the-planexecutoragent}
+
+Finally, we need a new kind of agent whose job is not to think, but to
+do. The PlanExecutorAgent takes a pre-generated ExecutionPlan and
+executes it step-by-step.
+
+Its arun method will look very different from
+SimpleAgent's:
+
+\begin{enumerate}
+\def\labelenumi{\arabic{enumi}.}
+\item
+  It will first call the PlanGenerator to get the complete plan.
+\item
+  It will then enter a loop that iterates through the steps of the plan.
+\item
+  Inside the loop, it will not call a planner. It will:
+
+  \begin{itemize}
+  \item
+    Resolve dependencies, substituting placeholders like
+    @result\_of\_step\_1 with the actual outputs from previous steps.
+  \item
+    Call the ToolExecutor with the tool name and inputs for the current
+    step.
+  \item
+    Store the output of the current step in a dictionary, keyed by its
+    output\_variable.
+  \end{itemize}
+\item
+  After the loop completes, it will return the output of the final step
+  as the result.
+\end{enumerate}
+
+
+\begin{lstlisting}[language=Python]
+# In a new file like modules/agent/plan_executor_agent.py
+from core.base_agent import BaseAgent
+from core.interfaces.executor import AbstractToolExecutor
+# ... other imports
+
+class PlanExecutorAgent(BaseAgent):
+    def __init__(self, planner: PlanGenerator, executor: AbstractToolExecutor):
+        self.planner = planner
+        self.executor = executor
+
+    async def arun(self, user_input: str) -> str:
+        # Phase 1: Planning
+        print("--- Generating Execution Plan ---")
+        try:
+            plan = await self.planner.aplan(user_input)
+            print(f"OK Plan generated with {len(plan.steps)} steps.")
+        except Exception as e:
+            return f"Failed to generate a valid plan: {e}"
+
+        # Phase 2: Execution
+        print("--- Executing Plan ---")
+        step_outputs = {}  # To store results like {"apple_market_cap": "..."}
+        for step in sorted(plan.steps, key=lambda s: s.step_id):
+            print(f"Executing Step {step.step_id}: {step.description}")
+            # Resolve dependencies from previous step outputs
+            tool_input = self._resolve_dependencies(step.tool_input, step_outputs)
+            try:
+                # Execute the tool
+                result = self.executor.execute(step.tool_name, tool_input)
+                # Store the output if an output_variable is specified
+                if step.output_variable:
+                    step_outputs[step.output_variable] = result
+                    print(f" -> Success. Output stored in: {step.output_variable}")
+            except Exception as e:
+                return f"Execution failed at step {step.step_id}. Error: {e}"
+
+        # Return the output of the final step, or a summary
+        final_result_key = plan.steps[-1].output_variable
+        return step_outputs.get(final_result_key,
+            "Plan executed successfully, but no final output was specified.")
+
+    def _resolve_dependencies(self, tool_input: dict, outputs: dict) -> dict:
+        # This helper method would parse the tool_input dictionary and
+        # replace any "@variable" placeholders with the actual values
+        # from the 'outputs' dictionary.
+        # (Implementation details omitted for brevity)
+        resolved_input = {}
+        for key, value in tool_input.items():
+            if isinstance(value, str) and value.startswith('@'):
+                var_name = value[1:]
+                resolved_input[key] = outputs.get(var_name, f"Error: Variable '{var_name}' not found.")
+            else:
+                resolved_input[key] = value
+        return resolved_input
+\end{lstlisting}
+Architecting this Plan-and-Execute system will enable you to equip your
+framework with a powerful new capability. It allows you to build agents
+that are not only reactive but also strategic, capable of tackling
+complex, long-running tasks with a level of efficiency, reliability, and
+foresight that the simple ReAct model cannot match.

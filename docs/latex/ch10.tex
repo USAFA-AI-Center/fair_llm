@@ -1,0 +1,201 @@
+\chapter{The Network - Architecting Agent Communication}\label{chapter-10-the-network---architecting-agent-communication}
+
+Most early FAIR examples are intentionally compact. A single agent handles a
+query, or a manager delegates work to a few workers inside one process. That is
+a good place to start because it keeps the control flow visible. But it is not
+the full story of what agentic systems may eventually need to become.
+
+As soon as agents begin collaborating more seriously, communication becomes an
+architectural concern of its own. How do agents pass work, results, requests,
+or status updates? Who mediates those exchanges? Where are messages stored? What
+happens when participants are not all running in the same process or even on the
+same machine?
+
+This chapter looks at those questions in a way that is meant to help both
+newcomers and more advanced builders. We begin with the communication patterns
+already visible in FAIR today, then use them as a stepping stone toward a more
+distributed mental model.
+
+\section{Communication Patterns in the FAIR Framework}\label{communication-patterns-in-the-fair-framework}
+
+The framework supports two primary modes of
+inter-agent communication, each with its own strengths and limitations.
+
+\subsection{Implicit Communication: Orchestration-Driven Workflows}\label{implicit-communication-orchestration-driven-workflows}
+
+This is the default pattern demonstrated in the multi-agent autograder
+demos and is the simplest to implement and debug.
+
+\begin{itemize}
+\item
+  \textbf{How it Works}: Communication is not direct between agents but
+  is mediated entirely by a central orchestrator, the
+  HierarchicalAgentRunner. A "Manager" agent decides which "Worker" to
+  task, but it doesn't send a message directly to the
+  worker. Instead, it returns a delegate action. The
+  HierarchicalAgentRunner intercepts this action, calls the specified
+  worker's arun method with the task, receives the
+  worker's final response, and then packages that
+  response as an "Observation" to be added to the
+  Manager's memory for its next reasoning cycle.
+\item
+  \textbf{Strengths}: This model is predictable, easy to trace, and
+  debuggable. The flow of control is linear and centralized, making it
+  straightforward to understand the state of the system at any given
+  moment.
+\item
+  \textbf{Limitations}: The orchestrator is a single point of failure
+  and a performance bottleneck. Every interaction must pass through the
+  central runner, which is inefficient for large-scale systems. Most
+  importantly, it limits agent autonomy; workers cannot initiate
+  communication, only respond to delegated tasks.
+\end{itemize}
+
+\subsection{Explicit Communication: The In-Memory Communicator}\label{explicit-communication-the-in-memory-communicator}
+
+The framework anticipates the need for more direct communication through
+its AbstractCommunicator interface.
+
+\begin{itemize}
+\item
+  \textbf{How it Works}: The InMemoryCommunicator provides a baseline
+  implementation of this interface. It acts as a simple, single-process
+  message bus, using a Python dictionary to hold message queues for each
+  registered agent. An agent can use this communicator to directly send
+  a message to another agent's queue.
+\item
+  \textbf{Strengths}: It allows for direct agent-to-agent messaging,
+  decoupling them from a central orchestrator. This is a step towards
+  greater autonomy.
+\item
+  \textbf{Limitations}: As its name implies, it only works for agents
+  running within the \textbf{same Python process}. It is not suitable
+  for distributed systems where agents may be running on different
+  machines or in different containerized environments.
+  It's a proof-of-concept for the interface, not a
+  scalable solution.
+\end{itemize}
+
+\section{Blueprint for a Distributed Communication Backbone}\label{blueprint-for-a-distributed-communication-backbone}
+
+To enable scalable and truly autonomous multi-agent systems, we must
+evolve beyond the limitations of the in-memory approach. This requires
+an external, robust message broker to serve as the communication
+backbone. This blueprint outlines how to extend the FAIR framework to
+build such a system, using Redis as an example.
+
+\subsection{Implement a New AbstractCommunicator}\label{implement-a-new-abstractcommunicator}
+
+The first step is to create a new class, RedisCommunicator, that
+implements the AbstractCommunicator interface. Instead of using an
+in-memory dictionary, this class would connect to a Redis server and
+leverage its powerful Pub/Sub (Publish/Subscribe) capabilities.
+
+\begin{itemize}
+\item
+  \textbf{asend\_message(recipient\_agent\_id, message)}: This method
+  would not append to a local list but would instead PUBLISH the message
+  to a specific Redis channel, likely named after the recipient (e.g.,
+  agent\_channel:\textless recipient\_agent\_id\textgreater). The
+  message object itself would be serialized (e.g., to a JSON string)
+  before being sent.
+\item
+  \textbf{areceive\_message(agent\_id)}: This method would involve
+  subscribing to the agent's dedicated channel
+  (agent\_channel:\textless agent\_id\textgreater) and listening for
+  incoming messages. This allows for an event-driven design where agents
+  can react to messages as they arrive.
+\end{itemize}
+
+\subsection{Create Communication Tools}\label{create-communication-tools}
+
+For agents to use this new communication backbone autonomously, they
+need tools. As part of their ReAct loop, they must be able to decide to
+communicate. We would create tools like:
+
+\begin{itemize}
+\item
+  \textbf{SendMessageTool}: An agent could use this tool to send a
+  direct message to another specific agent.
+
+  \begin{itemize}
+  \item
+    \textbf{Description}: "Sends a message to a specific agent. Input
+    must be a dictionary with
+    ' recipient\_id'and
+    ' message\_content'."
+  \item
+    \textbf{Action}: \{"tool\_name": "send\_message", "tool\_input":
+    \{"recipient\_id": "DataAnalyst\_Agent\_02", "message\_content":
+    "Here is the data you requested."\}\}
+  \end{itemize}
+\item
+  \textbf{BroadcastMessageTool}: This tool would allow an agent to send
+  a message to all other agents in the network (or a specific group).
+
+  \begin{itemize}
+  \item
+    \textbf{Description}: "Broadcasts a message to all other agents in
+    the system."
+  \item
+    \textbf{Action}: \{"tool\_name": "broadcast\_message",
+    "tool\_input": "System-wide alert: Data processing is complete."\}
+  \end{itemize}
+\end{itemize}
+
+These tools would use the RedisCommunicator instance to publish messages
+to the appropriate Redis channels.
+
+\subsection{Build a CommunicatorAwareAgent}\label{build-a-communicatorawareagent}
+
+This new agent class represents the most significant evolution from the
+SimpleAgent. It would be designed from the ground up to be event-driven.
+
+\begin{itemize}
+\item
+  \textbf{Main Listen Loop}: Instead of being passively called by an
+  orchestrator, a CommunicatorAwareAgent would have a primary listen
+  loop. This loop would subscribe to its Redis channel and wait for
+  messages.
+\item
+  \textbf{Triggered Execution}: The arrival of a message would trigger
+  the agent's arun method. The content of the message
+  would serve as the user\_input for its reasoning cycle.
+\item
+  \textbf{True Autonomy}: This architecture fundamentally changes the
+  paradigm. Agents are no longer just workers waiting for a manager;
+  they are autonomous entities that can listen, react, and proactively
+  communicate with each other. This removes the HierarchicalAgentRunner
+  bottleneck and enables truly decentralized and scalable collaboration.
+\end{itemize}
+
+\subsection{Standardized Message Format and Agent Discovery}\label{standardized-message-format-and-agent-discovery}
+
+For a distributed system to work, communication must be standardized.
+
+\begin{itemize}
+\item
+  \textbf{Agent Directory Service}: How does an agent know who to talk
+  to? A simple implementation could involve a shared key in Redis where
+  agents register themselves upon startup, listing their agent\_id and
+  role\_description. This allows other agents to discover available
+  peers and their capabilities.
+\item
+  \textbf{Standardized Message Structure}: Every message passed through
+  the communicator should have a clear, consistent structure, including:
+
+  \begin{itemize}
+  \item
+    \textbf{Headers}: Sender ID, Recipient ID (or broadcast flag),
+    Message ID, Timestamp, Message Type (e.g., "request", "response",
+    "alert").
+  \item
+    \textbf{Payload}: The actual content of the message, which could be
+    a simple string or a complex, serialized object.
+  \end{itemize}
+\end{itemize}
+
+By building these components---a Redis-backed communicator,
+communication-enabling tools, and an event-driven agent class---we
+transform the FAIR framework from a system for building isolated agents
+into a platform for orchestrating a true "Internet of Agents."

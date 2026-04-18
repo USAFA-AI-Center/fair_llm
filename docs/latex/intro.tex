@@ -1,0 +1,164 @@
+\section{Introduction: From Language Models to Autonomous Agents}\label{introduction-from-language-models-to-autonomous-agents}
+
+Large Language Models have changed what many developers expect from software.
+A program no longer has to be limited to fixed menus, rigid workflows, or
+hand-authored decision trees. With the right architecture, a model can help a
+system interpret a user's intent, reason through a task, choose a next step,
+and adapt as new information arrives. That shift is what makes agentic
+development worth learning.
+
+An \textbf{agentic system} is more than a chatbot with a nice interface. It is a
+software system that combines language-model reasoning with memory, tool use,
+and control flow. A well-designed agent can inspect context, decide when it
+needs help from a calculator, a search system, a retriever, a database, or an
+external service, and then continue reasoning after it receives the result.
+That is a very different engineering problem from prompting a model once and
+printing the reply.
+
+This guide is about learning that engineering discipline in a practical way.
+Our focus is the \textbf{FAIR (Flexible, Agnostic, Interoperable, Reasoning)
+Framework}, a modular Python framework for building agentic applications. FAIR
+gives you reusable components for planning, prompting, memory, tool execution,
+retrieval, orchestration, and multi-agent collaboration. Just as important, it
+gives you a consistent mental model. Once you understand how the pieces fit
+together, you can move from a small single-agent demo to a grounded RAG system,
+a worker committee, or a more advanced planning architecture without starting
+over each time.
+
+This document is written for students, newcomers to agentic development, and
+intermediate programmers who want more than a surface-level explanation. It
+does not assume that you already speak the language of planners, retrievers,
+vector stores, or agent orchestration. When a concept matters, the guide slows
+down and explains \emph{why} it matters, what role it plays, and how it appears
+in the FAIR code and demos. The goal is not merely to show you what classes to
+import. The goal is to help you build sound instincts about how agentic systems
+are actually put together.
+
+\section{What You Are Really Learning Here}\label{what-you-are-really-learning-here}
+
+As you work through this guide, you are learning several things at once:
+
+\begin{itemize}
+\item
+  how to think about an agent as a \textbf{system}, not just a model call;
+\item
+  how to separate responsibilities across planners, prompt builders, memory,
+  tool registries, executors, and model adapters;
+\item
+  how to ground model behavior with retrieval, structured prompts, and explicit
+  execution loops;
+\item
+  how to decide when a task calls for one agent, several specialized agents, or
+  a different planning strategy altogether; and
+\item
+  how to connect FAIR to capabilities outside the local Python process,
+  including modern tool ecosystems such as \textbf{MCP (Model Context Protocol)}.
+\end{itemize}
+
+That last point deserves special attention. FAIR tools are not limited to code
+that you write directly inside the framework. FAIR can also be used with
+MCP-backed tool servers, which means an agent can work with tools exposed by
+other services over transports such as \texttt{stdio} or \texttt{SSE}. In practice,
+that gives you a clean path from local, in-process tool classes to external
+capabilities such as filesystem access, web search, or domain-specific services
+running elsewhere. You will see both styles in this guide: traditional FAIR
+local tools and MCP-based tool access as demonstrated in the companion demos.
+
+\section{How to Use This Guide}\label{how-to-use-this-guide}
+
+There are at least three good ways to read this document.
+
+\begin{itemize}
+\item
+  \textbf{If you are new to agentic development,} read Chapters 1 through 3 in
+  order. They establish the mental model you need before the deeper reference
+  material makes sense.
+\item
+  \textbf{If you already write Python comfortably but are new to FAIR,} read
+  Chapters 1 and 2, then jump to Chapters 5, 6, and 11 with the demo scripts
+  open beside you.
+\item
+  \textbf{If you are extending the framework itself,} treat this guide as both
+  a tutorial and a reference. Read the chapter introductions for context, then
+  use the deeper chapters to understand the code organization and extension
+  points.
+\end{itemize}
+
+You will get the most out of the guide if you pair it with the companion demo
+code. FAIR is easiest to learn when you move back and forth between explanation
+and example. Read a section, find the corresponding demo, and look for the same
+pattern in real code. You do not need to memorize every class or every file.
+You do need to become comfortable recognizing the recurring architectural
+shapes: planner plus registry plus executor plus memory, a retriever behind a
+knowledge tool, a manager delegating to workers, a schema driving structured
+output, or a registry being expanded with MCP tools.
+
+\section{A Roadmap Toward Understanding}\label{a-roadmap-toward-understanding}
+
+This guide is organized to move from foundational ideas to increasingly capable
+architectures. The chapters are meant to build confidence as you go. Early
+chapters explain what FAIR is doing. Later chapters show you how to extend it,
+inspect it, and make more deliberate architectural choices.
+
+Here is the path we will follow:
+
+\begin{itemize}
+\item
+  \textbf{Chapter 1: The FAIR Agentic Framework Explained:}
+  an approachable overview of what an agent is, why a framework helps, and how
+  FAIR organizes the major moving parts.
+\item
+  \textbf{Chapter 2: Under the Hood -- How a FAIR Agent Thinks and Acts:}
+  a close look at the core reasoning loop, including how the planner, memory,
+  prompt builder, and executor cooperate during a run.
+\item
+  \textbf{Chapter 3: Advanced Capabilities -- From Single Agents to Collaborative Systems:}
+  practical patterns for multi-agent teamwork, RAG, structured output, and
+  secure execution-minded design.
+\item
+  \textbf{Chapter 4: The Expert's Guide -- Building a Self-Diagnosing Agent:}
+  an advanced case study that pushes the framework toward reflective and
+  diagnostic workflows.
+\item
+  \textbf{Chapter 5: Core Framework Modules (A Deep Dive):}
+  a guided walk through the codebase so that directories and files stop feeling
+  abstract and begin to feel navigable.
+\item
+  \textbf{Chapter 6: The Prompt Engineering Workbench -- Advanced Techniques:}
+  a detailed look at how prompts are composed in FAIR and how to shape behavior
+  with stronger prompt construction.
+\item
+  \textbf{Chapter 7: The Architect's Room -- Advanced Planning and Orchestration:}
+  a study of when the default ReAct loop is enough and when a more deliberate
+  planning architecture is the better choice.
+\item
+  \textbf{Chapter 8: The Crucible -- Pre-Execution Plan Validation:}
+  a pattern for validating plans before execution, especially when the cost of a
+  poor plan is high.
+\item
+  \textbf{Chapter 9: The Agent's Mind -- Architecting Advanced Memory Systems:}
+  deeper memory design, including short-term history, longer-lived retrieval,
+  and strategies for managing context over time.
+\item
+  \textbf{Chapter 10: The Network -- Architecting Agent Communication:}
+  communication models for coordinated agents, from simple orchestration to more
+  distributed messaging ideas.
+\item
+  \textbf{Chapter 11: The Agent's Toolkit:}
+  how to build tools well, how to describe them so planners use them correctly,
+  and how FAIR-style local tools compare with MCP-enabled tool ecosystems.
+\item
+  \textbf{Chapter 12: The Horizon -- Present Power and Future Potential:}
+  a synthesis of where FAIR is already strong and where it can continue to
+  mature as a more operational framework.
+\item
+  \textbf{Addendum: The Agent's Cognitive Data Pipeline:}
+  a technical walkthrough of how information moves among the \texttt{SimpleAgent},
+  planner, prompt builder, memory, and model during execution.
+\end{itemize}
+
+Whether you are building your first tool-using assistant, studying how agentic
+systems are composed, or preparing to architect larger multi-agent workflows,
+this guide is meant to give you both confidence and traction. FAIR is not just
+a place to experiment. It is a place to learn good architectural habits while
+you experiment.

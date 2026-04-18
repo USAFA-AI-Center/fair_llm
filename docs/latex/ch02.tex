@@ -1,0 +1,306 @@
+\chapter{Under the Hood - How a FAIR Agent Thinks and Acts}\label{chapter-2-under-the-hood---how-a-fair-agent-thinks-and-acts}
+
+Chapter 1 gave us the architectural map. This chapter follows the actual path a
+request takes through the framework. If Chapter 1 answered, ``What are the main
+parts of a FAIR agent?'' this chapter answers, ``What happens when those parts
+start working together?''
+
+For newer developers, this is an important turning point. Agentic systems can
+feel mysterious when viewed only from the outside. Once you watch a request move
+through memory, prompting, planning, tool execution, and observation, much of
+that mystery disappears. The system starts to feel inspectable. That matters,
+because inspectable systems are easier to debug, extend, and trust.
+
+As you read, it can help to keep the corresponding code open beside you,
+especially \texttt{modules/agent/simple\_agent.py},
+\texttt{modules/planning/react\_planner.py}, and
+\texttt{core/prompts.py}. This chapter is not just a theory
+chapter. It is meant to make the code easier to read.
+
+\section{The Core Loop: A Walk Through SimpleAgent.arun()}\label{the-core-loop-a-walk-through-simpleagent.arun}
+
+The entire life of an agent's task happens within the
+arun method of the SimpleAgent class (found in
+modules/agent/simple\_agent.py). This method orchestrates the
+\textbf{ReAct (Reason + Act)} cognitive cycle. Let's
+walk through its execution flow.
+
+When you call agent.arun("your query"), this is what happens:
+
+\begin{enumerate}
+\def\labelenumi{\arabic{enumi}.}
+\item
+  \textbf{Memory Check:} For "stateless" agents (often used as workers
+  in a multi-agent team), the agent first clears its WorkingMemory. For
+  a typical conversational agent, it preserves the history.
+\item
+  \textbf{History Retrieval:} The agent asks its WorkingMemory
+  (modules/memory/base.py) for the current conversation history. This
+  history is a list of Message objects (core/message.py).
+\item
+  \textbf{The Critical Step: Calling the Planner:} The agent passes the
+  entire history and the current user request to its assigned
+  \textbf{Planner} by calling planner.aplan(history, user\_input). This
+  is the moment the agent "thinks."
+\item
+  \textbf{Decision Point:} The Planner returns one of two things:
+
+  \begin{itemize}
+  \item
+    A FinalAnswer: If the Planner believes the task is complete, the
+    arun loop terminates and the answer is returned to the user.
+  \item
+    A (Thought, Action) tuple: This is the core of the ReAct cycle. The
+    agent has reasoned about what to do next.
+  \end{itemize}
+\item
+  \textbf{Execution:} The SimpleAgent takes the Action object and passes
+  it to the ToolExecutor.
+\item
+  \textbf{Observation:} The ToolExecutor runs the specified tool and
+  returns a string result. The SimpleAgent wraps this result in a
+  standard format: Message(role="system", content=f"Observation:
+  \{result\}").
+\item
+  \textbf{Memory Update:} The agent's Thought (as an
+  assistant message) and the resulting Observation (as a system message)
+  are added back to WorkingMemory.
+\item
+  \textbf{Loop:} The process repeats, but this time the Planner has the
+  previous turn's Thought and Observation as context to
+  inform its next decision.
+\end{enumerate}
+
+This loop continues until the Planner decides to output a FinalAnswer or
+a maximum step limit is reached.
+
+\section{\texorpdfstring{The Planner: The Agent's "\emph{Brain}"}{The Planner: The Agent's "Brain"}}\label{the-planner-the-agents-brain}
+
+The Planner (modules/planning/react\_planner.py) is the most critical
+component for shaping an agent's behavior. Its sole
+purpose is to generate the next (Thought, Action) pair by calling a
+Large Language Model. The FAIR framework provides two default planners
+to suit different models:
+
+\begin{enumerate}
+\def\labelenumi{\arabic{enumi}.}
+\item
+  ReActPlanner (for powerful models):
+
+  \begin{itemize}
+  \item
+    Uses a sophisticated prompt that requires the LLM to output its
+    decision as a structured JSON object.
+  \item
+    Best For: High-end models like GPT-4, Claude 3 Opus, or other large,
+    instruction-following models that reliably adhere to complex
+    formatting rules.
+  \end{itemize}
+\item
+  SimpleReActPlanner (for smaller/local models):
+
+  \begin{itemize}
+  \item
+    Uses a simplified prompt that asks the LLM for a basic key-value
+    pair format instead of strict JSON.
+  \item
+    Best For: Smaller, open-source models that may struggle with
+    generating perfect JSON.
+  \end{itemize}
+\end{enumerate}
+
+While the planners contain logic for calling the LLM and parsing its
+response, their "personality" and reasoning ability are defined almost
+entirely by their prompts. This brings us to the heart of the
+framework's "magic."
+
+\section{The Art of Prompt Engineering: PromptBuilder and Prompt Items}\label{the-art-of-prompt-engineering-promptbuilder-and-prompt-items}
+
+Many frameworks treat prompts as simple f-strings. This quickly becomes
+messy and unmanageable. \textbf{The FAIR framework's
+philosophy is that prompt engineering is a first-class architectural
+concern.} A well-structured prompt leads to a reliable and predictable
+agent.
+
+Prompt construction is handled by \texttt{PromptBuilder}, and all reusable
+prompt items --- \texttt{RoleDefinition}, \texttt{ToolInstruction},
+\texttt{FormatInstruction}, \texttt{Example}, \texttt{History}, and more --- are
+defined together in \texttt{core/prompts.py}. This module also contains the
+abstract \texttt{PromptItem} base class that all items implement. Specialized
+subclasses including \texttt{StrictFormatInstruction} (explicit DO/DON'T
+formatting rules for smaller 3--7B models), \texttt{DelegationExample}
+(single-turn delegation examples for manager agents), and
+\texttt{ManagerPromptBuilder} (a \texttt{PromptBuilder} subclass with built-in
+strict mode and workflow ordering) are also defined there.
+
+\subsection{Anatomy of a Prompt}\label{anatomy-of-a-prompt}
+
+The PromptBuilder combines several types of PromptItem to construct the
+final system prompt that gets sent to the LLM:
+
+\begin{itemize}
+\item
+  \textbf{RoleDefinition}: This is the highest-level instruction. It
+  tells the agent \emph{who it is} and its overall goal (e.g., "You are
+  an expert mathematical calculator.").
+\item
+  \textbf{ToolInstruction}: The builder automatically generates one of
+  these for each tool registered in the ToolRegistry. It tells the LLM
+  the tool's name and description so it knows what it
+  can do.
+\item
+  \textbf{FormatInstruction}: This is the most rigid part of the prompt.
+  It provides explicit, non-negotiable rules about how the LLM should
+  structure its response (e.g., "Your response MUST be a single, valid
+  JSON object.").
+\item
+  \textbf{Example}: This provides few-shot examples of a perfect
+  thought/action process. This is one of the most powerful ways to guide
+  the LLM's reasoning, especially for multi-step tasks.
+\item
+\end{itemize}
+
+\subsection{The "Magic" Revealed: Deconstructing a Default Prompt}\label{the-magic-revealed-deconstructing-a-default-prompt}
+
+Let's look at the default prompt builder for the
+\texttt{SimpleReActPlanner} (\texttt{\_create\_default\_simple\_kv\_builder} in
+\texttt{modules/planning/react\_planner.py}).
+
+
+\begin{lstlisting}[language={}]
+# --- YOUR RESPONSE FORMAT (MANDATORY) ---
+
+On every turn, you MUST provide your reasoning in a
+'Thought' and your action in an 'Action' block.
+
+Your response must use this exact key-value format:
+
+Thought: [Your analysis and step-by-step reasoning for what to do next.]
+
+Action:
+
+tool_name: [The name of the ONE tool to use, or 'final_answer']
+
+tool_input: [The input for that tool, or the complete final answer for the user.]
+
+# --- YOUR REASONING PROCESS ---
+
+1. First, look at the user's request to understand their ultimate goal.
+
+2. Next, look at the most recent 'system' message in the history. This
+   is the 'Observation' from your last action.
+
+3. If this Observation contains the complete answer to the user's goal,
+   your action MUST be to use the 'final_answer' tool.
+
+4. If the Observation is not enough, you MUST choose another tool...
+\end{lstlisting}
+
+\emph{Why is this so specific?}
+
+\begin{itemize}
+\item
+  \textbf{Alignment with Code:} The instruction "look at the most recent
+  \textquoteleft{}system\textquoteright{} message" is not arbitrary.
+  It perfectly aligns with the SimpleAgent's code,
+  which, as we saw, wraps tool outputs in Message(role="system", ...).
+  This tight coupling between the prompt's instructions
+  and the framework's implementation is a key design
+  principle that dramatically increases reliability.
+\item
+  \textbf{Reducing "Hallucination":} By providing a strict format and
+  clear examples, the prompt leaves very little room for the LLM to "get
+  creative" and generate conversational text when the planner is
+  expecting a structured command.
+\item
+  \textbf{Predictability:} This structure ensures that the planner can
+  reliably parse the LLM's output using regular
+  expressions or JSON parsers, making the agent's
+  behavior predictable.
+\end{itemize}
+
+\section{Developer Customization: How to Change Your Agent's "Personality"}\label{developer-customization-how-to-change-your-agents-personality}
+
+Because the prompt is built from modular components, you have granular
+control over the agent's behavior. The most common
+customization point is the \textbf{Planner's
+PromptBuilder}.
+
+You can access it directly after creating a planner:
+planner.prompt\_builder.
+
+\subsection{Changing the Agent's Role (The Easiest \& Most Common Override)}\label{changing-the-agents-role-the-easiest-most-common-override}
+
+You can give your agent a completely new persona by simply replacing its
+RoleDefinition. This is demonstrated in
+demo\_advanced\_calculator\_calculus.py:
+
+
+\begin{lstlisting}[language=Python]
+# In demo_advanced_calculator_calculus.py
+# Create the planner with its default prompt
+planner = SimpleReActPlanner(llm, tool_registry)
+# ----> THE OVERRIDE <----
+# Replace the default role with a new, more specific one.
+planner.prompt_builder.role_definition = \
+    RoleDefinition(
+        "You are an advanced expert mathematical calculator whose job it is to "
+        "perform calculations.\n"
+        "You must reason step-by-step to determine the best course of action. "
+        "If a user's request requires "
+        "multiple steps or tools, you must break it down and execute them "
+        "sequentially.")
+\end{lstlisting}
+
+\subsection{Teaching the Agent New Tricks (Changing the Examples)}\label{teaching-the-agent-new-tricks-changing-the-examples}
+
+If you are building an agent for a complex task that requires a specific
+sequence of actions, the best way to teach it is by example. You can
+clear the default examples and add your own.
+
+
+\begin{lstlisting}[language=Python]
+# Clear existing examples
+planner.prompt_builder.examples.clear()
+# Add a new, custom example
+planner.prompt_builder.examples.append(
+    Example(
+        "# --- Example: Custom Multi-Step Workflow ---\n"
+        "user: Find the price of Bitcoin and tell me the weather in that city.\n"
+        "assistant: "
+        "Thought: First, I need to find the price of Bitcoin to know what "
+        "'that city' refers to. I will use the web_searcher tool.\n"
+        "Action:\n"
+        "tool_name: web_searcher\n"
+        "tool_input: current price of Bitcoin\n"
+        "\n"
+        "system: Observation: The current price of Bitcoin is $65,000 USD in "
+        "San Francisco.\n"
+        "assistant: "
+        "Thought: I have the price and the city (San Francisco). Now I need to "
+        "find the weather there. I will use the weather tool.\n"
+        "Action:\n"
+        "tool_name: weather\n"
+        "tool_input: weather in San Francisco"
+    )
+)
+\end{lstlisting}
+
+\section{From Thought to Action: The ToolExecutor}\label{from-thought-to-action-the-toolexecutor}
+
+Once the Planner produces an Action, the SimpleAgent passes it to the
+ToolExecutor. The ToolExecutor.execute() method from
+modules/action/executor.py is simple but robust. It's
+responsible for finding the tool in the ToolRegistry, (optionally)
+validating input with the SecurityManager, running the
+tool's .use() method, and handling errors gracefully.
+
+\subsection{Completing the Loop: Memory and Observation}\label{completing-the-loop-memory-and-observation}
+
+The ToolExecutor's output (the result) is wrapped in an
+"Observation" message. The SimpleAgent creates this observation message
+(Message(role="system", content=f"Observation:
+\{str(observation\_output)\}")) and adds it back to WorkingMemory. This
+"Observation" becomes the key piece of new information for the Planner
+in the \emph{next} loop iteration, allowing the agent to react to the
+results of its actions.
