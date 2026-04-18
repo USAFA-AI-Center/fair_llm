@@ -1,5 +1,27 @@
 \chapter{Core Framework Modules (A Deep Dive)}\label{chapter-5-core-framework-modules-a-deep-dive}
 
+
+\section{How to Use This Chapter as a Code Atlas}\label{ch05-code-atlas}
+
+New contributors often make the same mistake: they try to understand the full
+source tree all at once. A better approach is to use the codebase as a map with
+landmarks.
+
+\textbf{If you are lost, start with these files first:}
+\begin{itemize}
+\item \texttt{fairlib/\_\_init\_\_.py} for the public import surface,
+\item \texttt{core/message.py} for the core data objects,
+\item \texttt{modules/agent/simple\_agent.py} for the main loop,
+\item \texttt{modules/planning/react\_planner.py} for the planning logic, and
+\item \texttt{modules/action/executor.py} plus the tool registry classes for
+  execution flow.
+\end{itemize}
+
+Once those files make sense, the rest of the framework becomes much easier to
+place. Read this chapter with the code open and treat each section as an answer
+to the question, \emph{If I wanted to change this behavior, where would I go?}
+
+
 This chapter is the guided walk through the FAIR codebase. It is written for the
 moment when the framework stops being only an idea and starts becoming a real
 set of files, modules, and responsibilities in your editor. For students and
@@ -312,3 +334,16 @@ Demos}\label{the-developers-toolkit-the-fairlib-import-surface-and-the-demos}
   how the framework is assembled in practice and are often the fastest route
   from abstract understanding to working intuition.
 \end{itemize}
+
+
+\section{A Practical Navigation Habit}\label{ch05-practical-navigation-habit}
+
+Whenever you study a new FAIR feature, ask two questions immediately:
+\begin{enumerate}
+\item where is the abstract contract for this capability, and
+\item where is the first concrete implementation of that contract?
+\end{enumerate}
+
+That habit turns the source tree from something you browse into something you
+reason about. Interfaces tell you what a component must do. Implementations show
+you how FAIR currently chooses to do it.

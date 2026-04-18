@@ -1,5 +1,17 @@
 \chapter{The Crucible - Pre-Execution Plan Validation}\label{chapter-8-the-crucible---pre-execution-plan-validation}
 
+
+\section{Why Validation Deserves Its Own Chapter}\label{ch08-why-validation-deserves-own-chapter}
+
+Many agent demos look impressive because they complete a task quickly. In real
+systems, however, a fast but bad plan can be worse than a slow one. That is why
+plan validation is worth treating as a first-class architectural pattern.
+
+This chapter is especially relevant when the agent will execute code, call
+costly services, interact with external systems, or coordinate multiple workers.
+Read it as a way to insert deliberate friction before expensive or risky action.
+
+
 Planning ahead is already a major improvement over acting one step at a time
 without broader foresight. But even a complete plan can still be weak. It can be
 wasteful, logically inconsistent, incomplete, or unsafe. In high-value or high-
@@ -202,3 +214,17 @@ This refinement cycle is a form of automated, structured debate. It uses
 the LLM's own capabilities to iteratively improve its
 output, resulting in a final plan that is significantly more robust than
 one produced in a single pass.
+
+
+\section{Where This Pattern Is Most Valuable}\label{ch08-where-most-valuable}
+
+Pre-execution review is especially valuable in four situations:
+\begin{itemize}
+\item code generation and code execution,
+\item tool calls with real external side effects,
+\item expensive multi-step research or retrieval workflows, and
+\item any setting where a bad action is harder to undo than a slow action.
+\end{itemize}
+
+That perspective helps beginners see validation not as bureaucracy, but as an
+engineering control.

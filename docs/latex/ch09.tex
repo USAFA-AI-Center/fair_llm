@@ -1,5 +1,22 @@
 \chapter{The Agent's Mind - Architecting Advanced Memory Systems}\label{chapter-9-the-agents-mind---architecting-advanced-memory-systems}
 
+
+\section{A Common Confusion to Resolve Up Front}\label{ch09-common-confusion}
+
+Students often use the word \emph{memory} to mean too many different things at
+once. In FAIR, it helps to keep three ideas separate:
+\begin{itemize}
+\item conversational history carried inside the active run,
+\item retrievable knowledge stored outside the immediate context window, and
+\item longer-lived user or task state that you may want to preserve across runs.
+\end{itemize}
+
+This chapter becomes much easier once you stop treating all of those as one
+thing. The demos that ground this chapter best are the RAG examples, because
+they make the boundary between \emph{context in memory} and \emph{knowledge to
+retrieve} much easier to see.
+
+
 An agent's power is inextricably tied to its
 \emph{\textbf{memory}}. An agent with no memory is a purely reactive
 machine, answering each query in isolation. An agent with a perfect,
@@ -228,3 +245,12 @@ Architecting these advanced memory systems will allow you to move beyond
 simple chatbots and create agents that have a genuine sense of history,
 identity, and evolving knowledge---the true hallmarks of an intelligent
 system.
+
+
+\section{RAG Is Not the Same Thing as Memory}\label{ch09-rag-not-memory}
+
+A quick rule of thumb is useful here. Conversational memory helps the agent keep
+track of \emph{what has happened in this interaction}. RAG helps the agent fetch
+\emph{knowledge that lives outside the current interaction}. Both can influence
+what the model sees next, but they solve different problems. Once that clicks,
+most memory design decisions become much easier to reason about.

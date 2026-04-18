@@ -1,5 +1,18 @@
 \chapter{Under the Hood - How a FAIR Agent Thinks and Acts}\label{chapter-2-under-the-hood---how-a-fair-agent-thinks-and-acts}
 
+
+\section{How to Read This Chapter Like a Builder}\label{ch02-how-to-read-like-builder}
+
+This is the chapter where FAIR becomes concrete. Keep the following files open
+while you read: \texttt{modules/agent/simple\_agent.py},
+\texttt{modules/planning/react\_planner.py}, and
+\texttt{core/prompts.py}. Then compare them to the assembly pattern in
+\texttt{demo\_single\_agent\_calculator.py}. The goal is not merely to admire
+how the framework is organized. The goal is to be able to trace one request
+through the loop and say, with confidence, \emph{I know where the next decision
+comes from.}
+
+
 Chapter 1 gave us the architectural map. This chapter follows the actual path a
 request takes through the framework. If Chapter 1 answered, ``What are the main
 parts of a FAIR agent?'' this chapter answers, ``What happens when those parts
@@ -304,3 +317,33 @@ The ToolExecutor's output (the result) is wrapped in an
 "Observation" becomes the key piece of new information for the Planner
 in the \emph{next} loop iteration, allowing the agent to react to the
 results of its actions.
+
+
+\section{A Debugging Checklist for the Core Loop}\label{ch02-debugging-checklist}
+
+When a FAIR agent misbehaves, the fastest debugging approach is usually to walk
+through the loop in order.
+
+\begin{enumerate}
+\item
+  Did the planner receive the right history and current request?
+\item
+  Did the prompt builder assemble the right instructions, examples, and tool
+  descriptions?
+\item
+  Did the model return output in the format the planner expects?
+\item
+  Did the executor call the intended tool with the intended input?
+\item
+  Did the resulting observation get written back to memory in a way the next
+  planner step can use?
+\end{enumerate}
+
+If you can answer those five questions, most FAIR failures stop looking
+mysterious.
+
+\section{Try This Next}\label{ch02-try-this-next}
+
+Take the single-agent calculator demo and instrument it. Print the planner
+output, the selected tool, the observation, and the memory contents after each
+step. That one exercise turns this chapter from theory into working intuition.

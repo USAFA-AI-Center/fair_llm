@@ -1,5 +1,30 @@
 \chapter{Advanced Capabilities - From Single Agents to Collaborative Systems}\label{chapter-3-advanced-capabilities---from-single-agents-to-collaborative-systems}
 
+
+\section{What This Chapter Adds Beyond the Basics}\label{ch03-what-this-chapter-adds}
+
+Once you understand a single FAIR agent, the natural next question is,
+\emph{What patterns become possible when the task gets larger?} This chapter
+answers that by organizing FAIR's more advanced capabilities into four reusable
+families: decomposition, grounding, structure, and guardrails.
+
+\begin{itemize}
+\item
+  \textbf{Decomposition:} split a larger problem across multiple agents.
+\item
+  \textbf{Grounding:} give the system better information through retrieval.
+\item
+  \textbf{Structure:} force outputs into predictable machine-usable forms.
+\item
+  \textbf{Guardrails:} reduce obvious failure modes in execution-heavy tasks.
+\end{itemize}
+
+The best demos to pair with this chapter are
+\texttt{demo\_multi\_agent.py}, \texttt{demo\_rag\_from\_documents.py},
+\texttt{demo\_faiss\_rag\_from\_readme.py}, and
+\texttt{demo\_structured\_output.py}.
+
+
 Once you understand the single-agent loop, FAIR starts to open up in exciting
 ways. The framework is not limited to one model, one tool, and one answer path.
 It can support teams of specialized agents, retrieval-grounded reasoning,
@@ -387,3 +412,28 @@ involves:
 
 \textbf{Note}: Implementing a true sandbox is the single most important
 security measure for any agent that is permitted to execute code.
+
+
+\section{Choosing Among These Patterns}\label{ch03-choosing-among-patterns}
+
+A useful way to summarize this chapter is to ask what kind of problem you are
+really facing.
+
+\begin{itemize}
+\item
+  If the task spans multiple specialties, start by considering a
+  manager-worker design.
+\item
+  If the task fails because the model lacks facts, add retrieval before adding
+  more agents.
+\item
+  If the task fails because downstream code needs predictable outputs, add
+  schema-driven structured output.
+\item
+  If the task is powerful but risky, insert validation, review, or tighter
+  tool boundaries before scaling it further.
+\end{itemize}
+
+In other words, different failures suggest different architectural upgrades.
+Advanced systems become easier to design once you learn to match the pattern to
+the failure mode.

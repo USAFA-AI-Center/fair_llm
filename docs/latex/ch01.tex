@@ -1,5 +1,29 @@
 \chapter{The FAIR Agentic Framework Explained}
 
+
+\section{Why This Chapter Matters}\label{ch01-why-this-chapter-matters}
+
+For many newcomers, the hardest part of agentic development is not writing
+Python. It is building the right mental model. This chapter exists to give you
+that model early. If you understand this chapter well, the rest of FAIR stops
+feeling like a pile of modules and starts feeling like a coherent system.
+
+\textbf{Read this chapter with these demos nearby:}
+\texttt{demo\_single\_agent\_calculator.py},
+\texttt{demo\_advanced\_calculator\_calculus.py}, and
+\texttt{mcp/demo\_mcp\_agent\_tool\_calling.py}.
+
+\textbf{By the end of the chapter, you should be able to answer:}
+\begin{itemize}
+\item what makes an agent different from a one-shot model call,
+\item why planners, memory, and tool execution belong in separate components,
+\item when one agent is enough and when you should start thinking about more
+  structure, and
+\item how FAIR keeps local tools and MCP-backed tools under the same general
+  mental model.
+\end{itemize}
+
+
 Welcome to FAIR. If you are new to agentic development, this is the right place
 to start. The goal of this chapter is to make the framework feel approachable
 before it feels technical. We will clarify what an agent is, why frameworks
@@ -362,3 +386,39 @@ This chapter introduced the major pieces of the framework at a conceptual level.
 The next chapter slows down and traces the actual execution flow in more detail.
 That is where the framework starts to feel less like a list of classes and more
 like a living system.
+
+
+\section{Common Beginner Mistakes}\label{ch01-common-beginner-mistakes}
+
+Before moving on, it helps to name a few mistakes that nearly everyone makes
+once.
+
+\begin{itemize}
+\item
+  \textbf{Treating the LLM as the whole system.} In FAIR, the model is only one
+  component. The surrounding loop is what turns it into an agent.
+\item
+  \textbf{Adding complexity too early.} If one tool and one agent solve the
+  problem, start there. Do not jump to committees and advanced orchestration
+  before you understand the single-agent path.
+\item
+  \textbf{Thinking MCP is magic.} MCP is powerful, but conceptually it is still
+  tool access. FAIR just lets those tools come from another process or service.
+\item
+  \textbf{Ignoring the planner format rules.} A planner that expects strict JSON
+  or a specific key-value layout will fail if the model does not follow the
+  expected structure.
+\end{itemize}
+
+\section{Try This Next}\label{ch01-try-this-next}
+
+A great next step is to run \texttt{demo\_single\_agent\_calculator.py}, then
+modify only one thing at a time:
+\begin{enumerate}
+\item change the role definition,
+\item add a second tool,
+\item switch planner styles if your model supports it, and
+\item observe how the agent's behavior changes.
+\end{enumerate}
+
+That small exercise gives you the right instincts for the chapters that follow.

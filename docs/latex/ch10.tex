@@ -1,5 +1,26 @@
 \chapter{The Network - Architecting Agent Communication}\label{chapter-10-the-network---architecting-agent-communication}
 
+
+\section{A Suggested Maturity Ladder for Communication Design}\label{ch10-maturity-ladder}
+
+Not every agent system needs a distributed communication backbone. A useful way
+to read this chapter is as a maturity ladder.
+
+\begin{enumerate}
+\item
+  First, understand simple orchestration where one component coordinates the
+  others.
+\item
+  Then understand explicit message passing inside one process.
+\item
+  Only after those are clear should you think about service boundaries,
+  discovery, and more distributed communication contracts.
+\end{enumerate}
+
+That sequence keeps the chapter beginner-friendly while still giving advanced
+readers a path toward larger architectures.
+
+
 Most early FAIR examples are intentionally compact. A single agent handles a
 query, or a manager delegates work to a few workers inside one process. That is
 a good place to start because it keeps the control flow visible. But it is not
@@ -199,3 +220,12 @@ By building these components---a Redis-backed communicator,
 communication-enabling tools, and an event-driven agent class---we
 transform the FAIR framework from a system for building isolated agents
 into a platform for orchestrating a true "Internet of Agents."
+
+
+\section{Do Not Over-Distribute Too Early}\label{ch10-do-not-over-distribute}
+
+A common advanced-builder mistake is to move into distributed communication
+patterns before the local orchestration design is stable. FAIR supports larger
+communication ideas, but most projects should first prove the workflow inside
+one process with clear contracts and predictable message formats. Distribution
+is an optimization or scaling decision, not a substitute for clean design.

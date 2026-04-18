@@ -25,6 +25,23 @@ together, you can move from a small single-agent demo to a grounded RAG system,
 a worker committee, or a more advanced planning architecture without starting
 over each time.
 
+
+Before going further, it helps to draw one sharp distinction. A \textbf{chatbot}
+is usually just a model wrapped in a conversational interface. An
+\textbf{agentic system} is a model wrapped in software structure. That structure
+includes an execution loop, tool selection, memory, prompt composition, and a
+way to observe the result of an action before deciding what to do next. In
+other words, the model supplies reasoning ability, but the surrounding software
+supplies discipline.
+
+A simple example makes the difference clearer. Suppose a user asks,
+\emph{"Read these notes, find the important dates, calculate the schedule gaps,
+and give me a clean summary."} A plain model might produce a plausible answer
+from the text it sees at that moment. A true agentic system can instead ingest
+the notes, call a date-extraction or structured-output tool, perform exact
+calculations, store intermediate results, and then synthesize a final answer.
+That is the kind of system FAIR is designed to help you build.
+
 This document is written for students, newcomers to agentic development, and
 intermediate programmers who want more than a surface-level explanation. It
 does not assume that you already speak the language of planners, retrievers,
@@ -64,6 +81,32 @@ capabilities such as filesystem access, web search, or domain-specific services
 running elsewhere. You will see both styles in this guide: traditional FAIR
 local tools and MCP-based tool access as demonstrated in the companion demos.
 
+
+
+\section{A Useful Reading Strategy for New Builders}\label{a-useful-reading-strategy-for-new-builders}
+
+If you are learning agentic systems for the first time, do not try to memorize
+all of FAIR at once. Instead, read the guide in layers.
+
+\begin{enumerate}
+\item
+  First, learn the \textbf{shape} of the system: agent, planner, tools, memory,
+  executor.
+\item
+  Then learn the \textbf{loop}: how a request becomes a thought, an action, an
+  observation, and finally an answer.
+\item
+  Then learn the \textbf{variants}: RAG, structured output, manager-worker
+  teams, MCP-backed tools, and application wrappers.
+\item
+  Only after that should you worry about deeper architectural extension points,
+  advanced customization, or production hardening.
+\end{enumerate}
+
+That learning order mirrors the public demos. Start with the smallest runnable
+agent. Then add more tools. Then add more structure. This guide is at its best
+when you keep a chapter open in one window and the matching demo script open in
+another.
 \section{How to Use This Guide}\label{how-to-use-this-guide}
 
 There are at least three good ways to read this document.

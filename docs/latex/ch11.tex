@@ -1,5 +1,21 @@
 \chapter{The Agent's Toolkit: Building and Integrating Tools}\label{chapter-11-the-agents-toolkit-building-and-integrating-tools}
 
+
+\section{Why This Chapter Is So Important for Builders}\label{ch11-why-important-for-builders}
+
+If planners are the agent's reasoning machinery, then tools are how that
+reasoning touches the world. In practice, many first FAIR extensions are not new
+planners or new memory systems. They are new tools. That is why this chapter is
+one of the highest-value chapters in the guide.
+
+Read it with three questions in mind:
+\begin{itemize}
+\item What capability should be a tool rather than hard-coded logic?
+\item How do I describe a tool so the planner actually picks it correctly?
+\item How do I keep tool interfaces safe, small, and composable?
+\end{itemize}
+
+
 Tools are where an agent stops merely talking about work and begins doing work.
 A planner can reason beautifully, but without tools it remains confined to what
 the base model already knows and whatever it can express as text. The moment you
@@ -531,3 +547,20 @@ capabilities as tools, the rest of the framework starts making even more sense.
 Planners choose among capabilities. Executors carry them out. Observations feed
 back into reasoning. That cycle is the heart of agentic development, and tools
 are the bridge that make it useful.
+
+
+\section{A Tool Builder Checklist}\label{ch11-tool-builder-checklist}
+
+Before adding a new tool to FAIR, it is worth asking:
+\begin{enumerate}
+\item Is this really a reusable capability, or should it stay local to one
+  script?
+\item Is the input small, explicit, and easy for the planner to form?
+\item Is the description specific enough to distinguish it from nearby tools?
+\item What should happen on failure, and how will that be surfaced back to the
+  agent as an observation?
+\item Does this tool need additional safety boundaries before it should be used
+  in anything beyond a demo?
+\end{enumerate}
+
+Those questions prevent a great deal of confusion later.

@@ -1,5 +1,16 @@
 \chapter{Addendum: The Agent's Cognitive Data Pipeline}\label{addendum-the-agents-cognitive-data-pipeline}
 
+
+\section{How to Use This Addendum}\label{addendum-how-to-use}
+
+This addendum is best read when you already have a basic sense of FAIR but want
+one place where the full cognitive loop is spelled out carefully. It is
+especially useful for debugging, teaching, and explaining the framework to
+someone else. A good way to use it is to keep
+\texttt{modules/agent/simple\_agent.py} and
+\texttt{modules/planning/react\_planner.py} open while you read.
+
+
 It's important to understand the precise flow of information between the
 components that constitute an agent's "\emph{mind}."
 This process is not a single action but a multi-stage \textbf{data
@@ -270,5 +281,19 @@ framework and companion demos:
   \texttt{CodeExecutionTool} should still be treated as a demo or lab component
   until it is run inside a proper sandbox.
 \end{itemize}
+
+
+\section{A Final Debugging Perspective}\label{addendum-final-debugging-perspective}
+
+When an agent produces a poor answer, it is tempting to say simply that the
+model failed. FAIR encourages a better question: \emph{At which stage in the
+pipeline did the failure actually begin?} Sometimes the answer is the model.
+Very often, however, the root cause is earlier: weak prompt assembly, an
+ambiguous tool description, missing history, a malformed planner output, or an
+observation that was never turned back into useful context.
+
+That is one of the best habits this framework can teach. Think in pipelines,
+not in magic.
+
 
 \backmatter

@@ -1,5 +1,19 @@
 \chapter{The Architect's Room - Advanced Planning and Orchestration}\label{chapter-7-the-architects-room---advanced-planning-and-orchestration}
 
+
+\section{A Practical Question to Keep in Mind}\label{ch07-practical-question}
+
+Every planning architecture is a tradeoff. The real question is not,
+\emph{What is the fanciest planner I can build?} The real question is,
+\emph{What is the simplest planning approach that still fits my task well?}
+This chapter is strongest when read as an architecture selection guide rather
+than as an invitation to over-engineer.
+
+As you read, compare the standard ReAct loop to the manager-worker behavior in
+\texttt{demo\_multi\_agent.py} and the more explicit orchestration flavor shown
+in the autograder committee demos.
+
+
 By this point in the guide, you have seen how effective the default ReAct loop
 can be. It is one of FAIR's strengths because it is understandable, adaptable,
 and surprisingly capable for many day-to-day agent tasks. Still, good
@@ -370,3 +384,12 @@ framework with a powerful new capability. It allows you to build agents
 that are not only reactive but also strategic, capable of tackling
 complex, long-running tasks with a level of efficiency, reliability, and
 foresight that the simple ReAct model cannot match.
+
+
+\section{A Simple Architecture Selection Rule}\label{ch07-selection-rule}
+
+Use the default ReAct loop when the task can be solved by repeatedly choosing
+one sensible next action. Move toward plan-and-execute or manager-worker designs
+when the system needs stronger global structure, more explicit decomposition, or
+clear separation among specialties. That one rule prevents a lot of premature
+complexity.

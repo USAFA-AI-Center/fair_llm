@@ -1,5 +1,20 @@
 \chapter{The Prompt Engineering Workbench - Advanced Techniques}\label{chapter-6-the-prompt-engineering-workbench---advanced-techniques}
 
+
+\section{Prompt Engineering in FAIR Is About Reliability, Not Just Style}\label{ch06-reliability-not-style}
+
+Beginners often hear the phrase \emph{prompt engineering} and assume it means
+finding clever wording. In FAIR, the more important goal is reliability. The
+prompting system is there to make the agent easier to steer, easier to debug,
+and more consistent across repeated runs. That is why this chapter matters to
+both new builders and advanced users.
+
+A good exercise is to read this chapter while comparing the default prompt
+behavior in \texttt{react\_planner.py} with the role and example customizations
+used in \texttt{demo\_single\_agent\_calculator.py} and
+\texttt{demo\_advanced\_calculator\_calculus.py}.
+
+
 Prompts are the source code for agent behavior. While the underlying
 Large Language Model (LLM) provides the raw intelligence, it is the
 quality, structure, and precision of the prompt that channels that
@@ -372,3 +387,19 @@ planner = ManagerPlanner(llm, workers, prompt_builder=builder)
 local model as the manager in a multi-agent system. Larger models such as GPT-4o
 or Claude typically produce correct delegation format without these scaffolds, but
 7B-class models benefit substantially from the added structure.
+
+
+\section{A Prompt Reliability Checklist}\label{ch06-prompt-reliability-checklist}
+
+When a FAIR agent becomes inconsistent, review the prompt assembly with a simple
+checklist:
+\begin{itemize}
+\item Is the role definition specific enough to narrow behavior?
+\item Do the format instructions match what the planner parser actually expects?
+\item Do the examples demonstrate the exact pattern the model should imitate?
+\item Are tool descriptions concrete enough for accurate tool selection?
+\item Are you asking a small model to follow a format that is too strict for it?
+\end{itemize}
+
+That checklist is especially helpful for students because prompt problems often
+look like model problems until you inspect the assembled prompt carefully.

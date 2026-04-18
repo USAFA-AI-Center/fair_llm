@@ -1,5 +1,23 @@
 \chapter{Installing FAIR-LLM and Working Through the Demo Repository}
 
+
+\section{A New Learner's Best Entry Point}\label{ch13-new-learners-entry-point}
+
+For students and newcomers, this chapter may be the most immediately useful one
+in the entire guide because it turns the architecture into something runnable.
+If earlier chapters answer \emph{what FAIR is}, this chapter answers
+\emph{where should I actually begin?}
+
+A strong beginner path is:
+\begin{enumerate}
+\item get one environment working cleanly,
+\item run one small demo successfully,
+\item read that demo line by line,
+\item change one small thing, and
+\item then move on to the next capability tier.
+\end{enumerate}
+
+
 This chapter shifts from framework internals to day-one practice. Up to this point,
 this guide has focused on how FAIR is organized, how agents reason, how tools fit
 into the loop, and how more advanced behaviors like RAG, structured output, and
@@ -64,18 +82,19 @@ learning loop simple:
 
 \subsection{A Practical Python Recommendation}
 
-The FAIR framework and its demos require Python \texttt{3.12} or higher.
-Some older materials in the demo repository reference \texttt{3.8+} as the minimum,
-but that lower bound reflects an earlier state of the project and should be
-disregarded. The framework is compiled and tested against Python 3.12+, and
-using an earlier version is likely to produce dependency conflicts or import failures.
+The public demo repository README and the included \texttt{verify\_setup.py}
+script both present Python \texttt{3.8+} as the baseline. That is the safest
+statement to make from the public materials themselves. At the same time,
+students setting up a fresh environment today will usually have a smoother
+experience on a modern interpreter such as Python \texttt{3.11} or
+\texttt{3.12}, especially when mixing newer dependencies.
 
-For students, the simplest rule is this: if you are setting up a fresh environment
-specifically for FAIR and the demos, use Python \texttt{3.12} (or the latest
-available 3.x release). If you are working in an existing environment and a
-particular demo fails due to a version or dependency mismatch, create a new
-dedicated virtual environment rather than trying to repair a crowded global
-Python installation.
+A practical rule is therefore this: if you are building a fresh FAIR demo
+environment, prefer Python \texttt{3.11} or \texttt{3.12}. If you are working in
+an existing lab or classroom environment that already satisfies the public
+requirements, Python \texttt{3.8+} may still work for many demos. The most
+important habit is to use a dedicated virtual environment instead of trying to
+repair a crowded global Python installation.
 
 \subsection{Framework-Only Installation}
 
@@ -216,6 +235,38 @@ search-and-plot team may see too many moving pieces at once. By contrast, a lear
 who first understands how a single \texttt{SimpleAgent} is assembled will later be
 able to recognize that many larger demos are simply combinations of the same core
 primitives: an LLM, a planner, memory, a tool registry, and a run loop.
+
+
+
+\section{A Demo Difficulty Ladder}\label{ch13-demo-difficulty-ladder}
+
+Not every demo should be a learner's first stop. The repository becomes much
+friendlier if you sort the scripts into a rough difficulty ladder.
+
+\begin{itemize}
+\item
+  \textbf{Tier 1 -- First contact:}
+  \texttt{demo\_single\_agent\_calculator.py}
+  and \texttt{demo\_advanced\_calculator\_calculus.py}.
+\item
+  \textbf{Tier 2 -- Understanding configuration and backend swapping:}
+  \texttt{demo\_agent\_config\_export\_load.py},
+  \texttt{demo\_model\_comparison.py}, and the Hugging Face / load-balancer
+  variants.
+\item
+  \textbf{Tier 3 -- Architectural growth:}
+  \texttt{demo\_multi\_agent.py},
+  \texttt{demo\_rag\_from\_documents.py},
+  \texttt{demo\_faiss\_rag\_from\_readme.py}, and
+  \texttt{demo\_structured\_output.py}.
+\item
+  \textbf{Tier 4 -- Richer, more integrated examples:}
+  the autograder committees, Streamlit demos, and the MCP-backed research
+  demos.
+\end{itemize}
+
+That ordering keeps a newcomer from encountering five ideas at once before they
+have even traced one complete agent loop.
 
 \section{Foundational Single-Agent Demos}
 
