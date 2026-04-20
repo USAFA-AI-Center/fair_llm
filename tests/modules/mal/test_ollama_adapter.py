@@ -34,9 +34,7 @@ def _make_adapter(model_name="llama3", host="http://localhost:11434"):
         }
 
 
-# ===========================================================================
 # TestConstructor
-# ===========================================================================
 
 class TestConstructor:
 
@@ -59,9 +57,7 @@ class TestConstructor:
         assert adapter.api_url == "http://localhost:11434/api/chat"
 
 
-# ===========================================================================
 # TestPreparePayload
-# ===========================================================================
 
 class TestPreparePayload:
 
@@ -98,9 +94,7 @@ class TestPreparePayload:
         assert [m["role"] for m in payload["messages"]] == ["system", "user", "assistant", "user"]
 
 
-# ===========================================================================
 # TestAInvoke
-# ===========================================================================
 
 class TestAInvoke:
 
@@ -150,9 +144,7 @@ class TestAInvoke:
         assert result.content == ""
 
 
-# ===========================================================================
 # TestInvoke
-# ===========================================================================
 
 class TestInvoke:
 
@@ -164,9 +156,7 @@ class TestInvoke:
             assert result.content == "sync reply"
 
 
-# ===========================================================================
 # TestGetModelCapabilities
-# ===========================================================================
 
 class TestGetModelCapabilities:
 

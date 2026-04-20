@@ -112,8 +112,8 @@ def test_retrieve_with_inmemory_vector_store():
     r = retriever_mod.SimpleRetriever(vs)
 
     out3 = r.retrieve("any query", top_k=3)
-    out5 = r.retrieve("whatever")  # default top_k=5 but only 4 docs exist
+    out_default = r.retrieve("whatever")  # default top_k=2
 
     assert out3 == ["D0", "D1", "D2"]
-    assert out5 == ["D0", "D1", "D2", "D3"]
+    assert out_default == ["D0", "D1"]
 

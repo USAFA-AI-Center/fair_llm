@@ -13,8 +13,11 @@ framework's Model Abstraction Layer (MAL).
 """
 
 import abc
+import logging
 from typing import Any, List, Dict, Generator, AsyncGenerator
 from ..message import Message
+
+logger = logging.getLogger(__name__)
 
 class AbstractLanguageModel(abc.ABC):
     """
@@ -128,6 +131,59 @@ class AbstractChatModel(abc.ABC):
             return {"function_calling": True, "tool_calling": False}
         """
         ...
+
+    def estimate_token_count(self, text: str) -> int:
+        """
+        Estimates the number of tokens in a text string.
+
+        Default heuristic: len(text) // 4. Subclasses with access to a real
+        tokenizer (e.g. HuggingFaceAdapter) can override for accuracy.
+        """
+        return len(text) // 4
+
+    def _check_context_window_usage(self, messages: List[Message], threshold: float = 0.5) -> None:
+        """
+        Logs a warning if the messages consume a large portion of the model's
+        context window.
+
+        Args:
+            messages: The messages about to be sent to the model.
+            threshold: The fraction (0.0–1.0) of the context window at or above
+                which a warning is emitted. Defaults to 0.5 (50%).
+        """
+        capabilities = self.get_model_capabilities()
+        max_context = capabilities.get("max_context_window")
+        if not max_context:
+            return
+
+        total_tokens = sum(
+            self.estimate_token_count(msg.content or "")
+            for msg in messages
+        )
+
+        usage_ratio = total_tokens / max_context
+        if usage_ratio < threshold:
+            return
+
+        pct = usage_ratio * 100
+        warning = (
+            f"Context window usage is high: ~{total_tokens} tokens of "
+            f"{max_context} ({pct:.1f}%)."
+        )
+
+        system_tokens = sum(
+            self.estimate_token_count(msg.content or "")
+            for msg in messages
+            if msg.role == "system"
+        )
+        if system_tokens:
+            sys_pct = (system_tokens / max_context) * 100
+            warning += (
+                f" System prompt accounts for ~{system_tokens} tokens "
+                f"({sys_pct:.1f}% of context window)."
+            )
+
+        logger.warning(warning)
 
         # --- The `chat` method can now be a simple wrapper around `invoke` ---
     def chat(self, messages: List[Message], temperature: float = 0.7) -> str:

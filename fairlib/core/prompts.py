@@ -1,33 +1,34 @@
 # fairlib.core.prompts.py
 """
-================================================================================
-                    Core Prompt Engineering Infrastructure
-================================================================================
+Core prompt engineering infrastructure.
 
-**Purpose:**
 This module provides a structured, object-oriented system for building complex
 prompts for language models. It moves beyond static f-string templates to a
-composable and maintainable approach, treating prompt engineering as a fairlib.core.part
-of the application's architecture.
+composable and maintainable approach, treating prompt engineering as a core
+part of the application's architecture.
 
-**Key Components:**
-- **PromptItem:** An abstract base class for any granular part of a prompt.
+Key components:
+
+- PromptItem: an abstract base class for any granular part of a prompt.
   Subclasses can be sorted and manipulated in lists.
 
-- **PromptBuilder:** A flexible container for assembling PromptItem objects
-  into a final prompt string. Its component lists (e.g., `tool_instructions`)
-  are public attributes, allowing for direct access and manipulation.
+- PromptBuilder: a flexible container for assembling PromptItem objects into a
+  final prompt string. Its component lists (e.g. tool_instructions) are public
+  attributes, allowing for direct access and manipulation.
 """
 from abc import ABC, abstractmethod
 from typing import List, Dict, Any, Optional
 import copy
 import re
 from datetime import datetime
+import logging
 from dataclasses import dataclass, field
 
 from fairlib.core.base_agent import BaseAgent
 from fairlib.core.message import Message
 from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry
+
+logger = logging.getLogger(__name__)
 
 # --- Foundational PromptItem Class ---
 
@@ -639,7 +640,7 @@ if __name__ == "__main__":
             """
             if not tool.name:
                 raise ValueError("Tool must have a name attribute.")
-            print(f"Registering tool: {tool.name}")
+            logger.debug(f"Registering tool: {tool.name}")
             self._tools[tool.name] = tool
 
         def get_tool(self, name: str) -> Optional[AbstractTool]:
@@ -683,8 +684,8 @@ if __name__ == "__main__":
     # Use the helper to add tools from the registry
     builder.add_tool_registry(mock_registry)
 
-    # **MANUALLY ADD a tool instruction** (your requested feature)
-    # This is for the "final_answer" pseudo-tool which isn't in the registry.
+    # Manually add a tool instruction for the "final_answer" pseudo-tool,
+    # which is not in the registry.
     final_answer_tool = ToolInstruction(
         name="final_answer",
         description="Use this tool to provide the final, complete answer to the user and end the task."
@@ -692,19 +693,18 @@ if __name__ == "__main__":
     builder.tool_instructions.append(final_answer_tool)
     print("\n✅ Manually added 'final_answer' to tool instructions.")
 
-    # **ACCESS and ENUMERATE a list**
+    # Access and enumerate a list.
     print("\nIterating over current tool instructions:")
     for tool in builder.tool_instructions:
         print(f"  - Found tool: {tool.name}")
 
-    # **REMOVE an item from a list**
-    # Let's remove the weather tool.
+    # Remove an item from a list (the weather tool, in this demo).
     tool_to_remove = next((t for t in builder.tool_instructions if t.name == "weather_tool"), None)
     if tool_to_remove:
         builder.tool_instructions.remove(tool_to_remove)
         print(f"\n✅ Removed '{tool_to_remove.name}' from tool instructions.")
 
-    # **MANUALLY ADD to other lists**
+    # Manually add to other lists.
     builder.format_instructions.append(
         FormatInstruction("Your response must contain a 'Thought' and an 'Action' part.")
     )

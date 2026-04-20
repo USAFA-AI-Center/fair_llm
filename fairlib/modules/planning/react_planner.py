@@ -1,36 +1,27 @@
 # fairlib.modules.planning/react_planner.py
 """
-================================================================================
-                        ReAct Planner Module
-================================================================================
+ReAct planner module.
 
-**Purpose:**
-This module provides the "brain" for an agent, containing the logic for how it
-reasons and decides what to do next. It implements the ReAct (Reason + Act)
-design pattern, which is a powerful technique for enabling language models to
-solve complex problems by thinking step-by-step and using tools.
+This module provides the brain for an agent: the logic for how it reasons and
+decides what to do next. It implements the ReAct (Reason + Act) design pattern
+for enabling language models to solve complex problems by thinking step-by-step
+and using tools.
 
-**Two Planners for Different Needs:**
-This module contains two distinct planner classes to accommodate the wide range
-of language models available:
+Two planners are provided to accommodate the wide range of language models
+available:
 
-1.  **`ReActPlanner` (for powerful models):**
-    -   Uses a sophisticated prompt that requires the LLM to output its
-        decision as a structured JSON object.
-    -   Best For: High-end models like GPT-4, Claude 3 Opus, or other large,
-        instruction-following models that reliably adhere to complex formatting
-        rules.
+1. ReActPlanner (for powerful models). Uses a prompt that requires the LLM to
+   output its decision as a structured JSON object. Best for high-end models
+   like GPT-4 or Claude Opus that reliably adhere to complex formatting rules.
 
-2.  **`SimpleReActPlanner` (for smaller/local models):**
-    -   Uses a simplified prompt that asks the LLM for a basic key-value
-        pair format instead of strict JSON.
-    -   Best For: Smaller, open-source models that may struggle with generating
-        perfect JSON.
+2. SimpleReActPlanner (for smaller or local models). Uses a simplified prompt
+   that asks the LLM for a basic key-value format instead of strict JSON. Best
+   for smaller open-source models that may struggle with generating perfect
+   JSON.
 
-**Architectural Note:**
-This version uses the native chat message format (a list of Message
-objects) for interacting with LLMs. This is a more robust and modern approach
-than compiling the entire context into a single system prompt string.
+Architectural note: this version uses the native chat message format (a list
+of Message objects) for interacting with LLMs, rather than compiling the
+entire context into a single system prompt string.
 """
 import asyncio
 import json
@@ -40,7 +31,7 @@ from typing import Union, List, Tuple
 
 # --- Core Framework Imports ---
 from fairlib.core.interfaces.llm import AbstractChatModel
-from fairlib.core.interfaces.planner import AbstractPlanner
+from fairlib.core.interfaces.planner import AbstractPlanner, PlannerParseError
 from fairlib.core.interfaces.tools import AbstractToolRegistry
 from fairlib.core.message import Message, Thought, Action, FinalAnswer
 
@@ -377,10 +368,10 @@ class ReActPlanner(AbstractPlanner):
         """
         # 1. Prepare the messages using the shared helper method.
         messages = self._prepare_and_build_messages(history, user_input)
-        
+
         # 2. Call the asynchronous LLM method.
         response_message = await self.llm.ainvoke(messages)
-        
+
         # 3. Parse the response.
         return self._parse_json_response(response_message.content)
 
@@ -392,7 +383,8 @@ class ReActPlanner(AbstractPlanner):
             """
             try:
                 # --- Primary Path: Handle a perfect JSON response ---
-                response_data = json.loads(response_text.strip())
+                from fairlib.utils.json_utils import safe_json_loads
+                response_data = safe_json_loads(response_text.strip())
                 thought_text = response_data.get("thought")
                 action_data = response_data.get("action")
 
@@ -409,7 +401,7 @@ class ReActPlanner(AbstractPlanner):
 
                 if tool_name == "final_answer":
                     return FinalAnswer(text=str(tool_input))
-                
+
                 return thought, Action(tool_name=str(tool_name), tool_input=tool_input)
 
             except json.JSONDecodeError:
@@ -525,17 +517,17 @@ class SimpleReActPlanner(AbstractPlanner):
         """
         return asyncio.run(self.aplan(history, user_input))
 
-    async def aplan(self, history: List[Message], 
+    async def aplan(self, history: List[Message],
                     user_input: str) -> Union[FinalAnswer, Tuple[Thought, Action]]:
         """
         Asynchronously generates the next plan for the agent.
         """
         # 1. Prepare messages using the shared helper.
         messages = self._prepare_and_build_messages(history, user_input)
-        
+
         # 2. Call the async LLM method.
         response_message = await self.llm.ainvoke(messages)
-        
+
         # 3. Parse the response.
         return self._parse_simplified_response(response_message.content)
     
@@ -557,7 +549,8 @@ class SimpleReActPlanner(AbstractPlanner):
                 # Fallback for JSON or conversational responses
                 # (Existing fallback logic remains here...)
                 try:
-                    response_data = json.loads(response_text.strip())
+                    from fairlib.utils.json_utils import safe_json_loads
+                    response_data = safe_json_loads(response_text.strip())
                     thought_text = response_data.get("thought")
                     action_data = response_data.get("action")
                     tool_name = action_data.get("tool_name")
@@ -584,10 +577,51 @@ class SimpleReActPlanner(AbstractPlanner):
             else:
                 return thought, Action(tool_name=tool_name, tool_input=tool_input)
                 
+        except PlannerParseError:
+            raise  # Empty/garbage response — let caller handle retry
         except ValueError as e:
             logger.warning(
                 "Could not parse simplified ReAct response due to '%s'. Treating as Final Answer. Response: '%s'",
                 e,
                 response_text
             )
-            return FinalAnswer(text=response_text)
+            return FinalAnswer(text=self._sanitize_fallback(response_text))
+
+    @staticmethod
+    def _sanitize_fallback(response_text: str) -> str:
+        """Strip internal reasoning artifacts before returning a fallback FinalAnswer.
+
+        When parsing fails, the raw LLM output may contain Thought chains,
+        Action blocks, and tool names that should never reach the user.
+        """
+        text = response_text
+
+        # Strip everything from "Action:" onwards (internal reasoning)
+        action_match = re.search(r'(?:^|\n)\s*Action\s*:', text)
+        if action_match:
+            text = text[:action_match.start()].strip()
+
+        # Strip "Thought:" prefix
+        text = re.sub(r'^\s*\*?\s*Thought\s*\*?\s*:\s*', '', text, flags=re.IGNORECASE).strip()
+
+        # Strip raw JSON blocks that look like tool calls
+        text = re.sub(
+            r'\{[^{}]*"tool_name"[^{}]*\}',
+            '', text, flags=re.DOTALL,
+        ).strip()
+
+        # Strip "Final Answer:" prefix
+        text = re.sub(r'^\s*Final\s+Answer\s*:\s*', '', text, flags=re.IGNORECASE).strip()
+
+        # Strip framework protocol terms
+        text = re.sub(
+            r'\b(delegate|final_answer|tool_name|tool_input)\b',
+            '', text, flags=re.IGNORECASE,
+        ).strip()
+
+        if not text or len(text) < 10:
+            raise PlannerParseError(
+                "LLM response contained no usable content after sanitization."
+            )
+
+        return text

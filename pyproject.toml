@@ -7,7 +7,7 @@ authors = [
     {name=" Chad M", email="Chad.Mello@afacademy.af.edu"}
 ]
 license = "MIT"
-version = "0.2.0"
+version = "0.3.0"
 requires-python = ">=3.11"
 dependencies = [
     "accelerate==1.8.1",
@@ -128,7 +128,7 @@ dependencies = [
     "transformers==5.1.0",
     "typer==0.16.0",
     "typing-extensions==4.14.0",
-    "typing-inspection==0.4.1",
+    "typing-inspection>=0.4.1",
     "tzdata==2025.2",
     "urllib3==2.5.0",
     "uvicorn==0.34.3",
@@ -160,6 +160,9 @@ fairlib = [
     "utils/**/*.py",
 ]
 "*" = ["*.yml", "*.yaml", "*.json"]
+
+[project.optional-dependencies]
+test = ["pytest>=8.0", "pytest-asyncio>=0.23"]
 
 [project.urls]
 Homepage = "https://github.com/USAFA-AI-Center"

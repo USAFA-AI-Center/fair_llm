@@ -1,35 +1,28 @@
 # fairlib.modules.agent/multi_agent_runner.py
 """
-================================================================================
-                    Hierarchical Multi-Agent Orchestrator
-================================================================================
+Hierarchical multi-agent orchestrator.
 
-**Purpose:**
-This module implements an advanced, hierarchical multi-agent collaboration pattern,
-often referred to as the "manager-worker" or "dispatcher" model. This pattern is
-designed for solving complex problems that require multiple, distinct steps or
-areas of expertise that would be difficult for a single agent to handle alone.
+This module implements a hierarchical multi-agent collaboration pattern, often
+called the manager-worker or dispatcher model. It is designed for solving
+complex problems that require multiple distinct steps or areas of expertise
+that would be difficult for a single agent to handle alone.
 
-**How it Works:**
-The system is composed of a central "manager" agent that acts as a project
-lead or dispatcher. The manager analyzes a complex task, breaks it down into
-smaller, logical sub-tasks, and delegates each sub-task to a specialized
-"worker" agent. The workers execute their tasks and report the results back to
-the manager, who then synthesizes the information into a final, comprehensive
+The system is composed of a central manager agent that acts as a project lead
+or dispatcher. The manager analyzes a complex task, breaks it down into
+smaller logical sub-tasks, and delegates each sub-task to a specialized worker
+agent. The workers execute their tasks and report the results back to the
+manager, which then synthesizes the information into a final, comprehensive
 answer.
 
-This approach mimics how effective human teams operate and leads to more robust
-and reliable solutions for complex problems.
+Key components in this module:
 
-**Key Components in this Module:**
-1.  **`ManagerPlanner`:** A specialized planner for the manager agent. Its sole
-    purpose is to instruct the manager on how to delegate tasks. It uses a
-    custom prompt designed to make the LLM think like a dispatcher.
+1. ManagerPlanner — a specialized planner for the manager agent. Its sole
+   purpose is to instruct the manager on how to delegate tasks. It uses a
+   custom prompt designed to make the LLM think like a dispatcher.
 
-2.  **`HierarchicalAgentRunner`:** The central orchestrator that manages the
-    entire workflow. It sits above the manager and the workers, passing tasks
-    down and routing results back up, ensuring the collaborative process runs
-    smoothly.
+2. HierarchicalAgentRunner — the central orchestrator that manages the entire
+   workflow. It sits above the manager and the workers, passing tasks down and
+   routing results back up.
 """
 
 import asyncio
@@ -40,7 +33,7 @@ from typing import Dict, List, Any, Union, Tuple
 
 # --- Core Framework Imports ---
 from fairlib.core.interfaces.llm import AbstractChatModel
-from fairlib.core.interfaces.planner import AbstractPlanner
+from fairlib.core.interfaces.planner import AbstractPlanner, PlannerParseError
 from fairlib.core.base_agent import BaseAgent
 from fairlib.core.message import Message, Thought, Action, FinalAnswer
 
@@ -195,6 +188,46 @@ class ManagerPlanner(AbstractPlanner):
         """Synchronous wrapper for aplan."""
         return asyncio.run(self.aplan(history, user_input))
 
+    @staticmethod
+    def _sanitize_fallback_response(response_text: str) -> str:
+        """Strip internal reasoning artifacts before returning a fallback FinalAnswer.
+
+        When JSON parsing fails, the raw LLM output may contain Thought chains,
+        Action JSON blocks, and worker names that should never reach the user.
+        This method removes those patterns and returns only conversational text.
+        Raises PlannerParseError when nothing usable remains, so the caller
+        (the runner) can retry instead of surfacing a generic placeholder.
+        """
+        text = response_text
+
+        # Strip everything before and including "Action:" lines (internal reasoning)
+        action_match = re.search(r'(?:^|\n)\s*Action\s*:', text)
+        if action_match:
+            text = text[:action_match.start()].strip()
+
+        # Strip "Thought:" prefix if it starts the response
+        text = re.sub(r'^\s*\*?\s*Thought\s*\*?\s*:\s*', '', text, flags=re.IGNORECASE).strip()
+
+        # Strip raw JSON blocks that look like tool calls
+        text = re.sub(
+            r'\{[^{}]*"tool_name"[^{}]*\}',
+            '', text, flags=re.DOTALL,
+        ).strip()
+
+        # Strip framework-internal protocol terms (these are fairlib's own
+        # delegation keywords, NOT application-specific agent names).
+        text = re.sub(
+            r'\b(delegate|final_answer)\b',
+            '', text, flags=re.IGNORECASE,
+        ).strip()
+
+        if not text or len(text) < 10:
+            raise PlannerParseError(
+                "Manager response contained no usable content after sanitization."
+            )
+
+        return text
+
     def _parse_json_response(self, response_text: str) -> Union[FinalAnswer, Tuple[Thought, Action]]:
         """
         Parses the raw JSON response from the LLM, assuming the entire response
@@ -238,8 +271,10 @@ class ManagerPlanner(AbstractPlanner):
         summarizing user input before passing it to the manager prompt.
         """
         try:
-            # First, try to find a JSON blob in the text, as manager prompts
-            # can sometimes elicit conversational text before the JSON.
+            from fairlib.utils.json_utils import safe_json_loads
+
+            # Find a JSON blob in the text — manager prompts can produce
+            # conversational text before the JSON.
             json_match = re.search(r'\{.*\}', response_text, re.DOTALL)
             if not json_match:
                 raise ValueError("No JSON object found in the response.")
@@ -248,7 +283,7 @@ class ManagerPlanner(AbstractPlanner):
             thought_text = response_text.split(action_json_str)[0].strip()
             thought_text = re.sub(r'\*?\s*Thought\s*\*?:\s*', '', thought_text, flags=re.IGNORECASE).strip()
 
-            action_data = json.loads(action_json_str)
+            action_data = safe_json_loads(action_json_str)
             tool_name = action_data.get("tool_name")
             tool_input = action_data.get("tool_input")
 
@@ -262,13 +297,13 @@ class ManagerPlanner(AbstractPlanner):
 
             return thought, Action(tool_name=tool_name, tool_input=tool_input)
 
-        except (json.JSONDecodeError, KeyError, ValueError) as e:
-            # NOTE: This fallback is the mechanism that enables prompt injection
-            # attacks — see docstring above for details and mitigation options.
+        except (json.JSONDecodeError, KeyError, ValueError, AttributeError) as e:
             logger.warning(
                 f"ManagerPlanner could not parse response due to '{e}'. Treating as Final Answer. Response: '{response_text}'"
             )
-            return FinalAnswer(text=response_text)
+            # _sanitize_fallback_response raises PlannerParseError when nothing
+            # usable remains — let it propagate so the runner can retry.
+            return FinalAnswer(text=self._sanitize_fallback_response(response_text))
 
 
 class HierarchicalAgentRunner:
@@ -282,13 +317,49 @@ class HierarchicalAgentRunner:
         """Runs the hierarchical multi-agent workflow from start to finish."""
         logger.info(f"\n--- Running Hierarchical Team for Request: '{user_input}' ---")
         self.manager.memory.add_message(Message(role="user", content=user_input))
-        
+
         current_request = user_input
+
+        _consecutive_parse_failures = 0
 
         for i in range(self.max_steps):
             logger.info(f"\n--- Manager Turn {i+1}/{self.max_steps} ---")
-            
-            plan_result = await self.manager.planner.aplan(self.manager.memory.get_history(), current_request)
+
+            try:
+                plan_result = await self.manager.planner.aplan(
+                    self.manager.memory.get_history(), current_request
+                )
+                _consecutive_parse_failures = 0
+            except PlannerParseError:
+                _consecutive_parse_failures += 1
+                if _consecutive_parse_failures < 2:
+                    logger.warning(
+                        "ManagerPlanner returned unparseable response "
+                        "(attempt %d). Retrying.",
+                        _consecutive_parse_failures,
+                    )
+                    retry_msg = Message(
+                        role="system",
+                        content=(
+                            "Your previous response was not valid JSON or was "
+                            "missing the required 'tool_name' and 'tool_input' "
+                            "fields. Restate your delegation decision in the "
+                            "required JSON format."
+                        ),
+                    )
+                    self.manager.memory.add_message(retry_msg)
+                    continue
+                else:
+                    logger.error(
+                        "ManagerPlanner failed %d consecutive times. "
+                        "Returning degraded fallback.",
+                        _consecutive_parse_failures,
+                    )
+                    return (
+                        "The team is having difficulty coordinating right now. "
+                        "Could you try rephrasing your request or breaking it "
+                        "into smaller parts?"
+                    )
 
             if isinstance(plan_result, FinalAnswer):
                 logger.info(f"Manager has concluded the task with a final answer.")
@@ -306,17 +377,34 @@ class HierarchicalAgentRunner:
                 worker_name = action.tool_input.get("worker_name")
                 task = action.tool_input.get("task")
                 
-                if worker_name in self.workers and task:
-                    logger.info(f"Manager Action: Delegating task to '{worker_name}': '{task}'")
-                    worker = self.workers[worker_name]
-                    worker_result = await worker.arun(task)
-                    observation = f"Result from {worker_name}: {worker_result}"
+                # Case-insensitive worker lookup: LLMs may output
+                # "safetyguard" instead of "SafetyGuard".
+                resolved_name = None
+                if worker_name:
+                    for registered_name in self.workers:
+                        if registered_name.lower() == worker_name.lower():
+                            resolved_name = registered_name
+                            break
+
+                if resolved_name and task:
+                    logger.info(f"Manager Action: Delegating task to '{resolved_name}': '{task}'")
+                    worker = self.workers[resolved_name]
+                    try:
+                        worker_result = await worker.arun(task)
+                    except Exception as e:
+                        worker_result = f"Error: Worker '{resolved_name}' failed with exception: {e}"
+                        logger.error(worker_result)
+                    observation = f"Result from {resolved_name}: {worker_result}"
                     logger.info(f"Observation for Manager: {observation}")
                     # Use the 'system' role to provide observations from workers
                     self.manager.memory.add_message(Message(role="system", content=observation))
 
                 else:
-                    error_msg = f"Error: Manager delegation failed. Worker '{worker_name}' not found or task not specified."
+                    available = ", ".join(self.workers.keys())
+                    error_msg = (
+                        f"Error: Manager delegation failed. Worker '{worker_name}' not found or task not specified. "
+                        f"Available workers: {available}"
+                    )
                     logger.error(error_msg)
                     self.manager.memory.add_message(Message(role="tool", content=error_msg, name="delegate"))
             else:

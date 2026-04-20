@@ -194,7 +194,7 @@ class AdvancedCalculusTool(AbstractTool):
             if str(derivative).startswith('Derivative('):
                 return f"Error: Failed to compute derivative of {expr_str}. The expression may contain unsupported functions."
 
-            return f"The derivative of {expr_str} with respect to {var_str} is:\n{derivative}"
+            return f"The derivative of {expr_str} with respect to {var_str} is: {derivative}"
 
         except (ValueError, SympifyError) as e:
             return f"Error parsing derivative expression. Details: {e}"
@@ -228,7 +228,7 @@ class AdvancedCalculusTool(AbstractTool):
                 # Check if the result is a symbolic integral (indicating failure)
                 if str(result).startswith('Integral('):
                     return f"Error: Failed to compute integral of {expr_str}. The expression may contain unsupported functions."
-                return f"The indefinite integral of {expr_str} with respect to {var_str} is:\n{result}"
+                return f"The indefinite integral of {expr_str} with respect to {var_str} is: {result}"
             elif len(parts) == 4:
                 # Definite integral
                 a = sympify(parts[2])  # Lower bound
@@ -236,7 +236,7 @@ class AdvancedCalculusTool(AbstractTool):
                 result = integrate(expr, (var, a, b))
                 if str(result).startswith('Integral('):
                     return f"Error: Failed to compute integral of {expr_str}. The expression may contain unsupported functions."
-                return f"The definite integral of {expr_str} from {a} to {b} with respect to {var_str} is:\n{result}"
+                return f"The definite integral of {expr_str} from {a} to {b} with respect to {var_str} is: {result}"
             else:
                 return "Error: Invalid number of arguments for 'integral'. Expected 2 or 4."
 

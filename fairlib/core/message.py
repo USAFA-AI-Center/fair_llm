@@ -1,31 +1,26 @@
 # fairlib.core.message.py
 """
-================================================================================
-                        Core Data Structures Module
-================================================================================
+Core data structures for the FAIR-LLM framework.
 
-**Purpose:**
 This module contains the fundamental data structures that represent the flow of
-information and the internal state of an agent within the FAIR-LLM framework.
-These classes are used consistently across all fairlib.modules.to ensure a common,
-predictable language for communication and reasoning.
+information and the internal state of an agent. These classes are used
+consistently across all modules to ensure a common, predictable language for
+communication and reasoning.
 
-**Key Components:**
+Key components:
 
-1.  **`Message` Dataclass:**
-    -   This is the primary data structure for all conversational turns. It is
-        used for communication between the user and the agent, between the agent
-        and the language model, and between the agent and its tools.
-    -   It standardizes the concept of a "turn" in a conversation, with clearly
-        defined roles (user, assistant, system, tool).
+1. Message dataclass — the primary data structure for all conversational turns.
+   Used for communication between the user and the agent, between the agent and
+   the language model, and between the agent and its tools. Standardizes the
+   concept of a turn in a conversation, with clearly defined roles (user,
+   assistant, system, tool).
 
-2.  **ReAct Loop Dataclasses (`Thought`, `Action`, `Observation`, `FinalAnswer`):**
-    -   These classes represent the distinct stages of the "Reason-Act" cognitive
-        cycle.
-    -   They are internal data structures primarily created and used by the
-        `Planner` and `SimpleAgent` fairlib.modules.to manage the agent's step-by-step
-        reasoning process. They provide a structured way to handle the agent's
-        internal monologue and decisions before a final `Message` is produced.
+2. ReAct loop dataclasses (Thought, Action, Observation, FinalAnswer):
+   These classes represent the distinct stages of the Reason-Act cognitive
+   cycle. They are internal data structures primarily created and used by the
+   Planner and SimpleAgent modules to manage the agent's step-by-step
+   reasoning process. They provide a structured way to handle the agent's
+   internal monologue and decisions before a final Message is produced.
 """
 
 from dataclasses import dataclass, field, asdict

@@ -142,16 +142,18 @@ class HuggingFaceAdapter(AbstractChatModel):
 
         loading_args = {"token": self.auth_token} if self.auth_token else {}
 
-        self.tokenizer = AutoTokenizer.from_pretrained(self.model_name, **loading_args)
+        self.tokenizer = self._load_tokenizer(loading_args)
 
-        dtype = kwargs.pop("torch_dtype", kwargs.pop("dtype", torch.float16))
+        dtype = kwargs.pop("torch_dtype", kwargs.pop("dtype", "auto"))
         device_map = kwargs.pop("device_map", "auto")
 
         model_kwargs = {"device_map": device_map, **loading_args}
 
         if quantized:
+            # BitsAndBytesConfig requires a concrete torch.dtype, not "auto"
+            compute_dtype = dtype if isinstance(dtype, torch.dtype) else torch.float16
             model_kwargs["quantization_config"] = BitsAndBytesConfig(
-                load_in_4bit=True, bnb_4bit_compute_dtype=dtype
+                load_in_4bit=True, bnb_4bit_compute_dtype=compute_dtype
             )
         else:
             # [v5 CHANGE] In transformers v5, `torch_dtype` was renamed to `dtype`
@@ -169,16 +171,231 @@ class HuggingFaceAdapter(AbstractChatModel):
         if TRANSFORMERS_V5:
             model_kwargs.setdefault("attn_implementation", "sdpa")
 
-        self.model = AutoModelForCausalLM.from_pretrained(self.model_name, **model_kwargs)
+        self.model = self._load_model(model_kwargs)
+
+        # Post-load: fix incomplete FP8 dequantization.
+        # Some FP8 models (e.g. *-FP8) retain Float8 weights when loaded on
+        # GPUs without native FP8 support (compute capability < 8.9).
+        # Transformers logs "will dequantize to bf16" but may leave expert
+        # layers in FP8, causing dtype mismatch crashes during forward passes.
+        # We detect this and cast any remaining FP8 parameters to a usable dtype.
+        self._reconcile_model_dtypes()
 
         self.default_gen_kwargs = {
-            "max_new_tokens": kwargs.pop("max_new_tokens", 256),
+            "max_new_tokens": kwargs.pop("max_new_tokens", 2048),
             "temperature": kwargs.pop("temperature", 0.7),
             "top_p": kwargs.pop("top_p", 0.9),
             "do_sample": True
         }
 
-        self.generator = pipeline("text-generation", model=self.model, tokenizer=self.tokenizer, **kwargs)
+        try:
+            self.generator = pipeline("text-generation", model=self.model, tokenizer=self.tokenizer, **kwargs)
+        except Exception as e:
+            self._raise_with_print(
+                f"Failed to create text-generation pipeline for '{self.model_name}': {e}\n\n"
+                "The model and tokenizer loaded successfully, but the generation pipeline "
+                "could not be initialized. Possible causes:\n"
+                "  - The model may not be a causal (text-generation) model. Models like\n"
+                "    BERT, T5, or BART use different architectures and are not supported\n"
+                "    by this adapter.\n"
+                "  - A version mismatch between 'transformers' and 'torch'. Try:\n"
+                "      pip install --upgrade transformers torch",
+                cause=e,
+            )
+
+    def _raise_with_print(self, msg: str, exc_type=RuntimeError, cause=None):
+        """Print a friendly error message (when verbose) and raise."""
+        if self.verbose:
+            print(f"\n[HuggingFaceAdapter] ERROR: {msg}\n")
+        if cause is not None:
+            raise exc_type(msg) from cause
+        raise exc_type(msg)
+
+    def _load_tokenizer(self, loading_args: dict):
+        """Load tokenizer with student-friendly error messages."""
+        try:
+            return AutoTokenizer.from_pretrained(self.model_name, **loading_args)
+        except ValueError as e:
+            if "trust_remote_code" in str(e).lower():
+                self._raise_with_print(
+                    f"The model '{self.model_name}' requires custom code to load its tokenizer.\n\n"
+                    "This model ships with custom Python code that must be explicitly trusted.\n"
+                    "If you trust this model's source, pass trust_remote_code=True:\n"
+                    "    HuggingFaceAdapter('model-name', trust_remote_code=True)\n\n"
+                    "WARNING: Only do this for models from sources you trust — "
+                    "trust_remote_code runs arbitrary Python from the model repo.",
+                    cause=e,
+                )
+            self._raise_with_print(
+                f"Failed to load tokenizer for '{self.model_name}': {e}",
+                cause=e,
+            )
+        except OSError as e:
+            err = str(e).lower()
+            if "gated repo" in err or "401" in err:
+                self._raise_with_print(
+                    f"The model '{self.model_name}' is a gated model that requires access approval.\n\n"
+                    "Steps to fix:\n"
+                    "  1. Go to https://huggingface.co/{model} and accept the license agreement\n"
+                    "  2. Create an access token at https://huggingface.co/settings/tokens\n"
+                    "  3. Set the token: export HF_TOKEN=your_token_here\n"
+                    "     Or pass it directly: HuggingFaceAdapter('model', auth_token='your_token')"
+                    .format(model=self.model_name),
+                    cause=e,
+                )
+            if "404" in err or "not found" in err:
+                self._raise_with_print(
+                    f"Model '{self.model_name}' was not found on HuggingFace Hub.\n\n"
+                    "Double-check the model name for typos. You can search for models at:\n"
+                    "  https://huggingface.co/models\n\n"
+                    "Common format: 'organization/model-name' (e.g., 'meta-llama/Llama-3-8B-Instruct')",
+                    cause=e,
+                )
+            self._raise_with_print(
+                f"Failed to download tokenizer for '{self.model_name}': {e}\n\n"
+                "Check your internet connection and try again. If you are behind a firewall\n"
+                "or proxy, ensure HuggingFace Hub (huggingface.co) is accessible.",
+                cause=e,
+            )
+        except Exception as e:
+            self._raise_with_print(
+                f"Unexpected error loading tokenizer for '{self.model_name}': {e}",
+                cause=e,
+            )
+
+    def _load_model(self, model_kwargs: dict):
+        """Load model with student-friendly error messages."""
+        try:
+            return AutoModelForCausalLM.from_pretrained(self.model_name, **model_kwargs)
+        except (ImportError, NameError, ModuleNotFoundError) as e:
+            self._raise_with_print(
+                f"Failed to load '{self.model_name}': {e}\n\n"
+                "This usually means the model requires a quantization library that is "
+                "not installed. Common fixes:\n"
+                "  - GPTQ models:  pip install optimum auto-gptq\n"
+                "  - AWQ models:   pip install autoawq\n"
+                "  - GGUF models:  use llama-cpp-python instead of this adapter\n"
+                "If the model is not quantized, check that 'torch' and 'transformers' "
+                "are up to date.",
+                exc_type=ImportError,
+                cause=e,
+            )
+        except RuntimeError as e:
+            err = str(e).lower()
+            if "cuda out of memory" in err or ("cuda" in err and "out of memory" in err):
+                self._raise_with_print(
+                    f"GPU out of memory while loading '{self.model_name}'.\n\n"
+                    "The model is too large for your available GPU memory. Try:\n"
+                    "  1. Use a quantized model: HuggingFaceAdapter('model', quantized=True)\n"
+                    "  2. Use a smaller model (e.g., a 3B or 7B parameter variant)\n"
+                    "  3. Free GPU memory: check what's using your GPU with 'nvidia-smi'\n"
+                    "  4. If on a shared machine, wait for other jobs to finish",
+                    cause=e,
+                )
+            self._raise_with_print(
+                f"Failed to load model '{self.model_name}': {e}",
+                cause=e,
+            )
+        except ValueError as e:
+            if "trust_remote_code" in str(e).lower():
+                self._raise_with_print(
+                    f"The model '{self.model_name}' requires custom code to load.\n\n"
+                    "This model ships with custom Python code that must be explicitly trusted.\n"
+                    "If you trust this model's source, pass trust_remote_code=True:\n"
+                    "    HuggingFaceAdapter('model-name', trust_remote_code=True)\n\n"
+                    "WARNING: Only do this for models from sources you trust — "
+                    "trust_remote_code runs arbitrary Python from the model repo.",
+                    cause=e,
+                )
+            self._raise_with_print(
+                f"Failed to load model '{self.model_name}': {e}",
+                cause=e,
+            )
+        except OSError as e:
+            err = str(e).lower()
+            if "gated repo" in err or "401" in err:
+                self._raise_with_print(
+                    f"The model '{self.model_name}' is a gated model that requires access approval.\n\n"
+                    "Steps to fix:\n"
+                    "  1. Go to https://huggingface.co/{model} and accept the license agreement\n"
+                    "  2. Create an access token at https://huggingface.co/settings/tokens\n"
+                    "  3. Set the token: export HF_TOKEN=your_token_here\n"
+                    "     Or pass it directly: HuggingFaceAdapter('model', auth_token='your_token')"
+                    .format(model=self.model_name),
+                    cause=e,
+                )
+            if "404" in err or "not found" in err:
+                self._raise_with_print(
+                    f"Model '{self.model_name}' was not found on HuggingFace Hub.\n\n"
+                    "Double-check the model name for typos. You can search for models at:\n"
+                    "  https://huggingface.co/models\n\n"
+                    "If you're trying to load a non-causal model (like BERT, T5, or BART),\n"
+                    "note that this adapter only supports causal (text-generation) models.",
+                    cause=e,
+                )
+            self._raise_with_print(
+                f"Failed to download model '{self.model_name}': {e}\n\n"
+                "Check your internet connection and try again. If you are behind a firewall\n"
+                "or proxy, ensure HuggingFace Hub (huggingface.co) is accessible.",
+                cause=e,
+            )
+        except Exception as e:
+            self._raise_with_print(
+                f"Unexpected error loading model '{self.model_name}': {e}",
+                cause=e,
+            )
+
+    # Also detect torch.cuda.OutOfMemoryError (PyTorch 1.13+) at module level
+    _OOM_EXCEPTIONS = (RuntimeError,)
+    if TORCH_INSTALLED and hasattr(torch, "cuda") and hasattr(torch.cuda, "OutOfMemoryError"):
+        _OOM_EXCEPTIONS = (RuntimeError, torch.cuda.OutOfMemoryError)
+
+    def _reconcile_model_dtypes(self):
+        """
+        Ensures all model parameters share a compute-compatible dtype.
+
+        FP8-quantized models loaded on GPUs without native FP8 support
+        (compute capability < 8.9) may retain Float8 weights despite
+        transformers' attempted auto-dequantization.  This scans for any
+        remaining FP8 parameters and casts them in-place to the dominant
+        non-FP8 dtype already present in the model (typically bfloat16).
+
+        Parameter-level casting preserves device placement for models
+        distributed across multiple devices via device_map="auto".
+        """
+        fp8_params = []
+        dtype_counts: Dict[str, int] = {}
+
+        for name, param in self.model.named_parameters():
+            dtype_str = str(param.dtype)
+            dtype_counts[dtype_str] = dtype_counts.get(dtype_str, 0) + 1
+            if "float8" in dtype_str:
+                fp8_params.append((name, param))
+
+        if not fp8_params:
+            return
+
+        # Pick the most common non-FP8 dtype as cast target (usually bfloat16)
+        non_fp8 = {k: v for k, v in dtype_counts.items() if "float8" not in k}
+        if non_fp8:
+            target_name = max(non_fp8, key=non_fp8.get)
+            # Map the string back to a torch dtype
+            target_dtype = next(
+                p.dtype for p in self.model.parameters()
+                if str(p.dtype) == target_name
+            )
+        else:
+            target_dtype = torch.bfloat16
+
+        if self.verbose:
+            print(
+                f"[HuggingFaceAdapter] Detected {len(fp8_params)} FP8 parameter(s) "
+                f"incompatible with this GPU. Casting to {target_dtype}. "
+                f"This may increase memory usage."
+            )
+
+        for name, param in fp8_params:
+            param.data = param.data.to(dtype=target_dtype)
 
     def _prepare_messages(self, messages: List[Message]) -> List[Dict[str, Any]]:
         """
@@ -233,6 +450,13 @@ class HuggingFaceAdapter(AbstractChatModel):
             # Fallback for models without a chat template
             return "\n".join(f"{msg.role}: {msg.content}" for msg in messages)
 
+    def _is_oom_error(self, e: Exception) -> bool:
+        """Check if an exception is a CUDA out-of-memory error."""
+        if hasattr(torch, "cuda") and hasattr(torch.cuda, "OutOfMemoryError"):
+            if isinstance(e, torch.cuda.OutOfMemoryError):
+                return True
+        return isinstance(e, RuntimeError) and "cuda out of memory" in str(e).lower()
+
     def invoke(self, messages: List[Message], **kwargs) -> Message:
         """
         Synchronously generates a chat response given message history.
@@ -243,29 +467,47 @@ class HuggingFaceAdapter(AbstractChatModel):
         differently (which v5 does in some cases), the slice index is wrong and
         output is garbled. return_full_text=False works correctly on both v4 and v5.
         """
-        prompt_string = self._format_prompt(messages)
+        self._check_context_window_usage(messages)
+        try:
+            prompt_string = self._format_prompt(messages)
 
-        # [v5 CHANGE] In v5, passing generation kwargs (max_new_tokens, temperature, etc.)
-        # as loose arguments alongside the pipeline's built-in generation_config is
-        # deprecated. We wrap them in a GenerationConfig object instead. We also set
-        # max_length=None to avoid the "both max_new_tokens and max_length set" warning
-        # (the model's default generation_config has max_length=20).
-        # On v4, we pass all generation kwargs directly as before.
-        if TRANSFORMERS_V5:
-            from transformers import GenerationConfig
-            merged_kwargs = {**self.default_gen_kwargs, **kwargs, "max_length": None}
-            gen_config = GenerationConfig(**merged_kwargs)
-            result = self.generator(prompt_string, generation_config=gen_config, return_full_text=False)
-        else:
-            generation_args = {**self.default_gen_kwargs, **kwargs, "return_full_text": False}
-            result = self.generator(prompt_string, **generation_args)
+            # [v5 CHANGE] In v5, passing generation kwargs (max_new_tokens, temperature, etc.)
+            # as loose arguments alongside the pipeline's built-in generation_config is
+            # deprecated. We wrap them in a GenerationConfig object instead. We also set
+            # max_length=None to avoid the "both max_new_tokens and max_length set" warning
+            # (the model's default generation_config has max_length=20).
+            # On v4, we pass all generation kwargs directly as before.
+            if TRANSFORMERS_V5:
+                from transformers import GenerationConfig
+                merged_kwargs = {**self.default_gen_kwargs, **kwargs, "max_length": None}
+                gen_config = GenerationConfig(**merged_kwargs)
+                result = self.generator(prompt_string, generation_config=gen_config, return_full_text=False)
+            else:
+                generation_args = {**self.default_gen_kwargs, **kwargs, "return_full_text": False}
+                result = self.generator(prompt_string, **generation_args)
 
-        assistant_reply = result[0]['generated_text'].strip()
-        return Message(role="assistant", content=assistant_reply)
+            assistant_reply = result[0]['generated_text'].strip()
+            return Message(role="assistant", content=assistant_reply)
+        except Exception as e:
+            if self._is_oom_error(e):
+                error_msg = (
+                    f"GPU out of memory during inference with '{self.model_name}'.\n"
+                    "Try reducing max_new_tokens, shortening conversation history, "
+                    "or using a quantized/smaller model."
+                )
+            else:
+                error_msg = f"An error occurred during inference (invoke): {e}"
+            print(error_msg)
+            return Message(role="assistant", content=f"Error: {error_msg}")
 
     async def ainvoke(self, messages: List[Message], **kwargs) -> Message:
         """Async version of invoke, using a background thread."""
-        return await asyncio.to_thread(self.invoke, messages, **kwargs)
+        try:
+            return await asyncio.to_thread(self.invoke, messages, **kwargs)
+        except Exception as e:
+            error_msg = f"An error occurred during inference (ainvoke): {e}"
+            print(error_msg)
+            return Message(role="assistant", content=f"Error: {error_msg}")
 
     def stream(self, messages: List[Message], **kwargs) -> Iterator[Message]:
         """
@@ -279,22 +521,34 @@ class HuggingFaceAdapter(AbstractChatModel):
         if not self.enable_streaming:
             raise NotImplementedError("Streaming not enabled for this instance")
 
-        prompt_string = self._format_prompt(messages)
-        inputs = self.tokenizer(prompt_string, return_tensors="pt").to(self.model.device)
+        try:
+            prompt_string = self._format_prompt(messages)
+            inputs = self.tokenizer(prompt_string, return_tensors="pt").to(self.model.device)
 
-        streamer = TextIteratorStreamer(self.tokenizer, skip_prompt=True)
-        generation_args = {**self.default_gen_kwargs, **kwargs}
-        generation_args.pop("return_full_text", None)
-        generation_args["streamer"] = streamer
+            streamer = TextIteratorStreamer(self.tokenizer, skip_prompt=True)
+            generation_args = {**self.default_gen_kwargs, **kwargs}
+            generation_args.pop("return_full_text", None)
+            generation_args["streamer"] = streamer
 
-        thread = Thread(target=self.model.generate, kwargs={**inputs, **generation_args})
-        thread.start()
+            thread = Thread(target=self.model.generate, kwargs={**inputs, **generation_args})
+            thread.start()
 
-        for text_chunk in streamer:
-            if text_chunk:
-                yield Message(role="assistant", content=text_chunk)
+            for text_chunk in streamer:
+                if text_chunk:
+                    yield Message(role="assistant", content=text_chunk)
 
-        thread.join()
+            thread.join()
+        except Exception as e:
+            if self._is_oom_error(e):
+                error_msg = (
+                    f"GPU out of memory during streaming with '{self.model_name}'.\n"
+                    "Try reducing max_new_tokens, shortening conversation history, "
+                    "or using a quantized/smaller model."
+                )
+            else:
+                error_msg = f"An error occurred during inference (stream): {e}"
+            print(error_msg)
+            yield Message(role="assistant", content=f"Error: {error_msg}")
 
     async def astream(self, messages: List[Message], **kwargs) -> AsyncIterator[Message]:
         """
@@ -308,38 +562,70 @@ class HuggingFaceAdapter(AbstractChatModel):
         if not self.enable_streaming:
             raise NotImplementedError("Streaming not enabled for this instance")
 
-        # [v5 CHANGE] Use AsyncTextIteratorStreamer for true non-blocking async streaming
-        if TRANSFORMERS_V5:
-            from transformers import AsyncTextIteratorStreamer
+        try:
+            # [v5 CHANGE] Use AsyncTextIteratorStreamer for true non-blocking async streaming
+            if TRANSFORMERS_V5:
+                from transformers import AsyncTextIteratorStreamer
 
-            prompt_string = self._format_prompt(messages)
-            inputs = self.tokenizer(prompt_string, return_tensors="pt").to(self.model.device)
+                prompt_string = self._format_prompt(messages)
+                inputs = self.tokenizer(prompt_string, return_tensors="pt").to(self.model.device)
 
-            async_streamer = AsyncTextIteratorStreamer(self.tokenizer, skip_prompt=True)
-            generation_args = {**self.default_gen_kwargs, **kwargs}
-            generation_args.pop("return_full_text", None)
-            generation_args["streamer"] = async_streamer
+                async_streamer = AsyncTextIteratorStreamer(self.tokenizer, skip_prompt=True)
+                generation_args = {**self.default_gen_kwargs, **kwargs}
+                generation_args.pop("return_full_text", None)
+                generation_args["streamer"] = async_streamer
 
-            thread = Thread(target=self.model.generate, kwargs={**inputs, **generation_args})
-            thread.start()
+                thread = Thread(target=self.model.generate, kwargs={**inputs, **generation_args})
+                thread.start()
 
-            async for text_chunk in async_streamer:
-                if text_chunk:
-                    yield Message(role="assistant", content=text_chunk)
+                async for text_chunk in async_streamer:
+                    if text_chunk:
+                        yield Message(role="assistant", content=text_chunk)
 
-            thread.join()
-        else:
-            # [v4 FALLBACK] AsyncTextIteratorStreamer does not exist in v4,
-            # so we delegate to ainvoke() and yield a single complete Message.
-            result = await self.ainvoke(messages, **kwargs)
-            yield result
+                thread.join()
+            else:
+                # [v4 FALLBACK] AsyncTextIteratorStreamer does not exist in v4,
+                # so we delegate to ainvoke() and yield a single complete Message.
+                result = await self.ainvoke(messages, **kwargs)
+                yield result
+        except Exception as e:
+            if self._is_oom_error(e):
+                error_msg = (
+                    f"GPU out of memory during async streaming with '{self.model_name}'.\n"
+                    "Try reducing max_new_tokens, shortening conversation history, "
+                    "or using a quantized/smaller model."
+                )
+            else:
+                error_msg = f"An error occurred during inference (astream): {e}"
+            print(error_msg)
+            yield Message(role="assistant", content=f"Error: {error_msg}")
+
+    def estimate_token_count(self, text: str) -> int:
+        """Uses the real tokenizer for accurate token counting."""
+        return len(self.tokenizer.encode(text))
 
     def get_model_capabilities(self) -> Dict[str, Any]:
-        return {
+        capabilities = {
             "function_calling": False,
             "streaming": self.enable_streaming,
-            "tool_calling": False
+            "tool_calling": False,
         }
+        # Some tokenizers advertise a 128K-style context via sliding-window
+        # scaling (e.g. YaRN) that is not active by default. The model's
+        # max_position_embeddings is the hard positional limit and is the
+        # safer upper bound. Take the minimum of the two to avoid warning
+        # users they're "fine" well past the real cliff.
+        tokenizer_max = getattr(self.tokenizer, "model_max_length", None)
+        model_config = getattr(self.model, "config", None)
+        config_max = getattr(model_config, "max_position_embeddings", None)
+
+        candidates = [
+            v for v in (tokenizer_max, config_max)
+            if isinstance(v, int) and 0 < v < 10_000_000
+        ]
+        if candidates:
+            capabilities["max_context_window"] = min(candidates)
+        return capabilities
 
 
 def run_cli():

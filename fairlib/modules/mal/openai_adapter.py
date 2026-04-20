@@ -83,6 +83,7 @@ class OpenAIAdapter(AbstractChatModel):
         """
         Synchronously invokes the model to get a single response.
         """
+        self._check_context_window_usage(messages)
         openai_messages = self._prepare_messages(messages)
         try:
             response = self.sync_client.chat.completions.create(
@@ -105,8 +106,9 @@ class OpenAIAdapter(AbstractChatModel):
         """
         Asynchronously invokes the model using a true async client.
         """
+        self._check_context_window_usage(messages)
 
-        # NOTE: Ensure we properly format conversation history (context), 
+        # NOTE: Ensure we properly format conversation history (context),
         #       ie.e, prompt for use with the openai API
         openai_messages = self._prepare_messages(messages)
        

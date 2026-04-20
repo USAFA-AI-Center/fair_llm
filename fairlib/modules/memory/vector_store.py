@@ -6,28 +6,23 @@ from fairlib.core.interfaces.memory import AbstractVectorStore, AbstractEmbedder
 from fairlib.modules.memory.vector_faiss import FaissVectorStore  # re-export, users can import faiss store from this file
 
 """
-==========================================
-Module: vector_store.py
-==========================================
+Concrete implementations of the AbstractVectorStore interface, which defines a
+common interface for storing and querying document embeddings in RAG pipelines.
 
-This module provides concrete implementations of the `AbstractVectorStore` interface,
-which defines a common interface for storing and querying document embeddings
-in Retrieval-Augmented Generation (RAG) systems.
+RAG systems depend on vector stores to store high-dimensional vector
+representations (embeddings) of text and retrieve the most semantically similar
+content for a given query.
 
-RAG systems depend on vector stores to store high-dimensional vector representations
-(aka "embeddings") of text and retrieve the most semantically similar content
-to a given query.
+Two implementations are provided:
 
-Two implementations are provided in this module:
-1. InMemoryVectorStore – a lightweight, non-persistent store for quick prototyping.
-2. ChromaDBVectorStore – a production-ready vector store using ChromaDB as backend.
+1. InMemoryVectorStore — a lightweight, non-persistent store for quick
+   prototyping.
+2. ChromaDBVectorStore — a production-ready vector store backed by ChromaDB.
 
-Both classes adhere to the `AbstractVectorStore` contract.
+Both classes adhere to the AbstractVectorStore contract.
 """
 
-# ----------------------------------------------------------------------
-# InMemoryVectorStore: Minimal demo implementation for debugging or learning
-# ----------------------------------------------------------------------
+# InMemoryVectorStore: minimal demo implementation for debugging or learning.
 
 class InMemoryVectorStore(AbstractVectorStore):
     """
@@ -75,9 +70,7 @@ class InMemoryVectorStore(AbstractVectorStore):
         return list(self.documents.values())[:k]
 
 
-# ----------------------------------------------------------------------
-# ChromaDBVectorStore: Production-grade implementation using ChromaDB
-# ----------------------------------------------------------------------
+# ChromaDBVectorStore: production-grade implementation using ChromaDB.
 
 class ChromaDBVectorStore(AbstractVectorStore):
     """

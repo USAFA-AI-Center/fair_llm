@@ -1,35 +1,35 @@
 # fairlib.modules.agent/simple_agent.py
 
 """
-================================================================================
-                        The Simple Agent Module
-================================================================================
+The Simple Agent module.
 
-**Purpose:**
-This module contains the `SimpleAgent`, the primary concrete implementation of a
-reasoning agent in the FAIR-LLM framework. It is the fairlib.core.workhorse that powers
-most single-agent and worker-agent systems.
+This module contains SimpleAgent, the primary concrete implementation of a
+reasoning agent in the FAIR-LLM framework. It is the core workhorse that
+powers most single-agent and worker-agent systems.
 
-**How it Works:**
-The `SimpleAgent` orchestrates the fundamental "cognitive cycle" of an AI agent.
-It connects the "brain" (the Planner), the "hands" (the Tool Executor), and the
-"memory" into a cohesive loop, allowing the agent to perform multi-step reasoning
-to solve problems. This loop is commonly known as the ReAct (Reason + Act) pattern.
+SimpleAgent orchestrates the fundamental cognitive cycle of an AI agent. It
+connects the brain (the Planner), the hands (the Tool Executor), and the
+memory into a cohesive loop, allowing the agent to perform multi-step
+reasoning to solve problems. This loop is commonly known as the ReAct
+(Reason + Act) pattern.
 """
 
 import json
+import logging
 from typing import List, Optional
 
 from fairlib.core.base_agent import BaseAgent
 from fairlib.core.interfaces.executor import AbstractToolExecutor
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractMemory
-from fairlib.core.interfaces.planner import AbstractPlanner
+from fairlib.core.interfaces.planner import AbstractPlanner, PlannerParseError
 from fairlib.core.message import Action, FinalAnswer, Message, Thought
 from fairlib.core.prompts import AgentCapability
 
 # this kinda violates a pure, abstract design - I'll need to fix this later.
-from fairlib.modules.planning.react_planner import ReActPlanner, SimpleReActPlanner 
+from fairlib.modules.planning.react_planner import ReActPlanner, SimpleReActPlanner
+
+logger = logging.getLogger(__name__)
 
 
 class SimpleAgent(BaseAgent):
@@ -100,19 +100,57 @@ class SimpleAgent(BaseAgent):
 
             turn_messages: List[Message] = [Message(role="user", content=user_input)]
             current_request = user_input
-            
+
+            _consecutive_parse_failures = 0
+
             for step in range(self.max_steps):
-                print(f"--- Step {step + 1}/{self.max_steps} ---")
-                
-                history = self.memory.get_history()
-                
+                logger.info(f"--- Step {step + 1}/{self.max_steps} ---")
+
+                history = await self.memory.aget_history()
+
                 # The planner generates a plan based on the history.
-                plan_result = await self.planner.aplan(history, current_request)
+                try:
+                    plan_result = await self.planner.aplan(history, current_request)
+                    _consecutive_parse_failures = 0
+                except PlannerParseError:
+                    _consecutive_parse_failures += 1
+                    if _consecutive_parse_failures < 2:
+                        logger.warning(
+                            "Planner returned empty/unparseable response "
+                            "(attempt %d). Retrying.",
+                            _consecutive_parse_failures,
+                        )
+                        retry_msg = Message(
+                            role="system",
+                            content=(
+                                "Your previous response was empty or could not "
+                                "be parsed. Restate your thought process and "
+                                "try again."
+                            ),
+                        )
+                        self.memory.add_message(retry_msg)
+                        continue
+                    else:
+                        logger.error(
+                            "Planner failed %d consecutive times. "
+                            "Returning degraded fallback.",
+                            _consecutive_parse_failures,
+                        )
+                        self._degraded = True
+                        fallback = (
+                            "I'm having difficulty processing this right now. "
+                            "Could you try rephrasing your question or "
+                            "breaking it into smaller parts?"
+                        )
+                        self.memory.add_message(
+                            Message(role="assistant", content=fallback)
+                        )
+                        return fallback
 
                 if isinstance(plan_result, FinalAnswer):
                     final_answer_text = plan_result.text
-                    print(f"Thought: {final_answer_text}")
-                    print("Action: Final Answer")
+                    logger.info(f"Thought: {final_answer_text}")
+                    logger.info("Action: Final Answer")
                     turn_messages.append(Message(role="assistant", content=final_answer_text))
                     for msg in turn_messages:
                         self.memory.add_message(msg)
@@ -120,11 +158,11 @@ class SimpleAgent(BaseAgent):
 
                 try:
                     thought, action = plan_result
-                    print(f"Thought: {thought.text}")
-                    print(f"Action: Using tool '{action.tool_name}' with input '{action.tool_input}'")
+                    logger.info(f"Thought: {thought.text}")
+                    logger.info(f"Action: Using tool '{action.tool_name}' with input '{action.tool_input}'")
                 except (ValueError, TypeError):
                     error_message = "Error: The planner returned a malformed response. Ending task."
-                    print(error_message)
+                    logger.error(error_message)
                     return error_message
                 
                 assistant_response_content = ""
@@ -162,10 +200,10 @@ class SimpleAgent(BaseAgent):
                         observation_output = await self.tool_executor.aexecute(action.tool_name, action.tool_input)
                     else:
                         observation_output = self.tool_executor.execute(action.tool_name, action.tool_input)
-                    print(f"Observation: {observation_output}")
+                    logger.info(f"Observation: {observation_output}")
                 except Exception as e:
                     observation_output = f"Error: {e}"
-                    print(observation_output)
+                    logger.error(observation_output)
 
                 # This creates the 'Observation' message for the LLM to react to in the next step.
                 observation_message = Message(

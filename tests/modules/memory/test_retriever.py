@@ -42,15 +42,15 @@ def test_retrieve_uses_vector_store_and_respects_top_k():
     assert vs.last_sync["kwargs"] == {}
 
 
-def test_retrieve_default_top_k_is_5():
+def test_retrieve_default_top_k_is_2():
     vs = _FakeVectorStore()
     r = retriever_mod.SimpleRetriever(vs)
 
     out = r.retrieve("q")  # no top_k provided
 
-    assert len(out) == 5
-    assert out == ["DOC_0", "DOC_1", "DOC_2", "DOC_3", "DOC_4"]
-    assert vs.last_sync["k"] == 5
+    assert len(out) == 2
+    assert out == ["DOC_0", "DOC_1"]
+    assert vs.last_sync["k"] == 2
 
 
 def test_retrieve_ignores_extra_kwargs():
