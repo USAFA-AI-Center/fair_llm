@@ -7,13 +7,13 @@ class PlannerParseError(ValueError):
     """Raised when the planner cannot extract any usable content from the LLM response.
 
     Subclass of ValueError for backward compatibility. Callers that catch
-    ``ValueError`` will still handle this, but callers that need to
-    distinguish *empty/garbage* responses from ordinary parse hiccups can
-    catch ``PlannerParseError`` specifically.
+    ValueError will still handle this, but callers that need to
+    distinguish empty or garbage responses from ordinary parse hiccups
+    can catch PlannerParseError specifically.
 
-    Part of the planner contract: concrete planners SHOULD raise this
+    Part of the planner contract: concrete planners should raise this
     (rather than returning a generic FinalAnswer) when the LLM response
-    contains nothing usable, so the agent/runner can trigger its
+    contains nothing usable, so the agent or runner can trigger its
     retry-with-corrective-message loop.
     """
 

@@ -202,7 +202,7 @@ class ManagerPlanner(AbstractPlanner):
         When JSON parsing fails, the raw LLM output may contain Thought chains,
         Action JSON blocks, and worker names that should never reach the user.
         This method removes those patterns and returns only conversational text.
-        Raises ``PlannerParseError`` when nothing usable remains, so the caller
+        Raises PlannerParseError when nothing usable remains, so the caller
         (the runner) can retry instead of surfacing a generic placeholder.
         """
         text = response_text
