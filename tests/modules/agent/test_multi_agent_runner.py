@@ -277,15 +277,19 @@ def test_parse_json_malformed_strips_action_json(monkeypatch):
 
 
 def test_parse_json_malformed_empty_after_strip(monkeypatch):
-    """Generic message returned when nothing useful remains after stripping."""
+    """PlannerParseError raised when nothing useful remains after stripping.
+
+    The sanitizer no longer returns a generic placeholder — it raises so the
+    HierarchicalAgentRunner can trigger its retry-with-corrective-message
+    loop instead of silently collapsing into a user-facing fallback.
+    """
     _patch_core_types(monkeypatch)
     mp = mr_mod.ManagerPlanner(llm=None, workers={}, prompt_builder=_FakePromptBuilder())
 
     # Only internal reasoning, no conversational content
     raw = 'Thought:\nAction: {"tool_name": "delegate"'
-    out = mp._parse_json_response(raw)
-    assert isinstance(out, _Final)
-    assert "rephrase" in out.text.lower()
+    with pytest.raises(mr_mod.PlannerParseError):
+        mp._parse_json_response(raw)
 
 
 def test_parse_json_first_action_preferred(monkeypatch):

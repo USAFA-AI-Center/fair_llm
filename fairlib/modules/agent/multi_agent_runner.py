@@ -40,7 +40,7 @@ from typing import Dict, List, Any, Union, Tuple
 
 # --- Core Framework Imports ---
 from fairlib.core.interfaces.llm import AbstractChatModel
-from fairlib.core.interfaces.planner import AbstractPlanner
+from fairlib.core.interfaces.planner import AbstractPlanner, PlannerParseError
 from fairlib.core.base_agent import BaseAgent
 from fairlib.core.message import Message, Thought, Action, FinalAnswer
 
@@ -202,7 +202,8 @@ class ManagerPlanner(AbstractPlanner):
         When JSON parsing fails, the raw LLM output may contain Thought chains,
         Action JSON blocks, and worker names that should never reach the user.
         This method removes those patterns and returns only conversational text.
-        If nothing useful remains, a generic safe message is returned.
+        Raises ``PlannerParseError`` when nothing usable remains, so the caller
+        (the runner) can retry instead of surfacing a generic placeholder.
         """
         text = response_text
 
@@ -228,9 +229,8 @@ class ManagerPlanner(AbstractPlanner):
         ).strip()
 
         if not text or len(text) < 10:
-            return (
-                "I need a moment to think about this differently. "
-                "Could you rephrase or provide more details?"
+            raise PlannerParseError(
+                "Manager response contained no usable content after sanitization."
             )
 
         return text
@@ -357,6 +357,8 @@ class ManagerPlanner(AbstractPlanner):
             logger.warning(
                 f"ManagerPlanner could not parse response due to '{e}'. Treating as Final Answer. Response: '{response_text}'"
             )
+            # _sanitize_fallback_response raises PlannerParseError when nothing
+            # usable remains — let it propagate so the runner can retry.
             return FinalAnswer(text=self._sanitize_fallback_response(response_text))
 
 
@@ -371,13 +373,49 @@ class HierarchicalAgentRunner:
         """Runs the hierarchical multi-agent workflow from start to finish."""
         logger.info(f"\n--- Running Hierarchical Team for Request: '{user_input}' ---")
         self.manager.memory.add_message(Message(role="user", content=user_input))
-        
+
         current_request = user_input
+
+        _consecutive_parse_failures = 0
 
         for i in range(self.max_steps):
             logger.info(f"\n--- Manager Turn {i+1}/{self.max_steps} ---")
-            
-            plan_result = await self.manager.planner.aplan(self.manager.memory.get_history(), current_request)
+
+            try:
+                plan_result = await self.manager.planner.aplan(
+                    self.manager.memory.get_history(), current_request
+                )
+                _consecutive_parse_failures = 0
+            except PlannerParseError:
+                _consecutive_parse_failures += 1
+                if _consecutive_parse_failures < 2:
+                    logger.warning(
+                        "ManagerPlanner returned unparseable response "
+                        "(attempt %d). Retrying.",
+                        _consecutive_parse_failures,
+                    )
+                    retry_msg = Message(
+                        role="system",
+                        content=(
+                            "Your previous response was not valid JSON or was "
+                            "missing the required 'tool_name' and 'tool_input' "
+                            "fields. Restate your delegation decision in the "
+                            "required JSON format."
+                        ),
+                    )
+                    self.manager.memory.add_message(retry_msg)
+                    continue
+                else:
+                    logger.error(
+                        "ManagerPlanner failed %d consecutive times. "
+                        "Returning degraded fallback.",
+                        _consecutive_parse_failures,
+                    )
+                    return (
+                        "The team is having difficulty coordinating right now. "
+                        "Could you try rephrasing your request or breaking it "
+                        "into smaller parts?"
+                    )
 
             if isinstance(plan_result, FinalAnswer):
                 logger.info(f"Manager has concluded the task with a final answer.")

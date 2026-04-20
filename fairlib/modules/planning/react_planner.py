@@ -40,7 +40,7 @@ from typing import Union, List, Tuple
 
 # --- Core Framework Imports ---
 from fairlib.core.interfaces.llm import AbstractChatModel
-from fairlib.core.interfaces.planner import AbstractPlanner
+from fairlib.core.interfaces.planner import AbstractPlanner, PlannerParseError
 from fairlib.core.interfaces.tools import AbstractToolRegistry
 from fairlib.core.message import Message, Thought, Action, FinalAnswer
 
@@ -54,16 +54,6 @@ from fairlib.core.prompts import (
 )
 
 logger = logging.getLogger(__name__)
-
-
-class PlannerParseError(ValueError):
-    """Raised when the planner cannot extract any usable content from the LLM response.
-
-    Subclass of ValueError for backward compatibility.  Callers that catch
-    ``ValueError`` will still handle this, but callers that need to
-    distinguish *empty/garbage* responses from ordinary parse hiccups can
-    catch ``PlannerParseError`` specifically.
-    """
 
 
 # --- Helper functions for mandatory format instructions ---

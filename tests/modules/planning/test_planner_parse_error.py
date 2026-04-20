@@ -3,10 +3,8 @@
 
 import pytest
 
-from fairlib.modules.planning.react_planner import (
-    PlannerParseError,
-    SimpleReActPlanner,
-)
+from fairlib.core.interfaces.planner import PlannerParseError
+from fairlib.modules.planning.react_planner import SimpleReActPlanner
 
 
 class TestPlannerParseError:

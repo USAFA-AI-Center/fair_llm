@@ -25,9 +25,8 @@ from fairlib.core.base_agent import BaseAgent
 from fairlib.core.interfaces.executor import AbstractToolExecutor
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractMemory
-from fairlib.core.interfaces.planner import AbstractPlanner
+from fairlib.core.interfaces.planner import AbstractPlanner, PlannerParseError
 from fairlib.core.message import Action, FinalAnswer, Message, Thought
-from fairlib.modules.planning.react_planner import PlannerParseError
 from fairlib.core.prompts import AgentCapability
 
 # this kinda violates a pure, abstract design - I'll need to fix this later.

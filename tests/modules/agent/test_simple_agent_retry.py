@@ -6,13 +6,12 @@ import asyncio
 import pytest
 from unittest.mock import AsyncMock, MagicMock
 
-from fairlib.core.interfaces.planner import AbstractPlanner
+from fairlib.core.interfaces.planner import AbstractPlanner, PlannerParseError
 from fairlib.core.interfaces.executor import AbstractToolExecutor
 from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import FinalAnswer
 from fairlib.modules.agent.simple_agent import SimpleAgent
-from fairlib.modules.planning.react_planner import PlannerParseError
 
 
 @pytest.fixture
