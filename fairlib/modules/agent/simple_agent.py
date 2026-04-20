@@ -73,7 +73,6 @@ class SimpleAgent(BaseAgent):
         self.stateless = stateless
         self.capability = capability
         self.role_description: str = "A helpful AI assistant."
-        self._last_run_trace: List[dict] = []
 
     async def arun(self, user_input: str) -> str:
             """
@@ -103,8 +102,6 @@ class SimpleAgent(BaseAgent):
             if self.stateless:
                 self.memory.clear()
 
-            self._last_run_trace = []
-
             turn_messages: List[Message] = [Message(role="user", content=user_input)]
             current_request = user_input
 
@@ -121,24 +118,6 @@ class SimpleAgent(BaseAgent):
                     _consecutive_parse_failures = 0
                 except PlannerParseError:
                     _consecutive_parse_failures += 1
-                    # Capture whatever reasoning we can recover so the trace
-                    # reflects every turn — including the ones we retry past.
-                    retry_parse_error = getattr(
-                        self.planner, "last_parse_error", None
-                    )
-                    retry_entry: dict = {
-                        "step": step + 1,
-                        "is_final_answer": False,
-                        "parse_error_retry": True,
-                    }
-                    if retry_parse_error:
-                        retry_entry["parse_error"] = retry_parse_error
-                        recovered_thought = retry_parse_error.get("raw_thought")
-                        if recovered_thought:
-                            retry_entry["thought"] = recovered_thought
-                            retry_entry["thought_recovered"] = True
-                    self._last_run_trace.append(retry_entry)
-
                     if _consecutive_parse_failures < 2:
                         logger.warning(
                             "Planner returned empty/unparseable response "
@@ -172,26 +151,10 @@ class SimpleAgent(BaseAgent):
                         )
                         return fallback
 
-                parse_error = getattr(self.planner, "last_parse_error", None)
-
                 if isinstance(plan_result, FinalAnswer):
                     final_answer_text = plan_result.text
                     logger.info(f"Thought: {final_answer_text}")
                     logger.info("Action: Final Answer")
-                    trace_entry = {
-                        "step": step + 1,
-                        "is_final_answer": True,
-                        "text": final_answer_text,
-                    }
-                    if parse_error:
-                        trace_entry["parse_error"] = parse_error
-                        # Surface the recovered Thought so the trace still
-                        # shows the agent's reasoning on parse-failure turns.
-                        recovered_thought = parse_error.get("raw_thought")
-                        if recovered_thought:
-                            trace_entry["thought"] = recovered_thought
-                            trace_entry["thought_recovered"] = True
-                    self._last_run_trace.append(trace_entry)
                     turn_messages.append(Message(role="assistant", content=final_answer_text))
                     for msg in turn_messages:
                         self.memory.add_message(msg)
@@ -246,18 +209,6 @@ class SimpleAgent(BaseAgent):
                     observation_output = f"Error: {e}"
                     logger.error(observation_output)
 
-                trace_entry = {
-                    "step": step + 1,
-                    "thought": thought.text,
-                    "tool": action.tool_name,
-                    "tool_input": action.tool_input,
-                    "observation": str(observation_output)[:2000],
-                    "is_final_answer": False,
-                }
-                if parse_error:
-                    trace_entry["parse_error"] = parse_error
-                self._last_run_trace.append(trace_entry)
-
                 # This creates the 'Observation' message for the LLM to react to in the next step.
                 observation_message = Message(
                     role="system",
@@ -275,12 +226,6 @@ class SimpleAgent(BaseAgent):
                 current_request = ""
 
             final_response = "Agent stopped after reaching max steps."
-            self._last_run_trace.append({
-                "step": self.max_steps,
-                "is_final_answer": True,
-                "text": final_response,
-                "max_steps_reached": True,
-            })
             self.memory.add_message(Message(role="assistant", content=final_response))
             return final_response
 

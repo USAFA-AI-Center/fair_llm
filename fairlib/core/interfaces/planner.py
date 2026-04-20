@@ -1,5 +1,5 @@
 import abc
-from typing import List, Union, Tuple, Optional, Dict, Any
+from typing import List, Union, Tuple
 from fairlib.core.message import Message, Thought, Action, FinalAnswer
 
 class AbstractPlanner(abc.ABC):
@@ -16,19 +16,7 @@ class AbstractPlanner(abc.ABC):
     2.  A `(Thought, Action)` pair: If more work is needed, the planner generates:
         - A Thought: The textual reasoning behind the chosen action.
         - An Action: The specific tool to call and the input for that tool.
-
-    Parse-error reporting contract:
-        Concrete planners MUST reset `self.last_parse_error = None` at the
-        start of every `plan`/`aplan` call, and SHOULD set it to a dict with
-        at least {"type": str, "raw_response": str, "detail": str} whenever
-        the LLM response cannot be parsed into the expected structured format
-        and a fallback is used instead. Callers (e.g., the agent) can read
-        this attribute immediately after a plan call to surface the error on
-        the trace step the malformed response belongs to.
     """
-
-    # Default: no parse error. Subclasses shadow this per-instance on failures.
-    last_parse_error: Optional[Dict[str, Any]] = None
 
     @abc.abstractmethod
     def plan(
