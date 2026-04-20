@@ -20,7 +20,8 @@ from fairlib.core.message import Message
 def _make_adapter(overrides=None, **init_kwargs):
     """
     Construct a HuggingFaceAdapter with all heavy dependencies mocked out.
-    *overrides* is an optional dict of attribute patches applied after __init__.
+    The overrides argument is an optional dict of attribute patches applied
+    after __init__.
     """
     with patch("fairlib.modules.mal.huggingface_adapter.AutoTokenizer") as mock_tok_cls, \
          patch("fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM") as mock_model_cls, \
@@ -65,9 +66,7 @@ def _make_adapter(overrides=None, **init_kwargs):
         }
 
 
-# ===========================================================================
 # TestVersionDetection
-# ===========================================================================
 
 class TestVersionDetection:
     """Verify TRANSFORMERS_V5 flag behavior."""
@@ -93,9 +92,7 @@ class TestVersionDetection:
         assert isinstance(TRANSFORMERS_V5, bool)
 
 
-# ===========================================================================
 # TestPrepareMessages
-# ===========================================================================
 
 class TestPrepareMessages:
     """Clean dict output, None fields excluded, tool fields included when present."""
@@ -149,9 +146,7 @@ class TestPrepareMessages:
         assert [m["role"] for m in result] == ["system", "user", "assistant"]
 
 
-# ===========================================================================
 # TestFormatPrompt
-# ===========================================================================
 
 class TestFormatPrompt:
     """String return (v4), BatchEncoding return (v5), fallback on error."""
@@ -202,9 +197,7 @@ class TestFormatPrompt:
         assert "metadata" not in call_args[0]
 
 
-# ===========================================================================
 # TestInvoke
-# ===========================================================================
 
 class TestInvoke:
     """return_full_text=False used, correct Message returned."""
@@ -248,9 +241,7 @@ class TestInvoke:
         assert result.content == "async reply"
 
 
-# ===========================================================================
 # TestModelRegistry
-# ===========================================================================
 
 class TestModelRegistry:
     """Alias resolution, passthrough for unknown names."""
@@ -285,9 +276,7 @@ class TestModelRegistry:
         assert "mistral-nemo" in MODEL_REGISTRY
 
 
-# ===========================================================================
 # TestConstructorValidation
-# ===========================================================================
 
 class TestConstructorValidation:
     """ImportError without torch/transformers, env var auth token."""
@@ -324,9 +313,7 @@ class TestConstructorValidation:
             assert adapter.auth_token == "explicit-token"
 
 
-# ===========================================================================
 # TestStreaming
-# ===========================================================================
 
 class TestStreaming:
     """NotImplementedError when disabled, stream/astream behavior."""
@@ -387,9 +374,7 @@ async def _collect_astream(adapter, messages, **kwargs):
     return results
 
 
-# ===========================================================================
 # TestAttentionInterface
-# ===========================================================================
 
 class TestAttentionInterface:
     """attn_implementation passed on v5, omitted on v4."""
@@ -435,9 +420,7 @@ class TestAttentionInterface:
             assert "attn_implementation" not in kwargs
 
 
-# ===========================================================================
 # TestGetModelCapabilities
-# ===========================================================================
 
 class TestGetModelCapabilities:
     def test_capabilities_no_streaming(self):
@@ -497,9 +480,7 @@ class TestGetModelCapabilities:
         assert "max_context_window" not in caps
 
 
-# ===========================================================================
 # TestErrorHandling
-# ===========================================================================
 
 class TestErrorHandling:
     """Student-friendly error messages for common failure modes."""
@@ -926,9 +907,7 @@ class TestErrorHandling:
             assert "pip install" in captured.out
 
 
-# ===========================================================================
 # TestReconcileModelDtypes
-# ===========================================================================
 
 class TestReconcileModelDtypes:
     """Verify FP8 parameter detection and auto-casting."""
@@ -1034,9 +1013,7 @@ class TestReconcileModelDtypes:
         original_data2.to.assert_called_once_with(dtype=torch.bfloat16)
 
 
-# ===========================================================================
 # TestIsOomError
-# ===========================================================================
 
 class TestIsOomError:
     """Verify OOM detection logic."""
@@ -1062,9 +1039,7 @@ class TestIsOomError:
         assert adapter._is_oom_error(err) is True
 
 
-# ===========================================================================
 # TestDtypeDefaults
-# ===========================================================================
 
 class TestDtypeDefaults:
     """Verify the dtype='auto' default and quantization coercion."""
@@ -1135,9 +1110,7 @@ class TestDtypeDefaults:
             assert bnb_kwargs["bnb_4bit_compute_dtype"] == real_torch.bfloat16
 
 
-# ===========================================================================
 # TestRaiseWithPrint
-# ===========================================================================
 
 class TestRaiseWithPrint:
     """Verify the _raise_with_print helper directly."""

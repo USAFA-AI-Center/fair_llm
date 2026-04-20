@@ -1,35 +1,28 @@
 # fairlib.modules.agent/multi_agent_runner.py
 """
-================================================================================
-                    Hierarchical Multi-Agent Orchestrator
-================================================================================
+Hierarchical multi-agent orchestrator.
 
-**Purpose:**
-This module implements an advanced, hierarchical multi-agent collaboration pattern,
-often referred to as the "manager-worker" or "dispatcher" model. This pattern is
-designed for solving complex problems that require multiple, distinct steps or
-areas of expertise that would be difficult for a single agent to handle alone.
+This module implements a hierarchical multi-agent collaboration pattern, often
+called the manager-worker or dispatcher model. It is designed for solving
+complex problems that require multiple distinct steps or areas of expertise
+that would be difficult for a single agent to handle alone.
 
-**How it Works:**
-The system is composed of a central "manager" agent that acts as a project
-lead or dispatcher. The manager analyzes a complex task, breaks it down into
-smaller, logical sub-tasks, and delegates each sub-task to a specialized
-"worker" agent. The workers execute their tasks and report the results back to
-the manager, who then synthesizes the information into a final, comprehensive
+The system is composed of a central manager agent that acts as a project lead
+or dispatcher. The manager analyzes a complex task, breaks it down into
+smaller logical sub-tasks, and delegates each sub-task to a specialized worker
+agent. The workers execute their tasks and report the results back to the
+manager, which then synthesizes the information into a final, comprehensive
 answer.
 
-This approach mimics how effective human teams operate and leads to more robust
-and reliable solutions for complex problems.
+Key components in this module:
 
-**Key Components in this Module:**
-1.  **`ManagerPlanner`:** A specialized planner for the manager agent. Its sole
-    purpose is to instruct the manager on how to delegate tasks. It uses a
-    custom prompt designed to make the LLM think like a dispatcher.
+1. ManagerPlanner — a specialized planner for the manager agent. Its sole
+   purpose is to instruct the manager on how to delegate tasks. It uses a
+   custom prompt designed to make the LLM think like a dispatcher.
 
-2.  **`HierarchicalAgentRunner`:** The central orchestrator that manages the
-    entire workflow. It sits above the manager and the workers, passing tasks
-    down and routing results back up, ensuring the collaborative process runs
-    smoothly.
+2. HierarchicalAgentRunner — the central orchestrator that manages the entire
+   workflow. It sits above the manager and the workers, passing tasks down and
+   routing results back up.
 """
 
 import asyncio

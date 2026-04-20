@@ -1,32 +1,27 @@
 # fairlib.modules.action/tools/code_execution_tool.py
 """
-================================================================================
-                        Code Execution Tool
-================================================================================
+Code execution tool.
 
-**Purpose:**
 This module provides a tool for executing student code against a set of unit
 tests. It is a critical component for assessing the correctness of programming
 assignments.
 
---------------------------------------------------------------------------------
+CRITICAL SECURITY WARNING — sandboxing required.
 
-**CRITICAL SECURITY WARNING: SANDBOXING REQUIRED**
+The function sandbox_code_execution in this module is a non-secure placeholder.
+It uses Python's built-in subprocess module, which does not provide sufficient
+isolation to safely run untrusted code. A malicious submission could escape the
+subprocess and harm the host system.
 
-The function `sandbox_code_execution` in this module is a **NON-SECURE
-PLACEHOLDER**. It uses Python's built-in `subprocess` module, which **DOES NOT**
-provide sufficient isolation to safely run untrusted code. A malicious submission
-could potentially escape the subprocess and harm the host system.
-
-For any real-world or production use, this function **MUST BE REPLACED** with a
+For any real-world or production use, this function must be replaced with a
 robust sandboxing technology. Options include:
-  - **Docker Containers:** Running each submission in a new, ephemeral, and
-    network-isolated container.
-  - **MicroVMs (gVisor, Firecracker):** Providing stronger kernel-level isolation.
-  - **Third-Party Secure Code Execution APIs.**
 
-**DO NOT USE THIS TOOL IN A PRODUCTION ENVIRONMENT AS-IS.**
---------------------------------------------------------------------------------
+- Docker containers: run each submission in a new, ephemeral, network-isolated
+  container.
+- MicroVMs (gVisor, Firecracker): provide stronger kernel-level isolation.
+- Third-party secure code execution APIs.
+
+Do not use this tool in a production environment as-is.
 """
 import json
 import logging

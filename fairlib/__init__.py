@@ -1,51 +1,38 @@
 # fairlib.py
 """
-================================================================================
-                    FAIR-LLM Framework Central API
-================================================================================
+FAIR-LLM framework central API.
 
-Purpose:
 This module serves as the primary, user-facing API for the FAIR-LLM framework.
 Its goal is to simplify development by providing a single, convenient location
 to import all essential classes, tools, and components needed to build
 sophisticated agentic applications.
 
 Instead of navigating the entire module structure, developers can get started
-quickly by importing directly from this 'fairlib' module.
+quickly by importing directly from this fairlib module. For example:
 
-For example:
     from fairlib import (
         settings,
         SimpleAgent,
         ReActPlanner,
         OpenAIAdapter,
-        SafeCalculatorTool
+        SafeCalculatorTool,
     )
 
---------------------------------------------------------------------------------
+Architecture: lazy loading with static typing support.
 
-Architecture: Lazy Loading with Static Typing Support
+This module uses a two-layer design to provide both fast runtime startup and a
+good developer experience in modern IDEs.
 
-This module uses an advanced design pattern to provide both high performance at
-runtime and a great developer experience in modern IDEs.
+1. On-demand (lazy) loading. At runtime this module uses Python's __getattr__
+   (PEP 562) to load components only when they are first requested. Startup is
+   faster and memory usage is lower since only the parts of the framework that
+   are actually used are imported.
 
-1.  On-Demand (Lazy) Loading:
-    At runtime, this module uses Python's '__getattr__' function to load
-    components only when they are first requested. This results in faster
-    application startup and lower memory usage, as only the necessary parts of
-    the framework are loaded into memory.
-
-2.  Static Analysis & IDE Support:
-    To ensure that developer tools like linters, type checkers (e.g., MyPy),
-    and IDE features (e.g., "Go to Definition", autocompletion) work correctly,
-    this module uses a 'if typing.TYPE_CHECKING:' block. This block is ONLY
-    processed by static analysis tools and is ignored at runtime. It contains
-    standard imports for all components, allowing your IDE to understand the
-    full structure of the 'fairlib' API.
-
-This hybrid approach gives you the best of both worlds: a fast, efficient
-framework at runtime and a fully-featured, discoverable API during development.
-================================================================================
+2. Static analysis and IDE support. To keep linters, type checkers, and
+   go-to-definition working, this module uses a typing.TYPE_CHECKING block.
+   That block is only processed by static analysis tools and is ignored at
+   runtime. It contains standard imports for every lazily loaded component so
+   IDEs can see the full public API.
 """
 import importlib
 from typing import TYPE_CHECKING

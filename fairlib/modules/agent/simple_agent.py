@@ -1,20 +1,17 @@
 # fairlib.modules.agent/simple_agent.py
 
 """
-================================================================================
-                        The Simple Agent Module
-================================================================================
+The Simple Agent module.
 
-**Purpose:**
-This module contains the `SimpleAgent`, the primary concrete implementation of a
-reasoning agent in the FAIR-LLM framework. It is the fairlib.core.workhorse that powers
-most single-agent and worker-agent systems.
+This module contains SimpleAgent, the primary concrete implementation of a
+reasoning agent in the FAIR-LLM framework. It is the core workhorse that
+powers most single-agent and worker-agent systems.
 
-**How it Works:**
-The `SimpleAgent` orchestrates the fundamental "cognitive cycle" of an AI agent.
-It connects the "brain" (the Planner), the "hands" (the Tool Executor), and the
-"memory" into a cohesive loop, allowing the agent to perform multi-step reasoning
-to solve problems. This loop is commonly known as the ReAct (Reason + Act) pattern.
+SimpleAgent orchestrates the fundamental cognitive cycle of an AI agent. It
+connects the brain (the Planner), the hands (the Tool Executor), and the
+memory into a cohesive loop, allowing the agent to perform multi-step
+reasoning to solve problems. This loop is commonly known as the ReAct
+(Reason + Act) pattern.
 """
 
 import json

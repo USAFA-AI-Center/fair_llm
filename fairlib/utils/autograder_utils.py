@@ -1,26 +1,22 @@
 # fairlib.utils.autograder_utils.py
 """
-================================================================================
-            Shared Utilities for the Multi-Agent Autograder Framework
-================================================================================
+Shared utilities for the multi-agent autograder framework.
 
-**Purpose:**
-This module contains shared, reusable components for both the essay and programming
-autograders. By centralizing common logic, we make the overall framework more
-modular, maintainable, and easier to extend. This approach prevents code
-duplication and ensures that improvements to fairlib.core.functionalities benefit all
-tools that use them.
+This module contains shared, reusable components for both the essay and
+programming autograders. Centralizing common logic keeps the overall framework
+modular, maintainable, and easier to extend, and ensures that improvements to
+core functionality benefit all tools that use them.
 
-**Components:**
-- **RAG Knowledge Base Setup:** A function to create and populate a vector store
+Components:
+
+- RAG knowledge base setup: a function to create and populate a vector store
   from course materials, used for context-aware grading.
-- **Pydantic Schemas:** Data models (`GradingCriterion`, `FinalGrade`) that
-  provide a standardized, structured format for grading output, ensuring
-  consistency.
-- **Agent Factory:** A helper function (`create_agent`) to simplify the
-  instantiation of agents, encapsulating their standard setup.
-- **Reporting:** A function (`format_report`) to turn the final structured
-  JSON grade into a human-readable text report.
+- Pydantic schemas: data models (GradingCriterion, FinalGrade) that provide a
+  standardized, structured format for grading output.
+- Agent factory: a helper function (create_agent) that simplifies agent
+  instantiation by encapsulating their standard setup.
+- Reporting: a function (format_report) that turns the final structured JSON
+  grade into a human-readable text report.
 """
 
 from __future__ import annotations

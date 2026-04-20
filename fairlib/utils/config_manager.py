@@ -1,21 +1,19 @@
 # fairlib/utils/config_manager.py
 """
-================================================================================
-                    Unified Configuration Management
-================================================================================
+Unified configuration management.
 
 This module provides a clean API for saving and loading agent configurations.
 It shares a schema with fair_prompt_optimizer so optimized configs can be
 loaded directly into fairlib agents.
 
-Key Design:
------------
-- `prompts` section maps 1:1 to PromptBuilder fields
-- `model` section defines LLM construction
-- `agent` section defines agent construction
-- `optimization` section (optional) tracks optimization provenance
+Key design:
 
-This is the SINGLE SOURCE OF TRUTH for config format. fair_prompt_optimizer
+- prompts section maps 1:1 to PromptBuilder fields
+- model section defines LLM construction
+- agent section defines agent construction
+- optimization section (optional) tracks optimization provenance
+
+This is the single source of truth for config format. fair_prompt_optimizer
 uses the same schema, so configs flow seamlessly between optimization and
 runtime.
 """

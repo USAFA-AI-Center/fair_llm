@@ -42,9 +42,7 @@ def _make_adapter(api_key="test-key", model_name="claude-3-opus-20240229"):
         }
 
 
-# ===========================================================================
 # TestConstructor
-# ===========================================================================
 
 class TestConstructor:
 
@@ -77,9 +75,7 @@ class TestConstructor:
         assert adapter.model_name == "claude-3-haiku-20240307"
 
 
-# ===========================================================================
 # TestPrepareMessages
-# ===========================================================================
 
 class TestPrepareMessages:
 
@@ -121,9 +117,7 @@ class TestPrepareMessages:
         assert anthropic_msgs == []
 
 
-# ===========================================================================
 # TestAInvoke
-# ===========================================================================
 
 class TestAInvoke:
 
@@ -177,9 +171,7 @@ class TestAInvoke:
             asyncio.run(adapter.ainvoke([Message(role="user", content="hi")]))
 
 
-# ===========================================================================
 # TestInvoke
-# ===========================================================================
 
 class TestInvoke:
 
@@ -199,9 +191,7 @@ class TestInvoke:
             assert result.content == "sync reply"
 
 
-# ===========================================================================
 # TestAStream
-# ===========================================================================
 
 class TestAStream:
 
@@ -236,9 +226,7 @@ async def _collect_astream(adapter, messages, **kwargs):
     return results
 
 
-# ===========================================================================
 # TestGetModelCapabilities
-# ===========================================================================
 
 class TestGetModelCapabilities:
 
@@ -251,9 +239,7 @@ class TestGetModelCapabilities:
         assert "max_context_window" in caps
 
 
-# ===========================================================================
 # TestChat
-# ===========================================================================
 
 class TestChat:
 

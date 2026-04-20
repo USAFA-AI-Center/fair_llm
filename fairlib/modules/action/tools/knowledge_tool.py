@@ -1,22 +1,18 @@
 # fairlib.modules.action/tools/knowledge_tool.py
 """
-================================================================================
-                        Knowledge Base Query Tool (RAG)
-================================================================================
+Knowledge base query tool (RAG).
 
-**Purpose:**
 This module provides a specialized tool that allows an agent to perform
 Retrieval-Augmented Generation (RAG) queries against a pre-built knowledge
 base (vector store).
 
-**How it Works:**
-The `KnowledgeBaseQueryTool` takes a natural language query (e.g., a claim
-from a student's essay) and uses a `SimpleRetriever` instance to find the most
+KnowledgeBaseQueryTool takes a natural language query (for example, a claim
+from a student's essay) and uses a SimpleRetriever instance to find the most
 semantically similar text chunks from the course materials. It then formats
-these findings into a clear "Observation" for the calling agent to use in its
+these findings into a clear Observation for the calling agent to use in its
 reasoning process.
 
-This tool is the key component that enables the `FactChecker` agent.
+This tool is the key component that enables the FactChecker agent.
 """
 import logging
 from fairlib import AbstractTool, SimpleRetriever

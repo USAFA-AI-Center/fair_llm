@@ -69,9 +69,7 @@ class SecuritySettings(BaseModel):
     """Maximum allowed length for user inputs."""
 
 
-# ===============================
 # RAG System Configuration Classes
-# ===============================
 
 class RAGPathSettings(BaseModel):
     """Schema for RAG system paths."""
@@ -159,9 +157,7 @@ class RAGSystemSettings(BaseModel):
     """Vector store configuration"""
 
 
-# ===============================
 # Cache Configuration
-# ===============================
 
 class CacheSettings(BaseModel):
     """Schema for system-wide cache configuration."""
@@ -178,9 +174,7 @@ class CacheSettings(BaseModel):
     """Redis URL for distributed caching (optional)"""
 
 
-# ===============================
 # LLM Configuration
-# ===============================
 
 class LLMSettings(BaseModel):
     """Schema for LLM-specific settings."""
@@ -194,9 +188,7 @@ class LLMSettings(BaseModel):
     """Enable streaming responses where supported"""
 
 
-# ===============================
 # MCP Configuration
-# ===============================
 
 class MCPServerConfig(BaseModel):
     """
@@ -252,9 +244,7 @@ class MCPSettings(BaseModel):
     """Automatically discover tools from connected servers at startup."""
 
 
-# ===============================
 # Main Application Settings
-# ===============================
 
 class AppSettings(BaseModel):
     """

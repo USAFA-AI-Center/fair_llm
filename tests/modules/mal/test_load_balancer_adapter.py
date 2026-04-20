@@ -61,9 +61,7 @@ def _success_response(content="reply"):
     return resp
 
 
-# ===========================================================================
 # TestConstructor
-# ===========================================================================
 
 class TestConstructor:
 
@@ -133,9 +131,7 @@ class TestConstructor:
                     verbose=False, preload_model=False)
 
 
-# ===========================================================================
 # TestMessagesToApiFormat
-# ===========================================================================
 
 class TestMessagesToApiFormat:
 
@@ -166,9 +162,7 @@ class TestMessagesToApiFormat:
         assert "name" not in result[0]
 
 
-# ===========================================================================
 # TestInvoke
-# ===========================================================================
 
 class TestInvoke:
 
@@ -206,9 +200,7 @@ class TestInvoke:
         assert len(payload["messages"]) == 2
 
 
-# ===========================================================================
 # TestAInvoke
-# ===========================================================================
 
 class TestAInvoke:
 
@@ -220,9 +212,7 @@ class TestAInvoke:
         assert result.content == "async reply"
 
 
-# ===========================================================================
 # TestStream
-# ===========================================================================
 
 class TestStream:
 
@@ -236,9 +226,7 @@ class TestStream:
         assert results[0].content == "full response"
 
 
-# ===========================================================================
 # TestAStream
-# ===========================================================================
 
 class TestAStream:
 
@@ -257,9 +245,7 @@ class TestAStream:
         assert results[0].content == "async stream"
 
 
-# ===========================================================================
 # TestGetModelCapabilities
-# ===========================================================================
 
 class TestGetModelCapabilities:
 
@@ -272,9 +258,7 @@ class TestGetModelCapabilities:
         assert caps["model"] == "mistralai/Mistral-7B-Instruct-v0.3"
 
 
-# ===========================================================================
 # TestRetryLogic
-# ===========================================================================
 
 class TestRetryLogic:
 
@@ -301,9 +285,7 @@ class TestRetryLogic:
         assert result.content == "after retry"
 
 
-# ===========================================================================
 # TestHealthAndModels
-# ===========================================================================
 
 class TestHealthAndModels:
 

@@ -1,24 +1,21 @@
 # fairlib.modules.action/tools/grading_tool.py
 """
-================================================================================
-                    Structured Grading Tools
-================================================================================
+Structured grading tools.
 
-**Purpose:**
 This module provides the specialized tools responsible for the final, most
 critical step of the autograding process: generating a structured, JSON-based
 grade report.
 
-**How it Works:**
 These tools take all the qualitative and quantitative analyses from the other
-worker agents (e.g., content analysis, test results, style feedback) and use a
-Large Language Model to synthesize them into a single, validated Pydantic
-object (`FinalGrade`). This enforces consistency and ensures that every
+worker agents (content analysis, test results, style feedback, etc.) and use a
+large language model to synthesize them into a single, validated Pydantic
+object (FinalGrade). This enforces consistency and ensures that every
 criterion in the rubric is explicitly addressed.
 
 This module contains two distinct tools:
-- `GradeEssayFromRubricTool`: Tailored for grading written essays.
-- `GradeCodeFromRubricTool`: Tailored for grading programming assignments.
+
+- GradeEssayFromRubricTool — tailored for grading written essays.
+- GradeCodeFromRubricTool  — tailored for grading programming assignments.
 """
 import json
 import logging

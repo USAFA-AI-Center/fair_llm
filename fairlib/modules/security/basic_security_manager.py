@@ -67,11 +67,12 @@ class BasicSecurityManager(AbstractSecurityManager):
         """
         Executes code using Python's built-in `exec`.
 
-        **WARNING**: This method is **NOT SECURE** and should **NOT** be used in
-        a production environment. It does not provide a true sandbox and can
-        execute arbitrary, potentially malicious code. It is included here only
-        to satisfy the interface for demonstration purposes. A real implementation
-        should use a secure sandboxing technology like Docker containers or gVisor.
+        WARNING: this method is NOT secure and should not be used in a
+        production environment. It does not provide a true sandbox and can
+        execute arbitrary, potentially malicious code. It is included here
+        only to satisfy the interface for demonstration purposes. A real
+        implementation should use a secure sandboxing technology like Docker
+        containers or gVisor.
         """
         print("WARNING: Executing code in a non-secure environment.")
         if language.lower() == "python":
