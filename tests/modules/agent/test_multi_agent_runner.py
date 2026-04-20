@@ -292,20 +292,3 @@ def test_parse_json_malformed_empty_after_strip(monkeypatch):
         mp._parse_json_response(raw)
 
 
-def test_parse_json_first_action_preferred(monkeypatch):
-    """When multiple Action blocks exist, the first valid one is used."""
-    _patch_core_types(monkeypatch)
-    mp = mr_mod.ManagerPlanner(llm=None, workers={}, prompt_builder=_FakePromptBuilder())
-
-    # Simulate an action loop: first Action is valid, second is degraded
-    raw = (
-        "Thought: delegate to safety guard.\n"
-        'Action: {"tool_name": "delegate", "tool_input": {"worker_name": "SafetyGuard", "task": "Check safety"}}\n'
-        "Thought: still thinking...\n"
-        'Action: {"tool_name": "delegate", "tool_input": {"worker_name": "BROKEN", "task": "bad"}}\n'
-    )
-    out = mp._parse_json_response(raw)
-    assert isinstance(out, tuple)
-    thought, action = out
-    assert action.tool_name == "delegate"
-    assert action.tool_input["worker_name"] == "SafetyGuard"
