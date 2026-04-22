@@ -177,16 +177,33 @@ class ManagerPlanner(AbstractPlanner):
         Asynchronously generates the manager's next plan.
         """
         messages = self._prepare_and_build_messages(history, user_input)
-        
+
         # Use the proper async LLM call
         response_message = await self.llm.ainvoke(messages)
-        
+
         # Use the robust JSON parser
         return self._parse_json_response(response_message.content)
 
     def plan(self, history: List[Message], user_input: str) -> Union[FinalAnswer, Tuple[Thought, Action]]:
         """Synchronous wrapper for aplan."""
         return asyncio.run(self.aplan(history, user_input))
+
+    def format_turn_for_memory(
+        self, step: Union[Tuple[Thought, Action], FinalAnswer]
+    ) -> Message:
+        """Serialize a manager plan step for storage in the manager's memory.
+
+        For a (Thought, Action) tuple the runner historically stores only the
+        thought text (the action drives delegation rather than history), so
+        this method preserves that shape byte-for-byte. For a FinalAnswer
+        the method emits the answer text directly; the default
+        HierarchicalAgentRunner does not persist FinalAnswer turns, but
+        subclasses or alternative runners may call this uniformly.
+        """
+        if isinstance(step, FinalAnswer):
+            return Message(role="assistant", content=step.text)
+        thought, _action = step
+        return Message(role="assistant", content=thought.text)
 
     @staticmethod
     def _sanitize_fallback_response(response_text: str) -> str:
@@ -223,7 +240,8 @@ class ManagerPlanner(AbstractPlanner):
 
         if not text or len(text) < 10:
             raise PlannerParseError(
-                "Manager response contained no usable content after sanitization."
+                "Manager response contained no usable content after sanitization.",
+                raw_output=response_text,
             )
 
         return text
@@ -366,7 +384,13 @@ class HierarchicalAgentRunner:
                 return plan_result.text
 
             thought, action = plan_result
-            self.manager.memory.add_message(Message(role="assistant", content=thought.text))
+            # Dispatch memory formatting through the planner so the runner
+            # does not hard-code the manager's memory shape. Preserves the
+            # legacy "thought-text-only" representation via
+            # ManagerPlanner.format_turn_for_memory.
+            self.manager.memory.add_message(
+                self.manager.planner.format_turn_for_memory(plan_result)
+            )
             logger.info(f"Manager Thought: {thought.text}")
 
             if action.tool_name == "delegate":

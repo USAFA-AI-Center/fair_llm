@@ -45,6 +45,12 @@ from fairlib.core.config import settings
 from fairlib.core.types import Document
 from fairlib.core.message import Message, Thought, Action, Observation, FinalAnswer
 from fairlib.core.interfaces.planner import PlannerParseError
+from fairlib.core.errors import (
+    FairlibError,
+    AdapterError,
+    ToolInvocationError,
+    MaxStepsExceeded,
+)
 
 # --- Lazy Loading Configuration ---
 # This dictionary maps the string names of components to the module paths where
@@ -153,6 +159,10 @@ __all__ = [
     "Observation",
     "FinalAnswer",
     "PlannerParseError",
+    "FairlibError",
+    "AdapterError",
+    "ToolInvocationError",
+    "MaxStepsExceeded",
     # Lazily loaded components (all keys from the map)
     *_LAZY_LOAD_MAP.keys(),
 ]

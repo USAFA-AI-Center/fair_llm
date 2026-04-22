@@ -160,6 +160,11 @@ async def test_hierarchical_runner_delegate_then_final(monkeypatch):
                 return _Thought("We need data"), _Action("delegate", {"worker_name": "Researcher", "task": "Find gold price"})
             else:
                 return _Final("Gold price is $X. Final answer assembled.")
+        def format_turn_for_memory(self, step):
+            if isinstance(step, _Final):
+                return _Msg(role="assistant", content=step.text)
+            thought, _ = step
+            return _Msg(role="assistant", content=thought.text)
 
     class _Worker(_Agent):
         async def arun(self, task):
@@ -185,6 +190,9 @@ async def test_runner_invalid_delegate_input_message(monkeypatch):
     class _BadPlanner:
         async def aplan(self, history, user_input):
             return _Thought("oops"), _Action("delegate", "not-a-dict")
+        def format_turn_for_memory(self, step):
+            thought, _ = step
+            return _Msg(role="assistant", content=thought.text)
 
     manager_agent = _Agent(planner=_BadPlanner())
     runner = mr_mod.HierarchicalAgentRunner(manager_agent, workers={}, max_steps=1)
@@ -202,6 +210,9 @@ async def test_runner_invalid_action_name(monkeypatch):
     class _BadPlanner:
         async def aplan(self, history, user_input):
             return _Thought("bad action"), _Action("unknown_action", {"foo": "bar"})
+        def format_turn_for_memory(self, step):
+            thought, _ = step
+            return _Msg(role="assistant", content=thought.text)
 
     manager_agent = _Agent(planner=_BadPlanner())
     runner = mr_mod.HierarchicalAgentRunner(manager_agent, workers={}, max_steps=1)
@@ -219,6 +230,9 @@ async def test_runner_missing_worker_or_task(monkeypatch):
     class _PlannerNoWorker:
         async def aplan(self, history, user_input):
             return _Thought("delegate"), _Action("delegate", {"worker_name": "Nope", "task": "do it"})
+        def format_turn_for_memory(self, step):
+            thought, _ = step
+            return _Msg(role="assistant", content=thought.text)
 
     manager_agent = _Agent(planner=_PlannerNoWorker())
     runner = mr_mod.HierarchicalAgentRunner(manager_agent, workers={}, max_steps=1)
@@ -236,6 +250,9 @@ async def test_runner_max_steps_exhausted(monkeypatch):
     class _LoopPlanner:
         async def aplan(self, history, user_input):
             return _Thought("loop"), _Action("delegate", {"worker_name": "Missing", "task": "t"})
+        def format_turn_for_memory(self, step):
+            thought, _ = step
+            return _Msg(role="assistant", content=thought.text)
 
     manager_agent = _Agent(planner=_LoopPlanner())
     runner = mr_mod.HierarchicalAgentRunner(manager_agent, workers={}, max_steps=2)

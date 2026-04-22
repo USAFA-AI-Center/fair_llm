@@ -13,9 +13,14 @@ framework's Model Abstraction Layer (MAL).
 """
 
 import abc
+import json
 import logging
-from typing import Any, List, Dict, Generator, AsyncGenerator
+from typing import Any, List, Dict, Generator, AsyncGenerator, Optional, TYPE_CHECKING
+
 from ..message import Message
+
+if TYPE_CHECKING:
+    from pydantic import BaseModel
 
 logger = logging.getLogger(__name__)
 
@@ -190,3 +195,115 @@ class AbstractChatModel(abc.ABC):
         """A simplified chat method for convenience, consistent with our demos."""
         response_message = self.invoke(messages, temperature=temperature)
         return response_message.content
+
+    async def ainvoke_structured(
+        self,
+        messages: List[Message],
+        schema: "type[BaseModel]",
+        *,
+        max_retries: int = 2,
+        **kwargs: Any,
+    ) -> "BaseModel":
+        """Invoke the model and return a validated instance of `schema`.
+
+        Default implementation is prompt-based: it appends a system message
+        describing the JSON schema, calls ainvoke, parses the response with
+        `safe_json_loads` (which repairs invalid LaTeX-style backslash
+        escapes), and validates the result with Pydantic. On parse or
+        validation failure it retries up to `max_retries` times, feeding
+        the error back so the model can self-correct.
+
+        Subclasses with native structured-output support (Anthropic tool
+        use, OpenAI response_format) should override this method for
+        higher reliability and lower token cost.
+
+        Args:
+            messages: The base conversation history.
+            schema: A Pydantic BaseModel subclass describing the desired shape.
+            max_retries: How many additional attempts to make after the
+                first failure. Total attempts = max_retries + 1.
+            **kwargs: Forwarded to `ainvoke`.
+
+        Returns:
+            A validated instance of `schema`.
+
+        Raises:
+            AdapterError: if no valid schema-conforming response is produced
+                after max_retries + 1 attempts. The error carries the last
+                raw output for debugging.
+        """
+        from pydantic import ValidationError
+        from fairlib.utils.json_utils import safe_json_loads
+        from fairlib.core.errors import AdapterError
+
+        schema_json = json.dumps(schema.model_json_schema(), indent=2)
+        instruction = (
+            "You MUST respond with a single JSON object that strictly conforms "
+            "to the following JSON schema. Do NOT include any prose, commentary, "
+            "markdown code fences, or text outside the JSON object.\n\n"
+            f"JSON Schema:\n{schema_json}"
+        )
+
+        base_messages = list(messages) + [Message(role="system", content=instruction)]
+        working_messages = list(base_messages)
+
+        last_error: Optional[str] = None
+        last_raw: Optional[str] = None
+
+        for attempt in range(max_retries + 1):
+            response = await self.ainvoke(working_messages, **kwargs)
+            last_raw = response.content or ""
+
+            try:
+                data = safe_json_loads(last_raw.strip())
+                return schema.model_validate(data)
+            except (json.JSONDecodeError, ValueError) as e:
+                last_error = f"Response was not valid JSON: {e}"
+            except ValidationError as e:
+                last_error = f"Response did not match the schema: {e}"
+            except Exception as e:
+                last_error = f"Unexpected error while parsing response: {type(e).__name__}: {e}"
+
+            logger.warning(
+                "ainvoke_structured attempt %d/%d failed: %s",
+                attempt + 1,
+                max_retries + 1,
+                last_error,
+            )
+
+            if attempt >= max_retries:
+                break
+
+            working_messages = list(base_messages) + [
+                Message(role="assistant", content=last_raw),
+                Message(
+                    role="user",
+                    content=(
+                        f"Your previous response could not be used. {last_error}\n"
+                        "Respond again with ONLY a valid JSON object that "
+                        "conforms to the schema. No prose, no markdown fences."
+                    ),
+                ),
+            ]
+
+        raise AdapterError(
+            f"ainvoke_structured exhausted {max_retries + 1} attempt(s). "
+            f"Last error: {last_error}",
+            raw_output=last_raw,
+            provider=type(self).__name__,
+        )
+
+    def invoke_structured(
+        self,
+        messages: List[Message],
+        schema: "type[BaseModel]",
+        *,
+        max_retries: int = 2,
+        **kwargs: Any,
+    ) -> "BaseModel":
+        """Synchronous wrapper around ainvoke_structured."""
+        import asyncio
+
+        return asyncio.run(
+            self.ainvoke_structured(messages, schema, max_retries=max_retries, **kwargs)
+        )

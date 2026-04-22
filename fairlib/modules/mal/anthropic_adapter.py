@@ -4,8 +4,9 @@ This module provides a robust, asynchronous-first adapter for interacting with
 Anthropic's Claude models, conforming to the AbstractChatModel interface.
 """
 import asyncio
+import logging
 import os
-from typing import List, Dict, Any, Iterator, AsyncIterator, Tuple, Optional
+from typing import List, Dict, Any, Iterator, AsyncIterator, Tuple, Optional, TYPE_CHECKING
 
 # Guard for optional dependency
 try:
@@ -17,6 +18,11 @@ except ImportError:
 
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import Message
+
+if TYPE_CHECKING:
+    from pydantic import BaseModel
+
+logger = logging.getLogger(__name__)
 
 class AnthropicAdapter(AbstractChatModel):
     """
@@ -168,3 +174,90 @@ class AnthropicAdapter(AbstractChatModel):
         """A simplified chat method for convenience."""
         response_message = self.invoke(messages, temperature=temperature)
         return response_message.content
+
+    async def ainvoke_structured(
+        self,
+        messages: List[Message],
+        schema: "type[BaseModel]",
+        *,
+        max_retries: int = 2,
+        **kwargs: Any,
+    ) -> "BaseModel":
+        """Native Anthropic tool-use for guaranteed-shape structured output.
+
+        Uses a single forced tool whose input_schema is the Pydantic schema.
+        Anthropic's tool-use guarantees the model's output is a JSON object
+        matching the declared schema (no markdown, no prose). Validation
+        still runs via Pydantic; on failure we re-prompt with the error.
+        """
+        from pydantic import ValidationError
+        from fairlib.core.errors import AdapterError
+
+        system_prompt, anthropic_messages = self._prepare_messages(messages)
+        schema_json = schema.model_json_schema()
+        tool_name = f"emit_{schema.__name__.lower()}"
+        tool_def = {
+            "name": tool_name,
+            "description": f"Emit a valid {schema.__name__} payload.",
+            "input_schema": schema_json,
+        }
+
+        last_error: Optional[str] = None
+        last_raw: Optional[str] = None
+
+        for attempt in range(max_retries + 1):
+            try:
+                response = await self.async_client.messages.create(
+                    model=self.model_name,
+                    system=system_prompt,
+                    messages=anthropic_messages,
+                    tools=[tool_def],
+                    tool_choice={"type": "tool", "name": tool_name},
+                    max_tokens=kwargs.get("max_tokens", 2048),
+                )
+            except anthropic.APIError as e:
+                raise AdapterError(
+                    f"Anthropic API error during structured invoke: {e}",
+                    provider="anthropic",
+                ) from e
+
+            tool_use_blocks = [
+                b for b in response.content if getattr(b, "type", None) == "tool_use"
+            ]
+            if not tool_use_blocks:
+                last_error = "Anthropic response did not contain a tool_use block."
+                last_raw = repr(response.content)
+            else:
+                block = tool_use_blocks[0]
+                last_raw = repr(block.input)
+                try:
+                    return schema.model_validate(block.input)
+                except ValidationError as e:
+                    last_error = f"Schema validation failed: {e}"
+
+            logger.warning(
+                "AnthropicAdapter.ainvoke_structured attempt %d/%d failed: %s",
+                attempt + 1,
+                max_retries + 1,
+                last_error,
+            )
+
+            if attempt >= max_retries:
+                break
+
+            anthropic_messages.append(
+                {
+                    "role": "user",
+                    "content": (
+                        f"Your previous tool call could not be used. {last_error} "
+                        "Re-emit a valid payload matching the tool's input_schema."
+                    ),
+                }
+            )
+
+        raise AdapterError(
+            f"AnthropicAdapter.ainvoke_structured exhausted "
+            f"{max_retries + 1} attempt(s). Last error: {last_error}",
+            raw_output=last_raw,
+            provider="anthropic",
+        )

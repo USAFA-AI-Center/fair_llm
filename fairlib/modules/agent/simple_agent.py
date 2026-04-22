@@ -12,9 +12,14 @@ connects the brain (the Planner), the hands (the Tool Executor), and the
 memory into a cohesive loop, allowing the agent to perform multi-step
 reasoning to solve problems. This loop is commonly known as the ReAct
 (Reason + Act) pattern.
+
+Design invariant: this module depends only on the abstract planner /
+executor / memory / LLM interfaces. It never imports a concrete planner
+class, because each planner owns its own memory format via
+AbstractPlanner.format_turn_for_memory. Adding a new planner subclass
+must not require touching this file.
 """
 
-import json
 import logging
 from typing import List, Optional
 
@@ -25,9 +30,6 @@ from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.interfaces.planner import AbstractPlanner, PlannerParseError
 from fairlib.core.message import Action, FinalAnswer, Message, Thought
 from fairlib.core.prompts import AgentCapability
-
-# this kinda violates a pure, abstract design - I'll need to fix this later.
-from fairlib.modules.planning.react_planner import ReActPlanner, SimpleReActPlanner
 
 logger = logging.getLogger(__name__)
 
@@ -151,7 +153,13 @@ class SimpleAgent(BaseAgent):
                     final_answer_text = plan_result.text
                     logger.info(f"Thought: {final_answer_text}")
                     logger.info("Action: Final Answer")
-                    turn_messages.append(Message(role="assistant", content=final_answer_text))
+                    # Dispatch memory serialization through the abstract
+                    # planner contract. The planner decides how its own
+                    # output must look in history so that the next turn's
+                    # prompt is consistent with its parser.
+                    turn_messages.append(
+                        self.planner.format_turn_for_memory(plan_result)
+                    )
                     for msg in turn_messages:
                         self.memory.add_message(msg)
                     return final_answer_text
@@ -164,35 +172,13 @@ class SimpleAgent(BaseAgent):
                     error_message = "Error: The planner returned a malformed response. Ending task."
                     logger.error(error_message)
                     return error_message
-                
-                assistant_response_content = ""
-                
-                # --- Create a history message that matches the specific  planner's format ---
 
-                # NOTE: This is a sort of fudge for now, need a better way of handling
-                #       specific planner needs or requirements - the agent should not have to care.       
-                if isinstance(self.planner, SimpleReActPlanner):
-                    # Simple planner expects a plain text key-value format in history.             
-                    assistant_response_content = (
-                        f"Thought: {thought.text}\n"
-                        f"Action:\n"
-                        f"tool_name: {action.tool_name}\n"
-                        f"tool_input: {action.tool_input}"
-                    )
-                else: # Default to the JSON format for the standard ReActPlanner
-                    assistant_response_content = json.dumps(
-                        {
-                            "thought": thought.text,
-                            "action": {
-                                "tool_name": action.tool_name,
-                                "tool_input": action.tool_input,
-                            },
-                        },
-                        indent=4
-                    )
-                
-                # Append the full, (correcly formatted) content to the history for this turn.
-                turn_messages.append(Message(role="assistant", content=assistant_response_content))
+                # Memory format is owned by the planner — the agent only hands
+                # the plan_result back to be serialized. This keeps SimpleAgent
+                # free of any knowledge about concrete planner subclasses.
+                turn_messages.append(
+                    self.planner.format_turn_for_memory(plan_result)
+                )
 
                 try:
                     # Use async execution if available (for MCP tools, etc.)
