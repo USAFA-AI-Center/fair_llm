@@ -1,10 +1,10 @@
 """SimpleAgent must work with ANY AbstractPlanner subclass.
 
-These tests enforce the abstract-design invariant introduced in P0.1:
-no concrete planner classes are imported by simple_agent.py, no
-isinstance(self.planner, X) branches exist, and a planner that is not a
-ReAct planner at all (Simple or JSON) drives the agent correctly with
-its own memory format.
+These tests enforce the abstract-design invariant on SimpleAgent: no
+concrete planner classes are imported by simple_agent.py, no
+isinstance(self.planner, X) branches exist, and a planner that is not
+a ReAct planner at all drives the agent correctly with its own memory
+format.
 """
 
 import inspect
@@ -72,8 +72,8 @@ class TestSimpleAgentHasNoConcreteCoupling:
         assert "isinstance(self.planner" not in src
 
     def test_source_has_no_inline_memory_formatting(self):
-        """The JSON/KV dispatch used to live inline in simple_agent.py; after
-        P0.1 the planner owns that shape. Accessing action.tool_name for
+        """The JSON/KV memory dispatch used to live inline in simple_agent.py;
+        now the planner owns that shape. Accessing action.tool_name for
         logging or executor dispatch is fine — what we forbid is the agent
         serializing a plan step into JSON or a KV template itself.
         """

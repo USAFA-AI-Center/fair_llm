@@ -1,4 +1,4 @@
-"""Tests for the typed error hierarchy introduced in P0.3."""
+"""Tests for the typed error hierarchy in fairlib.core.errors."""
 
 import pytest
 

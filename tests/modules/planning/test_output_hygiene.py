@@ -1,15 +1,14 @@
 """Golden-file suite: malformed LLM outputs -> clean FinalAnswer.text.
 
 Every item in MALFORMED_RESPONSES simulates a real scaffolding leak that
-has been observed in production tutor runs. Both ReAct planners must
-either:
+has been observed in production runs. Both ReAct planners must either:
 
   (a) return a FinalAnswer whose .text contains none of the banned
       scaffolding substrings, OR
   (b) raise PlannerParseError (which the agent retries) when the input
       has no usable content after sanitization.
 
-The suite is the primary regression gate for P0.1 ReAct output hygiene.
+The suite is the primary regression gate for ReAct output hygiene.
 """
 
 import pytest
