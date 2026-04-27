@@ -10,6 +10,7 @@ import asyncio
 from unittest.mock import MagicMock, patch, PropertyMock
 from typing import Iterator
 
+from fairlib.core.errors import AdapterError
 from fairlib.core.message import Message
 
 
@@ -666,24 +667,25 @@ class TestErrorHandling:
                 HuggingFaceAdapter(verbose=False)
             assert "causal" in str(exc_info.value).lower()
 
-    # --- Runtime errors (invoke / stream) return error Messages ---
+    # --- Runtime errors (invoke / ainvoke) raise AdapterError; streams
+    # still return error Messages because their contract is different.
 
-    def test_invoke_returns_error_message(self):
+    def test_invoke_raises_adapter_error(self):
         adapter, mocks = _make_adapter()
         mocks["generator"].side_effect = RuntimeError("some inference error")
-        result = adapter.invoke([Message(role="user", content="hi")])
-        assert isinstance(result, Message)
-        assert result.role == "assistant"
-        assert "Error:" in result.content
-        assert "some inference error" in result.content
+        with pytest.raises(AdapterError) as ei:
+            adapter.invoke([Message(role="user", content="hi")])
+        assert ei.value.provider == "huggingface"
+        assert "some inference error" in str(ei.value)
 
-    def test_invoke_oom_returns_helpful_message(self):
+    def test_invoke_oom_raises_with_helpful_message(self):
         adapter, mocks = _make_adapter()
         mocks["generator"].side_effect = RuntimeError("CUDA out of memory. Tried to allocate 512 MiB")
-        result = adapter.invoke([Message(role="user", content="hi")])
-        assert isinstance(result, Message)
-        assert "GPU out of memory" in result.content
-        assert "max_new_tokens" in result.content
+        with pytest.raises(AdapterError) as ei:
+            adapter.invoke([Message(role="user", content="hi")])
+        assert ei.value.provider == "huggingface"
+        assert "GPU out of memory" in str(ei.value)
+        assert "max_new_tokens" in str(ei.value)
 
     def test_stream_returns_error_message(self):
         adapter, mocks = _make_adapter(stream=True)
@@ -819,14 +821,14 @@ class TestErrorHandling:
 
     # --- ainvoke error handling ---
 
-    def test_ainvoke_returns_error_message(self):
-        """ainvoke should catch exceptions and return error Message."""
+    def test_ainvoke_raises_adapter_error(self):
+        """ainvoke should propagate AdapterError raised by invoke."""
         adapter, mocks = _make_adapter()
         mocks["generator"].side_effect = RuntimeError("ainvoke failure")
-        result = asyncio.run(adapter.ainvoke([Message(role="user", content="hi")]))
-        assert isinstance(result, Message)
-        assert result.role == "assistant"
-        assert "Error:" in result.content
+        with pytest.raises(AdapterError) as ei:
+            asyncio.run(adapter.ainvoke([Message(role="user", content="hi")]))
+        assert ei.value.provider == "huggingface"
+        assert "ainvoke failure" in str(ei.value)
 
     # --- Stream OOM ---
 

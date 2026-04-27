@@ -60,6 +60,7 @@ if TRANSFORMERS_INSTALLED:
     except Exception:
         pass
 
+from fairlib.core.errors import AdapterError
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import Message
 
@@ -491,23 +492,26 @@ class HuggingFaceAdapter(AbstractChatModel):
         except Exception as e:
             if self._is_oom_error(e):
                 error_msg = (
-                    f"GPU out of memory during inference with '{self.model_name}'.\n"
+                    f"GPU out of memory during inference with '{self.model_name}'. "
                     "Try reducing max_new_tokens, shortening conversation history, "
                     "or using a quantized/smaller model."
                 )
             else:
-                error_msg = f"An error occurred during inference (invoke): {e}"
-            print(error_msg)
-            return Message(role="assistant", content=f"Error: {error_msg}")
+                error_msg = f"Inference failed (invoke): {e}"
+            raise AdapterError(
+                error_msg,
+                provider="huggingface",
+                raw_output=str(e),
+            ) from e
 
     async def ainvoke(self, messages: List[Message], **kwargs) -> Message:
-        """Async version of invoke, using a background thread."""
-        try:
-            return await asyncio.to_thread(self.invoke, messages, **kwargs)
-        except Exception as e:
-            error_msg = f"An error occurred during inference (ainvoke): {e}"
-            print(error_msg)
-            return Message(role="assistant", content=f"Error: {error_msg}")
+        """Async version of invoke, using a background thread.
+
+        Raises:
+            AdapterError: AdapterError raised inside invoke() propagates
+                through unchanged so callers see one typed failure mode.
+        """
+        return await asyncio.to_thread(self.invoke, messages, **kwargs)
 
     def stream(self, messages: List[Message], **kwargs) -> Iterator[Message]:
         """
