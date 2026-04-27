@@ -5,7 +5,7 @@ OpenAI's chat completion models, conforming to the AbstractChatModel interface.
 """
 import logging
 import os
-from typing import List, Dict, Any, AsyncIterator, Iterator, Optional, TYPE_CHECKING
+from typing import List, Dict, Any, AsyncIterator, Iterator, Optional
 
 # Guard for optional dependency
 try:
@@ -17,9 +17,6 @@ except ImportError:
 
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import Message
-
-if TYPE_CHECKING:
-    from pydantic import BaseModel
 
 logger = logging.getLogger(__name__)
 
@@ -184,89 +181,3 @@ class OpenAIAdapter(AbstractChatModel):
             "supports_tool_calling": True,
             "max_context_window": 128000, # Example for gpt-4-turbo
         }
-
-    async def ainvoke_structured(
-        self,
-        messages: List[Message],
-        schema: "type[BaseModel]",
-        *,
-        max_retries: int = 2,
-        **kwargs: Any,
-    ) -> "BaseModel":
-        """Native OpenAI structured output via `response_format` json_schema.
-
-        The OpenAI API guarantees the returned string parses as JSON matching
-        the declared schema. Pydantic validation still runs on top; on
-        validation failure we re-prompt with the error message. API errors
-        are surfaced as AdapterError rather than swallowed into a Message.
-        """
-        import json as _json
-        from pydantic import ValidationError
-        from fairlib.core.errors import AdapterError
-        from fairlib.utils.json_utils import safe_json_loads
-
-        openai_messages = self._prepare_messages(messages)
-        response_format = {
-            "type": "json_schema",
-            "json_schema": {
-                "name": schema.__name__,
-                "schema": schema.model_json_schema(),
-                "strict": False,
-            },
-        }
-
-        last_error: Optional[str] = None
-        last_raw: Optional[str] = None
-
-        for attempt in range(max_retries + 1):
-            try:
-                response = await self.async_client.chat.completions.create(
-                    model=self.model_name,
-                    messages=openai_messages,
-                    response_format=response_format,
-                    **kwargs,
-                )
-            except Exception as e:
-                raise AdapterError(
-                    f"OpenAI API error during structured invoke: {e}",
-                    provider="openai",
-                ) from e
-
-            last_raw = response.choices[0].message.content or ""
-
-            try:
-                data = safe_json_loads(last_raw.strip())
-                return schema.model_validate(data)
-            except (_json.JSONDecodeError, ValueError) as e:
-                last_error = f"Response was not valid JSON: {e}"
-            except ValidationError as e:
-                last_error = f"Schema validation failed: {e}"
-
-            logger.warning(
-                "OpenAIAdapter.ainvoke_structured attempt %d/%d failed: %s",
-                attempt + 1,
-                max_retries + 1,
-                last_error,
-            )
-
-            if attempt >= max_retries:
-                break
-
-            openai_messages = list(openai_messages) + [
-                {"role": "assistant", "content": last_raw},
-                {
-                    "role": "user",
-                    "content": (
-                        f"Your previous response could not be used. {last_error}\n"
-                        "Respond again with ONLY a valid JSON object matching "
-                        "the schema."
-                    ),
-                },
-            ]
-
-        raise AdapterError(
-            f"OpenAIAdapter.ainvoke_structured exhausted "
-            f"{max_retries + 1} attempt(s). Last error: {last_error}",
-            raw_output=last_raw,
-            provider="openai",
-        )
