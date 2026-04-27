@@ -15,7 +15,6 @@ framework's Model Abstraction Layer (MAL).
 import abc
 import logging
 from typing import Any, List, Dict, Generator, AsyncGenerator
-
 from ..message import Message
 
 logger = logging.getLogger(__name__)
