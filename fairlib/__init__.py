@@ -44,9 +44,9 @@ from typing import TYPE_CHECKING
 from fairlib.core.config import settings
 from fairlib.core.types import Document
 from fairlib.core.message import Message, Thought, Action, Observation, FinalAnswer
-from fairlib.core.interfaces.planner import PlannerParseError
 from fairlib.core.errors import (
     FairlibError,
+    PlannerParseError,
     AdapterError,
     ToolInvocationError,
     MaxStepsExceeded,

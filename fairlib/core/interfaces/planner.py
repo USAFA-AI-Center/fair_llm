@@ -3,44 +3,19 @@ from typing import List, Union, Tuple
 from fairlib.core.message import Message, Thought, Action, FinalAnswer
 
 
-class PlannerParseError(ValueError):
-    """Raised when the planner cannot extract any usable content from the LLM response.
-
-    Subclass of ValueError for backward compatibility. Callers that catch
-    ValueError will still handle this, but callers that need to
-    distinguish empty or garbage responses from ordinary parse hiccups
-    can catch PlannerParseError specifically.
-
-    Part of the planner contract: concrete planners should raise this
-    (rather than returning a generic FinalAnswer) when the LLM response
-    contains nothing usable, so the agent or runner can trigger its
-    retry-with-corrective-message loop.
-
-    Attributes:
-        raw_output: The unparsed LLM response, preserved so callers can
-            log it or feed it back as context on retry. None when the
-            raiser did not pass one.
-    """
-
-    def __init__(self, message: str = "", *, raw_output: "str | None" = None) -> None:
-        super().__init__(message)
-        self.raw_output = raw_output
-
-
 class AbstractPlanner(abc.ABC):
     """
     An abstract interface for an agent's planner component.
 
     The Planner is the "brain" of the agent. Its primary responsibility is to
     analyze the current conversation history and decide on the next step. It
-    encapsulates the fairlib.core.reasoning logic of the agent.
+    determines what the agent should think and which tool it should use next,
+    or whether the task is complete and a final answer can be given.
 
-    A planner's decision can result in one of two outcomes:
-    1.  A `FinalAnswer`: If the planner believes the user's request has been
-        fully addressed and no more actions are needed.
-    2.  A `(Thought, Action)` pair: If more work is needed, the planner generates:
-        - A Thought: The textual reasoning behind the chosen action.
-        - An Action: The specific tool to call and the input for that tool.
+    Concrete planners may raise fairlib.core.errors.PlannerParseError from
+    plan() / aplan() when the LLM response contains nothing usable, so the
+    agent loop can route to a retry path rather than treating garbage as a
+    valid plan step.
     """
 
     @abc.abstractmethod

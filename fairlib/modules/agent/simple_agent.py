@@ -24,10 +24,17 @@ import logging
 from typing import List, Optional
 
 from fairlib.core.base_agent import BaseAgent
+from fairlib.core.errors import (
+    AdapterError,
+    FairlibError,
+    MaxStepsExceeded,
+    PlannerParseError,
+    ToolInvocationError,
+)
 from fairlib.core.interfaces.executor import AbstractToolExecutor
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractMemory
-from fairlib.core.interfaces.planner import AbstractPlanner, PlannerParseError
+from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.message import Action, FinalAnswer, Message, Thought
 from fairlib.core.prompts import AgentCapability
 
@@ -72,6 +79,13 @@ class SimpleAgent(BaseAgent):
         self.capability = capability
         self.role_description: str = "A helpful AI assistant."
 
+        # Typed signal for the most recent abnormal termination of arun().
+        # Callers that want to route on cause (parse failure vs. adapter
+        # outage vs. step exhaustion) read self._last_error rather than
+        # string-matching the returned fallback. None on a clean run.
+        self._degraded: bool = False
+        self._last_error: Optional[FairlibError] = None
+
     async def arun(self, user_input: str) -> str:
             """
             Runs the agent's main reasoning loop (the ReAct cycle).
@@ -100,6 +114,11 @@ class SimpleAgent(BaseAgent):
             if self.stateless:
                 self.memory.clear()
 
+            # Reset typed-error state so a previous run's _last_error does
+            # not bleed into this one.
+            self._degraded = False
+            self._last_error = None
+
             turn_messages: List[Message] = [Message(role="user", content=user_input)]
             current_request = user_input
 
@@ -110,11 +129,13 @@ class SimpleAgent(BaseAgent):
 
                 history = await self.memory.aget_history()
 
-                # The planner generates a plan based on the history.
+                # The planner generates a plan based on the history. We
+                # discriminate failure modes here: parse errors are
+                # recoverable by re-prompting; adapter errors are not.
                 try:
                     plan_result = await self.planner.aplan(history, current_request)
                     _consecutive_parse_failures = 0
-                except PlannerParseError:
+                except PlannerParseError as exc:
                     _consecutive_parse_failures += 1
                     if _consecutive_parse_failures < 2:
                         logger.warning(
@@ -127,7 +148,7 @@ class SimpleAgent(BaseAgent):
                             content=(
                                 "Your previous response was empty or could not "
                                 "be parsed. Restate your thought process and "
-                                "try again."
+                                "try again. You MUST adhere to formatting instructions!"
                             ),
                         )
                         self.memory.add_message(retry_msg)
@@ -139,6 +160,7 @@ class SimpleAgent(BaseAgent):
                             _consecutive_parse_failures,
                         )
                         self._degraded = True
+                        self._last_error = exc
                         fallback = (
                             "I'm having difficulty processing this right now. "
                             "Could you try rephrasing your question or "
@@ -148,6 +170,25 @@ class SimpleAgent(BaseAgent):
                             Message(role="assistant", content=fallback)
                         )
                         return fallback
+                except AdapterError as exc:
+                    # The LLM provider itself failed (timeout, quota,
+                    # malformed response). Re-prompting will not help;
+                    # surface a degraded answer and exit.
+                    logger.error(
+                        "AdapterError from %s during planning: %s",
+                        exc.provider or "<unknown>",
+                        exc,
+                    )
+                    self._degraded = True
+                    self._last_error = exc
+                    fallback = (
+                        "I'm temporarily unable to reach the language model. "
+                        "Please try again in a moment."
+                    )
+                    self.memory.add_message(
+                        Message(role="assistant", content=fallback)
+                    )
+                    return fallback
 
                 if isinstance(plan_result, FinalAnswer):
                     final_answer_text = plan_result.text
@@ -187,8 +228,26 @@ class SimpleAgent(BaseAgent):
                     else:
                         observation_output = self.tool_executor.execute(action.tool_name, action.tool_input)
                     logger.info(f"Observation: {observation_output}")
-                except Exception as e:
-                    observation_output = f"Error: {e}"
+                except ToolInvocationError as exc:
+                    # Executor already typed the failure. Use the carried
+                    # tool_name verbatim so downstream consumers can route
+                    # on it without parsing the observation string.
+                    observation_output = (
+                        f"Error in tool '{exc.tool_name}': {exc}"
+                    )
+                    logger.error(observation_output)
+                except Exception as exc:
+                    # Executor raised an untyped error. Wrap it so the
+                    # tool-failure channel is uniform regardless of which
+                    # executor implementation is plugged in.
+                    wrapped = ToolInvocationError(
+                        f"Tool '{action.tool_name}' raised: {exc}",
+                        tool_name=action.tool_name,
+                        raw_output=str(exc),
+                    )
+                    observation_output = (
+                        f"Error in tool '{wrapped.tool_name}': {wrapped}"
+                    )
                     logger.error(observation_output)
 
                 # This creates the 'Observation' message for the LLM to react to in the next step.
@@ -207,6 +266,16 @@ class SimpleAgent(BaseAgent):
                 # Clear the user request after the first turn.
                 current_request = ""
 
+            # Loop ended without a FinalAnswer. Stash a typed signal so
+            # callers that want to route on cause can read self._last_error
+            # rather than string-matching the fallback. Behavior of the
+            # public return contract is preserved.
+            self._degraded = True
+            self._last_error = MaxStepsExceeded(
+                self.max_steps,
+                partial_history=await self.memory.aget_history(),
+            )
+            logger.warning(str(self._last_error))
             final_response = "Agent stopped after reaching max steps."
             self.memory.add_message(Message(role="assistant", content=final_response))
             return final_response

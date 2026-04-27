@@ -13,7 +13,7 @@ The suite is the primary regression gate for ReAct output hygiene.
 
 import pytest
 
-from fairlib.core.interfaces.planner import PlannerParseError
+from fairlib.core.errors import PlannerParseError
 from fairlib.core.message import FinalAnswer
 from fairlib.modules.planning.react_planner import (
     ReActPlanner,

@@ -3,7 +3,7 @@
 
 import pytest
 
-from fairlib.core.interfaces.planner import PlannerParseError
+from fairlib.core.errors import PlannerParseError
 from fairlib.modules.planning.react_planner import SimpleReActPlanner
 
 

@@ -1,32 +1,30 @@
 """Typed exceptions for the FAIR-LLM framework.
 
-Consumers catch these to route recovery distinctly. The framework raises
-them instead of returning magic strings or untyped error messages, so
-caller retry / fallback / escalation logic can respond appropriately to
-the kind of failure that occurred.
+Single source of truth for the framework's error taxonomy. Consumers
+catch these to route recovery distinctly. The framework raises them
+instead of returning magic strings or untyped error messages, so caller
+retry / fallback / escalation logic can respond appropriately to the
+kind of failure that occurred.
 
 Hierarchy:
 
     FairlibError
+        PlannerParseError   — planner could not extract usable content
+                              (also subclasses ValueError so legacy
+                              callers that catch ValueError still work)
         AdapterError        — LLM adapter / provider failure
         ToolInvocationError — tool executor raised during tool.use()
         MaxStepsExceeded    — agent reached max_steps without a FinalAnswer
-
-PlannerParseError lives in fairlib.core.interfaces.planner for backward
-compatibility (it subclasses ValueError, which pre-dates this module) but
-is re-exported here so all framework errors can be imported from one place.
 """
 
 from typing import List, Optional
 
-from fairlib.core.interfaces.planner import PlannerParseError
-
 __all__ = [
     "FairlibError",
+    "PlannerParseError",
     "AdapterError",
     "ToolInvocationError",
     "MaxStepsExceeded",
-    "PlannerParseError",
 ]
 
 
@@ -35,6 +33,29 @@ class FairlibError(Exception):
 
     Catch this to handle any fairlib-raised failure uniformly.
     """
+
+
+class PlannerParseError(FairlibError, ValueError):
+    """Raised when the planner cannot extract any usable content from the LLM response.
+
+    Inherits from both FairlibError (so it is part of the typed framework
+    error taxonomy) and ValueError (so legacy callers that catch
+    ValueError still handle it).
+
+    Part of the planner contract: concrete planners should raise this
+    (rather than returning a generic FinalAnswer) when the LLM response
+    contains nothing usable, so the agent or runner can trigger its
+    retry-with-corrective-message loop.
+
+    Attributes:
+        raw_output: The unparsed LLM response, preserved so callers can
+            log it or feed it back as context on retry. None when the
+            raiser did not pass one.
+    """
+
+    def __init__(self, message: str = "", *, raw_output: Optional[str] = None) -> None:
+        super().__init__(message)
+        self.raw_output = raw_output
 
 
 class AdapterError(FairlibError):

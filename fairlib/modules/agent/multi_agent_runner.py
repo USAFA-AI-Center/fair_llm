@@ -33,7 +33,8 @@ from typing import Dict, List, Any, Union, Tuple
 
 # --- Core Framework Imports ---
 from fairlib.core.interfaces.llm import AbstractChatModel
-from fairlib.core.interfaces.planner import AbstractPlanner, PlannerParseError
+from fairlib.core.errors import PlannerParseError
+from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.base_agent import BaseAgent
 from fairlib.core.message import Message, Thought, Action, FinalAnswer
 

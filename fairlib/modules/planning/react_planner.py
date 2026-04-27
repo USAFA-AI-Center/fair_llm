@@ -31,7 +31,8 @@ from typing import Union, List, Tuple
 
 # --- Core Framework Imports ---
 from fairlib.core.interfaces.llm import AbstractChatModel
-from fairlib.core.interfaces.planner import AbstractPlanner, PlannerParseError
+from fairlib.core.errors import PlannerParseError
+from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.tools import AbstractToolRegistry
 from fairlib.core.message import Message, Thought, Action, FinalAnswer
 
