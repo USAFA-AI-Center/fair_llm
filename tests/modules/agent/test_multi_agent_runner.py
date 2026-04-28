@@ -112,18 +112,25 @@ def test_parse_json_delegate_and_final_answer(monkeypatch):
     assert isinstance(out2, _Final)
     assert out2.text == "Here is the final."
 
-def test_parse_json_malformed_falls_back_to_final(monkeypatch):
+def test_parse_json_malformed_raises_planner_parse_error(monkeypatch):
+    """Conversational text and truncated JSON both raise PlannerParseError.
+
+    The library no longer launders contract violations into FinalAnswer.
+    Implementors of this API must learn that their model failed to emit
+    a parsable delegation block; the runner's retry loop handles re-prompt.
+    """
     _patch_core_types(monkeypatch)
     mp = mr_mod.ManagerPlanner(llm=None, workers={}, prompt_builder=_FakePromptBuilder())
 
-    # Plain conversational text with no JSON passes through as-is (sanitized)
-    out = mp._parse_json_response("I can help you with that question about calculus.")
-    assert isinstance(out, _Final)
-    assert "calculus" in out.text
+    raw_conversational = "I can help you with that question about calculus."
+    with pytest.raises(mr_mod.PlannerParseError) as ei:
+        mp._parse_json_response(raw_conversational)
+    assert ei.value.raw_output == raw_conversational
 
-    # Truncated JSON still falls back
-    out2 = mp._parse_json_response('Thought: hi\n{"tool_name":')
-    assert isinstance(out2, _Final)
+    raw_truncated = 'Thought: hi\n{"tool_name":'
+    with pytest.raises(mr_mod.PlannerParseError) as ei2:
+        mp._parse_json_response(raw_truncated)
+    assert ei2.value.raw_output == raw_truncated
 
 
 @pytest.mark.asyncio
@@ -261,49 +268,48 @@ async def test_runner_max_steps_exhausted(monkeypatch):
     assert "could not complete" in out
 
 
-# ── Sanitization and first-JSON-extraction tests ─────────────────────────
+# Strict-parsing tests: malformed manager output raises PlannerParseError
 
-def test_parse_json_malformed_strips_thought_prefix(monkeypatch):
-    """Thought: prefix is stripped from fallback responses."""
+def test_parse_json_malformed_raises_on_thought_only(monkeypatch):
+    """Thought: prose with no parsable JSON raises PlannerParseError."""
     _patch_core_types(monkeypatch)
     mp = mr_mod.ManagerPlanner(llm=None, workers={}, prompt_builder=_FakePromptBuilder())
 
-    # No valid JSON, starts with "Thought:" — the prefix should be stripped
-    out = mp._parse_json_response(
-        "Thought: I need to think about the student's work on derivatives carefully."
-    )
-    assert isinstance(out, _Final)
-    assert not out.text.startswith("Thought:")
-    assert "derivatives" in out.text
+    raw = "Thought: I need to think about the student's work on derivatives carefully."
+    with pytest.raises(mr_mod.PlannerParseError) as ei:
+        mp._parse_json_response(raw)
+    assert ei.value.raw_output == raw
 
 
-def test_parse_json_malformed_strips_action_json(monkeypatch):
-    """Raw Action: JSON blocks are stripped from fallback responses."""
-    _patch_core_types(monkeypatch)
-    mp = mr_mod.ManagerPlanner(llm=None, workers={}, prompt_builder=_FakePromptBuilder())
+def test_parse_json_malformed_raises_on_action_only(monkeypatch):
+    """Thought + truncated Action JSON raises PlannerParseError.
 
-    # Thought text followed by Action JSON that fails to parse (truncated tool_input)
-    raw = (
-        "Thought: The student needs help with recursion.\n"
-        'Action: {"tool_name": "delegate", "tool_input": '
-    )
-    out = mp._parse_json_response(raw)
-    assert isinstance(out, _Final)
-    assert "tool_name" not in out.text
-    assert "delegate" not in out.text.lower()
-
-
-def test_parse_json_malformed_empty_after_strip(monkeypatch):
-    """PlannerParseError raised when nothing useful remains after stripping.
-
-    The sanitizer no longer returns a generic placeholder — it raises so the
-    HierarchicalAgentRunner can trigger its retry-with-corrective-message
-    loop instead of silently collapsing into a user-facing fallback.
+    The runner's retry loop is the right channel for re-prompting when the
+    manager emits an Action block it failed to terminate. The library must
+    not silently strip the broken JSON and surface the prose as an answer.
     """
     _patch_core_types(monkeypatch)
     mp = mr_mod.ManagerPlanner(llm=None, workers={}, prompt_builder=_FakePromptBuilder())
 
-    # Only internal reasoning, no conversational content
+    raw = (
+        "Thought: The student needs help with recursion.\n"
+        'Action: {"tool_name": "delegate", "tool_input": '
+    )
+    with pytest.raises(mr_mod.PlannerParseError) as ei:
+        mp._parse_json_response(raw)
+    assert ei.value.raw_output == raw
+
+
+def test_parse_json_malformed_empty_after_strip(monkeypatch):
+    """Internal-reasoning-only responses raise PlannerParseError.
+
+    The HierarchicalAgentRunner's retry-with-corrective-message loop is the
+    only legitimate recovery path; the parser must surface the contract
+    violation rather than collapsing into a user-facing fallback.
+    """
+    _patch_core_types(monkeypatch)
+    mp = mr_mod.ManagerPlanner(llm=None, workers={}, prompt_builder=_FakePromptBuilder())
+
     raw = 'Thought:\nAction: {"tool_name": "delegate"'
     with pytest.raises(mr_mod.PlannerParseError):
         mp._parse_json_response(raw)

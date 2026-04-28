@@ -1,33 +1,22 @@
-"""Golden-file suite: malformed LLM outputs -> clean FinalAnswer.text.
+"""Contract tests: malformed LLM outputs raise PlannerParseError.
 
 Every item in MALFORMED_RESPONSES simulates a real scaffolding leak that
-has been observed in production runs. Both ReAct planners must either:
+has been observed in production runs. Every ReAct-family planner must
+raise PlannerParseError (carrying the original raw_output) rather than
+silently sanitizing the response into a FinalAnswer.
 
-  (a) return a FinalAnswer whose .text contains none of the banned
-      scaffolding substrings, OR
-  (b) raise PlannerParseError (which the agent retries) when the input
-      has no usable content after sanitization.
-
-The suite is the primary regression gate for ReAct output hygiene.
+The library is not user-facing. Implementors who plug an LLM into these
+planners need to know when their model violates the contract; the agent
+loop already retries on PlannerParseError and surfaces a typed cause via
+SimpleAgent._last_error after retry exhaustion.
 """
 
 import pytest
 
 from fairlib.core.errors import PlannerParseError
-from fairlib.core.message import FinalAnswer
 from fairlib.modules.planning.react_planner import (
     ReActPlanner,
     SimpleReActPlanner,
-    _sanitize_react_fallback,
-)
-
-BANNED_SUBSTRINGS = (
-    "Thought:",
-    "Action:",
-    "tool_name",
-    "tool_input",
-    "Final Answer:",
-    "final_answer",
 )
 
 
@@ -69,60 +58,33 @@ GARBAGE_RESPONSES = [
 ]
 
 
-def _assert_clean(text: str) -> None:
-    assert text, "sanitized FinalAnswer.text should not be empty"
-    for banned in BANNED_SUBSTRINGS:
-        assert banned not in text, f"scaffolding {banned!r} leaked into {text!r}"
-
-
 class TestSimpleReActPlannerHygiene:
     @pytest.mark.parametrize("raw", MALFORMED_RESPONSES)
-    def test_sanitizes_malformed_response(self, raw):
-        planner = SimpleReActPlanner.__new__(SimpleReActPlanner)
-        result = planner._parse_simplified_response(raw)
-        assert isinstance(result, FinalAnswer)
-        _assert_clean(result.text)
-
-    @pytest.mark.parametrize("raw", GARBAGE_RESPONSES)
-    def test_raises_on_garbage(self, raw):
+    def test_malformed_raises_with_raw_output_preserved(self, raw):
         planner = SimpleReActPlanner.__new__(SimpleReActPlanner)
         with pytest.raises(PlannerParseError) as ei:
             planner._parse_simplified_response(raw)
-        # raw_output is preserved for debugging
+        assert ei.value.raw_output == raw
+
+    @pytest.mark.parametrize("raw", GARBAGE_RESPONSES)
+    def test_garbage_raises_with_raw_output_preserved(self, raw):
+        planner = SimpleReActPlanner.__new__(SimpleReActPlanner)
+        with pytest.raises(PlannerParseError) as ei:
+            planner._parse_simplified_response(raw)
         assert ei.value.raw_output == raw
 
 
 class TestReActPlannerHygiene:
     @pytest.mark.parametrize("raw", MALFORMED_RESPONSES)
-    def test_sanitizes_malformed_response(self, raw):
-        planner = ReActPlanner.__new__(ReActPlanner)
-        result = planner._parse_json_response(raw)
-        assert isinstance(result, FinalAnswer)
-        _assert_clean(result.text)
-
-    @pytest.mark.parametrize("raw", GARBAGE_RESPONSES)
-    def test_raises_on_garbage(self, raw):
+    def test_malformed_raises_with_raw_output_preserved(self, raw):
         planner = ReActPlanner.__new__(ReActPlanner)
         with pytest.raises(PlannerParseError) as ei:
             planner._parse_json_response(raw)
         assert ei.value.raw_output == raw
 
-
-class TestModuleSanitizer:
-    def test_returns_cleaned_text_when_usable(self):
-        out = _sanitize_react_fallback(
-            "Thought: pre\nSubstantive body text that should survive."
-        )
-        _assert_clean(out)
-
-    def test_strips_all_protocol_terms(self):
-        out = _sanitize_react_fallback(
-            "Substantive prose answer that mentions delegate once."
-        )
-        assert "delegate" not in out.lower()
-
     @pytest.mark.parametrize("raw", GARBAGE_RESPONSES)
-    def test_raises_on_garbage_with_raw_output(self, raw):
+    def test_garbage_raises_with_raw_output_preserved(self, raw):
+        planner = ReActPlanner.__new__(ReActPlanner)
         with pytest.raises(PlannerParseError) as ei:
-            _sanitize_react_fallback(raw)
+            planner._parse_json_response(raw)
         assert ei.value.raw_output == raw
