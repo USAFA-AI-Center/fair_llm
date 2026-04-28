@@ -7,8 +7,9 @@ silently sanitizing the response into a FinalAnswer.
 
 The library is not user-facing. Implementors who plug an LLM into these
 planners need to know when their model violates the contract; the agent
-loop already retries on PlannerParseError and surfaces a typed cause via
-SimpleAgent._last_error after retry exhaustion.
+loop retries once on PlannerParseError with a corrective system message,
+then propagates the typed error to the caller on the second consecutive
+failure.
 """
 
 import pytest

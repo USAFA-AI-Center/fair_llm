@@ -50,8 +50,12 @@ def test_retry_once_then_succeed(mock_components):
     assert mock_components["memory"].add_message.call_count >= 1
 
 
-def test_two_consecutive_failures_returns_degraded(mock_components):
-    """Two consecutive PlannerParseErrors returns a degraded fallback."""
+def test_two_consecutive_failures_propagates_planner_parse_error(mock_components):
+    """Two consecutive PlannerParseErrors propagate to the caller.
+
+    The library does not return apology copy — the typed error reaches
+    the implementor with raw_output preserved so they can route on cause.
+    """
     agent = SimpleAgent(
         llm=mock_components["llm"],
         planner=mock_components["planner"],
@@ -59,19 +63,20 @@ def test_two_consecutive_failures_returns_degraded(mock_components):
         memory=mock_components["memory"],
     )
 
-    mock_components["planner"].aplan = AsyncMock(
-        side_effect=PlannerParseError("always empty")
-    )
+    raised = PlannerParseError("always empty", raw_output="garbage")
+    mock_components["planner"].aplan = AsyncMock(side_effect=raised)
     mock_components["memory"].aget_history = AsyncMock(return_value=[])
 
-    result = asyncio.run(agent.arun("test input"))
-
-    assert "difficulty processing" in result
-    assert hasattr(agent, "_degraded") and agent._degraded is True
+    with pytest.raises(PlannerParseError) as ei:
+        asyncio.run(agent.arun("test input"))
+    assert ei.value.raw_output == "garbage"
+    # Two attempts consumed: one initial, one retry.
+    assert mock_components["planner"].aplan.await_count == 2
 
 
 def test_parse_error_counter_resets_on_success(mock_components):
-    """After a successful plan, the failure counter resets."""
+    """After a successful plan, the failure counter resets so a future
+    parse error inside the same run still gets its retry chance."""
     agent = SimpleAgent(
         llm=mock_components["llm"],
         planner=mock_components["planner"],
@@ -79,7 +84,6 @@ def test_parse_error_counter_resets_on_success(mock_components):
         memory=mock_components["memory"],
     )
 
-    # Fail once, succeed, fail once, succeed (should NOT hit degraded)
     mock_components["planner"].aplan = AsyncMock(
         side_effect=[
             PlannerParseError("empty"),
@@ -90,4 +94,3 @@ def test_parse_error_counter_resets_on_success(mock_components):
 
     result = asyncio.run(agent.arun("test input"))
     assert result == "Ok."
-    assert not getattr(agent, "_degraded", False)

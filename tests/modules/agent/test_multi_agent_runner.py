@@ -192,6 +192,8 @@ async def test_hierarchical_runner_delegate_then_final(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_runner_invalid_delegate_input_message(monkeypatch):
+    """Invalid delegate input is recorded to manager memory before the
+    loop hits its max_steps limit and raises."""
     _patch_core_types(monkeypatch)
 
     class _BadPlanner:
@@ -204,14 +206,16 @@ async def test_runner_invalid_delegate_input_message(monkeypatch):
     manager_agent = _Agent(planner=_BadPlanner())
     runner = mr_mod.HierarchicalAgentRunner(manager_agent, workers={}, max_steps=1)
 
-    out = await runner.arun("x")
-    assert isinstance(out, str)
+    with pytest.raises(mr_mod.MaxStepsExceeded):
+        await runner.arun("x")
     tool_msgs = [m for m in manager_agent.memory.get_history() if m.role == "tool"]
     assert tool_msgs and "not a valid dictionary" in tool_msgs[-1].content
 
 
 @pytest.mark.asyncio
 async def test_runner_invalid_action_name(monkeypatch):
+    """Unknown action names are recorded to manager memory before the
+    loop hits its max_steps limit and raises."""
     _patch_core_types(monkeypatch)
 
     class _BadPlanner:
@@ -224,14 +228,16 @@ async def test_runner_invalid_action_name(monkeypatch):
     manager_agent = _Agent(planner=_BadPlanner())
     runner = mr_mod.HierarchicalAgentRunner(manager_agent, workers={}, max_steps=1)
 
-    out = await runner.arun("x")
-    assert isinstance(out, str)
+    with pytest.raises(mr_mod.MaxStepsExceeded):
+        await runner.arun("x")
     tool_msgs = [m for m in manager_agent.memory.get_history() if m.role == "tool"]
     assert tool_msgs and "invalid action" in tool_msgs[-1].content
 
 
 @pytest.mark.asyncio
 async def test_runner_missing_worker_or_task(monkeypatch):
+    """Delegations to unknown workers are recorded to manager memory
+    before the loop hits its max_steps limit and raises."""
     _patch_core_types(monkeypatch)
 
     class _PlannerNoWorker:
@@ -244,14 +250,16 @@ async def test_runner_missing_worker_or_task(monkeypatch):
     manager_agent = _Agent(planner=_PlannerNoWorker())
     runner = mr_mod.HierarchicalAgentRunner(manager_agent, workers={}, max_steps=1)
 
-    out = await runner.arun("x")
-    assert isinstance(out, str)
+    with pytest.raises(mr_mod.MaxStepsExceeded):
+        await runner.arun("x")
     errs = [m.content for m in manager_agent.memory.get_history() if m.role == "tool"]
     assert any("delegation failed" in e for e in errs)
 
 
 @pytest.mark.asyncio
 async def test_runner_max_steps_exhausted(monkeypatch):
+    """Runner raises MaxStepsExceeded when the loop hits max_steps without
+    the manager producing a FinalAnswer."""
     _patch_core_types(monkeypatch)
 
     class _LoopPlanner:
@@ -264,8 +272,10 @@ async def test_runner_max_steps_exhausted(monkeypatch):
     manager_agent = _Agent(planner=_LoopPlanner())
     runner = mr_mod.HierarchicalAgentRunner(manager_agent, workers={}, max_steps=2)
 
-    out = await runner.arun("x")
-    assert "could not complete" in out
+    with pytest.raises(mr_mod.MaxStepsExceeded) as ei:
+        await runner.arun("x")
+    assert ei.value.max_steps == 2
+    assert ei.value.partial_history is not None
 
 
 # Strict-parsing tests: malformed manager output raises PlannerParseError

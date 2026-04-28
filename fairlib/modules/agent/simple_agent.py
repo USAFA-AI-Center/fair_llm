@@ -12,12 +12,6 @@ connects the brain (the Planner), the hands (the Tool Executor), and the
 memory into a cohesive loop, allowing the agent to perform multi-step
 reasoning to solve problems. This loop is commonly known as the ReAct
 (Reason + Act) pattern.
-
-Design invariant: this module depends only on the abstract planner /
-executor / memory / LLM interfaces. It never imports a concrete planner
-class, because each planner owns its own memory format via
-AbstractPlanner.format_turn_for_memory. Adding a new planner subclass
-must not require touching this file.
 """
 
 import logging
@@ -25,8 +19,6 @@ from typing import List, Optional
 
 from fairlib.core.base_agent import BaseAgent
 from fairlib.core.errors import (
-    AdapterError,
-    FairlibError,
     MaxStepsExceeded,
     PlannerParseError,
     ToolInvocationError,
@@ -79,45 +71,31 @@ class SimpleAgent(BaseAgent):
         self.capability = capability
         self.role_description: str = "A helpful AI assistant."
 
-        # Typed signal for the most recent abnormal termination of arun().
-        # Callers that want to route on cause (parse failure vs. adapter
-        # outage vs. step exhaustion) read self._last_error rather than
-        # string-matching the returned fallback. None on a clean run.
-        self._degraded: bool = False
-        self._last_error: Optional[FairlibError] = None
-
     async def arun(self, user_input: str) -> str:
-            """
-            Runs the agent's main reasoning loop (the ReAct cycle).
+            """Run the agent's reasoning loop and return the final answer.
 
-            This method orchestrates the agent's entire process by repeatedly
-            calling the planner and the tool executor. It is designed to be robust
-            and handle both conversational (stateful) and worker (stateless) roles.
+            Implements the ReAct cycle: plan, act, observe, repeat until the
+            planner returns a FinalAnswer or max_steps is reached.
 
-            The ReAct (Reason-Act-Observe) Cycle implemented here is as follows:
-            1.  PLAN: The planner is called to generate a `Thought` and an `Action`
-                based on the current history.
-            2.  ACT: The `Action` (a tool call) is executed by the `ToolExecutor`.
-            3.  OBSERVE: The result from the tool is formatted as an "Observation"
-                and added back to memory to inform the next planning step.
-
-            This cycle continues until the planner returns a `FinalAnswer` or the
-            maximum number of steps is reached.
-
-            Args:
-                user_input: The input or query from the user that kicks off the task.
+            Raises:
+                PlannerParseError: when the planner fails to produce a
+                    parsable response on two consecutive attempts. The
+                    retry attempt with a corrective system message is
+                    handled internally; this surfaces only when retry is
+                    exhausted.
+                AdapterError: when the LLM provider itself fails (timeout,
+                    quota, malformed response). Re-prompting cannot help.
+                MaxStepsExceeded: when the loop reaches max_steps without
+                    the planner producing a FinalAnswer. Carries the
+                    accumulated history on partial_history.
 
             Returns:
-                The agent's final response as a string.
+                The agent's final answer as a string. Never returns a
+                placeholder or apology copy on failure; failures raise.
             """
             # For stateless worker agents, clear memory at the start of each task.
             if self.stateless:
                 self.memory.clear()
-
-            # Reset typed-error state so a previous run's _last_error does
-            # not bleed into this one.
-            self._degraded = False
-            self._last_error = None
 
             turn_messages: List[Message] = [Message(role="user", content=user_input)]
             current_request = user_input
@@ -129,13 +107,14 @@ class SimpleAgent(BaseAgent):
 
                 history = await self.memory.aget_history()
 
-                # The planner generates a plan based on the history. We
-                # discriminate failure modes here: parse errors are
-                # recoverable by re-prompting; adapter errors are not.
+                # Parse errors are recoverable once via re-prompt; adapter
+                # errors are not, and propagate immediately. After two
+                # consecutive parse failures we give up and propagate too,
+                # so the caller can route on the typed cause.
                 try:
                     plan_result = await self.planner.aplan(history, current_request)
                     _consecutive_parse_failures = 0
-                except PlannerParseError as exc:
+                except PlannerParseError:
                     _consecutive_parse_failures += 1
                     if _consecutive_parse_failures < 2:
                         logger.warning(
@@ -153,42 +132,12 @@ class SimpleAgent(BaseAgent):
                         )
                         self.memory.add_message(retry_msg)
                         continue
-                    else:
-                        logger.error(
-                            "Planner failed %d consecutive times. "
-                            "Returning degraded fallback.",
-                            _consecutive_parse_failures,
-                        )
-                        self._degraded = True
-                        self._last_error = exc
-                        fallback = (
-                            "I'm having difficulty processing this right now. "
-                            "Could you try rephrasing your question or "
-                            "breaking it into smaller parts?"
-                        )
-                        self.memory.add_message(
-                            Message(role="assistant", content=fallback)
-                        )
-                        return fallback
-                except AdapterError as exc:
-                    # The LLM provider itself failed (timeout, quota,
-                    # malformed response). Re-prompting will not help;
-                    # surface a degraded answer and exit.
                     logger.error(
-                        "AdapterError from %s during planning: %s",
-                        exc.provider or "<unknown>",
-                        exc,
+                        "Planner failed %d consecutive times. Propagating "
+                        "PlannerParseError to caller.",
+                        _consecutive_parse_failures,
                     )
-                    self._degraded = True
-                    self._last_error = exc
-                    fallback = (
-                        "I'm temporarily unable to reach the language model. "
-                        "Please try again in a moment."
-                    )
-                    self.memory.add_message(
-                        Message(role="assistant", content=fallback)
-                    )
-                    return fallback
+                    raise
 
                 if isinstance(plan_result, FinalAnswer):
                     final_answer_text = plan_result.text
@@ -266,17 +215,12 @@ class SimpleAgent(BaseAgent):
                 # Clear the user request after the first turn.
                 current_request = ""
 
-            # Loop ended without a FinalAnswer. Stash a typed signal so
-            # callers that want to route on cause can read self._last_error
-            # rather than string-matching the fallback. Behavior of the
-            # public return contract is preserved.
-            self._degraded = True
-            self._last_error = MaxStepsExceeded(
+            # Loop ended without a FinalAnswer. Raise so the caller can
+            # route on cause and inspect partial_history if desired.
+            exc = MaxStepsExceeded(
                 self.max_steps,
                 partial_history=await self.memory.aget_history(),
             )
-            logger.warning(str(self._last_error))
-            final_response = "Agent stopped after reaching max steps."
-            self.memory.add_message(Message(role="assistant", content=final_response))
-            return final_response
+            logger.warning(str(exc))
+            raise exc
 

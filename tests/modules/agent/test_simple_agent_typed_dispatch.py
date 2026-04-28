@@ -1,16 +1,18 @@
 """Tests for SimpleAgent typed-error dispatch.
 
-Covers the four recovery paths in arun():
-  - AdapterError raised by the planner (provider outage)
-  - ToolInvocationError raised by the executor (typed tool failure)
-  - bare Exception raised by the executor (wrapped to ToolInvocationError)
-  - max_steps reached without a FinalAnswer (MaxStepsExceeded stashed)
+Covers four behaviors in arun():
+  - AdapterError raised by the planner propagates to the caller.
+  - ToolInvocationError raised by the executor surfaces as an observation
+    to the planner; the loop continues.
+  - bare Exception raised by the executor is wrapped to ToolInvocationError
+    so the failure channel is uniform.
+  - max_steps reached without a FinalAnswer raises MaxStepsExceeded.
 
 PlannerParseError dispatch is covered separately in test_simple_agent_retry.
 
-Each test asserts on the (return string, agent._last_error) pair — arun's
-public contract preserves a string return for backward compatibility, and
-typed cause is exposed via _last_error.
+arun() returns the final-answer string on success and raises a typed
+FairlibError subclass on failure. There is no apology copy and no
+_last_error mirror — implementors catch the typed exception.
 """
 
 import asyncio
@@ -55,9 +57,12 @@ def _build_agent(components, **overrides):
 
 # AdapterError dispatch
 
-def test_adapter_error_returns_degraded_fallback_and_stores_typed_cause(mock_components):
-    """When the planner raises AdapterError, arun returns the degraded
-    fallback string and exposes the typed cause via _last_error."""
+def test_adapter_error_propagates_with_typed_cause(mock_components):
+    """When the planner raises AdapterError, arun propagates it.
+
+    Adapter outages are not re-prompt-able, so there is no retry. The
+    caller catches the typed exception and inspects provider/raw_output.
+    """
     agent = _build_agent(mock_components)
 
     raised = AdapterError(
@@ -67,13 +72,10 @@ def test_adapter_error_returns_degraded_fallback_and_stores_typed_cause(mock_com
     )
     mock_components["planner"].aplan = AsyncMock(side_effect=raised)
 
-    result = asyncio.run(agent.arun("anything"))
-
-    assert "unable to reach" in result.lower()
-    assert agent._degraded is True
-    assert isinstance(agent._last_error, AdapterError)
-    assert agent._last_error.provider == "openai"
-    assert agent._last_error.raw_output == "HTTP 503"
+    with pytest.raises(AdapterError) as ei:
+        asyncio.run(agent.arun("anything"))
+    assert ei.value.provider == "openai"
+    assert ei.value.raw_output == "HTTP 503"
     # No retry — adapter outage is not a re-prompt-able condition.
     assert mock_components["planner"].aplan.await_count == 1
 
@@ -111,8 +113,7 @@ def test_tool_invocation_error_surfaces_tool_name_in_observation(mock_components
     result = asyncio.run(agent.arun("compute"))
 
     assert result == "Done despite tool failure."
-    # _last_error stays None: tool failures aren't terminal in arun's contract.
-    assert agent._last_error is None
+    # Tool failures surface as observations in-loop; arun returns normally.
 
     # Inspect every Message added to memory for the typed observation
     # carrying the tool_name. We do not assume position because the
@@ -165,10 +166,9 @@ def test_bare_executor_exception_is_wrapped_as_tool_invocation_error(mock_compon
 
 # MaxStepsExceeded dispatch
 
-def test_max_steps_exhausted_returns_fallback_and_stashes_typed_cause(mock_components):
-    """When the loop runs out of steps without a FinalAnswer, arun
-    returns the max-steps fallback string and stashes a fully-populated
-    MaxStepsExceeded on _last_error."""
+def test_max_steps_exhausted_raises_with_partial_history(mock_components):
+    """When the loop runs out of steps without a FinalAnswer, arun raises
+    MaxStepsExceeded carrying the accumulated history on partial_history."""
     agent = _build_agent(mock_components, max_steps=3)
 
     thought = Thought(text="step")
@@ -181,39 +181,9 @@ def test_max_steps_exhausted_returns_fallback_and_stashes_typed_cause(mock_compo
     )
     mock_components["tool_executor"].aexecute = AsyncMock(return_value="ok")
 
-    result = asyncio.run(agent.arun("loop forever"))
-
-    assert "max steps" in result.lower()
-    assert agent._degraded is True
-    assert isinstance(agent._last_error, MaxStepsExceeded)
-    assert agent._last_error.max_steps == 3
-    assert agent._last_error.partial_history is not None
+    with pytest.raises(MaxStepsExceeded) as ei:
+        asyncio.run(agent.arun("loop forever"))
+    assert ei.value.max_steps == 3
+    assert ei.value.partial_history is not None
     # Loop ran exactly max_steps times before exhaustion.
     assert mock_components["planner"].aplan.await_count == 3
-
-
-# State reset between runs
-
-def test_last_error_resets_between_runs(mock_components):
-    """A previous run's _last_error must not bleed into a clean run."""
-    agent = _build_agent(mock_components)
-
-    # First run: adapter outage stashes AdapterError.
-    mock_components["planner"].aplan = AsyncMock(
-        side_effect=AdapterError("down", provider="openai")
-    )
-    asyncio.run(agent.arun("first"))
-    assert isinstance(agent._last_error, AdapterError)
-
-    # Second run: clean FinalAnswer should clear the stale cause.
-    mock_components["planner"].aplan = AsyncMock(
-        return_value=FinalAnswer(text="ok now")
-    )
-    mock_components["planner"].format_turn_for_memory = MagicMock(
-        return_value=Message(role="assistant", content="turn")
-    )
-    result = asyncio.run(agent.arun("second"))
-
-    assert result == "ok now"
-    assert agent._last_error is None
-    assert agent._degraded is False

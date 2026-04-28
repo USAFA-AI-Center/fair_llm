@@ -33,7 +33,7 @@ from typing import Dict, List, Any, Union, Tuple
 
 # --- Core Framework Imports ---
 from fairlib.core.interfaces.llm import AbstractChatModel
-from fairlib.core.errors import PlannerParseError
+from fairlib.core.errors import MaxStepsExceeded, PlannerParseError
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.base_agent import BaseAgent
 from fairlib.core.message import Message, Thought, Action, FinalAnswer
@@ -302,17 +302,12 @@ class HierarchicalAgentRunner:
                     )
                     self.manager.memory.add_message(retry_msg)
                     continue
-                else:
-                    logger.error(
-                        "ManagerPlanner failed %d consecutive times. "
-                        "Returning degraded fallback.",
-                        _consecutive_parse_failures,
-                    )
-                    return (
-                        "The team is having difficulty coordinating right now. "
-                        "Could you try rephrasing your request or breaking it "
-                        "into smaller parts?"
-                    )
+                logger.error(
+                    "ManagerPlanner failed %d consecutive times. "
+                    "Propagating PlannerParseError to caller.",
+                    _consecutive_parse_failures,
+                )
+                raise
 
             if isinstance(plan_result, FinalAnswer):
                 logger.info(f"Manager has concluded the task with a final answer.")
@@ -374,4 +369,7 @@ class HierarchicalAgentRunner:
             current_request = ""
 
         logger.warning("Agent team stopped after reaching max steps.")
-        return "The team could not complete the request in the maximum number of steps."
+        raise MaxStepsExceeded(
+            self.max_steps,
+            partial_history=self.manager.memory.get_history(),
+        )
