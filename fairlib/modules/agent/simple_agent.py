@@ -156,12 +156,20 @@ class SimpleAgent(BaseAgent):
 
                 try:
                     thought, action = plan_result
-                    logger.info(f"Thought: {thought.text}")
-                    logger.info(f"Action: Using tool '{action.tool_name}' with input '{action.tool_input}'")
-                except (ValueError, TypeError):
-                    error_message = "Error: The planner returned a malformed response. Ending task."
-                    logger.error(error_message)
-                    return error_message
+                except (ValueError, TypeError) as exc:
+                    logger.error(
+                        "Planner returned a value that is neither a "
+                        "FinalAnswer nor a (Thought, Action) tuple: %r",
+                        plan_result,
+                    )
+                    raise PlannerParseError(
+                        "Planner returned a malformed plan_result. The "
+                        "planner contract requires either a FinalAnswer "
+                        "or a (Thought, Action) tuple.",
+                        raw_output=repr(plan_result),
+                    ) from exc
+                logger.info(f"Thought: {thought.text}")
+                logger.info(f"Action: Using tool '{action.tool_name}' with input '{action.tool_input}'")
 
                 # Memory format is owned by the planner — the agent only hands
                 # the plan_result back to be serialized. This keeps SimpleAgent

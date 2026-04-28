@@ -313,7 +313,20 @@ class HierarchicalAgentRunner:
                 logger.info(f"Manager has concluded the task with a final answer.")
                 return plan_result.text
 
-            thought, action = plan_result
+            try:
+                thought, action = plan_result
+            except (ValueError, TypeError) as exc:
+                logger.error(
+                    "ManagerPlanner returned a value that is neither a "
+                    "FinalAnswer nor a (Thought, Action) tuple: %r",
+                    plan_result,
+                )
+                raise PlannerParseError(
+                    "ManagerPlanner returned a malformed plan_result. The "
+                    "planner contract requires either a FinalAnswer or a "
+                    "(Thought, Action) tuple.",
+                    raw_output=repr(plan_result),
+                ) from exc
             # Dispatch memory formatting through the planner so the runner
             # does not hard-code the manager's memory shape. Preserves the
             # legacy "thought-text-only" representation via
