@@ -14,20 +14,21 @@ reasoning to solve problems. This loop is commonly known as the ReAct
 (Reason + Act) pattern.
 """
 
-import json
 import logging
 from typing import List, Optional
 
 from fairlib.core.base_agent import BaseAgent
+from fairlib.core.errors import (
+    MaxStepsExceeded,
+    PlannerParseError,
+    ToolInvocationError,
+)
 from fairlib.core.interfaces.executor import AbstractToolExecutor
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractMemory
-from fairlib.core.interfaces.planner import AbstractPlanner, PlannerParseError
+from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.message import Action, FinalAnswer, Message, Thought
 from fairlib.core.prompts import AgentCapability
-
-# this kinda violates a pure, abstract design - I'll need to fix this later.
-from fairlib.modules.planning.react_planner import ReActPlanner, SimpleReActPlanner
 
 logger = logging.getLogger(__name__)
 
@@ -71,28 +72,26 @@ class SimpleAgent(BaseAgent):
         self.role_description: str = "A helpful AI assistant."
 
     async def arun(self, user_input: str) -> str:
-            """
-            Runs the agent's main reasoning loop (the ReAct cycle).
+            """Run the agent's reasoning loop and return the final answer.
 
-            This method orchestrates the agent's entire process by repeatedly
-            calling the planner and the tool executor. It is designed to be robust
-            and handle both conversational (stateful) and worker (stateless) roles.
+            Implements the ReAct cycle: plan, act, observe, repeat until the
+            planner returns a FinalAnswer or max_steps is reached.
 
-            The ReAct (Reason-Act-Observe) Cycle implemented here is as follows:
-            1.  PLAN: The planner is called to generate a `Thought` and an `Action`
-                based on the current history.
-            2.  ACT: The `Action` (a tool call) is executed by the `ToolExecutor`.
-            3.  OBSERVE: The result from the tool is formatted as an "Observation"
-                and added back to memory to inform the next planning step.
-
-            This cycle continues until the planner returns a `FinalAnswer` or the
-            maximum number of steps is reached.
-
-            Args:
-                user_input: The input or query from the user that kicks off the task.
+            Raises:
+                PlannerParseError: when the planner fails to produce a
+                    parsable response on two consecutive attempts. The
+                    retry attempt with a corrective system message is
+                    handled internally; this surfaces only when retry is
+                    exhausted.
+                AdapterError: when the LLM provider itself fails (timeout,
+                    quota, malformed response). Re-prompting cannot help.
+                MaxStepsExceeded: when the loop reaches max_steps without
+                    the planner producing a FinalAnswer. Carries the
+                    accumulated history on partial_history.
 
             Returns:
-                The agent's final response as a string.
+                The agent's final answer as a string. Never returns a
+                placeholder or apology copy on failure; failures raise.
             """
             # For stateless worker agents, clear memory at the start of each task.
             if self.stateless:
@@ -108,7 +107,10 @@ class SimpleAgent(BaseAgent):
 
                 history = await self.memory.aget_history()
 
-                # The planner generates a plan based on the history.
+                # Parse errors are recoverable once via re-prompt; adapter
+                # errors are not, and propagate immediately. After two
+                # consecutive parse failures we give up and propagate too,
+                # so the caller can route on the typed cause.
                 try:
                     plan_result = await self.planner.aplan(history, current_request)
                     _consecutive_parse_failures = 0
@@ -125,74 +127,56 @@ class SimpleAgent(BaseAgent):
                             content=(
                                 "Your previous response was empty or could not "
                                 "be parsed. Restate your thought process and "
-                                "try again."
+                                "try again. You MUST adhere to formatting instructions!"
                             ),
                         )
                         self.memory.add_message(retry_msg)
                         continue
-                    else:
-                        logger.error(
-                            "Planner failed %d consecutive times. "
-                            "Returning degraded fallback.",
-                            _consecutive_parse_failures,
-                        )
-                        self._degraded = True
-                        fallback = (
-                            "I'm having difficulty processing this right now. "
-                            "Could you try rephrasing your question or "
-                            "breaking it into smaller parts?"
-                        )
-                        self.memory.add_message(
-                            Message(role="assistant", content=fallback)
-                        )
-                        return fallback
+                    logger.error(
+                        "Planner failed %d consecutive times. Propagating "
+                        "PlannerParseError to caller.",
+                        _consecutive_parse_failures,
+                    )
+                    raise
 
                 if isinstance(plan_result, FinalAnswer):
                     final_answer_text = plan_result.text
                     logger.info(f"Thought: {final_answer_text}")
                     logger.info("Action: Final Answer")
-                    turn_messages.append(Message(role="assistant", content=final_answer_text))
+                    # Dispatch memory serialization through the abstract
+                    # planner contract. The planner decides how its own
+                    # output must look in history so that the next turn's
+                    # prompt is consistent with its parser.
+                    turn_messages.append(
+                        self.planner.format_turn_for_memory(plan_result)
+                    )
                     for msg in turn_messages:
                         self.memory.add_message(msg)
                     return final_answer_text
 
                 try:
                     thought, action = plan_result
-                    logger.info(f"Thought: {thought.text}")
-                    logger.info(f"Action: Using tool '{action.tool_name}' with input '{action.tool_input}'")
-                except (ValueError, TypeError):
-                    error_message = "Error: The planner returned a malformed response. Ending task."
-                    logger.error(error_message)
-                    return error_message
-                
-                assistant_response_content = ""
-                
-                # --- Create a history message that matches the specific  planner's format ---
+                except (ValueError, TypeError) as exc:
+                    logger.error(
+                        "Planner returned a value that is neither a "
+                        "FinalAnswer nor a (Thought, Action) tuple: %r",
+                        plan_result,
+                    )
+                    raise PlannerParseError(
+                        "Planner returned a malformed plan_result. The "
+                        "planner contract requires either a FinalAnswer "
+                        "or a (Thought, Action) tuple.",
+                        raw_output=repr(plan_result),
+                    ) from exc
+                logger.info(f"Thought: {thought.text}")
+                logger.info(f"Action: Using tool '{action.tool_name}' with input '{action.tool_input}'")
 
-                # NOTE: This is a sort of fudge for now, need a better way of handling
-                #       specific planner needs or requirements - the agent should not have to care.       
-                if isinstance(self.planner, SimpleReActPlanner):
-                    # Simple planner expects a plain text key-value format in history.             
-                    assistant_response_content = (
-                        f"Thought: {thought.text}\n"
-                        f"Action:\n"
-                        f"tool_name: {action.tool_name}\n"
-                        f"tool_input: {action.tool_input}"
-                    )
-                else: # Default to the JSON format for the standard ReActPlanner
-                    assistant_response_content = json.dumps(
-                        {
-                            "thought": thought.text,
-                            "action": {
-                                "tool_name": action.tool_name,
-                                "tool_input": action.tool_input,
-                            },
-                        },
-                        indent=4
-                    )
-                
-                # Append the full, (correcly formatted) content to the history for this turn.
-                turn_messages.append(Message(role="assistant", content=assistant_response_content))
+                # Memory format is owned by the planner — the agent only hands
+                # the plan_result back to be serialized. This keeps SimpleAgent
+                # free of any knowledge about concrete planner subclasses.
+                turn_messages.append(
+                    self.planner.format_turn_for_memory(plan_result)
+                )
 
                 try:
                     # Use async execution if available (for MCP tools, etc.)
@@ -201,8 +185,26 @@ class SimpleAgent(BaseAgent):
                     else:
                         observation_output = self.tool_executor.execute(action.tool_name, action.tool_input)
                     logger.info(f"Observation: {observation_output}")
-                except Exception as e:
-                    observation_output = f"Error: {e}"
+                except ToolInvocationError as exc:
+                    # Executor already typed the failure. Use the carried
+                    # tool_name verbatim so downstream consumers can route
+                    # on it without parsing the observation string.
+                    observation_output = (
+                        f"Error in tool '{exc.tool_name}': {exc}"
+                    )
+                    logger.error(observation_output)
+                except Exception as exc:
+                    # Executor raised an untyped error. Wrap it so the
+                    # tool-failure channel is uniform regardless of which
+                    # executor implementation is plugged in.
+                    wrapped = ToolInvocationError(
+                        f"Tool '{action.tool_name}' raised: {exc}",
+                        tool_name=action.tool_name,
+                        raw_output=str(exc),
+                    )
+                    observation_output = (
+                        f"Error in tool '{wrapped.tool_name}': {wrapped}"
+                    )
                     logger.error(observation_output)
 
                 # This creates the 'Observation' message for the LLM to react to in the next step.
@@ -221,7 +223,12 @@ class SimpleAgent(BaseAgent):
                 # Clear the user request after the first turn.
                 current_request = ""
 
-            final_response = "Agent stopped after reaching max steps."
-            self.memory.add_message(Message(role="assistant", content=final_response))
-            return final_response
+            # Loop ended without a FinalAnswer. Raise so the caller can
+            # route on cause and inspect partial_history if desired.
+            exc = MaxStepsExceeded(
+                self.max_steps,
+                partial_history=await self.memory.aget_history(),
+            )
+            logger.warning(str(exc))
+            raise exc
 

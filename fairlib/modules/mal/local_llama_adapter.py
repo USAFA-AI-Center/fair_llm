@@ -13,6 +13,7 @@ import asyncio
 import json
 from typing import List, Dict, Any, Generator, AsyncGenerator, Optional
 
+from fairlib.core.errors import AdapterError
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import Message
 
@@ -71,28 +72,38 @@ class OllamaAdapter(AbstractChatModel):
     async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
         """
         Makes a single, asynchronous call to the Ollama chat endpoint.
+
+        Raises:
+            AdapterError: on connection failure or non-2xx response from
+                the Ollama server. The original exception is chained.
         """
         payload = self._prepare_payload(messages, stream=False, **kwargs)
-        
+
         try:
             response = await self.client.post(self.api_url, json=payload)
             response.raise_for_status()  # Raise exception for 4xx/5xx errors
-            
+
             response_data = response.json()
             assistant_message = response_data.get("message", {})
-            
+
             return Message(
                 role=assistant_message.get("role", "assistant"),
                 content=assistant_message.get("content", "").strip()
             )
         except httpx.ConnectError as e:
-            error_msg = f"Connection to Ollama server at {self.api_url} failed. Is Ollama running? Error: {e}"
-            print(error_msg)
-            return Message(role="assistant", content=error_msg)
+            raise AdapterError(
+                f"Connection to Ollama server at {self.api_url} failed. "
+                f"Is Ollama running? Error: {e}",
+                provider="ollama",
+                raw_output=str(e),
+            ) from e
         except httpx.HTTPStatusError as e:
-            error_msg = f"Ollama API returned an error: {e.response.status_code} {e.response.text}"
-            print(error_msg)
-            return Message(role="assistant", content=error_msg)
+            raise AdapterError(
+                f"Ollama API returned an error: "
+                f"{e.response.status_code} {e.response.text}",
+                provider="ollama",
+                raw_output=e.response.text,
+            ) from e
 
     def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
         """

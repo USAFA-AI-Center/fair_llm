@@ -10,6 +10,7 @@ import asyncio
 import json
 from unittest.mock import MagicMock, AsyncMock, patch
 
+from fairlib.core.errors import AdapterError
 from fairlib.core.message import Message
 
 
@@ -112,14 +113,16 @@ class TestAInvoke:
         assert result.role == "assistant"
         assert result.content == "Hello there!"
 
-    def test_ainvoke_connection_error(self):
+    def test_ainvoke_connection_error_raises_adapter_error(self):
         adapter, mocks = _make_adapter()
 
         import httpx
         mocks["client"].post = AsyncMock(side_effect=httpx.ConnectError("refused"))
 
-        result = asyncio.run(adapter.ainvoke([Message(role="user", content="hi")]))
-        assert "Connection" in result.content or "failed" in result.content
+        with pytest.raises(AdapterError) as ei:
+            asyncio.run(adapter.ainvoke([Message(role="user", content="hi")]))
+        assert ei.value.provider == "ollama"
+        assert "Connection" in str(ei.value) or "failed" in str(ei.value)
 
     def test_ainvoke_posts_to_correct_url(self):
         adapter, mocks = _make_adapter()

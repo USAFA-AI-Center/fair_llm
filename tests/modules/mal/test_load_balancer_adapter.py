@@ -10,6 +10,7 @@ import asyncio
 import requests as _real_requests
 from unittest.mock import MagicMock, patch, AsyncMock
 
+from fairlib.core.errors import AdapterError
 from fairlib.core.message import Message
 
 # We need to keep the patch active for the adapter's lifetime because
@@ -183,8 +184,10 @@ class TestInvoke:
         resp.status_code = 200
         mock_requests.post.return_value = resp
 
-        with pytest.raises(RuntimeError, match="No response choices"):
+        with pytest.raises(AdapterError) as ei:
             adapter.invoke([Message(role="user", content="hi")])
+        assert ei.value.provider == "load_balancer"
+        assert "no choices" in str(ei.value).lower()
 
     def test_invoke_posts_correct_payload(self, adapter_and_mocks):
         adapter, mock_requests = adapter_and_mocks

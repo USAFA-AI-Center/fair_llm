@@ -18,6 +18,7 @@ import asyncio
 import requests
 from typing import List, Dict, Any, Iterator, AsyncIterator, Optional
 
+from fairlib.core.errors import AdapterError
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import Message
 
@@ -240,26 +241,42 @@ class LoadBalancerAdapter(AbstractChatModel):
     def invoke(self, messages: List[Message], **kwargs) -> Message:
         """
         Synchronously send a chat request and get a response.
-        
+
         Args:
             messages: List of Message objects representing the conversation history
             **kwargs: Additional generation parameters (temperature, max_tokens, etc.)
-            
+
         Returns:
             A Message object containing the assistant's response
+
+        Raises:
+            AdapterError: on transport failure, retry exhaustion, or a
+                response with no choices. The original RuntimeError /
+                request exception is chained via __cause__.
         """
         api_messages = self._messages_to_api_format(messages)
-        
-        response = self._send_chat_request(api_messages, **kwargs)
-        
+
+        try:
+            response = self._send_chat_request(api_messages, **kwargs)
+        except RuntimeError as e:
+            raise AdapterError(
+                f"Load balancer request failed: {e}",
+                provider="load_balancer",
+                raw_output=str(e),
+            ) from e
+
         # Extract the assistant's reply from OpenAI-compatible response
         choices = response.get("choices", [])
         if not choices:
-            raise RuntimeError("No response choices returned from API")
-        
+            raise AdapterError(
+                "Load balancer returned a response with no choices.",
+                provider="load_balancer",
+                raw_output=str(response),
+            )
+
         assistant_message = choices[0].get("message", {})
         content = assistant_message.get("content", "")
-        
+
         return Message(role="assistant", content=content)
     
     async def ainvoke(self, messages: List[Message], **kwargs) -> Message:

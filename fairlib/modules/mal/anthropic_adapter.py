@@ -4,6 +4,7 @@ This module provides a robust, asynchronous-first adapter for interacting with
 Anthropic's Claude models, conforming to the AbstractChatModel interface.
 """
 import asyncio
+import logging
 import os
 from typing import List, Dict, Any, Iterator, AsyncIterator, Tuple, Optional
 
@@ -15,8 +16,11 @@ try:
 except ImportError:
     ANTHROPIC_INSTALLED = False
 
+from fairlib.core.errors import AdapterError
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import Message
+
+logger = logging.getLogger(__name__)
 
 class AnthropicAdapter(AbstractChatModel):
     """
@@ -87,6 +91,10 @@ class AnthropicAdapter(AbstractChatModel):
     async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
         """
         Asynchronously invokes the model to get a single response.
+
+        Raises:
+            AdapterError: when the Anthropic client raises an APIError.
+                The original exception is chained via __cause__.
         """
         self._check_context_window_usage(messages)
         system_prompt, anthropic_messages = self._prepare_messages(messages)
@@ -103,9 +111,11 @@ class AnthropicAdapter(AbstractChatModel):
             content = response.content[0].text
             return Message(role="assistant", content=content)
         except anthropic.APIError as e:
-            error_msg = f"An error occurred with the Anthropic API (ainvoke): {e}"
-            print(error_msg)
-            return Message(role="assistant", content=error_msg)
+            raise AdapterError(
+                f"Anthropic API error during ainvoke: {e}",
+                provider="anthropic",
+                raw_output=str(e),
+            ) from e
 
     def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
         """

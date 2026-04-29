@@ -3,6 +3,7 @@
 This module provides a robust, asynchronous-first adapter for interacting with
 OpenAI's chat completion models, conforming to the AbstractChatModel interface.
 """
+import logging
 import os
 from typing import List, Dict, Any, AsyncIterator, Iterator, Optional
 
@@ -14,8 +15,11 @@ try:
 except ImportError:
     OPENAI_INSTALLED = False
 
+from fairlib.core.errors import AdapterError
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import Message
+
+logger = logging.getLogger(__name__)
 
 class OpenAIAdapter(AbstractChatModel):
     """
@@ -82,6 +86,10 @@ class OpenAIAdapter(AbstractChatModel):
     def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
         """
         Synchronously invokes the model to get a single response.
+
+        Raises:
+            AdapterError: when the underlying OpenAI client raises. The
+                original exception is chained via __cause__ for debugging.
         """
         self._check_context_window_usage(messages)
         openai_messages = self._prepare_messages(messages)
@@ -99,19 +107,23 @@ class OpenAIAdapter(AbstractChatModel):
                 tool_calls=response_message.tool_calls
             )
         except Exception as e:
-            print(f"An error occurred with the OpenAI API (invoke): {e}")
-            return Message(role="assistant", content=f"Error: {e}")
+            raise AdapterError(
+                f"OpenAI API error during invoke: {e}",
+                provider="openai",
+                raw_output=str(e),
+            ) from e
 
     async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
         """
         Asynchronously invokes the model using a true async client.
+
+        Raises:
+            AdapterError: when the underlying OpenAI client raises. The
+                original exception is chained via __cause__ for debugging.
         """
         self._check_context_window_usage(messages)
-
-        # NOTE: Ensure we properly format conversation history (context),
-        #       ie.e, prompt for use with the openai API
         openai_messages = self._prepare_messages(messages)
-       
+
         try:
             response = await self.async_client.chat.completions.create(
                 model=self.model_name,
@@ -125,8 +137,11 @@ class OpenAIAdapter(AbstractChatModel):
                 tool_calls=response_message.tool_calls
             )
         except Exception as e:
-            print(f"An error occurred with the OpenAI API (ainvoke): {e}")
-            return Message(role="assistant", content=f"Error: {e}")
+            raise AdapterError(
+                f"OpenAI API error during ainvoke: {e}",
+                provider="openai",
+                raw_output=str(e),
+            ) from e
 
     def stream(self, messages: List[Message], **kwargs: Any) -> Iterator[Message]:
         """

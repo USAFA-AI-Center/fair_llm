@@ -9,6 +9,7 @@ import pytest
 import asyncio
 from unittest.mock import MagicMock, AsyncMock, patch
 
+from fairlib.core.errors import AdapterError
 from fairlib.core.message import Message
 
 
@@ -140,12 +141,14 @@ class TestInvoke:
         call_kwargs = mocks["sync_client"].chat.completions.create.call_args
         assert call_kwargs.kwargs["model"] == "gpt-3.5-turbo"
 
-    def test_invoke_on_error_returns_error_message(self):
+    def test_invoke_on_error_raises_adapter_error(self):
         adapter, mocks = _make_adapter()
         mocks["sync_client"].chat.completions.create.side_effect = Exception("API down")
 
-        result = adapter.invoke([Message(role="user", content="hi")])
-        assert "Error" in result.content
+        with pytest.raises(AdapterError) as ei:
+            adapter.invoke([Message(role="user", content="hi")])
+        assert ei.value.provider == "openai"
+        assert "API down" in str(ei.value)
 
     def test_invoke_forwards_kwargs(self):
         adapter, mocks = _make_adapter()
@@ -187,13 +190,15 @@ class TestAInvoke:
         result = asyncio.run(adapter.ainvoke([Message(role="user", content="hi")]))
         assert result.content == "async reply"
 
-    def test_ainvoke_on_error(self):
+    def test_ainvoke_on_error_raises_adapter_error(self):
         adapter, mocks = _make_adapter()
         mocks["async_client"].chat.completions.create = AsyncMock(
             side_effect=Exception("async fail"))
 
-        result = asyncio.run(adapter.ainvoke([Message(role="user", content="hi")]))
-        assert "Error" in result.content
+        with pytest.raises(AdapterError) as ei:
+            asyncio.run(adapter.ainvoke([Message(role="user", content="hi")]))
+        assert ei.value.provider == "openai"
+        assert "async fail" in str(ei.value)
 
 
 # TestStream

@@ -31,7 +31,8 @@ from typing import Union, List, Tuple
 
 # --- Core Framework Imports ---
 from fairlib.core.interfaces.llm import AbstractChatModel
-from fairlib.core.interfaces.planner import AbstractPlanner, PlannerParseError
+from fairlib.core.errors import PlannerParseError
+from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.tools import AbstractToolRegistry
 from fairlib.core.message import Message, Thought, Action, FinalAnswer
 
@@ -375,54 +376,87 @@ class ReActPlanner(AbstractPlanner):
         # 3. Parse the response.
         return self._parse_json_response(response_message.content)
 
+    def format_turn_for_memory(
+        self, step: Union[Tuple[Thought, Action], FinalAnswer]
+    ) -> Message:
+        """Serialize a plan step as the JSON shape this planner's parser accepts.
+
+        Mirrors the Example prompts in the default builder so the stored
+        history reinforces the format the model is expected to emit.
+        """
+        if isinstance(step, FinalAnswer):
+            payload = {
+                "thought": "(final answer)",
+                "action": {
+                    "tool_name": "final_answer",
+                    "tool_input": step.text,
+                },
+            }
+        else:
+            thought, action = step
+            payload = {
+                "thought": thought.text,
+                "action": {
+                    "tool_name": action.tool_name,
+                    "tool_input": action.tool_input,
+                },
+            }
+        return Message(role="assistant", content=json.dumps(payload, indent=4))
 
     def _parse_json_response(self, response_text: str) -> Union[FinalAnswer, Tuple[Thought, Action]]:
-            """
-            Parses the raw response from the LLM, with intelligent fallback for
-            conversational final answers.
-            """
-            try:
-                # --- Primary Path: Handle a perfect JSON response ---
-                from fairlib.utils.json_utils import safe_json_loads
-                response_data = safe_json_loads(response_text.strip())
-                thought_text = response_data.get("thought")
-                action_data = response_data.get("action")
+        """Parse the JSON response under the strict ReAct contract.
 
-                if not thought_text or not action_data:
-                    raise KeyError("The JSON response is missing 'thought' or 'action' keys.")
+        Expects a single JSON object with a top-level 'thought' string and
+        an 'action' object containing 'tool_name' and 'tool_input'. Any
+        deviation raises PlannerParseError so the agent's retry loop can
+        re-prompt the model rather than silently treating malformed output
+        as an answer.
 
-                tool_name = action_data.get("tool_name")
-                tool_input = action_data.get("tool_input")
+        Raises:
+            PlannerParseError: when the response is not valid JSON or is
+                missing required keys. The original response text is
+                preserved on the error's raw_output attribute.
+        """
+        try:
+            from fairlib.utils.json_utils import safe_json_loads
+            response_data = safe_json_loads(response_text.strip())
+            thought_text = response_data.get("thought")
+            action_data = response_data.get("action")
 
-                if not tool_name or tool_input is None:
-                    raise KeyError("The 'action' object is missing 'tool_name' or 'tool_input' keys.")
+            if not thought_text or not action_data:
+                raise KeyError("The JSON response is missing 'thought' or 'action' keys.")
 
-                thought = Thought(text=str(thought_text))
+            tool_name = action_data.get("tool_name")
+            tool_input = action_data.get("tool_input")
 
-                if tool_name == "final_answer":
-                    return FinalAnswer(text=str(tool_input))
+            if not tool_name or tool_input is None:
+                raise KeyError("The 'action' object is missing 'tool_name' or 'tool_input' keys.")
 
-                return thought, Action(tool_name=str(tool_name), tool_input=tool_input)
+            thought = Thought(text=str(thought_text))
 
-            except json.JSONDecodeError:
-                # --- Fallback Path: Handle a conversational final answer ---
-                # This is a common case where the LLM, especially after a successful
-                # tool use, responds with a plain sentence instead of the required JSON.
-                # We treat this as an implicit 'FinalAnswer'.
-                logger.info(
-                    "Response was not valid JSON. Assuming a conversational Final Answer. Response: '%s'",
-                    response_text
-                )
-                return FinalAnswer(text=response_text)
+            if tool_name == "final_answer":
+                return FinalAnswer(text=str(tool_input))
 
-            except (KeyError, TypeError) as e:
-                # --- Fallback Path for malformed but valid JSON ---
-                logger.warning(
-                    "Could not parse ReAct JSON due to missing keys '%s'. Treating as Final Answer. Response: '%s'",
-                    e,
-                    response_text
-                )
-                return FinalAnswer(text=response_text)
+            return thought, Action(tool_name=str(tool_name), tool_input=tool_input)
+
+        except json.JSONDecodeError as e:
+            logger.warning("ReActPlanner: LLM response was not valid JSON.")
+            raise PlannerParseError(
+                "ReActPlanner: LLM response was not valid JSON. The planner "
+                "contract requires a single JSON object with top-level "
+                "'thought' (string) and 'action' (object) keys.",
+                raw_output=response_text,
+            ) from e
+
+        except (KeyError, TypeError) as e:
+            logger.warning("ReActPlanner: LLM response was missing required keys.")
+            raise PlannerParseError(
+                "ReActPlanner: LLM response was valid JSON but missing "
+                "required keys. The planner contract requires top-level "
+                "'thought' and an 'action' object containing 'tool_name' "
+                "and 'tool_input'.",
+                raw_output=response_text,
+            ) from e
 
 
 class SimpleReActPlanner(AbstractPlanner):
@@ -530,98 +564,101 @@ class SimpleReActPlanner(AbstractPlanner):
 
         # 3. Parse the response.
         return self._parse_simplified_response(response_message.content)
-    
 
-    def _parse_simplified_response(self, 
+    def format_turn_for_memory(
+        self, step: Union[Tuple[Thought, Action], FinalAnswer]
+    ) -> Message:
+        """Serialize a plan step as the KV shape this planner's parser accepts.
+
+        Matches the Example prompts in the default builder so the stored
+        history reinforces the exact format the model is expected to emit.
+        The final_answer case uses the same scaffolding as intermediate
+        tool calls — otherwise a raw-prose assistant message at the end
+        of the session would teach the model to drop the format on the
+        next turn.
+        """
+        if isinstance(step, FinalAnswer):
+            return Message(
+                role="assistant",
+                content=(
+                    f"Thought: (final answer)\n"
+                    f"Action:\n"
+                    f"tool_name: final_answer\n"
+                    f"tool_input: {step.text}"
+                ),
+            )
+        thought, action = step
+        return Message(
+            role="assistant",
+            content=(
+                f"Thought: {thought.text}\n"
+                f"Action:\n"
+                f"tool_name: {action.tool_name}\n"
+                f"tool_input: {action.tool_input}"
+            ),
+        )
+
+    def _parse_simplified_response(self,
                                    response_text: str) -> Union[FinalAnswer, Tuple[Thought, Action]]:
+        """Parse the simplified key-value response under the strict contract.
+
+        Expects 'Thought:', 'Action:', 'tool_name:', and 'tool_input:' lines,
+        or a JSON object with 'thought' and 'action' keys as a secondary
+        accepted shape. Any deviation raises PlannerParseError so the agent
+        loop can re-prompt the model rather than silently treating malformed
+        output as an answer.
+
+        Raises:
+            PlannerParseError: when neither the key-value format nor the
+                JSON shape is parsable, or when a parsed action is missing
+                its tool_name. The original response text is preserved on
+                the error's raw_output attribute.
         """
-        Parses the simplified key-value format, specifically looking for the
-        first valid thought/action block to prevent runaway generation loops.
-        """
-        try:
-            # --- Change the final (.*) to ([^\n]*) ---
-            # This makes the tool_input non-greedy and forces it to stop at the
-            # end of the line, preventing it from consuming a hallucinated response.
-            pattern = r"Thought:(.*?)(?=Action:|$).*?Action:\s*tool_name:\s*(.*?)\s*tool_input:\s*([^\n]*)"
-            match = re.search(pattern, response_text, re.DOTALL | re.IGNORECASE)
+        # Non-greedy tool_input so it stops at end-of-line and does not
+        # consume hallucinated continuations.
+        pattern = r"Thought:(.*?)(?=Action:|$).*?Action:\s*tool_name:\s*(.*?)\s*tool_input:\s*([^\n]*)"
+        match = re.search(pattern, response_text, re.DOTALL | re.IGNORECASE)
 
-            if not match:
-                # Fallback for JSON or conversational responses
-                # (Existing fallback logic remains here...)
-                try:
-                    from fairlib.utils.json_utils import safe_json_loads
-                    response_data = safe_json_loads(response_text.strip())
-                    thought_text = response_data.get("thought")
-                    action_data = response_data.get("action")
-                    tool_name = action_data.get("tool_name")
-                    tool_input = action_data.get("tool_input")
-                    if not all([thought_text, action_data, tool_name, tool_input is not None]):
-                        raise ValueError("JSON response is missing required keys.")
-                except (json.JSONDecodeError, ValueError, AttributeError):
-                     raise ValueError("Response is not a valid KV block or a parsable JSON object.")
-            else:
-                thought_text, tool_name, tool_input = match.groups()
+        if match:
+            thought_text, tool_name, tool_input = match.groups()
+        else:
+            # Secondary accepted shape: JSON object.
+            try:
+                from fairlib.utils.json_utils import safe_json_loads
+                response_data = safe_json_loads(response_text.strip())
+                thought_text = response_data.get("thought")
+                action_data = response_data.get("action") or {}
+                tool_name = action_data.get("tool_name")
+                tool_input = action_data.get("tool_input")
+                if not all([thought_text, action_data, tool_name, tool_input is not None]):
+                    raise ValueError("JSON response is missing required keys.")
+            except (json.JSONDecodeError, ValueError, AttributeError) as e:
+                logger.warning(
+                    "SimpleReActPlanner: response did not match KV or JSON shape."
+                )
+                raise PlannerParseError(
+                    "SimpleReActPlanner: LLM response did not match the "
+                    "required key-value format and was not parsable as "
+                    "JSON. The planner contract requires 'Thought:', "
+                    "'Action:', 'tool_name:', and 'tool_input:' lines, or "
+                    "a JSON object with 'thought' and 'action' keys.",
+                    raw_output=response_text,
+                ) from e
 
-            # Process the extracted data
-            thought_text = thought_text.strip()
-            tool_name = tool_name.strip()
-            tool_input = tool_input.strip()
-            
-            if not tool_name: # tool_input can be empty for some tools
-                raise ValueError("Empty tool_name found in parsed action.")
-            
-            thought = Thought(text=thought_text)
-            
-            if tool_name.lower() == "final_answer":
-                return FinalAnswer(text=tool_input)
-            else:
-                return thought, Action(tool_name=tool_name, tool_input=tool_input)
-                
-        except PlannerParseError:
-            raise  # Empty/garbage response — let caller handle retry
-        except ValueError as e:
-            logger.warning(
-                "Could not parse simplified ReAct response due to '%s'. Treating as Final Answer. Response: '%s'",
-                e,
-                response_text
-            )
-            return FinalAnswer(text=self._sanitize_fallback(response_text))
+        thought_text = thought_text.strip()
+        tool_name = tool_name.strip()
+        tool_input = tool_input.strip()
 
-    @staticmethod
-    def _sanitize_fallback(response_text: str) -> str:
-        """Strip internal reasoning artifacts before returning a fallback FinalAnswer.
-
-        When parsing fails, the raw LLM output may contain Thought chains,
-        Action blocks, and tool names that should never reach the user.
-        """
-        text = response_text
-
-        # Strip everything from "Action:" onwards (internal reasoning)
-        action_match = re.search(r'(?:^|\n)\s*Action\s*:', text)
-        if action_match:
-            text = text[:action_match.start()].strip()
-
-        # Strip "Thought:" prefix
-        text = re.sub(r'^\s*\*?\s*Thought\s*\*?\s*:\s*', '', text, flags=re.IGNORECASE).strip()
-
-        # Strip raw JSON blocks that look like tool calls
-        text = re.sub(
-            r'\{[^{}]*"tool_name"[^{}]*\}',
-            '', text, flags=re.DOTALL,
-        ).strip()
-
-        # Strip "Final Answer:" prefix
-        text = re.sub(r'^\s*Final\s+Answer\s*:\s*', '', text, flags=re.IGNORECASE).strip()
-
-        # Strip framework protocol terms
-        text = re.sub(
-            r'\b(delegate|final_answer|tool_name|tool_input)\b',
-            '', text, flags=re.IGNORECASE,
-        ).strip()
-
-        if not text or len(text) < 10:
+        if not tool_name:
             raise PlannerParseError(
-                "LLM response contained no usable content after sanitization."
+                "SimpleReActPlanner: parsed action block was missing a "
+                "tool_name. Every Action must specify a non-empty "
+                "'tool_name'.",
+                raw_output=response_text,
             )
 
-        return text
+        thought = Thought(text=thought_text)
+
+        if tool_name.lower() == "final_answer":
+            return FinalAnswer(text=tool_input)
+        return thought, Action(tool_name=tool_name, tool_input=tool_input)

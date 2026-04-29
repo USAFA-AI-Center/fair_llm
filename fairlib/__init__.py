@@ -44,7 +44,13 @@ from typing import TYPE_CHECKING
 from fairlib.core.config import settings
 from fairlib.core.types import Document
 from fairlib.core.message import Message, Thought, Action, Observation, FinalAnswer
-from fairlib.core.interfaces.planner import PlannerParseError
+from fairlib.core.errors import (
+    FairlibError,
+    PlannerParseError,
+    AdapterError,
+    ToolInvocationError,
+    MaxStepsExceeded,
+)
 
 # --- Lazy Loading Configuration ---
 # This dictionary maps the string names of components to the module paths where
@@ -64,7 +70,6 @@ _LAZY_LOAD_MAP = {
     "FormatInstruction": "fairlib.core.prompts",
     "Example": "fairlib.core.prompts",
     "History": "fairlib.core.prompts",
-    "UserRequest": "fairlib.core.prompts",
     "AgentCapability": "fairlib.core.prompts",
 
     # Core Interfaces (for type hinting and custom implementations)
@@ -141,8 +146,11 @@ _LAZY_LOAD_MAP = {
     "MCPSettings": "fairlib.core.config_schemas",
 }
 
-# The public API exposed by this module. This list is used by features like
-# tab-completion in IDEs and to define what `from fairlib import *` imports.
+# The public API exposed by this module. Used by tab-completion, IDE
+# autocompletion, and `from fairlib import *`. Written as a literal list
+# (rather than computed from _LAZY_LOAD_MAP) because static analyzers
+# resolve names from __all__ and cannot statically expand a dict-keys
+# spread. Section ordering mirrors _LAZY_LOAD_MAP so drift is obvious.
 __all__ = [
     # Eagerly loaded components
     "settings",
@@ -152,9 +160,99 @@ __all__ = [
     "Action",
     "Observation",
     "FinalAnswer",
+    "FairlibError",
     "PlannerParseError",
-    # Lazily loaded components (all keys from the map)
-    *_LAZY_LOAD_MAP.keys(),
+    "AdapterError",
+    "ToolInvocationError",
+    "MaxStepsExceeded",
+
+    # Core Data Types
+    "FinalGrade",
+    "GradingCriterion",
+
+    # Prompt Engineering Infrastructure
+    "PromptBuilder",
+    "PromptItem",
+    "RoleDefinition",
+    "ToolInstruction",
+    "WorkerInstruction",
+    "FormatInstruction",
+    "Example",
+    "History",
+    "AgentCapability",
+
+    # Core Interfaces
+    "AbstractChatModel",
+    "AbstractPlanner",
+    "AbstractTool",
+    "AbstractToolRegistry",
+    "AbstractMemory",
+    "AbstractVectorStore",
+    "AbstractRetriever",
+    "AbstractEmbedder",
+    "AbstractPerception",
+    "AbstractSecurityManager",
+
+    # Agent Primitives & Orchestrators
+    "BaseAgent",
+    "SimpleAgent",
+    "HierarchicalAgentRunner",
+
+    # Planners
+    "ReActPlanner",
+    "SimpleReActPlanner",
+    "ManagerPlanner",
+
+    # Memory & RAG Components
+    "WorkingMemory",
+    "LongTermMemory",
+    "SummarizingMemory",
+    "ChromaDBVectorStore",
+    "InMemoryVectorStore",
+    "SentenceTransformerEmbedder",
+    "DummyEmbedder",
+    "SimpleRetriever",
+
+    # Model Adapters (MAL)
+    "OpenAIAdapter",
+    "AnthropicAdapter",
+    "OllamaAdapter",
+    "HuggingFaceAdapter",
+    "LoadBalancerAdapter",
+
+    # Tool Components
+    "ToolRegistry",
+    "ToolExecutor",
+
+    # Built-in Tools
+    "SafeCalculatorTool",
+    "AdvancedCalculusTool",
+    "WebSearcherTool",
+    "WeatherTool",
+    "GraphingTool",
+    "WebDataExtractor",
+
+    # Autograder Tools
+    "KnowledgeBaseQueryTool",
+    "GradeEssayFromRubricTool",
+    "GradeCodeFromRubricTool",
+    "CodeExecutionTool",
+
+    # Perception & Security
+    "TextParser",
+    "EchoPreprocessor",
+    "BasicSecurityManager",
+
+    # MCP (Model Context Protocol) Components
+    "MCPClient",
+    "MCPToolAdapter",
+    "MCPToolRegistry",
+    "MCPServer",
+    "CompositeToolRegistry",
+
+    # MCP Configuration Schemas
+    "MCPServerConfig",
+    "MCPSettings",
 ]
 
 
@@ -174,7 +272,7 @@ if TYPE_CHECKING:
     # Prompt Engineering
     from fairlib.core.prompts import (
         PromptBuilder, PromptItem, RoleDefinition, ToolInstruction,
-        WorkerInstruction, FormatInstruction, Example, History, UserRequest, AgentCapability
+        WorkerInstruction, FormatInstruction, Example, History, AgentCapability
     )
 
     # Core Interfaces
