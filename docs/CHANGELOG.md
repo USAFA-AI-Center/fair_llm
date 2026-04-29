@@ -5,6 +5,35 @@ All notable changes to `fair-llm` will be documented in this file.
 The format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.1] — 2026-04-29
+
+Follow-up to 0.3.0 from the `structured-planner-outputs` branch (PR #29).
+
+### Added
+
+- **Structured planner outputs.** Concrete planners now implement a new
+  abstract method on the planner contract that returns structured output
+  rather than free-form strings, making downstream parsing deterministic.
+- **Additional typed error classes** in `core/errors.py`, with
+  `SimpleAgent` catching and routing them through its existing event /
+  degraded-response surface.
+
+### Changed
+
+- **Planner output sanitization removed from fairlib.** Stripping
+  reasoning artefacts from LLM output is the implementor's
+  responsibility; fairlib no longer second-guesses the model. Consumers
+  that relied on this should sanitize at their boundary.
+- **`SimpleAgent` cleanup.** Two member variables that became dead with
+  the new error classes were removed. No public API change.
+- Demo refactor and adapter invocation naming cleanup.
+
+### Fixed
+
+- Missing `except` branches for new error types in agent / planner
+  conditional chains.
+- Lazy reference resolution and removal of a dead code reference.
+
 ## [0.3.0] — 2026-04-20
 
 First release after the `hugging_face_adapter_hotfix` branch merge.
