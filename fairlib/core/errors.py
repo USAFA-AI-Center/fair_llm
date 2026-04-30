@@ -9,12 +9,15 @@ kind of failure that occurred.
 Hierarchy:
 
     FairlibError
-        PlannerParseError   — planner could not extract usable content
-                              (also subclasses ValueError so legacy
-                              callers that catch ValueError still work)
-        AdapterError        — LLM adapter / provider failure
-        ToolInvocationError — tool executor raised during tool.use()
-        MaxStepsExceeded    — agent reached max_steps without a FinalAnswer
+        PlannerParseError       — planner could not extract usable content
+                                  (also subclasses ValueError so legacy
+                                  callers that catch ValueError still work)
+        AdapterError            — LLM adapter / provider failure
+        ToolInvocationError     — tool executor raised during tool.use()
+        MaxStepsExceeded        — agent reached max_steps without a FinalAnswer
+        InvalidAgentInputError  — caller handed an agent entry-point a
+                                  malformed input (e.g. wrong role on a
+                                  pre-built user Message)
 """
 
 from typing import List, Optional
@@ -25,6 +28,7 @@ __all__ = [
     "AdapterError",
     "ToolInvocationError",
     "MaxStepsExceeded",
+    "InvalidAgentInputError",
 ]
 
 
@@ -106,6 +110,20 @@ class ToolInvocationError(FairlibError):
         super().__init__(message)
         self.tool_name = tool_name
         self.raw_output = raw_output
+
+
+class InvalidAgentInputError(FairlibError, ValueError):
+    """Raised when an agent's public entry point receives a malformed input.
+
+    Inherits from both FairlibError (typed taxonomy) and ValueError (so
+    legacy callers that catch ValueError keep working — same precedent as
+    PlannerParseError).
+
+    Today this is raised by SimpleAgent.arun when a caller passes a
+    Message whose role is not "user". The agent's user-turn entry point
+    is contractually a user message; any other role indicates a caller
+    error that would otherwise corrupt memory silently.
+    """
 
 
 class MaxStepsExceeded(FairlibError):

@@ -15,10 +15,11 @@ reasoning to solve problems. This loop is commonly known as the ReAct
 """
 
 import logging
-from typing import List, Optional
+from typing import List, Optional, Union
 
 from fairlib.core.base_agent import BaseAgent
 from fairlib.core.errors import (
+    InvalidAgentInputError,
     MaxStepsExceeded,
     PlannerParseError,
     ToolInvocationError,
@@ -71,13 +72,24 @@ class SimpleAgent(BaseAgent):
         self.capability = capability
         self.role_description: str = "A helpful AI assistant."
 
-    async def arun(self, user_input: str) -> str:
+    async def arun(self, user_input: Union[str, Message]) -> str:
             """Run the agent's reasoning loop and return the final answer.
 
             Implements the ReAct cycle: plan, act, observe, repeat until the
             planner returns a FinalAnswer or max_steps is reached.
 
+            Args:
+                user_input: Either a plain string (the agent constructs a
+                    default user Message internally) or a pre-built Message
+                    with role="user". The Message form lets callers attach
+                    importance="pinned" or metadata to the user turn so
+                    those signals survive summarization per ADR-0001.
+
             Raises:
+                InvalidAgentInputError: when user_input is a Message whose
+                    role is not "user". The user-turn entry point is
+                    contractually a user message; rejecting other roles
+                    early prevents silent memory corruption.
                 PlannerParseError: when the planner fails to produce a
                     parsable response on two consecutive attempts. The
                     retry attempt with a corrective system message is
@@ -97,8 +109,20 @@ class SimpleAgent(BaseAgent):
             if self.stateless:
                 self.memory.clear()
 
-            turn_messages: List[Message] = [Message(role="user", content=user_input)]
-            current_request = user_input
+            if isinstance(user_input, Message):
+                if user_input.role != "user":
+                    raise InvalidAgentInputError(
+                        f"SimpleAgent.arun received a Message with role="
+                        f"{user_input.role!r}; the user-turn entry point "
+                        f"requires role='user'."
+                    )
+                user_msg = user_input
+                current_request = user_msg.content
+            else:
+                user_msg = Message(role="user", content=user_input)
+                current_request = user_input
+
+            turn_messages: List[Message] = [user_msg]
 
             _consecutive_parse_failures = 0
 

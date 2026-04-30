@@ -45,6 +45,23 @@ accumulate against `[Unreleased]` and migrate to `[0.3.2]` at arc close.
   message and `reason="adapter_failure_fallback"`. Consumers observe the
   failed compression through the typed event rather than inferring it.
 
+### Added — P1.1.1 Caller-controlled user-turn Message
+
+- **`SimpleAgent.arun(user_input: str | Message)`** — `arun` now accepts a
+  pre-built `Message` in addition to a plain string. When a `Message` is
+  passed, the agent uses it verbatim as the user turn instead of
+  constructing a default one, so callers can attach
+  `Message.importance="pinned"` or `Message.metadata` before the message
+  enters memory. Both fields then flow through `SummarizingMemory.aget_history()`
+  unchanged, making the caller's pinning intent the single source of truth.
+  Plain-string callers are unaffected; the previous behavior is the default
+  branch. `BaseAgent.arun`'s abstract signature widened to match.
+- **`InvalidAgentInputError(FairlibError, ValueError)`** in `core/errors.py`
+  — typed error raised when a caller hands an agent entry-point a malformed
+  input (today: a `Message` with `role != "user"` to `SimpleAgent.arun`).
+  Subclasses `ValueError` so legacy `except ValueError` callers keep working,
+  same precedent as `PlannerParseError`.
+
 ## [0.3.1] — 2026-04-29
 
 Follow-up to 0.3.0 from the `structured-planner-outputs` branch (PR #29).
