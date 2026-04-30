@@ -81,6 +81,22 @@ class Message:
     ensures that a new empty dict is created for each instance if not provided.
     """
 
+    importance: Literal["pinned", "normal"] = "normal"
+    """
+    Caller-controlled signal indicating whether this message must survive
+    summarization verbatim. Honored by SummarizingMemory, which excludes pinned
+    messages from the slice fed to the summarization LLM and reinserts them at
+    their original positions in the returned history. Ignored by WorkingMemory,
+    where simple FIFO trim is the design.
+
+    Pinning is an explicit "this matters" signal from the caller. The framework
+    does not police over-pinning; callers are responsible for keeping pinned
+    message count well below max_history_length. SummarizingMemory emits a
+    warning when pinned messages exceed 80 percent of max_history_length.
+
+    See ADR-0001 (docs/adr/0001-message-pinning-and-summarization-events.md).
+    """
+
     def to_dict(self) -> Dict[str, Any]:
         """
         Serializes the Message object into a dictionary.

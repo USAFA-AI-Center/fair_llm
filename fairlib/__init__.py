@@ -51,6 +51,7 @@ from fairlib.core.errors import (
     ToolInvocationError,
     MaxStepsExceeded,
 )
+from fairlib.core.events import MemorySummarizedEvent
 
 # --- Lazy Loading Configuration ---
 # This dictionary maps the string names of components to the module paths where
@@ -165,6 +166,7 @@ __all__ = [
     "AdapterError",
     "ToolInvocationError",
     "MaxStepsExceeded",
+    "MemorySummarizedEvent",
 
     # Core Data Types
     "FinalGrade",
