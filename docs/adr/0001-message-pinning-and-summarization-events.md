@@ -6,7 +6,7 @@
 | **Date** | 2026-04-29 |
 | **Branch** | `memory-pins_summarization-events` |
 | **Roadmap item** | P1.1 (the "biggest single win") |
-| **Author** | Austin (FAIR Lab) + Claude (Opus 4.7) |
+| **Author** | Austin (FAIR Lab) |
 
 ---
 
