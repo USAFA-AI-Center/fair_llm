@@ -2,9 +2,9 @@
 
 | | |
 |---|---|
-| **Status** | Accepted (2026-04-29) |
-| **Date** | 2026-04-29 |
-| **Branch** | `memory-pins_summarization-events` |
+| **Status** | Implemented (2026-05-05) |
+| **Date** | 2026-04-29 (accepted) / 2026-05-05 (implemented, shipped in v0.3.2) |
+| **Branch** | `memory-pins_summarization-events` (merging into `main` as v0.3.2) |
 | **Roadmap item** | P1.1 (the "biggest single win") |
 | **Author** | Austin (FAIR Lab) |
 
@@ -184,5 +184,5 @@ Each phase is test-first per `tdd-workflow`. No production code lands without a 
 ## Sign-off
 
 - [x] User approves this ADR (Status → Accepted) — 2026-04-29
-- [ ] Implementation begins (Phase A) — gated on baseline `/eval` completion
-- [ ] On merge: Status → Implemented
+- [x] Implementation complete (Phases A–G) — 2026-05-04. Branch `memory-pins_summarization-events` carries 3 commits (`d5e44b7` P1.1 core, `3fa2967` P1.1.1 `Message`-as-input, `ee5dc8c` design doc), 16 files changed, +1967/-58 LOC. All acceptance criteria met (see `tests/modules/memory/test_pinning_long_session.py` golden test).
+- [x] On merge: Status → Implemented (v0.3.2, 2026-05-05). Apples-to-apples eval (P1.1 vs aligned baseline, baseline-persona, 15-turn) reported in session notes; ship-with-tutor-tuning-deferred is a deliberate decoupling choice — see `~/fair_llm/docs/plans/p1-implementation-arc.md` §1 revision note.

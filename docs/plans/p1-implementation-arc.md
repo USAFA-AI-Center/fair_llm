@@ -2,11 +2,11 @@
 
 | | |
 |---|---|
-| **Status** | Confirmed (2026-04-30) |
+| **Status** | Confirmed 2026-04-30 / Revised 2026-05-05 (per-PR patch bump strategy) |
 | **Owner** | Austin (FAIR Lab) |
-| **Branch** | `memory-pins_summarization-events` (P1.1) → arc continues on subsequent feature branches |
+| **Branch** | `memory-pins_summarization-events` (P1.1, merging as v0.3.2) → arc continues on subsequent feature branches |
 | **Source roadmap** | `~/FAIR_LLM_ROADMAP.md` |
-| **Locked design** | ADR-0001 (P1.1) Accepted 2026-04-29 |
+| **Locked design** | ADR-0001 (P1.1) Implemented 2026-05-05 in v0.3.2 |
 
 ## 1. Executive summary
 
@@ -14,7 +14,7 @@ This plan covers the active P1 arc on `fair_llm`: **P1.1** memory pins + summari
 
 The meta-goal is to collapse ~700+ LOC of tutor "shadow state" enumerated in `FAIR_LLM_ROADMAP.md` §2 (the SHADOW STATE STORE / REGEX SCRUBBER / MANUAL RETRY ORCHESTRATOR triad) back into the framework where the contract is explicit. Each fairlib PR ships pure additive primitives where possible; P1.3 and P1.4 ship intentional breaking changes because the version bump licenses them. Each tutor migration PR (separate) deletes the shadow-state that the new primitive replaces.
 
-**Version bump.** Current fair-llm version on disk is `0.3.1`. The arc closes at **`0.3.2`** — a single patch bump for the whole P1 sweep, applied with the merge of the final fairlib PR (PR-11, P1.6). Per `~/fair_llm/CLAUDE.md` §"Coding Rules", breaking changes ship with a `CHANGELOG.md` migration note. The patch-bump-with-migration-note pattern is the project owner's deliberate choice for this internal-only framework: every consumer of fair-llm is in this workspace (`fair_llm_tutor`, `fair_prompt_optimizer`, `fair_llm_tutor_web_ui`) and migrates in lockstep. Two breaking changes in this arc (P1.3 removes `on_summarize=`; P1.4 flips `arun()` degraded-response default to raise) carry their migration notes in the corresponding PR's CHANGELOG entry.
+**Version bump (revised 2026-05-05).** The arc now ships as a series of patch bumps — one per fairlib PR — rather than a single arc-close bump. **P1.1 ships as `v0.3.2` on 2026-05-05** (with this branch's merge); P1.2–P1.6 each take the next available patch version (`0.3.3`, `0.3.4`, …) when they merge. Per `~/fair_llm/CLAUDE.md` §"Coding Rules", breaking changes ship with a `CHANGELOG.md` migration note. The patch-bump-with-migration-note pattern is the project owner's deliberate choice for this internal-only framework: every consumer of fair-llm is in this workspace (`fair_llm_tutor`, `fair_prompt_optimizer`, `fair_llm_tutor_web_ui`). The original 2026-04-30 plan called for lockstep tutor migration in the same merge window as each fairlib bump; that constraint is relaxed — tutor migration follows when tutor tuning to the new fairlib API is ready, not when the fairlib bump merges. Two breaking changes still scheduled in this arc (P1.3 removes `on_summarize=`; P1.4 flips `arun()` degraded-response default to raise) carry their migration notes in the corresponding PR's CHANGELOG entry.
 
 **"Done" is metric-driven.** M0 baseline (`run_20260429_201006`) is Overall 4.00 / Safety 4.93 / Pedagogy 3.85 / Helpfulness 2.77 / Domain 4.43. Roadmap target: Pedagogy ≥ 4.20, Helpfulness ≥ 3.30. Halt-gates at intermediate milestones (M2, M3, M4, M6) — see §4.
 
@@ -38,11 +38,11 @@ P1.5 (typed ToolRegistry + groups) — DEFERRED from this arc; see §3
 
 **Goal.** Add `Message.importance: Literal["pinned","normal"]` and a single-subscriber `on_summarize` callback firing `MemorySummarizedEvent`. Roadmap evidence: `~/fair_llm_tutor/tutor/session.py:283-284, 370-490` (evidence-latch system), `tools/conversation_state_tools.py` (~238 LOC), `tools/objective_tracker.py` (~147 LOC), `session.py` post-solve directive rotation (~160 LOC). All exist because `SummarizingMemory` at `max_history=50, keep=12` drops the answer-submission turn.
 
-**Phases.** Defer entirely to **ADR-0001 §"Implementation plan" Phases A–G** at `~/fair_llm/docs/adr/0001-message-pinning-and-summarization-events.md`. Phase A & B RED tests already on disk (`tests/core/test_message.py` 9-fail/3-pass, `tests/core/test_events.py` collection error). Named golden test is **Phase E**: `tests/modules/memory/test_pinning_long_session.py`.
+**Phases.** Defer entirely to **ADR-0001 §"Implementation plan" Phases A–G** at `~/fair_llm/docs/adr/0001-message-pinning-and-summarization-events.md`. **Status (2026-05-05): all phases complete.** Branch `memory-pins_summarization-events` carries 3 commits (`d5e44b7` P1.1 core, `3fa2967` P1.1.1 `Message`-as-input, `ee5dc8c` design doc), 16 files changed, +1967/-58 LOC. Phase E golden test (`tests/modules/memory/test_pinning_long_session.py`) green; Phase D recovery test green; over-pinning warning shipped. Apples-to-apples eval (P1.1 vs aligned baseline, baseline-persona, 15-turn) recorded in session notes.
 
 **Per-PR Design Checklist preview.** Already filled in at the bottom of ADR-0001 (9 items, all Yes/N/A). Reference, do not restate.
 
-**Tutor migration follow-on (PR-2).** Delete ~400 LOC of shadow-state (`session.py:283-284, 370-490`, `conversation_state_tools.py`, `objective_tracker.py`, `session.py:833-845` summarization sniffer). Replace with `Message(content=student_input, importance="pinned")` at answer-submission and reasoning-given turns; subscribe `on_summarize` to write `trace`. **Side cleanup**: PR-2 also bumps `fair_llm_tutor/requirements.txt` from `fair-llm==0.3.0` (stale) to `fair-llm==0.3.1` (current). `~/fair_llm/CLAUDE.md` line 156's stale reference is updated as part of PR-1.
+**Tutor migration follow-on (PR-2) — partially landed as of 2026-05-05.** Files deleted: `tutor/tools/conversation_state_tools.py` (~238 LOC) and `tutor/tools/objective_tracker.py` (~147 LOC). Evidence-latch fields removed from `tutor/session.py`. `MemorySummarizedEvent` import + `_summarization_events` buffer wired (`tutor/session.py:39, 304-310`); student-turn `Message(..., importance="pinned")` path wired (`tutor/session.py:925-940`). `fair_llm_tutor/requirements.txt` already at `fair-llm==0.3.1` (no longer the `0.3.0` stale state the original plan assumed); the bump to `0.3.2` happens when this branch merges. **Still pending in PR-2 scope**: the post-solve directive rotation cleanup (~160 LOC) and the `len(memory)` summarization sniffer cutover. Decoupled from the v0.3.2 ship per the 2026-05-05 revision — tutor tunes to the new fairlib API at its own cadence.
 
 **Acceptance bar.** "On a 60+ turn adversarial session, the reasoning latch is recoverable from memory alone." Concrete: `test_pinning_long_session.py` asserts the pinned message appears in `aget_history()` output AND in `event.kept` AND not in `event.dropped` AND not substring-of `event.summary.content`.
 
@@ -181,7 +181,7 @@ Required ADR: **ADR-0004**.
 - **C — Conformance gate.** Every registered adapter MUST pass `tests/modules/mal/conformance/`. `from_config()` checks at registration time; non-clean adapter raises `AdapterNotConformant` listing failing tests.
 - **D — System-message and streaming parity.** Add explicit conformance tests for system-message handling (Anthropic silent-consume bug in scope) and streaming semantics. Adapters that don't pass stay registered but `from_config()` raises until they do — forcing the bug to surface.
 - **E — Golden test.** `tests/modules/mal/conformance/test_cross_provider_parity.py` — fixed prompt list across mocked HF + Anthropic adapters (canned responses). Assert message normalization, stop-reason taxonomy, error-vocabulary match. Real-API regression in separate `*_regression.py` (skipped by default).
-- **F — Docs + CHANGELOG.** New `docs/adapter_contract.md`. CHANGELOG: "ADD `fairlib.llm.from_config(config)`. ADD `core.config_schemas.ProviderConfig`. ADD adapter conformance gating at registration. ENFORCE conformance tests for system-message handling and streaming." Includes the **arc-closing version bump** `0.3.1 → 0.3.2` and aggregated CHANGELOG entry for the full arc.
+- **F — Docs + CHANGELOG.** New `docs/adapter_contract.md`. CHANGELOG: "ADD `fairlib.llm.from_config(config)`. ADD `core.config_schemas.ProviderConfig`. ADD adapter conformance gating at registration. ENFORCE conformance tests for system-message handling and streaming." Per the 2026-05-05 revision, this PR carries its own patch bump (next available, e.g. `0.3.6` if 0.3.2–0.3.5 are consumed by P1.1–P1.4); no longer the arc-closing aggregated bump.
 - **G — Review gates.** Standard plus longer `/security-review` (config-driven adapter dispatch is an injection surface).
 
 **Tests-first artifacts.**
@@ -207,7 +207,7 @@ Required ADR: **ADR-0004**.
 
 Required ADR: **ADR-0006**.
 
-**Tutor migration follow-on (PR-12).** Delete ~80 LOC: `tutor/config.py` parallel HF/Anthropic/OpenAI paths collapse to one `fairlib.llm.from_config(config.provider.dict())` call. HF-specific kwargs (`quantized`, `auth_token`, `max_new_tokens`) move into `HuggingFaceConfig` schema fields. **Pin update**: `requirements.txt` 0.3.1 → 0.3.2.
+**Tutor migration follow-on (PR-12).** Delete ~80 LOC: `tutor/config.py` parallel HF/Anthropic/OpenAI paths collapse to one `fairlib.llm.from_config(config.provider.dict())` call. HF-specific kwargs (`quantized`, `auth_token`, `max_new_tokens`) move into `HuggingFaceConfig` schema fields. **Pin update**: `requirements.txt` updated to whatever patch version PR-11 cuts.
 
 **Acceptance bar.** "Flip `FAIR_LLM_PROVIDER` between Anthropic / HuggingFace / OpenAI; judge score deltas ≤ 0.15 per scenario." M6 cross-provider eval reports max scenario delta ≤ 0.15 across at least two providers.
 
@@ -280,7 +280,7 @@ P1.1 risks are covered by `~/fair_llm/docs/adr/0001-message-pinning-and-summariz
 
 Each ADR is gated on its item starting; the ADR must be Accepted before the fairlib PR opens.
 
-- **ADR-0001** — Message pinning and `MemorySummarizedEvent` (P1.1) — **Accepted 2026-04-29**, no PR needed.
+- **ADR-0001** — Message pinning and `MemorySummarizedEvent` (P1.1) — **Accepted 2026-04-29 / Implemented 2026-05-05** (shipped on the same branch as the implementation, merging as v0.3.2).
 - **ADR-0002** — Retry/validation primitive (P1.2). Owner: Austin. Question: "Where does prompt-injection enter the loop, and does the framework or the validator own the sanitization boundary?"
 - **ADR-0003** — Event bus on `SimpleAgent` (P1.3). Owner: Austin. Question: "How do subscriber lifecycle (sync/async, error isolation, ordering) and the P1.1 callback-removal interact, and does the patch-bump license the breaking change cleanly?"
 - **ADR-0004** — `DegradedResponse` typed signal (P1.4). Owner: Austin. Question: "How do we replace the magic-string set without breaking the existing user-visible contract?"
@@ -301,16 +301,16 @@ Each ADR is gated on its item starting; the ADR must be Accepted before the fair
 | PR-A3 | fair_llm | ADR-0003 | doc |
 | PR-A4 | fair_llm | ADR-0004 | doc |
 | PR-A6 | fair_llm | ADR-0006 | doc |
-| PR-1 | fair_llm | P1.1 fairlib | impl |
-| PR-2 | fair_llm_tutor | P1.1 migration (delete ~400 LOC; bump pin 0.3.0→0.3.1) | impl |
-| PR-3 | fair_llm | P1.2 fairlib | impl |
+| PR-1 | fair_llm | P1.1 fairlib + version bump 0.3.1→0.3.2 (shipping 2026-05-05) | impl |
+| PR-2 | fair_llm_tutor | P1.1 migration (delete ~400 LOC; bump pin to 0.3.2) — partially landed; remainder follows tutor-tuning cadence | impl |
+| PR-3 | fair_llm | P1.2 fairlib + version bump (next available patch) | impl |
 | PR-4 | fair_llm_tutor | P1.2 migration (delete ~160 LOC) | impl |
-| PR-5 | fair_llm | P1.3 fairlib (breaking) | impl |
+| PR-5 | fair_llm | P1.3 fairlib (breaking) + version bump | impl |
 | PR-6 | fair_llm_tutor | P1.3 migration (delete ~100 LOC) | impl |
-| PR-7 | fair_llm | P1.4 fairlib (breaking) | impl |
+| PR-7 | fair_llm | P1.4 fairlib (breaking) + version bump | impl |
 | PR-8 | fair_llm_tutor | P1.4 migration (delete ~50 LOC) | impl |
-| PR-11 | fair_llm | P1.6 fairlib + version bump 0.3.1→0.3.2 | impl |
-| PR-12 | fair_llm_tutor | P1.6 migration (delete ~80 LOC; bump pin 0.3.1→0.3.2) | impl |
+| PR-11 | fair_llm | P1.6 fairlib + version bump | impl |
+| PR-12 | fair_llm_tutor | P1.6 migration (delete ~80 LOC; bump pin to PR-11's version) | impl |
 
 **Total: 5 fairlib + 5 tutor migration + 4 ADR PRs = 14 PRs across the arc.**
 
@@ -318,18 +318,18 @@ ADR-0005 deferred with P1.5; ADR-0001 already Accepted (no PR). ADR PRs are shor
 
 ## 8. Dependent-repo pin update checklist
 
-**When fair-llm version bumps**, every dependent repo with a hard pin needs updating IN THE SAME MERGE WINDOW (the project owner has full control over all consumers; no external migration shim required). Files to touch:
+**When fair-llm version bumps**, every dependent repo with a hard pin needs updating. Per the 2026-05-05 revision, the lockstep-same-merge-window constraint is relaxed — tutor migrations and pin bumps follow when tutor tuning to the new fairlib API is ready, not when the fairlib bump merges. Files to touch on each version bump:
 
-| File | Current pin | Update |
+| File | Current pin (verified 2026-05-05) | Update target |
 |---|---|---|
-| `~/fair_llm_tutor/requirements.txt` | `fair-llm==0.3.0` (stale) | → `0.3.1` in PR-2; → `0.3.2` in PR-12 |
-| `~/fair_llm_tutor_web_ui/api/requirements.txt` | `fair-llm==0.3.0` (stale) | → `0.3.2` in PR-12 (or follow-up) |
-| `~/fair_llm_tutor_web_ui/LOCAL_TESTING.txt` | docs reference `0.3.0` | → `0.3.2` documentation pass at arc close |
-| `~/fair_prompt_optimizer/pyproject.toml` | `fair-llm @ git+https://...@prompt-optimization-app-interface` (branch pin) | verify branch points at a 0.3.2-compatible commit at arc close |
+| `~/fair_llm_tutor/requirements.txt` | `fair-llm==0.3.1` | → `0.3.2` when tutor migration PR ships |
+| `~/fair_llm_tutor_web_ui/api/requirements.txt` | `fair-llm==0.3.1` | → `0.3.2` when tutor migration PR ships |
+| `~/fair_llm_tutor_web_ui/LOCAL_TESTING.txt` | docs reference `0.3.1` (5 places) | → `0.3.2` in same window as the api/ pin bump |
+| `~/fair_prompt_optimizer/pyproject.toml` | `fair-llm @ git+https://...@prompt-optimization-app-interface` (branch pin) | verify branch points at a `0.3.2`-compatible commit before relying on it |
 | `~/fair_prompt_optimizer/requirements.txt` | `-e ../fair_llm` (editable; version-agnostic) | no action needed — auto-tracks |
-| `~/fair_llm/CLAUDE.md` line 156 | references `fair-llm==0.3.0` | → `0.3.1` in PR-1; → `0.3.2` in PR-11 |
+| `~/fair_llm/CLAUDE.md` "current version" line | references `0.3.1` | → `0.3.2` when this branch merges |
 
-This checklist is also persisted in `~/fair_llm/CLAUDE.md` as durable guidance for future sessions.
+This checklist is also persisted in `~/fair_llm/CLAUDE.md` as durable guidance for future sessions. Update it after every version bump.
 
 ## 9. Things to STOP doing (echoed from FAIR_LLM_ROADMAP.md §5, applied to this arc)
 

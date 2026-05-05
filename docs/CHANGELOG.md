@@ -7,9 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-P1 implementation arc per `~/fair_llm/docs/plans/p1-implementation-arc.md`. The
-entire arc closes at version 0.3.2 (single patch bump). Entries below
-accumulate against `[Unreleased]` and migrate to `[0.3.2]` at arc close.
+No unreleased changes. P1.2–P1.6 from the implementation arc
+(`~/fair_llm/docs/plans/p1-implementation-arc.md`) will accumulate here as
+each item is implemented; each ships as its own patch bump rather than as a
+bundled arc-close release. The original "single arc-close bump at 0.3.2"
+plan was revised on 2026-05-05 to decouple framework patch bumps from tutor
+migration timing.
+
+## [0.3.2] — 2026-05-05
+
+P1.1 of the implementation arc. Tutor-side migration off the deleted shadow
+state (evidence latches, `ConversationStateTool`, `ObjectiveTracker`,
+`len(memory)` summarization sniffer) lands in a follow-on PR on
+`fair_llm_tutor`.
 
 ### Added — P1.1 Memory pinning + summarization events
 
