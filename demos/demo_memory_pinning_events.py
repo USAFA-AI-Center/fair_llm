@@ -1,11 +1,6 @@
 """
-Demo: pinned messages, MemorySummarizedEvent, and Message-as-input.
-
-This script exercises every public surface added in v0.3.2 (P1.1) in a single
-runnable narrative. Output is intentionally chatty so a reviewer can scan
-stdout and watch the contract honored end-to-end.
-
-The new surfaces, all imported from the top-level fairlib namespace:
+This script exercises every public surface added in v0.3.2. The new surfaces, 
+all imported from the top-level fairlib namespace:
 
   Message(importance="pinned")
       Caller-controlled signal that this message must survive summarization
@@ -35,17 +30,7 @@ The new surfaces, all imported from the top-level fairlib namespace:
       context-window budget; the framework does not silently drop pinned
       messages.
 
-See ADR-0001 (docs/adr/0001-message-pinning-and-summarization-events.md)
-for the design rationale.
-
-To run:
-
-    cd ~/fair_llm && source .venv/bin/activate
-    python -m demos.demo_memory_pinning_events
-
-The demo defaults to HuggingFaceAdapter("qwen25-14b"). Swap the adapter
-line in main() to use OpenAIAdapter, AnthropicAdapter, or OllamaAdapter.
-The pinning and event contract is provider-agnostic.
+The demo defaults to HuggingFaceAdapter("qwen25-14b")
 """
 
 import asyncio
@@ -81,15 +66,9 @@ def _format_event(evt: MemorySummarizedEvent) -> str:
         f"  summary  = {summary_preview!r}"
     )
 
-
+# TODO:: update to use permanent event bus class when implemented
 class EventRecorder:
-    """Captures MemorySummarizedEvent payloads for end-of-stage inspection.
-
-    The on_summarize hook is single-subscriber per ADR-0001; this object is
-    the subscriber the demo registers. Storing events in a list rather than
-    printing them inline keeps the per-stage output ordered.
-    """
-
+    """Demo class, track events"""
     def __init__(self) -> None:
         self.events: List[MemorySummarizedEvent] = []
 
@@ -102,12 +81,9 @@ class EventRecorder:
             f"dropped={len(evt.dropped)} kept={len(evt.kept)}"
         )
 
-
+# TODO:: update to use permanent event bus class when implemented
 class _CapturingHandler(logging.Handler):
-    """Captures records so the demo can print the over-pinning warning text
-    inline rather than relying on the global root logger configuration.
-    """
-
+    """demo class, pretty prints"""
     def __init__(self) -> None:
         super().__init__(level=logging.WARNING)
         self.records: List[logging.LogRecord] = []
@@ -147,9 +123,6 @@ async def stage_one_direct_memory(llm) -> None:
         importance="pinned",
     )
 
-    # Twelve messages. The first message is a non-pinned greeting so the
-    # pinned constraints sit at indices 2 and 4 inside the summarizable
-    # middle, not at the first-anchor position 0.
     transcript: List[Message] = [
         Message(role="user",      content="Hi! Help me plan a 3-stop weekend trip."),
         Message(role="assistant", content="Of course. What constraints should I respect?"),
@@ -197,7 +170,7 @@ async def stage_one_direct_memory(llm) -> None:
 
 async def stage_two_message_as_input(llm) -> None:
     """Drives SimpleAgent.arun with a Message argument so the new
-    Message-as-input signature (commit 3fa2967) is exercised.
+    Message-as-input signature is exercised.
 
     Turn 1 is a plain string so the pinned constraint at turn 2 ends up at
     a non-zero history index and pinning, not first-anchor preservation, is
@@ -320,9 +293,6 @@ async def main() -> None:
         format="%(levelname)s %(name)s: %(message)s",
     )
 
-    # Provider selection. Pinning and MemorySummarizedEvent are
-    # provider-agnostic per design principle 1; swap this line for any
-    # adapter that implements AbstractChatModel.
     llm = HuggingFaceAdapter("qwen25-14b")
 
     await stage_one_direct_memory(llm)
