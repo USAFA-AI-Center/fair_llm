@@ -1,4 +1,4 @@
-# Tests for SimpleAgent.arun accepting a pre-built Message (P1.1.1).
+# Tests for SimpleAgent.arun accepting a pre-built Message.
 #
 # A caller that wants to attach Message.importance="pinned" or
 # Message.metadata to the user turn must be able to construct the Message

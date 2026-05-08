@@ -1,9 +1,9 @@
 # fairlib.modules.memory/summarization.py
 """
 Memory implementation that compresses long conversations via LLM summarization
-to manage the context window. Honors the Message.importance="pinned" signal
-introduced by ADR-0001 — pinned messages survive summarization verbatim and
-are reinserted into the returned history at their original relative positions.
+to manage the context window. Honors the Message.importance="pinned" signal where
+pinned messages survive summarization verbatim and are reinserted into the returned 
+history at their original relative positions.
 
 Consumers receive a typed MemorySummarizedEvent payload through the optional
 on_summarize callback. The callback is single-subscriber and synchronous;
@@ -15,8 +15,6 @@ The framework emits a one-time edge-triggered warning when the pinned message
 count reaches 80 percent of max_history_length. Caller still owns the
 context-budget responsibility; the framework does not silently drop pinned
 messages even when over-pinning would defeat compression.
-
-See ADR-0001 (docs/adr/0001-message-pinning-and-summarization-events.md).
 """
 import logging
 from typing import Callable, List, Optional
@@ -29,8 +27,8 @@ from fairlib.core.message import Message
 
 _logger = logging.getLogger(__name__)
 
+# TODO:: persist to a config file. Downstream users should be able to tune
 _PINNING_WARNING_FRACTION = 0.8
-
 
 class SummarizingMemory(AbstractMemory):
     """
@@ -98,9 +96,7 @@ class SummarizingMemory(AbstractMemory):
         is_over = pinned_count >= threshold
         if is_over and not self._pinning_warning_active:
             _logger.warning(
-                "Pinned message count (%d) reached 80%% of max_history_length (%d). "
-                "Over-pinning defeats summarization; caller is responsible for "
-                "keeping pinned count well below the limit. See ADR-0001.",
+                "Pinned message count (%d) reached 80%% of max_history_length (%d). ",
                 pinned_count,
                 self.max_history_length,
             )
@@ -166,11 +162,8 @@ class SummarizingMemory(AbstractMemory):
         summarizable = [m for m in middle if m.importance != "pinned"]
 
         if not summarizable:
-            # All messages in the summarizable slice are pinned. Per ADR-0001,
-            # the framework does not silently drop pinned messages even when
-            # over-pinning defeats compression. The 80 percent warning has
-            # already surfaced this case at add time. Return verbatim history;
-            # do not fire the summarization event because no summarization
+            # All messages in the summarizable slice are pinned. 
+            # Return verbatim history; do not fire the summarization event because no summarization
             # actually occurred.
             return self.history
 

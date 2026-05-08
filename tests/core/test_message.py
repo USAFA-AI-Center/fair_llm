@@ -1,5 +1,4 @@
-"""Tests for fairlib.core.message.Message — focused on the importance field
-introduced by ADR-0001 (memory pinning + summarization events, P1.1).
+"""Tests for fairlib.core.message.Message — focused on the importance field.
 
 Existing Message construction patterns must continue to work unchanged; the
 importance field is purely additive with a sensible default.

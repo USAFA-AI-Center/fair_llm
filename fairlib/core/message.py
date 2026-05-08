@@ -93,8 +93,6 @@ class Message:
     does not police over-pinning; callers are responsible for keeping pinned
     message count well below max_history_length. SummarizingMemory emits a
     warning when pinned messages exceed 80 percent of max_history_length.
-
-    See ADR-0001 (docs/adr/0001-message-pinning-and-summarization-events.md).
     """
 
     def to_dict(self) -> Dict[str, Any]:

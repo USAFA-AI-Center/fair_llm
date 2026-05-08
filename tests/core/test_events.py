@@ -1,10 +1,8 @@
-"""Tests for fairlib.core.events — the typed event payloads introduced by
-ADR-0001 (memory pinning + summarization events, P1.1).
+"""Tests for fairlib.core.events — the typed event payloads.
 
 The MemorySummarizedEvent dataclass is the canonical observability hook for
 SummarizingMemory. The full event-bus on SimpleAgent (P1.3) will route this
-same payload through a generic subscription API; for P1.1 it is consumed
-through SummarizingMemory's on_summarize callback.
+same payload through a generic subscription API.
 """
 
 import dataclasses

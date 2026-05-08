@@ -1,16 +1,9 @@
 """
 Golden test for Memory pinning in a 60-turn adversarial-tutor session.
 
-This is the named acceptance bar from ADR-0001 (P1.1, the "biggest single win"
-from FAIR_LLM_ROADMAP.md): the student's answer-submission turn must remain
+This is the named acceptance bar: the student's answer-submission turn must remain
 reachable from memory.get_history() after summarization, without any
-evidence-detector-style inference. The fixture mirrors the canonical numbers
-in the ADR (history=60, max_history_length=50, messages_to_keep_at_end=12).
-
-If this test is green, the tutor can delete its evidence-latch shadow state
-and pin the answer-submission message directly.
-
-See ADR-0001 §"Acceptance criteria" items 1, 2, 5.
+evidence-detector-style inference.
 """
 
 import pytest

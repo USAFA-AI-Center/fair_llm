@@ -167,14 +167,9 @@ async def test_aget_history_second_call_does_not_resummarize_if_within_limit():
     assert fake_llm.calls == calls_after_first  # no new calls
 
 
-# =====================================================================
-# Phase C tests — Memory pinning + MemorySummarizedEvent (P1.1)
-#
-# Implementing ADR-0001 §"Implementation plan" steps C1 through C7.
-# All tests below pin the contract for SummarizingMemory's pinning support
-# and the on_summarize callback hook. Phase D (recovery) tests live in the
-# next class.
-# =====================================================================
+# =================================================================
+# Phase C tests — Memory pinning + MemorySummarizedEvent 
+# =================================================================
 
 
 class _RaisingLLM:
