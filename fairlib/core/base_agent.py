@@ -1,12 +1,14 @@
-# fairlib.core.base_agent.py
-
-from abc import ABC, abstractmethod
-
 """
 This module defines the abstract base class for all agents in the FAIR-LLM
 framework. It establishes the fundamental contract that all concrete agent
 implementations must follow.
 """
+
+from abc import ABC, abstractmethod
+from typing import Union
+
+from fairlib.core.message import Message
+
 
 class BaseAgent(ABC):
     """
@@ -28,7 +30,7 @@ class BaseAgent(ABC):
     role_description: str = "An AI agent."
 
     @abstractmethod
-    async def arun(self, user_input: str) -> str:
+    async def arun(self, user_input: Union[str, Message]) -> str:
         """
         The primary asynchronous entry point for running the agent's logic.
 
@@ -36,8 +38,13 @@ class BaseAgent(ABC):
         contain the agent's fairlib.core.reasoning and action loop.
 
         Args:
-            user_input: The initial prompt or query from the user that kicks
-                        off the agent's task.
+            user_input: Either a plain string (the simple case — the agent
+                        constructs a default user Message internally) or a
+                        pre-built Message with role="user". Passing a Message
+                        lets the caller attach Message.importance="pinned" or
+                        Message.metadata to the user turn before it enters
+                        memory; both fields then survive summarization in
+                        SummarizingMemory.
 
         Returns:
             A string containing the final response from the agent after it has

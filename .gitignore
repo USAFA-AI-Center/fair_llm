@@ -9,6 +9,7 @@ __pycache__/
 # Claude
 .claude
 CLAUDE.md
+FUTURE_IDEAS.txt
 
 # Chart generation artifacts (written by fairlib/utils/chart_utils.py)
 /chart_script.py

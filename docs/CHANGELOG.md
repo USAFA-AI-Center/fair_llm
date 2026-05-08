@@ -5,6 +5,64 @@ All notable changes to `fair-llm` will be documented in this file.
 The format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.2] — 2026-05-05
+
+P1.1 of the implementation arc. Tutor-side migration off the deleted shadow
+state (evidence latches, `ConversationStateTool`, `ObjectiveTracker`,
+`len(memory)` summarization sniffer) lands in a follow-on PR on
+`fair_llm_tutor`.
+
+### Added — P1.1 Memory pinning + summarization events
+
+- **`Message.importance: Literal["pinned", "normal"]`** field on
+  `fairlib.core.message.Message`, defaulting to `"normal"`. Pinned messages
+  signal to memory implementations that the message must survive
+  summarization verbatim. Honored by `SummarizingMemory`; ignored by
+  `WorkingMemory` (where simple FIFO trim is the design). Caller-controlled,
+  identity-free, serializable.
+- **`MemorySummarizedEvent`** in new `fairlib.core.events` module — frozen
+  dataclass with `dropped`, `kept`, `summary`, and `reason` fields. Exported
+  at the top level: `from fairlib import MemorySummarizedEvent`. The canonical
+  observability hook for summarization events; P1.3 will route this same
+  payload through a generic event bus on `SimpleAgent`.
+- **`SummarizingMemory(on_summarize=...)` constructor kwarg** — optional
+  single-subscriber callback fired exactly once per summarization with a
+  `MemorySummarizedEvent` payload. Synchronous callback by design; consumers
+  that need async work should spawn their own task. Subscriber exceptions are
+  caught and logged so a misbehaving consumer cannot break the agent loop.
+- **Pinning support in `SummarizingMemory.aget_history()`** — pinned messages
+  are excluded from the LLM summarization input and reinserted in their
+  original relative order between the kept-first anchor and the new summary
+  message. The framework never silently drops pinned messages; if the entire
+  summarizable middle is pinned, `aget_history()` returns the verbatim history
+  rather than fabricating a summary.
+- **80 percent over-pinning warning** — `SummarizingMemory` emits a
+  `logger.warning(...)` when pinned message count reaches 80 percent of
+  `max_history_length`. Edge-triggered: fires once per crossing transition,
+  not on every read or add. Caller still owns context-budget responsibility.
+- **Adapter-failure recovery (Phase D)** — when the summarization LLM raises
+  `AdapterError`, `aget_history()` returns the verbatim history (no
+  compression that round) and emits the event with a placeholder summary
+  message and `reason="adapter_failure_fallback"`. Consumers observe the
+  failed compression through the typed event rather than inferring it.
+
+### Added — P1.1.1 Caller-controlled user-turn Message
+
+- **`SimpleAgent.arun(user_input: str | Message)`** — `arun` now accepts a
+  pre-built `Message` in addition to a plain string. When a `Message` is
+  passed, the agent uses it verbatim as the user turn instead of
+  constructing a default one, so callers can attach
+  `Message.importance="pinned"` or `Message.metadata` before the message
+  enters memory. Both fields then flow through `SummarizingMemory.aget_history()`
+  unchanged, making the caller's pinning intent the single source of truth.
+  Plain-string callers are unaffected; the previous behavior is the default
+  branch. `BaseAgent.arun`'s abstract signature widened to match.
+- **`InvalidAgentInputError(FairlibError, ValueError)`** in `core/errors.py`
+  — typed error raised when a caller hands an agent entry-point a malformed
+  input (today: a `Message` with `role != "user"` to `SimpleAgent.arun`).
+  Subclasses `ValueError` so legacy `except ValueError` callers keep working,
+  same precedent as `PlannerParseError`.
+
 ## [0.3.1] — 2026-04-29
 
 Follow-up to 0.3.0 from the `structured-planner-outputs` branch (PR #29).
