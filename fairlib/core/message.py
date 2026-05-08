@@ -84,10 +84,15 @@ class Message:
     importance: Literal["pinned", "normal"] = "normal"
     """
     Caller-controlled signal indicating whether this message must survive
-    summarization verbatim. Honored by SummarizingMemory, which excludes pinned
-    messages from the slice fed to the summarization LLM and reinserts them at
-    their original positions in the returned history. Ignored by WorkingMemory,
-    where simple FIFO trim is the design.
+    summarization verbatim. Honored by SummarizingMemory.aget_history (the
+    async path); the synchronous SummarizingMemory.get_history fallback does
+    NOT honor pinning and logs a warning when it triggers — agents driven
+    through SimpleAgent.arun always go through aget_history, so the sync
+    asymmetry only matters to consumers calling get_history directly.
+    SummarizingMemory excludes pinned messages from the slice fed to the
+    summarization LLM and reinserts them at their original positions in the
+    returned history. Ignored by WorkingMemory, where simple FIFO trim is
+    the design.
 
     Pinning is an explicit "this matters" signal from the caller. The framework
     does not police over-pinning; callers are responsible for keeping pinned

@@ -2,7 +2,7 @@
 """
 Memory implementation that compresses long conversations via LLM summarization
 to manage the context window. Honors the Message.importance="pinned" signal where
-pinned messages survive summarization verbatim and are reinserted into the returned 
+pinned messages survive summarization verbatim and are reinserted into the returned
 history at their original relative positions.
 
 Consumers receive a typed MemorySummarizedEvent payload through the optional
@@ -17,7 +17,8 @@ context-budget responsibility; the framework does not silently drop pinned
 messages even when over-pinning would defeat compression.
 """
 import logging
-from typing import Callable, List, Optional
+from dataclasses import replace
+from typing import Callable, List, Literal, Optional
 
 from fairlib.core.errors import AdapterError
 from fairlib.core.events import MemorySummarizedEvent
@@ -29,6 +30,7 @@ _logger = logging.getLogger(__name__)
 
 # TODO:: persist to a config file. Downstream users should be able to tune
 _PINNING_WARNING_FRACTION = 0.8
+
 
 class SummarizingMemory(AbstractMemory):
     """
@@ -79,7 +81,7 @@ class SummarizingMemory(AbstractMemory):
         if self.messages_to_keep_at_end >= self.max_history_length:
             raise ValueError("messages_to_keep_at_end must be less than max_history_length")
 
-    def add_message(self, message: Message):
+    def add_message(self, message: Message) -> None:
         """Adds a message to the conversation history."""
         self.history.append(message)
         self._check_pinning_threshold()
@@ -162,7 +164,7 @@ class SummarizingMemory(AbstractMemory):
         summarizable = [m for m in middle if m.importance != "pinned"]
 
         if not summarizable:
-            # All messages in the summarizable slice are pinned. 
+            # All messages in the summarizable slice are pinned.
             # Return verbatim history; do not fire the summarization event because no summarization
             # actually occurred.
             return self.history
@@ -199,9 +201,13 @@ class SummarizingMemory(AbstractMemory):
             # which differs in shape from the success path's
             # (first, *pinned_middle, *last_n). Subscribers iterating event.kept
             # to find anchors must tolerate both shapes.
+            # Shallow-copy each kept Message so a subscriber that mutates
+            # event.kept[i].content (or any other field) cannot bleed back
+            # into self.history. Message is a mutable dataclass; the frozen
+            # event payload cannot protect the inner Message's fields.
             self._emit_summarized_event(
                 dropped=(),
-                kept=tuple(self.history),
+                kept=tuple(replace(m) for m in self.history),
                 summary=placeholder,
                 reason="adapter_failure_fallback",
             )
@@ -220,10 +226,16 @@ class SummarizingMemory(AbstractMemory):
         new_history = [first] + pinned_middle + [summary_message] + last_n
         self.history = new_history
 
+        # Pass shallow copies of every kept Message and the summary into the
+        # event so subscriber field mutation cannot bleed back into
+        # self.history. Message is a mutable dataclass; the frozen event
+        # payload cannot protect the inner Message's fields. dropped is safe
+        # without copying — those messages were just removed from
+        # self.history and have no remaining alias.
         self._emit_summarized_event(
             dropped=tuple(summarizable),
-            kept=(first, *pinned_middle, *last_n),
-            summary=summary_message,
+            kept=tuple(replace(m) for m in (first, *pinned_middle, *last_n)),
+            summary=replace(summary_message),
             reason="max_history_length_exceeded",
         )
 
@@ -234,7 +246,10 @@ class SummarizingMemory(AbstractMemory):
         dropped: tuple[Message, ...],
         kept: tuple[Message, ...],
         summary: Message,
-        reason: str,
+        reason: Literal[
+            "max_history_length_exceeded",
+            "adapter_failure_fallback",
+        ],
     ) -> None:
         """Construct and dispatch the summarization event, isolating any
         subscriber exception so it cannot break the agent loop.
@@ -258,7 +273,7 @@ class SummarizingMemory(AbstractMemory):
                 exc_info=True,
             )
 
-    def clear(self):
+    def clear(self) -> None:
         """Clears the conversation history."""
         self.history = []
         self._pinning_warning_active = False

@@ -168,7 +168,7 @@ async def test_aget_history_second_call_does_not_resummarize_if_within_limit():
 
 
 # =================================================================
-# Phase C tests — Memory pinning + MemorySummarizedEvent 
+# Phase C tests — Memory pinning + MemorySummarizedEvent
 # =================================================================
 
 
@@ -502,11 +502,78 @@ class TestSummarizingMemoryOnSummarizeCallback:
         assert relevant, "subscriber failure was not logged"
         assert any(r.exc_info is not None for r in relevant), "traceback was not captured"
 
+    @pytest.mark.asyncio
+    async def test_subscriber_mutation_does_not_corrupt_history(self):
+        """Subscriber-isolation guarantee: a subscriber that mutates any field
+        of any Message in event.kept or event.summary must NOT affect what
+        the framework holds in self.history. Closes the subscriber-isolation
+        gap on the success path; companion test below covers the fallback.
+        """
+        fake_llm = _FakeLLM(response_text="Concise summary.")
+
+        captured = {}
+
+        def hostile_subscriber(event):
+            # Record original references and then attempt to corrupt them.
+            captured["kept_len"] = len(event.kept)
+            for m in event.kept:
+                m.content = "TAMPERED"
+                m.role = "system"
+            event.summary.content = "TAMPERED"
+            event.summary.role = "user"
+
+        mem = summ_mod.SummarizingMemory(
+            fake_llm,
+            max_history_length=6,
+            messages_to_keep_at_end=2,
+            on_summarize=hostile_subscriber,
+        )
+        msgs = _mk_msgs(n_user_assistant_pairs=4)
+        for m in msgs:
+            mem.add_message(m)
+
+        await mem.aget_history()
+
+        # No message in self.history should have the tampered marker
+        assert all(m.content != "TAMPERED" for m in mem.history), (
+            "subscriber mutation bled back into self.history"
+        )
+        assert captured["kept_len"] > 0, "test sanity: subscriber must have run"
+
+    @pytest.mark.asyncio
+    async def test_subscriber_mutation_isolation_on_adapter_failure_path(self):
+        """Same guarantee as above but on the adapter_failure_fallback path:
+        kept items there are aliases of the verbatim self.history; copying
+        them must keep self.history pristine when a subscriber tampers.
+        """
+        raising_llm = _RaisingLLM(provider="fake")
+
+        def hostile_subscriber(event):
+            for m in event.kept:
+                m.content = "TAMPERED"
+
+        mem = summ_mod.SummarizingMemory(
+            raising_llm,
+            max_history_length=6,
+            messages_to_keep_at_end=2,
+            on_summarize=hostile_subscriber,
+        )
+        msgs = _mk_msgs(n_user_assistant_pairs=4)
+        for m in msgs:
+            mem.add_message(m)
+
+        await mem.aget_history()
+
+        assert all(m.content != "TAMPERED" for m in mem.history), (
+            "subscriber mutation bled back into self.history on the "
+            "adapter_failure_fallback path"
+        )
+
 
 class TestSummarizingMemoryEightyPercentWarning:
-    """G2 from ADR-0001: framework logs a warning when pinned messages exceed
-    80% of max_history_length. Latch is edge-triggered (fires on transition
-    from below to at-or-above the threshold), not level-triggered.
+    """Framework logs a warning when pinned messages exceed 80% of
+    max_history_length. Latch is edge-triggered (fires on transition from
+    below to at-or-above the threshold), not level-triggered.
     """
 
     def test_warning_fires_when_pinned_count_crosses_80pct(self, caplog):
@@ -641,3 +708,33 @@ class TestSummarizingMemoryRecoveryPhaseD:
         # Summary is a placeholder Message
         assert isinstance(event.summary, Message)
         assert event.summary.role == "system"
+
+    @pytest.mark.asyncio
+    async def test_d2_adapter_error_without_callback_returns_verbatim_and_logs(
+        self, caplog
+    ):
+        # When on_summarize is None, the AdapterError fallback must still
+        # return the verbatim history and log a WARNING. Exercises the
+        # _emit_summarized_event early-return branch on the failure path.
+        raising_llm = _RaisingLLM(provider="fake")
+        mem = summ_mod.SummarizingMemory(
+            raising_llm,
+            max_history_length=6,
+            messages_to_keep_at_end=2,
+        )
+        msgs = _mk_msgs(n_user_assistant_pairs=4)  # 9 total > 6
+        for m in msgs:
+            mem.add_message(m)
+
+        with caplog.at_level(
+            logging.WARNING,
+            logger="fairlib.modules.memory.summarization",
+        ):
+            out = await mem.aget_history()
+
+        assert out == msgs
+        assert mem.history == msgs
+        assert any(
+            "Summarization LLM failed" in r.getMessage()
+            for r in caplog.records
+        )

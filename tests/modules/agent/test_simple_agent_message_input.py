@@ -14,6 +14,7 @@ from fairlib.core.interfaces.executor import AbstractToolExecutor
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.interfaces.planner import AbstractPlanner
+from fairlib.core.errors import InvalidAgentInputError
 from fairlib.core.message import FinalAnswer, Message
 from fairlib.modules.agent.simple_agent import SimpleAgent
 
@@ -128,5 +129,5 @@ def test_arun_rejects_non_user_role_message(mock_components):
     _set_planner_final(mock_components)
 
     bad = Message(role="assistant", content="i am not a user turn")
-    with pytest.raises(ValueError, match="role"):
+    with pytest.raises(InvalidAgentInputError, match="role"):
         asyncio.run(agent.arun(bad))

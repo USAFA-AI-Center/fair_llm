@@ -1,15 +1,14 @@
-# fairlib.core.base_agent.py
+"""
+This module defines the abstract base class for all agents in the FAIR-LLM
+framework. It establishes the fundamental contract that all concrete agent
+implementations must follow.
+"""
 
 from abc import ABC, abstractmethod
 from typing import Union
 
 from fairlib.core.message import Message
 
-"""
-This module defines the abstract base class for all agents in the FAIR-LLM
-framework. It establishes the fundamental contract that all concrete agent
-implementations must follow.
-"""
 
 class BaseAgent(ABC):
     """
@@ -44,8 +43,8 @@ class BaseAgent(ABC):
                         pre-built Message with role="user". Passing a Message
                         lets the caller attach Message.importance="pinned" or
                         Message.metadata to the user turn before it enters
-                        memory; both fields then survive summarization per
-                        ADR-0001.
+                        memory; both fields then survive summarization in
+                        SummarizingMemory.
 
         Returns:
             A string containing the final response from the agent after it has

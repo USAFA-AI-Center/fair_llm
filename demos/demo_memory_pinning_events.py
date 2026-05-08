@@ -67,7 +67,7 @@ def _format_event(evt: MemorySummarizedEvent) -> str:
     )
 
 # TODO:: update to use permanent event bus class when implemented
-class EventRecorder:
+class _EventRecorder:
     """Demo class, track events"""
     def __init__(self) -> None:
         self.events: List[MemorySummarizedEvent] = []
@@ -104,7 +104,7 @@ async def stage_one_direct_memory(llm) -> None:
     """
     _print_section("Stage 1: SummarizingMemory honors importance='pinned'")
 
-    recorder = EventRecorder()
+    recorder = _EventRecorder()
     memory = SummarizingMemory(
         llm=llm,
         max_history_length=8,
@@ -178,7 +178,7 @@ async def stage_two_message_as_input(llm) -> None:
     """
     _print_section("Stage 2: SimpleAgent.arun accepts Message(importance='pinned')")
 
-    recorder = EventRecorder()
+    recorder = _EventRecorder()
     tool_registry = ToolRegistry()
     tool_registry.register_tool(SafeCalculatorTool())
     planner = SimpleReActPlanner(llm, tool_registry)
@@ -303,7 +303,7 @@ async def main() -> None:
     print(
         "Exercised: importance='pinned' on Message, MemorySummarizedEvent via "
         "the on_summarize hook, agent.arun(Message(...)), and the 80% pinning "
-        "warning. See ADR-0001 for the design rationale."
+        "warning."
     )
 
 
