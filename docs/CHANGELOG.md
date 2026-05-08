@@ -5,15 +5,6 @@ All notable changes to `fair-llm` will be documented in this file.
 The format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
-
-No unreleased changes. P1.2–P1.6 from the implementation arc
-(`~/fair_llm/docs/plans/p1-implementation-arc.md`) will accumulate here as
-each item is implemented; each ships as its own patch bump rather than as a
-bundled arc-close release. The original "single arc-close bump at 0.3.2"
-plan was revised on 2026-05-05 to decouple framework patch bumps from tutor
-migration timing.
-
 ## [0.3.2] — 2026-05-05
 
 P1.1 of the implementation arc. Tutor-side migration off the deleted shadow
@@ -28,7 +19,7 @@ state (evidence latches, `ConversationStateTool`, `ObjectiveTracker`,
   signal to memory implementations that the message must survive
   summarization verbatim. Honored by `SummarizingMemory`; ignored by
   `WorkingMemory` (where simple FIFO trim is the design). Caller-controlled,
-  identity-free, serializable. See ADR-0001.
+  identity-free, serializable.
 - **`MemorySummarizedEvent`** in new `fairlib.core.events` module — frozen
   dataclass with `dropped`, `kept`, `summary`, and `reason` fields. Exported
   at the top level: `from fairlib import MemorySummarizedEvent`. The canonical
