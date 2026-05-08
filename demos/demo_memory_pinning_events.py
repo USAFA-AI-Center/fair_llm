@@ -1,7 +1,7 @@
 """
 Demo: pinned messages, MemorySummarizedEvent, and Message-as-input.
 
-This script exercises every public surface added in v0.4.0 (P1.1) in a single
+This script exercises every public surface added in v0.3.2 (P1.1) in a single
 runnable narrative. Output is intentionally chatty so a reviewer can scan
 stdout and watch the contract honored end-to-end.
 
@@ -43,9 +43,9 @@ To run:
     cd ~/fair_llm && source .venv/bin/activate
     python -m demos.demo_memory_pinning_events
 
-The demo defaults to HuggingFaceAdapter("dolphin3-qwen25-3b"). Swap the
-adapter line in main() to use OpenAIAdapter, AnthropicAdapter, or
-OllamaAdapter. The pinning and event contract is provider-agnostic.
+The demo defaults to HuggingFaceAdapter("qwen25-14b"). Swap the adapter
+line in main() to use OpenAIAdapter, AnthropicAdapter, or OllamaAdapter.
+The pinning and event contract is provider-agnostic.
 """
 
 import asyncio
@@ -66,8 +66,6 @@ from fairlib import (
 )
 
 
-# Plain text section separator. Avoids markdown bars in stdout so the
-# reviewer can scan the trace without a syntax-highlighted terminal.
 def _print_section(title: str) -> None:
     bar = "=" * max(len(title), 60)
     print(f"\n{bar}\n{title}\n{bar}")
@@ -325,7 +323,7 @@ async def main() -> None:
     # Provider selection. Pinning and MemorySummarizedEvent are
     # provider-agnostic per design principle 1; swap this line for any
     # adapter that implements AbstractChatModel.
-    llm = HuggingFaceAdapter("dolphin3-qwen25-3b")
+    llm = HuggingFaceAdapter("qwen25-14b")
 
     await stage_one_direct_memory(llm)
     await stage_two_message_as_input(llm)
