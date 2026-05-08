@@ -4,6 +4,12 @@ Typed event payloads.
 Events are frozen dataclasses. Subscribers receive a value type they cannot
 mutate, so a misbehaving subscriber cannot affect what other subscribers see
 or what the framework does on subsequent calls.
+
+Verdict is the one non-event value type that lives here too. It is the
+return type from validators handed to SimpleAgent.arun_with_validator;
+keeping it next to ResponseRepeatEvent (the event arun_with_validator
+emits) avoids a separate one-class module and keeps the validation surface
+in a single import location.
 """
 
 from dataclasses import dataclass
@@ -11,7 +17,11 @@ from typing import Literal
 
 from fairlib.core.message import Message
 
-__all__ = ["MemorySummarizedEvent"]
+__all__ = [
+    "MemorySummarizedEvent",
+    "ResponseRepeatEvent",
+    "Verdict",
+]
 
 
 @dataclass(frozen=True)
@@ -25,3 +35,71 @@ class MemorySummarizedEvent:
         "max_history_length_exceeded",
         "adapter_failure_fallback",
     ] = "max_history_length_exceeded"
+
+
+@dataclass(frozen=True)
+class Verdict:
+    """The return type from a validator handed to arun_with_validator.
+
+    Boolean-discriminated frozen value. Construct via the factory
+    classmethods Verdict.approve() and Verdict.reject(feedback) rather
+    than the raw constructor; the factories make consumer code read like
+    prose and document the contract.
+
+    feedback is empty when approved=True. On reject, providing actionable
+    feedback is recommended but not required — Verdict.reject("") is
+    valid for validators that intentionally decline to explain. The
+    framework still wraps an empty-feedback rejection in its standard
+    corrective system message and retries; the LLM is given less to work
+    with, which is the validator author's choice.
+
+    Frozen so a subscriber that captures a Verdict cannot mutate it to
+    affect later checks or framework state.
+    """
+
+    approved: bool
+    feedback: str = ""
+
+    @classmethod
+    def approve(cls) -> "Verdict":
+        """Construct an approved verdict. Approved verdicts carry no feedback."""
+        return cls(approved=True, feedback="")
+
+    @classmethod
+    def reject(cls, feedback: str = "") -> "Verdict":
+        """Construct a rejected verdict.
+
+        feedback should describe why the response was rejected so the
+        agent's retry attempt has actionable context. Empty feedback is
+        permitted but discouraged.
+        """
+        return cls(approved=False, feedback=feedback)
+
+
+@dataclass(frozen=True)
+class ResponseRepeatEvent:
+    """Payload fired when arun_with_validator detects two consecutive responses
+    above the configured similarity threshold.
+
+    Detection-only: the framework does not abort the loop when this fires.
+    Consumers decide what to do with it — typical handling is to record the
+    event in the per-turn trace so a downstream telemetry layer can flag
+    sessions where the agent is stuck producing near-duplicate output.
+
+    Attributes:
+        previous: The earlier response.
+        current: The just-produced response that triggered the detection.
+        similarity: difflib.SequenceMatcher(None, previous, current).ratio(),
+            in the closed interval [0.0, 1.0].
+        threshold: The similarity_threshold the SimpleAgent is configured
+            with, carried so subscribers know how the comparison was made.
+        attempt: Which retry attempt produced current. attempt=2 means the
+            duplicate appeared on the first retry after the original
+            response.
+    """
+
+    previous: str
+    current: str
+    similarity: float
+    threshold: float
+    attempt: int

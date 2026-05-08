@@ -51,8 +51,10 @@ from fairlib.core.errors import (
     ToolInvocationError,
     MaxStepsExceeded,
     InvalidAgentInputError,
+    ValidatorRejectedError,
+    ValidatorError,
 )
-from fairlib.core.events import MemorySummarizedEvent
+from fairlib.core.events import MemorySummarizedEvent, ResponseRepeatEvent, Verdict
 
 # --- Lazy Loading Configuration ---
 # This dictionary maps the string names of components to the module paths where
@@ -168,7 +170,11 @@ __all__ = [
     "ToolInvocationError",
     "MaxStepsExceeded",
     "InvalidAgentInputError",
+    "ValidatorRejectedError",
+    "ValidatorError",
     "MemorySummarizedEvent",
+    "ResponseRepeatEvent",
+    "Verdict",
 
     # Core Data Types
     "FinalGrade",

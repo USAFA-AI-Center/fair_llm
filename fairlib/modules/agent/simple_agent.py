@@ -12,18 +12,30 @@ connects the brain (the Planner), the hands (the Tool Executor), and the
 memory into a cohesive loop, allowing the agent to perform multi-step
 reasoning to solve problems. This loop is commonly known as the ReAct
 (Reason + Act) pattern.
+
+arun() runs a single ReAct cycle. arun_with_validator() runs the same loop
+under a consumer-supplied async validator and re-runs on rejection with
+the validator's feedback inserted as a corrective system message. The
+retry path goes back through the same loop — no planner bypass — so all
+typed-error contracts are preserved.
 """
 
+import difflib
 import logging
-from typing import List, Optional, Union
+from dataclasses import replace
+from typing import Awaitable, Callable, List, Optional, Tuple, Union
 
 from fairlib.core.base_agent import BaseAgent
 from fairlib.core.errors import (
+    FairlibError,
     InvalidAgentInputError,
     MaxStepsExceeded,
     PlannerParseError,
     ToolInvocationError,
+    ValidatorError,
+    ValidatorRejectedError,
 )
+from fairlib.core.events import ResponseRepeatEvent, Verdict
 from fairlib.core.interfaces.executor import AbstractToolExecutor
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractMemory
@@ -32,6 +44,15 @@ from fairlib.core.message import Action, FinalAnswer, Message, Thought
 from fairlib.core.prompts import AgentCapability
 
 logger = logging.getLogger(__name__)
+
+
+# Public type alias for the validator contract handed to arun_with_validator.
+# The validator is async; sync validators wrap trivially in `async def`. The
+# response is the only argument — any extra context the validator needs is
+# the consumer's closure. Returning a Verdict is the contract; raising any
+# other exception is treated as a validator bug and wrapped in
+# ValidatorError.
+Validator = Callable[[str], Awaitable[Verdict]]
 
 
 class SimpleAgent(BaseAgent):
@@ -49,7 +70,9 @@ class SimpleAgent(BaseAgent):
         max_steps: int = 10,
         stateless: bool = False,
         capability: Optional['AgentCapability'] = None,
-        role_description: Optional[str] = None
+        role_description: Optional[str] = None,
+        on_response_repeat: Optional[Callable[[ResponseRepeatEvent], None]] = None,
+        similarity_threshold: float = 0.95,
     ):
         """
         Initializes the SimpleAgent.
@@ -62,6 +85,17 @@ class SimpleAgent(BaseAgent):
             max_steps: The maximum number of reasoning steps to prevent loops.
             stateless: If True, the agent clears its memory before each run,
                        making it suitable as a worker agent. Defaults to False.
+            on_response_repeat: Optional single-subscriber callback fired
+                exactly once per detected near-duplicate response across
+                arun_with_validator retries. Synchronous by design;
+                consumers needing async work spawn their own task.
+                Subscriber exceptions are caught and logged so a
+                misbehaving subscriber cannot break the agent loop.
+            similarity_threshold: Threshold (0.0 to 1.0) above which
+                consecutive responses are considered near-duplicates.
+                Default 0.95 catches near-identical output without
+                false-positives on genuine variation. Uses
+                difflib.SequenceMatcher.ratio().
         """
         self.llm = llm
         self.planner = planner
@@ -71,6 +105,26 @@ class SimpleAgent(BaseAgent):
         self.stateless = stateless
         self.capability = capability
         self.role_description: str = "A helpful AI assistant."
+        self.on_response_repeat = on_response_repeat
+        self.similarity_threshold = similarity_threshold
+
+    def _normalize_user_input(
+        self, user_input: Union[str, Message]
+    ) -> Tuple[Message, str]:
+        """Normalize the public user_input to (Message, current_request).
+
+        Shared by arun and arun_with_validator so the input-validation
+        contract is identical across both entry points.
+        """
+        if isinstance(user_input, Message):
+            if user_input.role != "user":
+                raise InvalidAgentInputError(
+                    f"SimpleAgent received a Message with role="
+                    f"{user_input.role!r}; the user-turn entry point "
+                    f"requires role='user'."
+                )
+            return user_input, user_input.content
+        return Message(role="user", content=user_input), user_input
 
     async def arun(self, user_input: Union[str, Message]) -> str:
         """Run the agent's reasoning loop and return the final answer.
@@ -109,20 +163,218 @@ class SimpleAgent(BaseAgent):
         if self.stateless:
             self.memory.clear()
 
-        if isinstance(user_input, Message):
-            if user_input.role != "user":
-                raise InvalidAgentInputError(
-                    f"SimpleAgent.arun received a Message with role="
-                    f"{user_input.role!r}; the user-turn entry point "
-                    f"requires role='user'."
-                )
-            user_msg = user_input
-            current_request = user_msg.content
-        else:
-            user_msg = Message(role="user", content=user_input)
-            current_request = user_input
+        user_msg, current_request = self._normalize_user_input(user_input)
 
-        turn_messages: List[Message] = [user_msg]
+        response, _ = await self._arun_loop(
+            initial_turn_messages=[user_msg],
+            initial_request=current_request,
+            commit_final_answer=True,
+        )
+        return response
+
+    async def arun_with_validator(
+        self,
+        user_input: Union[str, Message],
+        validator: Validator,
+        max_retries: int = 2,
+    ) -> str:
+        """Run the agent under a validator; retry on rejection with feedback.
+
+        On each attempt the agent runs its full ReAct loop through arun()'s
+        internal logic — no planner bypass, no direct LLM calls — so every
+        typed-error contract from arun() (PlannerParseError, AdapterError,
+        ToolInvocationError, MaxStepsExceeded) is preserved across retries.
+        The rejected assistant turn is NOT written to memory; the
+        validator's feedback IS written as a normal-importance system
+        message before the next attempt so the LLM has corrective context
+        in history.
+
+        Default max_retries=2 caps total work at 3 attempts (1 original +
+        2 corrective). The cost characteristic is up to
+        (max_retries + 1) * max_steps LLM calls in the worst case.
+
+        Args:
+            user_input: Either a plain string or a pre-built Message with
+                role="user", same as arun().
+            validator: Async callable receiving the agent's response and
+                returning a Verdict. Pure pass/fail oracle on the response
+                string; any extra context the validator needs is the
+                consumer's closure. A validator that raises is treated as
+                a consumer bug and surfaces as ValidatorError; the retry
+                loop aborts.
+            max_retries: How many corrective retries to attempt after the
+                first rejection. max_retries=0 means a single attempt
+                with no retry on rejection. Default 2.
+
+        Raises:
+            InvalidAgentInputError: same as arun().
+            ValidatorRejectedError: when every attempt was rejected.
+                Carries last_response, last_feedback, attempt_count.
+            ValidatorError: when the validator itself raises. Original
+                exception preserved on __cause__.
+            PlannerParseError, AdapterError, MaxStepsExceeded: propagate
+                from arun()'s typed-error contract; not caught here.
+
+        Returns:
+            The first response the validator approves. Never returns a
+            rejected response.
+        """
+        if max_retries < 0:
+            raise InvalidAgentInputError(
+                f"max_retries must be >= 0, got {max_retries}."
+            )
+
+        # For stateless worker agents, clear memory at the start of each task.
+        if self.stateless:
+            self.memory.clear()
+
+        user_msg, current_request = self._normalize_user_input(user_input)
+
+        # Pre-commit the user message so retry attempts do not re-add it.
+        # On approve, the final answer is committed manually below; on
+        # reject, only the validator-feedback system message is added.
+        self.memory.add_message(user_msg)
+
+        last_response = ""
+        last_feedback = ""
+        total_attempts = max_retries + 1
+
+        for attempt in range(1, total_attempts + 1):
+            # First attempt uses the original request; retries pass an
+            # empty request and rely on the validator-feedback system
+            # message in history to drive corrective behavior.
+            request_for_attempt = current_request if attempt == 1 else ""
+
+            response, final_msg = await self._arun_loop(
+                initial_turn_messages=[],
+                initial_request=request_for_attempt,
+                commit_final_answer=False,
+            )
+
+            # Detect near-duplicate of the previous attempt before validating;
+            # the event is detection-only and never aborts the loop.
+            if attempt > 1:
+                self._maybe_emit_response_repeat(
+                    previous=last_response,
+                    current=response,
+                    attempt=attempt,
+                )
+
+            # Validate. A validator that raises is a consumer bug; wrap
+            # and abort. FairlibError raised from inside the validator
+            # (e.g., a nested adapter call that failed) propagates
+            # uncaught — the framework's typed-error contract takes
+            # precedence over the validator's "I errored" signal.
+            try:
+                verdict = await validator(response)
+            except FairlibError:
+                raise
+            except Exception as exc:
+                raise ValidatorError(
+                    f"Validator raised on attempt {attempt}: {exc!r}."
+                ) from exc
+
+            if verdict.approved:
+                # Commit the approved final answer to memory.
+                self.memory.add_message(final_msg)
+                return response
+
+            # Rejected: stash diagnostic state and add validator feedback
+            # to memory before the next attempt. The rejected final
+            # answer is NOT persisted — final_msg is dropped on the floor.
+            last_response = response
+            last_feedback = verdict.feedback
+
+            if attempt < total_attempts:
+                feedback_msg = Message(
+                    role="system",
+                    content=(
+                        "The previous response was rejected by a validator with "
+                        f"this feedback: {verdict.feedback}. Generate a new "
+                        "response that addresses the feedback."
+                    ),
+                    metadata={
+                        "validator_feedback": True,
+                        "attempt": attempt,
+                    },
+                    importance="normal",
+                )
+                self.memory.add_message(feedback_msg)
+
+        # All attempts rejected. Raise so the caller can route on the
+        # typed cause and substitute its own fallback if appropriate.
+        raise ValidatorRejectedError(
+            last_response=last_response,
+            last_feedback=last_feedback,
+            attempt_count=total_attempts,
+        )
+
+    def _maybe_emit_response_repeat(
+        self,
+        *,
+        previous: str,
+        current: str,
+        attempt: int,
+    ) -> None:
+        """Compute response similarity and fire the on_response_repeat event
+        if it crosses the threshold.
+
+        Detection-only: the event fires; the framework does not abort.
+        Subscriber isolation matches v0.3.2's MemorySummarizedEvent pattern
+        — the event is frozen, the framework re-reads its own variables
+        afterward, and a misbehaving subscriber is caught and logged.
+        """
+        if self.on_response_repeat is None:
+            return
+
+        similarity = difflib.SequenceMatcher(None, previous, current).ratio()
+        if similarity < self.similarity_threshold:
+            return
+
+        event = ResponseRepeatEvent(
+            previous=previous,
+            current=current,
+            similarity=similarity,
+            threshold=self.similarity_threshold,
+            attempt=attempt,
+        )
+        try:
+            self.on_response_repeat(event)
+        except Exception:
+            logger.warning(
+                "on_response_repeat subscriber raised; continuing without "
+                "breaking the agent loop",
+                exc_info=True,
+            )
+
+    async def _arun_loop(
+        self,
+        *,
+        initial_turn_messages: List[Message],
+        initial_request: str,
+        commit_final_answer: bool,
+    ) -> Tuple[str, Optional[Message]]:
+        """Core ReAct loop shared by arun() and arun_with_validator().
+
+        initial_turn_messages is the pending-commit buffer at loop start.
+        For arun() the buffer holds the user message; for
+        arun_with_validator's retry attempts it is empty (the user message
+        has already been pre-committed to memory by the caller).
+
+        commit_final_answer controls whether the FinalAnswer planner
+        message is added to memory before return. arun() commits it (the
+        public contract is "this is the final answer"); arun_with_validator
+        defers the commit until after the validator approves so a rejected
+        attempt leaves no trace beyond intermediate tool observations
+        (which must persist for subsequent steps to read them).
+
+        Returns:
+            (response_text, final_answer_msg). final_answer_msg is None
+            when commit_final_answer was True (the caller does not need
+            it; the framework already committed it).
+        """
+        turn_messages: List[Message] = list(initial_turn_messages)
+        current_request = initial_request
 
         _consecutive_parse_failures = 0
 
@@ -171,12 +423,23 @@ class SimpleAgent(BaseAgent):
                 # planner contract. The planner decides how its own
                 # output must look in history so that the next turn's
                 # prompt is consistent with its parser.
-                turn_messages.append(
-                    self.planner.format_turn_for_memory(plan_result)
-                )
+                final_msg = self.planner.format_turn_for_memory(plan_result)
+
+                if commit_final_answer:
+                    turn_messages.append(final_msg)
+                    for msg in turn_messages:
+                        self.memory.add_message(msg)
+                    return final_answer_text, None
+
+                # Commit everything in the pending buffer except the final
+                # answer. Tool observations must persist (later steps in
+                # this same loop already committed them); the user message
+                # if present in the buffer also persists. The final answer
+                # is returned to the caller for it to commit on validator
+                # approval.
                 for msg in turn_messages:
                     self.memory.add_message(msg)
-                return final_answer_text
+                return final_answer_text, final_msg
 
             try:
                 thought, action = plan_result
@@ -237,13 +500,13 @@ class SimpleAgent(BaseAgent):
                 content=f"Observation: {str(observation_output)}"
             )
             turn_messages.append(observation_message)
-            
+
             # Add all messages from this turn to the main memory.
             for msg in turn_messages:
                 self.memory.add_message(msg)
 
             turn_messages = []
-            
+
             # Clear the user request after the first turn.
             current_request = ""
 
@@ -255,4 +518,3 @@ class SimpleAgent(BaseAgent):
         )
         logger.warning(str(exc))
         raise exc
-

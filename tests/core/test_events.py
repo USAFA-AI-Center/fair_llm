@@ -9,7 +9,11 @@ import dataclasses
 
 import pytest
 
-from fairlib.core.events import MemorySummarizedEvent
+from fairlib.core.events import (
+    MemorySummarizedEvent,
+    ResponseRepeatEvent,
+    Verdict,
+)
 from fairlib.core.message import Message
 
 
@@ -123,3 +127,136 @@ class TestMemorySummarizedEventPublicAPI:
         from fairlib import MemorySummarizedEvent as Exported
 
         assert Exported is MemorySummarizedEvent
+
+
+class TestVerdictConstruction:
+    """V1: Verdict is constructed via factory classmethods.
+
+    Direct construction is supported but the factories are the recommended
+    consumer surface — they read like prose at the call site and document
+    the contract.
+    """
+
+    def test_approve_factory(self):
+        v = Verdict.approve()
+        assert v.approved is True
+        assert v.feedback == ""
+
+    def test_reject_factory_with_feedback(self):
+        v = Verdict.reject("contains the answer literally")
+        assert v.approved is False
+        assert v.feedback == "contains the answer literally"
+
+    def test_reject_factory_with_no_feedback_is_allowed(self):
+        # User decision Q1: empty feedback is allowed; providing one is
+        # recommended but not required.
+        v = Verdict.reject()
+        assert v.approved is False
+        assert v.feedback == ""
+
+    def test_reject_factory_with_explicit_empty_string_is_allowed(self):
+        v = Verdict.reject("")
+        assert v.approved is False
+        assert v.feedback == ""
+
+    def test_direct_constructor_is_available(self):
+        v = Verdict(approved=True, feedback="")
+        assert v.approved is True
+
+
+class TestVerdictImmutability:
+    """V2: Verdict is frozen — once a validator returns one, no caller can
+    flip approved or rewrite feedback through that instance.
+    """
+
+    def test_verdict_is_frozen(self):
+        v = Verdict.approve()
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            v.approved = False  # type: ignore[misc]
+
+    def test_feedback_is_frozen(self):
+        v = Verdict.reject("bad")
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            v.feedback = "different"  # type: ignore[misc]
+
+
+class TestVerdictEqualityAndMatch:
+    """V3: equality is by value (free from @dataclass) and the dataclass
+    is shaped so Python's match-statement can pattern-match it.
+    """
+
+    def test_equal_verdicts_compare_equal(self):
+        assert Verdict.approve() == Verdict.approve()
+        assert Verdict.reject("x") == Verdict.reject("x")
+
+    def test_different_feedback_compares_unequal(self):
+        assert Verdict.reject("x") != Verdict.reject("y")
+
+    def test_approve_and_reject_compare_unequal(self):
+        assert Verdict.approve() != Verdict.reject("")
+
+    def test_match_statement_matches_on_attribute(self):
+        # Python's `match` matches dataclass attributes by name; the
+        # boolean discriminator gives consumer code a readable shape:
+        #     match validator_result:
+        #         case Verdict(approved=True): ...
+        #         case Verdict(approved=False, feedback=fb): ...
+        v = Verdict.reject("contains the answer")
+        match v:
+            case Verdict(approved=False, feedback=fb):
+                assert fb == "contains the answer"
+            case _:
+                pytest.fail("match statement did not bind feedback")
+
+
+class TestVerdictPublicAPI:
+    """V4: Verdict is exported at the fairlib top level."""
+
+    def test_verdict_importable_from_fairlib_top_level(self):
+        from fairlib import Verdict as Exported
+
+        assert Exported is Verdict
+
+
+class TestResponseRepeatEventConstruction:
+    """R1: ResponseRepeatEvent constructs with required fields."""
+
+    def test_minimal_construction(self):
+        event = ResponseRepeatEvent(
+            previous="response one",
+            current="response one nearly",
+            similarity=0.97,
+            threshold=0.95,
+            attempt=2,
+        )
+        assert event.previous == "response one"
+        assert event.current == "response one nearly"
+        assert event.similarity == 0.97
+        assert event.threshold == 0.95
+        assert event.attempt == 2
+
+
+class TestResponseRepeatEventImmutability:
+    """R2: frozen so a subscriber cannot mutate fields and corrupt later
+    reads of the same captured event.
+    """
+
+    def test_event_is_frozen(self):
+        event = ResponseRepeatEvent(
+            previous="a",
+            current="a",
+            similarity=1.0,
+            threshold=0.95,
+            attempt=2,
+        )
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            event.previous = "TAMPERED"  # type: ignore[misc]
+
+
+class TestResponseRepeatEventPublicAPI:
+    """R3: exported from fairlib top-level."""
+
+    def test_response_repeat_event_importable_from_fairlib_top_level(self):
+        from fairlib import ResponseRepeatEvent as Exported
+
+        assert Exported is ResponseRepeatEvent

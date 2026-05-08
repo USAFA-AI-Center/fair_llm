@@ -18,6 +18,11 @@ Hierarchy:
         InvalidAgentInputError  — caller handed an agent entry-point a
                                   malformed input (e.g. wrong role on a
                                   pre-built user Message)
+        ValidatorRejectedError  — arun_with_validator exhausted max_retries
+                                  with all attempts rejected
+        ValidatorError          — the consumer-supplied validator itself
+                                  raised; the original cause is preserved
+                                  via __cause__
 """
 
 from typing import List, Optional
@@ -29,6 +34,8 @@ __all__ = [
     "ToolInvocationError",
     "MaxStepsExceeded",
     "InvalidAgentInputError",
+    "ValidatorRejectedError",
+    "ValidatorError",
 ]
 
 
@@ -148,3 +155,53 @@ class MaxStepsExceeded(FairlibError):
         )
         self.max_steps = max_steps
         self.partial_history = partial_history
+
+
+class ValidatorRejectedError(FairlibError):
+    """Raised when SimpleAgent.arun_with_validator exhausts max_retries
+    with every attempt rejected by the validator.
+
+    Mirrors the MaxStepsExceeded precedent: failures raise; the public
+    return contract of arun_with_validator is for success only. Callers
+    catch this to drive their own fallback (a deterministic redirect, a
+    user-facing error message, telemetry, etc.) and have access to the
+    last response and feedback so the fallback can be informed by what
+    the agent actually produced.
+
+    Attributes:
+        last_response: The most recent assistant response, the one that
+            was rejected on the final attempt. Useful for trace logging
+            even when the caller substitutes a fallback string.
+        last_feedback: The validator's feedback on the final attempt.
+            Empty when the validator returned Verdict.reject("").
+        attempt_count: How many total attempts were made before raising.
+            Equal to max_retries + 1 (the original attempt plus
+            max_retries corrective retries).
+    """
+
+    def __init__(
+        self,
+        *,
+        last_response: str,
+        last_feedback: str,
+        attempt_count: int,
+    ) -> None:
+        super().__init__(
+            f"Validator rejected all {attempt_count} attempt(s); last "
+            f"feedback: {last_feedback!r}."
+        )
+        self.last_response = last_response
+        self.last_feedback = last_feedback
+        self.attempt_count = attempt_count
+
+
+class ValidatorError(FairlibError):
+    """Raised when the consumer-supplied validator itself raises.
+
+    The original exception is preserved on __cause__ via the standard
+    raise-from chain. Aborts the retry loop without further attempts: a
+    validator that raises is a consumer bug, not a signal to retry. The
+    agent state (memory, tool observations) at the point of the raise is
+    left consistent — no half-written validator-feedback message from a
+    partial retry.
+    """
