@@ -35,10 +35,11 @@ its original form; no external consumer is affected by the redesign.
 - **Direct-LLM retry prompt shape.** On rejection, `arun()` assembles
   `[Message(role="system", content=self.role_description), *memory.history,
   Message(role="assistant", content=rejected_response),
-  Message(role="user", content=f"That response was rejected. Reason:
-  {feedback}\n\nThe reasoning and observations earlier are correct —
-  keep them. Only the way you wrapped them up for the user needs to
-  change. Reply now with your improved final answer.")]` and calls
+  Message(role="user", content=f"Your previous response was rejected.
+  Reason: {feedback}\n\nKeep the work and reasoning above intact — they
+  are correct. Only the way you presented your answer to the user needs
+  to change. Address the user directly and apply the rejection reason
+  above.")]` and calls
   `self.llm.ainvoke(...)`. The rejected response is shown ephemerally
   for this one call only — never committed to memory. On multi-retry
   sequences, each retry sees only the most recent rejected response,

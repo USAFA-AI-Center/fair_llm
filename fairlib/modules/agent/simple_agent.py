@@ -328,11 +328,11 @@ class SimpleAgent(BaseAgent):
         feedback_msg = Message(
             role="user",
             content=(
-                f"That response was rejected. Reason: {feedback}\n\n"
-                "The reasoning and observations earlier are correct — "
-                "keep them. Only the way you wrapped them up for the "
-                "user needs to change. Reply now with your improved "
-                "final answer."
+                f"Your previous response was rejected. Reason: {feedback}\n\n"
+                "Keep the work and reasoning above intact — they are correct. "
+                "Only the way you presented your answer to the user needs to "
+                "change. Address the user directly and apply the rejection "
+                "reason above."
             ),
         )
         response_msg = await self.llm.ainvoke(

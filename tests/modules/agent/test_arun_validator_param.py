@@ -334,8 +334,8 @@ def test_retry_passes_correct_prompt_shape_to_llm_ainvoke(mock_components):
     # Position -1: user role with feedback content and the fixed framing.
     assert messages[-1].role == "user"
     assert "the reason for rejection" in messages[-1].content
-    assert "reasoning and observations earlier are correct" in messages[-1].content
-    assert "wrapped them up for the user needs to change" in messages[-1].content
+    assert "Keep the work and reasoning above intact" in messages[-1].content
+    assert "Only the way you presented your answer" in messages[-1].content
 
     # Between system_msg and ephemeral assistant_msg: the history slice
     # (pre-committed user msg). Rejected response is NOT in history — it
