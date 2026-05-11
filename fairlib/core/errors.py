@@ -18,7 +18,7 @@ Hierarchy:
         InvalidAgentInputError  — caller handed an agent entry-point a
                                   malformed input (e.g. wrong role on a
                                   pre-built user Message)
-        ValidatorRejectedError  — arun_with_validator exhausted max_retries
+        ValidatorRejectedError  — arun(validator=) exhausted max_retries
                                   with all attempts rejected
         ValidatorError          — the consumer-supplied validator itself
                                   raised; the original cause is preserved
@@ -158,15 +158,15 @@ class MaxStepsExceeded(FairlibError):
 
 
 class ValidatorRejectedError(FairlibError):
-    """Raised when SimpleAgent.arun_with_validator exhausts max_retries
+    """Raised when SimpleAgent.arun(validator=) exhausts max_retries
     with every attempt rejected by the validator.
 
     Mirrors the MaxStepsExceeded precedent: failures raise; the public
-    return contract of arun_with_validator is for success only. Callers
-    catch this to drive their own fallback (a deterministic redirect, a
-    user-facing error message, telemetry, etc.) and have access to the
-    last response and feedback so the fallback can be informed by what
-    the agent actually produced.
+    return contract of arun() is for success only. Callers catch this to
+    drive their own fallback (a deterministic redirect, a user-facing
+    error message, telemetry, etc.) and have access to the last response
+    and feedback so the fallback can be informed by what the agent
+    actually produced.
 
     Attributes:
         last_response: The most recent assistant response, the one that

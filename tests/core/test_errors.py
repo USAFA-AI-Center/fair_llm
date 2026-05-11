@@ -97,7 +97,7 @@ class TestMaxStepsExceeded:
 
 
 class TestValidatorRejectedError:
-    """Raised when arun_with_validator exhausts max_retries with all
+    """Raised when arun(validator=) exhausts max_retries with all
     attempts rejected. Carries diagnostic context so callers can drive a
     fallback informed by the actual final attempt.
     """

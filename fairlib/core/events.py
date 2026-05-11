@@ -6,10 +6,10 @@ mutate, so a misbehaving subscriber cannot affect what other subscribers see
 or what the framework does on subsequent calls.
 
 Verdict is the one non-event value type that lives here too. It is the
-return type from validators handed to SimpleAgent.arun_with_validator;
-keeping it next to ResponseRepeatEvent (the event arun_with_validator
-emits) avoids a separate one-class module and keeps the validation surface
-in a single import location.
+return type from validators handed to SimpleAgent.arun via the optional
+validator= kwarg; keeping it next to ResponseRepeatEvent (the event
+arun emits on validator retries) avoids a separate one-class module and
+keeps the validation surface in a single import location.
 """
 
 from dataclasses import dataclass
@@ -39,7 +39,7 @@ class MemorySummarizedEvent:
 
 @dataclass(frozen=True)
 class Verdict:
-    """The return type from a validator handed to arun_with_validator.
+    """The return type from a validator handed to SimpleAgent.arun(validator=).
 
     Boolean-discriminated frozen value. Construct via the factory
     classmethods Verdict.approve() and Verdict.reject(feedback) rather
@@ -78,8 +78,8 @@ class Verdict:
 
 @dataclass(frozen=True)
 class ResponseRepeatEvent:
-    """Payload fired when arun_with_validator detects two consecutive responses
-    above the configured similarity threshold.
+    """Payload fired when arun() detects two consecutive responses across
+    validator retries above the configured similarity threshold.
 
     Detection-only: the framework does not abort the loop when this fires.
     Consumers decide what to do with it — typical handling is to record the
@@ -91,8 +91,8 @@ class ResponseRepeatEvent:
         current: The just-produced response that triggered the detection.
         similarity: difflib.SequenceMatcher(None, previous, current).ratio(),
             in the closed interval [0.0, 1.0].
-        threshold: The similarity_threshold the SimpleAgent is configured
-            with, carried so subscribers know how the comparison was made.
+        threshold: The similarity_threshold passed to arun(), carried so
+            subscribers know how the comparison was made.
         attempt: Which retry attempt produced current. attempt=2 means the
             duplicate appeared on the first retry after the original
             response.

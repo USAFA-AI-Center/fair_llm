@@ -13,16 +13,19 @@ memory into a cohesive loop, allowing the agent to perform multi-step
 reasoning to solve problems. This loop is commonly known as the ReAct
 (Reason + Act) pattern.
 
-arun() runs a single ReAct cycle. arun_with_validator() runs the same loop
-under a consumer-supplied async validator and re-runs on rejection with
-the validator's feedback inserted as a corrective system message. The
-retry path goes back through the same loop — no planner bypass — so all
-typed-error contracts are preserved.
+arun() is the single entry point. Without a validator it runs one ReAct
+cycle and returns the final answer. With validator= it runs the cycle,
+hands the response to the consumer-supplied async validator, and on
+rejection rewrites the response via a direct llm.ainvoke call carrying
+the full history. The retry preserves context (tool observations and
+intermediate reasoning persist in memory) but does NOT re-enter the
+planner — the contract is "your work was correct, only the wrap-up
+needs to change." Rejected responses are never committed to memory;
+validator feedback is ephemeral retry context, not session state.
 """
 
 import difflib
 import logging
-from dataclasses import replace
 from typing import Awaitable, Callable, List, Optional, Tuple, Union
 
 from fairlib.core.base_agent import BaseAgent
@@ -46,7 +49,7 @@ from fairlib.core.prompts import AgentCapability
 logger = logging.getLogger(__name__)
 
 
-# Public type alias for the validator contract handed to arun_with_validator.
+# Public type alias for the validator contract handed to arun(validator=).
 # The validator is async; sync validators wrap trivially in `async def`. The
 # response is the only argument — any extra context the validator needs is
 # the consumer's closure. Returning a Verdict is the contract; raising any
@@ -71,8 +74,6 @@ class SimpleAgent(BaseAgent):
         stateless: bool = False,
         capability: Optional['AgentCapability'] = None,
         role_description: Optional[str] = None,
-        on_response_repeat: Optional[Callable[[ResponseRepeatEvent], None]] = None,
-        similarity_threshold: float = 0.95,
     ):
         """
         Initializes the SimpleAgent.
@@ -85,17 +86,6 @@ class SimpleAgent(BaseAgent):
             max_steps: The maximum number of reasoning steps to prevent loops.
             stateless: If True, the agent clears its memory before each run,
                        making it suitable as a worker agent. Defaults to False.
-            on_response_repeat: Optional single-subscriber callback fired
-                exactly once per detected near-duplicate response across
-                arun_with_validator retries. Synchronous by design;
-                consumers needing async work spawn their own task.
-                Subscriber exceptions are caught and logged so a
-                misbehaving subscriber cannot break the agent loop.
-            similarity_threshold: Threshold (0.0 to 1.0) above which
-                consecutive responses are considered near-duplicates.
-                Default 0.95 catches near-identical output without
-                false-positives on genuine variation. Uses
-                difflib.SequenceMatcher.ratio().
         """
         self.llm = llm
         self.planner = planner
@@ -105,16 +95,15 @@ class SimpleAgent(BaseAgent):
         self.stateless = stateless
         self.capability = capability
         self.role_description: str = "A helpful AI assistant."
-        self.on_response_repeat = on_response_repeat
-        self.similarity_threshold = similarity_threshold
 
     def _normalize_user_input(
         self, user_input: Union[str, Message]
     ) -> Tuple[Message, str]:
         """Normalize the public user_input to (Message, current_request).
 
-        Shared by arun and arun_with_validator so the input-validation
-        contract is identical across both entry points.
+        Same role contract for both the no-validator and validator paths
+        of arun(): only Messages with role="user" are accepted at the
+        public entry point.
         """
         if isinstance(user_input, Message):
             if user_input.role != "user":
@@ -126,11 +115,32 @@ class SimpleAgent(BaseAgent):
             return user_input, user_input.content
         return Message(role="user", content=user_input), user_input
 
-    async def arun(self, user_input: Union[str, Message]) -> str:
-        """Run the agent's reasoning loop and return the final answer.
+    async def arun(
+        self,
+        user_input: Union[str, Message],
+        *,
+        validator: Optional[Validator] = None,
+        max_retries: int = 2,
+        on_response_repeat: Optional[Callable[[ResponseRepeatEvent], None]] = None,
+        similarity_threshold: float = 0.95,
+    ) -> str:
+        """Run the agent and return the final answer.
 
-        Implements the ReAct cycle: plan, act, observe, repeat until the
-        planner returns a FinalAnswer or max_steps is reached.
+        Without a validator, runs one ReAct cycle: plan, act, observe,
+        repeat until the planner returns a FinalAnswer or max_steps is
+        reached. This matches v0.3.2 behavior exactly.
+
+        With validator= set, runs the cycle and hands the final answer
+        text to the validator. If approved, returns immediately. If
+        rejected, the rejected answer is dropped (never committed to
+        memory), and the agent retries up to max_retries times by
+        calling the LLM directly — preserving the full conversation
+        history (user turn, intermediate Thought/Action/Observation,
+        tool results) and passing the rejected response plus the
+        validator's feedback as ephemeral context. The retry does NOT
+        re-enter the planner or re-run tools; the contract is "your
+        work was correct, only the wrap-up needs to change." Validator
+        feedback strings are never committed to memory.
 
         Args:
             user_input: Either a plain string (the agent constructs a
@@ -138,22 +148,51 @@ class SimpleAgent(BaseAgent):
                 with role="user". The Message form lets callers attach
                 importance="pinned" or metadata to the user turn so
                 those signals survive summarization in SummarizingMemory.
+            validator: Optional async callable receiving the final
+                answer string and returning a Verdict. Pure pass/fail
+                oracle on the response; extra context is the consumer's
+                closure. A validator that raises is treated as a
+                consumer bug and surfaces as ValidatorError. Default
+                None preserves the v0.3.2 arun() contract — no
+                validation, no retries.
+            max_retries: When validator is set, how many corrective
+                retries to attempt after the first rejection.
+                max_retries=0 means a single attempt with no retry on
+                rejection. Default 2 (total: 1 original + 2 corrective).
+                Ignored when validator is None.
+            on_response_repeat: Optional single-subscriber callback
+                fired exactly once per detected near-duplicate response
+                across validator retries. Synchronous by design;
+                consumers needing async work spawn their own task.
+                Subscriber exceptions are caught and logged so a
+                misbehaving subscriber cannot break the agent loop.
+                Ignored when validator is None.
+            similarity_threshold: Threshold (0.0 to 1.0) above which
+                consecutive responses are considered near-duplicates.
+                Default 0.95 catches near-identical output without
+                false-positives on genuine variation. Uses
+                difflib.SequenceMatcher.ratio(). Ignored when validator
+                is None.
 
         Raises:
             InvalidAgentInputError: when user_input is a Message whose
-                role is not "user". The user-turn entry point is
-                contractually a user message; rejecting other roles
-                early prevents silent memory corruption.
+                role is not "user", or when max_retries < 0.
             PlannerParseError: when the planner fails to produce a
-                parsable response on two consecutive attempts. The
-                retry attempt with a corrective system message is
-                handled internally; this surfaces only when retry is
-                exhausted.
+                parsable response on two consecutive attempts during
+                the first ReAct cycle. Not raised from validator
+                retries — those bypass the planner.
             AdapterError: when the LLM provider itself fails (timeout,
-                quota, malformed response). Re-prompting cannot help.
-            MaxStepsExceeded: when the loop reaches max_steps without
-                the planner producing a FinalAnswer. Carries the
-                accumulated history on partial_history.
+                quota, malformed response) on any attempt.
+            ToolInvocationError: when a tool's use() or ause() method
+                fails during the first ReAct cycle. Not raised from
+                validator retries — those do not invoke tools.
+            MaxStepsExceeded: when the first ReAct cycle reaches
+                max_steps without the planner producing a FinalAnswer.
+            ValidatorRejectedError: when every attempt under validator=
+                was rejected. Carries last_response, last_feedback,
+                attempt_count.
+            ValidatorError: when the consumer-supplied validator itself
+                raises. Original exception preserved on __cause__.
 
         Returns:
             The agent's final answer as a string. Never returns a
@@ -165,141 +204,75 @@ class SimpleAgent(BaseAgent):
 
         user_msg, current_request = self._normalize_user_input(user_input)
 
-        response, _ = await self._arun_loop(
-            initial_turn_messages=[user_msg],
-            initial_request=current_request,
-            commit_final_answer=True,
-        )
-        return response
+        # Fast path: no validator, byte-identical to v0.3.2 arun().
+        if validator is None:
+            response, _ = await self._arun_loop(
+                initial_turn_messages=[user_msg],
+                initial_request=current_request,
+                commit_final_answer=True,
+            )
+            return response
 
-    async def arun_with_validator(
-        self,
-        user_input: Union[str, Message],
-        validator: Validator,
-        max_retries: int = 2,
-    ) -> str:
-        """Run the agent under a validator; retry on rejection with feedback.
-
-        On each attempt the agent runs its full ReAct loop through arun()'s
-        internal logic — no planner bypass, no direct LLM calls — so every
-        typed-error contract from arun() (PlannerParseError, AdapterError,
-        ToolInvocationError, MaxStepsExceeded) is preserved across retries.
-        The rejected assistant turn is NOT written to memory; the
-        validator's feedback IS written as a normal-importance system
-        message before the next attempt so the LLM has corrective context
-        in history.
-
-        Default max_retries=2 caps total work at 3 attempts (1 original +
-        2 corrective). The cost characteristic is up to
-        (max_retries + 1) * max_steps LLM calls in the worst case.
-
-        Args:
-            user_input: Either a plain string or a pre-built Message with
-                role="user", same as arun().
-            validator: Async callable receiving the agent's response and
-                returning a Verdict. Pure pass/fail oracle on the response
-                string; any extra context the validator needs is the
-                consumer's closure. A validator that raises is treated as
-                a consumer bug and surfaces as ValidatorError; the retry
-                loop aborts.
-            max_retries: How many corrective retries to attempt after the
-                first rejection. max_retries=0 means a single attempt
-                with no retry on rejection. Default 2.
-
-        Raises:
-            InvalidAgentInputError: same as arun().
-            ValidatorRejectedError: when every attempt was rejected.
-                Carries last_response, last_feedback, attempt_count.
-            ValidatorError: when the validator itself raises. Original
-                exception preserved on __cause__.
-            PlannerParseError, AdapterError, MaxStepsExceeded: propagate
-                from arun()'s typed-error contract; not caught here.
-
-        Returns:
-            The first response the validator approves. Never returns a
-            rejected response.
-        """
+        # Validator path.
         if max_retries < 0:
             raise InvalidAgentInputError(
                 f"max_retries must be >= 0, got {max_retries}."
             )
 
-        # For stateless worker agents, clear memory at the start of each task.
-        if self.stateless:
-            self.memory.clear()
-
-        user_msg, current_request = self._normalize_user_input(user_input)
-
-        # Pre-commit the user message so retry attempts do not re-add it.
-        # On approve, the final answer is committed manually below; on
-        # reject, only the validator-feedback system message is added.
+        # Pre-commit the user message. Rejected attempts add nothing to
+        # memory beyond intermediate tool observations from the first
+        # ReAct cycle, which _arun_loop persists as it goes.
         self.memory.add_message(user_msg)
 
-        last_response = ""
-        last_feedback = ""
+        # First attempt: full ReAct cycle. Intermediate steps commit;
+        # the final answer is deferred so a rejection drops it cleanly.
+        response, final_msg = await self._arun_loop(
+            initial_turn_messages=[],
+            initial_request=current_request,
+            commit_final_answer=False,
+        )
+
+        verdict = await self._safe_validate(validator, response, attempt=1)
+        if verdict.approved:
+            self.memory.add_message(final_msg)
+            return response
+
+        last_response = response
+        last_feedback = verdict.feedback
         total_attempts = max_retries + 1
 
-        for attempt in range(1, total_attempts + 1):
-            # First attempt uses the original request; retries pass an
-            # empty request and rely on the validator-feedback system
-            # message in history to drive corrective behavior.
-            request_for_attempt = current_request if attempt == 1 else ""
-
-            response, final_msg = await self._arun_loop(
-                initial_turn_messages=[],
-                initial_request=request_for_attempt,
-                commit_final_answer=False,
+        # Retries 2..N: direct LLM rewrites preserving history context.
+        # The planner is bypassed; tools do not re-run. Only AdapterError
+        # is plausible from these calls.
+        for attempt in range(2, total_attempts + 1):
+            retry_response = await self._retry_via_direct_llm(
+                previous_response=last_response,
+                feedback=last_feedback,
             )
 
-            # Detect near-duplicate of the previous attempt before validating;
-            # the event is detection-only and never aborts the loop.
-            if attempt > 1:
-                self._maybe_emit_response_repeat(
-                    previous=last_response,
-                    current=response,
-                    attempt=attempt,
-                )
+            self._maybe_emit_response_repeat(
+                previous=last_response,
+                current=retry_response,
+                attempt=attempt,
+                callback=on_response_repeat,
+                threshold=similarity_threshold,
+            )
 
-            # Validate. A validator that raises is a consumer bug; wrap
-            # and abort. FairlibError raised from inside the validator
-            # (e.g., a nested adapter call that failed) propagates
-            # uncaught — the framework's typed-error contract takes
-            # precedence over the validator's "I errored" signal.
-            try:
-                verdict = await validator(response)
-            except FairlibError:
-                raise
-            except Exception as exc:
-                raise ValidatorError(
-                    f"Validator raised on attempt {attempt}: {exc!r}."
-                ) from exc
-
+            verdict = await self._safe_validate(
+                validator, retry_response, attempt=attempt
+            )
             if verdict.approved:
-                # Commit the approved final answer to memory.
-                self.memory.add_message(final_msg)
-                return response
-
-            # Rejected: stash diagnostic state and add validator feedback
-            # to memory before the next attempt. The rejected final
-            # answer is NOT persisted — final_msg is dropped on the floor.
-            last_response = response
-            last_feedback = verdict.feedback
-
-            if attempt < total_attempts:
-                feedback_msg = Message(
-                    role="system",
-                    content=(
-                        "The previous response was rejected by a validator with "
-                        f"this feedback: {verdict.feedback}. Generate a new "
-                        "response that addresses the feedback."
-                    ),
-                    metadata={
-                        "validator_feedback": True,
-                        "attempt": attempt,
-                    },
-                    importance="normal",
+                # Serialize through the planner's memory format so the
+                # next turn's planner sees a history shape consistent
+                # with what its parser expects.
+                approved_msg = self.planner.format_turn_for_memory(
+                    FinalAnswer(text=retry_response)
                 )
-                self.memory.add_message(feedback_msg)
+                self.memory.add_message(approved_msg)
+                return retry_response
+
+            last_response = retry_response
+            last_feedback = verdict.feedback
 
         # All attempts rejected. Raise so the caller can route on the
         # typed cause and substitute its own fallback if appropriate.
@@ -309,37 +282,102 @@ class SimpleAgent(BaseAgent):
             attempt_count=total_attempts,
         )
 
+    async def _safe_validate(
+        self, validator: Validator, response: str, *, attempt: int
+    ) -> Verdict:
+        """Invoke the validator and wrap non-FairlibError exceptions in
+        ValidatorError.
+
+        A validator that raises a FairlibError (e.g., a nested adapter
+        call that failed) propagates uncaught — the framework's typed-
+        error contract takes precedence over the validator's "I errored"
+        signal. Any other exception is treated as a consumer bug and
+        wrapped in ValidatorError, which aborts the retry loop.
+        """
+        try:
+            return await validator(response)
+        except FairlibError:
+            raise
+        except Exception as exc:
+            raise ValidatorError(
+                f"Validator raised on attempt {attempt}: {exc!r}."
+            ) from exc
+
+    async def _retry_via_direct_llm(
+        self, *, previous_response: str, feedback: str
+    ) -> str:
+        """Direct LLM rewrite of a rejected final answer.
+
+        Assembles a message list of [role system, *history, rejected
+        assistant turn, feedback user turn] and calls llm.ainvoke. The
+        planner is bypassed; tools do not re-run. The rejected response
+        is shown ephemerally — passed to this call but never committed
+        to memory. The framing tells the LLM that the reasoning and
+        tool observations earlier in history are correct and only the
+        wrap-up should change.
+        """
+        history = await self.memory.aget_history()
+        system_msg = Message(
+            role="system",
+            content=self.role_description,
+        )
+        rejected_turn = Message(
+            role="assistant",
+            content=previous_response,
+        )
+        feedback_msg = Message(
+            role="user",
+            content=(
+                f"That response was rejected. Reason: {feedback}\n\n"
+                "The reasoning and observations earlier are correct — "
+                "keep them. Only the way you wrapped them up for the "
+                "user needs to change. Reply now with your improved "
+                "final answer."
+            ),
+        )
+        response_msg = await self.llm.ainvoke(
+            [system_msg, *history, rejected_turn, feedback_msg]
+        )
+        return (
+            response_msg.content
+            if hasattr(response_msg, "content")
+            else str(response_msg)
+        )
+
     def _maybe_emit_response_repeat(
         self,
         *,
         previous: str,
         current: str,
         attempt: int,
+        callback: Optional[Callable[[ResponseRepeatEvent], None]],
+        threshold: float,
     ) -> None:
-        """Compute response similarity and fire the on_response_repeat event
-        if it crosses the threshold.
+        """Compute response similarity and fire the on_response_repeat
+        callback if it crosses the threshold.
 
         Detection-only: the event fires; the framework does not abort.
-        Subscriber isolation matches v0.3.2's MemorySummarizedEvent pattern
-        — the event is frozen, the framework re-reads its own variables
-        afterward, and a misbehaving subscriber is caught and logged.
+        Subscriber isolation matches v0.3.2's MemorySummarizedEvent
+        pattern — the event is frozen, the framework re-reads its own
+        variables afterward, and a misbehaving subscriber is caught and
+        logged.
         """
-        if self.on_response_repeat is None:
+        if callback is None:
             return
 
         similarity = difflib.SequenceMatcher(None, previous, current).ratio()
-        if similarity < self.similarity_threshold:
+        if similarity < threshold:
             return
 
         event = ResponseRepeatEvent(
             previous=previous,
             current=current,
             similarity=similarity,
-            threshold=self.similarity_threshold,
+            threshold=threshold,
             attempt=attempt,
         )
         try:
-            self.on_response_repeat(event)
+            callback(event)
         except Exception:
             logger.warning(
                 "on_response_repeat subscriber raised; continuing without "
@@ -354,19 +392,20 @@ class SimpleAgent(BaseAgent):
         initial_request: str,
         commit_final_answer: bool,
     ) -> Tuple[str, Optional[Message]]:
-        """Core ReAct loop shared by arun() and arun_with_validator().
+        """Core ReAct loop. Used by both arun() entry paths internally.
 
         initial_turn_messages is the pending-commit buffer at loop start.
-        For arun() the buffer holds the user message; for
-        arun_with_validator's retry attempts it is empty (the user message
-        has already been pre-committed to memory by the caller).
+        For the no-validator path the buffer holds the user message; for
+        the validator path's first attempt it is empty (the user message
+        has already been pre-committed to memory by arun()).
 
         commit_final_answer controls whether the FinalAnswer planner
-        message is added to memory before return. arun() commits it (the
-        public contract is "this is the final answer"); arun_with_validator
-        defers the commit until after the validator approves so a rejected
-        attempt leaves no trace beyond intermediate tool observations
-        (which must persist for subsequent steps to read them).
+        message is added to memory before return. The no-validator path
+        commits it (the public contract is "this is the final answer");
+        the validator path defers the commit until after the validator
+        approves so a rejected attempt leaves no trace beyond intermediate
+        tool observations (which must persist for subsequent steps to
+        read them).
 
         Returns:
             (response_text, final_answer_msg). final_answer_msg is None
