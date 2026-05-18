@@ -1,7 +1,6 @@
 """
-Demo for v0.3.3 SimpleAgent.arun() validator extensions. All surfaces below
-import from the top-level fairlib namespace (Validator from the simple_agent
-module).
+Demo for v0.3.3 SimpleAgent.arun() validator extensions. All surfaces
+below import from the top-level fairlib namespace.
 
   SimpleAgent.arun(
       user_input,
@@ -80,11 +79,11 @@ from fairlib import (
     SimpleReActPlanner,
     ToolExecutor,
     ToolRegistry,
+    Validator,
     ValidatorRejectedError,
     Verdict,
     WorkingMemory,
 )
-from fairlib.modules.agent.simple_agent import Validator
 
 
 def _print_section(title: str) -> None:

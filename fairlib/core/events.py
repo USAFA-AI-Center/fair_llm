@@ -13,13 +13,14 @@ keeps the validation surface in a single import location.
 """
 
 from dataclasses import dataclass
-from typing import Literal
+from typing import Awaitable, Callable, Literal
 
 from fairlib.core.message import Message
 
 __all__ = [
     "MemorySummarizedEvent",
     "ResponseRepeatEvent",
+    "Validator",
     "Verdict",
 ]
 
@@ -74,6 +75,16 @@ class Verdict:
         permitted but discouraged.
         """
         return cls(approved=False, feedback=feedback)
+
+
+# Public type alias for the validator contract handed to SimpleAgent.arun.
+#
+# The validator is async; sync validators wrap trivially in `async def`.
+# The response string is the only argument — any extra context the
+# validator needs is the consumer's closure. Returning a Verdict is the
+# contract; raising a FairlibError propagates uncaught; raising anything
+# else is treated as a validator bug and wrapped in ValidatorError.
+Validator = Callable[[str], Awaitable[Verdict]]
 
 
 @dataclass(frozen=True)

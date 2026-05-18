@@ -54,7 +54,12 @@ from fairlib.core.errors import (
     ValidatorRejectedError,
     ValidatorError,
 )
-from fairlib.core.events import MemorySummarizedEvent, ResponseRepeatEvent, Verdict
+from fairlib.core.events import (
+    MemorySummarizedEvent,
+    ResponseRepeatEvent,
+    Validator,
+    Verdict,
+)
 
 # --- Lazy Loading Configuration ---
 # This dictionary maps the string names of components to the module paths where
@@ -174,6 +179,7 @@ __all__ = [
     "ValidatorError",
     "MemorySummarizedEvent",
     "ResponseRepeatEvent",
+    "Validator",
     "Verdict",
 
     # Core Data Types

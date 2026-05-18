@@ -151,17 +151,25 @@ class TestValidatorError:
 
     def test_catchable_as_fairliberror(self):
         with pytest.raises(FairlibError):
-            raise ValidatorError("validator raised")
+            raise ValidatorError("validator raised", attempt=1)
 
     def test_preserves_cause_via_raise_from(self):
         try:
             try:
                 raise RuntimeError("inner explosion")
             except RuntimeError as inner:
-                raise ValidatorError("validator failed") from inner
+                raise ValidatorError("validator failed", attempt=2) from inner
         except ValidatorError as e:
             assert isinstance(e.__cause__, RuntimeError)
             assert str(e.__cause__) == "inner explosion"
 
     def test_does_not_subclass_value_error(self):
         assert not issubclass(ValidatorError, ValueError)
+
+    def test_carries_attempt_attribute(self):
+        err = ValidatorError("validator raised on retry 2", attempt=2)
+        assert err.attempt == 2
+
+    def test_attempt_is_keyword_only(self):
+        with pytest.raises(TypeError):
+            ValidatorError("validator raised", 1)  # type: ignore[misc]

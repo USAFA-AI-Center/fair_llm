@@ -17,7 +17,6 @@ Memory contract under the validator path:
     planner.format_turn_for_memory(FinalAnswer(text=...)).
 """
 
-import asyncio
 import dataclasses
 import logging
 from unittest.mock import AsyncMock, MagicMock
@@ -119,12 +118,13 @@ def _llm_returns_in_sequence(comps, *response_texts):
 
 # -- validator=None preserves v0.3.2 arun() contract ----------------
 
-def test_validator_none_default_runs_v0_3_2_arun(mock_components):
+@pytest.mark.asyncio
+async def test_validator_none_default_runs_v0_3_2_arun(mock_components):
     """validator defaults to None: arun("hello") works exactly as v0.3.2."""
     agent = _build_agent(mock_components)
     _planner_returns_final_answer(mock_components, "the answer")
 
-    result = asyncio.run(agent.arun("hello"))
+    result = await agent.arun("hello")
     assert result == "the answer"
 
     history = mock_components["memory"].history
@@ -135,12 +135,13 @@ def test_validator_none_default_runs_v0_3_2_arun(mock_components):
     assert assistant_msgs[0].content == "the answer"
 
 
-def test_validator_none_explicit_runs_v0_3_2_arun(mock_components):
+@pytest.mark.asyncio
+async def test_validator_none_explicit_runs_v0_3_2_arun(mock_components):
     """Passing validator=None explicitly is identical to omitting it."""
     agent = _build_agent(mock_components)
     _planner_returns_final_answer(mock_components, "the answer")
 
-    result = asyncio.run(agent.arun("hello", validator=None))
+    result = await agent.arun("hello", validator=None)
     assert result == "the answer"
     # llm.ainvoke never called (no validator means no retry path).
     assert not mock_components["llm"].ainvoke.called
@@ -148,15 +149,14 @@ def test_validator_none_explicit_runs_v0_3_2_arun(mock_components):
 
 # -- Approve on first try -----------------------------------------
 
-def test_approve_on_first_try_returns_response_no_retries(mock_components):
+@pytest.mark.asyncio
+async def test_approve_on_first_try_returns_response_no_retries(mock_components):
     agent = _build_agent(mock_components)
     _planner_returns_final_answer(mock_components, "first response")
 
     validator = AsyncMock(return_value=Verdict.approve())
 
-    result = asyncio.run(
-        agent.arun("hello", validator=validator, max_retries=2)
-    )
+    result = await agent.arun("hello", validator=validator, max_retries=2)
 
     assert result == "first response"
     validator.assert_awaited_once_with("first response")
@@ -176,7 +176,8 @@ def test_approve_on_first_try_returns_response_no_retries(mock_components):
 
 # -- Reject then approve on retry -----------------------------------
 
-def test_reject_then_approve_on_retry(mock_components):
+@pytest.mark.asyncio
+async def test_reject_then_approve_on_retry(mock_components):
     """First attempt via planner is rejected; retry via direct llm.ainvoke
     is approved. Memory contains user msg + approved retry, NOT rejected
     response and NOT feedback strings."""
@@ -192,9 +193,7 @@ def test_reject_then_approve_on_retry(mock_components):
     async def _validator(response):
         return next(verdicts)
 
-    result = asyncio.run(
-        agent.arun("hello", validator=_validator, max_retries=2)
-    )
+    result = await agent.arun("hello", validator=_validator, max_retries=2)
 
     assert result == "approved retry response"
 
@@ -227,7 +226,8 @@ def test_reject_then_approve_on_retry(mock_components):
 
 # -- All rejects raises -----------------------------------------
 
-def test_all_rejects_exhausts_retries_and_raises(mock_components):
+@pytest.mark.asyncio
+async def test_all_rejects_exhausts_retries_and_raises(mock_components):
     """When every attempt is rejected, ValidatorRejectedError carries
     the last response, last feedback, and total attempt count."""
     agent = _build_agent(mock_components)
@@ -244,9 +244,7 @@ def test_all_rejects_exhausts_retries_and_raises(mock_components):
         return Verdict.reject(next(feedbacks))
 
     with pytest.raises(ValidatorRejectedError) as exc_info:
-        asyncio.run(
-            agent.arun("hello", validator=_validator, max_retries=2)
-        )
+        await agent.arun("hello", validator=_validator, max_retries=2)
 
     err = exc_info.value
     assert err.last_response == "third attempt"
@@ -267,7 +265,8 @@ def test_all_rejects_exhausts_retries_and_raises(mock_components):
 
 # -- Validator raises -----------------------------------------
 
-def test_validator_raises_bubbles_as_validator_error(mock_components):
+@pytest.mark.asyncio
+async def test_validator_raises_bubbles_as_validator_error(mock_components):
     agent = _build_agent(mock_components)
     _planner_returns_final_answer(mock_components, "response")
 
@@ -277,22 +276,70 @@ def test_validator_raises_bubbles_as_validator_error(mock_components):
         raise raised
 
     with pytest.raises(ValidatorError) as exc_info:
-        asyncio.run(
-            agent.arun("hello", validator=_validator, max_retries=2)
-        )
+        await agent.arun("hello", validator=_validator, max_retries=2)
 
     err = exc_info.value
     # Cause is preserved via raise-from chain.
     assert err.__cause__ is raised
     assert isinstance(err.__cause__, RuntimeError)
+    # attempt attribute carries the position in the retry sequence.
+    assert err.attempt == 1
     # No retry attempted: planner.aplan called once, llm.ainvoke never.
     assert mock_components["planner"].aplan.call_count == 1
     assert not mock_components["llm"].ainvoke.called
 
 
+@pytest.mark.asyncio
+async def test_validator_raises_fairlib_error_propagates_uncaught(mock_components):
+    """A validator that raises a FairlibError subclass (e.g. AdapterError
+    from a nested LLM call inside the validator) surfaces as that type,
+    NOT wrapped in ValidatorError. The framework's typed-error contract
+    takes precedence over the validator's "I errored" signal so that
+    callers can route on the original error type."""
+    agent = _build_agent(mock_components)
+    _planner_returns_final_answer(mock_components, "response")
+
+    inner = AdapterError("nested adapter call failed", provider="openai")
+
+    async def _validator(response):
+        raise inner
+
+    with pytest.raises(AdapterError) as exc_info:
+        await agent.arun("hello", validator=_validator, max_retries=2)
+
+    # The same instance propagates — not wrapped, not replaced.
+    assert exc_info.value is inner
+    assert exc_info.value.provider == "openai"
+    # No retry attempted.
+    assert mock_components["planner"].aplan.call_count == 1
+    assert not mock_components["llm"].ainvoke.called
+
+
+@pytest.mark.asyncio
+async def test_validator_raises_planner_parse_error_propagates_uncaught(mock_components):
+    """Same propagation contract for PlannerParseError raised inside the
+    validator. The validator is a consumer-side oracle; if it bubbles up
+    a typed framework error, that's a structured signal the caller wants
+    to handle as itself, not as a generic ValidatorError."""
+    agent = _build_agent(mock_components)
+    _planner_returns_final_answer(mock_components, "response")
+
+    inner = PlannerParseError("validator's nested planner choked", raw_output="...")
+
+    async def _validator(response):
+        raise inner
+
+    with pytest.raises(PlannerParseError) as exc_info:
+        await agent.arun("hello", validator=_validator, max_retries=2)
+
+    assert exc_info.value is inner
+    assert exc_info.value.raw_output == "..."
+
+
 # -- Retry uses llm.ainvoke with correct prompt shape ----------------
 
-def test_retry_passes_correct_prompt_shape_to_llm_ainvoke(mock_components):
+@pytest.mark.asyncio
+async def test_retry_passes_correct_prompt_shape_to_llm_ainvoke(mock_components):
     """On rejection, llm.ainvoke receives:
         [system msg with role_description,
          *history (user msg + any intermediate steps),
@@ -312,11 +359,11 @@ def test_retry_passes_correct_prompt_shape_to_llm_ainvoke(mock_components):
     async def _validator(response):
         return next(verdicts)
 
-    asyncio.run(agent.arun(
+    await agent.arun(
         "hello user request",
         validator=_validator,
         max_retries=2,
-    ))
+    )
 
     # Retry call: llm.ainvoke called exactly once.
     assert mock_components["llm"].ainvoke.call_count == 1
@@ -351,7 +398,8 @@ def test_retry_passes_correct_prompt_shape_to_llm_ainvoke(mock_components):
     )
 
 
-def test_multi_retry_only_shows_most_recent_rejected_response(mock_components):
+@pytest.mark.asyncio
+async def test_multi_retry_only_shows_most_recent_rejected_response(mock_components):
     """On retry 2 (third overall attempt), llm.ainvoke sees retry 1's
     rejected response as the ephemeral assistant turn — NOT the chain of
     all prior rejections. Avoids ballooning context and anchoring on
@@ -373,11 +421,11 @@ def test_multi_retry_only_shows_most_recent_rejected_response(mock_components):
     async def _validator(response):
         return next(verdicts)
 
-    result = asyncio.run(agent.arun(
+    result = await agent.arun(
         "hello",
         validator=_validator,
         max_retries=2,
-    ))
+    )
 
     assert result == "third approved"
     assert mock_components["llm"].ainvoke.call_count == 2
@@ -404,7 +452,8 @@ def test_multi_retry_only_shows_most_recent_rejected_response(mock_components):
     )
 
 
-def test_approved_retry_committed_via_planner_format_turn_for_memory(mock_components):
+@pytest.mark.asyncio
+async def test_approved_retry_committed_via_planner_format_turn_for_memory(mock_components):
     """The approved retry response is serialized through the planner's
     format_turn_for_memory(FinalAnswer(text=...)) so the next turn's
     planner sees a consistent history shape."""
@@ -429,7 +478,7 @@ def test_approved_retry_committed_via_planner_format_turn_for_memory(mock_compon
     async def _validator(response):
         return next(verdicts)
 
-    asyncio.run(agent.arun("hello", validator=_validator, max_retries=2))
+    await agent.arun("hello", validator=_validator, max_retries=2)
 
     # At least one FinalAnswer carrying the approved text was formatted
     # for memory commit.
@@ -445,7 +494,8 @@ def test_approved_retry_committed_via_planner_format_turn_for_memory(mock_compon
 
 # -- response_repeat event firing -----------------------------------
 
-def test_response_repeat_event_fires_on_near_duplicate(mock_components):
+@pytest.mark.asyncio
+async def test_response_repeat_event_fires_on_near_duplicate(mock_components):
     fired_events: list = []
     agent = _build_agent(mock_components)
 
@@ -464,13 +514,13 @@ def test_response_repeat_event_fires_on_near_duplicate(mock_components):
     async def _validator(response):
         return next(verdicts)
 
-    asyncio.run(agent.arun(
+    await agent.arun(
         "hello",
         validator=_validator,
         max_retries=2,
         on_response_repeat=fired_events.append,
         similarity_threshold=0.9,
-    ))
+    )
 
     assert len(fired_events) == 1
     ev = fired_events[0]
@@ -482,7 +532,8 @@ def test_response_repeat_event_fires_on_near_duplicate(mock_components):
     assert 0.9 <= ev.similarity <= 1.0
 
 
-def test_response_repeat_event_not_fired_on_divergent(mock_components):
+@pytest.mark.asyncio
+async def test_response_repeat_event_not_fired_on_divergent(mock_components):
     fired_events: list = []
     agent = _build_agent(mock_components)
 
@@ -500,18 +551,19 @@ def test_response_repeat_event_not_fired_on_divergent(mock_components):
     async def _validator(response):
         return next(verdicts)
 
-    asyncio.run(agent.arun(
+    await agent.arun(
         "hello",
         validator=_validator,
         max_retries=2,
         on_response_repeat=fired_events.append,
         similarity_threshold=0.95,
-    ))
+    )
 
     assert len(fired_events) == 0
 
 
-def test_response_repeat_event_fires_with_custom_low_threshold(mock_components):
+@pytest.mark.asyncio
+async def test_response_repeat_event_fires_with_custom_low_threshold(mock_components):
     """Threshold knob: lowering it makes the event fire on weaker similarity."""
     fired_events: list = []
     agent = _build_agent(mock_components)
@@ -528,19 +580,20 @@ def test_response_repeat_event_fires_with_custom_low_threshold(mock_components):
     async def _validator(response):
         return next(verdicts)
 
-    asyncio.run(agent.arun(
+    await agent.arun(
         "hello",
         validator=_validator,
         max_retries=2,
         on_response_repeat=fired_events.append,
         similarity_threshold=0.3,
-    ))
+    )
 
     assert len(fired_events) == 1
     assert fired_events[0].threshold == 0.3
 
 
-def test_subscriber_isolation_repeat_event_mutation(mock_components, caplog):
+@pytest.mark.asyncio
+async def test_subscriber_isolation_repeat_event_mutation(mock_components, caplog):
     """A subscriber that tries to mutate ResponseRepeatEvent fields gets a
     FrozenInstanceError; a subscriber that raises is caught and logged so
     the agent loop continues; the framework's return value is unaffected.
@@ -571,13 +624,13 @@ def test_subscriber_isolation_repeat_event_mutation(mock_components, caplog):
         return next(verdicts)
 
     with caplog.at_level(logging.WARNING):
-        result = asyncio.run(agent.arun(
+        result = await agent.arun(
             "hello",
             validator=_validator,
             max_retries=2,
             on_response_repeat=hostile_subscriber,
             similarity_threshold=0.9,
-        ))
+        )
 
     assert result == "Take a deep breath and try again with the chain rule."
     # Subscriber was called and event was captured immutable.
@@ -594,7 +647,8 @@ def test_subscriber_isolation_repeat_event_mutation(mock_components, caplog):
 
 # -- max_retries edge cases --------------------
 
-def test_max_retries_zero_one_attempt_then_raise_on_reject(mock_components):
+@pytest.mark.asyncio
+async def test_max_retries_zero_one_attempt_then_raise_on_reject(mock_components):
     agent = _build_agent(mock_components)
     _planner_returns_final_answer(mock_components, "the only response")
 
@@ -602,9 +656,7 @@ def test_max_retries_zero_one_attempt_then_raise_on_reject(mock_components):
         return Verdict.reject("no")
 
     with pytest.raises(ValidatorRejectedError) as exc_info:
-        asyncio.run(
-            agent.arun("hello", validator=_validator, max_retries=0)
-        )
+        await agent.arun("hello", validator=_validator, max_retries=0)
     err = exc_info.value
     assert err.attempt_count == 1
     assert err.last_response == "the only response"
@@ -612,20 +664,20 @@ def test_max_retries_zero_one_attempt_then_raise_on_reject(mock_components):
     assert not mock_components["llm"].ainvoke.called
 
 
-def test_max_retries_zero_approves_in_one_attempt(mock_components):
+@pytest.mark.asyncio
+async def test_max_retries_zero_approves_in_one_attempt(mock_components):
     agent = _build_agent(mock_components)
     _planner_returns_final_answer(mock_components, "good first try")
 
     validator = AsyncMock(return_value=Verdict.approve())
 
-    result = asyncio.run(
-        agent.arun("hello", validator=validator, max_retries=0)
-    )
+    result = await agent.arun("hello", validator=validator, max_retries=0)
     assert result == "good first try"
     validator.assert_awaited_once_with("good first try")
 
 
-def test_negative_max_retries_raises_invalid_input(mock_components):
+@pytest.mark.asyncio
+async def test_negative_max_retries_raises_invalid_input(mock_components):
     agent = _build_agent(mock_components)
     _planner_returns_final_answer(mock_components, "x")
 
@@ -633,14 +685,13 @@ def test_negative_max_retries_raises_invalid_input(mock_components):
         return Verdict.approve()
 
     with pytest.raises(InvalidAgentInputError, match="max_retries"):
-        asyncio.run(
-            agent.arun("hello", validator=_validator, max_retries=-1)
-        )
+        await agent.arun("hello", validator=_validator, max_retries=-1)
 
 
 # -- Error propagation ----------------------------
 
-def test_max_steps_exceeded_propagates(mock_components):
+@pytest.mark.asyncio
+async def test_max_steps_exceeded_propagates(mock_components):
     """When the FIRST attempt's ReAct loop exhausts max_steps,
     MaxStepsExceeded propagates; the validator is never called and no
     retry runs (we never produced a final answer)."""
@@ -658,15 +709,14 @@ def test_max_steps_exceeded_propagates(mock_components):
     validator = AsyncMock(return_value=Verdict.approve())
 
     with pytest.raises(MaxStepsExceeded):
-        asyncio.run(
-            agent.arun("hello", validator=validator, max_retries=2)
-        )
+        await agent.arun("hello", validator=validator, max_retries=2)
 
     validator.assert_not_awaited()
     assert not mock_components["llm"].ainvoke.called
 
 
-def test_planner_parse_error_propagates(mock_components):
+@pytest.mark.asyncio
+async def test_planner_parse_error_propagates(mock_components):
     """PlannerParseError from the FIRST attempt propagates; validator
     never called; no retry runs."""
     agent = _build_agent(mock_components, max_steps=2)
@@ -679,15 +729,14 @@ def test_planner_parse_error_propagates(mock_components):
     validator = AsyncMock(return_value=Verdict.approve())
 
     with pytest.raises(PlannerParseError):
-        asyncio.run(
-            agent.arun("hello", validator=validator, max_retries=2)
-        )
+        await agent.arun("hello", validator=validator, max_retries=2)
 
     validator.assert_not_awaited()
     assert not mock_components["llm"].ainvoke.called
 
 
-def test_adapter_error_from_first_attempt_propagates(mock_components):
+@pytest.mark.asyncio
+async def test_adapter_error_from_first_attempt_propagates(mock_components):
     """AdapterError from the planner (first attempt) propagates uncaught."""
     agent = _build_agent(mock_components)
 
@@ -699,15 +748,14 @@ def test_adapter_error_from_first_attempt_propagates(mock_components):
     validator = AsyncMock(return_value=Verdict.approve())
 
     with pytest.raises(AdapterError):
-        asyncio.run(
-            agent.arun("hello", validator=validator, max_retries=2)
-        )
+        await agent.arun("hello", validator=validator, max_retries=2)
 
     validator.assert_not_awaited()
     assert not mock_components["llm"].ainvoke.called
 
 
-def test_adapter_error_from_retry_propagates(mock_components):
+@pytest.mark.asyncio
+async def test_adapter_error_from_retry_propagates(mock_components):
     """AdapterError from the retry's direct llm.ainvoke propagates.
     Validator was called once (on first attempt's response); retry never
     produced a response for the validator to evaluate again."""
@@ -727,16 +775,15 @@ def test_adapter_error_from_retry_propagates(mock_components):
         return Verdict.reject("nope")
 
     with pytest.raises(AdapterError):
-        asyncio.run(
-            agent.arun("hello", validator=_validator, max_retries=2)
-        )
+        await agent.arun("hello", validator=_validator, max_retries=2)
 
     assert verdict_call_count == 1
 
 
 # -- Input-shape parity with arun ------------------------
 
-def test_accepts_message_input_with_pinned_importance(mock_components):
+@pytest.mark.asyncio
+async def test_accepts_message_input_with_pinned_importance(mock_components):
     """The validator path accepts Union[str, Message] just like the
     no-validator path. A pinned user message survives memory verbatim."""
     agent = _build_agent(mock_components)
@@ -751,9 +798,7 @@ def test_accepts_message_input_with_pinned_importance(mock_components):
 
     validator = AsyncMock(return_value=Verdict.approve())
 
-    result = asyncio.run(
-        agent.arun(pinned_user, validator=validator, max_retries=2)
-    )
+    result = await agent.arun(pinned_user, validator=validator, max_retries=2)
     assert result == "ok"
 
     history = mock_components["memory"].history
@@ -763,7 +808,8 @@ def test_accepts_message_input_with_pinned_importance(mock_components):
     assert user_msgs[0].importance == "pinned"
 
 
-def test_rejects_non_user_role_message(mock_components):
+@pytest.mark.asyncio
+async def test_rejects_non_user_role_message(mock_components):
     agent = _build_agent(mock_components)
 
     async def _validator(response):
@@ -771,6 +817,4 @@ def test_rejects_non_user_role_message(mock_components):
 
     bad = Message(role="system", content="not a user turn")
     with pytest.raises(InvalidAgentInputError, match="role"):
-        asyncio.run(
-            agent.arun(bad, validator=_validator, max_retries=2)
-        )
+        await agent.arun(bad, validator=_validator, max_retries=2)

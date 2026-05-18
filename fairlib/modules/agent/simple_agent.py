@@ -14,7 +14,7 @@ reasoning to solve problems. This loop is commonly known as the ReAct
 (Reason + Act) pattern.
 
 arun() is the single entry point. Without a validator it runs one ReAct
-cycle and returns the final answer. With validator= it runs the cycle,
+cycle and returns the final answer. With a validator set it runs the cycle,
 hands the response to the consumer-supplied async validator, and on
 rejection rewrites the response via a direct llm.ainvoke call carrying
 the full history. The retry preserves context (tool observations and
@@ -26,7 +26,7 @@ validator feedback is ephemeral retry context, not session state.
 
 import difflib
 import logging
-from typing import Awaitable, Callable, List, Optional, Tuple, Union
+from typing import Callable, List, Optional, Tuple, Union
 
 from fairlib.core.base_agent import BaseAgent
 from fairlib.core.errors import (
@@ -38,7 +38,7 @@ from fairlib.core.errors import (
     ValidatorError,
     ValidatorRejectedError,
 )
-from fairlib.core.events import ResponseRepeatEvent, Verdict
+from fairlib.core.events import ResponseRepeatEvent, Validator, Verdict
 from fairlib.core.interfaces.executor import AbstractToolExecutor
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractMemory
@@ -47,15 +47,6 @@ from fairlib.core.message import Action, FinalAnswer, Message, Thought
 from fairlib.core.prompts import AgentCapability
 
 logger = logging.getLogger(__name__)
-
-
-# Public type alias for the validator contract handed to arun(validator=).
-# The validator is async; sync validators wrap trivially in `async def`. The
-# response is the only argument — any extra context the validator needs is
-# the consumer's closure. Returning a Verdict is the contract; raising any
-# other exception is treated as a validator bug and wrapped in
-# ValidatorError.
-Validator = Callable[[str], Awaitable[Verdict]]
 
 
 class SimpleAgent(BaseAgent):
@@ -159,7 +150,8 @@ class SimpleAgent(BaseAgent):
                 retries to attempt after the first rejection.
                 max_retries=0 means a single attempt with no retry on
                 rejection. Default 2 (total: 1 original + 2 corrective).
-                Ignored when validator is None.
+                Ignored (and not validated) when validator is None — the
+                kwarg has no effect on the v0.3.2 fast path.
             on_response_repeat: Optional single-subscriber callback
                 fired exactly once per detected near-duplicate response
                 across validator retries. Synchronous by design;
@@ -176,7 +168,9 @@ class SimpleAgent(BaseAgent):
 
         Raises:
             InvalidAgentInputError: when user_input is a Message whose
-                role is not "user", or when max_retries < 0.
+                role is not "user", or when validator is set and
+                max_retries < 0. max_retries is not validated when
+                validator is None.
             PlannerParseError: when the planner fails to produce a
                 parsable response on two consecutive attempts during
                 the first ReAct cycle. Not raised from validator
@@ -300,7 +294,8 @@ class SimpleAgent(BaseAgent):
             raise
         except Exception as exc:
             raise ValidatorError(
-                f"Validator raised on attempt {attempt}: {exc!r}."
+                f"Validator raised on attempt {attempt}: {exc!r}.",
+                attempt=attempt,
             ) from exc
 
     async def _retry_via_direct_llm(
@@ -338,11 +333,7 @@ class SimpleAgent(BaseAgent):
         response_msg = await self.llm.ainvoke(
             [system_msg, *history, rejected_turn, feedback_msg]
         )
-        return (
-            response_msg.content
-            if hasattr(response_msg, "content")
-            else str(response_msg)
-        )
+        return response_msg.content
 
     def _maybe_emit_response_repeat(
         self,

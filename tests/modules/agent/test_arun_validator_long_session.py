@@ -120,16 +120,23 @@ async def test_60_turn_adversarial_session_with_validator_recovery():
     summary_events: list = []
     repeat_events: list = []
 
-    llm = _DeterministicLLM()
+    # Separate LLM instances so the retry-call count can be read directly
+    # off agent_llm.calls without subtracting summarization calls. A
+    # single shared instance worked but made the retry-count assertion
+    # depend on SummarizingMemory's exact ainvoke usage; if that internal
+    # detail changes the assertion would fail with a confusing count
+    # mismatch rather than a clear retry-path failure.
+    agent_llm = _DeterministicLLM()
+    summarizer_llm = _DeterministicLLM()
     memory = SummarizingMemory(
-        llm,
+        summarizer_llm,
         max_history_length=20,
         messages_to_keep_at_end=8,
         on_summarize=summary_events.append,
     )
 
     agent = SimpleAgent(
-        llm=llm,
+        llm=agent_llm,
         planner=_ScriptedPlanner(),
         tool_executor=_NoopExecutor(),
         memory=memory,
@@ -157,11 +164,11 @@ async def test_60_turn_adversarial_session_with_validator_recovery():
             )
         return Verdict.approve()
 
-    # Snapshot LLM call count after memory creation (SummarizingMemory may
-    # not call the LLM yet on construction, but the count below should be
-    # measured against this baseline so summarization calls during the loop
-    # are not double-counted as retry calls).
-    llm_calls_before_loop = llm.calls
+    # Snapshot the agent-LLM call count at the loop start. The retry path
+    # calls agent_llm.ainvoke directly on each rejection; summarization
+    # calls go to a separate summarizer_llm and never increment this
+    # count.
+    agent_llm_calls_before_loop = agent_llm.calls
 
     for turn_index in range(1, 61):
         state["turn"] = turn_index
@@ -205,16 +212,20 @@ async def test_60_turn_adversarial_session_with_validator_recovery():
     # calls = 61.
     assert state["total_calls"] == 57 + 4
 
-    # Assertion (6): llm.ainvoke retry path was taken exactly twice (once
-    # per rejection turn). Total LLM calls = retry calls + summarization
-    # calls. There were exactly 2 retry calls; the rest are summarization.
-    # Count the retry calls by subtracting summarization calls from total.
-    summarization_calls = len(summary_events)
-    retry_calls = llm.calls - llm_calls_before_loop - summarization_calls
+    # Assertion (6): agent_llm.ainvoke retry path was taken exactly twice
+    # (once per rejection turn). Direct subtraction-free read: the agent
+    # uses agent_llm exclusively, summarization uses summarizer_llm, so
+    # any increment on agent_llm.calls during the loop is a retry call.
+    retry_calls = agent_llm.calls - agent_llm_calls_before_loop
     assert retry_calls == 2, (
         f"expected exactly 2 retry calls (one per rejection turn), "
-        f"got {retry_calls} (total llm.calls={llm.calls}, "
-        f"summarization_calls={summarization_calls})"
+        f"got {retry_calls} (agent_llm.calls={agent_llm.calls}, "
+        f"baseline={agent_llm_calls_before_loop})"
+    )
+    # Sanity check: summarization fired on the separate LLM.
+    assert summarizer_llm.calls >= 1, (
+        "expected SummarizingMemory to have called the summarizer LLM "
+        "at least once during the 60-turn loop"
     )
 
     # Assertion (2): NO validator-feedback messages anywhere — neither in

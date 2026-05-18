@@ -164,6 +164,13 @@ fairlib = [
 [project.optional-dependencies]
 test = ["pytest>=8.0", "pytest-asyncio>=0.23"]
 
+[tool.coverage.run]
+source = ["fairlib"]
+omit = [
+    "demos/*",
+    "tests/*",
+]
+
 [project.urls]
 Homepage = "https://github.com/USAFA-AI-Center"
 

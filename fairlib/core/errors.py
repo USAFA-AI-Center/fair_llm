@@ -171,7 +171,14 @@ class ValidatorRejectedError(FairlibError):
     Attributes:
         last_response: The most recent assistant response, the one that
             was rejected on the final attempt. Useful for trace logging
-            even when the caller substitutes a fallback string.
+            even when the caller substitutes a fallback string. Treat
+            this as potentially sensitive — it is the content the
+            validator deemed unsafe and may contain answer text,
+            confidential information, or other material the validator
+            was specifically gating against. Loggers that emit the full
+            exception attributes should redact it; the standard __str__
+            rendering only includes last_feedback (the why), not
+            last_response (the what).
         last_feedback: The validator's feedback on the final attempt.
             Empty when the validator returned Verdict.reject("").
         attempt_count: How many total attempts were made before raising.
@@ -204,4 +211,15 @@ class ValidatorError(FairlibError):
     agent state (memory, tool observations) at the point of the raise is
     left consistent — no half-written validator-feedback message from a
     partial retry.
+
+    Attributes:
+        attempt: Which attempt the validator raised on. attempt=1 is the
+            original validation; attempt=2 is the first corrective retry.
+            Useful for telemetry and for handlers that want to surface
+            different messaging depending on how far into the retry
+            sequence the consumer bug appeared.
     """
+
+    def __init__(self, message: str, *, attempt: int) -> None:
+        super().__init__(message)
+        self.attempt = attempt

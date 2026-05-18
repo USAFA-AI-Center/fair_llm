@@ -5,7 +5,7 @@ All notable changes to `fair-llm` will be documented in this file.
 The format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.3.3] — 2026-05-11
+## [0.3.3] — 2026-05-18
 
 P1.2 of the implementation arc. First-class retry-with-validator on
 `SimpleAgent`, replacing the consumer-side retry orchestration the tutor
