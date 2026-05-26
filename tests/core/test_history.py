@@ -1,0 +1,157 @@
+"""Tests for fairlib.core.history.sanitize_history (P1.3 / v0.3.4).
+
+sanitize_history is a pure function over List[Message] that enforces
+the planner-action / system-observation pairing invariant. It is the
+belt-and-suspenders companion to AbstractPlanner.format_turn_for_memory
+(v0.3.1) — even when a buggy planner or a partial-commit code path
+leaves orphans behind, the sanitizer keeps history coherent before it
+reaches the next planner.aplan call.
+
+Closes the bug class recorded in the project memory
+project_react_history_asymmetry (the 281 -> 0 parse-error cascade).
+"""
+
+from fairlib.core.history import sanitize_history
+from fairlib.core.message import Message
+
+
+def _msg(role, content):
+    return Message(role=role, content=content)
+
+
+class TestSanitizeHistoryIsPure:
+    def test_returns_new_list_does_not_mutate_input(self):
+        original = [_msg("user", "hi"), _msg("assistant", "{}")]
+        snapshot = list(original)
+
+        cleaned = sanitize_history(original)
+
+        # Input list unchanged.
+        assert original == snapshot
+        # Output is a fresh list, not the same object.
+        assert cleaned is not original
+
+    def test_empty_input_returns_empty_list(self):
+        assert sanitize_history([]) == []
+
+
+class TestObservationOrphanDropping:
+    """The core invariant: a system message starting with 'Observation: '
+    is valid only when immediately preceded by an assistant message
+    (the planner's tool-call turn).
+    """
+
+    def test_keeps_paired_assistant_then_observation(self):
+        messages = [
+            _msg("user", "what is 2+2?"),
+            _msg("assistant", '{"action":{"tool_name":"calc"}}'),
+            _msg("system", "Observation: 4"),
+        ]
+        assert sanitize_history(messages) == messages
+
+    def test_drops_observation_at_start_of_history(self):
+        messages = [
+            _msg("system", "Observation: orphaned"),
+            _msg("user", "hi"),
+        ]
+        assert sanitize_history(messages) == [_msg("user", "hi")]
+
+    def test_drops_observation_after_user_message(self):
+        messages = [
+            _msg("user", "hi"),
+            _msg("system", "Observation: orphaned"),
+            _msg("assistant", "ok"),
+        ]
+        expected = [_msg("user", "hi"), _msg("assistant", "ok")]
+        assert sanitize_history(messages) == expected
+
+    def test_drops_observation_after_system_message(self):
+        # Two system messages in a row, second is an orphan observation.
+        messages = [
+            _msg("system", "system note"),
+            _msg("system", "Observation: orphan"),
+            _msg("user", "hi"),
+        ]
+        expected = [_msg("system", "system note"), _msg("user", "hi")]
+        assert sanitize_history(messages) == expected
+
+    def test_keeps_multiple_paired_assistant_observation_sequences(self):
+        messages = [
+            _msg("user", "Q"),
+            _msg("assistant", '{"action":1}'),
+            _msg("system", "Observation: r1"),
+            _msg("assistant", '{"action":2}'),
+            _msg("system", "Observation: r2"),
+            _msg("assistant", "final"),
+        ]
+        assert sanitize_history(messages) == messages
+
+    def test_drops_orphan_between_valid_pairs(self):
+        messages = [
+            _msg("assistant", '{"action":1}'),
+            _msg("system", "Observation: paired"),
+            _msg("system", "Observation: orphan"),
+            _msg("assistant", '{"action":2}'),
+            _msg("system", "Observation: paired"),
+        ]
+        expected = [
+            _msg("assistant", '{"action":1}'),
+            _msg("system", "Observation: paired"),
+            _msg("assistant", '{"action":2}'),
+            _msg("system", "Observation: paired"),
+        ]
+        assert sanitize_history(messages) == expected
+
+
+class TestNonObservationSystemMessagesPreserved:
+    """Only system messages starting with the 'Observation: ' marker
+    are subject to the pairing check. Other system messages (corrective
+    re-prompts, role descriptions, summary anchors) flow through
+    unchanged.
+    """
+
+    def test_keeps_system_summary_messages(self):
+        messages = [
+            _msg("system", "Summary of earlier turns: ..."),
+            _msg("user", "continue"),
+        ]
+        assert sanitize_history(messages) == messages
+
+    def test_keeps_system_reprompt_messages(self):
+        messages = [
+            _msg("assistant", "garbage"),
+            _msg("system", "Your previous response was empty..."),
+            _msg("assistant", '{"action":1}'),
+            _msg("system", "Observation: r"),
+        ]
+        assert sanitize_history(messages) == messages
+
+    def test_does_not_strip_observation_substring_in_non_prefix(self):
+        # A system message whose content mentions 'Observation:' in the
+        # middle is NOT an observation by framework convention — the
+        # prefix is what fairlib writes when it builds an observation
+        # message in SimpleAgent.
+        messages = [
+            _msg("system", "Reminder: Use Observation: for tool output."),
+            _msg("user", "ok"),
+        ]
+        assert sanitize_history(messages) == messages
+
+
+class TestRoleEdgeCases:
+    def test_assistant_directly_followed_by_assistant_keeps_both(self):
+        # Not the orphan invariant — sanitize_history only acts on
+        # orphaned observations. Other shapes pass through.
+        messages = [
+            _msg("assistant", "thinking..."),
+            _msg("assistant", "more thinking..."),
+        ]
+        assert sanitize_history(messages) == messages
+
+    def test_user_message_can_immediately_follow_observation(self):
+        messages = [
+            _msg("assistant", '{"action":1}'),
+            _msg("system", "Observation: r"),
+            _msg("user", "what about another problem?"),
+        ]
+        assert sanitize_history(messages) == messages

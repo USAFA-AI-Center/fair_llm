@@ -55,11 +55,19 @@ from fairlib.core.errors import (
     ValidatorError,
 )
 from fairlib.core.events import (
+    AgentStepEvent,
+    FairlibEvent,
+    LoopGuardTrippedEvent,
     MemorySummarizedEvent,
+    PlannerParseErrorEvent,
     ResponseRepeatEvent,
+    ToolCallPostEvent,
+    ToolCallPreEvent,
     Validator,
     Verdict,
 )
+from fairlib.core.event_bus import AgentEventBus
+from fairlib.core.interfaces.event_bus import AbstractEventBus, SubscriptionHandle
 
 # --- Lazy Loading Configuration ---
 # This dictionary maps the string names of components to the module paths where
@@ -177,10 +185,19 @@ __all__ = [
     "InvalidAgentInputError",
     "ValidatorRejectedError",
     "ValidatorError",
+    "AgentStepEvent",
+    "FairlibEvent",
+    "LoopGuardTrippedEvent",
     "MemorySummarizedEvent",
+    "PlannerParseErrorEvent",
     "ResponseRepeatEvent",
+    "ToolCallPostEvent",
+    "ToolCallPreEvent",
     "Validator",
     "Verdict",
+    "AbstractEventBus",
+    "AgentEventBus",
+    "SubscriptionHandle",
 
     # Core Data Types
     "FinalGrade",

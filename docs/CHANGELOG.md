@@ -5,6 +5,199 @@ All notable changes to `fair-llm` will be documented in this file.
 The format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.4] — 2026-05-26
+
+P1.3 of the implementation arc. Multi-subscriber typed event bus on
+`SimpleAgent`, generalizing the v0.3.2 `on_summarize` callback and the
+v0.3.3 `on_response_repeat` kwarg into a single observability surface.
+Replaces the consumer-side inference of fairlib signals (length deltas,
+string-matching fallback messages, response-identity duplicate checks)
+with first-class typed events. Bundled with two cheetahclaws Tier-1
+inclusions because the bus needs them to be useful in practice:
+**dual loop guards in `_arun_loop`** (repeat-signature counter +
+consecutive-error counter, each emitting a typed
+`LoopGuardTrippedEvent`) and **`sanitize_history` as a standalone pure
+function** wired into `SummarizingMemory`. Tutor migration follows in
+a coordinated PR on `fair_llm_tutor`.
+
+The API shape is the **callback bus** — multi-subscriber, synchronous,
+exact-type dispatch — mirroring the v0.3.2 `SummarizingMemory(on_summarize=)`
+contract. The cheetahclaws async-generator variant was considered and
+rejected: `await agent.arun(...)` keeps its string-return contract and
+existing v0.3.2 / v0.3.3 surfaces are backwards compatible.
+
+### Added — P1.3 multi-subscriber event bus
+
+- **`fairlib.core.interfaces.event_bus.AbstractEventBus`** — ABC for the
+  multi-subscriber event bus. `subscribe(event_type, callback) -> SubscriptionHandle`,
+  `unsubscribe(handle)`, `emit(event)`. Exposes the contract every consumer
+  depends on; concrete implementations never appear in other module signatures
+  per the layering rule in `CLAUDE.md`.
+- **`fairlib.core.event_bus.AgentEventBus`** — default concrete bus.
+  Multi-subscriber, sync, exact-type dispatch, subscriber-exception
+  isolation. Instance-scoped — each `SimpleAgent` gets its own bus by
+  default; there is no module-global state.
+- **`SubscriptionHandle`** — opaque token returned from `subscribe()`. Pass
+  back to `unsubscribe()`. `unsubscribe()` is idempotent: calling twice
+  or on a handle that was never registered is a no-op.
+- **`fairlib.core.events.FairlibEvent`** — base marker class for typed
+  event payloads. Existing `MemorySummarizedEvent` (v0.3.2) and
+  `ResponseRepeatEvent` (v0.3.3) now inherit from it; their fields are
+  unchanged so existing consumers compile against v0.3.4 without edits.
+- **`SimpleAgent(events=...)` constructor kwarg** — optional
+  `AbstractEventBus` to wire in. When `None`, the agent constructs a
+  fresh `AgentEventBus` and assigns it to `self.events`. Two agents that
+  should share a trace pass the same bus instance to both; consumers that
+  want to bridge memory events to the agent stream pass the same bus to
+  `SummarizingMemory(events=)` and `SimpleAgent(events=)`.
+- **`SimpleAgent.events: AbstractEventBus`** — the bus the agent emits on.
+  Subscribe directly: `agent.events.subscribe(AgentStepEvent, on_step)`.
+- **Exact-type dispatch.** A subscriber to a parent event class does NOT
+  receive subclass events. Eliminates surprise fires from inheritance;
+  consumers subscribe to each leaf type they care about.
+- **Subscriber-exception isolation.** Subscriber exceptions are caught at
+  `WARNING` with `exc_info` and the next subscriber still runs. A
+  misbehaving consumer cannot break the agent loop. Same severity policy
+  as v0.3.2 `on_summarize` and v0.3.3 `on_response_repeat`.
+- **Snapshot-during-emit.** Subscribers can register or unregister
+  mid-dispatch without corrupting the iteration; changes take effect on
+  the next emit.
+- **`emit()` requires a `FairlibEvent`.** Passing any other value raises
+  `TypeError` — the typed-payload contract is enforced at runtime.
+
+### Added — P1.3 typed event payloads on `_arun_loop`
+
+All payloads are frozen dataclasses subclassing `FairlibEvent`. They fire
+at known, stable points in `SimpleAgent._arun_loop`; tests in
+`tests/modules/agent/test_arun_event_emission.py` pin every event-to-point
+mapping.
+
+- **`AgentStepEvent(step, max_steps, history_length)`** — fires once at
+  the start of every iteration of the loop, before the planner is called.
+  Carries the step's position so consumers can build per-turn traces
+  without inspecting framework internals.
+- **`PlannerParseErrorEvent(attempt, raw_output, will_retry)`** — fires
+  on every `PlannerParseError` caught in the loop. Includes the framework's
+  automatic single-retry attempt. `will_retry=False` indicates the typed
+  error is about to propagate to the caller.
+- **`ToolCallPreEvent(step, tool_name, tool_input)`** — fires immediately
+  before tool dispatch. Pairs 1:1 with `ToolCallPostEvent`.
+- **`ToolCallPostEvent(step, tool_name, tool_input, succeeded, observation, error)`**
+  — fires immediately after dispatch returns or raises. On wrapped
+  failures, `error` is the typed `ToolInvocationError` (untyped raises
+  from the executor are wrapped uniformly so the event payload's shape
+  is independent of executor implementation).
+- **`LoopGuardTrippedEvent(guard_type, count, threshold, step)`** — fires
+  when a loop guard counter crosses its configured threshold.
+  Edge-triggered: fires once per crossing, not on every step that the
+  counter holds above threshold. Detection only — the framework does not
+  abort; `max_steps` remains the hard ceiling.
+
+### Added — P1.3 dual loop guards
+
+Both guards are detection-only typed signals. `max_steps` remains the
+hard backstop; guards fire earlier so consumers can log, alert, or
+escalate before the ceiling. Each guard tracks state internally to
+`_arun_loop` so guard counters do not leak across `arun()` calls.
+
+- **`SimpleAgent(repeat_signature_threshold=3)`** — fire
+  `LoopGuardTrippedEvent(guard_type="repeat_signature")` when the planner
+  emits the same `(tool_name, tool_input)` action signature on this many
+  consecutive steps. Set to `0` to disable.
+- **`SimpleAgent(consecutive_error_threshold=3)`** — fire
+  `LoopGuardTrippedEvent(guard_type="consecutive_error")` when this many
+  consecutive tool dispatch calls fail. Resets on the first successful
+  dispatch. Set to `0` to disable.
+
+### Added — `sanitize_history` (P4.8 Tier-1 inclusion)
+
+- **`fairlib.core.history.sanitize_history(messages: List[Message]) -> List[Message]`**
+  — pure function. Drops orphaned `Observation:` system messages — those
+  not immediately preceded by an assistant message — and otherwise
+  preserves order verbatim. Closes the bug class recorded in the project
+  memory `project_react_history_asymmetry` (the 281 → 0 parse-error
+  cascade in the tutor's adversarial-persona regime).
+- **`SummarizingMemory.aget_history()` and `.get_history()`** now apply
+  `sanitize_history` to their return values. Internal `self.history` is
+  not mutated; sanitation is the read-side view. Resume paths that
+  reconstruct memory from a checkpoint can call `sanitize_history`
+  themselves before handing the list to an agent.
+
+### Added — memory-event bus routing
+
+- **`SummarizingMemory(events=...)` constructor kwarg** — optional
+  `AbstractEventBus`. When set, `MemorySummarizedEvent` is emitted on the
+  bus in addition to (or instead of) the v0.3.2 `on_summarize` callback.
+  Consumers wiring a shared bus pass the same instance to both the
+  memory and `SimpleAgent` so memory and agent events surface on one
+  stream. Both surfaces firing together is supported: the same frozen
+  event reaches every subscriber on both paths.
+
+### Updated — `arun(on_response_repeat=)` now also emits on the bus
+
+The v0.3.3 `on_response_repeat=` kwarg still works — it remains a
+one-off subscription scoped to a single `arun()` call. In v0.3.4 the
+same `ResponseRepeatEvent` ALSO fires on `self.events` so multi-
+subscriber consumers can observe it through the bus without
+re-subscribing on every call. Existing v0.3.3 callers compile against
+v0.3.4 unchanged.
+
+### Public API additions
+
+- `FairlibEvent`, `AbstractEventBus`, `AgentEventBus`, `SubscriptionHandle`,
+  `AgentStepEvent`, `PlannerParseErrorEvent`, `ToolCallPreEvent`,
+  `ToolCallPostEvent`, `LoopGuardTrippedEvent` exported at the top level:
+  `from fairlib import ...`. All eagerly loaded.
+- `sanitize_history` importable from `fairlib.core.history` (intentionally
+  not top-level — it's a low-level utility for resume paths, not a
+  daily-driver consumer surface).
+
+### Design boundary
+
+The bus is the substrate. P3.3 (structured trace export) and P1.4
+(`DegradedResponse` typed signal) layer on top of it and will ship as
+their own patch bumps. Adapter-internal retries (`backoff` in MAL
+adapters) do not yet emit `AdapterRetryEvent` — the adapter contract
+would have to widen for that to flow through cleanly, which is a
+separate decision not bundled here.
+
+### Migration notes
+
+Consumers that today infer framework state from length deltas, fallback
+string matches, or response-identity equality should migrate to
+subscriptions. The replacement patterns:
+
+    # Old (consumer-side inference)
+    before = len(agent.memory.history)
+    response = await agent.arun(...)
+    if len(agent.memory.history) < before:
+        # summarization happened
+
+    # New (subscription)
+    received: list[MemorySummarizedEvent] = []
+    agent.events.subscribe(MemorySummarizedEvent, received.append)
+    response = await agent.arun(...)
+    # received is populated by the framework if summarization happened.
+
+    # Old (response-identity check)
+    if response == previous_response:
+        flag_duplicate()
+
+    # New (subscription)
+    agent.events.subscribe(ResponseRepeatEvent, lambda e: flag_duplicate(e))
+
+The v0.3.3 `on_response_repeat=` kwarg keeps working unchanged. The
+v0.3.2 `SummarizingMemory(on_summarize=)` kwarg keeps working unchanged.
+
+### Coordinated pin updates
+
+All three full-control consumer repos must update in the same merge
+window:
+
+- `~/fair_llm_tutor/requirements.txt`: `fair-llm==0.3.3` → `0.3.4`
+- `~/fair_llm_tutor_web_ui/api/requirements.txt`: `fair-llm==0.3.3` → `0.3.4`
+- `~/fair_llm_tutor_web_ui/LOCAL_TESTING.txt`: doc text → `0.3.4`
+
 ## [0.3.3] — 2026-05-18
 
 P1.2 of the implementation arc. First-class retry-with-validator on

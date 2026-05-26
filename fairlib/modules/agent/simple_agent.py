@@ -38,7 +38,18 @@ from fairlib.core.errors import (
     ValidatorError,
     ValidatorRejectedError,
 )
-from fairlib.core.events import ResponseRepeatEvent, Validator, Verdict
+from fairlib.core.event_bus import AgentEventBus
+from fairlib.core.events import (
+    AgentStepEvent,
+    LoopGuardTrippedEvent,
+    PlannerParseErrorEvent,
+    ResponseRepeatEvent,
+    ToolCallPostEvent,
+    ToolCallPreEvent,
+    Validator,
+    Verdict,
+)
+from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.executor import AbstractToolExecutor
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractMemory
@@ -65,6 +76,10 @@ class SimpleAgent(BaseAgent):
         stateless: bool = False,
         capability: Optional['AgentCapability'] = None,
         role_description: Optional[str] = None,
+        *,
+        events: Optional[AbstractEventBus] = None,
+        repeat_signature_threshold: int = 3,
+        consecutive_error_threshold: int = 3,
     ):
         """
         Initializes the SimpleAgent.
@@ -77,6 +92,23 @@ class SimpleAgent(BaseAgent):
             max_steps: The maximum number of reasoning steps to prevent loops.
             stateless: If True, the agent clears its memory before each run,
                        making it suitable as a worker agent. Defaults to False.
+            events: Optional event bus. When None, a fresh AgentEventBus
+                is constructed and assigned to self.events. Provided so
+                callers that build several agents in one trace can share
+                a bus, or hand in an instrumented subclass without
+                subclassing SimpleAgent. The bus is the single
+                observability substrate for the agent loop.
+            repeat_signature_threshold: How many times the same
+                (tool_name, tool_input) signature may be emitted by the
+                planner in consecutive steps before a
+                LoopGuardTrippedEvent fires. Default 3. Set to 0 to
+                disable the guard. Detection only — the agent does not
+                abort the loop when the guard trips; max_steps remains
+                the hard ceiling.
+            consecutive_error_threshold: How many consecutive tool
+                dispatch failures may occur before a
+                LoopGuardTrippedEvent fires. Default 3. Set to 0 to
+                disable the guard. Detection only.
         """
         self.llm = llm
         self.planner = planner
@@ -86,6 +118,9 @@ class SimpleAgent(BaseAgent):
         self.stateless = stateless
         self.capability = capability
         self.role_description: str = "A helpful AI assistant."
+        self.events: AbstractEventBus = events if events is not None else AgentEventBus()
+        self.repeat_signature_threshold = repeat_signature_threshold
+        self.consecutive_error_threshold = consecutive_error_threshold
 
     def _normalize_user_input(
         self, user_input: Union[str, Message]
@@ -345,17 +380,15 @@ class SimpleAgent(BaseAgent):
         threshold: float,
     ) -> None:
         """Compute response similarity and fire the on_response_repeat
-        callback if it crosses the threshold.
+        callback if it crosses the threshold, and emit the event on
+        the agent's bus regardless of whether the kwarg is set.
 
         Detection-only: the event fires; the framework does not abort.
-        Subscriber isolation matches v0.3.2's MemorySummarizedEvent
-        pattern — the event is frozen, the framework re-reads its own
-        variables afterward, and a misbehaving subscriber is caught and
-        logged.
+        The bus is the v0.3.4 primary surface; the kwarg is preserved
+        as v0.3.3-compatible sugar for callers that want a one-off
+        subscription scoped to this arun() call without touching the
+        bus.
         """
-        if callback is None:
-            return
-
         similarity = difflib.SequenceMatcher(None, previous, current).ratio()
         if similarity < threshold:
             return
@@ -367,6 +400,14 @@ class SimpleAgent(BaseAgent):
             threshold=threshold,
             attempt=attempt,
         )
+
+        # Bus first, then the legacy kwarg. Bus handles subscriber
+        # isolation on its own; the kwarg path keeps its v0.3.3
+        # isolation behavior for backwards compatibility.
+        self.events.emit(event)
+
+        if callback is None:
+            return
         try:
             callback(event)
         except Exception:
@@ -408,10 +449,26 @@ class SimpleAgent(BaseAgent):
 
         _consecutive_parse_failures = 0
 
+        # Loop-guard state. Detection only — these never break the loop;
+        # max_steps remains the hard ceiling. Thresholds <= 0 disable.
+        _last_action_signature: Optional[Tuple[str, object]] = None
+        _repeat_signature_count = 0
+        _consecutive_tool_errors = 0
+        _repeat_signature_tripped = False
+        _consecutive_error_tripped = False
+
         for step in range(self.max_steps):
             logger.info(f"--- Step {step + 1}/{self.max_steps} ---")
 
             history = await self.memory.aget_history()
+
+            self.events.emit(
+                AgentStepEvent(
+                    step=step,
+                    max_steps=self.max_steps,
+                    history_length=len(history),
+                )
+            )
 
             # Parse errors are recoverable once via re-prompt; adapter
             # errors are not, and propagate immediately. After two
@@ -420,9 +477,17 @@ class SimpleAgent(BaseAgent):
             try:
                 plan_result = await self.planner.aplan(history, current_request)
                 _consecutive_parse_failures = 0
-            except PlannerParseError:
+            except PlannerParseError as exc:
                 _consecutive_parse_failures += 1
-                if _consecutive_parse_failures < 2:
+                will_retry = _consecutive_parse_failures < 2
+                self.events.emit(
+                    PlannerParseErrorEvent(
+                        attempt=_consecutive_parse_failures,
+                        raw_output=getattr(exc, "raw_output", None),
+                        will_retry=will_retry,
+                    )
+                )
+                if will_retry:
                     logger.warning(
                         "Planner returned empty/unparseable response "
                         "(attempt %d). Retrying.",
@@ -488,6 +553,33 @@ class SimpleAgent(BaseAgent):
             logger.info(f"Thought: {thought.text}")
             logger.info(f"Action: Using tool '{action.tool_name}' with input '{action.tool_input}'")
 
+            # Repeat-signature guard: detect when the planner asks for
+            # the same (tool, input) tuple step after step. The guard
+            # is edge-triggered — it fires once on the step the counter
+            # reaches the threshold, then stays armed but quiet on
+            # subsequent repeats until the signature changes and resets.
+            current_signature: Tuple[str, object] = (action.tool_name, action.tool_input)
+            if _last_action_signature == current_signature:
+                _repeat_signature_count += 1
+            else:
+                _repeat_signature_count = 1
+                _repeat_signature_tripped = False
+            _last_action_signature = current_signature
+            if (
+                self.repeat_signature_threshold > 0
+                and _repeat_signature_count == self.repeat_signature_threshold
+                and not _repeat_signature_tripped
+            ):
+                _repeat_signature_tripped = True
+                self.events.emit(
+                    LoopGuardTrippedEvent(
+                        guard_type="repeat_signature",
+                        count=_repeat_signature_count,
+                        threshold=self.repeat_signature_threshold,
+                        step=step,
+                    )
+                )
+
             # Memory format is owned by the planner — the agent only hands
             # the plan_result back to be serialized. This keeps SimpleAgent
             # free of any knowledge about concrete planner subclasses.
@@ -495,6 +587,15 @@ class SimpleAgent(BaseAgent):
                 self.planner.format_turn_for_memory(plan_result)
             )
 
+            self.events.emit(
+                ToolCallPreEvent(
+                    step=step,
+                    tool_name=action.tool_name,
+                    tool_input=action.tool_input,
+                )
+            )
+
+            _tool_error: Optional[ToolInvocationError] = None
             try:
                 # Use async execution if available (for MCP tools, etc.)
                 if hasattr(self.tool_executor, 'aexecute'):
@@ -510,6 +611,7 @@ class SimpleAgent(BaseAgent):
                     f"Error in tool '{exc.tool_name}': {exc}"
                 )
                 logger.error(observation_output)
+                _tool_error = exc
             except Exception as exc:
                 # Executor raised an untyped error. Wrap it so the
                 # tool-failure channel is uniform regardless of which
@@ -523,11 +625,47 @@ class SimpleAgent(BaseAgent):
                     f"Error in tool '{wrapped.tool_name}': {wrapped}"
                 )
                 logger.error(observation_output)
+                _tool_error = wrapped
+
+            observation_str = str(observation_output)
+            self.events.emit(
+                ToolCallPostEvent(
+                    step=step,
+                    tool_name=action.tool_name,
+                    tool_input=action.tool_input,
+                    succeeded=_tool_error is None,
+                    observation=observation_str,
+                    error=_tool_error,
+                )
+            )
+
+            # Consecutive-error guard: success resets the counter, failure
+            # bumps it. Edge-triggered like the repeat-signature guard;
+            # one fire per crossing.
+            if _tool_error is None:
+                _consecutive_tool_errors = 0
+                _consecutive_error_tripped = False
+            else:
+                _consecutive_tool_errors += 1
+                if (
+                    self.consecutive_error_threshold > 0
+                    and _consecutive_tool_errors == self.consecutive_error_threshold
+                    and not _consecutive_error_tripped
+                ):
+                    _consecutive_error_tripped = True
+                    self.events.emit(
+                        LoopGuardTrippedEvent(
+                            guard_type="consecutive_error",
+                            count=_consecutive_tool_errors,
+                            threshold=self.consecutive_error_threshold,
+                            step=step,
+                        )
+                    )
 
             # This creates the 'Observation' message for the LLM to react to in the next step.
             observation_message = Message(
                 role="system",
-                content=f"Observation: {str(observation_output)}"
+                content=f"Observation: {observation_str}"
             )
             turn_messages.append(observation_message)
 

@@ -1,9 +1,12 @@
 """
 Typed event payloads.
 
-Events are frozen dataclasses. Subscribers receive a value type they cannot
-mutate, so a misbehaving subscriber cannot affect what other subscribers see
-or what the framework does on subsequent calls.
+Events are frozen dataclasses inheriting from FairlibEvent. Subscribers
+receive a value type they cannot mutate, so a misbehaving subscriber
+cannot affect what other subscribers see or what the framework does on
+subsequent calls. The bus that carries these events lives in
+fairlib.core.event_bus; the abstract contract is in
+fairlib.core.interfaces.event_bus.
 
 Verdict is the one non-event value type that lives here too. It is the
 return type from validators handed to SimpleAgent.arun via the optional
@@ -13,20 +16,42 @@ keeps the validation surface in a single import location.
 """
 
 from dataclasses import dataclass
-from typing import Awaitable, Callable, Literal
+from typing import Awaitable, Callable, Literal, Optional
 
 from fairlib.core.message import Message
 
 __all__ = [
+    "AgentStepEvent",
+    "FairlibEvent",
+    "LoopGuardTrippedEvent",
     "MemorySummarizedEvent",
+    "PlannerParseErrorEvent",
     "ResponseRepeatEvent",
+    "ToolCallPostEvent",
+    "ToolCallPreEvent",
     "Validator",
     "Verdict",
 ]
 
 
 @dataclass(frozen=True)
-class MemorySummarizedEvent:
+class FairlibEvent:
+    """Base class for typed event payloads emitted on the agent event bus.
+
+    Marker class — carries no fields. Concrete events are frozen
+    dataclasses subclassing FairlibEvent that declare their own payload
+    fields. The base exists so the bus can type-check what it accepts
+    and so future cross-cutting concerns (timestamps, monotonic
+    counters) have one place to live without changing every subclass.
+
+    Inheritance is intentionally shallow — events are leaf types, not
+    a hierarchy. Dispatch is by exact type; a subscriber to a parent
+    event does not receive subclass events.
+    """
+
+
+@dataclass(frozen=True)
+class MemorySummarizedEvent(FairlibEvent):
     """Payload describing a single summarization pass on a memory implementation."""
 
     dropped: tuple[Message, ...]
@@ -88,7 +113,7 @@ Validator = Callable[[str], Awaitable[Verdict]]
 
 
 @dataclass(frozen=True)
-class ResponseRepeatEvent:
+class ResponseRepeatEvent(FairlibEvent):
     """Payload fired when arun() detects two consecutive responses across
     validator retries above the configured similarity threshold.
 
@@ -114,3 +139,150 @@ class ResponseRepeatEvent:
     similarity: float
     threshold: float
     attempt: int
+
+
+@dataclass(frozen=True)
+class AgentStepEvent(FairlibEvent):
+    """Payload fired once at the start of every iteration of the agent's
+    ReAct loop.
+
+    Carries the loop's position so a subscriber can build a per-turn
+    trace without inspecting framework internals. Fires before the
+    planner is invoked for the step, so consumers see every step the
+    agent attempts — including the step that ultimately raises
+    PlannerParseError or yields a FinalAnswer.
+
+    Attributes:
+        step: Zero-indexed position within the loop. step=0 is the
+            first step, step=max_steps-1 is the last possible step.
+        max_steps: The configured ceiling for this run. Carried so
+            subscribers know how close to exhaustion the agent is
+            without reading SimpleAgent state.
+        history_length: Number of messages in memory at the moment the
+            step begins, after any prior step's commits have settled.
+    """
+
+    step: int
+    max_steps: int
+    history_length: int
+
+
+@dataclass(frozen=True)
+class PlannerParseErrorEvent(FairlibEvent):
+    """Payload fired when the planner raises PlannerParseError inside the
+    agent loop.
+
+    Fires for every parse failure, including the framework's automatic
+    single-retry attempt. Consumers should not treat this as a terminal
+    signal — read will_retry to know whether the framework will retry
+    once more with a corrective system message or propagate the typed
+    error to the caller.
+
+    Attributes:
+        attempt: 1 on the first consecutive parse failure of this turn,
+            2 on the second. The framework propagates on attempt=2;
+            consumers see both attempts.
+        raw_output: The unparsed planner output preserved on the
+            exception, if any. None when the raiser did not pass one.
+        will_retry: True when the framework will reprompt with a
+            corrective system message and run the planner again; False
+            when this attempt was terminal and the typed
+            PlannerParseError is about to propagate to the caller.
+    """
+
+    attempt: int
+    raw_output: Optional[str]
+    will_retry: bool
+
+
+@dataclass(frozen=True)
+class ToolCallPreEvent(FairlibEvent):
+    """Payload fired immediately before a tool is dispatched.
+
+    Pairs with ToolCallPostEvent — every pre is followed by exactly
+    one post on the same (tool_name, tool_input). The pairing holds
+    even when the tool raises; the post event carries the failure.
+
+    Attributes:
+        step: The agent step at which this tool call originated.
+        tool_name: The tool's registered name in the executor.
+        tool_input: The input the planner produced for this call. The
+            field type is intentionally permissive: planners may emit
+            strings, dicts, or Pydantic models depending on the tool's
+            input schema. Subscribers that need a specific shape should
+            isinstance-check before unpacking.
+    """
+
+    step: int
+    tool_name: str
+    tool_input: object
+
+
+@dataclass(frozen=True)
+class ToolCallPostEvent(FairlibEvent):
+    """Payload fired immediately after a tool dispatch returns or
+    raises.
+
+    Pairs 1:1 with ToolCallPreEvent. On success, succeeded=True and
+    error=None. On failure, succeeded=False and error carries the
+    typed ToolInvocationError (wrapped from any untyped raise the
+    executor surfaced). The observation string is the human-readable
+    text the agent will feed back to the planner on the next step —
+    same content for both success and failure paths.
+
+    Attributes:
+        step: The agent step at which this tool call originated.
+        tool_name: The tool's registered name. On wrapped failures
+            this is the name the executor reported, identical to the
+            paired ToolCallPreEvent.tool_name.
+        tool_input: The same input passed to the paired pre event.
+        succeeded: True iff the tool returned without raising.
+        observation: The string committed to memory as the
+            Observation: ... message for the next planner step.
+        error: The typed ToolInvocationError when succeeded=False,
+            None on success.
+    """
+
+    step: int
+    tool_name: str
+    tool_input: object
+    succeeded: bool
+    observation: str
+    error: Optional["FairlibError"] = None
+
+
+@dataclass(frozen=True)
+class LoopGuardTrippedEvent(FairlibEvent):
+    """Payload fired when a SimpleAgent loop guard counter crosses its
+    configured threshold.
+
+    Detection-only, same contract as ResponseRepeatEvent — the
+    framework does not abort the loop when this fires. max_steps is
+    the hard backstop; the loop guards are early-warning signals so
+    consumers can log, alert, or escalate before the hard ceiling.
+
+    Attributes:
+        guard_type: "repeat_signature" when the planner has emitted
+            the same (tool_name, tool_input) signature a threshold
+            number of consecutive times. "consecutive_error" when
+            tool dispatch has failed a threshold number of consecutive
+            times. Other strings are reserved for future guard kinds.
+        count: The current count at the moment the guard tripped,
+            equal to threshold.
+        threshold: The configured trip threshold. Carried so
+            subscribers can format messages or telemetry tags without
+            reading SimpleAgent state.
+        step: The agent step at which the guard tripped.
+    """
+
+    guard_type: Literal["repeat_signature", "consecutive_error"]
+    count: int
+    threshold: int
+    step: int
+
+
+# Forward-reference resolution for ToolCallPostEvent.error. Imported at
+# module level only at runtime to avoid a top-of-file circular import
+# (errors.py imports nothing from this module today, but the structural
+# rule is the same as for other forward refs in fairlib).
+from fairlib.core.errors import FairlibError  # noqa: E402

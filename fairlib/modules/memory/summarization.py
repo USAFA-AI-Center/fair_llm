@@ -22,6 +22,8 @@ from typing import Callable, List, Literal, Optional
 
 from fairlib.core.errors import AdapterError
 from fairlib.core.events import MemorySummarizedEvent
+from fairlib.core.history import sanitize_history
+from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.message import Message
@@ -50,6 +52,8 @@ class SummarizingMemory(AbstractMemory):
         max_history_length: int = 10,
         messages_to_keep_at_end: int = 4,
         on_summarize: Optional[Callable[[MemorySummarizedEvent], None]] = None,
+        *,
+        events: Optional[AbstractEventBus] = None,
     ):
         """
         Initializes the SummarizingMemory.
@@ -61,9 +65,19 @@ class SummarizingMemory(AbstractMemory):
             messages_to_keep_at_end: The number of recent messages to preserve
                                      verbatim, ensuring recent context is not lost.
             on_summarize: Optional callback fired exactly once per summarization
-                          event with a MemorySummarizedEvent payload. The
-                          callback is synchronous; subscribers that need async
-                          work should spawn their own task.
+                          event with a MemorySummarizedEvent payload. Sugar
+                          wrapper for the bus: when events is also provided,
+                          MemorySummarizedEvent fires on the bus AND through
+                          this direct callback. Synchronous; subscribers that
+                          need async work spawn their own task. Preserved for
+                          v0.3.2 backwards compatibility.
+            events: Optional event bus. When provided, every
+                MemorySummarizedEvent is emitted on the bus so multi-
+                subscriber consumers can observe summarization through the
+                same surface they observe SimpleAgent events. v0.3.4 callers
+                wiring a shared bus should pass the same AbstractEventBus
+                instance here and to SimpleAgent so memory and agent events
+                surface on one stream.
         """
         # The LLM is a dependency, as it's required to perform the summarization.
         self.llm = llm
@@ -71,6 +85,7 @@ class SummarizingMemory(AbstractMemory):
         self.max_history_length = max_history_length
         self.messages_to_keep_at_end = messages_to_keep_at_end
         self.on_summarize = on_summarize
+        self.events = events
 
         # Edge-triggered latch for the 80 percent pinning warning. Tracks
         # whether the warning has already been emitted for the current
@@ -115,22 +130,28 @@ class SummarizingMemory(AbstractMemory):
         the supported summarization surface and is the only path that honors
         Message.importance="pinned". Sync callers are warned and should migrate
         to the async path.
+
+        Return value is passed through sanitize_history so orphaned
+        observation messages are dropped before the caller sees them. The
+        underlying self.history is not mutated.
         """
         # This is a simplified, blocking version. The async version is preferred.
         # A real-world sync implementation might use `asyncio.run(self.aget_history())`.
         if len(self.history) <= self.max_history_length:
-            return self.history
-        else:
-            # The async version contains the full, correct logic. The sync
-            # path returns a fixed placeholder layout and does not honor
-            # pinning; consumers needing pinning support must call aget_history.
-            _logger.warning(
-                "get_history() called on SummarizingMemory with an over-limit history; "
-                "sync mode is not fully implemented and pinning is not honored. Use aget_history()."
-            )
-            n = self.messages_to_keep_at_end
-            tail = self.history[-n:] if n > 0 else []
-            return self.history[:1] + [Message(role="system", content="...summary...")] + tail
+            return sanitize_history(self.history)
+        # The async version contains the full, correct logic. The sync
+        # path returns a fixed placeholder layout and does not honor
+        # pinning; consumers needing pinning support must call aget_history.
+        _logger.warning(
+            "get_history() called on SummarizingMemory with an over-limit history; "
+            "sync mode is not fully implemented and pinning is not honored. Use aget_history()."
+        )
+        n = self.messages_to_keep_at_end
+        tail = self.history[-n:] if n > 0 else []
+        placeholder_layout = (
+            self.history[:1] + [Message(role="system", content="...summary...")] + tail
+        )
+        return sanitize_history(placeholder_layout)
 
     async def aget_history(self) -> List[Message]:
         """
@@ -145,9 +166,14 @@ class SummarizingMemory(AbstractMemory):
         On AdapterError from the summarization LLM, returns the verbatim
         history (no compression that round) and fires the event with a
         placeholder summary message and reason="adapter_failure_fallback".
+
+        Every return value is passed through sanitize_history so orphaned
+        observation messages are removed before the caller (typically the
+        agent's next planner step) sees the history. self.history itself
+        is left unsanitized; the sanitation is the read-side view.
         """
         if len(self.history) <= self.max_history_length:
-            return self.history
+            return sanitize_history(self.history)
 
         # Layout: [first] + middle + [last_n]. The summarization slice is the
         # subset of middle whose messages are NOT pinned. Pinned messages in
@@ -211,7 +237,7 @@ class SummarizingMemory(AbstractMemory):
                 summary=placeholder,
                 reason="adapter_failure_fallback",
             )
-            return self.history
+            return sanitize_history(self.history)
 
         # Wrap the summary content with the existing format markers.
         summary_message.content = (
@@ -239,7 +265,7 @@ class SummarizingMemory(AbstractMemory):
             reason="max_history_length_exceeded",
         )
 
-        return self.history
+        return sanitize_history(self.history)
 
     def _emit_summarized_event(
         self,
@@ -251,10 +277,16 @@ class SummarizingMemory(AbstractMemory):
             "adapter_failure_fallback",
         ],
     ) -> None:
-        """Construct and dispatch the summarization event, isolating any
-        subscriber exception so it cannot break the agent loop.
+        """Construct and dispatch the summarization event.
+
+        Fans out to both surfaces when configured: the v0.3.4 bus
+        (multi-subscriber, isolation handled by the bus itself) and the
+        v0.3.2 on_summarize callback (single subscriber, isolated here).
+        When both are set, the same event reaches both; consumers who
+        bridge from one to the other should pick a single surface to
+        avoid double-handling.
         """
-        if self.on_summarize is None:
+        if self.events is None and self.on_summarize is None:
             return
         event = MemorySummarizedEvent(
             dropped=dropped,
@@ -262,16 +294,20 @@ class SummarizingMemory(AbstractMemory):
             summary=summary,
             reason=reason,
         )
-        try:
-            self.on_summarize(event)
-        except Exception:
-            # A misbehaving subscriber must not break the agent loop. Log at
-            # WARNING with exc_info so the traceback is captured but the
-            # severity matches the recoverability of the situation.
-            _logger.warning(
-                "on_summarize subscriber raised; continuing without breaking the agent loop",
-                exc_info=True,
-            )
+        if self.events is not None:
+            # Bus handles subscriber-exception isolation itself.
+            self.events.emit(event)
+        if self.on_summarize is not None:
+            try:
+                self.on_summarize(event)
+            except Exception:
+                # A misbehaving subscriber must not break the agent loop. Log at
+                # WARNING with exc_info so the traceback is captured but the
+                # severity matches the recoverability of the situation.
+                _logger.warning(
+                    "on_summarize subscriber raised; continuing without breaking the agent loop",
+                    exc_info=True,
+                )
 
     def clear(self) -> None:
         """Clears the conversation history."""
