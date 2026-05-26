@@ -7,7 +7,7 @@ authors = [
     {name=" Chad M", email="Chad.Mello@afacademy.af.edu"}
 ]
 license = "MIT"
-version = "0.3.2"
+version = "0.3.3"
 requires-python = ">=3.11"
 dependencies = [
     "accelerate==1.8.1",
@@ -163,6 +163,13 @@ fairlib = [
 
 [project.optional-dependencies]
 test = ["pytest>=8.0", "pytest-asyncio>=0.23"]
+
+[tool.coverage.run]
+source = ["fairlib"]
+omit = [
+    "demos/*",
+    "tests/*",
+]
 
 [project.urls]
 Homepage = "https://github.com/USAFA-AI-Center"

@@ -5,6 +5,174 @@ All notable changes to `fair-llm` will be documented in this file.
 The format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.3] — 2026-05-18
+
+P1.2 of the implementation arc. First-class retry-with-validator on
+`SimpleAgent`, replacing the consumer-side retry orchestration the tutor
+previously hand-rolled. Tutor migration follows in a coordinated PR on
+`fair_llm_tutor`.
+
+This version was rewritten pre-release after a tutor-side eval grid
+exposed a regression in the original 0.3.3 design (planner re-entry on
+retry produced generic safe wrap-ups that ignored the student's specific
+question, costing ~1.0 pedagogy point in judge scores). The shipped
+design unifies the entry point and bypasses the planner on retry,
+calling `llm.ainvoke` directly with the rejected response shown
+ephemerally to the model. Version 0.3.3 was never published to PyPI in
+its original form; no external consumer is affected by the redesign.
+
+### Added — P1.2 unified arun() with optional validator
+
+- **`SimpleAgent.arun(user_input, *, validator=None, max_retries=2, on_response_repeat=None, similarity_threshold=0.95)`**
+  on `fairlib.modules.agent.simple_agent.SimpleAgent`. The single agent
+  entry point. With `validator=None` (default), runs one ReAct cycle and
+  returns the final answer — byte-identical to the v0.3.2 contract. With
+  `validator=` set, runs the cycle, hands the final answer to the
+  validator, and on rejection rewrites via a direct `llm.ainvoke` call
+  carrying full history context. The retry does NOT re-enter the
+  planner or re-run tools — the contract is "your work was correct,
+  only the wrap-up needs to change."
+- **Direct-LLM retry prompt shape.** On rejection, `arun()` assembles
+  `[Message(role="system", content=self.role_description), *memory.history,
+  Message(role="assistant", content=rejected_response),
+  Message(role="user", content=f"Your previous response was rejected.
+  Reason: {feedback}\n\nKeep the work and reasoning above intact — they
+  are correct. Only the way you presented your answer to the user needs
+  to change. Address the user directly and apply the rejection reason
+  above.")]` and calls
+  `self.llm.ainvoke(...)`. The rejected response is shown ephemerally
+  for this one call only — never committed to memory. On multi-retry
+  sequences, each retry sees only the most recent rejected response,
+  not the chain of all prior attempts.
+- **Memory contract under the validator path.** User message is
+  pre-committed once at the start; intermediate Thought/Action/
+  Observation from the first attempt persist as `_arun_loop` runs;
+  rejected final answers are NEVER committed; validator feedback
+  strings are NEVER committed (ephemeral retry context only); the
+  approved final answer is committed via
+  `self.planner.format_turn_for_memory(FinalAnswer(text=...))` so the
+  next turn's planner sees a history shape consistent with its parser.
+- **Cost characteristic.** Worst-case work is one full ReAct cycle plus
+  `max_retries` direct LLM calls. Default `max_retries=2` caps total at
+  3 attempts (1 ReAct + 2 direct rewrites). Direct retries do not
+  invoke tools and do not run multiple planner steps.
+- **`Validator`** type alias on `fairlib.modules.agent.simple_agent` —
+  `Callable[[str], Awaitable[Verdict]]`. Async; the response string is
+  the only argument; extra context is the consumer's closure.
+- **`Verdict`** in `fairlib.core.events` — frozen dataclass with
+  `approved: bool` and `feedback: str`. Construct via the factory
+  classmethods `Verdict.approve()` and `Verdict.reject(feedback)`.
+  Identity-free, equality-by-value, `match`-statement compatible. Empty
+  `Verdict.reject("")` is allowed; providing actionable feedback is
+  recommended.
+- **`ValidatorRejectedError(FairlibError)`** in `core/errors.py` — typed
+  error raised when `arun(validator=)` exhausts `max_retries` with all
+  rejections. Carries `last_response`, `last_feedback`, and
+  `attempt_count` so consumers can drive their fallback path
+  deterministically. Mirrors the `MaxStepsExceeded` precedent: failures
+  raise; the public return contract of `arun()` is for success only.
+- **`ValidatorError(FairlibError)`** in `core/errors.py` — typed error
+  raised when the consumer-supplied validator itself raises. Original
+  exception preserved on `__cause__`. Aborts the retry loop without
+  further attempts: a validator that raises is a consumer bug, not a
+  signal to retry. `FairlibError` raised from inside a validator (e.g.,
+  a nested adapter call) propagates uncaught; the typed-error contract
+  takes precedence over wrapping.
+- **`ResponseRepeatEvent`** in `fairlib.core.events` — frozen dataclass
+  with `previous`, `current`, `similarity`, `threshold`, and `attempt`
+  fields. Emitted by `arun()` when consecutive retry responses exceed
+  the similarity threshold. Detection-only: the framework does not
+  abort the loop; consumers decide. Composable with the P1.3 multi-
+  subscriber event-bus design — same callback shape as
+  `SummarizingMemory(on_summarize=...)`.
+- **`on_response_repeat=` and `similarity_threshold=` kwargs on `arun()`**
+  — single-subscriber callback fired exactly once per detected
+  near-duplicate retry response, plus a tunable threshold (default
+  `0.95`). Sync callback by design; consumers needing async work spawn
+  their own task. Subscriber exceptions are caught and logged; a
+  misbehaving subscriber cannot break the agent loop. These are arun()
+  kwargs, NOT constructor kwargs — callers who don't validate pay no
+  state cost. Subscriber-isolation guarantees from v0.3.2 carry over:
+  `ResponseRepeatEvent` is frozen, the framework re-reads its own
+  canonical state after emit, and the event payload's fields cannot
+  be mutated to corrupt subsequent reads.
+- **Similarity computation** — uses stdlib
+  `difflib.SequenceMatcher.ratio()`. No new dependency. Strategy-pattern
+  abstraction deferred until a second consumer needs a different
+  distance.
+- **`SimpleAgent._normalize_user_input`** private helper — same input
+  contract for the no-validator and validator paths. Only `role="user"`
+  Messages are accepted; non-user roles raise
+  `InvalidAgentInputError`.
+- **`SimpleAgent._arun_loop`** private helper — the ReAct cycle is
+  factored out of the public `arun()` method. The no-validator path
+  calls it with `commit_final_answer=True`; the validator path's first
+  attempt calls it with `commit_final_answer=False` so a rejected
+  attempt drops the final answer cleanly.
+- **`SimpleAgent._retry_via_direct_llm`** private helper — assembles
+  the retry message list and calls `llm.ainvoke`. The fixed framing
+  ("reasoning above is correct, only the wrap-up needs to change")
+  lives in this method; consumers can put domain-specific directives
+  in `Verdict.reject(feedback=...)` and have them carried verbatim
+  through the user-role feedback message.
+- **`SimpleAgent._safe_validate`** private helper — wraps the
+  validator call and converts non-`FairlibError` exceptions into
+  `ValidatorError`. Keeps the typed-error contract clean.
+
+### Public API additions
+
+- `Verdict`, `ResponseRepeatEvent`, `ValidatorRejectedError`,
+  `ValidatorError` exported at the top level: `from fairlib import ...`.
+  All four are eagerly loaded.
+- `Validator` type alias importable from
+  `fairlib.modules.agent.simple_agent`.
+- `BaseAgent.arun` signature unchanged from v0.3.2 (string input still
+  works). `SimpleAgent.arun` widens with keyword-only parameters that
+  default to the v0.3.2 behavior. `HierarchicalAgentRunner` does not
+  inherit the validator semantics — validation in a manager + worker
+  hierarchy is a separate problem we are not pre-deciding here.
+
+### Design boundary
+
+The validator primitive is for **content-shape rewrites** — safety
+gates, format constraints, style enforcement — where the agent's
+reasoning and tool observations are acceptable and only the final
+presentation needs to change. Validators that require re-planning
+(re-running tools, reconsidering intermediate steps) are NOT served
+by this primitive; the retry path has no tool access by design. If a
+future use case needs re-plan semantics, it should have its own
+primitive.
+
+### Migration notes
+
+The tutor's existing `_retry_with_safety_feedback` planner-bypass
+disappears in a follow-on tutor PR. The replacement is a single call:
+
+    response = await agent.arun(
+        student_msg,
+        validator=safety_gate.as_validator(...),
+        max_retries=2,
+    )
+
+`SafetyGate.as_validator(...)` is a tutor-side helper (not a fairlib
+helper) that closes over per-turn context and translates
+`SafetyCheckResult` to a `Verdict`. Fairlib intentionally does not name
+"safety gate" anywhere — the validator is a generic
+`Callable[[str], Awaitable[Verdict]]`.
+
+The `_KNOWN_FALLBACKS` frozenset and `_post_process_fallback_count` in
+the tutor stay until P1.4 (`DegradedResponse` typed signal); they
+target post-processed responses, which are below fairlib's visibility.
+
+### Coordinated pin updates
+
+All three full-control consumer repos must update in the same merge
+window:
+
+- `~/fair_llm_tutor/requirements.txt`: `fair-llm==0.3.2` → `0.3.3`
+- `~/fair_llm_tutor_web_ui/api/requirements.txt`: `fair-llm==0.3.2` → `0.3.3`
+- `~/fair_llm_tutor_web_ui/LOCAL_TESTING.txt`: doc text → `0.3.3`
+
 ## [0.3.2] — 2026-05-05
 
 P1.1 of the implementation arc. Tutor-side migration off the deleted shadow
