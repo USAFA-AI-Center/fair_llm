@@ -1,7 +1,7 @@
 """Default AgentEventBus implementation.
 
 Sync, multi-subscriber, exact-type dispatch, subscriber-exception
-isolation. Instance-scoped — each SimpleAgent has its own bus; there
+isolation. Instance-scoped - each SimpleAgent has its own bus; there
 is no module-global state. The cheetahclaws event-log reference
 informed the design but its module-global state was rejected per the
 "port designs, not code" rule (FAIR_LLM_ROADMAP.md section 0.5 / 5).

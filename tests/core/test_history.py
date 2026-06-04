@@ -3,7 +3,7 @@
 sanitize_history is a pure function over List[Message] that enforces
 the planner-action / system-observation pairing invariant. It is the
 belt-and-suspenders companion to AbstractPlanner.format_turn_for_memory
-(v0.3.1) — even when a buggy planner or a partial-commit code path
+(v0.3.1) - even when a buggy planner or a partial-commit code path
 leaves orphans behind, the sanitizer keeps history coherent before it
 reaches the next planner.aplan call.
 
@@ -128,7 +128,7 @@ class TestNonObservationSystemMessagesPreserved:
 
     def test_does_not_strip_observation_substring_in_non_prefix(self):
         # A system message whose content mentions 'Observation:' in the
-        # middle is NOT an observation by framework convention — the
+        # middle is NOT an observation by framework convention - the
         # prefix is what fairlib writes when it builds an observation
         # message in SimpleAgent.
         messages = [
@@ -140,7 +140,7 @@ class TestNonObservationSystemMessagesPreserved:
 
 class TestRoleEdgeCases:
     def test_assistant_directly_followed_by_assistant_keeps_both(self):
-        # Not the orphan invariant — sanitize_history only acts on
+        # Not the orphan invariant - sanitize_history only acts on
         # orphaned observations. Other shapes pass through.
         messages = [
             _msg("assistant", "thinking..."),

@@ -21,15 +21,15 @@ from the top-level fairlib namespace.
         event's exact type.
 
   Typed event payloads emitted from SimpleAgent._arun_loop:
-    AgentStepEvent           — once at the start of every step.
-    PlannerParseErrorEvent   — when the planner raises PlannerParseError.
-    ToolCallPreEvent         — immediately before tool dispatch.
-    ToolCallPostEvent        — immediately after (success or failure).
-    LoopGuardTrippedEvent    — when a loop guard counter trips.
+    AgentStepEvent           - once at the start of every step.
+    PlannerParseErrorEvent   - when the planner raises PlannerParseError.
+    ToolCallPreEvent         - immediately before tool dispatch.
+    ToolCallPostEvent        - immediately after (success or failure).
+    LoopGuardTrippedEvent    - when a loop guard counter trips.
 
   Also routed through the bus:
-    MemorySummarizedEvent    — from SummarizingMemory(events=bus).
-    ResponseRepeatEvent      — from arun(validator=, ...) retries.
+    MemorySummarizedEvent    - from SummarizingMemory(events=bus).
+    ResponseRepeatEvent      - from arun(validator=, ...) retries.
 
 Stage 1 exercises the bus contract directly with no LLM (deterministic).
 Stages 2-6 drive a live agent; the demo defaults to
@@ -91,7 +91,7 @@ def stage_one_bus_contract() -> None:
     Demonstrates: multi-subscriber fan-out, subscriber-exception
     isolation, exact-type dispatch, and idempotent unsubscribe. Because
     we emit synthetic events ourselves, the output is fully
-    deterministic — this is the spec of the bus made executable."""
+    deterministic - this is the spec of the bus made executable."""
     _print_section("Stage 1: AgentEventBus contract (no LLM, deterministic)")
 
     bus = AgentEventBus()
@@ -124,7 +124,7 @@ def stage_one_bus_contract() -> None:
     print(f"  subscriber B saw steps: {seen_b}  "
           f"(both delivered despite the raising subscriber)")
     print(f"  ToolCallPreEvent subscriber saw: {pre_seen}  "
-          f"(empty — exact-type dispatch, no AgentStepEvent leakage)")
+          f"(empty - exact-type dispatch, no AgentStepEvent leakage)")
 
     # Idempotent unsubscribe: drop A, emit again; A stops receiving,
     # B continues. Unsubscribing the same handle twice is a no-op.
@@ -132,7 +132,7 @@ def stage_one_bus_contract() -> None:
     bus.unsubscribe(handle_a)  # second call must not raise
     bus.emit(AgentStepEvent(step=2, max_steps=4, history_length=4))
     print(f"\nAfter unsubscribing A (twice, idempotent) and emitting step 2:")
-    print(f"  subscriber A saw steps: {seen_a}  (no step 2 — unsubscribed)")
+    print(f"  subscriber A saw steps: {seen_a}  (no step 2 - unsubscribed)")
     print(f"  subscriber B saw steps: {seen_b}  (still receiving)")
 
 
@@ -202,7 +202,7 @@ async def stage_three_loop_guard(llm) -> None:
 
 async def stage_four_parse_error_event(llm) -> None:
     """Demonstrate PlannerParseErrorEvent. We do not force a parse
-    error here — we just subscribe and observe whether the LLM
+    error here - we just subscribe and observe whether the LLM
     produces unparseable output during a normal run. If the model is
     well-behaved the count will be zero; the event surface is wired
     either way."""
@@ -240,7 +240,7 @@ async def stage_five_response_repeat_event(llm) -> None:
     agent.events.subscribe(ResponseRepeatEvent, repeats.append)
 
     async def always_reject(_response: str) -> Verdict:
-        # Verdict.reject(feedback) — the feedback rides into the next
+        # Verdict.reject(feedback) - the feedback rides into the next
         # retry's corrective prompt. Verdict.approve() would short-circuit.
         return Verdict.reject("Not concise enough; shorten it.")
 
@@ -270,7 +270,7 @@ async def stage_five_response_repeat_event(llm) -> None:
 async def stage_six_shared_bus_memory_and_agent(llm) -> None:
     """Wire the same bus to BOTH SimpleAgent and SummarizingMemory.
     The single subscription stream carries memory summarization events
-    and agent loop events together — the v0.3.4 unified observability
+    and agent loop events together - the v0.3.4 unified observability
     surface."""
     _print_section("Stage 6: shared bus across SimpleAgent + SummarizingMemory")
 

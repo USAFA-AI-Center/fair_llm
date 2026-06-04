@@ -35,7 +35,7 @@ class _OtherEvent(FairlibEvent):
 class TestAbstractEventBusContract:
     """The ABC defines subscribe / unsubscribe / emit. AgentEventBus must
     implement it. Concrete classes never appear in another module's
-    signature — the ABC is the type others depend on, per the CLAUDE.md
+    signature - the ABC is the type others depend on, per the CLAUDE.md
     interface-driven design rule.
     """
 
@@ -65,7 +65,7 @@ class TestSubscribeAndEmit:
 
     def test_emit_with_no_subscribers_is_noop(self):
         bus = AgentEventBus()
-        # No exception, no error — emit on a bus with nothing subscribed
+        # No exception, no error - emit on a bus with nothing subscribed
         # to the event type is silent. The framework emits regardless of
         # whether consumers are listening.
         bus.emit(_SampleEvent(payload="ignored"))
@@ -91,7 +91,7 @@ class TestSubscribeAndEmit:
         """A subscriber to _SampleEvent does NOT receive events of a
         subclass. Dispatch is by exact type. Consumers wanting subclass
         events subscribe to each leaf type explicitly. Keeps the contract
-        predictable — no surprise fires from inheritance.
+        predictable - no surprise fires from inheritance.
         """
         @dataclasses.dataclass(frozen=True)
         class _SampleSubclass(_SampleEvent):
@@ -125,7 +125,7 @@ class TestMultipleSubscribers:
 
     def test_dispatch_is_in_registration_order(self):
         """Subscriber order is the order of registration. This is the
-        contract — consumers can rely on later-registered subscribers
+        contract - consumers can rely on later-registered subscribers
         seeing the same event state earlier subscribers saw (since events
         are frozen, that's by construction; the ordering matters for any
         consumer-side ordering assumptions, e.g., logger before metric).
@@ -193,7 +193,7 @@ class TestSubscriberIsolation:
             bus.emit(_SampleEvent(payload="original"))
 
         # Mutating subscriber saw "original"; later subscriber also saw
-        # "original" — the frozen-event guarantee held across both.
+        # "original" - the frozen-event guarantee held across both.
         assert seen_payloads == ["original", "original"]
 
 
@@ -226,7 +226,7 @@ class TestUnsubscribe:
     def test_unsubscribe_unknown_handle_is_idempotent(self):
         """Calling unsubscribe twice with the same handle, or on a
         handle that was never registered, does not raise. Idempotent
-        cleanup is the contract — teardown code that runs in finally
+        cleanup is the contract - teardown code that runs in finally
         blocks should not need extra guards.
         """
         bus = AgentEventBus()
@@ -238,7 +238,7 @@ class TestUnsubscribe:
 
 class TestSubscriptionHandleOpacity:
     """Handles are opaque tokens. Tests that depend on a specific handle
-    type (int, dataclass, etc.) are forbidden — the framework should be
+    type (int, dataclass, etc.) are forbidden - the framework should be
     free to change the representation in a patch bump.
     """
 
@@ -254,7 +254,7 @@ class TestSubscriptionHandleOpacity:
 
 class TestBusIsInstanceScoped:
     """Each AgentEventBus is independent. Two buses do not share
-    subscribers — there is no global event registry. This matches the
+    subscribers - there is no global event registry. This matches the
     fairlib design rule that cross-cutting concerns wire through events
     on per-agent instances, never module-global state.
     """
@@ -276,7 +276,7 @@ class TestBusIsInstanceScoped:
 
 class TestEmitOnlyAcceptsFairlibEvents:
     """The bus is typed to FairlibEvent payloads. Emitting an arbitrary
-    object is a programmer error — the contract is "every event is a
+    object is a programmer error - the contract is "every event is a
     typed payload subclassing FairlibEvent."
     """
 

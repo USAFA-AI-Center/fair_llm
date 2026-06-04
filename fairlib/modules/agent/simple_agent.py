@@ -19,7 +19,7 @@ hands the response to the consumer-supplied async validator, and on
 rejection rewrites the response via a direct llm.ainvoke call carrying
 the full history. The retry preserves context (tool observations and
 intermediate reasoning persist in memory) but does NOT re-enter the
-planner — the contract is "your work was correct, only the wrap-up
+planner - the contract is "your work was correct, only the wrap-up
 needs to change." Rejected responses are never committed to memory;
 validator feedback is ephemeral retry context, not session state.
 """
@@ -102,7 +102,7 @@ class SimpleAgent(BaseAgent):
                 (tool_name, tool_input) signature may be emitted by the
                 planner in consecutive steps before a
                 LoopGuardTrippedEvent fires. Default 3. Set to 0 to
-                disable the guard. Detection only — the agent does not
+                disable the guard. Detection only - the agent does not
                 abort the loop when the guard trips; max_steps remains
                 the hard ceiling.
             consecutive_error_threshold: How many consecutive tool
@@ -160,7 +160,7 @@ class SimpleAgent(BaseAgent):
         text to the validator. If approved, returns immediately. If
         rejected, the rejected answer is dropped (never committed to
         memory), and the agent retries up to max_retries times by
-        calling the LLM directly — preserving the full conversation
+        calling the LLM directly - preserving the full conversation
         history (user turn, intermediate Thought/Action/Observation,
         tool results) and passing the rejected response plus the
         validator's feedback as ephemeral context. The retry does NOT
@@ -179,13 +179,13 @@ class SimpleAgent(BaseAgent):
                 oracle on the response; extra context is the consumer's
                 closure. A validator that raises is treated as a
                 consumer bug and surfaces as ValidatorError. Default
-                None preserves the v0.3.2 arun() contract — no
+                None preserves the v0.3.2 arun() contract - no
                 validation, no retries.
             max_retries: When validator is set, how many corrective
                 retries to attempt after the first rejection.
                 max_retries=0 means a single attempt with no retry on
                 rejection. Default 2 (total: 1 original + 2 corrective).
-                Ignored (and not validated) when validator is None — the
+                Ignored (and not validated) when validator is None - the
                 kwarg has no effect on the v0.3.2 fast path.
             on_response_repeat: Optional single-subscriber callback
                 fired exactly once per detected near-duplicate response
@@ -209,12 +209,12 @@ class SimpleAgent(BaseAgent):
             PlannerParseError: when the planner fails to produce a
                 parsable response on two consecutive attempts during
                 the first ReAct cycle. Not raised from validator
-                retries — those bypass the planner.
+                retries - those bypass the planner.
             AdapterError: when the LLM provider itself fails (timeout,
                 quota, malformed response) on any attempt.
             ToolInvocationError: when a tool's use() or ause() method
                 fails during the first ReAct cycle. Not raised from
-                validator retries — those do not invoke tools.
+                validator retries - those do not invoke tools.
             MaxStepsExceeded: when the first ReAct cycle reaches
                 max_steps without the planner producing a FinalAnswer.
             ValidatorRejectedError: when every attempt under validator=
@@ -318,7 +318,7 @@ class SimpleAgent(BaseAgent):
         ValidatorError.
 
         A validator that raises a FairlibError (e.g., a nested adapter
-        call that failed) propagates uncaught — the framework's typed-
+        call that failed) propagates uncaught - the framework's typed-
         error contract takes precedence over the validator's "I errored"
         signal. Any other exception is treated as a consumer bug and
         wrapped in ValidatorError, which aborts the retry loop.
@@ -341,7 +341,7 @@ class SimpleAgent(BaseAgent):
         Assembles a message list of [role system, *history, rejected
         assistant turn, feedback user turn] and calls llm.ainvoke. The
         planner is bypassed; tools do not re-run. The rejected response
-        is shown ephemerally — passed to this call but never committed
+        is shown ephemerally - passed to this call but never committed
         to memory. The framing tells the LLM that the reasoning and
         tool observations earlier in history are correct and only the
         wrap-up should change.
@@ -359,7 +359,7 @@ class SimpleAgent(BaseAgent):
             role="user",
             content=(
                 f"Your previous response was rejected. Reason: {feedback}\n\n"
-                "Keep the work and reasoning above intact — they are correct. "
+                "Keep the work and reasoning above intact - they are correct. "
                 "Only the way you presented your answer to the user needs to "
                 "change. Address the user directly and apply the rejection "
                 "reason above."
@@ -449,7 +449,7 @@ class SimpleAgent(BaseAgent):
 
         _consecutive_parse_failures = 0
 
-        # Loop-guard state. Detection only — these never break the loop;
+        # Loop-guard state. Detection only - these never break the loop;
         # max_steps remains the hard ceiling. Thresholds <= 0 disable.
         _last_action_signature: Optional[Tuple[str, object]] = None
         _repeat_signature_count = 0
@@ -555,7 +555,7 @@ class SimpleAgent(BaseAgent):
 
             # Repeat-signature guard: detect when the planner asks for
             # the same (tool, input) tuple step after step. The guard
-            # is edge-triggered — it fires once on the step the counter
+            # is edge-triggered - it fires once on the step the counter
             # reaches the threshold, then stays armed but quiet on
             # subsequent repeats until the signature changes and resets.
             current_signature: Tuple[str, object] = (action.tool_name, action.tool_input)
@@ -580,7 +580,7 @@ class SimpleAgent(BaseAgent):
                     )
                 )
 
-            # Memory format is owned by the planner — the agent only hands
+            # Memory format is owned by the planner - the agent only hands
             # the plan_result back to be serialized. This keeps SimpleAgent
             # free of any knowledge about concrete planner subclasses.
             turn_messages.append(

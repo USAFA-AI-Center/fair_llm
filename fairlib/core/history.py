@@ -3,7 +3,7 @@
 sanitize_history is the belt-and-suspenders companion to
 AbstractPlanner.format_turn_for_memory. The planner contract (v0.3.1)
 guarantees that what a concrete planner writes to memory round-trips
-through its own parser — but partial-commit code paths during
+through its own parser - but partial-commit code paths during
 exception propagation, manually constructed histories, and resume
 flows from a persisted checkpoint can all yield message sequences
 that violate the action / observation pairing invariant.
@@ -27,7 +27,7 @@ __all__ = ["sanitize_history", "OBSERVATION_PREFIX"]
 
 # The exact prefix fairlib writes when it builds an observation message
 # in SimpleAgent._arun_loop. Sanitation uses the same prefix to
-# identify observations — the framework owns the marker.
+# identify observations - the framework owns the marker.
 OBSERVATION_PREFIX = "Observation:"
 
 
@@ -39,7 +39,7 @@ def sanitize_history(messages: List[Message]) -> List[Message]:
     turn). Orphans are removed; the rest of the sequence is preserved
     in order, unchanged.
 
-    Pure function — does not mutate the input list and does not share
+    Pure function - does not mutate the input list and does not share
     its result with the input. Safe to call on any List[Message],
     including empty lists.
     """
@@ -50,7 +50,7 @@ def sanitize_history(messages: List[Message]) -> List[Message]:
             and msg.content.startswith(OBSERVATION_PREFIX)
         )
         if is_observation and (not cleaned or cleaned[-1].role != "assistant"):
-            # Orphaned observation — no preceding assistant tool-call
+            # Orphaned observation - no preceding assistant tool-call
             # message. Dropping it prevents the next planner from
             # parsing a malformed history shape.
             continue

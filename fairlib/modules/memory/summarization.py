@@ -256,7 +256,7 @@ class SummarizingMemory(AbstractMemory):
         # event so subscriber field mutation cannot bleed back into
         # self.history. Message is a mutable dataclass; the frozen event
         # payload cannot protect the inner Message's fields. dropped is safe
-        # without copying — those messages were just removed from
+        # without copying - those messages were just removed from
         # self.history and have no remaining alias.
         self._emit_summarized_event(
             dropped=tuple(summarizable),

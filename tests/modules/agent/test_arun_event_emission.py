@@ -101,7 +101,7 @@ def _planner_returns_actions_then_final(comps, actions, final_text="done"):
     )
 
 
-# ── AgentStepEvent ──────────────────────────────────────────────────
+# AgentStepEvent
 
 
 class TestAgentStepEvent:
@@ -137,12 +137,12 @@ class TestAgentStepEvent:
 
         await agent.arun("hi")
 
-        # First (and only) step sees an empty history — the user
+        # First (and only) step sees an empty history - the user
         # message is in turn_messages, not yet committed at step start.
         assert events[0].history_length == 0
 
 
-# ── PlannerParseErrorEvent ──────────────────────────────────────────
+# PlannerParseErrorEvent
 
 
 class TestPlannerParseErrorEvent:
@@ -199,7 +199,7 @@ class TestPlannerParseErrorEvent:
         assert events[1].will_retry is False
 
 
-# ── ToolCallPre / ToolCallPost ──────────────────────────────────────
+# ToolCallPre / ToolCallPost
 
 
 class TestToolCallEventsPairing:
@@ -289,7 +289,7 @@ class TestToolCallEventsPairing:
         assert post[0].error.tool_name == "t1"
 
 
-# ── LoopGuardTrippedEvent ───────────────────────────────────────────
+# LoopGuardTrippedEvent
 
 
 class TestLoopGuardRepeatSignature:
@@ -336,7 +336,7 @@ class TestLoopGuardRepeatSignature:
         agent.events.subscribe(LoopGuardTrippedEvent, events.append)
         a = Action(tool_name="t", tool_input="a")
         b = Action(tool_name="t", tool_input="b")
-        # a, a, b, a, a — never reaches 3 in a row of either.
+        # a, a, b, a, a - never reaches 3 in a row of either.
         _planner_returns_actions_then_final(comps, [a, a, b, a, a])
         comps["tool_executor"].aexecute = AsyncMock(return_value="obs")
 
@@ -439,7 +439,7 @@ class TestLoopGuardConsecutiveError:
         assert consecutive == []
 
 
-# ── Bus integration: defaults and injection ─────────────────────────
+# Bus integration: defaults and injection
 
 
 class TestEventsBusOnAgent:

@@ -32,7 +32,7 @@ def _fill_memory(memory, n):
         memory.add_message(Message(role="user", content=f"msg {i}"))
 
 
-# ── Bus routing ─────────────────────────────────────────────────────
+# Bus routing
 
 
 class TestBusRouting:
@@ -90,12 +90,12 @@ class TestBusRouting:
 
         assert len(bus_received) == 1
         assert len(cb_received) == 1
-        # Same event on both surfaces — frozen, equality-by-value.
+        # Same event on both surfaces - frozen, equality-by-value.
         assert bus_received[0] == cb_received[0]
 
     @pytest.mark.asyncio
     async def test_no_surface_means_no_event_emission(self):
-        # Both surfaces None — no event, no error. Memory still compresses.
+        # Both surfaces None - no event, no error. Memory still compresses.
         memory = SummarizingMemory(
             llm=_summarizer_llm(),
             max_history_length=5,
@@ -109,7 +109,7 @@ class TestBusRouting:
         assert len(history) < 8
 
 
-# ── sanitize_history wiring ─────────────────────────────────────────
+# sanitize_history wiring
 
 
 class TestSanitizationOnRead:

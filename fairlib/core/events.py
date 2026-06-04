@@ -38,13 +38,13 @@ __all__ = [
 class FairlibEvent:
     """Base class for typed event payloads emitted on the agent event bus.
 
-    Marker class — carries no fields. Concrete events are frozen
+    Marker class - carries no fields. Concrete events are frozen
     dataclasses subclassing FairlibEvent that declare their own payload
     fields. The base exists so the bus can type-check what it accepts
     and so future cross-cutting concerns (timestamps, monotonic
     counters) have one place to live without changing every subclass.
 
-    Inheritance is intentionally shallow — events are leaf types, not
+    Inheritance is intentionally shallow - events are leaf types, not
     a hierarchy. Dispatch is by exact type; a subscriber to a parent
     event does not receive subclass events.
     """
@@ -73,7 +73,7 @@ class Verdict:
     prose and document the contract.
 
     feedback is empty when approved=True. On reject, providing actionable
-    feedback is recommended but not required — Verdict.reject("") is
+    feedback is recommended but not required - Verdict.reject("") is
     valid for validators that intentionally decline to explain. The
     framework still wraps an empty-feedback rejection in its standard
     corrective system message and retries; the LLM is given less to work
@@ -105,7 +105,7 @@ class Verdict:
 # Public type alias for the validator contract handed to SimpleAgent.arun.
 #
 # The validator is async; sync validators wrap trivially in `async def`.
-# The response string is the only argument — any extra context the
+# The response string is the only argument - any extra context the
 # validator needs is the consumer's closure. Returning a Verdict is the
 # contract; raising a FairlibError propagates uncaught; raising anything
 # else is treated as a validator bug and wrapped in ValidatorError.
@@ -118,7 +118,7 @@ class ResponseRepeatEvent(FairlibEvent):
     validator retries above the configured similarity threshold.
 
     Detection-only: the framework does not abort the loop when this fires.
-    Consumers decide what to do with it — typical handling is to record the
+    Consumers decide what to do with it - typical handling is to record the
     event in the per-turn trace so a downstream telemetry layer can flag
     sessions where the agent is stuck producing near-duplicate output.
 
@@ -149,7 +149,7 @@ class AgentStepEvent(FairlibEvent):
     Carries the loop's position so a subscriber can build a per-turn
     trace without inspecting framework internals. Fires before the
     planner is invoked for the step, so consumers see every step the
-    agent attempts — including the step that ultimately raises
+    agent attempts - including the step that ultimately raises
     PlannerParseError or yields a FinalAnswer.
 
     Attributes:
@@ -174,7 +174,7 @@ class PlannerParseErrorEvent(FairlibEvent):
 
     Fires for every parse failure, including the framework's automatic
     single-retry attempt. Consumers should not treat this as a terminal
-    signal — read will_retry to know whether the framework will retry
+    signal - read will_retry to know whether the framework will retry
     once more with a corrective system message or propagate the typed
     error to the caller.
 
@@ -199,7 +199,7 @@ class PlannerParseErrorEvent(FairlibEvent):
 class ToolCallPreEvent(FairlibEvent):
     """Payload fired immediately before a tool is dispatched.
 
-    Pairs with ToolCallPostEvent — every pre is followed by exactly
+    Pairs with ToolCallPostEvent - every pre is followed by exactly
     one post on the same (tool_name, tool_input). The pairing holds
     even when the tool raises; the post event carries the failure.
 
@@ -227,7 +227,7 @@ class ToolCallPostEvent(FairlibEvent):
     error=None. On failure, succeeded=False and error carries the
     typed ToolInvocationError (wrapped from any untyped raise the
     executor surfaced). The observation string is the human-readable
-    text the agent will feed back to the planner on the next step —
+    text the agent will feed back to the planner on the next step -
     same content for both success and failure paths.
 
     Attributes:
@@ -256,7 +256,7 @@ class LoopGuardTrippedEvent(FairlibEvent):
     """Payload fired when a SimpleAgent loop guard counter crosses its
     configured threshold.
 
-    Detection-only, same contract as ResponseRepeatEvent — the
+    Detection-only, same contract as ResponseRepeatEvent - the
     framework does not abort the loop when this fires. max_steps is
     the hard backstop; the loop guards are early-warning signals so
     consumers can log, alert, or escalate before the hard ceiling.

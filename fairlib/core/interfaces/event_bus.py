@@ -4,7 +4,7 @@ The bus is the typed observability substrate for SimpleAgent and the
 broader framework. Consumers subscribe to specific event types and
 receive synchronous callbacks when those events fire. The framework
 emits; consumers subscribe. Direct cross-layer calls for observability
-are forbidden — every signal the framework wants consumers to see flows
+are forbidden - every signal the framework wants consumers to see flows
 through this surface.
 """
 
@@ -58,7 +58,7 @@ class AbstractEventBus(abc.ABC):
 
         Synchronous; returns after every subscriber has run (or raised
         and been caught). A bus with no subscribers for event's type is
-        silent — emit is a no-op, not an error. Emitting a value that
+        silent - emit is a no-op, not an error. Emitting a value that
         is not a FairlibEvent raises TypeError.
         """
         ...
@@ -67,7 +67,7 @@ class AbstractEventBus(abc.ABC):
 class SubscriptionHandle:
     """Opaque token returned from AbstractEventBus.subscribe.
 
-    Treat as opaque — do not rely on its internal representation,
+    Treat as opaque - do not rely on its internal representation,
     equality semantics, or printable form beyond inequality with
     handles from other subscriptions. The concrete bus implementation
     owns the representation.
