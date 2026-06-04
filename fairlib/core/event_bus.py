@@ -81,9 +81,6 @@ class AgentEventBus(AbstractEventBus):
                 callback(event)
             except Exception:
                 # Subscriber exceptions never break the framework loop.
-                # Logged at WARNING with exc_info — same severity policy
-                # as SummarizingMemory.on_summarize (v0.3.2) and
-                # arun(on_response_repeat=) (v0.3.3).
                 _logger.warning(
                     "event-bus subscriber raised on %s; continuing",
                     type(event).__name__,

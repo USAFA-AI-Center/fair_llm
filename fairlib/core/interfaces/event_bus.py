@@ -5,9 +5,7 @@ broader framework. Consumers subscribe to specific event types and
 receive synchronous callbacks when those events fire. The framework
 emits; consumers subscribe. Direct cross-layer calls for observability
 are forbidden — every signal the framework wants consumers to see flows
-through this surface, mirroring the design rule in CLAUDE.md
-("cross-cutting concerns wire through events, not direct calls into
-other layers").
+through this surface.
 """
 
 import abc
