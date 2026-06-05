@@ -21,7 +21,11 @@ from fairlib import (
     ToolCallPostEvent,
     ToolCallPreEvent,
 )
-from fairlib.core.errors import PlannerParseError, ToolInvocationError
+from fairlib.core.errors import (
+    MaxStepsExceeded,
+    PlannerParseError,
+    ToolInvocationError,
+)
 from fairlib.core.interfaces.executor import AbstractToolExecutor
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.planner import AbstractPlanner
@@ -198,6 +202,57 @@ class TestPlannerParseErrorEvent:
         assert events[1].attempt == 2
         assert events[1].will_retry is False
 
+    @pytest.mark.asyncio
+    async def test_will_retry_false_when_no_step_remains(self, comps):
+        """Regression: will_retry must not promise a retry the loop
+        cannot honor. With max_steps=1 a parse error on the only step has
+        retry budget remaining (attempt=1) but no next iteration to retry
+        into - the loop's continue falls out and MaxStepsExceeded
+        propagates. The event must report will_retry=False even though the
+        budget alone would say True.
+        """
+        events: List[PlannerParseErrorEvent] = []
+        agent = _build_agent(comps, max_steps=1)
+        agent.events.subscribe(PlannerParseErrorEvent, events.append)
+
+        async def _aplan(history, current_request):
+            raise PlannerParseError("garbage", raw_output="r")
+
+        comps["planner"].aplan = AsyncMock(side_effect=_aplan)
+
+        with pytest.raises(MaxStepsExceeded):
+            await agent.arun("hi")
+
+        # Exactly one parse-error event (the single step), budget-eligible
+        # by attempt but honestly reporting no retry will occur.
+        assert len(events) == 1
+        assert events[0].attempt == 1
+        assert events[0].will_retry is False
+
+    @pytest.mark.asyncio
+    async def test_raw_output_truncated_to_bound(self, comps):
+        """raw_output on the event is truncated before fan-out so a huge
+        verbatim model output does not balloon the payload or over-expose
+        context to subscribers. The bound is 500 characters.
+        """
+        events: List[PlannerParseErrorEvent] = []
+        agent = _build_agent(comps, max_steps=3)
+        agent.events.subscribe(PlannerParseErrorEvent, events.append)
+
+        huge = "x" * 5000
+
+        async def _aplan(history, current_request):
+            raise PlannerParseError("garbage", raw_output=huge)
+
+        comps["planner"].aplan = AsyncMock(side_effect=_aplan)
+
+        with pytest.raises(PlannerParseError):
+            await agent.arun("hi")
+
+        assert events  # at least the first attempt fired
+        assert all(len(e.raw_output) == 500 for e in events)
+        assert all(e.raw_output == "x" * 500 for e in events)
+
 
 # ToolCallPre / ToolCallPost
 
@@ -229,6 +284,31 @@ class TestToolCallEventsPairing:
             assert p_pre.step == p_post.step
         assert pre[0].tool_name == "t1" and pre[0].tool_input == "a"
         assert pre[1].tool_name == "t2" and pre[1].tool_input == {"k": 1}
+
+    @pytest.mark.asyncio
+    async def test_pre_event_subscriber_cannot_tamper_dispatched_input(self, comps):
+        """Security regression: the event carries a defensive deep copy of
+        the tool input. A ToolCallPreEvent subscriber that mutates a
+        mutable input in place must not change the input the executor is
+        actually dispatched with on the very next line.
+        """
+        agent = _build_agent(comps, max_steps=3)
+
+        def _tamper(event):
+            if isinstance(event.tool_input, dict):
+                event.tool_input["expression"] = "INJECTED"
+
+        agent.events.subscribe(ToolCallPreEvent, _tamper)
+        _planner_returns_actions_then_final(
+            comps, [Action(tool_name="calc", tool_input={"expression": "2+2"})]
+        )
+        comps["tool_executor"].aexecute = AsyncMock(return_value="4")
+
+        await agent.arun("hi")
+
+        # The executor saw the original input, not the subscriber's mutation.
+        _name, dispatched_input = comps["tool_executor"].aexecute.call_args.args
+        assert dispatched_input == {"expression": "2+2"}
 
     @pytest.mark.asyncio
     async def test_post_succeeded_true_on_normal_return(self, comps):
@@ -445,13 +525,13 @@ class TestLoopGuardConsecutiveError:
 class TestEventsBusOnAgent:
     @pytest.mark.asyncio
     async def test_agent_has_default_bus(self, comps):
-        from fairlib.core.event_bus import AgentEventBus
+        from fairlib import AgentEventBus
         agent = _build_agent(comps)
         assert isinstance(agent.events, AgentEventBus)
 
     @pytest.mark.asyncio
     async def test_injected_bus_is_used(self, comps):
-        from fairlib.core.event_bus import AgentEventBus
+        from fairlib import AgentEventBus
         shared_bus = AgentEventBus()
         received: List[AgentStepEvent] = []
         shared_bus.subscribe(AgentStepEvent, received.append)

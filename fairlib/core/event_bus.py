@@ -19,6 +19,14 @@ E = TypeVar("E", bound=FairlibEvent)
 
 _logger = logging.getLogger(__name__)
 
+# Per-event-type subscriber count at which the bus logs a one-time
+# warning. A subscriber count this high in a single bus almost always
+# means a caller is registering on every request without a matching
+# unsubscribe in a finally block - a leak that slows dispatch and grows
+# memory without bound. The warning is advisory; subscription is not
+# capped.
+_SUBSCRIBER_WARN_THRESHOLD = 100
+
 
 class AgentEventBus(AbstractEventBus):
     """Per-agent typed event bus.
@@ -45,7 +53,18 @@ class AgentEventBus(AbstractEventBus):
                 f"event_type must be a FairlibEvent subclass; got {event_type!r}."
             )
         handle = SubscriptionHandle(next(self._handle_counter))
-        self._subscribers[event_type].append((handle, callback))
+        subs = self._subscribers[event_type]
+        subs.append((handle, callback))
+        # Fire exactly once, on the crossing, so a leaking caller gets a
+        # single signal rather than a warning per registration.
+        if len(subs) == _SUBSCRIBER_WARN_THRESHOLD:
+            _logger.warning(
+                "event-bus has %d subscribers for %s; this usually means a "
+                "caller is not unsubscribing. Call unsubscribe() in a finally "
+                "block.",
+                _SUBSCRIBER_WARN_THRESHOLD,
+                event_type.__name__,
+            )
         return handle
 
     def unsubscribe(self, handle: SubscriptionHandle) -> None:
@@ -56,6 +75,13 @@ class AgentEventBus(AbstractEventBus):
             for i, (h, _) in enumerate(subs):
                 if h == handle:
                     del subs[i]
+                    # Drop the now-empty event-type entry so a long
+                    # session that subscribes and unsubscribes many
+                    # distinct event types does not retain empty lists.
+                    # Safe to mutate the dict here: we return immediately
+                    # and never resume the outer iteration.
+                    if not subs:
+                        del self._subscribers[event_type]
                     return
 
     def emit(self, event: FairlibEvent) -> None:

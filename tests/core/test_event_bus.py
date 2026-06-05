@@ -15,8 +15,8 @@ from typing import List
 
 import pytest
 
-from fairlib import FairlibEvent
-from fairlib.core.event_bus import AgentEventBus
+from fairlib import AgentEventBus, FairlibEvent
+from fairlib.core.event_bus import _SUBSCRIBER_WARN_THRESHOLD
 from fairlib.core.events import MemorySummarizedEvent
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.message import Message
@@ -333,3 +333,57 @@ class TestPublicAPIExports:
     def test_abstract_event_bus_exported(self):
         from fairlib import AbstractEventBus as Exported
         assert Exported is AbstractEventBus
+
+
+class TestSubscriberHygiene:
+    """Hardening behaviors from the 0.3.4 pre-release review: emptied
+    event-type keys are dropped on unsubscribe so a long session does not
+    retain empty lists, and the bus warns once when one event type
+    accumulates many subscribers (the signature of a caller that never
+    unsubscribes).
+    """
+
+    def test_unsubscribe_drops_emptied_event_type_key(self):
+        bus = AgentEventBus()
+        handle = bus.subscribe(_SampleEvent, lambda e: None)
+        assert _SampleEvent in bus._subscribers
+
+        bus.unsubscribe(handle)
+
+        # The now-empty list is removed, not retained as an empty entry.
+        assert _SampleEvent not in bus._subscribers
+
+    def test_unsubscribe_keeps_event_type_with_remaining_subscribers(self):
+        bus = AgentEventBus()
+        h1 = bus.subscribe(_SampleEvent, lambda e: None)
+        bus.subscribe(_SampleEvent, lambda e: None)
+
+        bus.unsubscribe(h1)
+
+        # One subscriber remains, so the key stays with that subscriber.
+        assert _SampleEvent in bus._subscribers
+        assert len(bus._subscribers[_SampleEvent]) == 1
+
+    def test_warns_once_at_subscriber_threshold(self, caplog):
+        bus = AgentEventBus()
+        with caplog.at_level(logging.WARNING):
+            for _ in range(_SUBSCRIBER_WARN_THRESHOLD):
+                bus.subscribe(_SampleEvent, lambda e: None)
+
+        warnings = [
+            r for r in caplog.records if "subscribers for" in r.getMessage()
+        ]
+        # Edge-triggered: exactly one warning on the crossing, naming the type.
+        assert len(warnings) == 1
+        assert _SampleEvent.__name__ in warnings[0].getMessage()
+
+    def test_no_warning_below_subscriber_threshold(self, caplog):
+        bus = AgentEventBus()
+        with caplog.at_level(logging.WARNING):
+            for _ in range(_SUBSCRIBER_WARN_THRESHOLD - 1):
+                bus.subscribe(_SampleEvent, lambda e: None)
+
+        warnings = [
+            r for r in caplog.records if "subscribers for" in r.getMessage()
+        ]
+        assert warnings == []

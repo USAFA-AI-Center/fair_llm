@@ -354,6 +354,53 @@ class TestSummarizingMemoryPinningAsync:
         assert events == []
 
     @pytest.mark.asyncio
+    async def test_all_middle_pinned_still_drops_orphan_observation(self):
+        """Regression: the all-pinned-middle branch must still sanitize.
+
+        Every other return path in aget_history passes through
+        sanitize_history; this branch (no summarization because the whole
+        summarizable slice is pinned) must too. An orphaned observation
+        present in the verbatim history would otherwise reach the planner
+        and reopen the project_react_history_asymmetry parse-error cascade
+        the sanitizer exists to close. No LLM call and no event still hold,
+        because no summarization actually occurred.
+        """
+        fake_llm = _FakeLLM()
+        events = []
+        mem = summ_mod.SummarizingMemory(
+            fake_llm,
+            max_history_length=4,
+            messages_to_keep_at_end=2,
+            on_summarize=events.append,
+        )
+        # Layout: [first] + 3 pinned middle + 2 last_n (total 6 > 4). The
+        # summarizable slice (non-pinned middle) is empty, so the
+        # all-pinned branch fires. An orphaned observation sits in last_n:
+        # a system "Observation: " message not preceded by an assistant.
+        orphan = Message(role="system", content="Observation: orphaned")
+        msgs = [
+            Message(role="system", content="first"),
+            Message(role="user", content="P1", importance="pinned"),
+            Message(role="user", content="P2", importance="pinned"),
+            Message(role="user", content="P3", importance="pinned"),
+            orphan,
+            Message(role="assistant", content="last2"),
+        ]
+        for m in msgs:
+            mem.add_message(m)
+
+        out = await mem.aget_history()
+
+        # The orphan is dropped from the returned read-side view.
+        assert orphan not in out
+        assert out == [m for m in msgs if m is not orphan]
+        # Internal history is left verbatim - sanitation is the read view.
+        assert mem.history == msgs
+        # Still no summarization: no LLM call and no event.
+        assert fake_llm.calls == 0
+        assert events == []
+
+    @pytest.mark.asyncio
     async def test_messages_to_keep_at_end_zero_does_not_duplicate_first(self):
         """Guards against the Python footgun where history[-0:] returns the
         full list, not empty. A messages_to_keep_at_end=0 configuration must

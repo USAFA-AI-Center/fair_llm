@@ -26,9 +26,12 @@ __all__ = ["sanitize_history", "OBSERVATION_PREFIX"]
 
 
 # The exact prefix fairlib writes when it builds an observation message
-# in SimpleAgent._arun_loop. Sanitation uses the same prefix to
-# identify observations - the framework owns the marker.
-OBSERVATION_PREFIX = "Observation:"
+# in SimpleAgent._arun_loop: the literal "Observation: " with its
+# trailing space (content is f"Observation: {observation_str}").
+# Sanitation matches the same prefix including the space so a system
+# message such as "Observation:nospace" is not misidentified as a
+# framework observation - the framework owns the marker.
+OBSERVATION_PREFIX = "Observation: "
 
 
 def sanitize_history(messages: List[Message]) -> List[Message]:

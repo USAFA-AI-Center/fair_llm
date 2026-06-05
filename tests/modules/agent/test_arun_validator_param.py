@@ -533,6 +533,46 @@ async def test_response_repeat_event_fires_on_near_duplicate(mock_components):
 
 
 @pytest.mark.asyncio
+async def test_response_repeat_event_fires_on_bus_without_kwarg(mock_components):
+    """The bus is the v0.3.4 primary surface: a ResponseRepeatEvent
+    subscriber registered on agent.events receives the event even when
+    arun() is called without the on_response_repeat kwarg. The kwarg is
+    v0.3.3-compatible sugar, not a precondition for emission.
+    """
+    bus_events: list = []
+    agent = _build_agent(mock_components)
+    agent.events.subscribe(ResponseRepeatEvent, bus_events.append)
+
+    _planner_returns_final_answer(
+        mock_components,
+        "Take a deep breath and try again with the power rule.",
+    )
+    _llm_returns_in_sequence(
+        mock_components,
+        "Take a deep breath and try again with the chain rule.",
+    )
+
+    verdicts = iter([Verdict.reject("rephrase"), Verdict.approve()])
+
+    async def _validator(response):
+        return next(verdicts)
+
+    await agent.arun(
+        "hello",
+        validator=_validator,
+        max_retries=2,
+        similarity_threshold=0.9,
+    )
+
+    assert len(bus_events) == 1
+    ev = bus_events[0]
+    assert isinstance(ev, ResponseRepeatEvent)
+    assert ev.attempt == 2
+    assert ev.threshold == 0.9
+    assert 0.9 <= ev.similarity <= 1.0
+
+
+@pytest.mark.asyncio
 async def test_response_repeat_event_not_fired_on_divergent(mock_components):
     fired_events: list = []
     agent = _build_agent(mock_components)

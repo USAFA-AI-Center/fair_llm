@@ -148,9 +148,50 @@ v0.3.4 unchanged.
   `AgentStepEvent`, `PlannerParseErrorEvent`, `ToolCallPreEvent`,
   `ToolCallPostEvent`, `LoopGuardTrippedEvent` exported at the top level:
   `from fairlib import ...`. All eagerly loaded.
+- `GuardType` and `SummarizationReason` (string enums) exported at the top
+  level. `LoopGuardTrippedEvent.guard_type` is now a `GuardType` and
+  `MemorySummarizedEvent.reason` a `SummarizationReason`, replacing the
+  prior `Literal[...]` string annotations. Both subclass `str`, so a
+  consumer that matched on the literal values (`"repeat_signature"`,
+  `"consecutive_error"`, `"max_history_length_exceeded"`,
+  `"adapter_failure_fallback"`) compiles and compares equal unchanged.
 - `sanitize_history` importable from `fairlib.core.history` (intentionally
   not top-level - it's a low-level utility for resume paths, not a
   daily-driver consumer surface).
+
+### Hardening (pre-release review)
+
+Fixes folded in from the pre-merge review of this branch, before the
+first publish of 0.3.4. No published version is affected.
+
+- **`sanitize_history` now applied on the all-pinned path.** When every
+  summarizable message was pinned, `SummarizingMemory.aget_history()`
+  returned the verbatim history without sanitizing - the one return path
+  that skipped it. An orphaned observation in a fully pinned history could
+  reach the planner and reopen the `project_react_history_asymmetry`
+  cascade. That path now sanitizes like every other.
+- **Tool input on `ToolCallPreEvent` / `ToolCallPostEvent` is a defensive
+  deep copy.** The frozen payload blocked field reassignment but not
+  in-place mutation of a mutable input; a subscriber could have mutated the
+  dict the tool was dispatched with on the next line (and the loop-guard
+  signature). Subscribers now receive a copy.
+- **`PlannerParseErrorEvent.will_retry` no longer over-promises.** A parse
+  error on the final step has no iteration left to retry into; the field
+  now reports `False` there instead of `True`. Loop control flow is
+  unchanged (`MaxStepsExceeded` still propagates).
+- **`PlannerParseErrorEvent.raw_output` is truncated** to 500 characters
+  before the event fans out, bounding payload size and exposure of
+  verbatim model output to subscribers. The full output remains on the
+  raised `PlannerParseError`.
+- **`OBSERVATION_PREFIX` is the exact `"Observation: "`** (trailing space),
+  matching what `_arun_loop` writes, so a `"Observation:"`-prefixed system
+  message without the space is not misclassified as a framework observation.
+- **Event-bus subscriber-leak warning.** The bus logs once when a single
+  event type accumulates 100 subscribers - the signature of a caller not
+  unsubscribing. `unsubscribe()` also drops emptied event-type entries.
+- **Subscriber-callback timing contract documented.** `subscribe()` /
+  `emit()` docstrings state that callbacks run synchronously on the agent
+  loop thread; blocking or I/O work must be offloaded by the callback.
 
 ### Design boundary
 

@@ -24,6 +24,7 @@ needs to change." Rejected responses are never committed to memory;
 validator feedback is ephemeral retry context, not session state.
 """
 
+import copy
 import difflib
 import logging
 from typing import Callable, List, Optional, Tuple, Union
@@ -41,6 +42,7 @@ from fairlib.core.errors import (
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
     AgentStepEvent,
+    GuardType,
     LoopGuardTrippedEvent,
     PlannerParseErrorEvent,
     ResponseRepeatEvent,
@@ -58,6 +60,13 @@ from fairlib.core.message import Action, FinalAnswer, Message, Thought
 from fairlib.core.prompts import AgentCapability
 
 logger = logging.getLogger(__name__)
+
+# Upper bound on the raw planner output carried on PlannerParseErrorEvent.
+# The verbatim model output can be large and may echo system or user
+# context that triggered the parse failure; truncating before the event
+# fans out to subscribers bounds both payload size and exposure. The full
+# output remains on the raised PlannerParseError for in-process handling.
+_RAW_OUTPUT_EVENT_MAX = 500
 
 
 class SimpleAgent(BaseAgent):
@@ -479,15 +488,29 @@ class SimpleAgent(BaseAgent):
                 _consecutive_parse_failures = 0
             except PlannerParseError as exc:
                 _consecutive_parse_failures += 1
-                will_retry = _consecutive_parse_failures < 2
+                # Control flow is governed by the retry budget alone, so
+                # the existing behavior (re-prompt within budget, else
+                # propagate) is unchanged. The event's will_retry field is
+                # narrower: the retry budget is necessary but not
+                # sufficient, because a parse error on the final step has
+                # no next iteration to retry into - the loop's `continue`
+                # falls out and MaxStepsExceeded propagates. Reporting
+                # will_retry on the budget alone would promise a replan
+                # the loop cannot honor, so the event also checks that a
+                # step remains.
+                retry_budget_remaining = _consecutive_parse_failures < 2
+                will_retry = retry_budget_remaining and step < self.max_steps - 1
+                raw_output = getattr(exc, "raw_output", None)
+                if raw_output is not None and len(raw_output) > _RAW_OUTPUT_EVENT_MAX:
+                    raw_output = raw_output[:_RAW_OUTPUT_EVENT_MAX]
                 self.events.emit(
                     PlannerParseErrorEvent(
                         attempt=_consecutive_parse_failures,
-                        raw_output=getattr(exc, "raw_output", None),
+                        raw_output=raw_output,
                         will_retry=will_retry,
                     )
                 )
-                if will_retry:
+                if retry_budget_remaining:
                     logger.warning(
                         "Planner returned empty/unparseable response "
                         "(attempt %d). Retrying.",
@@ -573,7 +596,7 @@ class SimpleAgent(BaseAgent):
                 _repeat_signature_tripped = True
                 self.events.emit(
                     LoopGuardTrippedEvent(
-                        guard_type="repeat_signature",
+                        guard_type=GuardType.REPEAT_SIGNATURE,
                         count=_repeat_signature_count,
                         threshold=self.repeat_signature_threshold,
                         step=step,
@@ -587,11 +610,16 @@ class SimpleAgent(BaseAgent):
                 self.planner.format_turn_for_memory(plan_result)
             )
 
+            # Hand the event a deep copy of the input. frozen=True blocks
+            # rebinding the event's field but not in-place mutation of a
+            # mutable input; without the copy a ToolCallPreEvent subscriber
+            # could mutate the dict the very next line dispatches to the
+            # tool (and the value stored in the repeat-signature guard).
             self.events.emit(
                 ToolCallPreEvent(
                     step=step,
                     tool_name=action.tool_name,
-                    tool_input=action.tool_input,
+                    tool_input=copy.deepcopy(action.tool_input),
                 )
             )
 
@@ -632,7 +660,10 @@ class SimpleAgent(BaseAgent):
                 ToolCallPostEvent(
                     step=step,
                     tool_name=action.tool_name,
-                    tool_input=action.tool_input,
+                    # Deep copy for the same reason as the pre event: a
+                    # subscriber must not be able to reach back into the
+                    # live action input through the event payload.
+                    tool_input=copy.deepcopy(action.tool_input),
                     succeeded=_tool_error is None,
                     observation=observation_str,
                     error=_tool_error,
@@ -655,7 +686,7 @@ class SimpleAgent(BaseAgent):
                     _consecutive_error_tripped = True
                     self.events.emit(
                         LoopGuardTrippedEvent(
-                            guard_type="consecutive_error",
+                            guard_type=GuardType.CONSECUTIVE_ERROR,
                             count=_consecutive_tool_errors,
                             threshold=self.consecutive_error_threshold,
                             step=step,

@@ -18,10 +18,10 @@ messages even when over-pinning would defeat compression.
 """
 import logging
 from dataclasses import replace
-from typing import Callable, List, Literal, Optional
+from typing import Callable, List, Optional
 
 from fairlib.core.errors import AdapterError
-from fairlib.core.events import MemorySummarizedEvent
+from fairlib.core.events import MemorySummarizedEvent, SummarizationReason
 from fairlib.core.history import sanitize_history
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel
@@ -190,10 +190,13 @@ class SummarizingMemory(AbstractMemory):
         summarizable = [m for m in middle if m.importance != "pinned"]
 
         if not summarizable:
-            # All messages in the summarizable slice are pinned.
-            # Return verbatim history; do not fire the summarization event because no summarization
-            # actually occurred.
-            return self.history
+            # All messages in the summarizable slice are pinned. No
+            # summarization occurs (and no event fires), but the return
+            # still goes through sanitize_history like every other path
+            # out of this method - an orphaned observation in a fully
+            # pinned history must not reach the planner just because no
+            # compression happened this round.
+            return sanitize_history(self.history)
 
         # Format the summarizable slice for the LLM.
         summarization_content = "\n".join(
@@ -235,7 +238,7 @@ class SummarizingMemory(AbstractMemory):
                 dropped=(),
                 kept=tuple(replace(m) for m in self.history),
                 summary=placeholder,
-                reason="adapter_failure_fallback",
+                reason=SummarizationReason.ADAPTER_FAILURE_FALLBACK,
             )
             return sanitize_history(self.history)
 
@@ -262,7 +265,7 @@ class SummarizingMemory(AbstractMemory):
             dropped=tuple(summarizable),
             kept=tuple(replace(m) for m in (first, *pinned_middle, *last_n)),
             summary=replace(summary_message),
-            reason="max_history_length_exceeded",
+            reason=SummarizationReason.MAX_HISTORY_LENGTH_EXCEEDED,
         )
 
         return sanitize_history(self.history)
@@ -272,10 +275,7 @@ class SummarizingMemory(AbstractMemory):
         dropped: tuple[Message, ...],
         kept: tuple[Message, ...],
         summary: Message,
-        reason: Literal[
-            "max_history_length_exceeded",
-            "adapter_failure_fallback",
-        ],
+        reason: SummarizationReason,
     ) -> None:
         """Construct and dispatch the summarization event.
 

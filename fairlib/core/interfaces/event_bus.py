@@ -35,6 +35,13 @@ class AbstractEventBus(abc.ABC):
         parent event class does not receive subclass events. Consumers
         wanting to handle multiple event types subscribe to each.
 
+        Callbacks run synchronously on the framework's thread inside the
+        agent loop (see emit). A callback that blocks - network I/O, a
+        sleep, heavy CPU - stalls the loop and every other coroutine on
+        it for that duration. Keep callbacks fast; offload blocking work
+        with asyncio.get_event_loop().run_in_executor or schedule it on a
+        separate task rather than doing it inline.
+
         Returns:
             An opaque SubscriptionHandle the caller can pass to
             unsubscribe(). The handle's internal representation is not
@@ -57,9 +64,12 @@ class AbstractEventBus(abc.ABC):
         """Dispatch event to all subscribers registered for its type.
 
         Synchronous; returns after every subscriber has run (or raised
-        and been caught). A bus with no subscribers for event's type is
-        silent - emit is a no-op, not an error. Emitting a value that
-        is not a FairlibEvent raises TypeError.
+        and been caught). Subscribers run in registration order on the
+        calling thread, so a slow subscriber blocks both the framework
+        loop and every later subscriber for this event - see subscribe
+        for the fast-callback constraint. A bus with no subscribers for
+        event's type is silent - emit is a no-op, not an error. Emitting
+        a value that is not a FairlibEvent raises TypeError.
         """
         ...
 
@@ -67,10 +77,11 @@ class AbstractEventBus(abc.ABC):
 class SubscriptionHandle:
     """Opaque token returned from AbstractEventBus.subscribe.
 
-    Treat as opaque - do not rely on its internal representation,
-    equality semantics, or printable form beyond inequality with
-    handles from other subscriptions. The concrete bus implementation
-    owns the representation.
+    Handles are equality-comparable and hashable, so they can be stored
+    in sets or dict keys and compared for identity across subscriptions.
+    Treat the internal representation and printable form as opaque - the
+    concrete bus implementation owns them; do not parse repr() or depend
+    on the underlying id value.
     """
 
     __slots__ = ("_id",)

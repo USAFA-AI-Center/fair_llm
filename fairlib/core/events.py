@@ -16,22 +16,53 @@ keeps the validation surface in a single import location.
 """
 
 from dataclasses import dataclass
-from typing import Awaitable, Callable, Literal, Optional
+from enum import Enum
+from typing import Awaitable, Callable, Optional
 
+from fairlib.core.errors import FairlibError
 from fairlib.core.message import Message
 
 __all__ = [
     "AgentStepEvent",
     "FairlibEvent",
+    "GuardType",
     "LoopGuardTrippedEvent",
     "MemorySummarizedEvent",
     "PlannerParseErrorEvent",
     "ResponseRepeatEvent",
+    "SummarizationReason",
     "ToolCallPostEvent",
     "ToolCallPreEvent",
     "Validator",
     "Verdict",
 ]
+
+
+class GuardType(str, Enum):
+    """Identifies which SimpleAgent loop guard tripped.
+
+    Subclasses str so a LoopGuardTrippedEvent.guard_type compares equal
+    to its plain string value. Consumers that matched on the legacy
+    "repeat_signature" / "consecutive_error" strings keep working, while
+    new consumers get a value that is typo-resistant and completable in
+    an IDE. Replaces the prior Literal annotation per the design rule
+    that enums, not loose strings, carry a closed set of choices.
+    """
+
+    REPEAT_SIGNATURE = "repeat_signature"
+    CONSECUTIVE_ERROR = "consecutive_error"
+
+
+class SummarizationReason(str, Enum):
+    """Why a MemorySummarizedEvent fired.
+
+    Subclasses str so the value compares equal to the legacy string
+    form; consumers that matched on "max_history_length_exceeded" or
+    "adapter_failure_fallback" keep working unchanged.
+    """
+
+    MAX_HISTORY_LENGTH_EXCEEDED = "max_history_length_exceeded"
+    ADAPTER_FAILURE_FALLBACK = "adapter_failure_fallback"
 
 
 @dataclass(frozen=True)
@@ -57,10 +88,7 @@ class MemorySummarizedEvent(FairlibEvent):
     dropped: tuple[Message, ...]
     kept: tuple[Message, ...]
     summary: Message
-    reason: Literal[
-        "max_history_length_exceeded",
-        "adapter_failure_fallback",
-    ] = "max_history_length_exceeded"
+    reason: SummarizationReason = SummarizationReason.MAX_HISTORY_LENGTH_EXCEEDED
 
 
 @dataclass(frozen=True)
@@ -121,6 +149,10 @@ class ResponseRepeatEvent(FairlibEvent):
     Consumers decide what to do with it - typical handling is to record the
     event in the per-turn trace so a downstream telemetry layer can flag
     sessions where the agent is stuck producing near-duplicate output.
+
+    previous and current carry verbatim model output, which may include
+    session content. A subscriber that forwards them outside a trusted
+    boundary should treat them as potentially sensitive.
 
     Attributes:
         previous: The earlier response.
@@ -184,6 +216,11 @@ class PlannerParseErrorEvent(FairlibEvent):
             consumers see both attempts.
         raw_output: The unparsed planner output preserved on the
             exception, if any. None when the raiser did not pass one.
+            Truncated to a bounded length before the event is built; may
+            still contain verbatim model output (including system or user
+            context that triggered the parse failure), so a subscriber
+            that forwards it to external telemetry should treat it as
+            potentially sensitive.
         will_retry: True when the framework will reprompt with a
             corrective system message and run the planner again; False
             when this attempt was terminal and the typed
@@ -210,7 +247,10 @@ class ToolCallPreEvent(FairlibEvent):
             field type is intentionally permissive: planners may emit
             strings, dicts, or Pydantic models depending on the tool's
             input schema. Subscribers that need a specific shape should
-            isinstance-check before unpacking.
+            isinstance-check before unpacking. The framework hands the
+            event a defensive deep copy, so a subscriber that mutates a
+            mutable input in place cannot change the input the tool is
+            actually dispatched with, nor the loop-guard signature.
     """
 
     step: int
@@ -248,7 +288,7 @@ class ToolCallPostEvent(FairlibEvent):
     tool_input: object
     succeeded: bool
     observation: str
-    error: Optional["FairlibError"] = None
+    error: Optional[FairlibError] = None
 
 
 @dataclass(frozen=True)
@@ -262,11 +302,12 @@ class LoopGuardTrippedEvent(FairlibEvent):
     consumers can log, alert, or escalate before the hard ceiling.
 
     Attributes:
-        guard_type: "repeat_signature" when the planner has emitted
-            the same (tool_name, tool_input) signature a threshold
-            number of consecutive times. "consecutive_error" when
-            tool dispatch has failed a threshold number of consecutive
-            times. Other strings are reserved for future guard kinds.
+        guard_type: GuardType.REPEAT_SIGNATURE when the planner has
+            emitted the same (tool_name, tool_input) signature a
+            threshold number of consecutive times.
+            GuardType.CONSECUTIVE_ERROR when tool dispatch has failed a
+            threshold number of consecutive times. The value subclasses
+            str, so equality against the legacy string form still holds.
         count: The current count at the moment the guard tripped,
             equal to threshold.
         threshold: The configured trip threshold. Carried so
@@ -275,14 +316,7 @@ class LoopGuardTrippedEvent(FairlibEvent):
         step: The agent step at which the guard tripped.
     """
 
-    guard_type: Literal["repeat_signature", "consecutive_error"]
+    guard_type: GuardType
     count: int
     threshold: int
     step: int
-
-
-# Forward-reference resolution for ToolCallPostEvent.error. Imported at
-# module level only at runtime to avoid a top-of-file circular import
-# (errors.py imports nothing from this module today, but the structural
-# rule is the same as for other forward refs in fairlib).
-from fairlib.core.errors import FairlibError  # noqa: E402

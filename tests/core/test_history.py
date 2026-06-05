@@ -137,6 +137,18 @@ class TestNonObservationSystemMessagesPreserved:
         ]
         assert sanitize_history(messages) == messages
 
+    def test_observation_without_trailing_space_is_not_an_observation(self):
+        # OBSERVATION_PREFIX is the literal "Observation: " including the
+        # trailing space - the exact string SimpleAgent writes. A system
+        # message starting "Observation:" with no space is not a framework
+        # observation, so it is not subject to the pairing check and is
+        # never dropped as an orphan.
+        messages = [
+            _msg("user", "hi"),
+            _msg("system", "Observation:nospace token, not a tool result"),
+        ]
+        assert sanitize_history(messages) == messages
+
 
 class TestRoleEdgeCases:
     def test_assistant_directly_followed_by_assistant_keeps_both(self):
