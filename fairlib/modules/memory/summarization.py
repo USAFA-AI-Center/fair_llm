@@ -7,7 +7,7 @@ history at their original relative positions.
 
 Consumers receive a typed MemorySummarizedEvent payload through the optional
 on_summarize callback. The callback is single-subscriber and synchronous;
-P1.3 will generalize this to a multi-subscriber bus on SimpleAgent. Subscriber
+the multi-subscriber event bus on SimpleAgent generalizes this. Subscriber
 exceptions are caught and logged so a misbehaving consumer cannot break the
 agent loop.
 

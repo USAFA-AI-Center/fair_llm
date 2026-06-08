@@ -1,4 +1,4 @@
-"""Tests for fairlib.core.history.sanitize_history (P1.3 / v0.3.4).
+"""Tests for fairlib.core.history.sanitize_history (v0.3.4).
 
 sanitize_history is a pure function over List[Message] that enforces
 the planner-action / system-observation pairing invariant. It is the
@@ -7,8 +7,8 @@ belt-and-suspenders companion to AbstractPlanner.format_turn_for_memory
 leaves orphans behind, the sanitizer keeps history coherent before it
 reaches the next planner.aplan call.
 
-Closes the bug class recorded in the project memory
-project_react_history_asymmetry (the 281 -> 0 parse-error cascade).
+Closes the orphaned-observation bug class (the 281 -> 0 parse-error
+cascade).
 """
 
 from fairlib.core.history import sanitize_history

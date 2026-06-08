@@ -1,4 +1,4 @@
-"""Tests for the typed event bus on SimpleAgent (P1.3, v0.3.4).
+"""Tests for the typed event bus on SimpleAgent (v0.3.4).
 
 The bus is the single observability substrate for SimpleAgent. Consumers
 subscribe to specific event types; the framework dispatches synchronously

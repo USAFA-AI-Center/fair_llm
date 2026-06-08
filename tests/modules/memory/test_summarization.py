@@ -361,7 +361,7 @@ class TestSummarizingMemoryPinningAsync:
         sanitize_history; this branch (no summarization because the whole
         summarizable slice is pinned) must too. An orphaned observation
         present in the verbatim history would otherwise reach the planner
-        and reopen the project_react_history_asymmetry parse-error cascade
+        and reopen the orphaned-observation parse-error cascade
         the sanitizer exists to close. No LLM call and no event still hold,
         because no summarization actually occurred.
         """
@@ -684,7 +684,7 @@ class TestSummarizingMemoryEightyPercentWarning:
 
 class TestSummarizingMemorySyncPath:
     """C7: sync get_history() under-limit returns history as before. Over-limit
-    behavior is unchanged from before P1.1 (placeholder pattern + warning) —
+    behavior is unchanged from before pinning was added (placeholder pattern + warning) —
     pinning is not honored on the sync path because the sync path itself is
     not the supported summarization surface. Documented divergence; the
     backwards-compat tests above already pin this for non-pinned histories.

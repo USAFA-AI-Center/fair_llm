@@ -2,9 +2,8 @@
 
 Sync, multi-subscriber, exact-type dispatch, subscriber-exception
 isolation. Instance-scoped - each SimpleAgent has its own bus; there
-is no module-global state. The cheetahclaws event-log reference
-informed the design but its module-global state was rejected per the
-"port designs, not code" rule (FAIR_LLM_ROADMAP.md section 0.5 / 5).
+is no module-global state, so two concurrent agents can never share or
+contaminate each other's subscriptions.
 """
 
 import itertools
@@ -75,11 +74,6 @@ class AgentEventBus(AbstractEventBus):
             for i, (h, _) in enumerate(subs):
                 if h == handle:
                     del subs[i]
-                    # Drop the now-empty event-type entry so a long
-                    # session that subscribes and unsubscribes many
-                    # distinct event types does not retain empty lists.
-                    # Safe to mutate the dict here: we return immediately
-                    # and never resume the outer iteration.
                     if not subs:
                         del self._subscribers[event_type]
                     return
@@ -90,10 +84,7 @@ class AgentEventBus(AbstractEventBus):
                 f"emit() requires a FairlibEvent instance; got {type(event).__name__}."
             )
 
-        # Exact-type dispatch. Subscribers to a parent class do not see
-        # subclass events; consumers that want subclass events subscribe
-        # to each leaf type explicitly. The predictability is the
-        # contract: no surprise fires from inheritance.
+        # Exact-type dispatch
         subs = self._subscribers.get(type(event))
         if not subs:
             return

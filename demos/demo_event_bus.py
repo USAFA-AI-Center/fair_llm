@@ -1,11 +1,5 @@
 """
-Demo for SimpleAgent typed event bus. All surfaces below import
-from the top-level fairlib namespace.
-
-  SimpleAgent(events=..., repeat_signature_threshold=3, consecutive_error_threshold=3)
-      The new constructor kwargs. events defaults to a fresh
-      AgentEventBus; the two threshold kwargs configure the dual loop
-      guards (detection only, never abort the loop).
+Demo for SimpleAgent typed event bus.
 
   AgentEventBus / AbstractEventBus contract:
     bus.subscribe(EventType, callback) -> SubscriptionHandle
@@ -91,7 +85,7 @@ def stage_one_bus_contract() -> None:
     Demonstrates: multi-subscriber fan-out, subscriber-exception
     isolation, exact-type dispatch, and idempotent unsubscribe. Because
     we emit synthetic events ourselves, the output is fully
-    deterministic - this is the spec of the bus made executable."""
+    deterministic."""
     _print_section("Stage 1: AgentEventBus contract (no LLM, deterministic)")
 
     bus = AgentEventBus()

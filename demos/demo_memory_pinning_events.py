@@ -207,7 +207,7 @@ async def stage_two_message_as_input(llm) -> None:
     response = await agent.arun("Hi. I would like help planning a 3-stop trip.")
     print(f"  agent: {str(response)[:200]}")
 
-    # Turn 2 is a Message with importance='pinned'. Before P1.1.1, agent.arun
+    # Turn 2 is a Message with importance='pinned'. Earlier, agent.arun
     # only accepted a string and the pinning signal had no place to attach.
     constraint_msg = Message(
         role="user",

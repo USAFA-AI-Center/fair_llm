@@ -3,9 +3,7 @@
 The bus is the typed observability substrate for SimpleAgent and the
 broader framework. Consumers subscribe to specific event types and
 receive synchronous callbacks when those events fire. The framework
-emits; consumers subscribe. Direct cross-layer calls for observability
-are forbidden - every signal the framework wants consumers to see flows
-through this surface.
+emits; consumers subscribe.
 """
 
 import abc

@@ -177,8 +177,8 @@ async def test_e_pinned_content_not_in_llm_summarization_input():
 @pytest.mark.asyncio
 async def test_e_subsequent_sync_get_history_also_contains_pinned():
     """Once aget_history has summarized and mutated self.history, a sync
-    get_history call sees the pinned message too. This is the property the
-    roadmap names: 'reachable from memory.get_history() alone'.
+    get_history call sees the pinned message too. This is the property
+    'reachable from memory.get_history() alone'.
     """
     llm = _DeterministicSummarizerLLM()
     mem = SummarizingMemory(

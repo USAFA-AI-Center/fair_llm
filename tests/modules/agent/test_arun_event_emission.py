@@ -1,4 +1,4 @@
-"""Event-emission tests for SimpleAgent's _arun_loop (P1.3, v0.3.4).
+"""Event-emission tests for SimpleAgent's _arun_loop (v0.3.4).
 
 Pin every event to the exact point in the loop it should fire. The
 contract is: consumers subscribe; the framework emits at known points;

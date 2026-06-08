@@ -13,9 +13,8 @@ every 'Observation:' system message is immediately preceded by an
 assistant message. Orphaned observations are dropped. Everything
 else flows through untouched.
 
-This closes the bug class recorded in the project memory
-project_react_history_asymmetry (the 281 -> 0 parse-error cascade in
-the tutor's adversarial-persona regime).
+This closes the orphaned-observation bug class (the 281 -> 0
+parse-error cascade seen in the tutor's adversarial-persona regime).
 """
 
 from typing import List

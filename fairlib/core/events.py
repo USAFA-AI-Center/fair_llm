@@ -42,11 +42,7 @@ class GuardType(str, Enum):
     """Identifies which SimpleAgent loop guard tripped.
 
     Subclasses str so a LoopGuardTrippedEvent.guard_type compares equal
-    to its plain string value. Consumers that matched on the legacy
-    "repeat_signature" / "consecutive_error" strings keep working, while
-    new consumers get a value that is typo-resistant and completable in
-    an IDE. Replaces the prior Literal annotation per the design rule
-    that enums, not loose strings, carry a closed set of choices.
+    to its plain string value.
     """
 
     REPEAT_SIGNATURE = "repeat_signature"
@@ -54,12 +50,7 @@ class GuardType(str, Enum):
 
 
 class SummarizationReason(str, Enum):
-    """Why a MemorySummarizedEvent fired.
-
-    Subclasses str so the value compares equal to the legacy string
-    form; consumers that matched on "max_history_length_exceeded" or
-    "adapter_failure_fallback" keep working unchanged.
-    """
+    """Why a MemorySummarizedEvent fired."""
 
     MAX_HISTORY_LENGTH_EXCEEDED = "max_history_length_exceeded"
     ADAPTER_FAILURE_FALLBACK = "adapter_failure_fallback"
@@ -131,12 +122,6 @@ class Verdict:
 
 
 # Public type alias for the validator contract handed to SimpleAgent.arun.
-#
-# The validator is async; sync validators wrap trivially in `async def`.
-# The response string is the only argument - any extra context the
-# validator needs is the consumer's closure. Returning a Verdict is the
-# contract; raising a FairlibError propagates uncaught; raising anything
-# else is treated as a validator bug and wrapped in ValidatorError.
 Validator = Callable[[str], Awaitable[Verdict]]
 
 

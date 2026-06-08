@@ -7,26 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.3.4] - 2026-05-26
 
-P1.3 of the implementation arc. Multi-subscriber typed event bus on
+Multi-subscriber typed event bus on
 `SimpleAgent`, generalizing the v0.3.2 `on_summarize` callback and the
 v0.3.3 `on_response_repeat` kwarg into a single observability surface.
 Replaces the consumer-side inference of fairlib signals (length deltas,
 string-matching fallback messages, response-identity duplicate checks)
-with first-class typed events. Bundled with two cheetahclaws Tier-1
-inclusions because the bus needs them to be useful in practice:
+with first-class typed events. Bundled with two reliability additions
+because the bus needs them to be useful in practice:
 **dual loop guards in `_arun_loop`** (repeat-signature counter +
 consecutive-error counter, each emitting a typed
 `LoopGuardTrippedEvent`) and **`sanitize_history` as a standalone pure
-function** wired into `SummarizingMemory`. Tutor migration follows in
-a coordinated PR on `fair_llm_tutor`.
+function** wired into `SummarizingMemory`.
 
 The API shape is the **callback bus** - multi-subscriber, synchronous,
 exact-type dispatch - mirroring the v0.3.2 `SummarizingMemory(on_summarize=)`
-contract. The cheetahclaws async-generator variant was considered and
+contract. An async-generator variant was considered and
 rejected: `await agent.arun(...)` keeps its string-return contract and
 existing v0.3.2 / v0.3.3 surfaces are backwards compatible.
 
-### Added - P1.3 multi-subscriber event bus
+### Added - multi-subscriber event bus
 
 - **`fairlib.core.interfaces.event_bus.AbstractEventBus`** - ABC for the
   multi-subscriber event bus. `subscribe(event_type, callback) -> SubscriptionHandle`,
@@ -65,7 +64,7 @@ existing v0.3.2 / v0.3.3 surfaces are backwards compatible.
 - **`emit()` requires a `FairlibEvent`.** Passing any other value raises
   `TypeError` - the typed-payload contract is enforced at runtime.
 
-### Added - P1.3 typed event payloads on `_arun_loop`
+### Added - typed event payloads on `_arun_loop`
 
 All payloads are frozen dataclasses subclassing `FairlibEvent`. They fire
 at known, stable points in `SimpleAgent._arun_loop`; tests in
@@ -93,7 +92,7 @@ mapping.
   counter holds above threshold. Detection only - the framework does not
   abort; `max_steps` remains the hard ceiling.
 
-### Added - P1.3 dual loop guards
+### Added - dual loop guards
 
 Both guards are detection-only typed signals. `max_steps` remains the
 hard backstop; guards fire earlier so consumers can log, alert, or
@@ -109,14 +108,14 @@ escalate before the ceiling. Each guard tracks state internally to
   consecutive tool dispatch calls fail. Resets on the first successful
   dispatch. Set to `0` to disable.
 
-### Added - `sanitize_history` (P4.8 Tier-1 inclusion)
+### Added - `sanitize_history`
 
 - **`fairlib.core.history.sanitize_history(messages: List[Message]) -> List[Message]`**
   - pure function. Drops orphaned `Observation:` system messages - those
   not immediately preceded by an assistant message - and otherwise
-  preserves order verbatim. Closes the bug class recorded in the project
-  memory `project_react_history_asymmetry` (the 281 -> 0 parse-error
-  cascade in the tutor's adversarial-persona regime).
+  preserves order verbatim. Closes the orphaned-observation bug class
+  (the 281 -> 0 parse-error cascade seen in an adversarial-persona test
+  regime).
 - **`SummarizingMemory.aget_history()` and `.get_history()`** now apply
   `sanitize_history` to their return values. Internal `self.history` is
   not mutated; sanitation is the read-side view. Resume paths that
@@ -168,7 +167,7 @@ first publish of 0.3.4. No published version is affected.
   summarizable message was pinned, `SummarizingMemory.aget_history()`
   returned the verbatim history without sanitizing - the one return path
   that skipped it. An orphaned observation in a fully pinned history could
-  reach the planner and reopen the `project_react_history_asymmetry`
+  reach the planner and reopen the orphaned-observation parse-error
   cascade. That path now sanitizes like every other.
 - **Tool input on `ToolCallPreEvent` / `ToolCallPostEvent` is a defensive
   deep copy.** The frozen payload blocked field reassignment but not
@@ -195,8 +194,8 @@ first publish of 0.3.4. No published version is affected.
 
 ### Design boundary
 
-The bus is the substrate. P3.3 (structured trace export) and P1.4
-(`DegradedResponse` typed signal) layer on top of it and will ship as
+The bus is the substrate. Structured trace export and a
+`DegradedResponse` typed signal layer on top of it and will ship as
 their own patch bumps. Adapter-internal retries (`backoff` in MAL
 adapters) do not yet emit `AdapterRetryEvent` - the adapter contract
 would have to widen for that to flow through cleanly, which is a
@@ -230,32 +229,21 @@ subscriptions. The replacement patterns:
 The v0.3.3 `on_response_repeat=` kwarg keeps working unchanged. The
 v0.3.2 `SummarizingMemory(on_summarize=)` kwarg keeps working unchanged.
 
-### Coordinated pin updates
-
-All three full-control consumer repos must update in the same merge
-window:
-
-- `~/fair_llm_tutor/requirements.txt`: `fair-llm==0.3.3` -> `0.3.4`
-- `~/fair_llm_tutor_web_ui/api/requirements.txt`: `fair-llm==0.3.3` -> `0.3.4`
-- `~/fair_llm_tutor_web_ui/LOCAL_TESTING.txt`: doc text -> `0.3.4`
-
 ## [0.3.3] - 2026-05-18
 
-P1.2 of the implementation arc. First-class retry-with-validator on
-`SimpleAgent`, replacing the consumer-side retry orchestration the tutor
-previously hand-rolled. Tutor migration follows in a coordinated PR on
-`fair_llm_tutor`.
+First-class retry-with-validator on
+`SimpleAgent`, replacing consumer-side retry orchestration with a
+framework primitive.
 
-This version was rewritten pre-release after a tutor-side eval grid
-exposed a regression in the original 0.3.3 design (planner re-entry on
-retry produced generic safe wrap-ups that ignored the student's specific
-question, costing ~1.0 pedagogy point in judge scores). The shipped
-design unifies the entry point and bypasses the planner on retry,
-calling `llm.ainvoke` directly with the rejected response shown
+This version was rewritten pre-release after an internal eval exposed a
+regression in the original 0.3.3 design (planner re-entry on retry
+produced generic wrap-ups that ignored the user's specific question).
+The shipped design unifies the entry point and bypasses the planner on
+retry, calling `llm.ainvoke` directly with the rejected response shown
 ephemerally to the model. Version 0.3.3 was never published to PyPI in
 its original form; no external consumer is affected by the redesign.
 
-### Added - P1.2 unified arun() with optional validator
+### Added - unified arun() with optional validator
 
 - **`SimpleAgent.arun(user_input, *, validator=None, max_retries=2, on_response_repeat=None, similarity_threshold=0.95)`**
   on `fairlib.modules.agent.simple_agent.SimpleAgent`. The single agent
@@ -316,7 +304,7 @@ its original form; no external consumer is affected by the redesign.
   with `previous`, `current`, `similarity`, `threshold`, and `attempt`
   fields. Emitted by `arun()` when consecutive retry responses exceed
   the similarity threshold. Detection-only: the framework does not
-  abort the loop; consumers decide. Composable with the P1.3 multi-
+  abort the loop; consumers decide. Composable with the multi-
   subscriber event-bus design - same callback shape as
   `SummarizingMemory(on_summarize=...)`.
 - **`on_response_repeat=` and `similarity_threshold=` kwargs on `arun()`**
@@ -379,42 +367,23 @@ primitive.
 
 ### Migration notes
 
-The tutor's existing `_retry_with_safety_feedback` planner-bypass
-disappears in a follow-on tutor PR. The replacement is a single call:
+A consumer that hand-rolled a retry-with-feedback loop around the
+planner can replace it with a single call:
 
     response = await agent.arun(
-        student_msg,
-        validator=safety_gate.as_validator(...),
+        user_msg,
+        validator=my_validator,
         max_retries=2,
     )
 
-`SafetyGate.as_validator(...)` is a tutor-side helper (not a fairlib
-helper) that closes over per-turn context and translates
-`SafetyCheckResult` to a `Verdict`. Fairlib intentionally does not name
-"safety gate" anywhere - the validator is a generic
-`Callable[[str], Awaitable[Verdict]]`.
-
-The `_KNOWN_FALLBACKS` frozenset and `_post_process_fallback_count` in
-the tutor stay until P1.4 (`DegradedResponse` typed signal); they
-target post-processed responses, which are below fairlib's visibility.
-
-### Coordinated pin updates
-
-All three full-control consumer repos must update in the same merge
-window:
-
-- `~/fair_llm_tutor/requirements.txt`: `fair-llm==0.3.2` -> `0.3.3`
-- `~/fair_llm_tutor_web_ui/api/requirements.txt`: `fair-llm==0.3.2` -> `0.3.3`
-- `~/fair_llm_tutor_web_ui/LOCAL_TESTING.txt`: doc text -> `0.3.3`
+The validator is a generic `Callable[[str], Awaitable[Verdict]]` that
+closes over whatever per-turn context the consumer needs and returns a
+`Verdict`. Fairlib intentionally does not name any specific policy (such
+as a "safety gate") - the contract is just the callable.
 
 ## [0.3.2] - 2026-05-05
 
-P1.1 of the implementation arc. Tutor-side migration off the deleted shadow
-state (evidence latches, `ConversationStateTool`, `ObjectiveTracker`,
-`len(memory)` summarization sniffer) lands in a follow-on PR on
-`fair_llm_tutor`.
-
-### Added - P1.1 Memory pinning + summarization events
+### Added - Memory pinning + summarization events
 
 - **`Message.importance: Literal["pinned", "normal"]`** field on
   `fairlib.core.message.Message`, defaulting to `"normal"`. Pinned messages
@@ -425,8 +394,8 @@ state (evidence latches, `ConversationStateTool`, `ObjectiveTracker`,
 - **`MemorySummarizedEvent`** in new `fairlib.core.events` module - frozen
   dataclass with `dropped`, `kept`, `summary`, and `reason` fields. Exported
   at the top level: `from fairlib import MemorySummarizedEvent`. The canonical
-  observability hook for summarization events; P1.3 will route this same
-  payload through a generic event bus on `SimpleAgent`.
+  observability hook for summarization events; the v0.3.4 event bus routes
+  this same payload through a generic event bus on `SimpleAgent`.
 - **`SummarizingMemory(on_summarize=...)` constructor kwarg** - optional
   single-subscriber callback fired exactly once per summarization with a
   `MemorySummarizedEvent` payload. Synchronous callback by design; consumers
@@ -442,13 +411,13 @@ state (evidence latches, `ConversationStateTool`, `ObjectiveTracker`,
   `logger.warning(...)` when pinned message count reaches 80 percent of
   `max_history_length`. Edge-triggered: fires once per crossing transition,
   not on every read or add. Caller still owns context-budget responsibility.
-- **Adapter-failure recovery (Phase D)** - when the summarization LLM raises
+- **Adapter-failure recovery** - when the summarization LLM raises
   `AdapterError`, `aget_history()` returns the verbatim history (no
   compression that round) and emits the event with a placeholder summary
   message and `reason="adapter_failure_fallback"`. Consumers observe the
   failed compression through the typed event rather than inferring it.
 
-### Added - P1.1.1 Caller-controlled user-turn Message
+### Added - Caller-controlled user-turn Message
 
 - **`SimpleAgent.arun(user_input: str | Message)`** - `arun` now accepts a
   pre-built `Message` in addition to a plain string. When a `Message` is
@@ -539,8 +508,8 @@ First release after the `hugging_face_adapter_hotfix` branch merge.
 
 ### Fixed
 
-- Empty tool observations in the tutor's ReAct loop.
-- Several stability issues surfaced during `fair_llm_tutor` integration
+- Empty tool observations in the ReAct loop.
+- Several stability issues surfaced during downstream integration
   testing (retriever / embedder state, default planner routing, config
   mismatches).
 - `ManagerPlanner` case-insensitive worker lookup - tolerates LLMs that

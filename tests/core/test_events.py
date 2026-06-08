@@ -1,7 +1,7 @@
 """Tests for fairlib.core.events — the typed event payloads.
 
 The MemorySummarizedEvent dataclass is the canonical observability hook for
-SummarizingMemory. The full event-bus on SimpleAgent (P1.3) will route this
+SummarizingMemory. The full event-bus on SimpleAgent routes this
 same payload through a generic subscription API.
 """
 
