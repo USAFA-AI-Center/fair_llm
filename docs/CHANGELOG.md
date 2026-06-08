@@ -5,6 +5,16 @@ All notable changes to `fair-llm` will be documented in this file.
 The format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Removed (breaking)
+
+- `SummarizingMemory(on_summarize=)` and `arun(on_response_repeat=)` single-subscriber
+  callback kwargs. The event bus is the sole observability surface: subscribe
+  `MemorySummarizedEvent` / `ResponseRepeatEvent` on the bus instead.
+- The `ValueError` base on `PlannerParseError` and `InvalidAgentInputError`. Both are now
+  `FairlibError` only; catch `FairlibError` (or the specific subclass), not `ValueError`.
+
 ## [0.3.4] - 2026-05-26
 
 ### Added

@@ -27,7 +27,7 @@ validator feedback is ephemeral retry context, not session state.
 import copy
 import difflib
 import logging
-from typing import Callable, List, Optional, Tuple, Union
+from typing import List, Optional, Tuple, Union
 
 from fairlib.core.base_agent import BaseAgent
 from fairlib.core.errors import (
@@ -156,7 +156,6 @@ class SimpleAgent(BaseAgent):
         *,
         validator: Optional[Validator] = None,
         max_retries: int = 2,
-        on_response_repeat: Optional[Callable[[ResponseRepeatEvent], None]] = None,
         similarity_threshold: float = 0.95,
     ) -> str:
         """Run the agent and return the final answer.
@@ -196,18 +195,13 @@ class SimpleAgent(BaseAgent):
                 rejection. Default 2 (total: 1 original + 2 corrective).
                 Ignored (and not validated) when validator is None - the
                 kwarg has no effect on the v0.3.2 fast path.
-            on_response_repeat: Optional single-subscriber callback
-                fired exactly once per detected near-duplicate response
-                across validator retries. Synchronous by design;
-                consumers needing async work spawn their own task.
-                Subscriber exceptions are caught and logged so a
-                misbehaving subscriber cannot break the agent loop.
-                Ignored when validator is None.
             similarity_threshold: Threshold (0.0 to 1.0) above which
                 consecutive responses are considered near-duplicates.
                 Default 0.95 catches near-identical output without
                 false-positives on genuine variation. Uses
-                difflib.SequenceMatcher.ratio(). Ignored when validator
+                difflib.SequenceMatcher.ratio(). When a near-duplicate is
+                detected across validator retries, a ResponseRepeatEvent
+                is emitted on the agent's event bus. Ignored when validator
                 is None.
 
         Raises:
@@ -292,7 +286,6 @@ class SimpleAgent(BaseAgent):
                 previous=last_response,
                 current=retry_response,
                 attempt=attempt,
-                callback=on_response_repeat,
                 threshold=similarity_threshold,
             )
 
@@ -385,18 +378,13 @@ class SimpleAgent(BaseAgent):
         previous: str,
         current: str,
         attempt: int,
-        callback: Optional[Callable[[ResponseRepeatEvent], None]],
         threshold: float,
     ) -> None:
-        """Compute response similarity and fire the on_response_repeat
-        callback if it crosses the threshold, and emit the event on
-        the agent's bus regardless of whether the kwarg is set.
+        """Emit a ResponseRepeatEvent on the agent's bus when consecutive
+        validator-retry responses cross the similarity threshold.
 
-        Detection-only: the event fires; the framework does not abort.
-        The bus is the v0.3.4 primary surface; the kwarg is preserved
-        as v0.3.3-compatible sugar for callers that want a one-off
-        subscription scoped to this arun() call without touching the
-        bus.
+        Detection-only: the event fires; the framework does not abort. The
+        bus handles subscriber-exception isolation on its own.
         """
         similarity = difflib.SequenceMatcher(None, previous, current).ratio()
         if similarity < threshold:
@@ -409,22 +397,7 @@ class SimpleAgent(BaseAgent):
             threshold=threshold,
             attempt=attempt,
         )
-
-        # Bus first, then the legacy kwarg. Bus handles subscriber
-        # isolation on its own; the kwarg path keeps its v0.3.3
-        # isolation behavior for backwards compatibility.
         self.events.emit(event)
-
-        if callback is None:
-            return
-        try:
-            callback(event)
-        except Exception:
-            logger.warning(
-                "on_response_repeat subscriber raised; continuing without "
-                "breaking the agent loop",
-                exc_info=True,
-            )
 
     async def _arun_loop(
         self,

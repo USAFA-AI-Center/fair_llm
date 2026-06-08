@@ -5,11 +5,9 @@ to manage the context window. Honors the Message.importance="pinned" signal wher
 pinned messages survive summarization verbatim and are reinserted into the returned
 history at their original relative positions.
 
-Consumers receive a typed MemorySummarizedEvent payload through the optional
-on_summarize callback. The callback is single-subscriber and synchronous;
-the multi-subscriber event bus on SimpleAgent generalizes this. Subscriber
-exceptions are caught and logged so a misbehaving consumer cannot break the
-agent loop.
+Consumers observe summarization by subscribing MemorySummarizedEvent on an
+event bus passed via the events kwarg. Subscriber exceptions are caught and
+logged by the bus so a misbehaving consumer cannot break the agent loop.
 
 The framework emits a one-time edge-triggered warning when the pinned message
 count reaches 80 percent of max_history_length. Caller still owns the
@@ -18,7 +16,7 @@ messages even when over-pinning would defeat compression.
 """
 import logging
 from dataclasses import replace
-from typing import Callable, List, Optional
+from typing import List, Optional
 
 from fairlib.core.errors import AdapterError
 from fairlib.core.events import MemorySummarizedEvent, SummarizationReason
@@ -51,7 +49,6 @@ class SummarizingMemory(AbstractMemory):
         llm: AbstractChatModel,
         max_history_length: int = 10,
         messages_to_keep_at_end: int = 4,
-        on_summarize: Optional[Callable[[MemorySummarizedEvent], None]] = None,
         *,
         events: Optional[AbstractEventBus] = None,
     ):
@@ -64,27 +61,19 @@ class SummarizingMemory(AbstractMemory):
                                 is triggered.
             messages_to_keep_at_end: The number of recent messages to preserve
                                      verbatim, ensuring recent context is not lost.
-            on_summarize: Optional callback fired exactly once per summarization
-                          event with a MemorySummarizedEvent payload. Sugar
-                          wrapper for the bus: when events is also provided,
-                          MemorySummarizedEvent fires on the bus AND through
-                          this direct callback. Synchronous; subscribers that
-                          need async work spawn their own task. Preserved for
-                          v0.3.2 backwards compatibility.
             events: Optional event bus. When provided, every
                 MemorySummarizedEvent is emitted on the bus so multi-
                 subscriber consumers can observe summarization through the
-                same surface they observe SimpleAgent events. v0.3.4 callers
-                wiring a shared bus should pass the same AbstractEventBus
-                instance here and to SimpleAgent so memory and agent events
-                surface on one stream.
+                same surface they observe SimpleAgent events. Callers wiring
+                a shared bus should pass the same AbstractEventBus instance
+                here and to SimpleAgent so memory and agent events surface on
+                one stream.
         """
         # The LLM is a dependency, as it's required to perform the summarization.
         self.llm = llm
         self.history: List[Message] = []
         self.max_history_length = max_history_length
         self.messages_to_keep_at_end = messages_to_keep_at_end
-        self.on_summarize = on_summarize
         self.events = events
 
         # Edge-triggered latch for the 80 percent pinning warning. Tracks
@@ -160,8 +149,8 @@ class SummarizingMemory(AbstractMemory):
 
         Honors Message.importance="pinned": pinned messages are excluded from
         the summarization input and reinserted into the returned history at
-        their original relative positions. If on_summarize is set, fires
-        exactly once per summarization with a MemorySummarizedEvent payload.
+        their original relative positions. If an event bus is wired, emits
+        exactly one MemorySummarizedEvent per summarization.
 
         On AdapterError from the summarization LLM, returns the verbatim
         history (no compression that round) and fires the event with a
@@ -277,16 +266,12 @@ class SummarizingMemory(AbstractMemory):
         summary: Message,
         reason: SummarizationReason,
     ) -> None:
-        """Construct and dispatch the summarization event.
+        """Construct and emit the summarization event on the bus.
 
-        Fans out to both surfaces when configured: the v0.3.4 bus
-        (multi-subscriber, isolation handled by the bus itself) and the
-        v0.3.2 on_summarize callback (single subscriber, isolated here).
-        When both are set, the same event reaches both; consumers who
-        bridge from one to the other should pick a single surface to
-        avoid double-handling.
+        No-op when no bus is wired. The bus handles subscriber-exception
+        isolation itself, so a misbehaving consumer cannot break the agent loop.
         """
-        if self.events is None and self.on_summarize is None:
+        if self.events is None:
             return
         event = MemorySummarizedEvent(
             dropped=dropped,
@@ -294,20 +279,7 @@ class SummarizingMemory(AbstractMemory):
             summary=summary,
             reason=reason,
         )
-        if self.events is not None:
-            # Bus handles subscriber-exception isolation itself.
-            self.events.emit(event)
-        if self.on_summarize is not None:
-            try:
-                self.on_summarize(event)
-            except Exception:
-                # A misbehaving subscriber must not break the agent loop. Log at
-                # WARNING with exc_info so the traceback is captured but the
-                # severity matches the recoverability of the situation.
-                _logger.warning(
-                    "on_summarize subscriber raised; continuing without breaking the agent loop",
-                    exc_info=True,
-                )
+        self.events.emit(event)
 
     def clear(self) -> None:
         """Clears the conversation history."""

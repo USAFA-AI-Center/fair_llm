@@ -1,10 +1,9 @@
-"""Tests for the v0.3.4 bus routing on SummarizingMemory.
+"""Tests for the event-bus routing on SummarizingMemory.
 
-Pins three contracts:
+Pins these contracts:
 1. When events= is passed, MemorySummarizedEvent fires on the bus.
-2. When on_summarize= is passed (v0.3.2 surface), it still fires.
-3. When both are passed, both surfaces fire on the same event.
-4. aget_history returns sanitized history (orphan observations dropped).
+2. When no bus is passed, no event is emitted (memory still compresses).
+3. aget_history returns sanitized history (orphan observations dropped).
 """
 
 from typing import List
@@ -56,46 +55,8 @@ class TestBusRouting:
         assert received[0].reason == "max_history_length_exceeded"
 
     @pytest.mark.asyncio
-    async def test_on_summarize_kwarg_still_fires_v0_3_2_compat(self):
-        received: List[MemorySummarizedEvent] = []
-        memory = SummarizingMemory(
-            llm=_summarizer_llm(),
-            max_history_length=5,
-            messages_to_keep_at_end=2,
-            on_summarize=received.append,
-        )
-        _fill_memory(memory, 8)
-
-        await memory.aget_history()
-
-        assert len(received) == 1
-
-    @pytest.mark.asyncio
-    async def test_both_surfaces_fire_when_both_provided(self):
-        bus = AgentEventBus()
-        bus_received: List[MemorySummarizedEvent] = []
-        cb_received: List[MemorySummarizedEvent] = []
-        bus.subscribe(MemorySummarizedEvent, bus_received.append)
-
-        memory = SummarizingMemory(
-            llm=_summarizer_llm(),
-            max_history_length=5,
-            messages_to_keep_at_end=2,
-            on_summarize=cb_received.append,
-            events=bus,
-        )
-        _fill_memory(memory, 8)
-
-        await memory.aget_history()
-
-        assert len(bus_received) == 1
-        assert len(cb_received) == 1
-        # Same event on both surfaces - frozen, equality-by-value.
-        assert bus_received[0] == cb_received[0]
-
-    @pytest.mark.asyncio
-    async def test_no_surface_means_no_event_emission(self):
-        # Both surfaces None - no event, no error. Memory still compresses.
+    async def test_no_bus_means_no_event_emission(self):
+        # No bus - no event, no error. Memory still compresses.
         memory = SummarizingMemory(
             llm=_summarizer_llm(),
             max_history_length=5,

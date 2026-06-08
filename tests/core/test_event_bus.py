@@ -143,9 +143,9 @@ class TestMultipleSubscribers:
 
 class TestSubscriberIsolation:
     """A misbehaving subscriber must never break the agent loop. The
-    contract is the same as v0.3.2's SummarizingMemory(on_summarize=)
-    and v0.3.3's arun(on_response_repeat=): catch, log at warning with
-    exc_info, continue to next subscriber.
+    contract is: catch, log at warning with exc_info, continue to the
+    next subscriber. The event bus is now the sole subscription surface
+    for MemorySummarizedEvent and ResponseRepeatEvent.
     """
 
     def test_raising_subscriber_does_not_break_emit(self, caplog):
@@ -293,9 +293,8 @@ class TestEmitOnlyAcceptsFairlibEvents:
 class TestExistingEventsAreFairlibEvents:
     """The v0.3.2 MemorySummarizedEvent and v0.3.3 ResponseRepeatEvent
     must inherit from FairlibEvent so they can flow through the bus.
-    This is the backwards-compatible widening that lets v0.3.4 generalize
-    the on_summarize callback and the on_response_repeat callback into
-    bus subscriptions.
+    This is the widening that makes the bus the sole subscription
+    surface for both events in v0.3.4.
     """
 
     def test_memory_summarized_event_inherits_fairlib_event(self):

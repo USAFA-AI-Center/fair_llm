@@ -10,8 +10,6 @@ Hierarchy:
 
     FairlibError
         PlannerParseError       — planner could not extract usable content
-                                  (also subclasses ValueError so legacy
-                                  callers that catch ValueError still work)
         AdapterError            — LLM adapter / provider failure
         ToolInvocationError     — tool executor raised during tool.use()
         MaxStepsExceeded        — agent reached max_steps without a FinalAnswer
@@ -46,12 +44,8 @@ class FairlibError(Exception):
     """
 
 
-class PlannerParseError(FairlibError, ValueError):
+class PlannerParseError(FairlibError):
     """Raised when the planner cannot extract any usable content from the LLM response.
-
-    Inherits from both FairlibError (so it is part of the typed framework
-    error taxonomy) and ValueError (so legacy callers that catch
-    ValueError still handle it).
 
     Part of the planner contract: concrete planners should raise this
     (rather than returning a generic FinalAnswer) when the LLM response
@@ -119,12 +113,8 @@ class ToolInvocationError(FairlibError):
         self.raw_output = raw_output
 
 
-class InvalidAgentInputError(FairlibError, ValueError):
+class InvalidAgentInputError(FairlibError):
     """Raised when an agent's public entry point receives a malformed input.
-
-    Inherits from both FairlibError (typed taxonomy) and ValueError (so
-    legacy callers that catch ValueError keep working — same precedent as
-    PlannerParseError).
 
     Today this is raised by SimpleAgent.arun when a caller passes a
     Message whose role is not "user". The agent's user-turn entry point

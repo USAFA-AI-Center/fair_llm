@@ -498,6 +498,7 @@ async def test_approved_retry_committed_via_planner_format_turn_for_memory(mock_
 async def test_response_repeat_event_fires_on_near_duplicate(mock_components):
     fired_events: list = []
     agent = _build_agent(mock_components)
+    agent.events.subscribe(ResponseRepeatEvent, fired_events.append)
 
     _planner_returns_final_answer(
         mock_components,
@@ -518,7 +519,6 @@ async def test_response_repeat_event_fires_on_near_duplicate(mock_components):
         "hello",
         validator=_validator,
         max_retries=2,
-        on_response_repeat=fired_events.append,
         similarity_threshold=0.9,
     )
 
@@ -534,10 +534,9 @@ async def test_response_repeat_event_fires_on_near_duplicate(mock_components):
 
 @pytest.mark.asyncio
 async def test_response_repeat_event_fires_on_bus_without_kwarg(mock_components):
-    """The bus is the v0.3.4 primary surface: a ResponseRepeatEvent
-    subscriber registered on agent.events receives the event even when
-    arun() is called without the on_response_repeat kwarg. The kwarg is
-    v0.3.3-compatible sugar, not a precondition for emission.
+    """The bus is the sole surface: a ResponseRepeatEvent subscriber
+    registered on agent.events receives the event emitted during validator
+    retries.
     """
     bus_events: list = []
     agent = _build_agent(mock_components)
@@ -576,6 +575,7 @@ async def test_response_repeat_event_fires_on_bus_without_kwarg(mock_components)
 async def test_response_repeat_event_not_fired_on_divergent(mock_components):
     fired_events: list = []
     agent = _build_agent(mock_components)
+    agent.events.subscribe(ResponseRepeatEvent, fired_events.append)
 
     _planner_returns_final_answer(
         mock_components,
@@ -595,7 +595,6 @@ async def test_response_repeat_event_not_fired_on_divergent(mock_components):
         "hello",
         validator=_validator,
         max_retries=2,
-        on_response_repeat=fired_events.append,
         similarity_threshold=0.95,
     )
 
@@ -607,6 +606,7 @@ async def test_response_repeat_event_fires_with_custom_low_threshold(mock_compon
     """Threshold knob: lowering it makes the event fire on weaker similarity."""
     fired_events: list = []
     agent = _build_agent(mock_components)
+    agent.events.subscribe(ResponseRepeatEvent, fired_events.append)
     _planner_returns_final_answer(
         mock_components,
         "Have you considered the power rule?",
@@ -624,7 +624,6 @@ async def test_response_repeat_event_fires_with_custom_low_threshold(mock_compon
         "hello",
         validator=_validator,
         max_retries=2,
-        on_response_repeat=fired_events.append,
         similarity_threshold=0.3,
     )
 
@@ -650,6 +649,7 @@ async def test_subscriber_isolation_repeat_event_mutation(mock_components, caplo
         raise RuntimeError("subscriber explosion")
 
     agent = _build_agent(mock_components)
+    agent.events.subscribe(ResponseRepeatEvent, hostile_subscriber)
     _planner_returns_final_answer(
         mock_components,
         "Take a deep breath and try again with the power rule.",
@@ -668,7 +668,6 @@ async def test_subscriber_isolation_repeat_event_mutation(mock_components, caplo
             "hello",
             validator=_validator,
             max_retries=2,
-            on_response_repeat=hostile_subscriber,
             similarity_threshold=0.9,
         )
 
@@ -676,11 +675,10 @@ async def test_subscriber_isolation_repeat_event_mutation(mock_components, caplo
     # Subscriber was called and event was captured immutable.
     assert len(captured) == 1
     assert captured[0].previous == "Take a deep breath and try again with the power rule."
-    # The framework logged the subscriber raise without crashing.
+    # The bus logged the subscriber raise without crashing.
     relevant = [
         r for r in caplog.records
-        if "on_response_repeat" in r.getMessage()
-        or "subscriber" in r.getMessage().lower()
+        if "subscriber" in r.getMessage().lower()
     ]
     assert relevant, "subscriber failure was not logged"
 

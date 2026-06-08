@@ -13,11 +13,12 @@ all imported from the top-level fairlib namespace:
       dropped, kept, summary, and reason. reason is one of
       "max_history_length_exceeded" or "adapter_failure_fallback".
 
-  SummarizingMemory(on_summarize=callback)
-      Optional sync callback registered at construction. Fires after the
-      history list has been mutated to its new state. Subscriber exceptions
-      are caught and logged so a misbehaving consumer cannot break the agent
-      loop.
+  SummarizingMemory(events=bus)
+      An AgentEventBus passed at construction. A consumer subscribes a
+      callback to MemorySummarizedEvent on the bus; the event is emitted
+      after the history list has been mutated to its new state. Subscriber
+      exceptions are caught and logged so a misbehaving consumer cannot
+      break the agent loop.
 
   SimpleAgent.arun(user_input: str | Message)
       The user-turn entry point now accepts a pre-built Message so callers
@@ -38,6 +39,7 @@ import logging
 from typing import List
 
 from fairlib import (
+    AgentEventBus,
     HuggingFaceAdapter,
     MemorySummarizedEvent,
     Message,
@@ -66,7 +68,6 @@ def _format_event(evt: MemorySummarizedEvent) -> str:
         f"  summary  = {summary_preview!r}"
     )
 
-# TODO:: update to use permanent event bus class when implemented
 class _EventRecorder:
     """Demo class, track events"""
     def __init__(self) -> None:
@@ -77,7 +78,7 @@ class _EventRecorder:
         # A short inline notice helps the reader correlate the event with
         # surrounding agent log lines when stage 2 runs through a ReAct loop.
         print(
-            f"\n[on_summarize fired] reason={evt.reason} "
+            f"\n[MemorySummarizedEvent fired] reason={evt.reason} "
             f"dropped={len(evt.dropped)} kept={len(evt.kept)}"
         )
 
@@ -99,17 +100,19 @@ async def stage_one_direct_memory(llm) -> None:
     The transcript places two pinned messages inside the summarizable middle
     slice (not at index 0 where the first-anchor rule would preserve them
     regardless). After aget_history() runs, both pinned messages must appear
-    in the returned history and the on_summarize callback must have fired
-    exactly once.
+    in the returned history and the MemorySummarizedEvent subscriber must
+    have fired exactly once.
     """
     _print_section("Stage 1: SummarizingMemory honors importance='pinned'")
 
     recorder = _EventRecorder()
+    bus = AgentEventBus()
+    bus.subscribe(MemorySummarizedEvent, recorder)
     memory = SummarizingMemory(
         llm=llm,
         max_history_length=8,
         messages_to_keep_at_end=3,
-        on_summarize=recorder,
+        events=bus,
     )
 
     pinned_budget = Message(
@@ -154,8 +157,8 @@ async def stage_one_direct_memory(llm) -> None:
         preview = m.content[:90].replace("\n", " ")
         print(f"  {i:2d}. {marker} {m.role:>9}: {preview}")
 
-    assert recorder.events, "Expected on_summarize to fire at least once."
-    print("\nMemorySummarizedEvent captured by the on_summarize callback:")
+    assert recorder.events, "Expected MemorySummarizedEvent to fire at least once."
+    print("\nMemorySummarizedEvent captured by the bus subscriber:")
     print(_format_event(recorder.events[-1]))
 
     pinned_in_returned = [m for m in history_after if m.importance == "pinned"]
@@ -179,6 +182,8 @@ async def stage_two_message_as_input(llm) -> None:
     _print_section("Stage 2: SimpleAgent.arun accepts Message(importance='pinned')")
 
     recorder = _EventRecorder()
+    bus = AgentEventBus()
+    bus.subscribe(MemorySummarizedEvent, recorder)
     tool_registry = ToolRegistry()
     tool_registry.register_tool(SafeCalculatorTool())
     planner = SimpleReActPlanner(llm, tool_registry)
@@ -192,7 +197,7 @@ async def stage_two_message_as_input(llm) -> None:
         llm=llm,
         max_history_length=8,
         messages_to_keep_at_end=3,
-        on_summarize=recorder,
+        events=bus,
     )
     agent = SimpleAgent(
         llm=llm,
@@ -302,8 +307,8 @@ async def main() -> None:
     _print_section("Demo complete")
     print(
         "Exercised: importance='pinned' on Message, MemorySummarizedEvent via "
-        "the on_summarize hook, agent.arun(Message(...)), and the 80% pinning "
-        "warning."
+        "the event bus (AgentEventBus subscription), agent.arun(Message(...)), "
+        "and the 80% pinning warning."
     )
 
 

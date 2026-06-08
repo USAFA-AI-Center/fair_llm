@@ -7,7 +7,6 @@ below import from the top-level fairlib namespace.
       *,
       validator=None,
       max_retries=2,
-      on_response_repeat=None,
       similarity_threshold=0.95,
   )
       Single agent entry point. With validator=None, runs one ReAct cycle
@@ -43,13 +42,18 @@ below import from the top-level fairlib namespace.
   ResponseRepeatEvent
       Frozen dataclass payload fired when two consecutive retry
       responses cross the similarity threshold. Detection-only; the
-      framework does not abort.
+      framework does not abort. Consumers subscribe to it on the agent's
+      event bus: agent.events.subscribe(ResponseRepeatEvent, cb).
 
-  on_response_repeat=, similarity_threshold= (arun() kwargs)
-      Per-call options, NOT constructor kwargs — callers who do not
-      validate pay zero state cost. Single-subscriber callback,
-      synchronous by design; subscriber exceptions are caught and
-      logged.
+  agent.events (the per-agent AgentEventBus)
+      Every SimpleAgent owns a default event bus. Subscribe a callback to
+      ResponseRepeatEvent before calling arun() to receive repeat
+      notifications. Subscriber exceptions are caught and logged so a
+      misbehaving consumer cannot break the agent loop.
+
+  similarity_threshold= (arun() kwarg)
+      A per-call option, NOT a constructor kwarg — callers who do not
+      validate pay zero state cost.
 
 Memory contract under the validator path:
     - User message pre-committed once at the start.
@@ -310,17 +314,20 @@ async def stage_four_response_repeat_event(llm) -> None:
         )
 
     agent = _build_agent(llm)
+    # Subscribe to ResponseRepeatEvent on the agent's event bus before the
+    # call. Every SimpleAgent owns a default agent.events bus; this is the
+    # sole surface for receiving repeat notifications.
+    agent.events.subscribe(ResponseRepeatEvent, repeat_events.append)
 
     print(
-        "\nCalling agent.arun(..., on_response_repeat=<append>, "
-        "similarity_threshold=0.6) ..."
+        "\nCalling agent.arun(..., similarity_threshold=0.6) with a "
+        "ResponseRepeatEvent subscriber on agent.events ..."
     )
     try:
         await agent.arun(
             "Briefly: what is the capital of France?",
             validator=stuck_validator,
             max_retries=2,
-            on_response_repeat=repeat_events.append,
             # Low threshold so even moderately-similar retries fire the
             # event. Production callers typically run with the default
             # 0.95 to catch only near-identical duplicates.

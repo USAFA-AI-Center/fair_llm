@@ -8,6 +8,7 @@ evidence-detector-style inference.
 
 import pytest
 
+from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import MemorySummarizedEvent
 from fairlib.core.message import Message
 from fairlib.modules.memory.summarization import SummarizingMemory
@@ -102,16 +103,18 @@ async def test_e1_pinned_answer_submission_in_returned_history_after_summarizati
 
 @pytest.mark.asyncio
 async def test_e2_event_kept_contains_pinned_dropped_does_not():
-    """E2: The on_summarize callback receives an event whose kept tuple
-    includes the pinned message and whose dropped tuple does not.
+    """E2: A MemorySummarizedEvent subscriber receives an event whose kept
+    tuple includes the pinned message and whose dropped tuple does not.
     """
     llm = _DeterministicSummarizerLLM()
     received_events = []
+    bus = AgentEventBus()
+    bus.subscribe(MemorySummarizedEvent, received_events.append)
     mem = SummarizingMemory(
         llm,
         max_history_length=50,
         messages_to_keep_at_end=12,
-        on_summarize=received_events.append,
+        events=bus,
     )
     for m in _build_60_turn_session():
         mem.add_message(m)
@@ -138,11 +141,13 @@ async def test_e_pinned_content_not_in_summary_content():
     """
     llm = _DeterministicSummarizerLLM()
     received_events = []
+    bus = AgentEventBus()
+    bus.subscribe(MemorySummarizedEvent, received_events.append)
     mem = SummarizingMemory(
         llm,
         max_history_length=50,
         messages_to_keep_at_end=12,
-        on_summarize=received_events.append,
+        events=bus,
     )
     for m in _build_60_turn_session():
         mem.add_message(m)
