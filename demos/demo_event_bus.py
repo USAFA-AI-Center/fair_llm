@@ -1,38 +1,33 @@
 """
-Demo for SimpleAgent typed event bus.
+This demo builds a miniature application on the v0.3.4 event bus: a live
+console monitor for a running agent, in the style of a flight recorder.
 
-  AgentEventBus / AbstractEventBus contract:
-    bus.subscribe(EventType, callback) -> SubscriptionHandle
-        Multi-subscriber, sync, EXACT-type dispatch (a subscriber to a
-        parent class does not receive subclass events). Subscriber
-        exceptions are caught and logged so a misbehaving consumer
-        cannot break the loop.
-    bus.unsubscribe(handle)
-        Idempotent. Pass the handle returned from subscribe; calling it
-        twice, or with an unknown handle, is a no-op.
-    bus.emit(event)
-        Synchronous dispatch to every subscriber registered for the
-        event's exact type.
+The application is a calculator agent you chat with, exactly like
+demo_single_agent_calculator.py - except this one shows you what the agent
+is doing WHILE it works. A ticker line appears for every step the agent
+takes, every tool call (with timing), every parse stumble, and every memory
+compaction. After any turn you can type 'trace' to replay the whole turn as
+a structured timeline.
 
-  Typed event payloads emitted from SimpleAgent._arun_loop:
-    AgentStepEvent           - once at the start of every step.
-    PlannerParseErrorEvent   - when the planner raises PlannerParseError.
-    ToolCallPreEvent         - immediately before tool dispatch.
-    ToolCallPostEvent        - immediately after (success or failure).
-    LoopGuardTrippedEvent    - when a loop guard counter trips.
+The point for an implementer: everything the monitor knows arrives through
+bus subscriptions on typed event objects. It never reads framework
+internals, never parses log text, never diffs memory lengths. This is the
+pattern to copy for building telemetry, debugging UIs, audit logs, or a
+web dashboard on top of fairlib.
 
-  Also routed through the bus:
-    MemorySummarizedEvent    - from SummarizingMemory(events=bus).
-    ResponseRepeatEvent      - from arun(validator=, ...) retries.
+Components flexed:
+    agent.events / AgentEventBus  - one bus shared by agent AND memory
+    AgentStepEvent                - one per reasoning step
+    ToolCallPreEvent/PostEvent    - paired around every tool dispatch
+    PlannerParseErrorEvent        - the model emitted something unusable
+    LoopGuardTrippedEvent         - the agent looks stuck
+    MemorySummarizedEvent         - SummarizingMemory compacted history
 
-Stage 1 exercises the bus contract directly with no LLM (deterministic).
-Stages 2-6 drive a live agent; the demo defaults to
-HuggingFaceAdapter("qwen25-14b").
+Requires a local model; defaults to HuggingFaceAdapter("qwen25-14b").
 """
 
 import asyncio
-import logging
-from typing import List
+import time
 
 from fairlib import (
     AgentEventBus,
@@ -41,7 +36,6 @@ from fairlib import (
     LoopGuardTrippedEvent,
     MemorySummarizedEvent,
     PlannerParseErrorEvent,
-    ResponseRepeatEvent,
     RoleDefinition,
     SafeCalculatorTool,
     SimpleAgent,
@@ -51,279 +45,186 @@ from fairlib import (
     ToolCallPreEvent,
     ToolExecutor,
     ToolRegistry,
-    ValidatorRejectedError,
-    Verdict,
-    WorkingMemory,
 )
 
 
-def _print_section(title: str) -> None:
-    bar = "=" * max(len(title), 60)
-    print(f"\n{bar}\n{title}\n{bar}")
+class AgentMonitor:
+    """A live activity ticker built purely from bus subscriptions.
+
+    Subscribes one small callback per event type and prints a compact
+    line as each event arrives. Keeps the handles it gets back from
+    subscribe() so the ticker can be muted (unsubscribed) and unmuted
+    (resubscribed) while the agent keeps running - the monitor is a
+    bolt-on, never a dependency.
+    """
+
+    def __init__(self, bus: AgentEventBus) -> None:
+        self.bus = bus
+        self._handles = []
+        self._tool_started_at = {}
+        self.attach()
+
+    def attach(self) -> None:
+        if self._handles:
+            return
+        self._handles = [
+            self.bus.subscribe(AgentStepEvent, self._on_step),
+            self.bus.subscribe(ToolCallPreEvent, self._on_tool_pre),
+            self.bus.subscribe(ToolCallPostEvent, self._on_tool_post),
+            self.bus.subscribe(PlannerParseErrorEvent, self._on_parse_error),
+            self.bus.subscribe(LoopGuardTrippedEvent, self._on_loop_guard),
+            self.bus.subscribe(MemorySummarizedEvent, self._on_summarized),
+        ]
+
+    def detach(self) -> None:
+        for handle in self._handles:
+            self.bus.unsubscribe(handle)
+        self._handles = []
+
+    def _on_step(self, event: AgentStepEvent) -> None:
+        print(
+            f"    | step {event.step + 1}/{event.max_steps} "
+            f"(history: {event.history_length} messages)"
+        )
+
+    def _on_tool_pre(self, event: ToolCallPreEvent) -> None:
+        self._tool_started_at[(event.step, event.tool_name)] = time.monotonic()
+        print(f"    |   -> {event.tool_name}({str(event.tool_input)[:50]})")
+
+    def _on_tool_post(self, event: ToolCallPostEvent) -> None:
+        started = self._tool_started_at.pop((event.step, event.tool_name), None)
+        elapsed = f" in {time.monotonic() - started:.2f}s" if started else ""
+        outcome = "ok" if event.succeeded else f"FAILED: {event.error}"
+        print(f"    |   <- {event.tool_name} {outcome}{elapsed}")
+
+    def _on_parse_error(self, event: PlannerParseErrorEvent) -> None:
+        retrying = "retrying with guidance" if event.will_retry else "giving up"
+        print(f"    |   model output was unparseable; {retrying}")
+
+    def _on_loop_guard(self, event: LoopGuardTrippedEvent) -> None:
+        # guard_type is a GuardType enum; .value is the friendly string.
+        print(
+            f"    |   loop guard '{event.guard_type.value}' tripped "
+            f"({event.count} >= {event.threshold}) - agent may be stuck"
+        )
+
+    def _on_summarized(self, event: MemorySummarizedEvent) -> None:
+        print(
+            f"    |   memory compacted: {len(event.dropped)} messages "
+            f"summarized, {len(event.kept)} kept"
+        )
 
 
-def _build_agent(llm, *, memory=None, events=None) -> SimpleAgent:
+class FlightRecorder:
+    """A per-turn structured record built from the same bus.
+
+    Where AgentMonitor prints and forgets, the recorder keeps every event
+    object. After the turn you can render the timeline - which is exactly
+    how a production consumer would persist a trace for later audit. The
+    events are frozen dataclasses, so what you store is what happened.
+    """
+
+    def __init__(self, bus: AgentEventBus) -> None:
+        self.turn_events = []
+        for event_type in (
+            AgentStepEvent,
+            ToolCallPreEvent,
+            ToolCallPostEvent,
+            PlannerParseErrorEvent,
+            LoopGuardTrippedEvent,
+            MemorySummarizedEvent,
+        ):
+            bus.subscribe(event_type, self.turn_events.append)
+
+    def new_turn(self) -> None:
+        self.turn_events.clear()
+
+    def render(self) -> None:
+        if not self.turn_events:
+            print("No events recorded yet - ask the agent something first.")
+            return
+        print(f"\nFlight record of the last turn ({len(self.turn_events)} events):")
+        for i, event in enumerate(self.turn_events, start=1):
+            print(f"  {i:2d}. {type(event).__name__:24s} {event}")
+
+
+async def main() -> None:
+    print("Assembling a calculator agent with a live event monitor...\n")
+
+    # One bus, shared by the agent AND its memory, so every event in the
+    # system arrives on a single subscription surface. This is the
+    # recommended wiring: pass the same bus to both constructors.
+    bus = AgentEventBus()
+    monitor = AgentMonitor(bus)
+    recorder = FlightRecorder(bus)
+
+    llm = HuggingFaceAdapter("qwen25-14b")
+
     tool_registry = ToolRegistry()
     tool_registry.register_tool(SafeCalculatorTool())
     planner = SimpleReActPlanner(llm, tool_registry)
     planner.prompt_builder.role_definition = RoleDefinition(
         "You are a precise assistant. Use the calculator for any arithmetic."
     )
-    return SimpleAgent(
+
+    # A small max_history_length means a normal conversation will trigger
+    # compaction within a few turns, so you can watch the
+    # MemorySummarizedEvent arrive on the same ticker as the loop events.
+    memory = SummarizingMemory(
+        llm=llm,
+        max_history_length=8,
+        messages_to_keep_at_end=3,
+        events=bus,
+    )
+
+    agent = SimpleAgent(
         llm=llm,
         planner=planner,
         tool_executor=ToolExecutor(tool_registry),
-        memory=memory if memory is not None else WorkingMemory(max_size=30),
-        max_steps=4,
-        events=events,
+        memory=memory,
+        max_steps=6,
+        events=bus,
     )
 
+    print("Agent ready. Ask it math questions and watch the ticker.")
+    print("Commands:  trace  - replay the last turn as a timeline")
+    print("           mute   - detach the ticker (agent runs silently)")
+    print("           unmute - reattach the ticker")
+    print("           exit   - quit\n")
 
-def stage_one_bus_contract() -> None:
-    """Exercise the AgentEventBus contract directly, no LLM involved.
-
-    Demonstrates: multi-subscriber fan-out, subscriber-exception
-    isolation, exact-type dispatch, and idempotent unsubscribe. Because
-    we emit synthetic events ourselves, the output is fully
-    deterministic."""
-    _print_section("Stage 1: AgentEventBus contract (no LLM, deterministic)")
-
-    bus = AgentEventBus()
-    seen_a: List[int] = []
-    seen_b: List[int] = []
-    pre_seen: List[str] = []
-
-    # Multi-subscriber: two independent callbacks on the same event type.
-    handle_a = bus.subscribe(AgentStepEvent, lambda e: seen_a.append(e.step))
-    bus.subscribe(AgentStepEvent, lambda e: seen_b.append(e.step))
-
-    # Subscriber-exception isolation: this one raises every time. The
-    # bus must catch it (logged at WARNING) and still deliver to the
-    # well-behaved subscribers above.
-    def _boom(_event: AgentStepEvent) -> None:
-        raise RuntimeError("subscriber blew up on purpose")
-
-    bus.subscribe(AgentStepEvent, _boom)
-
-    # Exact-type dispatch: a ToolCallPreEvent subscriber must NOT fire
-    # when we emit an AgentStepEvent, even though both subclass
-    # FairlibEvent.
-    bus.subscribe(ToolCallPreEvent, lambda e: pre_seen.append(e.tool_name))
-
-    print("\nEmitting two AgentStepEvents to three step-subscribers "
-          "(one of which raises)...")
-    bus.emit(AgentStepEvent(step=0, max_steps=4, history_length=0))
-    bus.emit(AgentStepEvent(step=1, max_steps=4, history_length=2))
-    print(f"  subscriber A saw steps: {seen_a}")
-    print(f"  subscriber B saw steps: {seen_b}  "
-          f"(both delivered despite the raising subscriber)")
-    print(f"  ToolCallPreEvent subscriber saw: {pre_seen}  "
-          f"(empty - exact-type dispatch, no AgentStepEvent leakage)")
-
-    # Idempotent unsubscribe: drop A, emit again; A stops receiving,
-    # B continues. Unsubscribing the same handle twice is a no-op.
-    bus.unsubscribe(handle_a)
-    bus.unsubscribe(handle_a)  # second call must not raise
-    bus.emit(AgentStepEvent(step=2, max_steps=4, history_length=4))
-    print(f"\nAfter unsubscribing A (twice, idempotent) and emitting step 2:")
-    print(f"  subscriber A saw steps: {seen_a}  (no step 2 - unsubscribed)")
-    print(f"  subscriber B saw steps: {seen_b}  (still receiving)")
-
-
-async def stage_two_per_step_trace(llm) -> None:
-    """Subscribe to AgentStepEvent and the ToolCall pre/post pair. Build
-    a structured trace from the events alone; do not infer anything from
-    framework internals. The pre/post events pair 1:1 on each dispatch."""
-    _print_section("Stage 2: structured per-turn trace via bus subscriptions")
-
-    steps: List[AgentStepEvent] = []
-    pre_calls: List[tuple] = []   # (step, tool_name)
-    post_calls: List[tuple] = []  # (step, tool_name, succeeded)
-
-    agent = _build_agent(llm)
-    agent.events.subscribe(AgentStepEvent, steps.append)
-
-    def _on_pre(event: ToolCallPreEvent) -> None:
-        pre_calls.append((event.step, event.tool_name))
-
-    def _on_post(event: ToolCallPostEvent) -> None:
-        post_calls.append((event.step, event.tool_name, event.succeeded))
-
-    agent.events.subscribe(ToolCallPreEvent, _on_pre)
-    agent.events.subscribe(ToolCallPostEvent, _on_post)
-
-    print("\nCalling agent.arun('What is 9 * 11?') ...")
-    response = await agent.arun("What is 9 * 11?")
-    print(f"  agent: {response}")
-
-    print(f"\nAgentStepEvent count: {len(steps)} (one per loop iteration)")
-    print(f"ToolCallPreEvent  observed: {pre_calls}")
-    print(f"ToolCallPostEvent observed: {post_calls}")
-    print(f"pre/post pairing intact: {len(pre_calls) == len(post_calls)}")
-
-
-async def stage_three_loop_guard(llm) -> None:
-    """Lower repeat-signature threshold so a tutor-style adversarial
-    prompt that gets stuck on the same calculator call trips the guard.
-    The event fires; the loop continues; max_steps remains the ceiling."""
-    _print_section("Stage 3: dual loop guards (detection-only events)")
-
-    guard_events: List[LoopGuardTrippedEvent] = []
-
-    agent = _build_agent(llm)
-    agent.repeat_signature_threshold = 2
-    agent.events.subscribe(LoopGuardTrippedEvent, guard_events.append)
-
-    print("\nCalling agent.arun() with a trivially-repeating prompt ...")
-    # The exact prompt is less important than the guard wiring; in the
-    # qwen25-14b regime the planner will frequently emit identical
-    # action signatures on tight prompts, which is exactly the failure
-    # mode the guard is designed to surface.
-    try:
-        await agent.arun(
-            "Compute 1 + 1, then compute 1 + 1 again, then again, then again."
-        )
-    except Exception as exc:
-        print(f"  (arun raised {type(exc).__name__}: {exc})")
-
-    print(f"\nLoopGuardTrippedEvent count: {len(guard_events)}")
-    for ev in guard_events:
-        print(
-            f"  guard={ev.guard_type} count={ev.count} "
-            f"threshold={ev.threshold} step={ev.step}"
-        )
-
-
-async def stage_four_parse_error_event(llm) -> None:
-    """Demonstrate PlannerParseErrorEvent. We do not force a parse
-    error here - we just subscribe and observe whether the LLM
-    produces unparseable output during a normal run. If the model is
-    well-behaved the count will be zero; the event surface is wired
-    either way."""
-    _print_section("Stage 4: PlannerParseErrorEvent surface (observed)")
-
-    parse_errors: List[PlannerParseErrorEvent] = []
-
-    agent = _build_agent(llm)
-    agent.events.subscribe(PlannerParseErrorEvent, parse_errors.append)
-
-    print("\nRunning a normal arithmetic prompt; observing parse errors ...")
-    await agent.arun("What is 25 * 4?")
-
-    print(f"\nPlannerParseErrorEvent count: {len(parse_errors)}")
-    for ev in parse_errors:
-        print(
-            f"  attempt={ev.attempt} will_retry={ev.will_retry} "
-            f"raw_output={(ev.raw_output or '')[:60]!r}"
-        )
-    if not parse_errors:
-        print("  (model produced well-formed output every step)")
-
-
-async def stage_five_response_repeat_event(llm) -> None:
-    """Drive the arun(validator=) retry path so ResponseRepeatEvent
-    surfaces on the bus. A validator that always rejects forces the
-    direct-LLM rewrite retries; similarity_threshold is lowered to 0.0
-    so any consecutive pair is reported, making the event fire
-    deterministically regardless of how the model varies its wording."""
-    _print_section("Stage 5: ResponseRepeatEvent via the validator retry path")
-
-    repeats: List[ResponseRepeatEvent] = []
-
-    agent = _build_agent(llm)
-    agent.events.subscribe(ResponseRepeatEvent, repeats.append)
-
-    async def always_reject(_response: str) -> Verdict:
-        # Verdict.reject(feedback) - the feedback rides into the next
-        # retry's corrective prompt. Verdict.approve() would short-circuit.
-        return Verdict.reject("Not concise enough; shorten it.")
-
-    print("\nCalling agent.arun(validator=always_reject, similarity_threshold=0.0) ...")
-    try:
-        await agent.arun(
-            "What is 7 + 8?",
-            validator=always_reject,
-            max_retries=2,
-            similarity_threshold=0.0,
-        )
-    except ValidatorRejectedError as exc:
-        print(
-            f"  (every attempt rejected, as designed: "
-            f"ValidatorRejectedError after {exc.attempt_count} attempts)"
-        )
-
-    print(f"\nResponseRepeatEvent count: {len(repeats)} "
-          f"(one per retry attempt past the first)")
-    for ev in repeats:
-        print(
-            f"  attempt={ev.attempt} similarity={ev.similarity:.3f} "
-            f"threshold={ev.threshold}"
-        )
-
-
-async def stage_six_shared_bus_memory_and_agent(llm) -> None:
-    """Wire the same bus to BOTH SimpleAgent and SummarizingMemory.
-    The single subscription stream carries memory summarization events
-    and agent loop events together - the v0.3.4 unified observability
-    surface."""
-    _print_section("Stage 6: shared bus across SimpleAgent + SummarizingMemory")
-
-    shared_bus = AgentEventBus()
-    received_events: List[object] = []
-
-    shared_bus.subscribe(AgentStepEvent, received_events.append)
-    shared_bus.subscribe(MemorySummarizedEvent, received_events.append)
-
-    memory = SummarizingMemory(
-        llm=llm,
-        max_history_length=6,
-        messages_to_keep_at_end=2,
-        events=shared_bus,
-    )
-    agent = _build_agent(llm, memory=memory, events=shared_bus)
-
-    print("\nFiring three short turns to push memory over max_history_length ...")
-    for i, q in enumerate(["What is 2+2?", "What is 3+3?", "What is 4+4?"], start=1):
-        print(f"\n  turn {i}: {q}")
+    while True:
         try:
-            await agent.arun(q)
+            user_input = input("You: ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print("\nGoodbye!")
+            break
+
+        if not user_input:
+            continue
+        command = user_input.lower()
+        if command in ("exit", "quit"):
+            print("Goodbye!")
+            break
+        if command == "trace":
+            recorder.render()
+            continue
+        if command == "mute":
+            monitor.detach()
+            print("(ticker muted - the agent still emits, nobody is listening)")
+            continue
+        if command == "unmute":
+            monitor.attach()
+            print("(ticker reattached)")
+            continue
+
+        recorder.new_turn()
+        try:
+            response = await agent.arun(user_input)
+            print(f"Agent: {response}\n")
         except Exception as exc:
-            print(f"  (turn raised {type(exc).__name__}: {exc})")
-
-    step_events = [e for e in received_events if isinstance(e, AgentStepEvent)]
-    summary_events = [e for e in received_events if isinstance(e, MemorySummarizedEvent)]
-    print(
-        f"\nReceived on the shared bus:\n"
-        f"  AgentStepEvent       count = {len(step_events)}\n"
-        f"  MemorySummarizedEvent count = {len(summary_events)}"
-    )
-
-
-async def main() -> None:
-    logging.basicConfig(
-        level=logging.WARNING,
-        format="%(levelname)s %(name)s: %(message)s",
-    )
-
-    # Stage 1 is pure bus mechanics and needs no model.
-    stage_one_bus_contract()
-
-    llm = HuggingFaceAdapter("qwen25-14b")
-
-    await stage_two_per_step_trace(llm)
-    await stage_three_loop_guard(llm)
-    await stage_four_parse_error_event(llm)
-    await stage_five_response_repeat_event(llm)
-    await stage_six_shared_bus_memory_and_agent(llm)
-
-    _print_section("Demo complete")
-    print(
-        "Exercised the full bus contract (subscribe/unsubscribe/emit, "
-        "multi-subscriber, exact-type dispatch, exception isolation) and "
-        "all seven event payloads: AgentStepEvent, ToolCallPreEvent, "
-        "ToolCallPostEvent, LoopGuardTrippedEvent, PlannerParseErrorEvent, "
-        "ResponseRepeatEvent, and MemorySummarizedEvent (shared-bus pattern)."
-    )
+            # Framework errors are typed; a real application would branch
+            # on the specific FairlibError subclass here.
+            print(f"Agent could not finish: {type(exc).__name__}: {exc}\n")
 
 
 if __name__ == "__main__":

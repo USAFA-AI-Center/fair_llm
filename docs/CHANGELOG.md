@@ -7,15 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.4] - 2026-06-11
+
 ### Removed (breaking)
 
 - `SummarizingMemory(on_summarize=)` and `arun(on_response_repeat=)` single-subscriber
-  callback kwargs. The event bus is the sole observability surface: subscribe
-  `MemorySummarizedEvent` / `ResponseRepeatEvent` on the bus instead.
-- The `ValueError` base on `PlannerParseError` and `InvalidAgentInputError`. Both are now
-  `FairlibError` only; catch `FairlibError` (or the specific subclass), not `ValueError`.
-
-## [0.3.4] - 2026-05-26
+  callback kwargs (introduced in v0.3.2 / v0.3.3). The event bus is the sole
+  observability surface.
+  Migration: subscribe on the bus instead -
+  `SummarizingMemory(events=bus)` plus `bus.subscribe(MemorySummarizedEvent, cb)`,
+  and `agent.events.subscribe(ResponseRepeatEvent, cb)`.
+- The `ValueError` base on `PlannerParseError` and `InvalidAgentInputError`. Both are
+  now `FairlibError` only.
+  Migration: catch `FairlibError` (or the specific subclass), not `ValueError`.
 
 ### Added
 
@@ -38,7 +42,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- `arun(on_response_repeat=)` now also emits `ResponseRepeatEvent` on `self.events`.
+- `ResponseRepeatEvent` now emits on `self.events` during `arun(validator=...)`
+  retries - the bus replaces the removed `on_response_repeat=` kwarg (see Removed).
 - `MemorySummarizedEvent` and `ResponseRepeatEvent` now subclass `FairlibEvent`
   (fields unchanged).
 - `LoopGuardTrippedEvent.guard_type` and `MemorySummarizedEvent.reason` are now
