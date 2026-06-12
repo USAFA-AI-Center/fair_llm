@@ -11,6 +11,7 @@ import logging
 from collections import defaultdict
 from typing import Callable, Dict, List, Tuple, TypeVar
 
+from fairlib.core.errors import EventBusError
 from fairlib.core.events import FairlibEvent
 from fairlib.core.interfaces.event_bus import AbstractEventBus, SubscriptionHandle
 
@@ -48,7 +49,7 @@ class AgentEventBus(AbstractEventBus):
         self, event_type: type[E], callback: Callable[[E], None]
     ) -> SubscriptionHandle:
         if not (isinstance(event_type, type) and issubclass(event_type, FairlibEvent)):
-            raise TypeError(
+            raise EventBusError(
                 f"event_type must be a FairlibEvent subclass; got {event_type!r}."
             )
         handle = SubscriptionHandle(next(self._handle_counter))
@@ -80,7 +81,7 @@ class AgentEventBus(AbstractEventBus):
 
     def emit(self, event: FairlibEvent) -> None:
         if not isinstance(event, FairlibEvent):
-            raise TypeError(
+            raise EventBusError(
                 f"emit() requires a FairlibEvent instance; got {type(event).__name__}."
             )
 

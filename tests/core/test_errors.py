@@ -4,6 +4,7 @@ import pytest
 
 from fairlib import (
     AdapterError,
+    EventBusError,
     FairlibError,
     MaxStepsExceeded,
     PlannerParseError,
@@ -15,7 +16,7 @@ from fairlib import (
 
 class TestErrorHierarchy:
     def test_all_inherit_from_fairliberror(self):
-        for cls in (AdapterError, ToolInvocationError, MaxStepsExceeded):
+        for cls in (AdapterError, ToolInvocationError, MaxStepsExceeded, EventBusError):
             assert issubclass(cls, FairlibError)
 
     def test_planner_parse_error_is_fairliberror_not_value_error(self):

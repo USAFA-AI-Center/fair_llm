@@ -27,6 +27,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `fairlib.core.event_bus`) - multi-subscriber, sync, exact-type event bus:
   `subscribe(event_type, callback) -> SubscriptionHandle`, `unsubscribe(handle)`,
   `emit(event)`. Instance-scoped per agent.
+- `EventBusError` (`core/errors.py`, exported top-level) - raised on bus API misuse:
+  `subscribe()` with a non-`FairlibEvent` type or `emit()` with a non-`FairlibEvent`
+  value. `FairlibError` subclass, per the typed-error rule.
 - `SimpleAgent(events=...)` kwarg and `SimpleAgent.events` attribute (defaults to
   a fresh `AgentEventBus`).
 - `FairlibEvent` base class plus event payloads (frozen dataclasses, exported

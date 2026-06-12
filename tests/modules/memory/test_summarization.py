@@ -683,7 +683,7 @@ class TestSummarizingMemoryEightyPercentWarning:
 
 class TestSummarizingMemorySyncPath:
     """C7: sync get_history() under-limit returns history as before. Over-limit
-    behavior is unchanged from before pinning was added (placeholder pattern + warning) —
+    behavior is unchanged from before pinning was added (placeholder pattern + warning) -
     pinning is not honored on the sync path because the sync path itself is
     not the supported summarization surface. Documented divergence; the
     backwards-compat tests above already pin this for non-pinned histories.

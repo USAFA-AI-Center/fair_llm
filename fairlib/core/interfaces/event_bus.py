@@ -67,7 +67,7 @@ class AbstractEventBus(abc.ABC):
         loop and every later subscriber for this event - see subscribe
         for the fast-callback constraint. A bus with no subscribers for
         event's type is silent - emit is a no-op, not an error. Emitting
-        a value that is not a FairlibEvent raises TypeError.
+        a value that is not a FairlibEvent raises EventBusError.
         """
         ...
 

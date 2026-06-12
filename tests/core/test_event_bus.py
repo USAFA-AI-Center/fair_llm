@@ -15,7 +15,7 @@ from typing import List
 
 import pytest
 
-from fairlib import AgentEventBus, FairlibEvent
+from fairlib import AgentEventBus, EventBusError, FairlibError, FairlibEvent
 from fairlib.core.event_bus import _SUBSCRIBER_WARN_THRESHOLD
 from fairlib.core.events import MemorySummarizedEvent
 from fairlib.core.interfaces.event_bus import AbstractEventBus
@@ -276,18 +276,29 @@ class TestBusIsInstanceScoped:
 
 class TestEmitOnlyAcceptsFairlibEvents:
     """The bus is typed to FairlibEvent payloads. Emitting an arbitrary
-    object is a programmer error - the contract is "every event is a
-    typed payload subclassing FairlibEvent."
+    object is a wiring bug in the caller; it raises EventBusError so the
+    misuse stays inside the FairlibError taxonomy.
     """
 
-    def test_emit_non_fairlib_event_raises_type_error(self):
+    def test_emit_non_fairlib_event_raises_event_bus_error(self):
         bus = AgentEventBus()
-        with pytest.raises(TypeError):
+        with pytest.raises(EventBusError):
             bus.emit("not an event")  # type: ignore[arg-type]
-        with pytest.raises(TypeError):
+        with pytest.raises(EventBusError):
             bus.emit(42)  # type: ignore[arg-type]
-        with pytest.raises(TypeError):
+        with pytest.raises(EventBusError):
             bus.emit(Message(role="user", content="not an event either"))  # type: ignore[arg-type]
+
+    def test_subscribe_non_event_type_raises_event_bus_error(self):
+        bus = AgentEventBus()
+        with pytest.raises(EventBusError):
+            bus.subscribe(str, lambda e: None)  # type: ignore[arg-type]
+        with pytest.raises(EventBusError):
+            bus.subscribe(_SampleEvent(payload="instance, not type"), lambda e: None)  # type: ignore[arg-type]
+
+    def test_event_bus_error_is_fairlib_error(self):
+        # Bus misuse is catchable through the framework's one base class.
+        assert issubclass(EventBusError, FairlibError)
 
 
 class TestExistingEventsAreFairlibEvents:
