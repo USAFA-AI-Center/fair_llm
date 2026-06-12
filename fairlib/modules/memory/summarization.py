@@ -42,23 +42,10 @@ _OBSERVATION_PREFIX = "Observation: "
 def _sanitize_history(messages: List[Message]) -> List[Message]:
     """Return a sanitized copy of messages with orphaned observations dropped.
 
-    Belt-and-suspenders companion to AbstractPlanner.format_turn_for_memory.
-    The planner contract (v0.3.1) guarantees that what a concrete planner
-    writes to memory round-trips through its own parser - but partial-commit
-    code paths during exception propagation, manually constructed histories,
-    and resume flows from a persisted checkpoint can all yield message
-    sequences that violate the action / observation pairing invariant.
-
     An 'Observation:' system message is orphaned when it does not
     immediately follow an assistant message (the planner's tool-call
     turn). Orphans are removed; the rest of the sequence is preserved
-    in order, unchanged. This closes the orphaned-observation bug class
-    (the 281 -> 0 parse-error cascade seen in the tutor's
-    adversarial-persona regime).
-
-    Pure function - does not mutate the input list and does not share
-    its result with the input. Safe to call on any List[Message],
-    including empty lists.
+    in order, unchanged.
     """
     cleaned: List[Message] = []
     for msg in messages:
