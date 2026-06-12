@@ -3,7 +3,7 @@
 
 import pytest
 
-from fairlib.core.errors import PlannerParseError
+from fairlib.core.errors import FairlibError, PlannerParseError
 from fairlib.core.message import FinalAnswer
 from fairlib.modules.planning.react_planner import SimpleReActPlanner
 
@@ -11,8 +11,10 @@ from fairlib.modules.planning.react_planner import SimpleReActPlanner
 class TestPlannerParseError:
     """The contract for malformed LLM output is to raise, not to launder."""
 
-    def test_is_value_error_subclass(self):
-        assert issubclass(PlannerParseError, ValueError)
+    def test_is_fairliberror_not_value_error(self):
+        # Clean taxonomy: FairlibError only; the legacy ValueError mixin was removed.
+        assert issubclass(PlannerParseError, FairlibError)
+        assert not issubclass(PlannerParseError, ValueError)
 
     def test_parse_simplified_raises_planner_parse_error_on_garbage(self):
         planner = SimpleReActPlanner.__new__(SimpleReActPlanner)

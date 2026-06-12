@@ -1,9 +1,12 @@
 """
 Typed event payloads.
 
-Events are frozen dataclasses. Subscribers receive a value type they cannot
-mutate, so a misbehaving subscriber cannot affect what other subscribers see
-or what the framework does on subsequent calls.
+Events are frozen dataclasses inheriting from FairlibEvent. Subscribers
+receive a value type they cannot mutate, so a misbehaving subscriber
+cannot affect what other subscribers see or what the framework does on
+subsequent calls. The bus that carries these events lives in
+fairlib.core.event_bus; the abstract contract is in
+fairlib.core.interfaces.event_bus.
 
 Verdict is the one non-event value type that lives here too. It is the
 return type from validators handed to SimpleAgent.arun via the optional
@@ -13,29 +16,70 @@ keeps the validation surface in a single import location.
 """
 
 from dataclasses import dataclass
-from typing import Awaitable, Callable, Literal
+from enum import Enum
+from typing import Awaitable, Callable, Optional
 
+from fairlib.core.errors import FairlibError
 from fairlib.core.message import Message
 
 __all__ = [
+    "AgentStepEvent",
+    "FairlibEvent",
+    "GuardType",
+    "LoopGuardTrippedEvent",
     "MemorySummarizedEvent",
+    "PlannerParseErrorEvent",
     "ResponseRepeatEvent",
+    "SummarizationReason",
+    "ToolCallPostEvent",
+    "ToolCallPreEvent",
     "Validator",
     "Verdict",
 ]
 
 
+class GuardType(str, Enum):
+    """Identifies which SimpleAgent loop guard tripped.
+
+    Subclasses str so a LoopGuardTrippedEvent.guard_type compares equal
+    to its plain string value.
+    """
+
+    REPEAT_SIGNATURE = "repeat_signature"
+    CONSECUTIVE_ERROR = "consecutive_error"
+
+
+class SummarizationReason(str, Enum):
+    """Why a MemorySummarizedEvent fired."""
+
+    MAX_HISTORY_LENGTH_EXCEEDED = "max_history_length_exceeded"
+    ADAPTER_FAILURE_FALLBACK = "adapter_failure_fallback"
+
+
 @dataclass(frozen=True)
-class MemorySummarizedEvent:
+class FairlibEvent:
+    """Base class for typed event payloads emitted on the agent event bus.
+
+    Marker class - carries no fields. Concrete events are frozen
+    dataclasses subclassing FairlibEvent that declare their own payload
+    fields. The base exists so the bus can type-check what it accepts
+    and so future cross-cutting concerns (timestamps, monotonic
+    counters) have one place to live without changing every subclass.
+
+    Inheritance is intentionally shallow - events are leaf types, not
+    a hierarchy. Dispatch is by exact type; a subscriber to a parent
+    event does not receive subclass events.
+    """
+
+
+@dataclass(frozen=True)
+class MemorySummarizedEvent(FairlibEvent):
     """Payload describing a single summarization pass on a memory implementation."""
 
     dropped: tuple[Message, ...]
     kept: tuple[Message, ...]
     summary: Message
-    reason: Literal[
-        "max_history_length_exceeded",
-        "adapter_failure_fallback",
-    ] = "max_history_length_exceeded"
+    reason: SummarizationReason = SummarizationReason.MAX_HISTORY_LENGTH_EXCEEDED
 
 
 @dataclass(frozen=True)
@@ -48,7 +92,7 @@ class Verdict:
     prose and document the contract.
 
     feedback is empty when approved=True. On reject, providing actionable
-    feedback is recommended but not required — Verdict.reject("") is
+    feedback is recommended but not required - Verdict.reject("") is
     valid for validators that intentionally decline to explain. The
     framework still wraps an empty-feedback rejection in its standard
     corrective system message and retries; the LLM is given less to work
@@ -78,24 +122,22 @@ class Verdict:
 
 
 # Public type alias for the validator contract handed to SimpleAgent.arun.
-#
-# The validator is async; sync validators wrap trivially in `async def`.
-# The response string is the only argument — any extra context the
-# validator needs is the consumer's closure. Returning a Verdict is the
-# contract; raising a FairlibError propagates uncaught; raising anything
-# else is treated as a validator bug and wrapped in ValidatorError.
 Validator = Callable[[str], Awaitable[Verdict]]
 
 
 @dataclass(frozen=True)
-class ResponseRepeatEvent:
+class ResponseRepeatEvent(FairlibEvent):
     """Payload fired when arun() detects two consecutive responses across
     validator retries above the configured similarity threshold.
 
     Detection-only: the framework does not abort the loop when this fires.
-    Consumers decide what to do with it — typical handling is to record the
+    Consumers decide what to do with it - typical handling is to record the
     event in the per-turn trace so a downstream telemetry layer can flag
     sessions where the agent is stuck producing near-duplicate output.
+
+    previous and current carry verbatim model output, which may include
+    session content. A subscriber that forwards them outside a trusted
+    boundary should treat them as potentially sensitive.
 
     Attributes:
         previous: The earlier response.
@@ -114,3 +156,152 @@ class ResponseRepeatEvent:
     similarity: float
     threshold: float
     attempt: int
+
+
+@dataclass(frozen=True)
+class AgentStepEvent(FairlibEvent):
+    """Payload fired once at the start of every iteration of the agent's
+    ReAct loop.
+
+    Carries the loop's position so a subscriber can build a per-turn
+    trace without inspecting framework internals. Fires before the
+    planner is invoked for the step, so consumers see every step the
+    agent attempts - including the step that ultimately raises
+    PlannerParseError or yields a FinalAnswer.
+
+    Attributes:
+        step: Zero-indexed position within the loop. step=0 is the
+            first step, step=max_steps-1 is the last possible step.
+        max_steps: The configured ceiling for this run. Carried so
+            subscribers know how close to exhaustion the agent is
+            without reading SimpleAgent state.
+        history_length: Number of messages in memory at the moment the
+            step begins, after any prior step's commits have settled.
+    """
+
+    step: int
+    max_steps: int
+    history_length: int
+
+
+@dataclass(frozen=True)
+class PlannerParseErrorEvent(FairlibEvent):
+    """Payload fired when the planner raises PlannerParseError inside the
+    agent loop.
+
+    Fires for every parse failure, including the framework's automatic
+    single-retry attempt. Consumers should not treat this as a terminal
+    signal - read will_retry to know whether the framework will retry
+    once more with a corrective system message or propagate the typed
+    error to the caller.
+
+    Attributes:
+        attempt: 1 on the first consecutive parse failure of this turn,
+            2 on the second. The framework propagates on attempt=2;
+            consumers see both attempts.
+        raw_output: The unparsed planner output preserved on the
+            exception, if any. None when the raiser did not pass one.
+            Truncated to a bounded length before the event is built; may
+            still contain verbatim model output (including system or user
+            context that triggered the parse failure), so a subscriber
+            that forwards it to external telemetry should treat it as
+            potentially sensitive.
+        will_retry: True when the framework will reprompt with a
+            corrective system message and run the planner again; False
+            when this attempt was terminal and the typed
+            PlannerParseError is about to propagate to the caller.
+    """
+
+    attempt: int
+    raw_output: Optional[str]
+    will_retry: bool
+
+
+@dataclass(frozen=True)
+class ToolCallPreEvent(FairlibEvent):
+    """Payload fired immediately before a tool is dispatched.
+
+    Pairs with ToolCallPostEvent - every pre is followed by exactly
+    one post on the same (tool_name, tool_input). The pairing holds
+    even when the tool raises; the post event carries the failure.
+
+    Attributes:
+        step: The agent step at which this tool call originated.
+        tool_name: The tool's registered name in the executor.
+        tool_input: The input the planner produced for this call. The
+            field type is intentionally permissive: planners may emit
+            strings, dicts, or Pydantic models depending on the tool's
+            input schema. Subscribers that need a specific shape should
+            isinstance-check before unpacking. The framework hands the
+            event a defensive deep copy, so a subscriber that mutates a
+            mutable input in place cannot change the input the tool is
+            actually dispatched with, nor the loop-guard signature.
+    """
+
+    step: int
+    tool_name: str
+    tool_input: object
+
+
+@dataclass(frozen=True)
+class ToolCallPostEvent(FairlibEvent):
+    """Payload fired immediately after a tool dispatch returns or
+    raises.
+
+    Pairs 1:1 with ToolCallPreEvent. On success, succeeded=True and
+    error=None. On failure, succeeded=False and error carries the
+    typed ToolInvocationError (wrapped from any untyped raise the
+    executor surfaced). The observation string is the human-readable
+    text the agent will feed back to the planner on the next step -
+    same content for both success and failure paths.
+
+    Attributes:
+        step: The agent step at which this tool call originated.
+        tool_name: The tool's registered name. On wrapped failures
+            this is the name the executor reported, identical to the
+            paired ToolCallPreEvent.tool_name.
+        tool_input: The same input passed to the paired pre event.
+        succeeded: True iff the tool returned without raising.
+        observation: The string committed to memory as the
+            Observation: ... message for the next planner step.
+        error: The typed ToolInvocationError when succeeded=False,
+            None on success.
+    """
+
+    step: int
+    tool_name: str
+    tool_input: object
+    succeeded: bool
+    observation: str
+    error: Optional[FairlibError] = None
+
+
+@dataclass(frozen=True)
+class LoopGuardTrippedEvent(FairlibEvent):
+    """Payload fired when a SimpleAgent loop guard counter crosses its
+    configured threshold.
+
+    Detection-only, same contract as ResponseRepeatEvent - the
+    framework does not abort the loop when this fires. max_steps is
+    the hard backstop; the loop guards are early-warning signals so
+    consumers can log, alert, or escalate before the hard ceiling.
+
+    Attributes:
+        guard_type: GuardType.REPEAT_SIGNATURE when the planner has
+            emitted the same (tool_name, tool_input) signature a
+            threshold number of consecutive times.
+            GuardType.CONSECUTIVE_ERROR when tool dispatch has failed a
+            threshold number of consecutive times. The value subclasses
+            str, so equality against the legacy string form still holds.
+        count: The current count at the moment the guard tripped,
+            equal to threshold.
+        threshold: The configured trip threshold. Carried so
+            subscribers can format messages or telemetry tags without
+            reading SimpleAgent state.
+        step: The agent step at which the guard tripped.
+    """
+
+    guard_type: GuardType
+    count: int
+    threshold: int
+    step: int

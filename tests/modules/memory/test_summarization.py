@@ -5,6 +5,7 @@ import pytest
 
 import fairlib.modules.memory.summarization as summ_mod
 from fairlib.core.errors import AdapterError
+from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import MemorySummarizedEvent
 from fairlib.core.message import Message
 
@@ -323,11 +324,13 @@ class TestSummarizingMemoryPinningAsync:
         """
         fake_llm = _FakeLLM()
         events = []
+        bus = AgentEventBus()
+        bus.subscribe(MemorySummarizedEvent, events.append)
         mem = summ_mod.SummarizingMemory(
             fake_llm,
             max_history_length=4,
             messages_to_keep_at_end=2,
-            on_summarize=events.append,
+            events=bus,
         )
         # Layout: [first] + 4 pinned middle + 2 last_n. Total 7 > max_history_length=4.
         msgs = [
@@ -351,6 +354,55 @@ class TestSummarizingMemoryPinningAsync:
         # No LLM call was made
         assert fake_llm.calls == 0
         # No summarization event fired (no summarization occurred)
+        assert events == []
+
+    @pytest.mark.asyncio
+    async def test_all_middle_pinned_still_drops_orphan_observation(self):
+        """Regression: the all-pinned-middle branch must still sanitize.
+
+        Every other return path in aget_history passes through
+        sanitize_history; this branch (no summarization because the whole
+        summarizable slice is pinned) must too. An orphaned observation
+        present in the verbatim history would otherwise reach the planner
+        and reopen the orphaned-observation parse-error cascade
+        the sanitizer exists to close. No LLM call and no event still hold,
+        because no summarization actually occurred.
+        """
+        fake_llm = _FakeLLM()
+        events = []
+        bus = AgentEventBus()
+        bus.subscribe(MemorySummarizedEvent, events.append)
+        mem = summ_mod.SummarizingMemory(
+            fake_llm,
+            max_history_length=4,
+            messages_to_keep_at_end=2,
+            events=bus,
+        )
+        # Layout: [first] + 3 pinned middle + 2 last_n (total 6 > 4). The
+        # summarizable slice (non-pinned middle) is empty, so the
+        # all-pinned branch fires. An orphaned observation sits in last_n:
+        # a system "Observation: " message not preceded by an assistant.
+        orphan = Message(role="system", content="Observation: orphaned")
+        msgs = [
+            Message(role="system", content="first"),
+            Message(role="user", content="P1", importance="pinned"),
+            Message(role="user", content="P2", importance="pinned"),
+            Message(role="user", content="P3", importance="pinned"),
+            orphan,
+            Message(role="assistant", content="last2"),
+        ]
+        for m in msgs:
+            mem.add_message(m)
+
+        out = await mem.aget_history()
+
+        # The orphan is dropped from the returned read-side view.
+        assert orphan not in out
+        assert out == [m for m in msgs if m is not orphan]
+        # Internal history is left verbatim - sanitation is the read view.
+        assert mem.history == msgs
+        # Still no summarization: no LLM call and no event.
+        assert fake_llm.calls == 0
         assert events == []
 
     @pytest.mark.asyncio
@@ -387,20 +439,23 @@ class TestSummarizingMemoryPinningAsync:
         assert "Summary of all middle." in out[1].content
 
 
-class TestSummarizingMemoryOnSummarizeCallback:
-    """C2, C4: on_summarize fires exactly once per summarization with a
-    correctly populated payload. Does not fire when history is short.
+class TestSummarizingMemoryBusEvents:
+    """C2, C4: a MemorySummarizedEvent is emitted on the event bus exactly
+    once per summarization with a correctly populated payload. No event is
+    emitted when history is short.
     """
 
     @pytest.mark.asyncio
     async def test_c2_callback_fires_once_with_correct_payload(self):
         fake_llm = _FakeLLM(response_text="Summary content.")
         events = []
+        bus = AgentEventBus()
+        bus.subscribe(MemorySummarizedEvent, events.append)
         mem = summ_mod.SummarizingMemory(
             fake_llm,
             max_history_length=6,
             messages_to_keep_at_end=2,
-            on_summarize=events.append,
+            events=bus,
         )
         msgs = [
             _norm("system", role="system"),
@@ -437,11 +492,13 @@ class TestSummarizingMemoryOnSummarizeCallback:
     async def test_c4_callback_does_not_fire_when_history_under_limit(self):
         fake_llm = _FakeLLM()
         events = []
+        bus = AgentEventBus()
+        bus.subscribe(MemorySummarizedEvent, events.append)
         mem = summ_mod.SummarizingMemory(
             fake_llm,
             max_history_length=10,
             messages_to_keep_at_end=4,
-            on_summarize=events.append,
+            events=bus,
         )
         msgs = _mk_msgs(n_user_assistant_pairs=3)  # 7 total < 10
         for m in msgs:
@@ -453,23 +510,6 @@ class TestSummarizingMemoryOnSummarizeCallback:
         assert fake_llm.calls == 0
 
     @pytest.mark.asyncio
-    async def test_callback_is_optional(self):
-        """on_summarize defaults to None and aget_history runs without it."""
-        fake_llm = _FakeLLM()
-        mem = summ_mod.SummarizingMemory(
-            fake_llm, max_history_length=6, messages_to_keep_at_end=2
-        )
-        # Constructor must accept absence of on_summarize (already the default)
-        assert mem.on_summarize is None
-
-        msgs = _mk_msgs(n_user_assistant_pairs=4)  # 9 total > 6
-        for m in msgs:
-            mem.add_message(m)
-        out = await mem.aget_history()
-        # No exception, summarization happens normally
-        assert len(out) == 1 + 1 + mem.messages_to_keep_at_end
-
-    @pytest.mark.asyncio
     async def test_callback_exception_does_not_break_aget_history(self, caplog):
         """A bad subscriber must not take down the agent. The framework logs
         at WARNING (with exc_info) and continues.
@@ -479,11 +519,13 @@ class TestSummarizingMemoryOnSummarizeCallback:
         def bad_subscriber(event):
             raise RuntimeError("subscriber explosion")
 
+        bus = AgentEventBus()
+        bus.subscribe(MemorySummarizedEvent, bad_subscriber)
         mem = summ_mod.SummarizingMemory(
             fake_llm,
             max_history_length=6,
             messages_to_keep_at_end=2,
-            on_summarize=bad_subscriber,
+            events=bus,
         )
         msgs = _mk_msgs(n_user_assistant_pairs=4)
         for m in msgs:
@@ -497,7 +539,7 @@ class TestSummarizingMemoryOnSummarizeCallback:
         # Some log record should reference the subscriber failure with exc_info
         relevant = [
             r for r in caplog.records
-            if "on_summarize" in r.getMessage() or "subscriber" in r.getMessage().lower()
+            if "subscriber" in r.getMessage().lower()
         ]
         assert relevant, "subscriber failure was not logged"
         assert any(r.exc_info is not None for r in relevant), "traceback was not captured"
@@ -522,11 +564,13 @@ class TestSummarizingMemoryOnSummarizeCallback:
             event.summary.content = "TAMPERED"
             event.summary.role = "user"
 
+        bus = AgentEventBus()
+        bus.subscribe(MemorySummarizedEvent, hostile_subscriber)
         mem = summ_mod.SummarizingMemory(
             fake_llm,
             max_history_length=6,
             messages_to_keep_at_end=2,
-            on_summarize=hostile_subscriber,
+            events=bus,
         )
         msgs = _mk_msgs(n_user_assistant_pairs=4)
         for m in msgs:
@@ -552,11 +596,13 @@ class TestSummarizingMemoryOnSummarizeCallback:
             for m in event.kept:
                 m.content = "TAMPERED"
 
+        bus = AgentEventBus()
+        bus.subscribe(MemorySummarizedEvent, hostile_subscriber)
         mem = summ_mod.SummarizingMemory(
             raising_llm,
             max_history_length=6,
             messages_to_keep_at_end=2,
-            on_summarize=hostile_subscriber,
+            events=bus,
         )
         msgs = _mk_msgs(n_user_assistant_pairs=4)
         for m in msgs:
@@ -637,7 +683,7 @@ class TestSummarizingMemoryEightyPercentWarning:
 
 class TestSummarizingMemorySyncPath:
     """C7: sync get_history() under-limit returns history as before. Over-limit
-    behavior is unchanged from before P1.1 (placeholder pattern + warning) —
+    behavior is unchanged from before pinning was added (placeholder pattern + warning) -
     pinning is not honored on the sync path because the sync path itself is
     not the supported summarization surface. Documented divergence; the
     backwards-compat tests above already pin this for non-pinned histories.
@@ -685,11 +731,13 @@ class TestSummarizingMemoryRecoveryPhaseD:
     async def test_d1_adapter_error_returns_verbatim_history_and_emits_event(self):
         raising_llm = _RaisingLLM(provider="fake")
         events = []
+        bus = AgentEventBus()
+        bus.subscribe(MemorySummarizedEvent, events.append)
         mem = summ_mod.SummarizingMemory(
             raising_llm,
             max_history_length=6,
             messages_to_keep_at_end=2,
-            on_summarize=events.append,
+            events=bus,
         )
         msgs = _mk_msgs(n_user_assistant_pairs=4)  # 9 total > 6
         for m in msgs:
@@ -713,7 +761,7 @@ class TestSummarizingMemoryRecoveryPhaseD:
     async def test_d2_adapter_error_without_callback_returns_verbatim_and_logs(
         self, caplog
     ):
-        # When on_summarize is None, the AdapterError fallback must still
+        # With no event bus configured, the AdapterError fallback must still
         # return the verbatim history and log a WARNING. Exercises the
         # _emit_summarized_event early-return branch on the failure path.
         raising_llm = _RaisingLLM(provider="fake")

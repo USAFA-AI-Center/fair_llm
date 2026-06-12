@@ -4,6 +4,7 @@ import pytest
 
 from fairlib import (
     AdapterError,
+    EventBusError,
     FairlibError,
     MaxStepsExceeded,
     PlannerParseError,
@@ -15,11 +16,14 @@ from fairlib import (
 
 class TestErrorHierarchy:
     def test_all_inherit_from_fairliberror(self):
-        for cls in (AdapterError, ToolInvocationError, MaxStepsExceeded):
+        for cls in (AdapterError, ToolInvocationError, MaxStepsExceeded, EventBusError):
             assert issubclass(cls, FairlibError)
 
-    def test_planner_parse_error_is_value_error_for_backward_compat(self):
-        assert issubclass(PlannerParseError, ValueError)
+    def test_planner_parse_error_is_fairliberror_not_value_error(self):
+        # Clean taxonomy: typed errors are FairlibError only. The v0.3.x
+        # ValueError mixin (legacy "except ValueError" compat) was removed.
+        assert issubclass(PlannerParseError, FairlibError)
+        assert not issubclass(PlannerParseError, ValueError)
 
     def test_fairliberror_is_catchable(self):
         try:
@@ -44,10 +48,6 @@ class TestPlannerParseErrorRawOutput:
     def test_raw_output_is_preserved(self):
         e = PlannerParseError("oops", raw_output="the raw LLM text")
         assert e.raw_output == "the raw LLM text"
-
-    def test_still_works_as_value_error(self):
-        with pytest.raises(ValueError):
-            raise PlannerParseError("oops", raw_output="r")
 
 
 class TestAdapterError:

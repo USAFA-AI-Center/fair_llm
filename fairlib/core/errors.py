@@ -9,20 +9,21 @@ kind of failure that occurred.
 Hierarchy:
 
     FairlibError
-        PlannerParseError       — planner could not extract usable content
-                                  (also subclasses ValueError so legacy
-                                  callers that catch ValueError still work)
-        AdapterError            — LLM adapter / provider failure
-        ToolInvocationError     — tool executor raised during tool.use()
-        MaxStepsExceeded        — agent reached max_steps without a FinalAnswer
-        InvalidAgentInputError  — caller handed an agent entry-point a
+        PlannerParseError       - planner could not extract usable content
+        AdapterError            - LLM adapter / provider failure
+        ToolInvocationError     - tool executor raised during tool.use()
+        MaxStepsExceeded        - agent reached max_steps without a FinalAnswer
+        InvalidAgentInputError  - caller handed an agent entry-point a
                                   malformed input (e.g. wrong role on a
                                   pre-built user Message)
-        ValidatorRejectedError  — arun(validator=) exhausted max_retries
+        ValidatorRejectedError  - arun(validator=) exhausted max_retries
                                   with all attempts rejected
-        ValidatorError          — the consumer-supplied validator itself
+        ValidatorError          - the consumer-supplied validator itself
                                   raised; the original cause is preserved
                                   via __cause__
+        EventBusError           - the event bus API was misused (non-event
+                                  type passed to subscribe, non-event value
+                                  passed to emit)
 """
 
 from typing import List, Optional
@@ -36,6 +37,7 @@ __all__ = [
     "InvalidAgentInputError",
     "ValidatorRejectedError",
     "ValidatorError",
+    "EventBusError",
 ]
 
 
@@ -46,12 +48,8 @@ class FairlibError(Exception):
     """
 
 
-class PlannerParseError(FairlibError, ValueError):
+class PlannerParseError(FairlibError):
     """Raised when the planner cannot extract any usable content from the LLM response.
-
-    Inherits from both FairlibError (so it is part of the typed framework
-    error taxonomy) and ValueError (so legacy callers that catch
-    ValueError still handle it).
 
     Part of the planner contract: concrete planners should raise this
     (rather than returning a generic FinalAnswer) when the LLM response
@@ -119,12 +117,8 @@ class ToolInvocationError(FairlibError):
         self.raw_output = raw_output
 
 
-class InvalidAgentInputError(FairlibError, ValueError):
+class InvalidAgentInputError(FairlibError):
     """Raised when an agent's public entry point receives a malformed input.
-
-    Inherits from both FairlibError (typed taxonomy) and ValueError (so
-    legacy callers that catch ValueError keep working — same precedent as
-    PlannerParseError).
 
     Today this is raised by SimpleAgent.arun when a caller passes a
     Message whose role is not "user". The agent's user-turn entry point
@@ -172,7 +166,7 @@ class ValidatorRejectedError(FairlibError):
         last_response: The most recent assistant response, the one that
             was rejected on the final attempt. Useful for trace logging
             even when the caller substitutes a fallback string. Treat
-            this as potentially sensitive — it is the content the
+            this as potentially sensitive - it is the content the
             validator deemed unsafe and may contain answer text,
             confidential information, or other material the validator
             was specifically gating against. Loggers that emit the full
@@ -209,7 +203,7 @@ class ValidatorError(FairlibError):
     raise-from chain. Aborts the retry loop without further attempts: a
     validator that raises is a consumer bug, not a signal to retry. The
     agent state (memory, tool observations) at the point of the raise is
-    left consistent — no half-written validator-feedback message from a
+    left consistent - no half-written validator-feedback message from a
     partial retry.
 
     Attributes:
@@ -223,3 +217,14 @@ class ValidatorError(FairlibError):
     def __init__(self, message: str, *, attempt: int) -> None:
         super().__init__(message)
         self.attempt = attempt
+
+
+class EventBusError(FairlibError):
+    """Raised when the event bus API is misused.
+
+    Two misuse paths raise this: subscribe() with an event_type that is
+    not a FairlibEvent subclass, and emit() with a value that is not a
+    FairlibEvent instance. Both indicate a wiring bug in the caller, not
+    a runtime failure, but they stay inside the FairlibError taxonomy so
+    every framework-raised error is catchable through one base class.
+    """

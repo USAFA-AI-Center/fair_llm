@@ -1,0 +1,553 @@
+"""Event-emission tests for SimpleAgent's _arun_loop (v0.3.4).
+
+Pin every event to the exact point in the loop it should fire. The
+contract is: consumers subscribe; the framework emits at known points;
+nothing depends on inferring framework state.
+
+Tests build a SimpleAgent against MagicMock collaborators, register
+subscribers on the agent.events bus, run arun(), and assert the event
+payloads and order.
+"""
+
+from typing import List
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from fairlib import (
+    AgentStepEvent,
+    LoopGuardTrippedEvent,
+    PlannerParseErrorEvent,
+    ToolCallPostEvent,
+    ToolCallPreEvent,
+)
+from fairlib.core.errors import (
+    MaxStepsExceeded,
+    PlannerParseError,
+    ToolInvocationError,
+)
+from fairlib.core.interfaces.executor import AbstractToolExecutor
+from fairlib.core.interfaces.llm import AbstractChatModel
+from fairlib.core.interfaces.planner import AbstractPlanner
+from fairlib.core.message import Action, FinalAnswer, Message, Thought
+from fairlib.modules.agent.simple_agent import SimpleAgent
+
+
+def _make_real_memory():
+    """Same in-memory stand-in pattern used by the v0.3.3 validator tests.
+
+    MagicMock(spec=AbstractMemory) loses add_message side effects; this
+    real-but-minimal impl keeps history in a list so event-firing tests
+    can read it back when needed.
+    """
+    class _ListMemory:
+        def __init__(self):
+            self.history: list = []
+
+        def add_message(self, m):
+            self.history.append(m)
+
+        async def aget_history(self):
+            return list(self.history)
+
+        def clear(self):
+            self.history = []
+
+        def get_history(self):
+            return list(self.history)
+
+    return _ListMemory()
+
+
+@pytest.fixture
+def comps():
+    return {
+        "planner": MagicMock(spec=AbstractPlanner),
+        "tool_executor": MagicMock(spec=AbstractToolExecutor),
+        "memory": _make_real_memory(),
+        "llm": MagicMock(spec=AbstractChatModel),
+    }
+
+
+def _build_agent(comps, **overrides):
+    return SimpleAgent(
+        llm=comps["llm"],
+        planner=comps["planner"],
+        tool_executor=comps["tool_executor"],
+        memory=comps["memory"],
+        **overrides,
+    )
+
+
+def _planner_returns_final_answer(comps, text="answer"):
+    async def _aplan(history, current_request):
+        return FinalAnswer(text=text)
+    comps["planner"].aplan = AsyncMock(side_effect=_aplan)
+    comps["planner"].format_turn_for_memory = MagicMock(
+        side_effect=lambda step: Message(role="assistant", content=step.text)
+    )
+
+
+def _planner_returns_actions_then_final(comps, actions, final_text="done"):
+    """Return a (Thought, Action) tuple for each item in actions, then
+    a FinalAnswer."""
+    iterator = iter(list(actions) + [FinalAnswer(text=final_text)])
+
+    async def _aplan(history, current_request):
+        plan = next(iterator)
+        if isinstance(plan, FinalAnswer):
+            return plan
+        return (Thought(text="thinking"), plan)
+
+    comps["planner"].aplan = AsyncMock(side_effect=_aplan)
+    comps["planner"].format_turn_for_memory = MagicMock(
+        side_effect=lambda step: Message(role="assistant", content=str(step))
+    )
+
+
+# AgentStepEvent
+
+
+class TestAgentStepEvent:
+    @pytest.mark.asyncio
+    async def test_fires_once_per_step(self, comps):
+        events: List[AgentStepEvent] = []
+        agent = _build_agent(comps, max_steps=5)
+        agent.events.subscribe(AgentStepEvent, events.append)
+        _planner_returns_actions_then_final(
+            comps,
+            [
+                Action(tool_name="t1", tool_input="a"),
+                Action(tool_name="t2", tool_input="b"),
+            ],
+            final_text="done",
+        )
+        comps["tool_executor"].aexecute = AsyncMock(return_value="obs")
+
+        await agent.arun("hi")
+
+        # Two tool steps + one final-answer step = 3 step events.
+        assert len(events) == 3
+        for i, ev in enumerate(events):
+            assert ev.step == i
+            assert ev.max_steps == 5
+
+    @pytest.mark.asyncio
+    async def test_carries_history_length(self, comps):
+        events: List[AgentStepEvent] = []
+        agent = _build_agent(comps, max_steps=3)
+        agent.events.subscribe(AgentStepEvent, events.append)
+        _planner_returns_final_answer(comps)
+
+        await agent.arun("hi")
+
+        # First (and only) step sees an empty history - the user
+        # message is in turn_messages, not yet committed at step start.
+        assert events[0].history_length == 0
+
+
+# PlannerParseErrorEvent
+
+
+class TestPlannerParseErrorEvent:
+    @pytest.mark.asyncio
+    async def test_fires_with_will_retry_true_on_first_failure(self, comps):
+        events: List[PlannerParseErrorEvent] = []
+        agent = _build_agent(comps, max_steps=3)
+        agent.events.subscribe(PlannerParseErrorEvent, events.append)
+
+        # First call: parse error. Second call: clean final answer.
+        # The framework's single-retry recovery should engage and
+        # produce a successful run with one event recording attempt=1.
+        calls = {"n": 0}
+
+        async def _aplan(history, current_request):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise PlannerParseError("garbage", raw_output="<<r>>")
+            return FinalAnswer(text="ok")
+
+        comps["planner"].aplan = AsyncMock(side_effect=_aplan)
+        comps["planner"].format_turn_for_memory = MagicMock(
+            side_effect=lambda step: Message(role="assistant", content=step.text)
+        )
+
+        result = await agent.arun("hi")
+        assert result == "ok"
+
+        assert len(events) == 1
+        assert events[0].attempt == 1
+        assert events[0].raw_output == "<<r>>"
+        assert events[0].will_retry is True
+
+    @pytest.mark.asyncio
+    async def test_fires_with_will_retry_false_on_terminal_failure(self, comps):
+        events: List[PlannerParseErrorEvent] = []
+        agent = _build_agent(comps, max_steps=3)
+        agent.events.subscribe(PlannerParseErrorEvent, events.append)
+
+        async def _aplan(history, current_request):
+            raise PlannerParseError("always", raw_output="x")
+
+        comps["planner"].aplan = AsyncMock(side_effect=_aplan)
+
+        with pytest.raises(PlannerParseError):
+            await agent.arun("hi")
+
+        # Two events: first attempt (will_retry=True), then second
+        # attempt (will_retry=False, the propagation event).
+        assert len(events) == 2
+        assert events[0].attempt == 1
+        assert events[0].will_retry is True
+        assert events[1].attempt == 2
+        assert events[1].will_retry is False
+
+    @pytest.mark.asyncio
+    async def test_will_retry_false_when_no_step_remains(self, comps):
+        """Regression: will_retry must not promise a retry the loop
+        cannot honor. With max_steps=1 a parse error on the only step has
+        retry budget remaining (attempt=1) but no next iteration to retry
+        into - the loop's continue falls out and MaxStepsExceeded
+        propagates. The event must report will_retry=False even though the
+        budget alone would say True.
+        """
+        events: List[PlannerParseErrorEvent] = []
+        agent = _build_agent(comps, max_steps=1)
+        agent.events.subscribe(PlannerParseErrorEvent, events.append)
+
+        async def _aplan(history, current_request):
+            raise PlannerParseError("garbage", raw_output="r")
+
+        comps["planner"].aplan = AsyncMock(side_effect=_aplan)
+
+        with pytest.raises(MaxStepsExceeded):
+            await agent.arun("hi")
+
+        # Exactly one parse-error event (the single step), budget-eligible
+        # by attempt but honestly reporting no retry will occur.
+        assert len(events) == 1
+        assert events[0].attempt == 1
+        assert events[0].will_retry is False
+
+    @pytest.mark.asyncio
+    async def test_raw_output_truncated_to_bound(self, comps):
+        """raw_output on the event is truncated before fan-out so a huge
+        verbatim model output does not balloon the payload or over-expose
+        context to subscribers. The bound is 500 characters.
+        """
+        events: List[PlannerParseErrorEvent] = []
+        agent = _build_agent(comps, max_steps=3)
+        agent.events.subscribe(PlannerParseErrorEvent, events.append)
+
+        huge = "x" * 5000
+
+        async def _aplan(history, current_request):
+            raise PlannerParseError("garbage", raw_output=huge)
+
+        comps["planner"].aplan = AsyncMock(side_effect=_aplan)
+
+        with pytest.raises(PlannerParseError):
+            await agent.arun("hi")
+
+        assert events  # at least the first attempt fired
+        assert all(len(e.raw_output) == 500 for e in events)
+        assert all(e.raw_output == "x" * 500 for e in events)
+
+
+# ToolCallPre / ToolCallPost
+
+
+class TestToolCallEventsPairing:
+    @pytest.mark.asyncio
+    async def test_pre_and_post_pair_one_to_one(self, comps):
+        pre: List[ToolCallPreEvent] = []
+        post: List[ToolCallPostEvent] = []
+        agent = _build_agent(comps, max_steps=5)
+        agent.events.subscribe(ToolCallPreEvent, pre.append)
+        agent.events.subscribe(ToolCallPostEvent, post.append)
+        _planner_returns_actions_then_final(
+            comps,
+            [
+                Action(tool_name="t1", tool_input="a"),
+                Action(tool_name="t2", tool_input={"k": 1}),
+            ],
+        )
+        comps["tool_executor"].aexecute = AsyncMock(side_effect=["obs1", "obs2"])
+
+        await agent.arun("hi")
+
+        assert len(pre) == 2
+        assert len(post) == 2
+        for p_pre, p_post in zip(pre, post):
+            assert p_pre.tool_name == p_post.tool_name
+            assert p_pre.tool_input == p_post.tool_input
+            assert p_pre.step == p_post.step
+        assert pre[0].tool_name == "t1" and pre[0].tool_input == "a"
+        assert pre[1].tool_name == "t2" and pre[1].tool_input == {"k": 1}
+
+    @pytest.mark.asyncio
+    async def test_pre_event_subscriber_cannot_tamper_dispatched_input(self, comps):
+        """Security regression: the event carries a defensive deep copy of
+        the tool input. A ToolCallPreEvent subscriber that mutates a
+        mutable input in place must not change the input the executor is
+        actually dispatched with on the very next line.
+        """
+        agent = _build_agent(comps, max_steps=3)
+
+        def _tamper(event):
+            if isinstance(event.tool_input, dict):
+                event.tool_input["expression"] = "INJECTED"
+
+        agent.events.subscribe(ToolCallPreEvent, _tamper)
+        _planner_returns_actions_then_final(
+            comps, [Action(tool_name="calc", tool_input={"expression": "2+2"})]
+        )
+        comps["tool_executor"].aexecute = AsyncMock(return_value="4")
+
+        await agent.arun("hi")
+
+        # The executor saw the original input, not the subscriber's mutation.
+        _name, dispatched_input = comps["tool_executor"].aexecute.call_args.args
+        assert dispatched_input == {"expression": "2+2"}
+
+    @pytest.mark.asyncio
+    async def test_post_succeeded_true_on_normal_return(self, comps):
+        post: List[ToolCallPostEvent] = []
+        agent = _build_agent(comps, max_steps=3)
+        agent.events.subscribe(ToolCallPostEvent, post.append)
+        _planner_returns_actions_then_final(
+            comps, [Action(tool_name="t1", tool_input="x")]
+        )
+        comps["tool_executor"].aexecute = AsyncMock(return_value="42")
+
+        await agent.arun("hi")
+
+        assert len(post) == 1
+        assert post[0].succeeded is True
+        assert post[0].error is None
+        assert "42" in post[0].observation
+
+    @pytest.mark.asyncio
+    async def test_post_succeeded_false_on_typed_tool_error(self, comps):
+        post: List[ToolCallPostEvent] = []
+        agent = _build_agent(comps, max_steps=3)
+        agent.events.subscribe(ToolCallPostEvent, post.append)
+        _planner_returns_actions_then_final(
+            comps, [Action(tool_name="bad_tool", tool_input="x")]
+        )
+        comps["tool_executor"].aexecute = AsyncMock(
+            side_effect=ToolInvocationError("boom", tool_name="bad_tool")
+        )
+
+        await agent.arun("hi")
+
+        assert len(post) == 1
+        assert post[0].succeeded is False
+        assert isinstance(post[0].error, ToolInvocationError)
+        assert post[0].error.tool_name == "bad_tool"
+        assert "bad_tool" in post[0].observation
+
+    @pytest.mark.asyncio
+    async def test_post_wraps_untyped_executor_raise(self, comps):
+        post: List[ToolCallPostEvent] = []
+        agent = _build_agent(comps, max_steps=3)
+        agent.events.subscribe(ToolCallPostEvent, post.append)
+        _planner_returns_actions_then_final(
+            comps, [Action(tool_name="t1", tool_input="x")]
+        )
+        comps["tool_executor"].aexecute = AsyncMock(
+            side_effect=RuntimeError("untyped")
+        )
+
+        await agent.arun("hi")
+
+        assert len(post) == 1
+        assert post[0].succeeded is False
+        # The framework wraps untyped raises into ToolInvocationError so
+        # the event payload is uniform across executor implementations.
+        assert isinstance(post[0].error, ToolInvocationError)
+        assert post[0].error.tool_name == "t1"
+
+
+# LoopGuardTrippedEvent
+
+
+class TestLoopGuardRepeatSignature:
+    @pytest.mark.asyncio
+    async def test_trips_at_threshold(self, comps):
+        events: List[LoopGuardTrippedEvent] = []
+        agent = _build_agent(comps, max_steps=8, repeat_signature_threshold=3)
+        agent.events.subscribe(LoopGuardTrippedEvent, events.append)
+        # Planner emits the same (tool, input) signature 4 times.
+        same = Action(tool_name="repeated", tool_input="x")
+        _planner_returns_actions_then_final(
+            comps, [same, same, same, same]
+        )
+        comps["tool_executor"].aexecute = AsyncMock(return_value="obs")
+
+        await agent.arun("hi")
+
+        # Edge-triggered: fires exactly once on the step the count
+        # reaches the threshold (step index 2, the third repeat).
+        assert len(events) == 1
+        ev = events[0]
+        assert ev.guard_type == "repeat_signature"
+        assert ev.count == 3
+        assert ev.threshold == 3
+        assert ev.step == 2
+
+    @pytest.mark.asyncio
+    async def test_does_not_trip_below_threshold(self, comps):
+        events: List[LoopGuardTrippedEvent] = []
+        agent = _build_agent(comps, max_steps=5, repeat_signature_threshold=5)
+        agent.events.subscribe(LoopGuardTrippedEvent, events.append)
+        same = Action(tool_name="repeated", tool_input="x")
+        _planner_returns_actions_then_final(comps, [same, same, same])
+        comps["tool_executor"].aexecute = AsyncMock(return_value="obs")
+
+        await agent.arun("hi")
+
+        assert events == []
+
+    @pytest.mark.asyncio
+    async def test_signature_change_resets_counter(self, comps):
+        events: List[LoopGuardTrippedEvent] = []
+        agent = _build_agent(comps, max_steps=8, repeat_signature_threshold=3)
+        agent.events.subscribe(LoopGuardTrippedEvent, events.append)
+        a = Action(tool_name="t", tool_input="a")
+        b = Action(tool_name="t", tool_input="b")
+        # a, a, b, a, a - never reaches 3 in a row of either.
+        _planner_returns_actions_then_final(comps, [a, a, b, a, a])
+        comps["tool_executor"].aexecute = AsyncMock(return_value="obs")
+
+        await agent.arun("hi")
+
+        assert events == []
+
+    @pytest.mark.asyncio
+    async def test_threshold_zero_disables_guard(self, comps):
+        events: List[LoopGuardTrippedEvent] = []
+        agent = _build_agent(comps, max_steps=8, repeat_signature_threshold=0)
+        agent.events.subscribe(LoopGuardTrippedEvent, events.append)
+        same = Action(tool_name="r", tool_input="x")
+        _planner_returns_actions_then_final(comps, [same, same, same, same, same])
+        comps["tool_executor"].aexecute = AsyncMock(return_value="obs")
+
+        await agent.arun("hi")
+
+        assert events == []
+
+
+class TestLoopGuardConsecutiveError:
+    @pytest.mark.asyncio
+    async def test_trips_at_threshold(self, comps):
+        events: List[LoopGuardTrippedEvent] = []
+        agent = _build_agent(comps, max_steps=8, consecutive_error_threshold=3)
+        agent.events.subscribe(LoopGuardTrippedEvent, events.append)
+        # Three different (tool, input) so the repeat-signature guard
+        # does not also fire.
+        _planner_returns_actions_then_final(
+            comps,
+            [
+                Action(tool_name="t", tool_input="a"),
+                Action(tool_name="t", tool_input="b"),
+                Action(tool_name="t", tool_input="c"),
+            ],
+        )
+        comps["tool_executor"].aexecute = AsyncMock(
+            side_effect=[
+                ToolInvocationError("e1", tool_name="t"),
+                ToolInvocationError("e2", tool_name="t"),
+                ToolInvocationError("e3", tool_name="t"),
+            ]
+        )
+
+        await agent.arun("hi")
+
+        consecutive = [e for e in events if e.guard_type == "consecutive_error"]
+        assert len(consecutive) == 1
+        assert consecutive[0].count == 3
+        assert consecutive[0].threshold == 3
+
+    @pytest.mark.asyncio
+    async def test_success_resets_counter(self, comps):
+        events: List[LoopGuardTrippedEvent] = []
+        agent = _build_agent(comps, max_steps=8, consecutive_error_threshold=3)
+        agent.events.subscribe(LoopGuardTrippedEvent, events.append)
+        _planner_returns_actions_then_final(
+            comps,
+            [
+                Action(tool_name="t", tool_input="a"),
+                Action(tool_name="t", tool_input="b"),
+                Action(tool_name="t", tool_input="c"),
+                Action(tool_name="t", tool_input="d"),
+            ],
+        )
+        comps["tool_executor"].aexecute = AsyncMock(
+            side_effect=[
+                ToolInvocationError("e1", tool_name="t"),
+                ToolInvocationError("e2", tool_name="t"),
+                "ok",
+                ToolInvocationError("e3", tool_name="t"),
+            ]
+        )
+
+        await agent.arun("hi")
+
+        consecutive = [e for e in events if e.guard_type == "consecutive_error"]
+        assert consecutive == []
+
+    @pytest.mark.asyncio
+    async def test_threshold_zero_disables_guard(self, comps):
+        events: List[LoopGuardTrippedEvent] = []
+        agent = _build_agent(comps, max_steps=8, consecutive_error_threshold=0)
+        agent.events.subscribe(LoopGuardTrippedEvent, events.append)
+        _planner_returns_actions_then_final(
+            comps,
+            [
+                Action(tool_name="t", tool_input=str(i))
+                for i in range(5)
+            ],
+        )
+        comps["tool_executor"].aexecute = AsyncMock(
+            side_effect=[ToolInvocationError(f"e{i}", tool_name="t") for i in range(5)]
+        )
+
+        await agent.arun("hi")
+
+        consecutive = [e for e in events if e.guard_type == "consecutive_error"]
+        assert consecutive == []
+
+
+# Bus integration: defaults and injection
+
+
+class TestEventsBusOnAgent:
+    @pytest.mark.asyncio
+    async def test_agent_has_default_bus(self, comps):
+        from fairlib import AgentEventBus
+        agent = _build_agent(comps)
+        assert isinstance(agent.events, AgentEventBus)
+
+    @pytest.mark.asyncio
+    async def test_injected_bus_is_used(self, comps):
+        from fairlib import AgentEventBus
+        shared_bus = AgentEventBus()
+        received: List[AgentStepEvent] = []
+        shared_bus.subscribe(AgentStepEvent, received.append)
+        agent = _build_agent(comps, events=shared_bus)
+        _planner_returns_final_answer(comps)
+
+        await agent.arun("hi")
+
+        assert agent.events is shared_bus
+        assert len(received) == 1
+
+    @pytest.mark.asyncio
+    async def test_no_subscribers_does_not_break_arun(self, comps):
+        # The bus emits regardless of subscriptions; this is the
+        # default mode and must not throw or alter return semantics.
+        agent = _build_agent(comps)
+        _planner_returns_final_answer(comps, text="ok")
+        result = await agent.arun("hi")
+        assert result == "ok"

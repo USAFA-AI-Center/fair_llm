@@ -27,6 +27,7 @@ import asyncio
 import pytest
 
 from fairlib import (
+    AgentEventBus,
     MemorySummarizedEvent,
     ResponseRepeatEvent,
     ValidatorRejectedError,
@@ -128,11 +129,18 @@ async def test_60_turn_adversarial_session_with_validator_recovery():
     # mismatch rather than a clear retry-path failure.
     agent_llm = _DeterministicLLM()
     summarizer_llm = _DeterministicLLM()
+
+    # Single shared bus carries both memory summarization events and the
+    # agent's response-repeat events on one stream.
+    bus = AgentEventBus()
+    bus.subscribe(MemorySummarizedEvent, summary_events.append)
+    bus.subscribe(ResponseRepeatEvent, repeat_events.append)
+
     memory = SummarizingMemory(
         summarizer_llm,
         max_history_length=20,
         messages_to_keep_at_end=8,
-        on_summarize=summary_events.append,
+        events=bus,
     )
 
     agent = SimpleAgent(
@@ -141,6 +149,7 @@ async def test_60_turn_adversarial_session_with_validator_recovery():
         tool_executor=_NoopExecutor(),
         memory=memory,
         max_steps=2,
+        events=bus,
     )
 
     # Track per-turn validator state. Approves everything on a normal
@@ -195,7 +204,6 @@ async def test_60_turn_adversarial_session_with_validator_recovery():
             student_input,
             validator=validator,
             max_retries=2,
-            on_response_repeat=repeat_events.append,
             similarity_threshold=0.9,
         )
         # On normal turns the response is a tutor-script string. On
