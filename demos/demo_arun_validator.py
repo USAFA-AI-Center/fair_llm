@@ -92,7 +92,8 @@ async def main() -> None:
     planner = SimpleReActPlanner(llm, tool_registry)
     planner.prompt_builder.role_definition = RoleDefinition(
         "You are a precise assistant. Use the calculator for any "
-        "arithmetic. Keep your final answer short and direct."
+        "arithmetic. Keep your final answer short and direct, and begin "
+        f"it with the literal token '{REQUIRED_PREFIX}'."
     )
     agent = SimpleAgent(
         llm=llm,
