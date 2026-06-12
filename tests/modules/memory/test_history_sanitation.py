@@ -1,18 +1,19 @@
-"""Tests for fairlib.core.history.sanitize_history (v0.3.4).
+"""Tests for the _sanitize_history helper in SummarizingMemory (v0.3.4).
 
-sanitize_history is a pure function over List[Message] that enforces
+_sanitize_history is a pure function over List[Message] that enforces
 the planner-action / system-observation pairing invariant. It is the
 belt-and-suspenders companion to AbstractPlanner.format_turn_for_memory
 (v0.3.1) - even when a buggy planner or a partial-commit code path
 leaves orphans behind, the sanitizer keeps history coherent before it
-reaches the next planner.aplan call.
+reaches the next planner.aplan call. It runs on every history-returning
+path of SummarizingMemory; these tests exercise the helper directly.
 
 Closes the orphaned-observation bug class (the 281 -> 0 parse-error
 cascade).
 """
 
-from fairlib.core.history import sanitize_history
 from fairlib.core.message import Message
+from fairlib.modules.memory.summarization import _sanitize_history as sanitize_history
 
 
 def _msg(role, content):
@@ -138,7 +139,7 @@ class TestNonObservationSystemMessagesPreserved:
         assert sanitize_history(messages) == messages
 
     def test_observation_without_trailing_space_is_not_an_observation(self):
-        # OBSERVATION_PREFIX is the literal "Observation: " including the
+        # _OBSERVATION_PREFIX is the literal "Observation: " including the
         # trailing space - the exact string SimpleAgent writes. A system
         # message starting "Observation:" with no space is not a framework
         # observation, so it is not subject to the pairing check and is

@@ -34,9 +34,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ToolCallPostEvent`, `LoopGuardTrippedEvent`.
 - Loop guards: `SimpleAgent(repeat_signature_threshold=3, consecutive_error_threshold=3)`
   - detection-only, emit `LoopGuardTrippedEvent`, `0` disables.
-- `sanitize_history(messages)` in `fairlib.core.history` - drops orphaned
-  `Observation:` system messages. Applied in `SummarizingMemory.get_history()` /
-  `aget_history()`.
+- History sanitation in `SummarizingMemory` - orphaned `Observation:` system
+  messages are dropped on every history-returning path of `get_history()` /
+  `aget_history()` (internal helper, not public API).
 - `SummarizingMemory(events=...)` kwarg - routes `MemorySummarizedEvent` to the bus.
 - `GuardType`, `SummarizationReason` string enums (exported top-level).
 
@@ -51,7 +51,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- `sanitize_history` now also runs on the all-pinned return path of
+- History sanitation now also runs on the all-pinned return path of
   `SummarizingMemory.aget_history()`.
 - `ToolCallPreEvent` / `ToolCallPostEvent` tool input is a defensive deep copy.
 - `PlannerParseErrorEvent.will_retry` reports `False` on the final step.

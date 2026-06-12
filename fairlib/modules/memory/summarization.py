@@ -20,7 +20,6 @@ from typing import List, Optional
 
 from fairlib.core.errors import AdapterError
 from fairlib.core.events import MemorySummarizedEvent, SummarizationReason
-from fairlib.core.history import sanitize_history
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractMemory
@@ -30,6 +29,50 @@ _logger = logging.getLogger(__name__)
 
 # TODO:: persist to a config file. Downstream users should be able to tune
 _PINNING_WARNING_FRACTION = 0.8
+
+# The exact prefix fairlib writes when it builds an observation message
+# in SimpleAgent._arun_loop: the literal "Observation: " with its
+# trailing space (content is f"Observation: {observation_str}").
+# Sanitation matches the same prefix including the space so a system
+# message such as "Observation:nospace" is not misidentified as a
+# framework observation - the framework owns the marker.
+_OBSERVATION_PREFIX = "Observation: "
+
+
+def _sanitize_history(messages: List[Message]) -> List[Message]:
+    """Return a sanitized copy of messages with orphaned observations dropped.
+
+    Belt-and-suspenders companion to AbstractPlanner.format_turn_for_memory.
+    The planner contract (v0.3.1) guarantees that what a concrete planner
+    writes to memory round-trips through its own parser - but partial-commit
+    code paths during exception propagation, manually constructed histories,
+    and resume flows from a persisted checkpoint can all yield message
+    sequences that violate the action / observation pairing invariant.
+
+    An 'Observation:' system message is orphaned when it does not
+    immediately follow an assistant message (the planner's tool-call
+    turn). Orphans are removed; the rest of the sequence is preserved
+    in order, unchanged. This closes the orphaned-observation bug class
+    (the 281 -> 0 parse-error cascade seen in the tutor's
+    adversarial-persona regime).
+
+    Pure function - does not mutate the input list and does not share
+    its result with the input. Safe to call on any List[Message],
+    including empty lists.
+    """
+    cleaned: List[Message] = []
+    for msg in messages:
+        is_observation = (
+            msg.role == "system"
+            and msg.content.startswith(_OBSERVATION_PREFIX)
+        )
+        if is_observation and (not cleaned or cleaned[-1].role != "assistant"):
+            # Orphaned observation - no preceding assistant tool-call
+            # message. Dropping it prevents the next planner from
+            # parsing a malformed history shape.
+            continue
+        cleaned.append(msg)
+    return cleaned
 
 
 class SummarizingMemory(AbstractMemory):
@@ -120,14 +163,14 @@ class SummarizingMemory(AbstractMemory):
         Message.importance="pinned". Sync callers are warned and should migrate
         to the async path.
 
-        Return value is passed through sanitize_history so orphaned
+        Return value is passed through _sanitize_history so orphaned
         observation messages are dropped before the caller sees them. The
         underlying self.history is not mutated.
         """
         # This is a simplified, blocking version. The async version is preferred.
         # A real-world sync implementation might use `asyncio.run(self.aget_history())`.
         if len(self.history) <= self.max_history_length:
-            return sanitize_history(self.history)
+            return _sanitize_history(self.history)
         # The async version contains the full, correct logic. The sync
         # path returns a fixed placeholder layout and does not honor
         # pinning; consumers needing pinning support must call aget_history.
@@ -140,7 +183,7 @@ class SummarizingMemory(AbstractMemory):
         placeholder_layout = (
             self.history[:1] + [Message(role="system", content="...summary...")] + tail
         )
-        return sanitize_history(placeholder_layout)
+        return _sanitize_history(placeholder_layout)
 
     async def aget_history(self) -> List[Message]:
         """
@@ -156,13 +199,13 @@ class SummarizingMemory(AbstractMemory):
         history (no compression that round) and fires the event with a
         placeholder summary message and reason="adapter_failure_fallback".
 
-        Every return value is passed through sanitize_history so orphaned
+        Every return value is passed through _sanitize_history so orphaned
         observation messages are removed before the caller (typically the
         agent's next planner step) sees the history. self.history itself
         is left unsanitized; the sanitation is the read-side view.
         """
         if len(self.history) <= self.max_history_length:
-            return sanitize_history(self.history)
+            return _sanitize_history(self.history)
 
         # Layout: [first] + middle + [last_n]. The summarization slice is the
         # subset of middle whose messages are NOT pinned. Pinned messages in
@@ -181,11 +224,11 @@ class SummarizingMemory(AbstractMemory):
         if not summarizable:
             # All messages in the summarizable slice are pinned. No
             # summarization occurs (and no event fires), but the return
-            # still goes through sanitize_history like every other path
+            # still goes through _sanitize_history like every other path
             # out of this method - an orphaned observation in a fully
             # pinned history must not reach the planner just because no
             # compression happened this round.
-            return sanitize_history(self.history)
+            return _sanitize_history(self.history)
 
         # Format the summarizable slice for the LLM.
         summarization_content = "\n".join(
@@ -229,7 +272,7 @@ class SummarizingMemory(AbstractMemory):
                 summary=placeholder,
                 reason=SummarizationReason.ADAPTER_FAILURE_FALLBACK,
             )
-            return sanitize_history(self.history)
+            return _sanitize_history(self.history)
 
         # Wrap the summary content with the existing format markers.
         summary_message.content = (
@@ -257,7 +300,7 @@ class SummarizingMemory(AbstractMemory):
             reason=SummarizationReason.MAX_HISTORY_LENGTH_EXCEEDED,
         )
 
-        return sanitize_history(self.history)
+        return _sanitize_history(self.history)
 
     def _emit_summarized_event(
         self,
