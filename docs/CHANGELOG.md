@@ -7,6 +7,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.5] - 2026-06-15
+
+Repository hygiene and interface-conformance pass, driven by the chassis analyzer. Breaking
+changes are batched here with migration notes; all known consumers migrate in the same window.
+
+### Removed (breaking)
+
+- Deleted app-specific utilities that did not belong in the framework: `utils/WolframGPT.py`,
+  `utils/chart_utils.py`, `utils/nuextract.py`, `utils/speech_util.py`, and the Streamlit demos.
+  Migration: these were never part of the supported public API; copy them into your own app if needed.
+
+### Changed (breaking)
+
+- Vector stores now honour a single `AbstractVectorStore` contract: `add_documents(List[Document])`
+  and `similarity_search(...) -> List[Document]`. `InMemoryVectorStore` and `ChromaDBVectorStore`
+  previously took and returned `str`. Migration: pass `Document` objects, or use
+  `LongTermMemory.add_document`, which accepts plain text and wraps it for you.
+- `InMemoryVectorStore` and `ChromaDBVectorStore` now live in their own modules
+  (`memory/vector_inmemory.py`, `memory/vector_chroma.py`). Import them from `fairlib` as before;
+  the top-level public API is unchanged.
+- `AbstractChatModel.stream()` / `astream()` now return `Iterator[Message]` / `AsyncIterator[Message]`
+  (were `Generator` / `AsyncGenerator`); all adapters aligned.
+- `KnowledgeBaseQueryTool` now accepts any `AbstractRetriever` (was the concrete `SimpleRetriever`).
+
+### Added
+
+- `ConfigurationError` and `DocumentProcessingError` typed errors in `core/errors.py`, exported
+  from the top-level `fairlib` API.
+- `FaissVectorStore` is now exported from the top-level `fairlib` public API.
+
+### Fixed
+
+- Replaced every broad `raise ValueError` / `raise Exception` in framework code with a typed
+  `FairlibError` subclass.
+- Removed all TODO-style markers and dead/unused imports from the framework; deduplicated demos.
+
 ## [0.3.4] - 2026-06-11
 
 ### Removed (breaking)
