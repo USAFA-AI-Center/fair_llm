@@ -3,7 +3,6 @@
 from fairlib.core.prompts import (
     PromptBuilder, 
     RoleDefinition, 
-    ToolInstruction, 
     FormatInstruction, 
     Example,
     DateContextMixin

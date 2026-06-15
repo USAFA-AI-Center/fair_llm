@@ -3,7 +3,8 @@ import types
 import builtins
 import pytest
 
-import fairlib.modules.memory.vector_store as vs_mod
+from fairlib.modules.memory.vector_chroma import ChromaDBVectorStore
+from fairlib.modules.memory.vector_inmemory import InMemoryVectorStore
 
 
 class _FakeEmbedder:
@@ -44,7 +45,7 @@ class _FakeClient:
 
 
 def test_inmemory_add_and_similarity_basic():
-    store = vs_mod.InMemoryVectorStore()
+    store = InMemoryVectorStore()
     docs = ["A", "B", "C", "D"]
     store.add_documents(docs)
 
@@ -63,12 +64,12 @@ def test_inmemory_add_and_similarity_basic():
 
 
 def test_inmemory_similarity_empty_store():
-    store = vs_mod.InMemoryVectorStore()
+    store = InMemoryVectorStore()
     assert store.similarity_search("anything", k=3) == []
 
 
 def test_inmemory_similarity_k_zero():
-    store = vs_mod.InMemoryVectorStore()
+    store = InMemoryVectorStore()
     store.add_documents(["X", "Y"])
     assert store.similarity_search("ignored", k=0) == []
 
@@ -86,7 +87,7 @@ def test_chromadb_import_error(monkeypatch):
 
     monkeypatch.setattr(builtins, "__import__", _fake_import)
     with pytest.raises(ImportError):
-        vs_mod.ChromaDBVectorStore(embedder=_FakeEmbedder(), client=_FakeClient())
+        ChromaDBVectorStore(embedder=_FakeEmbedder(), client=_FakeClient())
 
 
 def _install_fake_chromadb(monkeypatch):
@@ -103,7 +104,7 @@ def test_chromadb_add_documents_auto_metadata_and_embeddings(monkeypatch):
 
     embedder = _FakeEmbedder()
     client = _FakeClient()
-    store = vs_mod.ChromaDBVectorStore(embedder=embedder, client=client, collection_name="col")
+    store = ChromaDBVectorStore(embedder=embedder, client=client, collection_name="col")
 
     docs = ["alpha", "beta", "gamma"]
     store.add_documents(docs)
@@ -126,7 +127,7 @@ def test_chromadb_add_documents_noop_on_empty(monkeypatch):
 
     embedder = _FakeEmbedder()
     client = _FakeClient()
-    store = vs_mod.ChromaDBVectorStore(embedder=embedder, client=client)
+    store = ChromaDBVectorStore(embedder=embedder, client=client)
 
     # Should not call collection.add at all
     store.add_documents([])
@@ -140,7 +141,7 @@ def test_chromadb_similarity_search_basic(monkeypatch):
 
     embedder = _FakeEmbedder()
     client = _FakeClient()
-    store = vs_mod.ChromaDBVectorStore(embedder=embedder, client=client, collection_name="c1")
+    store = ChromaDBVectorStore(embedder=embedder, client=client, collection_name="c1")
 
     out = store.similarity_search("search", k=4)
     assert out == ["D0", "D1", "D2", "D3"]
@@ -156,7 +157,7 @@ def test_chromadb_similarity_search_basic(monkeypatch):
 def test_chromadb_similarity_search_empty_query(monkeypatch):
     _install_fake_chromadb(monkeypatch)
 
-    store = vs_mod.ChromaDBVectorStore(embedder=_FakeEmbedder(), client=_FakeClient())
+    store = ChromaDBVectorStore(embedder=_FakeEmbedder(), client=_FakeClient())
     assert store.similarity_search("", k=5) == []  # early-return branch
 
 
@@ -173,5 +174,5 @@ def test_chromadb_similarity_search_handles_empty_results(monkeypatch):
             self.collections[name] = _EmptyResultCollection()
             return self.collections[name]
 
-    store = vs_mod.ChromaDBVectorStore(embedder=_FakeEmbedder(), client=_ClientWithEmpty())
+    store = ChromaDBVectorStore(embedder=_FakeEmbedder(), client=_ClientWithEmpty())
     assert store.similarity_search("anything", k=3) == []

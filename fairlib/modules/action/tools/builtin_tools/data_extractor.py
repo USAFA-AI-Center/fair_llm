@@ -2,12 +2,12 @@ import json
 import logging
 import re
 import requests
-from typing import List, Dict, Any, Optional, Union, Tuple
-from pydantic import BaseModel, Field, ValidationError
+from typing import List, Dict, Any, Optional, Tuple
+from pydantic import BaseModel, Field
 from bs4 import BeautifulSoup
 import pandas as pd
 from io import StringIO, BytesIO
-from urllib.parse import urlparse, urljoin, parse_qs, urlencode
+from urllib.parse import urlparse, urljoin
 from datetime import datetime
 import PyPDF2
 from urllib.parse import urlunparse

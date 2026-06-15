@@ -2,7 +2,6 @@
 
 import logging
 from typing import List, Union, Optional, Dict, Any
-from abc import ABC, abstractmethod
 from fairlib.core.message import Message
 from fairlib.core.interfaces.memory import AbstractMemory, AbstractVectorStore
 

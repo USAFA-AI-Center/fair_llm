@@ -1,7 +1,7 @@
 # action/tools/base.py
 
 from abc import ABC, abstractmethod
-from typing import Any, Dict, List, Optional
+from typing import Dict, Optional
 
 """
 This module defines the abstract base classes for Tools and Tool Registries.

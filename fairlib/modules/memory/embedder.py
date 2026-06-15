@@ -8,7 +8,6 @@ This file includes a `DummyEmbedder` for testing and a functional
 `SentenceTransformerEmbedder` for production use.
 """
 
-import asyncio
 from typing import List
 from fairlib.core.interfaces.embedder import AbstractEmbedder
 

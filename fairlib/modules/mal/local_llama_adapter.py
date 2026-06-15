@@ -11,7 +11,7 @@ You can install it with: `pip install httpx`
 """
 import asyncio
 import json
-from typing import List, Dict, Any, Generator, AsyncGenerator, Optional
+from typing import List, Dict, Any, Generator, AsyncGenerator
 
 from fairlib.core.errors import AdapterError
 from fairlib.core.interfaces.llm import AbstractChatModel

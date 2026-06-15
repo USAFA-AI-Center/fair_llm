@@ -7,15 +7,14 @@ Retrieval-Augmented Generation (RAG) queries against a pre-built knowledge
 base (vector store).
 
 KnowledgeBaseQueryTool takes a natural language query (for example, a claim
-from a student's essay) and uses a SimpleRetriever instance to find the most
-semantically similar text chunks from the course materials. It then formats
-these findings into a clear Observation for the calling agent to use in its
-reasoning process.
+from a student's essay) and uses a retriever to find the most semantically
+similar text chunks from the course materials. It then formats these findings
+into a clear Observation for the calling agent to use in its reasoning process.
 
 This tool is the key component that enables the FactChecker agent.
 """
 import logging
-from fairlib import AbstractTool, SimpleRetriever
+from fairlib import AbstractRetriever, AbstractTool
 from fairlib.core.types import Document
 
 # Configure a logger for this specific module
@@ -31,13 +30,13 @@ class KnowledgeBaseQueryTool(AbstractTool):
     # The description helps the agent's planner understand when to use this tool.
     description = "Queries course materials to verify claims or find information relevant to a topic."
     
-    def __init__(self, retriever: SimpleRetriever, top_k: int = 2):
+    def __init__(self, retriever: AbstractRetriever, top_k: int = 2):
         """
         Initializes the tool with a retriever instance. The retriever is the
         component that directly communicates with the vector store.
-        
+
         Args:
-            retriever: An initialized SimpleRetriever object.
+            retriever: Any object implementing the AbstractRetriever interface.
 
             top_k: The number of results from the vector store to return.
         """

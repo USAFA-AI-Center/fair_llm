@@ -6,12 +6,11 @@ import os
 import io
 import zipfile
 import re
-from typing import List, Dict, Any, Optional, Tuple, Callable
+from typing import List, Dict, Any, Optional, Callable
 from PIL import Image
 import traceback
 import logging
 import base64
-from pathlib import Path
 
 try:
     import pdfplumber
@@ -26,7 +25,6 @@ import docx
 from pptx import Presentation
 from pptx.enum.shapes import MSO_SHAPE_TYPE
 import pandas as pd
-import openpyxl
 
 from fairlib.core.errors import DocumentProcessingError
 from fairlib.core.types import Document
@@ -474,7 +472,6 @@ class DocumentProcessor:
         """
         Load all supported files from a folder and return a flat list of Documents.
         """
-        import time
 
         folder_path = folder_path or self.files_directory
         logger.info(f"Loading documents from folder: {folder_path}")

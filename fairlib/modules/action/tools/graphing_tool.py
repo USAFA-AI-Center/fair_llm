@@ -1,14 +1,11 @@
 import json
 import logging
-import os
 import base64
 from typing import Dict, Any, List, Optional, Tuple
 from datetime import datetime
 from pathlib import Path
 import matplotlib
 matplotlib.use('Agg')  # Use non-interactive backend
-import matplotlib.pyplot as plt
-import numpy as np
 import pandas as pd
 from PIL import Image
 import io

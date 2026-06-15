@@ -16,7 +16,7 @@ Features:
 
 import asyncio
 import requests
-from typing import List, Dict, Any, Iterator, AsyncIterator, Optional
+from typing import List, Dict, Any, Iterator, AsyncIterator
 
 from fairlib.core.errors import AdapterError
 from fairlib.core.interfaces.llm import AbstractChatModel

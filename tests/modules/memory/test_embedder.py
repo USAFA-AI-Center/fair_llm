@@ -105,7 +105,7 @@ async def test_sentence_transformer_embedder_async(monkeypatch):
 
 
 def test_retrieve_with_inmemory_vector_store():
-    from fairlib.modules.memory.vector_store import InMemoryVectorStore
+    from fairlib.modules.memory.vector_inmemory import InMemoryVectorStore
     vs = InMemoryVectorStore()
     # Add some docs; InMemoryVectorStore ignores query and returns first k docs
     vs.add_documents(["D0", "D1", "D2", "D3"])

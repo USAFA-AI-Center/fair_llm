@@ -25,7 +25,7 @@ import json
 import logging
 from typing import List, Optional, Dict
 
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import ValidationError
 
 # Framework imports
 from fairlib.core.errors import ConfigurationError
@@ -33,7 +33,6 @@ from fairlib.core.types import Document, FinalGrade, GradingCriterion
 from fairlib.utils.document_processor import DocumentProcessor
 
 from fairlib import (
-    settings,
     SimpleAgent,
     ReActPlanner,
     ToolRegistry,
@@ -41,7 +40,6 @@ from fairlib import (
     SentenceTransformerEmbedder,
     ChromaDBVectorStore,
     LongTermMemory,
-    SimpleRetriever,
     WorkingMemory,
 )
 
@@ -65,7 +63,7 @@ def setup_knowledge_base(materials_path: str) -> Optional[LongTermMemory]:
     """
     Creates and populates a RAG knowledge base from course materials.
     This enables agents to perform fact-checking against course-specific context.
-    This method uses the ChromaDB vector store defined in vector_store.py
+    This method uses the ChromaDBVectorStore backend.
     """
     if not _CHROMA_AVAILABLE or chromadb is None:
         logger.error("Cannot set up knowledge base because `chromadb` is not installed.")
@@ -530,7 +528,6 @@ async def run_consistent_grading(
     Returns:
         FinalGrade: Aggregated grade
     """
-    import asyncio
     
     # Set deterministic seed for reproducibility
     set_global_seed(42)
