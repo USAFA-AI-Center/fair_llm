@@ -7,6 +7,7 @@ Allows using local tools and MCP tools together seamlessly.
 from typing import Dict, List, Optional
 
 from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry
+from fairlib.core.errors import ConfigurationError
 
 
 class CompositeToolRegistry(AbstractToolRegistry):
@@ -83,10 +84,10 @@ class CompositeToolRegistry(AbstractToolRegistry):
             tool: Tool to register.
 
         Raises:
-            ValueError: If no registries are configured.
+            ConfigurationError: If no registries are configured.
         """
         if not self._registries:
-            raise ValueError("No registries configured. Add at least one registry first.")
+            raise ConfigurationError("No registries configured. Add at least one registry first.")
         self._registries[0].register_tool(tool)
 
     def get_tool(self, name: str) -> Optional[AbstractTool]:

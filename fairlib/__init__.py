@@ -54,6 +54,8 @@ from fairlib.core.errors import (
     ValidatorRejectedError,
     ValidatorError,
     EventBusError,
+    ConfigurationError,
+    DocumentProcessingError,
 )
 from fairlib.core.events import (
     AgentStepEvent,
@@ -118,8 +120,9 @@ _LAZY_LOAD_MAP = {
     "WorkingMemory": "fairlib.modules.memory.base",
     "LongTermMemory": "fairlib.modules.memory.base",
     "SummarizingMemory": "fairlib.modules.memory.summarization",
-    "ChromaDBVectorStore": "fairlib.modules.memory.vector_store",
-    "InMemoryVectorStore": "fairlib.modules.memory.vector_store",
+    "ChromaDBVectorStore": "fairlib.modules.memory.vector_chroma",
+    "InMemoryVectorStore": "fairlib.modules.memory.vector_inmemory",
+    "FaissVectorStore": "fairlib.modules.memory.vector_faiss",
     "SentenceTransformerEmbedder": "fairlib.modules.memory.embedder",
     "DummyEmbedder": "fairlib.modules.memory.embedder",
     "SimpleRetriever": "fairlib.modules.memory.retriever",
@@ -189,6 +192,8 @@ __all__ = [
     "ValidatorRejectedError",
     "ValidatorError",
     "EventBusError",
+    "ConfigurationError",
+    "DocumentProcessingError",
     "AgentStepEvent",
     "FairlibEvent",
     "GuardType",
@@ -248,6 +253,7 @@ __all__ = [
     "SummarizingMemory",
     "ChromaDBVectorStore",
     "InMemoryVectorStore",
+    "FaissVectorStore",
     "SentenceTransformerEmbedder",
     "DummyEmbedder",
     "SimpleRetriever",
@@ -339,7 +345,9 @@ if TYPE_CHECKING:
     from fairlib.modules.memory.summarization import SummarizingMemory
     from fairlib.modules.memory.embedder import DummyEmbedder, SentenceTransformerEmbedder
     from fairlib.modules.memory.retriever import SimpleRetriever
-    from fairlib.modules.memory.vector_store import ChromaDBVectorStore, InMemoryVectorStore
+    from fairlib.modules.memory.vector_chroma import ChromaDBVectorStore
+    from fairlib.modules.memory.vector_faiss import FaissVectorStore
+    from fairlib.modules.memory.vector_inmemory import InMemoryVectorStore
     
     # Model Adapters (MAL)
     from fairlib.modules.mal.anthropic_adapter import AnthropicAdapter

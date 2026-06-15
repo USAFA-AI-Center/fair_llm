@@ -1,6 +1,5 @@
 import abc
-from typing import Optional, List, Dict
-from collections import defaultdict
+from typing import Optional
 from fairlib.core.message import Message  # Assuming Message is a defined type
 
 class AbstractCommunicator(abc.ABC):

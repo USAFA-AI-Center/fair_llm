@@ -15,6 +15,7 @@ from unittest.mock import MagicMock, AsyncMock, patch
 # AsyncAnthropic won't exist as module-level names to patch against.
 pytest.importorskip("anthropic", reason="anthropic SDK not installed")
 
+from fairlib.core.errors import AdapterError
 from fairlib.core.message import Message
 
 
@@ -58,7 +59,7 @@ class TestConstructor:
              patch("fairlib.modules.mal.anthropic_adapter.AsyncAnthropic"), \
              patch.dict("os.environ", {}, clear=True):
             from fairlib.modules.mal.anthropic_adapter import AnthropicAdapter
-            with pytest.raises(ValueError, match="API key"):
+            with pytest.raises(AdapterError, match="API key"):
                 AnthropicAdapter(api_key=None)
 
     def test_api_key_from_env(self):

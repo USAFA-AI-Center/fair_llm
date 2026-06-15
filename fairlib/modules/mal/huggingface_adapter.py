@@ -1,7 +1,5 @@
 # fairlib.modules.mal/huggingface_adapter.py
 
-# TODO:: look into multi-GPU inference (v5 functionality)
-
 """
 huggingface_adapter.py
 

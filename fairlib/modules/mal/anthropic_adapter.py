@@ -43,8 +43,8 @@ class AnthropicAdapter(AbstractChatModel):
 
         Raises:
             ImportError: If the 'anthropic' library is not installed.
-            ValueError: If the API key is not provided either directly or as
-                        an environment variable.
+            AdapterError: If the API key is not provided either directly or as
+                          an environment variable.
         """
         if not ANTHROPIC_INSTALLED:
             raise ImportError(
@@ -54,7 +54,7 @@ class AnthropicAdapter(AbstractChatModel):
 
         resolved_api_key = api_key or os.getenv("ANTHROPIC_API_KEY")
         if not resolved_api_key:
-            raise ValueError("Anthropic API key not found. Please provide it directly or set the ANTHROPIC_API_KEY environment variable.")
+            raise AdapterError("Anthropic API key not found. Please provide it directly or set the ANTHROPIC_API_KEY environment variable.", provider="anthropic")
 
         # Initialize both clients for sync and async methods
         self.sync_client = Anthropic(api_key=resolved_api_key)

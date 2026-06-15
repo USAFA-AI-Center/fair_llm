@@ -16,7 +16,7 @@ Features:
 
 import asyncio
 import requests
-from typing import List, Dict, Any, Iterator, AsyncIterator, Optional
+from typing import List, Dict, Any, Iterator, AsyncIterator
 
 from fairlib.core.errors import AdapterError
 from fairlib.core.interfaces.llm import AbstractChatModel
@@ -85,7 +85,7 @@ class LoadBalancerAdapter(AbstractChatModel):
         Check that the requested model is in the supported models list.
         
         Raises:
-            ValueError: If the model is not supported
+            AdapterError: If the model is not supported
             ConnectionError: If unable to connect to the load manager
         """
         try:
@@ -99,9 +99,10 @@ class LoadBalancerAdapter(AbstractChatModel):
             supported_models = data.get("supported_models", [])
             
             if self.model not in supported_models:
-                raise ValueError(
+                raise AdapterError(
                     f"Model '{self.model}' is not in the supported models list. "
-                    f"Available models: {supported_models}"
+                    f"Available models: {supported_models}",
+                    provider="load_balancer",
                 )
             
             if self.verbose:

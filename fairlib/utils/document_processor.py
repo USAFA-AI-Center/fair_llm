@@ -6,12 +6,11 @@ import os
 import io
 import zipfile
 import re
-from typing import List, Dict, Any, Optional, Tuple, Callable
+from typing import List, Dict, Any, Optional, Callable
 from PIL import Image
 import traceback
 import logging
 import base64
-from pathlib import Path
 
 try:
     import pdfplumber
@@ -26,8 +25,8 @@ import docx
 from pptx import Presentation
 from pptx.enum.shapes import MSO_SHAPE_TYPE
 import pandas as pd
-import openpyxl
 
+from fairlib.core.errors import DocumentProcessingError
 from fairlib.core.types import Document
 
 logger = logging.getLogger(__name__)
@@ -129,12 +128,12 @@ class DocumentProcessor:
                 content = base64.b64decode(content)
             except Exception as e:
                 logger.error(f"Failed to decode base64 content: {e}")
-                raise ValueError(f"Invalid base64 content: {e}")
+                raise DocumentProcessingError(f"Invalid base64 content: {e}")
         elif isinstance(content, bytes):
             # Already bytes
             pass
         else:
-            raise ValueError(f"Unsupported file content type: {type(content)}")
+            raise DocumentProcessingError(f"Unsupported file content type: {type(content)}")
         
         # Create subdirectories if needed
         os.makedirs(os.path.dirname(file_path), exist_ok=True)
@@ -473,7 +472,6 @@ class DocumentProcessor:
         """
         Load all supported files from a folder and return a flat list of Documents.
         """
-        import time
 
         folder_path = folder_path or self.files_directory
         logger.info(f"Loading documents from folder: {folder_path}")

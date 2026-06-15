@@ -7,7 +7,7 @@ sub-components are interchangeable and support both sync and async operations.
 
 import abc
 import asyncio
-from typing import List, Dict, Any, Optional
+from typing import List
 from ..message import Message
 from ..types import Document
 

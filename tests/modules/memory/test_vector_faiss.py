@@ -7,6 +7,7 @@ import pytest
 import importlib, sys, types
 
 import fairlib.modules.memory.vector_faiss as vf_mod
+from fairlib.core.errors import ConfigurationError
 
 class _Doc:
     def __init__(self, page_content, metadata=None):
@@ -212,7 +213,7 @@ def test_dimension_mismatch_raises(tmp_path, monkeypatch):
         def __init__(self): super().__init__(dim=4)
     store.embedder = _Embedder4()
 
-    with pytest.raises(ValueError):
+    with pytest.raises(ConfigurationError):
         store.add_documents([_Doc("bbbb")])
 
 

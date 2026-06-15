@@ -26,6 +26,7 @@ from typing import Dict, Any
 
 logger = logging.getLogger(__name__)
 
+from fairlib.core.errors import ConfigurationError
 from fairlib import (
     PromptBuilder,
     BaseAgent,
@@ -38,7 +39,6 @@ def _get_tool_registry() -> Dict[str, type]:
     Returns a mapping of tool class names to their classes.
     """
     from fairlib.modules.action.tools.builtin_tools.safe_calculator import SafeCalculatorTool
-    # TODO:: Design choice, is it correct principle to export all of our tools here??
     # from fairlib.modules.action.tools.builtin_tools.web_search import WebSearchTool
     
     return {
@@ -168,7 +168,6 @@ def extract_config(agent: 'BaseAgent') -> Dict[str, Any]:
         "model_name": getattr(llm, 'model_name', getattr(llm, 'model', 'unknown')),
         "adapter_kwargs": {}
     }
-    # TODO:: May need to extract more fields here
     if hasattr(llm, 'temperature'):
         model["adapter_kwargs"]["temperature"] = llm.temperature
     if hasattr(llm, 'max_tokens'):
@@ -195,7 +194,6 @@ def extract_config(agent: 'BaseAgent') -> Dict[str, Any]:
     }
     
     # Build config
-    # TODO:: persist this version value somewhere else
     config = {
         "version": "1.0",
         "type": "agent",
@@ -335,7 +333,7 @@ def load_prompts_into_agent(path: str, agent: 'BaseAgent'):
         apply_prompts(prompts, agent.planner.prompt_builder)
         logger.info(f"Loaded prompts into agent from {path}")
     else:
-        raise ValueError("Agent does not have a planner with prompt_builder")
+        raise ConfigurationError("Agent does not have a planner with prompt_builder")
 
 
 def extract_multi_agent_config(runner: 'HierarchicalAgentRunner') -> Dict[str, Any]:
@@ -401,7 +399,7 @@ def load_multi_agent(path: str, llm: 'AbstractChatModel') -> 'HierarchicalAgentR
     config = load_agent_config(path)
     
     if config.get("type") != "multi_agent":
-        raise ValueError(f"Expected multi_agent config, got: {config.get('type')}")
+        raise ConfigurationError(f"Expected multi_agent config, got: {config.get('type')}")
     
     # --- Build Workers ---
     workers = {}
@@ -468,7 +466,7 @@ def load_agent_from_config_dict(config: Dict[str, Any], llm: 'AbstractChatModel'
         if tool_name in tool_classes:
             tool_registry.register_tool(tool_classes[tool_name]())
     
-    # Build planner — respect the saved planner_type
+    # Build planner - respect the saved planner_type
     planner_type = agent_spec.get("planner_type", "SimpleReActPlanner")
     if planner_type == "ReActPlanner":
         from fairlib import ReActPlanner

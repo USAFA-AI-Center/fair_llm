@@ -1,11 +1,8 @@
 # rag_prompts.py
 
-# TODO:: test these prompting techniques over different models. Working for gpt-4, but may not work for other models
-
 from fairlib.core.prompts import (
     PromptBuilder, 
     RoleDefinition, 
-    ToolInstruction, 
     FormatInstruction, 
     Example,
     DateContextMixin

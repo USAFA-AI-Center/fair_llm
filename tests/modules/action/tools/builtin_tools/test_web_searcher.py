@@ -3,6 +3,7 @@ import json
 import pytest
 
 import fairlib.modules.action.tools.builtin_tools.web_searcher as ws
+from fairlib.core.errors import ConfigurationError, ToolInvocationError
 
 
 class _FakeResponse:
@@ -109,7 +110,7 @@ def test_google_pse_search_success(monkeypatch):
 def test_google_pse_rate_limit(monkeypatch):
     prov = ws.GooglePSEProvider("KEY", "CX")
     monkeypatch.setattr(prov.session, "get", lambda *a, **k: _FakeResponse(429, {"error": {"message": "rate limit"}}))
-    with pytest.raises(Exception) as exc:
+    with pytest.raises(ToolInvocationError) as exc:
         prov.search("q")
     assert "rate limit" in str(exc.value).lower()
 
@@ -118,7 +119,7 @@ def test_google_pse_non_200_error(monkeypatch):
     prov = ws.GooglePSEProvider("KEY", "CX")
     payload = {"error": {"message": "bad request"}}
     monkeypatch.setattr(prov.session, "get", lambda *a, **k: _FakeResponse(400, payload))
-    with pytest.raises(Exception) as exc:
+    with pytest.raises(ToolInvocationError) as exc:
         prov.search("q")
     assert "bad request" in str(exc.value)
 
@@ -139,13 +140,13 @@ def test_google_pse_timeout_and_network(monkeypatch):
 
     # timeout
     monkeypatch.setattr(prov.session, "get", raise_timeout)
-    with pytest.raises(Exception) as exc1:
+    with pytest.raises(ToolInvocationError) as exc1:
         prov.search("q")
     assert "timed out" in str(exc1.value).lower()
 
     # network error
     monkeypatch.setattr(prov.session, "get", raise_network)
-    with pytest.raises(Exception) as exc2:
+    with pytest.raises(ToolInvocationError) as exc2:
         prov.search("q")
     assert "network error" in str(exc2.value).lower()
 
@@ -192,7 +193,7 @@ def test_initialize_providers_ok_and_missing(monkeypatch):
     tool = ws.WebSearcherTool(cfg)
     assert tool.providers and tool.providers[0].name == "Google PSE"
 
-    with pytest.raises(ValueError):
+    with pytest.raises(ConfigurationError):
         ws.WebSearcherTool({})
 
 

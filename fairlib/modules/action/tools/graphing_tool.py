@@ -1,14 +1,11 @@
 import json
 import logging
-import os
 import base64
 from typing import Dict, Any, List, Optional, Tuple
 from datetime import datetime
 from pathlib import Path
 import matplotlib
 matplotlib.use('Agg')  # Use non-interactive backend
-import matplotlib.pyplot as plt
-import numpy as np
 import pandas as pd
 from PIL import Image
 import io
@@ -16,6 +13,7 @@ import io
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.interfaces.llm import AbstractChatModel
+from fairlib.core.errors import ToolInvocationError
 
 logger = logging.getLogger(__name__)
 
@@ -155,7 +153,7 @@ class GraphingTool(AbstractTool):
                     'rows': extracted['rows']
                 }
             else:
-                raise ValueError("No data provided for plotting")
+                raise ToolInvocationError("No data provided for plotting", tool_name=self.name)
         else:
             # Check if data is in a non-standard format and convert it
             data_content = data['data']
@@ -200,10 +198,11 @@ class GraphingTool(AbstractTool):
                 'rows': [[x, y] for x, y in zip(data_content['x'], data_content['y'])]
             }
 
-        raise ValueError(
+        raise ToolInvocationError(
             f"Unable to convert data format. Expected format: "
             f"{{'columns': ['col1', 'col2'], 'rows': [[val1, val2], ...]}}. "
-            f"Got type={type(data_content).__name__}, keys={getattr(data_content, 'keys', lambda: [])()}"
+            f"Got type={type(data_content).__name__}, keys={getattr(data_content, 'keys', lambda: [])()}",
+            tool_name=self.name,
         )
 
     
@@ -213,7 +212,7 @@ class GraphingTool(AbstractTool):
         rows = data.get('rows', [])
         
         if not columns or not rows:
-            raise ValueError("Empty data provided")
+            raise ToolInvocationError("Empty data provided", tool_name=self.name)
         
         # Convert to DataFrame for easier analysis
         df = pd.DataFrame(rows, columns=columns)

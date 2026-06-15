@@ -56,7 +56,7 @@ from fairlib.core.interfaces.executor import AbstractToolExecutor
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.interfaces.planner import AbstractPlanner
-from fairlib.core.message import Action, FinalAnswer, Message, Thought
+from fairlib.core.message import FinalAnswer, Message
 from fairlib.core.prompts import AgentCapability
 
 logger = logging.getLogger(__name__)

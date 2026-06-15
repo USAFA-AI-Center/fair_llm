@@ -53,7 +53,7 @@ class TestConstructor:
              patch("fairlib.modules.mal.openai_adapter.AsyncOpenAI"), \
              patch.dict("os.environ", {}, clear=True):
             from fairlib.modules.mal.openai_adapter import OpenAIAdapter
-            with pytest.raises(ValueError, match="API key"):
+            with pytest.raises(AdapterError, match="API key"):
                 OpenAIAdapter(api_key=None)
 
     def test_api_key_from_env(self):

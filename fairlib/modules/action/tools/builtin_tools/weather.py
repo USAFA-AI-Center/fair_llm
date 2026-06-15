@@ -3,7 +3,6 @@
 This module provides a built-in, simulated tool for fetching weather information.
 """
 import re
-from typing import Any
 
 # The AbstractTool class defines the required interface for all tools.
 from fairlib.core.interfaces.tools import AbstractTool

@@ -46,10 +46,10 @@ def test_WorkingMemory():
 class MockVectorStore(AbstractVectorStore):
     def __init__(self):
         self.documents = []
-    def similarity_search(self,query, k):
+    def similarity_search(self, query, k=5):
         return self.documents[0:k]
-    def add_documents(self, content, metadata):
-        self.documents.extend(content)
+    def add_documents(self, documents):
+        self.documents.extend(documents)
 
 
 def test_LongTermMemory(mock_components):

@@ -10,6 +10,7 @@ import logging
 from fairlib.core.prompts import DateContextMixin
 
 from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.errors import ConfigurationError, ToolInvocationError
 
 # Configure logging
 logger = logging.getLogger(__name__)
@@ -68,16 +69,16 @@ class GooglePSEProvider(SearchProvider):
             if response.status_code == 200:
                 return self._parse_results(response.json(), query)
             elif response.status_code == 429:
-                raise Exception("Google PSE rate limit exceeded")
+                raise ToolInvocationError("Google PSE rate limit exceeded", tool_name="web_searcher")
             else:
                 error_data = response.json()
                 error_msg = error_data.get('error', {}).get('message', 'Unknown error')
-                raise Exception(f"Google PSE search failed: {error_msg}")
-                
+                raise ToolInvocationError(f"Google PSE search failed: {error_msg}", tool_name="web_searcher")
+
         except requests.Timeout:
-            raise Exception("Google PSE search timed out")
+            raise ToolInvocationError("Google PSE search timed out", tool_name="web_searcher")
         except requests.RequestException as e:
-            raise Exception(f"Network error during Google PSE search: {str(e)}")
+            raise ToolInvocationError(f"Network error during Google PSE search: {str(e)}", tool_name="web_searcher")
     
     def _parse_results(self, data: Dict, query: str) -> List[Dict[str, Any]]:
         results = []
@@ -195,7 +196,7 @@ class WebSearcherTool(AbstractTool):
                 logger.error(f"Failed to initialize Google PSE: {e}")
                 
         if not providers:
-            raise ValueError("No search providers could be initialized")
+            raise ConfigurationError("No search providers could be initialized")
             
         return providers
     

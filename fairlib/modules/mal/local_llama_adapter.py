@@ -11,7 +11,7 @@ You can install it with: `pip install httpx`
 """
 import asyncio
 import json
-from typing import List, Dict, Any, Generator, AsyncGenerator, Optional
+from typing import Any, AsyncIterator, Dict, Iterator, List
 
 from fairlib.core.errors import AdapterError
 from fairlib.core.interfaces.llm import AbstractChatModel
@@ -113,7 +113,7 @@ class OllamaAdapter(AbstractChatModel):
         # This is a simple way to run an async method from a sync context.
         return asyncio.run(self.ainvoke(messages, **kwargs))
 
-    async def astream(self, messages: List[Message], **kwargs: Any) -> AsyncGenerator[Message, None]:
+    async def astream(self, messages: List[Message], **kwargs: Any) -> AsyncIterator[Message]:
         """
         Creates an asynchronous generator that streams chunks of the model's response.
         """
@@ -137,7 +137,7 @@ class OllamaAdapter(AbstractChatModel):
             print(error_msg)
             yield Message(role="assistant", content=error_msg)
 
-    def stream(self, messages: List[Message], **kwargs: Any) -> Generator[Message, None, None]:
+    def stream(self, messages: List[Message], **kwargs: Any) -> Iterator[Message]:
         """
         Creates a synchronous generator by wrapping the async streamer.
         """

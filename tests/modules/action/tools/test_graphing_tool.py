@@ -6,6 +6,7 @@ from PIL import Image
 import pytest
 
 import fairlib.modules.action.tools.graphing_tool as gt_mod
+from fairlib.core.errors import ToolInvocationError
 
 
 class FakeSecurityManager:
@@ -108,7 +109,7 @@ def test_parse_input_convert_various_formats():
 
 def test_parse_input_errors_when_no_data():
     tool = gt_mod.GraphingTool(security_manager=FakeSecurityManager())
-    with pytest.raises(ValueError):
+    with pytest.raises(ToolInvocationError):
         tool._parse_input("{}")  # no data or extracted_data
 
 

@@ -24,6 +24,11 @@ Hierarchy:
         EventBusError           - the event bus API was misused (non-event
                                   type passed to subscribe, non-event value
                                   passed to emit)
+        ConfigurationError      - configuration or required environment is
+                                  missing or malformed (e.g. an absent API
+                                  key, an unreadable settings value)
+        DocumentProcessingError - a document or its content could not be
+                                  read, parsed, or extracted
 """
 
 from typing import List, Optional
@@ -38,6 +43,8 @@ __all__ = [
     "ValidatorRejectedError",
     "ValidatorError",
     "EventBusError",
+    "ConfigurationError",
+    "DocumentProcessingError",
 ]
 
 
@@ -227,4 +234,24 @@ class EventBusError(FairlibError):
     FairlibEvent instance. Both indicate a wiring bug in the caller, not
     a runtime failure, but they stay inside the FairlibError taxonomy so
     every framework-raised error is catchable through one base class.
+    """
+
+
+class ConfigurationError(FairlibError):
+    """Raised when configuration or the required environment is missing or malformed.
+
+    Examples: a required API key or environment variable is absent, a
+    settings value is unreadable or out of range, a tool or adapter was
+    constructed without a value it needs. Distinct from AdapterError,
+    which signals a provider call that failed at runtime; this signals a
+    setup problem the caller must fix before a call can succeed.
+    """
+
+
+class DocumentProcessingError(FairlibError):
+    """Raised when a document or its content cannot be read, parsed, or extracted.
+
+    Examples: an unsupported file type, an unreadable or corrupt file, a
+    parser that produced no usable text. Lets callers distinguish an
+    input-document problem from a model or tool failure.
     """

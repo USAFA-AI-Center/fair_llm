@@ -2,8 +2,8 @@
 
 import logging
 from typing import List, Union, Optional, Dict, Any
-from abc import ABC, abstractmethod
 from fairlib.core.message import Message
+from fairlib.core.types import Document
 from fairlib.core.interfaces.memory import AbstractMemory, AbstractVectorStore
 
 logger = logging.getLogger(__name__)
@@ -43,15 +43,20 @@ class LongTermMemory(AbstractMemory):
         self.vector_store = vector_store
 
     def add_document(self, content: Union[str, List[str]], metadata: Optional[Dict[str, Any]] = None):
-        """Adds a document to the long-term memory (vector store)."""
-        # This assumes the vector store handles embedding and indexing.
+        """Adds a document to the long-term memory (vector store).
+
+        Accepts plain text for convenience and wraps it into Document objects, which are the
+        currency of the AbstractVectorStore contract. The vector store handles embedding and
+        indexing.
+        """
         if isinstance(content, str):
             content = [content]
-        self.vector_store.add_documents(content, [metadata or {} for _ in content])
+        self.vector_store.add_documents([Document(page_content=c, metadata=metadata or {}) for c in content])
 
     def retrieve_relevant_chunks(self, query: str, top_k: int = 5) -> List[str]:
-        """Retrieves the most relevant document chunks for a given query."""
-        return self.vector_store.similarity_search(query, k=top_k)
+        """Retrieves the most relevant document chunks for a given query, as plain text."""
+        hits = self.vector_store.similarity_search(query, k=top_k)
+        return [doc.page_content for doc in hits]
 
     # These methods are part of the AbstractMemory interface but are less relevant
     # for a pure RAG store. They could be implemented to log queries, for example.

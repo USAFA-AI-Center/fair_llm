@@ -18,7 +18,7 @@ import logging
 from dataclasses import replace
 from typing import List, Optional
 
-from fairlib.core.errors import AdapterError
+from fairlib.core.errors import AdapterError, ConfigurationError
 from fairlib.core.events import MemorySummarizedEvent, SummarizationReason
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel
@@ -27,7 +27,6 @@ from fairlib.core.message import Message
 
 _logger = logging.getLogger(__name__)
 
-# TODO:: persist to a config file. Downstream users should be able to tune
 _PINNING_WARNING_FRACTION = 0.8
 
 # The exact prefix fairlib writes when it builds an observation message
@@ -113,7 +112,7 @@ class SummarizingMemory(AbstractMemory):
 
         # Ensure the number of messages to keep is less than the max history.
         if self.messages_to_keep_at_end >= self.max_history_length:
-            raise ValueError("messages_to_keep_at_end must be less than max_history_length")
+            raise ConfigurationError("messages_to_keep_at_end must be less than max_history_length")
 
     def add_message(self, message: Message) -> None:
         """Adds a message to the conversation history."""

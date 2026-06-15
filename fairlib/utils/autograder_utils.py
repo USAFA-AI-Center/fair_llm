@@ -25,14 +25,14 @@ import json
 import logging
 from typing import List, Optional, Dict
 
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import ValidationError
 
 # Framework imports
+from fairlib.core.errors import ConfigurationError
 from fairlib.core.types import Document, FinalGrade, GradingCriterion
 from fairlib.utils.document_processor import DocumentProcessor
 
 from fairlib import (
-    settings,
     SimpleAgent,
     ReActPlanner,
     ToolRegistry,
@@ -40,7 +40,6 @@ from fairlib import (
     SentenceTransformerEmbedder,
     ChromaDBVectorStore,
     LongTermMemory,
-    SimpleRetriever,
     WorkingMemory,
 )
 
@@ -64,7 +63,7 @@ def setup_knowledge_base(materials_path: str) -> Optional[LongTermMemory]:
     """
     Creates and populates a RAG knowledge base from course materials.
     This enables agents to perform fact-checking against course-specific context.
-    This method uses the ChromaDB vector store defined in vector_store.py
+    This method uses the ChromaDBVectorStore backend.
     """
     if not _CHROMA_AVAILABLE or chromadb is None:
         logger.error("Cannot set up knowledge base because `chromadb` is not installed.")
@@ -90,10 +89,8 @@ def setup_knowledge_base(materials_path: str) -> Optional[LongTermMemory]:
             embedder=embedder
         )
 
-        # 4) Ingest Documents into Chroma
-        texts = [d.page_content for d in docs]
-        metadatas = [d.metadata for d in docs] if docs and hasattr(docs[0], "metadata") else None
-        vector_store.add_documents(texts, metadatas=metadatas)
+        # 4) Ingest Documents into Chroma (the store embeds and stores them)
+        vector_store.add_documents(docs)
 
         # 5) Wrap in LongTermMemory
         long_term_memory = LongTermMemory(vector_store)
@@ -205,10 +202,10 @@ class GradeAggregator:
             FinalGrade: Aggregated grade
         """
         if not grades:
-            raise ValueError("No grades provided for aggregation")
+            raise ConfigurationError("No grades provided for aggregation")
             
         if method not in ["median", "mean", "trimmed_mean", "robust_median"]:
-            raise ValueError(f"Unsupported aggregation method: {method}")
+            raise ConfigurationError(f"Unsupported aggregation method: {method}")
             
         # Get all unique criteria
         all_criteria = set()
@@ -309,7 +306,7 @@ class GradeAggregator:
                 continue
                 
         if not grades:
-            raise ValueError("No valid grades found in JSON list")
+            raise ConfigurationError("No valid grades found in JSON list")
             
         return GradeAggregator.aggregate(grades, method, consistency_threshold)
     
@@ -529,7 +526,6 @@ async def run_consistent_grading(
     Returns:
         FinalGrade: Aggregated grade
     """
-    import asyncio
     
     # Set deterministic seed for reproducibility
     set_global_seed(42)

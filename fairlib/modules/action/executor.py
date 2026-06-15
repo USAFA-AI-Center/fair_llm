@@ -4,7 +4,7 @@ from typing import Optional
 # The import path for the interfaces has been corrected to be relative.
 from fairlib.core.interfaces.executor import AbstractToolExecutor
 from fairlib.core.interfaces.security import AbstractSecurityManager
-from fairlib.core.interfaces.tools import AbstractToolRegistry, AbstractTool
+from fairlib.core.interfaces.tools import AbstractToolRegistry
 
 class ToolExecutor(AbstractToolExecutor):
     """

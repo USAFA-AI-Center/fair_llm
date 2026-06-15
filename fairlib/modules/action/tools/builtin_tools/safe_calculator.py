@@ -3,6 +3,7 @@
 import ast
 import operator as op
 from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.errors import ToolInvocationError
 
 class SafeCalculatorTool(AbstractTool):
     """
@@ -52,7 +53,7 @@ class SafeCalculatorTool(AbstractTool):
             if operator_type in self._operators:
                 return self._operators[operator_type](left, right)
             else:
-                raise ValueError(f"Unsupported operator: {operator_type}")
+                raise ToolInvocationError(f"Unsupported operator: {operator_type}", tool_name=self.name)
 
         elif isinstance(node, ast.UnaryOp):
             operand = self._eval(node.operand)
@@ -60,7 +61,7 @@ class SafeCalculatorTool(AbstractTool):
             if operator_type in self._operators:
                 return self._operators[operator_type](operand)
             else:
-                raise ValueError(f"Unsupported unary operator: {operator_type}")
+                raise ToolInvocationError(f"Unsupported unary operator: {operator_type}", tool_name=self.name)
 
         elif isinstance(node, ast.Num):  # Python 3.8 and earlier
             return node.n
@@ -69,7 +70,7 @@ class SafeCalculatorTool(AbstractTool):
             if isinstance(node.value, (int, float)):
                 return node.value
             else:
-                raise ValueError("Only numeric constants are allowed")
+                raise ToolInvocationError("Only numeric constants are allowed", tool_name=self.name)
 
         else:
-            raise ValueError(f"Unsupported expression node: {type(node).__name__}")
+            raise ToolInvocationError(f"Unsupported expression node: {type(node).__name__}", tool_name=self.name)
