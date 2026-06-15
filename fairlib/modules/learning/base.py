@@ -14,7 +14,3 @@ class AbstractModelManager(ABC):
     @abstractmethod
     def list_models(self) -> List[str]:
         pass
-
-# MODULE GOAL: enable the agentic system to adapt and improve over time (fine-tuned model
-# integration, feedback-driven learning). The planned design for this module is recorded in
-# FAIR_LLM_V1_WORKPLAN.md under task 41, not duplicated here.
