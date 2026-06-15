@@ -35,7 +35,6 @@ knowledge-grounded agent.
 import asyncio
 import logging
 from pathlib import Path
-import os
 
 try:
     import chromadb
