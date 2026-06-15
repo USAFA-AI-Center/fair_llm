@@ -14,7 +14,7 @@ framework's Model Abstraction Layer (MAL).
 
 import abc
 import logging
-from typing import Any, List, Dict, Generator, AsyncGenerator
+from typing import Any, AsyncGenerator, AsyncIterator, Dict, Generator, Iterator, List
 from ..message import Message
 
 logger = logging.getLogger(__name__)
@@ -88,9 +88,9 @@ class AbstractChatModel(abc.ABC):
         ...
 
     @abc.abstractmethod
-    def stream(self, messages: List[Message], **kwargs: Any) -> Generator[Message, None, None]:
+    def stream(self, messages: List[Message], **kwargs: Any) -> Iterator[Message]:
         """
-        Creates a synchronous generator that streams chunks of the model's response.
+        Creates a synchronous iterator that streams chunks of the model's response.
 
         Each yielded item should be a `Message` object, allowing the content to be
         built up incrementally.
@@ -105,9 +105,9 @@ class AbstractChatModel(abc.ABC):
         ...
 
     @abc.abstractmethod
-    async def astream(self, messages: List[Message], **kwargs: Any) -> AsyncGenerator[Message, None]:
+    async def astream(self, messages: List[Message], **kwargs: Any) -> AsyncIterator[Message]:
         """
-        Creates an asynchronous generator that streams chunks of the model's response.
+        Creates an asynchronous iterator that streams chunks of the model's response.
 
         Args:
             messages: A list of `Message` objects representing the conversation.

@@ -3,55 +3,41 @@
 """In-memory implementation of the AbstractVectorStore interface.
 
 A lightweight, non-persistent store for quick prototyping, tests, and learning how
-vector stores fit into a RAG pipeline, without standing up an external database.
+vector stores fit into a RAG pipeline, without standing up an external database. It does
+no real vector math - it just keeps the Documents it is given and returns the first k on a
+search - but it honours the AbstractVectorStore contract (Documents in, Documents out).
 """
 
-from typing import Any, Dict, List, Optional
+from typing import Dict, List
 
 from fairlib.core.interfaces.memory import AbstractVectorStore
+from fairlib.core.types import Document
 
 
 class InMemoryVectorStore(AbstractVectorStore):
     """
-    A simple in-memory vector store. This class is useful for testing,
-    demos, or understanding how vector stores work without using an external DB.
+    A simple in-memory vector store. Useful for testing, demos, or understanding how
+    vector stores work without using an external DB.
 
     Limitations:
         - No real vector math (no embedding comparisons or distance calculations)
         - No persistence (data is lost when process exits)
     """
     def __init__(self):
-        # `vectors` stores empty placeholders for now, indexed by hashed document IDs.
-        self.vectors: Dict[str, List[float]] = {}
+        # Documents keyed by a hash of their content, so re-adding identical content is a no-op.
+        self.documents: Dict[str, Document] = {}
 
-        # `documents` stores the actual document strings, keyed by the same ID.
-        self.documents: Dict[str, str] = {}
-
-    def add_documents(self, documents: List[str], metadatas: Optional[List[Dict[str, Any]]] = None):
+    def add_documents(self, documents: List[Document]) -> None:
         """
-        Stores documents in memory using a hash of the text as a unique ID.
-        Note: Embedding generation is skipped here for simplicity.
-
-        Args:
-            documents: A list of text chunks to store.
-            metadatas: Unused in this version, but kept for interface compatibility.
+        Stores documents in memory, keyed by a hash of their text content.
+        Note: embedding generation is skipped here for simplicity.
         """
         for doc in documents:
-            doc_id = str(hash(doc))  # Use the hash of the text as a simple unique ID.
-            self.documents[doc_id] = doc
-            self.vectors[doc_id] = []  # Placeholder for a real vector (not used in demo)
-
+            self.documents[str(hash(doc.page_content))] = doc
         print(f"Added {len(documents)} documents to in-memory store.")
 
-    def similarity_search(self, query: str, k: int = 5) -> List[str]:
+    def similarity_search(self, query: str, k: int = 5) -> List[Document]:
         """
-        Returns the first `k` documents from memory. No similarity is computed.
-
-        Args:
-            query: Ignored in this implementation.
-            k: Number of documents to return.
-
-        Returns:
-            A list of up to `k` documents.
+        Returns the first `k` stored documents. No similarity is computed; `query` is ignored.
         """
         return list(self.documents.values())[:k]

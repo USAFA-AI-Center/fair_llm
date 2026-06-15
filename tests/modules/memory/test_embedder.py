@@ -105,15 +105,16 @@ async def test_sentence_transformer_embedder_async(monkeypatch):
 
 
 def test_retrieve_with_inmemory_vector_store():
+    from fairlib.core.types import Document
     from fairlib.modules.memory.vector_inmemory import InMemoryVectorStore
     vs = InMemoryVectorStore()
     # Add some docs; InMemoryVectorStore ignores query and returns first k docs
-    vs.add_documents(["D0", "D1", "D2", "D3"])
+    vs.add_documents([Document(page_content=t) for t in ["D0", "D1", "D2", "D3"]])
     r = retriever_mod.SimpleRetriever(vs)
 
     out3 = r.retrieve("any query", top_k=3)
     out_default = r.retrieve("whatever")  # default top_k=2
 
-    assert out3 == ["D0", "D1", "D2"]
-    assert out_default == ["D0", "D1"]
+    assert [d.page_content for d in out3] == ["D0", "D1", "D2"]
+    assert [d.page_content for d in out_default] == ["D0", "D1"]
 

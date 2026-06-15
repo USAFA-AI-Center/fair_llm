@@ -89,10 +89,8 @@ def setup_knowledge_base(materials_path: str) -> Optional[LongTermMemory]:
             embedder=embedder
         )
 
-        # 4) Ingest Documents into Chroma
-        texts = [d.page_content for d in docs]
-        metadatas = [d.metadata for d in docs] if docs and hasattr(docs[0], "metadata") else None
-        vector_store.add_documents(texts, metadatas=metadatas)
+        # 4) Ingest Documents into Chroma (the store embeds and stores them)
+        vector_store.add_documents(docs)
 
         # 5) Wrap in LongTermMemory
         long_term_memory = LongTermMemory(vector_store)

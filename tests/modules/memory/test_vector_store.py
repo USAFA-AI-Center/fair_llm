@@ -3,8 +3,14 @@ import types
 import builtins
 import pytest
 
+from fairlib.core.types import Document
 from fairlib.modules.memory.vector_chroma import ChromaDBVectorStore
 from fairlib.modules.memory.vector_inmemory import InMemoryVectorStore
+
+
+def _docs(*texts):
+    """The stores speak Document; build them from plain text for the tests."""
+    return [Document(page_content=t) for t in texts]
 
 
 class _FakeEmbedder:
@@ -46,21 +52,17 @@ class _FakeClient:
 
 def test_inmemory_add_and_similarity_basic():
     store = InMemoryVectorStore()
-    docs = ["A", "B", "C", "D"]
-    store.add_documents(docs)
+    store.add_documents(_docs("A", "B", "C", "D"))
 
     # all docs present in insertion order via values()
     out2 = store.similarity_search("ignored", k=2)
     out10 = store.similarity_search("ignored", k=10)
 
-    assert out2 == ["A", "B"]
-    assert out10 == ["A", "B", "C", "D"]
+    assert [d.page_content for d in out2] == ["A", "B"]
+    assert [d.page_content for d in out10] == ["A", "B", "C", "D"]
 
-    # internal mappings created
+    # one stored Document per unique content
     assert len(store.documents) == 4
-    assert len(store.vectors) == 4
-    # keys match across maps
-    assert set(store.documents.keys()) == set(store.vectors.keys())
 
 
 def test_inmemory_similarity_empty_store():
@@ -70,7 +72,7 @@ def test_inmemory_similarity_empty_store():
 
 def test_inmemory_similarity_k_zero():
     store = InMemoryVectorStore()
-    store.add_documents(["X", "Y"])
+    store.add_documents(_docs("X", "Y"))
     assert store.similarity_search("ignored", k=0) == []
 
 
@@ -106,15 +108,14 @@ def test_chromadb_add_documents_auto_metadata_and_embeddings(monkeypatch):
     client = _FakeClient()
     store = ChromaDBVectorStore(embedder=embedder, client=client, collection_name="col")
 
-    docs = ["alpha", "beta", "gamma"]
-    store.add_documents(docs)
+    store.add_documents(_docs("alpha", "beta", "gamma"))
 
     col = client.collections["col"]
     assert len(col.add_calls) == 1
     call = col.add_calls[0]
 
-    # embeddings and docs aligned
-    assert call["documents"] == docs
+    # the store passes page_content strings through to ChromaDB
+    assert call["documents"] == ["alpha", "beta", "gamma"]
     assert call["embeddings"] == [[0.0], [1.0], [2.0]]
     # ids present and count matches
     assert len(call["ids"]) == 3
@@ -144,7 +145,7 @@ def test_chromadb_similarity_search_basic(monkeypatch):
     store = ChromaDBVectorStore(embedder=embedder, client=client, collection_name="c1")
 
     out = store.similarity_search("search", k=4)
-    assert out == ["D0", "D1", "D2", "D3"]
+    assert [d.page_content for d in out] == ["D0", "D1", "D2", "D3"]
 
     col = client.collections["c1"]
     # query called once with our embedder's embedding and requested k

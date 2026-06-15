@@ -4,12 +4,15 @@
 
 A production-ready vector store using ChromaDB's native Python client for embedding
 storage and similarity search in a RAG pipeline. ChromaDB is an optional dependency,
-imported lazily so the rest of the framework does not require it.
+imported lazily so the rest of the framework does not require it. Honours the
+AbstractVectorStore contract (Documents in, Documents out); ChromaDB's string payloads
+and metadata dicts are mapped to and from Document objects at the boundary.
 """
 
-from typing import Any, Dict, List, Optional
+from typing import Any, List
 
 from fairlib.core.interfaces.memory import AbstractEmbedder, AbstractVectorStore
+from fairlib.core.types import Document
 
 
 class ChromaDBVectorStore(AbstractVectorStore):
@@ -46,58 +49,44 @@ class ChromaDBVectorStore(AbstractVectorStore):
         self.client = client
         self.collection = self.client.get_or_create_collection(name=collection_name)
 
-    def add_documents(self, documents: List[str], metadatas: Optional[List[Dict[str, Any]]] = None):
+    def add_documents(self, documents: List[Document]) -> None:
         """
-        Embeds documents using the provided embedder, and adds them to the ChromaDB collection.
-
-        Args:
-            documents: A list of raw document strings to embed and store.
-            metadatas: Optional metadata dictionaries. Each dict should contain at least one key-value pair.
-                When omitted, a default per-chunk source metadata is generated, since ChromaDB
-                requires non-empty metadata.
+        Embeds documents and adds them to the ChromaDB collection. Each Document's
+        page_content is embedded and stored; its metadata is preserved (a default
+        per-chunk source is supplied when a Document carries none, since ChromaDB
+        requires non-empty metadata).
         """
         if not documents:
             return  # Nothing to do
 
-        # Convert documents to vectors
-        embeddings = self.embedder.embed_documents(documents)
+        texts = [doc.page_content for doc in documents]
+        embeddings = self.embedder.embed_documents(texts)
+        ids = [str(hash(text)) for text in texts]
+        metadatas = [doc.metadata if doc.metadata else {"source": f"chunk_{i}"}
+                     for i, doc in enumerate(documents)]
 
-        # Generate unique IDs for each document (based on hash of content)
-        ids = [str(hash(doc)) for doc in documents]
-
-        # Ensure metadatas is a non-empty dict per document (required by ChromaDB)
-        metadatas = metadatas if metadatas else [{"source": f"chunk_{i}"} for i in range(len(documents))]
-
-        # Add to ChromaDB collection
         self.collection.add(
             embeddings=embeddings,
-            documents=documents,
+            documents=texts,
             metadatas=metadatas,
-            ids=ids
+            ids=ids,
         )
 
-    def similarity_search(self, query: str, k: int = 5) -> List[str]:
+    def similarity_search(self, query: str, k: int = 5) -> List[Document]:
         """
-        Performs semantic similarity search against the ChromaDB collection.
-
-        Args:
-            query: A natural language string.
-            k: The number of top documents to retrieve based on similarity.
-
-        Returns:
-            A list of up to `k` documents, sorted by similarity to the query.
+        Performs semantic similarity search against the ChromaDB collection and
+        returns the matches as Document objects (content plus any stored metadata).
         """
         if not query:
             return []
 
-        # Generate embedding for the query
         query_embedding = self.embedder.embed_query(query)
+        results = self.collection.query(query_embeddings=[query_embedding], n_results=k)
 
-        # Query the ChromaDB vector index
-        results = self.collection.query(
-            query_embeddings=[query_embedding],
-            n_results=k
-        )
-
-        # Return documents if found, else an empty list
-        return results['documents'][0] if results and results['documents'] else []
+        docs = results["documents"][0] if results and results.get("documents") else []
+        meta_lists = results.get("metadatas") if results else None
+        metas = meta_lists[0] if meta_lists else []
+        return [
+            Document(page_content=text, metadata=(metas[i] if i < len(metas) and metas[i] else {}))
+            for i, text in enumerate(docs)
+        ]
