@@ -7,6 +7,8 @@ Handles connection lifecycle, tool discovery, and tool invocation.
 from typing import Any, Dict, List, Optional
 import asyncio
 
+from fairlib.core.errors import ConfigurationError
+
 # Guard for optional dependency
 try:
     from mcp import ClientSession, StdioServerParameters
@@ -91,7 +93,7 @@ class MCPClient:
         Raises:
             ConnectionError: If connection fails.
             TimeoutError: If connection times out.
-            ValueError: If transport type is unknown or SSE not available.
+            ConfigurationError: If transport type is unknown or SSE not available.
         """
         if self._connected:
             return
@@ -113,7 +115,7 @@ class MCPClient:
                 name=f"mcp-connection-{self.name}"
             )
         else:
-            raise ValueError(f"Unknown transport: {self.config.transport}")
+            raise ConfigurationError(f"Unknown transport: {self.config.transport}")
 
         # Wait for connection to be ready or fail
         try:

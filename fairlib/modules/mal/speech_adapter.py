@@ -1,4 +1,4 @@
-# fairlib.utils/speech_util.py
+# fairlib.modules.mal/speech_adapter.py
 
 import torch
 from transformers import AutoProcessor, AutoModelForSpeechSeq2Seq
@@ -29,7 +29,7 @@ class SpeechUtil:
         self.model.to(self.device)
 
         self.processor = AutoProcessor.from_pretrained(model_name)
-        
+
         self.tts_engine = pyttsx3.init()
 
     def record_and_transcribe(self, duration: int = 5, fs: int = 16000) -> str:
@@ -54,14 +54,14 @@ class SpeechUtil:
 
         with tempfile.NamedTemporaryFile(suffix=".wav", delete=True) as temp_file:
             write(temp_file.name, fs, recording)
-            
+
             # The whisper model expects a file path.
             inputs = self.processor(temp_file.name, return_tensors="pt", sampling_rate=16000)
 
         input_features = inputs.input_features.to(self.device, dtype=self.torch_dtype)
 
         generated_ids = self.model.generate(inputs=input_features)
-        
+
         transcription = self.processor.batch_decode(generated_ids, skip_special_tokens=True)[0]
         return transcription.strip()
 

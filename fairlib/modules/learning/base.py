@@ -19,7 +19,7 @@ class AbstractModelManager(ABC):
 #   incorporate new knowledge or behaviors over time. eg. integrating fine-tuned
 #   models and potentially supporting agent-level learning mechanisms through feedback/experience
 
-# TODO::DESIGN::
+# Design (planned interfaces):
 #   interface for model management: clear interface, interacting with MAL
 #       load/manage/select fine tuned models or model adapters
 #   Feedback collection system: standardized way to capture:
@@ -27,7 +27,7 @@ class AbstractModelManager(ABC):
 #   Pluggable learning strategies: interfaces for incorporating different RL algos, or
 #       other self-improvement techniques
 
-# TODO::COMPONENTS::
+# Planned components:
 #   feedback collection and storage interface
 #   Model Adapter/loader [via MAL]
 #   Data Logging: for retraining/Fine-tuning

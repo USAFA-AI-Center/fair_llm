@@ -115,7 +115,7 @@ class TestConstructor:
             mock_requests.get.return_value = mock_response
 
             from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
-            with pytest.raises(ValueError, match="not in the supported models"):
+            with pytest.raises(AdapterError, match="not in the supported models"):
                 LoadBalancerAdapter(
                     manager_ip="10.0.0.1", model="unsupported-model",
                     verbose=False, preload_model=False)

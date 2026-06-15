@@ -28,6 +28,7 @@ from pptx.enum.shapes import MSO_SHAPE_TYPE
 import pandas as pd
 import openpyxl
 
+from fairlib.core.errors import DocumentProcessingError
 from fairlib.core.types import Document
 
 logger = logging.getLogger(__name__)
@@ -129,12 +130,12 @@ class DocumentProcessor:
                 content = base64.b64decode(content)
             except Exception as e:
                 logger.error(f"Failed to decode base64 content: {e}")
-                raise ValueError(f"Invalid base64 content: {e}")
+                raise DocumentProcessingError(f"Invalid base64 content: {e}")
         elif isinstance(content, bytes):
             # Already bytes
             pass
         else:
-            raise ValueError(f"Unsupported file content type: {type(content)}")
+            raise DocumentProcessingError(f"Unsupported file content type: {type(content)}")
         
         # Create subdirectories if needed
         os.makedirs(os.path.dirname(file_path), exist_ok=True)

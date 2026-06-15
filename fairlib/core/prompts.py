@@ -27,6 +27,7 @@ from dataclasses import dataclass, field
 from fairlib.core.base_agent import BaseAgent
 from fairlib.core.message import Message
 from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry
+from fairlib.core.errors import ConfigurationError
 
 logger = logging.getLogger(__name__)
 
@@ -639,7 +640,7 @@ if __name__ == "__main__":
                 tool: An instance of a class that inherits from AbstractTool.
             """
             if not tool.name:
-                raise ValueError("Tool must have a name attribute.")
+                raise ConfigurationError("Tool must have a name attribute.")
             logger.debug(f"Registering tool: {tool.name}")
             self._tools[tool.name] = tool
 

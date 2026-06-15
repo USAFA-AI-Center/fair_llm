@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 import fairlib.utils.document_processor as dp_mod
+from fairlib.core.errors import DocumentProcessingError
 
 
 def _mk_proc(tmp_path, exts=None, max_chars=80, enable_ocr=False):
@@ -48,13 +49,13 @@ def test_save_uploaded_file_bytes_and_base64(tmp_path):
 
 def test_save_uploaded_file_invalid_content_type_raises(tmp_path):
     tool = _mk_proc(tmp_path)
-    with pytest.raises(ValueError):
+    with pytest.raises(DocumentProcessingError):
         tool.save_uploaded_file({"name": "x.bin", "content": 123})
 
 
 def test_save_uploaded_file_bad_base64_raises(tmp_path):
     tool = _mk_proc(tmp_path)
-    with pytest.raises(ValueError):
+    with pytest.raises(DocumentProcessingError):
         tool.save_uploaded_file({"name": "x.txt", "content": "!!not-base64!!"})
 
 

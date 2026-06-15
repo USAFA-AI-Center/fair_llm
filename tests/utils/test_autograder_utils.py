@@ -15,6 +15,7 @@ from unittest.mock import Mock, patch, MagicMock
 from typing import List, Dict
 
 # Import the modules to test
+from fairlib.core.errors import ConfigurationError
 from fairlib.utils.autograder_utils import (
     setup_knowledge_base,
     create_agent,
@@ -238,14 +239,14 @@ class TestGradeAggregator:
         assert test_criterion.score == 8
     
     def test_aggregate_empty_list(self):
-        """Test that empty grade list raises ValueError."""
-        with pytest.raises(ValueError, match="No grades provided for aggregation"):
+        """Test that empty grade list raises ConfigurationError."""
+        with pytest.raises(ConfigurationError, match="No grades provided for aggregation"):
             GradeAggregator.aggregate([], method="median")
     
     def test_aggregate_invalid_method(self):
-        """Test that invalid aggregation method raises ValueError."""
+        """Test that invalid aggregation method raises ConfigurationError."""
         grades = self.create_test_grades()
-        with pytest.raises(ValueError, match="Unsupported aggregation method"):
+        with pytest.raises(ConfigurationError, match="Unsupported aggregation method"):
             GradeAggregator.aggregate(grades, method="invalid_method")
     
     def test_aggregate_from_json(self):

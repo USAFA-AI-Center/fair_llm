@@ -573,7 +573,7 @@ class SimpleReActPlanner(AbstractPlanner):
         Matches the Example prompts in the default builder so the stored
         history reinforces the exact format the model is expected to emit.
         The final_answer case uses the same scaffolding as intermediate
-        tool calls — otherwise a raw-prose assistant message at the end
+        tool calls - otherwise a raw-prose assistant message at the end
         of the session would teach the model to drop the format on the
         next turn.
         """
@@ -631,8 +631,8 @@ class SimpleReActPlanner(AbstractPlanner):
                 tool_name = action_data.get("tool_name")
                 tool_input = action_data.get("tool_input")
                 if not all([thought_text, action_data, tool_name, tool_input is not None]):
-                    raise ValueError("JSON response is missing required keys.")
-            except (json.JSONDecodeError, ValueError, AttributeError) as e:
+                    raise KeyError("JSON response is missing required keys.")
+            except (json.JSONDecodeError, KeyError, ValueError, AttributeError) as e:
                 logger.warning(
                     "SimpleReActPlanner: response did not match KV or JSON shape."
                 )

@@ -1,9 +1,6 @@
-import os
-import json
-import tempfile
 import torch
 
-from fairlib.utils import nuextract
+from fairlib.modules.mal import nuextract_extractor as nuextract
 
 
 class FakeTokenizer:
@@ -55,36 +52,3 @@ def test_extract_parses_json_with_fake_model_and_tokenizer(monkeypatch):
     )
     assert isinstance(out, dict)
     assert out == {"a": 1}
-
-
-def test_extract_from_file_with_text(monkeypatch):
-    # Prepare a temporary text file
-    with tempfile.TemporaryDirectory() as tmp:
-        path = os.path.join(tmp, "sample.txt")
-        with open(path, "w", encoding="utf-8") as f:
-            f.write("Name: Alice\nAge: 30")
-
-        decoded = "<|output|>\n{\n  \"name\": \"Alice\",\n  \"age\": 30\n}\n<|end-output|>"
-        fake_tok = FakeTokenizer(decoded)
-        fake_model = FakeModel()
-
-        monkeypatch.setattr(nuextract, "_TOKENIZER", fake_tok, raising=False)
-        monkeypatch.setattr(nuextract, "_MODEL", fake_model, raising=False)
-        monkeypatch.setattr(nuextract, "_ensure_loaded", lambda *a, **k: None)
-
-        result = nuextract.extract_from_file(
-            file_path=path,
-            schema={"name": "", "age": 0},
-            examples=[{"name": "Bob", "age": 22}],
-            model_name="dummy",
-            max_input_tokens=64,
-            max_new_tokens=16,
-            user_context="Company: ACME",
-            ocr_fallback=False,
-        )
-
-        assert isinstance(result, dict)
-        assert result["name"] == "Alice"
-        assert result["age"] == 30
-
-

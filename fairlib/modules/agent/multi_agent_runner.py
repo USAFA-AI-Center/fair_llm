@@ -16,11 +16,11 @@ answer.
 
 Key components in this module:
 
-1. ManagerPlanner — a specialized planner for the manager agent. Its sole
+1. ManagerPlanner - a specialized planner for the manager agent. Its sole
    purpose is to instruct the manager on how to delegate tasks. It uses a
    custom prompt designed to make the LLM think like a dispatcher.
 
-2. HierarchicalAgentRunner — the central orchestrator that manages the entire
+2. HierarchicalAgentRunner - the central orchestrator that manages the entire
    workflow. It sits above the manager and the workers, passing tasks down and
    routing results back up.
 """
@@ -227,7 +227,7 @@ class ManagerPlanner(AbstractPlanner):
             # the JSON object.
             json_match = re.search(r'\{.*\}', response_text, re.DOTALL)
             if not json_match:
-                raise ValueError("No JSON object found in the response.")
+                raise KeyError("No JSON object found in the response.")
 
             action_json_str = json_match.group(0)
             thought_text = response_text.split(action_json_str)[0].strip()

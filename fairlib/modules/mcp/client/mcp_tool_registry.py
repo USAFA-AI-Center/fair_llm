@@ -6,6 +6,7 @@ Implements AbstractToolRegistry to integrate with existing code.
 """
 from typing import Dict, List, Optional, TYPE_CHECKING
 
+from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry
 from .mcp_client import MCPClient
 from .mcp_tool_adapter import MCPToolAdapter
@@ -53,11 +54,11 @@ class MCPToolRegistry(AbstractToolRegistry):
             config: Server configuration.
 
         Raises:
-            ValueError: If server with same name already registered.
+            ConfigurationError: If server with same name already registered.
             ConnectionError: If connection fails.
         """
         if config.name in self._clients:
-            raise ValueError(f"Server '{config.name}' already registered")
+            raise ConfigurationError(f"Server '{config.name}' already registered")
 
         client = MCPClient(config)
         await client.connect()
@@ -143,7 +144,7 @@ class MCPToolRegistry(AbstractToolRegistry):
         but this supports manual registration if needed.
         """
         if not tool.name:
-            raise ValueError("Tool must have a name attribute.")
+            raise ConfigurationError("Tool must have a name attribute.")
         print(f"Registering tool: {tool.name}")
         self._tools[tool.name] = tool
 

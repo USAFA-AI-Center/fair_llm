@@ -31,7 +31,7 @@ class KnowledgeBaseQueryTool(AbstractTool):
     # The description helps the agent's planner understand when to use this tool.
     description = "Queries course materials to verify claims or find information relevant to a topic."
     
-    def __init__(self, retriever: SimpleRetriever, top_k: int = 2): # TODO:: SHOULD THIS ACCEPT THE ABSTRACT CLASS CONTRACT? NOT THE SIMLE RETRIEVER?
+    def __init__(self, retriever: SimpleRetriever, top_k: int = 2):
         """
         Initializes the tool with a retriever instance. The retriever is the
         component that directly communicates with the vector store.

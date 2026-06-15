@@ -4,7 +4,7 @@ import logging
 import pytest
 
 import fairlib.modules.memory.summarization as summ_mod
-from fairlib.core.errors import AdapterError
+from fairlib.core.errors import AdapterError, ConfigurationError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import MemorySummarizedEvent
 from fairlib.core.message import Message
@@ -41,9 +41,9 @@ def _mk_msgs(n_user_assistant_pairs=6):
 
 def test_init_validation_error():
     fake_llm = _FakeLLM()
-    with pytest.raises(ValueError):
+    with pytest.raises(ConfigurationError):
         summ_mod.SummarizingMemory(fake_llm, max_history_length=5, messages_to_keep_at_end=5)
-    with pytest.raises(ValueError):
+    with pytest.raises(ConfigurationError):
         summ_mod.SummarizingMemory(fake_llm, max_history_length=5, messages_to_keep_at_end=6)
 
 
@@ -70,7 +70,6 @@ def test_get_history_under_limit_sync_does_not_summarize():
     assert fake_llm.calls == 0  # sync path under limit should not call LLM
 
 
-#TODO:: refactor when sync is fully implemented!
 def test_get_history_over_limit_sync_returns_placeholder_and_does_not_mutate_internal_history(caplog):
     fake_llm = _FakeLLM()
     mem = summ_mod.SummarizingMemory(fake_llm, max_history_length=6, messages_to_keep_at_end=2)

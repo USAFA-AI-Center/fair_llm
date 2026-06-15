@@ -54,6 +54,8 @@ from fairlib.core.errors import (
     ValidatorRejectedError,
     ValidatorError,
     EventBusError,
+    ConfigurationError,
+    DocumentProcessingError,
 )
 from fairlib.core.events import (
     AgentStepEvent,
@@ -189,6 +191,8 @@ __all__ = [
     "ValidatorRejectedError",
     "ValidatorError",
     "EventBusError",
+    "ConfigurationError",
+    "DocumentProcessingError",
     "AgentStepEvent",
     "FairlibEvent",
     "GuardType",

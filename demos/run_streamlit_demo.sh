@@ -4,8 +4,8 @@ echo "🧮 Starting WolframGPT Streamlit Demo..."
 echo "=================================="
 
 # Check if we're in the right directory
-if [ ! -f "streamlit_demo_simple.py" ]; then
-    echo "❌ Error: streamlit_demo_simple.py not found"
+if [ ! -f "demo_streamlit_simple.py" ]; then
+    echo "❌ Error: demo_streamlit_simple.py not found"
     echo "Please run this script from the demos directory"
     exit 1
 fi
@@ -33,5 +33,5 @@ echo "Press Ctrl+C to stop the demo"
 echo ""
 
 # Run the streamlit demo
-streamlit run streamlit_demo_simple.py
+streamlit run demo_streamlit_simple.py
 

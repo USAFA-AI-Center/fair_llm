@@ -15,9 +15,9 @@ content for a given query.
 
 Two implementations are provided:
 
-1. InMemoryVectorStore — a lightweight, non-persistent store for quick
+1. InMemoryVectorStore - a lightweight, non-persistent store for quick
    prototyping.
-2. ChromaDBVectorStore — a production-ready vector store backed by ChromaDB.
+2. ChromaDBVectorStore - a production-ready vector store backed by ChromaDB.
 
 Both classes adhere to the AbstractVectorStore contract.
 """
@@ -113,9 +113,8 @@ class ChromaDBVectorStore(AbstractVectorStore):
         Args:
             documents: A list of raw document strings to embed and store.
             metadatas: Optional metadata dictionaries. Each dict should contain at least one key-value pair.
-
-        Raises:
-            ValueError: If metadata is provided but is empty (ChromaDB requires non-empty metadata).
+                When omitted, a default per-chunk source metadata is generated, since ChromaDB
+                requires non-empty metadata.
         """
         if not documents:
             return  # Nothing to do
@@ -127,8 +126,6 @@ class ChromaDBVectorStore(AbstractVectorStore):
         ids = [str(hash(doc)) for doc in documents]
 
         # Ensure metadatas is a non-empty dict per document (required by ChromaDB)
-        # TODO: We need to make this more robust by accepting or discovering 
-        #       additional metadata that can be included for each chunck! 
         metadatas = metadatas if metadatas else [{"source": f"chunk_{i}"} for i in range(len(documents))]
 
         # Add to ChromaDB collection

@@ -28,6 +28,7 @@ from typing import List, Optional, Dict
 from pydantic import BaseModel, Field, ValidationError
 
 # Framework imports
+from fairlib.core.errors import ConfigurationError
 from fairlib.core.types import Document, FinalGrade, GradingCriterion
 from fairlib.utils.document_processor import DocumentProcessor
 
@@ -205,10 +206,10 @@ class GradeAggregator:
             FinalGrade: Aggregated grade
         """
         if not grades:
-            raise ValueError("No grades provided for aggregation")
+            raise ConfigurationError("No grades provided for aggregation")
             
         if method not in ["median", "mean", "trimmed_mean", "robust_median"]:
-            raise ValueError(f"Unsupported aggregation method: {method}")
+            raise ConfigurationError(f"Unsupported aggregation method: {method}")
             
         # Get all unique criteria
         all_criteria = set()
@@ -309,7 +310,7 @@ class GradeAggregator:
                 continue
                 
         if not grades:
-            raise ValueError("No valid grades found in JSON list")
+            raise ConfigurationError("No valid grades found in JSON list")
             
         return GradeAggregator.aggregate(grades, method, consistency_threshold)
     

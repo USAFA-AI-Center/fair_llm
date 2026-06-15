@@ -15,6 +15,7 @@ from urllib.parse import urlunparse
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.prompts import DateContextMixin
+from fairlib.core.errors import DocumentProcessingError
 from fairlib import Message
 
 logger = logging.getLogger(__name__)
@@ -117,7 +118,7 @@ class ContentFetcher:
             # Check content size
             content_length = response.headers.get('Content-Length')
             if content_length and int(content_length) > self.max_size:
-                raise ValueError(f"Content too large: {content_length} bytes")
+                raise DocumentProcessingError(f"Content too large: {content_length} bytes")
             
             # Read content in chunks to respect max_size
             content = BytesIO()
@@ -125,7 +126,7 @@ class ContentFetcher:
             for chunk in response.iter_content(chunk_size=8192):
                 size += len(chunk)
                 if size > self.max_size:
-                    raise ValueError(f"Content too large: >{self.max_size} bytes")
+                    raise DocumentProcessingError(f"Content too large: >{self.max_size} bytes")
                 content.write(chunk)
             
             content_bytes = content.getvalue()
@@ -367,7 +368,7 @@ class HTMLDataParser:
                         'extraction_time': datetime.now().isoformat()
                     },
                     extraction_method="html_table_parser",
-                    confidence_score=0.9 # TODO:: make this dyanmic! curently just static assignment
+                    confidence_score=0.9
                 )
                 extracted_data.append(extracted)
                 
@@ -394,7 +395,7 @@ class HTMLDataParser:
                     rows=[[t, d] for t, d in zip(terms, definitions)],
                     metadata={'list_type': 'dl'},
                     extraction_method="html_list_parser",
-                    confidence_score=0.8 # TODO:: make this dyanmic! curently just static assignment
+                    confidence_score=0.8
                 )
                 extracted_data.append(data)
         
@@ -850,9 +851,6 @@ class WebDataExtractor(AbstractTool):
                     script.decompose()
                 
                 text = soup.get_text(separator=' ', strip=True)
-                
-                # TODO:: This section needs some refactoring or more testing. Test with a large text block and see
-                # what the llm actually pulls out
 
                 # Let LLM figure out what data to extract based on context
                 llm_data = self.llm_extractor.extract_from_text(
@@ -1224,7 +1222,6 @@ If no actual data is found, return:
         
         return {}
     
-#TODO:: this could be a common method as a lot of LLM outputs have these fences 
 def _strip_code_fences(text: str) -> str:
     s = text.strip()
     if s.startswith("```"):

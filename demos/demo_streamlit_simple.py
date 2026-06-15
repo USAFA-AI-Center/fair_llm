@@ -6,6 +6,16 @@ from pathlib import Path
 # Add the fair_llm directory to the Python path
 sys.path.append(str(Path(__file__).parent.parent))
 
+# Construct the WolframGPT client once. The demo is the application layer, so it
+# is allowed to import the concrete OllamaAdapter and inject it into the client.
+from fairlib.utils.WolframGPT import WolframClient
+from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
+client = WolframClient(
+    chat_model=OllamaAdapter(model_name=os.getenv("OLLAMA_MODEL", "gpt-oss:120b"),
+                             host=os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")),
+    wolfram_app_id=os.getenv("WOLFRAM_APP_ID", ""),
+)
+
 # Configure Streamlit page
 st.set_page_config(
     page_title="WolframGPT Demo",
@@ -109,11 +119,8 @@ if not st.session_state.model_loaded:
     if st.button("🚀 Test Connection", type="primary"):
         with st.spinner("🔄 Testing Ollama connection... This may take a moment."):
             try:
-                # Import and test the model
-                from fairlib.utils.WolframGPT import chat_with_tools
-                
                 # Test with a simple query
-                test_response = chat_with_tools("Hello, are you working?")
+                test_response = client.chat_with_tools("Hello, are you working?")
                 if "Error:" in test_response:
                     st.error(f"❌ Connection failed: {test_response}")
                 else:
@@ -202,10 +209,8 @@ if prompt := st.chat_input("Ask me anything! Try a math problem..."):
     with st.chat_message("assistant"):
         with st.spinner("🤔 Analyzing your query..."):
             try:
-                from fairlib.utils.WolframGPT import chat_with_tools, interpret_user_input
-                
                 # Generate response
-                result = chat_with_tools(prompt)
+                result = client.chat_with_tools(prompt)
                 
                 # Handle both old string format and new dict format
                 if isinstance(result, dict):

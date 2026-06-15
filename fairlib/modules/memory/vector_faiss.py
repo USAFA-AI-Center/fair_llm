@@ -6,6 +6,7 @@ import pickle
 from typing import List, Dict, Any, Optional
 import numpy as np
 
+from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.memory import AbstractVectorStore, AbstractEmbedder
 from fairlib.core.types import Document
 
@@ -152,7 +153,7 @@ class FaissVectorStore(AbstractVectorStore):
             self._maybe_move_to_gpu()
         else:
             if self.index_dim is not None and self.index_dim != dim:
-                raise ValueError(f"Embedding dimension mismatch: existing={self.index_dim}, new={dim}")
+                raise ConfigurationError(f"Embedding dimension mismatch: existing={self.index_dim}, new={dim}")
 
     def _maybe_move_to_gpu(self):
         """Create/refresh a GPU mirror if requested and available."""

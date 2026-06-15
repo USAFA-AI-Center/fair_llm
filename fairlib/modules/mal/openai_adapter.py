@@ -42,8 +42,8 @@ class OpenAIAdapter(AbstractChatModel):
 
         Raises:
             ImportError: If the 'openai' library is not installed.
-            ValueError: If the API key is not provided either directly or as
-                        an environment variable.
+            AdapterError: If the API key is not provided either directly or as
+                          an environment variable.
         """
         if not OPENAI_INSTALLED:
             raise ImportError(
@@ -54,7 +54,7 @@ class OpenAIAdapter(AbstractChatModel):
         # Resolve API key from argument or environment variable
         resolved_api_key = api_key or os.getenv("OPENAI_API_KEY")
         if not resolved_api_key:
-            raise ValueError("OpenAI API key not found. Please provide it directly or set the OPENAI_API_KEY environment variable.")
+            raise AdapterError("OpenAI API key not found. Please provide it directly or set the OPENAI_API_KEY environment variable.", provider="openai")
 
         # Initialize both sync and async clients for their respective methods
         self.sync_client = OpenAI(api_key=resolved_api_key)
