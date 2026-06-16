@@ -10,7 +10,7 @@ import pandas as pd
 from PIL import Image
 import io
 
-from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.interfaces.tools import AbstractTool, SideEffect, StringInput, TextResult, ToolOutput
 from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.errors import ToolInvocationError
@@ -33,8 +33,16 @@ class GraphingTool(AbstractTool):
         "in JSON format, generates appropriate plotting code, executes it safely, "
         "and saves the resulting graphs. Returns plot metadata and file paths."
     )
-    
-    def __init__(self, 
+    # Input is a free-text/JSON blob the tool parses itself.
+    input_schema = StringInput
+    output_schema = TextResult
+    # Writes plot image files to the output directory, so it mutates local
+    # state. It also calls the LLM, but local mutation is the binding,
+    # most-restrictive class.
+    side_effect = SideEffect.MUTATING
+    required_capability = "filesystem_write"
+
+    def __init__(self,
                  security_manager: AbstractSecurityManager,
                  llm: Optional[AbstractChatModel] = None,
                  output_dir: str = "./outputs",
@@ -74,17 +82,25 @@ class GraphingTool(AbstractTool):
         
         logger.info(f"GraphingTool initialized with output directory: {self.output_dir}")
     
-    def use(self, tool_input: str) -> str:
+    async def acall(self, tool_input: StringInput) -> ToolOutput:
+        """Generate the plot over the validated input and wrap the JSON result.
+
+        Returns a TextResult carrying the JSON metadata string, the same
+        observation the tool produced before the typed contract.
+        """
+        return TextResult(result=self._render(tool_input.input))
+
+    def _render(self, tool_input: str) -> str:
         """
         Main entry point for the graphing tool.
-        
+
         Args:
             tool_input: JSON string containing:
                 - data: The structured data to plot
                 - plot_type: Optional plot type hint
                 - title: Optional plot title
                 - instructions: Optional specific plotting instructions
-        
+
         Returns:
             JSON string with plot metadata and file path
         """

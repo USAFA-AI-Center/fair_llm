@@ -598,11 +598,9 @@ class SimpleAgent(BaseAgent):
 
             _tool_error: Optional[ToolInvocationError] = None
             try:
-                # Use async execution if available (for MCP tools, etc.)
-                if hasattr(self.tool_executor, 'aexecute'):
-                    observation_output = await self.tool_executor.aexecute(action.tool_name, action.tool_input)
-                else:
-                    observation_output = self.tool_executor.execute(action.tool_name, action.tool_input)
+                # Tool execution is async by contract; the executor coerces the
+                # raw tool_input into the tool's schema and renders its output.
+                observation_output = await self.tool_executor.aexecute(action.tool_name, action.tool_input)
                 logger.info(f"Observation: {observation_output}")
             except ToolInvocationError as exc:
                 # Executor already typed the failure. Use the carried

@@ -11,7 +11,7 @@ Hierarchy:
     FairlibError
         PlannerParseError       - planner could not extract usable content
         AdapterError            - LLM adapter / provider failure
-        ToolInvocationError     - tool executor raised during tool.use()
+        ToolInvocationError     - tool executor raised during tool.acall()
         MaxStepsExceeded        - agent reached max_steps without a FinalAnswer
         InvalidAgentInputError  - caller handed an agent entry-point a
                                   malformed input (e.g. wrong role on a
@@ -100,7 +100,8 @@ class AdapterError(FairlibError):
 
 
 class ToolInvocationError(FairlibError):
-    """Raised when a tool's use() or ause() method fails.
+    """Raised when a tool's acall() method fails, or the executor cannot
+    dispatch to it (missing tool, input that does not match the schema).
 
     The agent catches this so tool failures can surface as a typed
     observation rather than a silently stringified "Error: ..." message.

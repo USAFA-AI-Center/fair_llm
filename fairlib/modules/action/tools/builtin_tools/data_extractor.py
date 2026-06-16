@@ -13,7 +13,7 @@ import PyPDF2
 from urllib.parse import urlunparse
 
 from fairlib.core.interfaces.llm import AbstractChatModel
-from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.interfaces.tools import AbstractTool, SideEffect, StringInput, TextResult, ToolOutput
 from fairlib.core.prompts import DateContextMixin
 from fairlib.core.errors import DocumentProcessingError
 from fairlib import Message
@@ -608,7 +608,14 @@ class WebDataExtractor(AbstractTool):
         "forms, tables, and documents. Automatically adapts extraction strategy "
         "based on the content type and user's needs."
     )
-    
+    # Input is a free-text blob (often JSON from an upstream agent) that the
+    # tool parses itself, so it takes the shared single-string schema.
+    input_schema = StringInput
+    output_schema = TextResult
+    # Fetches over the network and calls the LLM.
+    side_effect = SideEffect.EXTERNAL
+    required_capability = "network"
+
     def __init__(self, llm: AbstractChatModel, output_model: BaseModel = ExtractedData):
         self.llm = llm
         self.output_model = output_model
@@ -620,7 +627,15 @@ class WebDataExtractor(AbstractTool):
         self.api_constructor = GenericAPIConstructor(llm)
         self.date_context = DateContextMixin()
     
-    def use(self, tool_input: str) -> str:
+    async def acall(self, tool_input: StringInput) -> ToolOutput:
+        """Extract data over the validated input and wrap the JSON result.
+
+        Returns a TextResult carrying the JSON results string, the same
+        observation the tool produced before the typed contract.
+        """
+        return TextResult(result=self._extract(tool_input.input))
+
+    def _extract(self, tool_input: str) -> str:
         """
         Extract data using intelligent strategy selection
         """

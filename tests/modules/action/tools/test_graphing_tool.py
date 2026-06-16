@@ -1,3 +1,4 @@
+import asyncio
 import io
 import json
 import base64
@@ -7,6 +8,13 @@ import pytest
 
 import fairlib.modules.action.tools.graphing_tool as gt_mod
 from fairlib.core.errors import ToolInvocationError
+from fairlib.core.interfaces.tools import StringInput
+
+
+def _use(tool, raw: str) -> str:
+    """Run the tool over the typed contract and return the rendered observation."""
+    output = asyncio.run(tool.acall(StringInput(input=raw)))
+    return output.render()
 
 
 class FakeSecurityManager:
@@ -284,7 +292,7 @@ def test_use_happy_path_end_to_end(tmp_path):
         "title": "Demo"
     }
     
-    result = tool.use(json.dumps(payload))
+    result = _use(tool, json.dumps(payload))
     j = json.loads(result)
     assert j["status"] == "success"
     assert "plot_metadata" in j
@@ -300,7 +308,7 @@ def test_use_returns_error_when_execution_fails(tmp_path):
     payload = {
         "data": {"columns": ["x", "y"], "rows": [[1, 2], [2, 3]]}
     }
-    result = tool.use(json.dumps(payload))
+    result = _use(tool, json.dumps(payload))
     j = json.loads(result)
     assert j["status"] == "error"
     assert "error" in j

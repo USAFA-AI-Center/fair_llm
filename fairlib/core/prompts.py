@@ -25,7 +25,14 @@ from dataclasses import dataclass, field
 
 from fairlib.core.base_agent import BaseAgent
 from fairlib.core.message import Message
-from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry
+from fairlib.core.interfaces.tools import (
+    AbstractTool,
+    AbstractToolRegistry,
+    SideEffect,
+    StringInput,
+    TextResult,
+    ToolOutput,
+)
 from fairlib.core.errors import ConfigurationError
 
 logger = logging.getLogger(__name__)
@@ -597,21 +604,23 @@ if __name__ == "__main__":
     # --- 1. Mock Objects for Demonstration ---
     # This allows us to run this script by itself to test the PromptBuilder.
     class MockTool(AbstractTool):
+        input_schema = StringInput
+        output_schema = TextResult
+        side_effect = SideEffect.READ_ONLY
 
-        def __init__(self, 
-                     name: str = "Echo tool", 
+        def __init__(self,
+                     name: str = "Echo tool",
                      description: str = "Just echos back user query"):
             self.name=name
             self.description=description
 
-        def use(self, query: str) -> str:
+        async def acall(self, tool_input: StringInput) -> ToolOutput:
             """
                 echos back original query
             """
 
             # This is a hardcoded response for simulation purposes.
-            # A real implementation would make an API call to a weather service here.
-            return f"The mockup tool: {query}."
+            return TextResult(result=f"The mockup tool: {tool_input.input}.")
 
     class MockToolRegistry(AbstractToolRegistry):
         def __init__(self, name, description):
