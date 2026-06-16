@@ -1,0 +1,5 @@
+# Code owners for fair_llm.
+#
+# The maintainer reviews every change. Combined with a branch ruleset on `main`
+# ("Require a pull request before merging" + "Require review from Code Owners"),
+*  @auswein7
