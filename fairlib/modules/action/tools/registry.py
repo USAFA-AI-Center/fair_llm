@@ -26,13 +26,26 @@ class ToolRegistry(AbstractToolRegistry):
         """
         Adds a tool instance to the registry, making it available for use.
 
-        The tool is stored using its `name` attribute as the key.
+        The tool is stored using its `name` attribute as the key. A name is the
+        identifier the planner emits to dispatch the tool, so it must be unique:
+        registering a second tool under a name already present would silently
+        shadow the first and make dispatch ambiguous. That is a configuration
+        error, raised rather than swallowed.
 
         Args:
             tool: An instance of a class that inherits from AbstractTool.
+
+        Raises:
+            ConfigurationError: if the tool has no name, or a tool is already
+                registered under that name.
         """
         if not tool.name:
             raise ConfigurationError("Tool must have a name attribute.")
+        if tool.name in self._tools:
+            raise ConfigurationError(
+                f"A tool named '{tool.name}' is already registered; tool names must be "
+                f"unique so the planner can dispatch by name without ambiguity."
+            )
         logger.debug(f"Registering tool: {tool.name}")
         self._tools[tool.name] = tool
 

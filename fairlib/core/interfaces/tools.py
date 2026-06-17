@@ -12,11 +12,8 @@ This module defines the abstract base classes for Tools and Tool Registries.
 A tool is the framework's effector: the unit that lets an agent act on the
 world. The contract here is typed end to end. A tool declares a Pydantic
 input schema and output schema, the class of side effect it has, and the
-capability it needs, and it implements a single async call method that takes
-a validated input model and returns a typed output. The executor owns the
-seam between the planner's raw tool_input and this typed contract: it coerces
-the raw value into the input schema, awaits the call, and renders the output
-back to the observation string the planner reads. Tools never parse raw
+capability it needs. Tools implement a single async call method that takes
+a validated input model and returns a typed output. Tools never parse raw
 strings themselves and never hand-format error strings.
 """
 
@@ -62,8 +59,7 @@ class TextResult(ToolOutput):
 
     Reused by every tool that has no structured output to declare, so a
     trivially-textual tool does not invent a one-field schema of its own. Its
-    rendering is the text verbatim, so the observation is byte-identical to
-    what a string-returning tool produced before the typed contract.
+    rendering is the text verbatim.
     """
     result: str
 

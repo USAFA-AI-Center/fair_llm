@@ -7,7 +7,7 @@ This module defines the abstract interface for a tool-executing component.
 
 The executor is the seam between the planner and the typed tool contract. It
 receives the planner's raw tool_input (a string, a dict, or an already-built
-model), coerces it into the target tool's input schema, awaits the tool, and
+model), changes it into the target tool's input schema, awaits the tool, and
 returns the rendered observation string. Execution is async only: the agent
 loop awaits it, and tools are async by contract.
 """
@@ -30,7 +30,7 @@ class AbstractToolExecutor(ABC):
         Args:
             tool_name: The name of the tool to execute.
             tool_input: The raw input the planner produced for the tool. The
-                executor coerces this into the tool's input schema before the
+                executor changes this into the tool's input schema before the
                 tool runs.
 
         Returns:
@@ -38,7 +38,7 @@ class AbstractToolExecutor(ABC):
 
         Raises:
             ToolInvocationError: when the named tool is missing, the input
-                cannot be coerced to the tool's schema, security validation
+                cannot be changed to the tool's schema, security validation
                 rejects the input, or the tool itself fails. The failure
                 carries the tool name so the agent loop can route on it
                 without parsing the observation string.
