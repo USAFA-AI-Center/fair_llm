@@ -21,11 +21,10 @@ class ToolExecutor(AbstractToolExecutor):
     It owns the seam between the planner's raw tool_input and the typed tool
     contract: find the tool, validate the input, normalize it into the tool's
     input schema, await the tool, and render its typed output back to the
-    observation string. Every failure on this path is raised as a typed
-    ToolInvocationError carrying the tool name, never returned as a formatted
-    "Error: ..." string. The agent loop catches that typed error and turns it
-    into the tool-failure observation, so failure routing never depends on
-    parsing prose.
+    observation string. 
+    
+    Every failure on this path is raised as a typed ToolInvocationError. The agent 
+    loop catches that typed error and turns it into the tool-failure observation.
     """
     def __init__(self, tool_registry: AbstractToolRegistry, security_manager: Optional[AbstractSecurityManager] = None):
         """
@@ -48,8 +47,7 @@ class ToolExecutor(AbstractToolExecutor):
         return the rendered observation.
 
         Args:
-            tool_name: The name of the tool to execute, as decided by the
-                       agent's planner.
+            tool_name: The name of the tool to execute.
             tool_input: The raw input the planner produced for the tool.
 
         Returns:
@@ -57,15 +55,12 @@ class ToolExecutor(AbstractToolExecutor):
 
         Raises:
             ToolInvocationError: on a missing tool, rejected input, a
-                normalization failure, or a failure inside the tool. The agent loop relies on
-                this typed channel; the executor never swallows a failure into
-                a returned string.
+                normalization failure, or a failure inside the tool.
         """
         tool = self.tool_registry.get_tool(tool_name)
         if tool is None:
             # A hallucinated tool name is a tool failure from the agent's point
-            # of view. Raise the typed error so the loop reports it on the same
-            # channel as any other tool failure.
+            # of view. Raise the typed error.
             raise ToolInvocationError(
                 f"Tool '{tool_name}' not found.",
                 tool_name=tool_name,
