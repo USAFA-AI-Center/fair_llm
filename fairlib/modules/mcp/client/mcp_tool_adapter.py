@@ -6,7 +6,7 @@ An MCP tool is presented to the rest of the framework through the same typed
 contract as a native tool: a Pydantic input schema synthesized from the
 server's JSON schema, a side-effect class, a capability hook, and an async
 call. An agent cannot tell that the tool lives behind an MCP server rather
-than in process. The executor owns input coercion, so this adapter no longer
+than in process. The executor owns input normalization, so this adapter no longer
 parses raw strings itself; acall receives the validated input model, turns it
 back into the MCP arguments dict, and calls the server.
 """

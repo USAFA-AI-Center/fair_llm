@@ -19,7 +19,7 @@ class ToolExecutor(AbstractToolExecutor):
     intent into a real action.
 
     It owns the seam between the planner's raw tool_input and the typed tool
-    contract: find the tool, validate the input, coerce it into the tool's
+    contract: find the tool, validate the input, normalize it into the tool's
     input schema, await the tool, and render its typed output back to the
     observation string. Every failure on this path is raised as a typed
     ToolInvocationError carrying the tool name, never returned as a formatted
@@ -44,8 +44,8 @@ class ToolExecutor(AbstractToolExecutor):
 
     async def aexecute(self, tool_name: str, tool_input: object) -> str:
         """
-        Find the named tool, coerce and validate its input, run it, and return
-        the rendered observation.
+        Find the named tool, normalize and validate its input, run it, and
+        return the rendered observation.
 
         Args:
             tool_name: The name of the tool to execute, as decided by the
@@ -56,8 +56,8 @@ class ToolExecutor(AbstractToolExecutor):
             The rendered observation string from the tool's typed output.
 
         Raises:
-            ToolInvocationError: on a missing tool, rejected input, a coercion
-                failure, or a failure inside the tool. The agent loop relies on
+            ToolInvocationError: on a missing tool, rejected input, a
+                normalization failure, or a failure inside the tool. The agent loop relies on
                 this typed channel; the executor never swallows a failure into
                 a returned string.
         """
@@ -71,7 +71,7 @@ class ToolExecutor(AbstractToolExecutor):
                 tool_name=tool_name,
             )
 
-        # Optional security validation, on the raw input before coercion. This
+        # Optional security validation, on the raw input before normalization. This
         # is the prompt-injection check; a rejected input is a tool failure.
         if self.security_manager and not self.security_manager.validate_input(tool_input):
             raise ToolInvocationError(
@@ -79,7 +79,7 @@ class ToolExecutor(AbstractToolExecutor):
                 tool_name=tool_name,
             )
 
-        model = self._coerce_input(tool, tool_input)
+        model = self._normalize_input(tool, tool_input)
 
         try:
             result = await tool.acall(model)
@@ -108,7 +108,7 @@ class ToolExecutor(AbstractToolExecutor):
 
         return result.render()
 
-    def _coerce_input(self, tool: AbstractTool, tool_input: object) -> BaseModel:
+    def _normalize_input(self, tool: AbstractTool, tool_input: object) -> BaseModel:
         """Turn the planner's raw tool_input into an instance of the tool's input schema.
 
         The planner may hand over an already-built model, a dict, or a string.
@@ -187,7 +187,7 @@ class ToolExecutor(AbstractToolExecutor):
 
         Only a JSON object maps onto a multi-field schema. A bare JSON scalar
         (a number, a quoted string) is left alone so it can take the
-        single-field wrapping path instead of being mis-coerced.
+        single-field wrapping path instead of being mis-normalized.
         """
         stripped = text.strip()
         if not stripped.startswith("{"):

@@ -180,7 +180,7 @@ class MCPServer:
         async def handle_call_tool(name: str, arguments: Dict[str, Any]) -> Sequence[TextContent]:
             """Handler for tools/call request.
 
-            Delegates to the ToolExecutor, which coerces the arguments into the
+            Delegates to the ToolExecutor, which normalizes the arguments into the
             tool's input schema, runs the tool, and renders its output. A
             failure arrives as a typed ToolInvocationError and is reported back
             to the client as text.

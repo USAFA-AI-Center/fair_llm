@@ -598,7 +598,7 @@ class SimpleAgent(BaseAgent):
 
             _tool_error: Optional[ToolInvocationError] = None
             try:
-                # Tool execution is async by contract; the executor coerces the
+                # Tool execution is async by contract; the executor normalizes the
                 # raw tool_input into the tool's schema and renders its output.
                 observation_output = await self.tool_executor.aexecute(action.tool_name, action.tool_input)
                 logger.info(f"Observation: {observation_output}")
