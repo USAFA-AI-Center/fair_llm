@@ -146,6 +146,12 @@ _LAZY_LOAD_MAP = {
     "GraphingTool": "fairlib.modules.action.tools.graphing_tool",
     "WebDataExtractor": "fairlib.modules.action.tools.builtin_tools.data_extractor",
 
+    # Standard Tools (read-only agentic search)
+    "ReadFileTool": "fairlib.modules.action.tools.standard.read_file",
+    "ListDirTool": "fairlib.modules.action.tools.standard.list_dir",
+    "GlobTool": "fairlib.modules.action.tools.standard.glob_tool",
+    "GrepTool": "fairlib.modules.action.tools.standard.grep_tool",
+
     # Autograder Tools
     "KnowledgeBaseQueryTool": "fairlib.modules.action.tools.knowledge_tool",
     "GradeEssayFromRubricTool": "fairlib.modules.action.tools.grading_tool",
@@ -277,6 +283,12 @@ __all__ = [
     "GraphingTool",
     "WebDataExtractor",
 
+    # Standard Tools (read-only agentic search)
+    "ReadFileTool",
+    "ListDirTool",
+    "GlobTool",
+    "GrepTool",
+
     # Autograder Tools
     "KnowledgeBaseQueryTool",
     "GradeEssayFromRubricTool",
@@ -371,7 +383,13 @@ if TYPE_CHECKING:
     from fairlib.modules.action.tools.knowledge_tool import KnowledgeBaseQueryTool
     from fairlib.modules.action.tools.graphing_tool import GraphingTool
     from fairlib.modules.action.tools.builtin_tools.data_extractor import WebDataExtractor
-    
+
+    # Standard Tools (read-only agentic search)
+    from fairlib.modules.action.tools.standard.read_file import ReadFileTool
+    from fairlib.modules.action.tools.standard.list_dir import ListDirTool
+    from fairlib.modules.action.tools.standard.glob_tool import GlobTool
+    from fairlib.modules.action.tools.standard.grep_tool import GrepTool
+
     # Perception & Security
     from fairlib.modules.perception.text_parser import TextParser
     from fairlib.modules.perception.echo_preprocessor import EchoPreprocessor

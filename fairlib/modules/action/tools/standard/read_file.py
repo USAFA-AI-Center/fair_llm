@@ -1,0 +1,135 @@
+# action/tools/standard/read_file.py
+
+"""
+The read tool: return a window of a text file's contents.
+
+A read is bounded in two ways. A line offset and limit select a window, so an
+agent can open the part of a large file it cares about rather than the whole
+thing, and a byte cap bounds how much is ever pulled into context. The output
+carries the true byte size and a truncated flag, so the agent always knows
+whether there is more to fetch. A binary file is refused rather than decoded
+into noise.
+"""
+
+from typing import Optional
+
+from pydantic import BaseModel, Field
+
+from fairlib.core.errors import ToolInvocationError
+from fairlib.core.interfaces.tools import ToolOutput
+from fairlib.modules.action.tools.standard._base import (
+    DEFAULT_MAX_BYTES,
+    RootedFileTool,
+    looks_binary,
+)
+
+
+class ReadFileInput(BaseModel):
+    """A path within the tool's root and an optional line window."""
+
+    path: str = Field(description="File path relative to the tool's root directory.")
+    offset: int = Field(
+        default=0,
+        ge=0,
+        description="Zero-based line number to start reading from.",
+    )
+    limit: Optional[int] = Field(
+        default=None,
+        ge=1,
+        description="Maximum number of lines to return; omit to read to the byte cap.",
+    )
+
+
+class FileContent(ToolOutput):
+    """A window of a file's text plus the signals an agent needs to read on.
+
+    start_line is zero-based. total_lines counts the lines actually read, which
+    equals the file's line count unless the byte cap truncated the read.
+    size_bytes is the file's true size on disk regardless of the cap, so a
+    truncated read still advertises how much remains.
+    """
+
+    path: str
+    content: str
+    start_line: int
+    returned_lines: int
+    total_lines: int
+    size_bytes: int
+    truncated: bool
+
+    def render(self) -> str:
+        first = self.start_line + 1
+        last = self.start_line + self.returned_lines
+        span = f"lines {first}-{last} of {self.total_lines}" if self.returned_lines else "no lines"
+        header = f"{self.path} ({span}, {self.size_bytes} bytes"
+        if self.truncated:
+            header += ", truncated"
+        header += ")"
+        return f"{header}\n{self.content}"
+
+
+class ReadFileTool(RootedFileTool):
+    """Read a text file confined to the tool's root, windowed by line."""
+
+    name = "read_file"
+    description = (
+        "Read the contents of a text file within the allowed directory. "
+        "Provide 'path' relative to the root. Optionally provide 'offset' (a "
+        "zero-based start line) and 'limit' (a maximum number of lines) to read "
+        "a window of a large file. Returns the text with the file's size and "
+        "whether the read was truncated. Binary files are not read."
+    )
+    input_schema = ReadFileInput
+    output_schema = FileContent
+
+    def __init__(self, root, max_bytes: int = DEFAULT_MAX_BYTES):
+        super().__init__(root)
+        self._max_bytes = max_bytes
+
+    async def acall(self, tool_input: ReadFileInput) -> ToolOutput:
+        target = self._resolve(tool_input.path)
+        if not target.exists():
+            raise ToolInvocationError(
+                f"File '{tool_input.path}' does not exist.", tool_name=self.name
+            )
+        if not target.is_file():
+            raise ToolInvocationError(
+                f"Path '{tool_input.path}' is not a file.", tool_name=self.name
+            )
+
+        size_bytes = target.stat().st_size
+        try:
+            with target.open("rb") as handle:
+                raw = handle.read(self._max_bytes)
+        except OSError as exc:
+            raise ToolInvocationError(
+                f"Could not read '{tool_input.path}': {exc}",
+                tool_name=self.name,
+                raw_output=str(exc),
+            ) from exc
+
+        if looks_binary(raw):
+            raise ToolInvocationError(
+                f"File '{tool_input.path}' appears to be binary; refusing to read.",
+                tool_name=self.name,
+            )
+
+        size_truncated = size_bytes > len(raw)
+        text = raw.decode("utf-8", errors="replace")
+        lines = text.splitlines()
+        total_lines = len(lines)
+
+        start = tool_input.offset
+        end = total_lines if tool_input.limit is None else start + tool_input.limit
+        window = lines[start:end]
+        window_truncated = end < total_lines
+
+        return FileContent(
+            path=self._relative(target),
+            content="\n".join(window),
+            start_line=start,
+            returned_lines=len(window),
+            total_lines=total_lines,
+            size_bytes=size_bytes,
+            truncated=size_truncated or window_truncated,
+        )
