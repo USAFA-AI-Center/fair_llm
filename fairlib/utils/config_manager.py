@@ -252,6 +252,29 @@ def load_agent_config(path: str) -> Dict[str, Any]:
     return config
 
 
+def _build_tool_registry(agent_spec: Dict[str, Any]) -> "ToolRegistry":
+    """Build a ToolRegistry from an agent spec's tools list.
+
+    Skips unknown tool names, and skips a name repeated in the list (a duplicated entry in the
+    config) with a warning, so a sloppy config does not hard-fail construction. The registry still
+    rejects a genuine duplicate registration; this dedups the config-level list before it gets there.
+    """
+    from fairlib.modules.action.tools.registry import ToolRegistry
+    tool_registry = ToolRegistry()
+    tool_classes = _get_tool_registry()
+    seen = set()
+    for tool_name in agent_spec.get("tools", []):
+        if tool_name not in tool_classes:
+            logger.warning(f"Unknown tool '{tool_name}', skipping")
+            continue
+        if tool_name in seen:
+            logger.warning(f"Duplicate tool '{tool_name}' in agent config, skipping the repeat")
+            continue
+        seen.add(tool_name)
+        tool_registry.register_tool(tool_classes[tool_name]())
+    return tool_registry
+
+
 def load_agent(path: str, llm: 'AbstractChatModel') -> 'BaseAgent':
     """
     Load an agent configuration and return a fully constructed agent.
@@ -282,14 +305,7 @@ def load_agent(path: str, llm: 'AbstractChatModel') -> 'BaseAgent':
     agent_spec = config.get("agent", {})
     
     # --- Build Tool Registry ---
-    tool_registry = ToolRegistry()
-    tool_classes = _get_tool_registry()
-    
-    for tool_name in agent_spec.get("tools", []):
-        if tool_name in tool_classes:
-            tool_registry.register_tool(tool_classes[tool_name]())
-        else:
-            logger.warning(f"Unknown tool '{tool_name}', skipping")
+    tool_registry = _build_tool_registry(agent_spec)
     
     # --- Build Planner with PromptBuilder ---
     planner = SimpleReActPlanner(llm, tool_registry)
@@ -459,12 +475,7 @@ def load_agent_from_config_dict(config: Dict[str, Any], llm: 'AbstractChatModel'
     agent_spec = config.get("agent", {})
     
     # Build tool registry
-    tool_registry = ToolRegistry()
-    tool_classes = _get_tool_registry()
-    
-    for tool_name in agent_spec.get("tools", []):
-        if tool_name in tool_classes:
-            tool_registry.register_tool(tool_classes[tool_name]())
+    tool_registry = _build_tool_registry(agent_spec)
     
     # Build planner - respect the saved planner_type
     planner_type = agent_spec.get("planner_type", "SimpleReActPlanner")

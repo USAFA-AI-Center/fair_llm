@@ -96,7 +96,6 @@ async def main():
             # This is the main call. The agent takes the input and runs its
             # entire Reason-Act loop to come up with a response.
             agent_response = await agent.arun(user_input)
-            print(f"LLM Raw Output:\n{agent_response}")
             print(f"🤖 Agent: {agent_response}")
 
         except KeyboardInterrupt:

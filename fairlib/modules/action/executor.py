@@ -66,15 +66,17 @@ class ToolExecutor(AbstractToolExecutor):
                 tool_name=tool_name,
             )
 
-        # Optional security validation, on the raw input before normalization. This
-        # is the prompt-injection check; a rejected input is a tool failure.
-        if self.security_manager and not self.security_manager.validate_input(tool_input):
+        model = self._normalize_input(tool, tool_input)
+
+        # Prompt-injection check on the validated input's content. The typed contract lets the
+        # planner send a dict or a model, and the scanner only inspects strings - so scan the
+        # normalized model's serialized form, which always carries every field's text, rather than
+        # waving non-str input through. A rejected input is a tool failure.
+        if self.security_manager and not self.security_manager.validate_input(model.model_dump_json()):
             raise ToolInvocationError(
                 f"Input validation failed for tool '{tool_name}'.",
                 tool_name=tool_name,
             )
-
-        model = self._normalize_input(tool, tool_input)
 
         try:
             result = await tool.acall(model)
