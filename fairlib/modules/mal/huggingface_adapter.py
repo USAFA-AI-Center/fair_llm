@@ -27,9 +27,11 @@ try:
     import torch
     TORCH_INSTALLED = True
 except ImportError:
+    torch = None
     TORCH_INSTALLED = False
 
 try:
+    import transformers
     from transformers import (
         AutoModelForCausalLM,
         AutoTokenizer,
@@ -39,6 +41,12 @@ try:
     )
     TRANSFORMERS_INSTALLED = True
 except ImportError:
+    transformers = None
+    AutoModelForCausalLM = None
+    AutoTokenizer = None
+    TextIteratorStreamer = None
+    pipeline = None
+    BitsAndBytesConfig = None
     TRANSFORMERS_INSTALLED = False
 
 # [v5 CHANGE] Version detection — gates all v5-specific behavior in this module.
@@ -53,7 +61,6 @@ TRANSFORMERS_V5 = False
 if TRANSFORMERS_INSTALLED:
     try:
         from packaging.version import parse as parse_version
-        import transformers
         TRANSFORMERS_V5 = parse_version(transformers.__version__) >= parse_version("5.0.0")
     except Exception:
         pass
