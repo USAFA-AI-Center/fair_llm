@@ -13,6 +13,9 @@ try:
     from openai import OpenAI, AsyncOpenAI
     OPENAI_INSTALLED = True
 except ImportError:
+    openai = None
+    OpenAI = None
+    AsyncOpenAI = None
     OPENAI_INSTALLED = False
 
 from fairlib.core.errors import AdapterError
