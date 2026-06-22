@@ -1,7 +1,7 @@
 # demo_agentic_search.py
 
 """
-Agentic search over a file tree with the read-only standard tools (task 6b).
+Agentic search over a file tree with the read-only standard tools.
 
 This demo gives a single agent the four standard file tools - list_dir, glob,
 grep, and read_file - all confined to one directory, and asks it a series of
@@ -9,23 +9,9 @@ questions - one per file in the tree - each answerable only by navigating: find
 where something lives, open it, and report what it found. The agent is not told
 where any answer lives; it has to scan, narrow, and read, which is exactly the
 agentic-search loop these tools exist to support (Anthropic's recommended
-default before reaching for embeddings). Each question runs with a fresh memory
-so the agent must rediscover the tree every time rather than lean on a prior
-answer.
-
-This is a local-model demo. It runs Qwen2.5-14B-Instruct through the
-HuggingFaceAdapter, with the SimpleReActPlanner the framework recommends for
-local models (a text key-value action format rather than JSON). Agentic search
-is multi-step reasoning over tool results, so the model must emit one action at
-a time and read each observation before deciding the next move. A model that is
-too small tends to hallucinate the whole Thought / Action / Observation
-transcript in one generation (the over-generation finding, workplan task 58)
-and will not actually drive the tools; a 14B instruct model is the floor where
-the loop holds.
-
-Run (downloads the model weights on first use; needs the local compute the lab
-machines provide):
-    python demos/demo_agentic_search.py
+default before reaching for embeddings). The questions form one contiguous
+conversation on a single agent, so it can build on what it already found for
+earlier questions rather than rediscovering the tree every time.
 """
 
 import asyncio
@@ -46,15 +32,11 @@ from fairlib import (
     ReadFileTool,
 )
 
-# The local model that drives the search. A 14B instruct model is capable
-# enough to take one action at a time over the tool results; smaller models
-# tend to over-generate the whole loop (workplan task 58).
+# The local model that drives the search
 MODEL_NAME = "Qwen/Qwen2.5-14B-Instruct"
 
-
 # A small self-contained project the agent will navigate. Every QUESTION below
-# is answerable from exactly one of these files, and nowhere is the agent told
-# which - it has to find it.
+# is answerable from exactly one of these files
 FIXTURE_FILES = {
     "README.md": (
         "# Storefront\n\n"
@@ -143,8 +125,8 @@ async def main():
         # grep then searches for verbatim and misses. The permanent fix is the
         # schema-aware tool catalog in the planner prompt (workplan task 8); this
         # coaching is demo-local and does not touch the framework planner prompt.
-        # The planner is stateless across runs, so one instance serves every
-        # question; only the per-question memory is fresh.
+        # The planner is stateless, so one instance serves the whole session;
+        # the agent and its memory created below persist across every question.
         planner = SimpleReActPlanner(llm, registry)
         planner.prompt_builder.role_definition = RoleDefinition(
             "You are a codebase navigator. You answer questions about a project "
@@ -156,16 +138,19 @@ async def main():
             "compute_total', not 'tool_input: pattern: compute_total'."
         )
 
+        # One agent, one memory, for the whole session: the questions form a
+        # single contiguous conversation, so the agent carries what it already
+        # found (the directory layout, files it has read) from one question to
+        # the next instead of rediscovering the tree each time.
+        agent = SimpleAgent(
+            llm=llm,
+            planner=planner,
+            tool_executor=executor,
+            memory=WorkingMemory(),
+            max_steps=12,
+        )
+
         for index, question in enumerate(QUESTIONS, start=1):
-            # Fresh memory each question so the agent rediscovers the tree rather
-            # than reusing a prior answer; the loaded model is reused throughout.
-            agent = SimpleAgent(
-                llm=llm,
-                planner=planner,
-                tool_executor=executor,
-                memory=WorkingMemory(),
-                max_steps=12,
-            )
             print("=" * 60)
             print(f"Question {index}/{len(QUESTIONS)}:\n  {question}\n")
             print("Running agentic search...\n")
