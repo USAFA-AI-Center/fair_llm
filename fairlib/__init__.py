@@ -91,7 +91,7 @@ _LAZY_LOAD_MAP = {
     "WorkerInstruction": "fairlib.core.prompts",
     "FormatInstruction": "fairlib.core.prompts",
     "Example": "fairlib.core.prompts",
-    "History": "fairlib.modules.memory.history",
+    "History": "fairlib.core.history",
     "AgentCapability": "fairlib.core.capabilities",
 
     # Core Interfaces (for type hinting and custom implementations)
@@ -319,7 +319,7 @@ if TYPE_CHECKING:
         PromptBuilder, PromptItem, RoleDefinition, ToolInstruction,
         WorkerInstruction, FormatInstruction, Example
     )
-    from fairlib.modules.memory.history import History
+    from fairlib.core.history import History
     from fairlib.core.capabilities import AgentCapability
 
     # Core Interfaces

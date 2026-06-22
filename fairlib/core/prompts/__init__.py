@@ -4,7 +4,7 @@ Core prompt engineering infrastructure.
 The package is split by concern:
 - prompt item value types live in :mod:`fairlib.core.prompts.items`
 - prompt builders live in :mod:`fairlib.core.prompts.builders`
-- conversation history lives in :mod:`fairlib.modules.memory.history`
+- conversation history lives in :mod:`fairlib.core.history`
 - agent capabilities live in :mod:`fairlib.core.capabilities`
 
 For backwards compatibility, every historical ``fairlib.core.prompts`` public
@@ -33,7 +33,7 @@ _LAZY_LOAD_MAP = {
     "PromptBuilder": "fairlib.core.prompts.builders",
     "ManagerPromptBuilder": "fairlib.core.prompts.builders",
     # Compatibility re-exports for relocated concerns
-    "History": "fairlib.modules.memory.history",
+    "History": "fairlib.core.history",
     "AgentCapability": "fairlib.core.capabilities",
 }
 
@@ -85,4 +85,4 @@ if TYPE_CHECKING:
         ToolInstruction,
         WorkerInstruction,
     )
-    from fairlib.modules.memory.history import History
+    from fairlib.core.history import History

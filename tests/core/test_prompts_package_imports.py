@@ -16,7 +16,7 @@ from fairlib.core.prompts import (
     ToolInstruction,
     WorkerInstruction,
 )
-from fairlib.modules.memory.history import History as MemorySurfaceHistory
+from fairlib.core.history import History as CoreSurfaceHistory
 
 
 def test_prompts_package_preserves_legacy_public_import_surface():
@@ -34,7 +34,7 @@ def test_prompts_package_preserves_legacy_public_import_surface():
 
 
 def test_relocated_history_and_capability_remain_available_from_prompts():
-    assert History is MemorySurfaceHistory
+    assert History is CoreSurfaceHistory
     assert AgentCapability is CapabilitySurfaceAgentCapability
 
     rendered = History(
