@@ -1,4 +1,4 @@
-# action/tools/standard/_base.py
+# action/tools/builtin_tools/_rooted_file_tool.py
 
 """
 Shared foundation for the read-only standard file tools.

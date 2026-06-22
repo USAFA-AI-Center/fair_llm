@@ -12,16 +12,10 @@ import pytest
 
 from fairlib.core.errors import ConfigurationError, ToolInvocationError
 from fairlib.core.interfaces.tools import SideEffect, ToolOutput
-from fairlib.modules.action.tools.standard import (
-    GlobTool,
-    GrepTool,
-    ListDirTool,
-    ReadFileTool,
-)
-from fairlib.modules.action.tools.standard.glob_tool import GlobInput
-from fairlib.modules.action.tools.standard.grep_tool import GrepInput
-from fairlib.modules.action.tools.standard.list_dir import ListDirInput
-from fairlib.modules.action.tools.standard.read_file import ReadFileInput
+from fairlib.modules.action.tools.builtin_tools.glob_tool import GlobInput, GlobTool
+from fairlib.modules.action.tools.builtin_tools.grep_tool import GrepInput, GrepTool
+from fairlib.modules.action.tools.builtin_tools.list_dir import ListDirInput, ListDirTool
+from fairlib.modules.action.tools.builtin_tools.read_file import ReadFileInput, ReadFileTool
 
 
 @pytest.fixture

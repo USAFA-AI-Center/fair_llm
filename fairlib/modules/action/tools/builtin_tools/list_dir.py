@@ -1,4 +1,4 @@
-# action/tools/standard/list_dir.py
+# action/tools/builtin_tools/list_dir.py
 
 """
 The file-navigation tool: list a directory with relevance signals.
@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 
 from fairlib.core.errors import ToolInvocationError
 from fairlib.core.interfaces.tools import ToolOutput
-from fairlib.modules.action.tools.standard._base import RootedFileTool
+from fairlib.modules.action.tools.builtin_tools._rooted_file_tool import RootedFileTool
 
 
 class ListDirInput(BaseModel):

@@ -147,10 +147,10 @@ _LAZY_LOAD_MAP = {
     "WebDataExtractor": "fairlib.modules.action.tools.builtin_tools.data_extractor",
 
     # Standard Tools (read-only agentic search)
-    "ReadFileTool": "fairlib.modules.action.tools.standard.read_file",
-    "ListDirTool": "fairlib.modules.action.tools.standard.list_dir",
-    "GlobTool": "fairlib.modules.action.tools.standard.glob_tool",
-    "GrepTool": "fairlib.modules.action.tools.standard.grep_tool",
+    "ReadFileTool": "fairlib.modules.action.tools.builtin_tools.read_file",
+    "ListDirTool": "fairlib.modules.action.tools.builtin_tools.list_dir",
+    "GlobTool": "fairlib.modules.action.tools.builtin_tools.glob_tool",
+    "GrepTool": "fairlib.modules.action.tools.builtin_tools.grep_tool",
 
     # Autograder Tools
     "KnowledgeBaseQueryTool": "fairlib.modules.action.tools.knowledge_tool",
@@ -385,10 +385,10 @@ if TYPE_CHECKING:
     from fairlib.modules.action.tools.builtin_tools.data_extractor import WebDataExtractor
 
     # Standard Tools (read-only agentic search)
-    from fairlib.modules.action.tools.standard.read_file import ReadFileTool
-    from fairlib.modules.action.tools.standard.list_dir import ListDirTool
-    from fairlib.modules.action.tools.standard.glob_tool import GlobTool
-    from fairlib.modules.action.tools.standard.grep_tool import GrepTool
+    from fairlib.modules.action.tools.builtin_tools.read_file import ReadFileTool
+    from fairlib.modules.action.tools.builtin_tools.list_dir import ListDirTool
+    from fairlib.modules.action.tools.builtin_tools.glob_tool import GlobTool
+    from fairlib.modules.action.tools.builtin_tools.grep_tool import GrepTool
 
     # Perception & Security
     from fairlib.modules.perception.text_parser import TextParser

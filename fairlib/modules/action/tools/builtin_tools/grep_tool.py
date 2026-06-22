@@ -1,4 +1,4 @@
-# action/tools/standard/grep_tool.py
+# action/tools/builtin_tools/grep_tool.py
 
 """
 The grep tool: search file contents by regular expression.
@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field
 
 from fairlib.core.errors import ToolInvocationError
 from fairlib.core.interfaces.tools import ToolOutput
-from fairlib.modules.action.tools.standard._base import RootedFileTool, is_binary_file
+from fairlib.modules.action.tools.builtin_tools._rooted_file_tool import RootedFileTool, is_binary_file
 
 
 class GrepInput(BaseModel):

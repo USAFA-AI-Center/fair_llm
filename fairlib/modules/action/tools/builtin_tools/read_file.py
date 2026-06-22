@@ -1,4 +1,4 @@
-# action/tools/standard/read_file.py
+# action/tools/builtin_tools/read_file.py
 
 """
 The read tool: return a window of a text file's contents.
@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 
 from fairlib.core.errors import ToolInvocationError
 from fairlib.core.interfaces.tools import ToolOutput
-from fairlib.modules.action.tools.standard._base import (
+from fairlib.modules.action.tools.builtin_tools._rooted_file_tool import (
     DEFAULT_MAX_BYTES,
     RootedFileTool,
     looks_binary,
