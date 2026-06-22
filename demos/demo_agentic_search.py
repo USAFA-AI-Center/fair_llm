@@ -117,13 +117,22 @@ async def main():
         memory = WorkingMemory()
 
         # SimpleReActPlanner uses a text key-value action format, which the
-        # framework recommends for local models over the JSON ReActPlanner.
+        # framework recommends for local models over the JSON ReActPlanner. Its
+        # tool_input is a single value, so the role prompt coaches the model to
+        # pass a bare value rather than a "field: value" pair or a sentence - a
+        # local model otherwise tends to write "pattern: compute_total", which
+        # grep then searches for verbatim and misses. The permanent fix is the
+        # schema-aware tool catalog in the planner prompt (workplan task 8); this
+        # coaching is demo-local and does not touch the framework planner prompt.
         planner = SimpleReActPlanner(llm, registry)
         planner.prompt_builder.role_definition = RoleDefinition(
             "You are a codebase navigator. You answer questions about a project "
             "by searching its files. Work one step at a time: list or glob to "
             "find candidates, grep to locate a symbol, and read the few files "
-            "that matter before answering. Do not guess paths you have not seen."
+            "that matter before answering. Do not guess paths you have not seen. "
+            "Pass each tool a single bare value as tool_input, never a 'field: "
+            "value' pair: to grep for compute_total, write 'tool_input: "
+            "compute_total', not 'tool_input: pattern: compute_total'."
         )
 
         agent = SimpleAgent(
