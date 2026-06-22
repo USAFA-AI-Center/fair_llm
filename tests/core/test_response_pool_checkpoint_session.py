@@ -1,0 +1,91 @@
+from pathlib import Path
+
+from fairlib.core.checkpoint import AgentCheckpoint
+from fairlib.core.message import Message
+from fairlib.core.response_pool import ResponsePool, TemplateCycler
+from fairlib.core.session import JsonSessionStore, SessionRegistry, SessionStatus
+from fairlib.modules.memory.base import WorkingMemory
+from fairlib.core.base_agent import BaseAgent
+
+
+class _CheckpointAgent(BaseAgent):
+    async def arun(self, user_input):
+        return str(user_input)
+
+
+def test_response_pool_cycles_deterministically_and_renders():
+    pool = ResponsePool(["First {name}", "Second {name}"])
+
+    assert pool.render(name="A") == "First A"
+    assert pool.render(name="B") == "Second B"
+    assert pool.render(name="C") == "First C"
+
+    state = pool.state()
+    other = TemplateCycler(["First {name}", "Second {name}"])
+    other.load_state(state)
+    assert other.render(name="D") == pool.render(name="D")
+
+
+def test_checkpoint_rewinds_by_truncating_history(tmp_path):
+    agent = _CheckpointAgent()
+    agent.memory = WorkingMemory(max_size=10)
+    agent.memory.add_message(Message(role="user", content="one"))
+    checkpoint = agent.save_state(tmp_path / "checkpoint.json", metadata={"label": "after-one"})
+    agent.memory.add_message(Message(role="assistant", content="two"))
+
+    assert len(agent.memory.history) == 2
+    loaded = agent.load_state(tmp_path / "checkpoint.json")
+
+    assert loaded.history_length == checkpoint.history_length == 1
+    assert [m.content for m in agent.memory.history] == ["one"]
+
+
+def test_checkpoint_migrates_legacy_position_shape():
+    checkpoint = AgentCheckpoint.from_dict({"position": 3, "metadata": {"old": True}})
+
+    assert checkpoint.history_length == 3
+    assert checkpoint.metadata == {"old": True}
+
+
+def test_json_session_store_roundtrip_and_registry_recovery(tmp_path):
+    store = JsonSessionStore(tmp_path)
+    original = _CheckpointAgent()
+    original.memory = WorkingMemory(max_size=10)
+    original.memory.add_message(Message(role="user", content="persist me", metadata={"k": "v"}))
+    cp = original.save_state(metadata={"tag": "anchor"})
+
+    store.save_agent("session-1", original, metadata={"owner": "test"})
+    assert store.list_sessions() == ["session-1"]
+
+    recovered = _CheckpointAgent()
+    recovered.memory = WorkingMemory(max_size=10)
+    registry = SessionRegistry(store)
+    record = registry.recover("session-1", recovered)
+
+    assert record.metadata == {"owner": "test"}
+    assert record.checkpoints[0].checkpoint_id == cp.checkpoint_id
+    assert recovered.memory.history[0].content == "persist me"
+    assert recovered.memory.history[0].metadata == {"k": "v"}
+
+
+def test_json_session_store_search_and_interrupt_recovery(tmp_path):
+    store = JsonSessionStore(tmp_path)
+    agent = _CheckpointAgent()
+    agent.memory = WorkingMemory(max_size=10)
+    agent.memory.add_message(Message(role="user", content="algebra homework help"))
+    store.save_agent("math-session", agent, metadata={"topic": "algebra"}, status=SessionStatus.RUNNING)
+
+    other = _CheckpointAgent()
+    other.memory = WorkingMemory(max_size=10)
+    other.memory.add_message(Message(role="user", content="biology lab report"))
+    store.save_agent("bio-session", other, status=SessionStatus.COMPLETED)
+
+    hits = store.search("algebra")
+    assert len(hits) == 1
+    assert hits[0].session_id == "math-session"
+
+    recovered = store.recover_interrupted_sessions()
+    assert len(recovered) == 1
+    assert recovered[0].session_id == "math-session"
+    assert recovered[0].status == SessionStatus.INTERRUPTED
+    assert store.load("math-session").status == SessionStatus.INTERRUPTED

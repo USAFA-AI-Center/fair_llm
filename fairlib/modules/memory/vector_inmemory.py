@@ -8,10 +8,11 @@ no real vector math - it just keeps the Documents it is given and returns the fi
 search - but it honours the AbstractVectorStore contract (Documents in, Documents out).
 """
 
-from typing import Dict, List
+from typing import Any, Dict, List, Mapping, Optional
 
 from fairlib.core.interfaces.memory import AbstractVectorStore
 from fairlib.core.types import Document
+from fairlib.modules.memory.filters import metadata_matches
 
 
 class InMemoryVectorStore(AbstractVectorStore):
@@ -36,8 +37,20 @@ class InMemoryVectorStore(AbstractVectorStore):
             self.documents[str(hash(doc.page_content))] = doc
         print(f"Added {len(documents)} documents to in-memory store.")
 
-    def similarity_search(self, query: str, k: int = 5) -> List[Document]:
+    def similarity_search(
+        self,
+        query: str,
+        k: int = 5,
+        *,
+        metadata_filter: Optional[Mapping[str, Any]] = None,
+        **kwargs: Any,
+    ) -> List[Document]:
         """
-        Returns the first `k` stored documents. No similarity is computed; `query` is ignored.
+        Returns the first `k` stored documents matching optional metadata filters.
+        No similarity is computed; `query` is ignored.
         """
-        return list(self.documents.values())[:k]
+        matches = [
+            doc for doc in self.documents.values()
+            if metadata_matches(doc.metadata, metadata_filter)
+        ]
+        return matches[:k]

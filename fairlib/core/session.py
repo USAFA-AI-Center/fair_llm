@@ -1,0 +1,297 @@
+"""Instance-scoped session registry and JSON session store.
+
+Checkpoints are deliberately lightweight and store only history positions.  The
+session store is the companion crash-recovery layer: it persists the actual
+messages for a named session and can hydrate a fresh agent after a restart.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
+from enum import Enum
+from pathlib import Path
+from typing import Any, Iterable, Mapping, MutableMapping, Optional
+
+from fairlib.core.checkpoint import AgentCheckpoint
+from fairlib.core.message import Message
+
+SESSION_RECORD_VERSION = 2
+
+
+class SessionStatus(str, Enum):
+    """Lifecycle status for a persisted session."""
+
+    IDLE = "idle"
+    RUNNING = "running"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    INTERRUPTED = "interrupted"
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+@dataclass(frozen=True)
+class SessionRecord:
+    """Versioned on-disk session payload."""
+
+    session_id: str
+    messages: tuple[Message, ...] = ()
+    checkpoints: tuple[AgentCheckpoint, ...] = ()
+    metadata: dict[str, Any] = field(default_factory=dict)
+    status: SessionStatus = SessionStatus.IDLE
+    version: int = SESSION_RECORD_VERSION
+    created_at: str = field(default_factory=_utc_now)
+    updated_at: str = field(default_factory=_utc_now)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "version": self.version,
+            "session_id": self.session_id,
+            "status": self.status.value,
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
+            "metadata": dict(self.metadata),
+            "messages": [m.to_dict() for m in self.messages],
+            "checkpoints": [c.to_dict() for c in self.checkpoints],
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "SessionRecord":
+        raw = dict(data)
+        version = int(raw.get("version", 0))
+        if version == 0:
+            # Prototype migration: messages/checkpoints were optional.
+            raw["version"] = 1
+            raw.setdefault("messages", [])
+            raw.setdefault("checkpoints", [])
+            raw.setdefault("metadata", {})
+            raw.setdefault("created_at", _utc_now())
+            raw.setdefault("updated_at", raw["created_at"])
+            raw.setdefault("status", SessionStatus.IDLE.value)
+        if version <= 1:
+            raw["version"] = SESSION_RECORD_VERSION
+            raw.setdefault("status", SessionStatus.IDLE.value)
+        elif version != SESSION_RECORD_VERSION:
+            raise ValueError(f"Unsupported session record version: {version}.")
+        status = SessionStatus(str(raw.get("status", SessionStatus.IDLE.value)))
+        return cls(
+            session_id=str(raw["session_id"]),
+            messages=tuple(Message.from_dict(m) for m in raw.get("messages", [])),
+            checkpoints=tuple(AgentCheckpoint.from_dict(c) for c in raw.get("checkpoints", [])),
+            metadata=dict(raw.get("metadata", {})),
+            status=status,
+            version=int(raw.get("version", SESSION_RECORD_VERSION)),
+            created_at=str(raw.get("created_at", _utc_now())),
+            updated_at=str(raw.get("updated_at", _utc_now())),
+        )
+
+
+class JsonSessionStore:
+    """Small file-backed session store using one JSON file per session."""
+
+    def __init__(self, directory: str | Path) -> None:
+        self.directory = Path(directory)
+        self.directory.mkdir(parents=True, exist_ok=True)
+
+    def _path(self, session_id: str) -> Path:
+        safe = "".join(ch if ch.isalnum() or ch in {"-", "_", "."} else "_" for ch in session_id)
+        if not safe:
+            raise ValueError("session_id must contain at least one safe character.")
+        return self.directory / f"{safe}.json"
+
+    def save(
+        self,
+        session_id: str,
+        messages: Iterable[Message],
+        *,
+        checkpoints: Iterable[AgentCheckpoint] = (),
+        metadata: Optional[Mapping[str, Any]] = None,
+        status: SessionStatus = SessionStatus.IDLE,
+    ) -> SessionRecord:
+        existing_created_at = _utc_now()
+        existing_status = status
+        if self.exists(session_id):
+            try:
+                existing = self.load(session_id)
+                existing_created_at = existing.created_at
+                if status == SessionStatus.IDLE:
+                    existing_status = existing.status
+            except Exception:
+                # Corrupt existing files should not prevent writing a clean
+                # replacement for the same session.
+                existing_created_at = _utc_now()
+        record = SessionRecord(
+            session_id=session_id,
+            messages=tuple(messages),
+            checkpoints=tuple(checkpoints),
+            metadata=dict(metadata or {}),
+            status=existing_status,
+            created_at=existing_created_at,
+            updated_at=_utc_now(),
+        )
+        path = self._path(session_id)
+        path.write_text(json.dumps(record.to_dict(), indent=2, sort_keys=True), encoding="utf-8")
+        return record
+
+    def load(self, session_id: str) -> SessionRecord:
+        return SessionRecord.from_dict(json.loads(self._path(session_id).read_text(encoding="utf-8")))
+
+    def exists(self, session_id: str) -> bool:
+        return self._path(session_id).exists()
+
+    def delete(self, session_id: str) -> None:
+        try:
+            self._path(session_id).unlink()
+        except FileNotFoundError:
+            pass
+
+    def list_sessions(self) -> list[str]:
+        return sorted(path.stem for path in self.directory.glob("*.json"))
+
+    def save_agent(
+        self,
+        session_id: str,
+        agent: object,
+        *,
+        metadata: Optional[Mapping[str, Any]] = None,
+        status: SessionStatus = SessionStatus.IDLE,
+    ) -> SessionRecord:
+        history = _read_agent_history(agent)
+        checkpoints = tuple(getattr(agent, "_checkpoints", ()))
+        return self.save(session_id, history, checkpoints=checkpoints, metadata=metadata, status=status)
+
+    def restore_agent(self, session_id: str, agent: object) -> SessionRecord:
+        record = self.load(session_id)
+        _replace_agent_history(agent, list(record.messages))
+        if hasattr(agent, "_checkpoints"):
+            setattr(agent, "_checkpoints", list(record.checkpoints))
+        return record
+
+    def search(self, query: str, *, limit: int | None = None) -> list[SessionRecord]:
+        """Return sessions whose message content contains the query (case-insensitive)."""
+
+        needle = query.strip().lower()
+        if not needle:
+            return []
+        matches: list[SessionRecord] = []
+        for session_id in self.list_sessions():
+            record = self.load(session_id)
+            haystack = " ".join(m.content for m in record.messages).lower()
+            if needle in haystack or needle in json.dumps(record.metadata, sort_keys=True).lower():
+                matches.append(record)
+        if limit is not None:
+            return matches[:limit]
+        return matches
+
+    def recover_interrupted_sessions(self) -> list[SessionRecord]:
+        """Mark any session left in RUNNING as INTERRUPTED after a crash/restart."""
+
+        recovered: list[SessionRecord] = []
+        for session_id in self.list_sessions():
+            record = self.load(session_id)
+            if record.status != SessionStatus.RUNNING:
+                continue
+            updated = SessionRecord(
+                session_id=record.session_id,
+                messages=record.messages,
+                checkpoints=record.checkpoints,
+                metadata=dict(record.metadata),
+                status=SessionStatus.INTERRUPTED,
+                created_at=record.created_at,
+                updated_at=_utc_now(),
+            )
+            self._path(session_id).write_text(
+                json.dumps(updated.to_dict(), indent=2, sort_keys=True),
+                encoding="utf-8",
+            )
+            recovered.append(updated)
+        return recovered
+
+
+class SessionRegistry:
+    """Instance-scoped registry of active agents by session id."""
+
+    def __init__(self, store: Optional[JsonSessionStore] = None) -> None:
+        self.store = store
+        self._agents: MutableMapping[str, object] = {}
+        self._lock = threading.Lock()
+
+    def register(self, session_id: str, agent: object, *, recover: bool = False) -> object:
+        with self._lock:
+            self._agents[session_id] = agent
+            if recover and self.store is not None and self.store.exists(session_id):
+                self.store.restore_agent(session_id, agent)
+            if self.store is not None:
+                self.store.save_agent(session_id, agent, status=SessionStatus.RUNNING)
+        return agent
+
+    def get(self, session_id: str) -> object | None:
+        with self._lock:
+            return self._agents.get(session_id)
+
+    def unregister(self, session_id: str, *, persist: bool = True) -> None:
+        with self._lock:
+            agent = self._agents.pop(session_id, None)
+            if persist and agent is not None and self.store is not None:
+                self.store.save_agent(session_id, agent, status=SessionStatus.COMPLETED)
+
+    def persist(
+        self,
+        session_id: str,
+        *,
+        metadata: Optional[Mapping[str, Any]] = None,
+        status: SessionStatus = SessionStatus.RUNNING,
+    ) -> SessionRecord:
+        if self.store is None:
+            raise RuntimeError("SessionRegistry.persist requires a JsonSessionStore.")
+        with self._lock:
+            agent = self._agents[session_id]
+            return self.store.save_agent(session_id, agent, metadata=metadata, status=status)
+
+    def recover(self, session_id: str, agent: object) -> SessionRecord:
+        if self.store is None:
+            raise RuntimeError("SessionRegistry.recover requires a JsonSessionStore.")
+        with self._lock:
+            self._agents[session_id] = agent
+            return self.store.restore_agent(session_id, agent)
+
+    def list_active(self) -> list[str]:
+        with self._lock:
+            return sorted(self._agents)
+
+
+def _read_agent_history(agent: object) -> list[Message]:
+    memory = getattr(agent, "memory", None)
+    if memory is None:
+        return []
+    history = getattr(memory, "history", None)
+    if isinstance(history, list):
+        return list(history)
+    get_history = getattr(memory, "get_history", None)
+    if callable(get_history):
+        return list(get_history())
+    return []
+
+
+def _replace_agent_history(agent: object, messages: list[Message]) -> None:
+    memory = getattr(agent, "memory", None)
+    if memory is None:
+        raise AttributeError("agent has no memory attribute to restore.")
+    if hasattr(memory, "history"):
+        memory.history = list(messages)
+        return
+    raise AttributeError("agent.memory does not expose a mutable history list.")
+
+
+__all__ = [
+    "JsonSessionStore",
+    "SESSION_RECORD_VERSION",
+    "SessionRecord",
+    "SessionRegistry",
+    "SessionStatus",
+]

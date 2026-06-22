@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Structured trace export (#59): `TraceRecorder`, `AgentRunTrace`, and `SimpleAgent.arun_with_trace()`
+  for append-only, per-turn causal telemetry built on the event bus.
+- Response pool / template cycling (#60): `ResponsePool`, `ResponsePoolState`, and `TemplateCycler`
+  for deterministic fallback phrasing with cursor save/load.
+- Checkpoint & resume (#61): `AgentCheckpoint` plus `BaseAgent.save_state()` / `load_state()` for
+  lightweight history-position rewind with versioned JSON and legacy migration.
+- Per-session registry and crash recovery (#62): `JsonSessionStore`, `SessionRegistry`,
+  `SessionStatus`, full-text `search()`, and `recover_interrupted_sessions()` for safe concurrent
+  session management.
+- RAG improvements (#63): pluggable chunking strategies (`FixedSizeChunker`, `SentenceChunker`,
+  `SemanticChunker`), metadata filtering through retrievers/vector stores, and incremental FAISS
+  indexing with `mapping.json` persistence.
+
 ## [0.3.5] - 2026-06-15
 
 Repository hygiene and interface-conformance pass, driven by the chassis analyzer. Breaking

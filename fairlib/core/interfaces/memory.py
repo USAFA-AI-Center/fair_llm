@@ -7,7 +7,7 @@ sub-components are interchangeable and support both sync and async operations.
 
 import abc
 import asyncio
-from typing import List
+from typing import Any, Mapping, List, Optional
 from ..message import Message
 from ..types import Document
 
@@ -77,19 +77,39 @@ class AbstractVectorStore(abc.ABC):
         ...
 
     @abc.abstractmethod
-    def similarity_search(self, query: str, k: int = 5) -> List[Document]:
+    def similarity_search(
+        self,
+        query: str,
+        k: int = 5,
+        *,
+        metadata_filter: Optional[Mapping[str, Any]] = None,
+        **kwargs: Any,
+    ) -> List[Document]:
         """
         Synchronously finds the `k` most similar document chunks to a given
         query string. The implementation should handle embedding the query.
         """
         ...
 
-    async def asimilarity_search(self, query: str, k: int = 5) -> List[Document]:
+    async def asimilarity_search(
+        self,
+        query: str,
+        k: int = 5,
+        *,
+        metadata_filter: Optional[Mapping[str, Any]] = None,
+        **kwargs: Any,
+    ) -> List[Document]:
         """
         Asynchronously finds the `k` most similar document chunks to a query.
         """
         # Provides a default async implementation.
-        return await asyncio.to_thread(self.similarity_search, query, k=k)
+        return await asyncio.to_thread(
+            self.similarity_search,
+            query,
+            k=k,
+            metadata_filter=metadata_filter,
+            **kwargs,
+        )
 
 
 class AbstractRetriever(abc.ABC):

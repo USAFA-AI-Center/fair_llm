@@ -82,6 +82,18 @@ _LAZY_LOAD_MAP = {
     # Core Data Types (less common or more specialized)
     "FinalGrade": "fairlib.core.types",
     "GradingCriterion": "fairlib.core.types",
+    "AgentCheckpoint": "fairlib.core.checkpoint",
+    "AgentRunTrace": "fairlib.core.trace",
+    "JsonSessionStore": "fairlib.core.session",
+    "ResponsePool": "fairlib.core.response_pool",
+    "ResponsePoolState": "fairlib.core.response_pool",
+    "SessionRecord": "fairlib.core.session",
+    "SessionRegistry": "fairlib.core.session",
+    "SessionStatus": "fairlib.core.session",
+    "TemplateCycler": "fairlib.core.response_pool",
+    "TraceEventRecord": "fairlib.core.trace",
+    "TraceRecorder": "fairlib.core.trace",
+    "TraceStepRecord": "fairlib.core.trace",
 
     # Prompt Engineering Infrastructure
     "PromptBuilder": "fairlib.core.prompts",
@@ -126,6 +138,10 @@ _LAZY_LOAD_MAP = {
     "SentenceTransformerEmbedder": "fairlib.modules.memory.embedder",
     "DummyEmbedder": "fairlib.modules.memory.embedder",
     "SimpleRetriever": "fairlib.modules.memory.retriever",
+    "HybridRetrievalResult": "fairlib.modules.memory.retriever",
+    "FixedSizeChunker": "fairlib.utils.chunking",
+    "SemanticChunker": "fairlib.utils.chunking",
+    "SentenceChunker": "fairlib.utils.chunking",
 
     # Model Adapters (MAL)
     "OpenAIAdapter": "fairlib.modules.mal.openai_adapter",
@@ -213,6 +229,18 @@ __all__ = [
     # Core Data Types
     "FinalGrade",
     "GradingCriterion",
+    "AgentCheckpoint",
+    "AgentRunTrace",
+    "JsonSessionStore",
+    "ResponsePool",
+    "ResponsePoolState",
+    "SessionRecord",
+    "SessionRegistry",
+    "SessionStatus",
+    "TemplateCycler",
+    "TraceEventRecord",
+    "TraceRecorder",
+    "TraceStepRecord",
 
     # Prompt Engineering Infrastructure
     "PromptBuilder",
@@ -257,6 +285,10 @@ __all__ = [
     "SentenceTransformerEmbedder",
     "DummyEmbedder",
     "SimpleRetriever",
+    "HybridRetrievalResult",
+    "FixedSizeChunker",
+    "SemanticChunker",
+    "SentenceChunker",
 
     # Model Adapters (MAL)
     "OpenAIAdapter",
@@ -313,6 +345,10 @@ if TYPE_CHECKING:
 
     # Core Data Types
     from fairlib.core.types import Document, FinalGrade, GradingCriterion
+    from fairlib.core.checkpoint import AgentCheckpoint
+    from fairlib.core.response_pool import ResponsePool, ResponsePoolState, TemplateCycler
+    from fairlib.core.session import JsonSessionStore, SessionRecord, SessionRegistry, SessionStatus
+    from fairlib.core.trace import AgentRunTrace, TraceEventRecord, TraceRecorder, TraceStepRecord
     
     # Prompt Engineering
     from fairlib.core.prompts import (
@@ -346,7 +382,8 @@ if TYPE_CHECKING:
     from fairlib.modules.memory.base import LongTermMemory, WorkingMemory
     from fairlib.modules.memory.summarization import SummarizingMemory
     from fairlib.modules.memory.embedder import DummyEmbedder, SentenceTransformerEmbedder
-    from fairlib.modules.memory.retriever import SimpleRetriever
+    from fairlib.modules.memory.retriever import HybridRetrievalResult, SimpleRetriever
+    from fairlib.utils.chunking import FixedSizeChunker, SemanticChunker, SentenceChunker
     from fairlib.modules.memory.vector_chroma import ChromaDBVectorStore
     from fairlib.modules.memory.vector_faiss import FaissVectorStore
     from fairlib.modules.memory.vector_inmemory import InMemoryVectorStore

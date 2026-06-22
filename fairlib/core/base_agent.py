@@ -5,8 +5,10 @@ implementations must follow.
 """
 
 from abc import ABC, abstractmethod
-from typing import Union
+from pathlib import Path
+from typing import Any, Mapping, Union
 
+from fairlib.core.checkpoint import AgentCheckpoint
 from fairlib.core.message import Message
 
 
@@ -28,6 +30,68 @@ class BaseAgent(ABC):
     # multi-agent systems to help a manager agent understand the capabilities
     # of its workers. It's good practice to set this on concrete agent instances.
     role_description: str = "An AI agent."
+
+
+    def save_state(
+        self,
+        path: str | Path | None = None,
+        *,
+        metadata: Mapping[str, Any] | None = None,
+    ) -> AgentCheckpoint:
+        """Create a lightweight checkpoint anchored to the memory position.
+
+        The checkpoint stores only the current history length. It does not copy
+        messages. Calling :meth:`load_state` later rewinds by truncating the
+        agent's instance-scoped memory list back to that position.
+        """
+
+        checkpoint = AgentCheckpoint(
+            history_length=self._checkpoint_history_length(),
+            metadata=dict(metadata or {}),
+        )
+        checkpoints = getattr(self, "_checkpoints", None)
+        if checkpoints is None:
+            setattr(self, "_checkpoints", [checkpoint])
+        else:
+            checkpoints.append(checkpoint)
+        if path is not None:
+            checkpoint.save(path)
+        return checkpoint
+
+    def load_state(self, checkpoint: AgentCheckpoint | Mapping[str, Any] | str | Path) -> AgentCheckpoint:
+        """Rewind this agent's memory to a saved checkpoint position."""
+
+        if isinstance(checkpoint, (str, Path)):
+            loaded = AgentCheckpoint.load(checkpoint)
+        elif isinstance(checkpoint, AgentCheckpoint):
+            loaded = checkpoint
+        else:
+            loaded = AgentCheckpoint.from_dict(checkpoint)
+        self._truncate_history_to(loaded.history_length)
+        return loaded
+
+    def _checkpoint_history_length(self) -> int:
+        memory = getattr(self, "memory", None)
+        history = getattr(memory, "history", None)
+        if isinstance(history, list):
+            return len(history)
+        get_history = getattr(memory, "get_history", None)
+        if callable(get_history):
+            return len(get_history())
+        raise AttributeError("agent.memory does not expose history for checkpointing.")
+
+    def _truncate_history_to(self, history_length: int) -> None:
+        if history_length < 0:
+            raise ValueError("checkpoint history_length must be non-negative.")
+        memory = getattr(self, "memory", None)
+        history = getattr(memory, "history", None)
+        if isinstance(history, list):
+            del history[history_length:]
+            checker = getattr(memory, "_check_pinning_threshold", None)
+            if callable(checker):
+                checker()
+            return
+        raise AttributeError("agent.memory does not expose a mutable history list.")
 
     @abstractmethod
     async def arun(self, user_input: Union[str, Message]) -> str:
