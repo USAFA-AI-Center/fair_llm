@@ -91,8 +91,8 @@ _LAZY_LOAD_MAP = {
     "WorkerInstruction": "fairlib.core.prompts",
     "FormatInstruction": "fairlib.core.prompts",
     "Example": "fairlib.core.prompts",
-    "History": "fairlib.core.prompts",
-    "AgentCapability": "fairlib.core.prompts",
+    "History": "fairlib.core.history",
+    "AgentCapability": "fairlib.core.capabilities",
 
     # Core Interfaces (for type hinting and custom implementations)
     "AbstractChatModel": "fairlib.core.interfaces.llm",
@@ -317,8 +317,10 @@ if TYPE_CHECKING:
     # Prompt Engineering
     from fairlib.core.prompts import (
         PromptBuilder, PromptItem, RoleDefinition, ToolInstruction,
-        WorkerInstruction, FormatInstruction, Example, History, AgentCapability
+        WorkerInstruction, FormatInstruction, Example
     )
+    from fairlib.core.history import History
+    from fairlib.core.capabilities import AgentCapability
 
     # Core Interfaces
     from fairlib.core.interfaces.llm import AbstractChatModel

@@ -19,6 +19,7 @@ try:
     from sentence_transformers import SentenceTransformer
     SENTENCE_TRANSFORMERS_AVAILABLE = True
 except ImportError:
+    SentenceTransformer = None
     SENTENCE_TRANSFORMERS_AVAILABLE = False
 # ---
 

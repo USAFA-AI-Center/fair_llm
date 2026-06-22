@@ -18,7 +18,7 @@ The FAIR framework is built on four core principles that guide its architecture 
   * **🧠 Retrieval-Augmented Generation (RAG)**: Easily ground agents in your own documents and data. The framework includes all necessary components for a robust RAG pipeline, including document loaders, text splitters, embedders (`SentenceTransformerEmbedder`), and two queryable vector store backends (`FaissVectorStore` and `ChromaDBVectorStore`) made available to the agent through the `KnowledgeBaseQueryTool`. FAISS is the recommended default backend.
   * **🔌 Pluggable Model Support**: The **Model Abstraction Layer (MAL)** features concrete adapters for **OpenAI**, **Anthropic**, **HuggingFace Transformers**, **Ollama** (local models), and **LoadBalancerAdapter** (distributed vLLM inference clusters), allowing for unparalleled flexibility in model selection and deployment topology.
   * **🧩 Modular & Extensible by Design**: Every core component (LLM, Memory, Tools, Planner) is defined by an `Abstract` base class in the `core/interfaces/` directory. This interface-driven design makes the framework easy to extend and customize.
-  * **✍️ Prompt Engineering System**: A first-class prompt engineering system lives in `core/prompts.py`, providing composable building blocks: `PromptBuilder`, `RoleDefinition`, `FormatInstruction`, `Example`, `ToolInstruction`, `WorkerInstruction`, and more. Specialized subclasses including `StrictFormatInstruction` (optimized for smaller models), `DelegationExample`, and `ManagerPromptBuilder` give fine-grained control over manager-agent prompting.
+  * **✍️ Prompt Engineering System**: A first-class prompt engineering system lives in `core/prompts/`, providing composable building blocks: `PromptBuilder`, `RoleDefinition`, `FormatInstruction`, `Example`, `ToolInstruction`, `WorkerInstruction`, and more. Specialized subclasses including `StrictFormatInstruction` (optimized for smaller models), `DelegationExample`, and `ManagerPromptBuilder` give fine-grained control over manager-agent prompting.
   * **🔗 MCP (Model Context Protocol) Integration**: A full `modules/mcp/` package provides first-class support for MCP tool servers. Agents can combine local FAIR tools with tools from any MCP-compatible server (stdio or SSE transport) using `MCPToolRegistry`, `CompositeToolRegistry`, and `create_mcp_enhanced_registry`. Configure MCP connections via `MCPServerConfig` in `settings.yml`.
   * **🛡️ Secure by Design**: The framework includes foundational components for security, such as the `BasicSecurityManager` for input validation and explicit warnings and placeholders for sandboxed tool execution to mitigate risks.
   * **📊 Reliable Structured Output**: Comes with patterns and demos (see `demo_structured_output.py`) for compelling LLMs to return clean, Pydantic-validated JSON, which is essential for reliable data extraction and tool integration.
@@ -149,7 +149,7 @@ The FAIR Agentic Framework is organized into a modular architecture. Below is an
       * `interfaces/`: Abstract Base Classes defining the "contract" for every major component (`AbstractChatModel`, `AbstractPlanner`, `AbstractMemory`, `AbstractTool`, `AbstractEmbedder`, `AbstractPerception`, `AbstractSecurityManager`). This is the key to the framework's modularity.
       * `message.py`: Core conversational data structures — `Message`, `Thought`, `Action`, `Observation`, and `FinalAnswer` — that flow between all components.
       * `types.py`: Domain data types such as `Document`, `GradingCriterion`, and `FinalGrade`.
-      * `prompts.py`: The complete prompt engineering system — `PromptBuilder`, `ManagerPromptBuilder`, and all prompt item types (`RoleDefinition`, `FormatInstruction`, `StrictFormatInstruction`, `Example`, `DelegationExample`, `ToolInstruction`, `WorkerInstruction`, `EnhancedWorkerInstruction`, `AgentCapability`, `History`, `DateContextMixin`).
+      * `prompts/`: The prompt engineering package — prompt item types in `items.py`, builders in `builders.py`, and lazy compatibility re-exports from `__init__.py`. `History` now lives under memory and `AgentCapability` under the capability surface while remaining importable from `fairlib.core.prompts`.
       * `base_agent.py`: The abstract `BaseAgent` class all agents inherit from.
       * `config.py` / `config_schemas.py`: Pydantic-validated configuration loading, including `MCPServerConfig` and `MCPSettings` schemas.
   * `modules/`: Contains the concrete implementations of the interfaces.
@@ -191,7 +191,7 @@ fair_llm/
 │   │   ├── config.py
 │   │   ├── config_schemas.py      (includes MCPServerConfig, MCPSettings)
 │   │   ├── message.py
-│   │   ├── prompts.py             (all prompt items + PromptBuilder)
+│   │   ├── prompts/               (prompt items + builders + compatibility re-exports)
 │   │   └── types.py
 │   ├── modules/
 │   │   ├── action/

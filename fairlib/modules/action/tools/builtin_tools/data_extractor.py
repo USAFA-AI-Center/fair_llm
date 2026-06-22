@@ -9,7 +9,10 @@ import pandas as pd
 from io import StringIO, BytesIO
 from urllib.parse import urlparse, urljoin
 from datetime import datetime
-import PyPDF2
+try:
+    import PyPDF2
+except ImportError:  # pragma: no cover - compatibility fallback for environments with pypdf only
+    import pypdf as PyPDF2
 from urllib.parse import urlunparse
 
 from fairlib.core.interfaces.llm import AbstractChatModel
