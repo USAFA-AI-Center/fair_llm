@@ -152,6 +152,11 @@ _LAZY_LOAD_MAP = {
     "GlobTool": "fairlib.modules.action.tools.builtin_tools.glob_tool",
     "GrepTool": "fairlib.modules.action.tools.builtin_tools.grep_tool",
 
+    # Standard Tools (mutating: write / edit / shell)
+    "WriteFileTool": "fairlib.modules.action.tools.builtin_tools.write_file",
+    "EditFileTool": "fairlib.modules.action.tools.builtin_tools.edit_file",
+    "ShellTool": "fairlib.modules.action.tools.builtin_tools.shell_tool",
+
     # Autograder Tools
     "KnowledgeBaseQueryTool": "fairlib.modules.action.tools.knowledge_tool",
     "GradeEssayFromRubricTool": "fairlib.modules.action.tools.grading_tool",
@@ -289,6 +294,11 @@ __all__ = [
     "GlobTool",
     "GrepTool",
 
+    # Standard Tools (mutating: write / edit / shell)
+    "WriteFileTool",
+    "EditFileTool",
+    "ShellTool",
+
     # Autograder Tools
     "KnowledgeBaseQueryTool",
     "GradeEssayFromRubricTool",
@@ -391,6 +401,11 @@ if TYPE_CHECKING:
     from fairlib.modules.action.tools.builtin_tools.list_dir import ListDirTool
     from fairlib.modules.action.tools.builtin_tools.glob_tool import GlobTool
     from fairlib.modules.action.tools.builtin_tools.grep_tool import GrepTool
+
+    # Standard Tools (mutating: write / edit / shell)
+    from fairlib.modules.action.tools.builtin_tools.write_file import WriteFileTool
+    from fairlib.modules.action.tools.builtin_tools.edit_file import EditFileTool
+    from fairlib.modules.action.tools.builtin_tools.shell_tool import ShellTool
 
     # Perception & Security
     from fairlib.modules.perception.text_parser import TextParser

@@ -78,20 +78,15 @@ def is_binary_file(path: Path) -> bool:
         return looks_binary(handle.read(_BINARY_SNIFF_BYTES))
 
 
-class RootedFileTool(AbstractTool):
-    """Base for the read-only standard file tools.
+class _RootedTool(AbstractTool):
+    """Confinement base for a tool granted a single root directory.
 
-    Holds the per-instance confinement root and the resolve helper. Carries the
-    contract attributes shared by every standard file tool: a read-only side
-    effect (safe to run in parallel and to cache) and a filesystem.read
-    capability hook. The capability value is real now; its enforcement is wired
-    by a later task, so declaring it here gives that task a tool to gate. Each
-    concrete tool sets name, description, and the input and output schemas, and
-    implements acall.
+    Holds the per-instance root and the resolve and relativize helpers. It
+    declares no side effect or capability of its own: confinement is orthogonal
+    to whether a tool reads or writes, so a concrete base above it (read-only or
+    mutating) names those. Each concrete tool sets name, description, and the
+    input and output schemas, and implements acall.
     """
-
-    side_effect = SideEffect.READ_ONLY
-    required_capability = "filesystem.read"
 
     def __init__(self, root):
         """Confine the tool to root, an existing directory the caller grants.
@@ -114,3 +109,30 @@ class RootedFileTool(AbstractTool):
         """Render an absolute resolved path back as a root-relative string."""
         rel = path.relative_to(self._root).as_posix()
         return rel if rel != "." else ""
+
+
+class RootedFileTool(_RootedTool):
+    """Base for the read-only standard file tools.
+
+    Declares a read-only side effect (safe to run in parallel and to cache) and
+    a filesystem.read capability hook. The capability value is real now; its
+    enforcement is wired by a later task, so declaring it here gives that task a
+    tool to gate.
+    """
+
+    side_effect = SideEffect.READ_ONLY
+    required_capability = "filesystem.read"
+
+
+class RootedWriteTool(_RootedTool):
+    """Base for the mutating standard file tools (write, edit).
+
+    Declares a mutating side effect (run sequentially, never cached) and a
+    filesystem.write capability hook, the most-restrictive class for a tool that
+    changes local files. Confinement is inherited unchanged: a write still
+    cannot land outside the granted root. Enforcement of the capability arrives
+    with a later task.
+    """
+
+    side_effect = SideEffect.MUTATING
+    required_capability = "filesystem.write"
