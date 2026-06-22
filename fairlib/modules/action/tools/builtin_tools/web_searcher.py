@@ -9,8 +9,16 @@ from enum import Enum
 import logging
 from fairlib.core.prompts import DateContextMixin
 
-from fairlib.core.interfaces.tools import AbstractTool
+from pydantic import BaseModel, Field
+from fairlib.core.interfaces.tools import AbstractTool, SideEffect, TextResult, ToolOutput
 from fairlib.core.errors import ConfigurationError, ToolInvocationError
+
+
+class WebSearchInput(BaseModel):
+    """A web search query and its options."""
+    query: str = Field(description="The search query.")
+    search_type: str = Field(default="general", description="Type of search (general, news, academic, etc.).")
+    extract_content: bool = Field(default=False, description="Whether to extract full page content.")
 
 # Configure logging
 logger = logging.getLogger(__name__)
@@ -169,7 +177,12 @@ class WebSearcherTool(AbstractTool):
     description = (
         "Searches the web for up-to-date information on a given topic."
     )
-    
+    input_schema = WebSearchInput
+    output_schema = TextResult
+    # Reaches out to a search provider over the network.
+    side_effect = SideEffect.EXTERNAL
+    required_capability = "network"
+
     def __init__(self, config: Dict[str, Any]):
         self.config = config
         self.cache = SearchCache(
@@ -200,15 +213,28 @@ class WebSearcherTool(AbstractTool):
             
         return providers
     
-    def use(self, tool_input: str, search_type: str = "general", extract_content: bool = False) -> str:
+    async def acall(self, tool_input: WebSearchInput) -> ToolOutput:
+        """Run a web search over the validated input and wrap the JSON results.
+
+        Returns a TextResult carrying the JSON results string, the same
+        observation the tool produced before the typed contract.
+        """
+        result = self._search(
+            tool_input.query,
+            search_type=tool_input.search_type,
+            extract_content=tool_input.extract_content,
+        )
+        return TextResult(result=result)
+
+    def _search(self, tool_input: str, search_type: str = "general", extract_content: bool = False) -> str:
         """
         Performs a web search with the given query.
-        
+
         Args:
             tool_input: The search query
             search_type: Type of search (general, news, academic, etc.)
             extract_content: Whether to extract full content (not implemented in sync version)
-            
+
         Returns:
             JSON string with search results
         """

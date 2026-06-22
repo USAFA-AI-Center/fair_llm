@@ -1,0 +1,94 @@
+"""Tests for PromptBuilder assembly of the system prompt.
+
+These replace the ad-hoc ``if __name__ == "__main__"`` demonstration that used to live at
+the bottom of fairlib/core/prompts.py. The demo built a prompt from a role, a tool registry,
+and some hand-added items and printed it; here we build the same shape and assert on the
+rendered string, so the behaviour runs in CI instead of only when someone runs the module.
+"""
+
+import pytest
+
+from fairlib.core.interfaces.tools import (
+    AbstractTool,
+    SideEffect,
+    StringInput,
+    TextResult,
+    ToolOutput,
+)
+from fairlib.core.message import Message
+from fairlib.core.prompts import (
+    Example,
+    FormatInstruction,
+    History,
+    PromptBuilder,
+    RoleDefinition,
+    ToolInstruction,
+)
+from fairlib.modules.action.tools.registry import ToolRegistry
+
+
+class _EchoTool(AbstractTool):
+    """A minimal conforming tool: echoes its input. Only used to populate the builder."""
+    input_schema = StringInput
+    output_schema = TextResult
+    side_effect = SideEffect.READ_ONLY
+
+    def __init__(self, name: str = "echo_tool", description: str = "Echoes the user query back."):
+        self.name = name
+        self.description = description
+
+    async def acall(self, tool_input: StringInput) -> ToolOutput:
+        return TextResult(result=f"echo: {tool_input.input}")
+
+
+@pytest.fixture
+def builder() -> PromptBuilder:
+    """A builder populated the way the old prompts.py demo populated it."""
+    registry = ToolRegistry()
+    registry.register_tool(_EchoTool())
+    registry.register_tool(_EchoTool("weather_tool", "Gets the current weather for a city."))
+
+    b = PromptBuilder()
+    b.role_definition = RoleDefinition("You are a helpful AI assistant.")
+    b.add_tool_registry(registry)
+    # The final_answer pseudo-tool is a planner sentinel, not a registry tool, so it is added by hand.
+    b.tool_instructions.append(ToolInstruction(
+        name="final_answer",
+        description="Provide the final, complete answer to the user and end the task.",
+    ))
+    b.format_instructions.append(FormatInstruction("Your response must contain a 'Thought' and an 'Action'."))
+    b.examples.append(Example('User: What is 2+2?\nAction: {"tool_name": "echo_tool", "tool_input": "2+2"}'))
+    return b
+
+
+def test_registry_tools_populate_instructions(builder: PromptBuilder) -> None:
+    names = {t.name for t in builder.tool_instructions}
+    assert {"echo_tool", "weather_tool", "final_answer"} <= names
+
+
+def test_system_prompt_includes_each_configured_item(builder: PromptBuilder) -> None:
+    prompt = builder.build_system_prompt_string()
+    assert "You are a helpful AI assistant." in prompt   # role
+    assert "echo_tool" in prompt                          # tool from the registry
+    assert "final_answer" in prompt                       # hand-added pseudo-tool
+    assert "Thought" in prompt                            # format instruction
+    assert "What is 2+2?" in prompt                       # example
+
+
+def test_removing_a_tool_instruction_drops_it_from_the_prompt(builder: PromptBuilder) -> None:
+    target = next(t for t in builder.tool_instructions if t.name == "weather_tool")
+    builder.tool_instructions.remove(target)
+    prompt = builder.build_system_prompt_string()
+    assert "weather_tool" not in prompt
+
+
+def test_history_feeds_the_message_list_not_the_system_prompt(builder: PromptBuilder) -> None:
+    # History is conversation, not static instruction: it belongs in the message list, so the
+    # system prompt string must not carry it.
+    convo = [Message("user", "Hello there!"), Message("assistant", "Hi!")]
+    builder.history = History(convo)
+    assert "Hello there!" not in builder.build_system_prompt_string()
+    messages = builder.build_message_list(convo, "What is the capital of France?")
+    assert messages[0].role == "system"
+    assert any(m.content == "Hello there!" for m in messages)
+    assert any(m.content == "What is the capital of France?" for m in messages)

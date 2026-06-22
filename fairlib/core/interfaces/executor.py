@@ -4,7 +4,14 @@ from abc import ABC, abstractmethod
 
 """
 This module defines the abstract interface for a tool-executing component.
+
+The executor is the seam between the planner and the typed tool contract. It
+receives the planner's raw tool_input (a string, a dict, or an already-built
+model), changes it into the target tool's input schema, awaits the tool, and
+returns the rendered observation string. Execution is async only: the agent
+loop awaits it, and tools are async by contract.
 """
+
 
 class AbstractToolExecutor(ABC):
     """
@@ -16,31 +23,24 @@ class AbstractToolExecutor(ABC):
     """
 
     @abstractmethod
-    def execute(self, tool_name: str, tool_input: str) -> str:
+    async def aexecute(self, tool_name: str, tool_input: object) -> str:
         """
-        Synchronously executes a tool with the given input.
+        Asynchronously executes a tool and returns its rendered observation.
 
         Args:
             tool_name: The name of the tool to execute.
-            tool_input: The input string for the tool.
+            tool_input: The raw input the planner produced for the tool. The
+                executor changes this into the tool's input schema before the
+                tool runs.
 
         Returns:
-            The result of the tool execution as a string.
+            The rendered observation string from the tool's output.
+
+        Raises:
+            ToolInvocationError: when the named tool is missing, the input
+                cannot be changed to the tool's schema, security validation
+                rejects the input, or the tool itself fails. The failure
+                carries the tool name so the agent loop can route on it
+                without parsing the observation string.
         """
-        pass
-
-    async def aexecute(self, tool_name: str, tool_input: str) -> str:
-        """
-        Asynchronously executes a tool. By default, this runs the synchronous
-        method, but can be overridden for true async execution.
-
-        Args:
-            tool_name: The name of the tool to execute.
-            tool_input: The input string for the tool.
-
-        Returns:
-            The result of the tool execution as a string.
-        """
-        return self.execute(tool_name, tool_input)
-
-
+        ...

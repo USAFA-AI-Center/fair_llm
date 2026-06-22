@@ -1,8 +1,16 @@
 # action/tools/builtin_tools/advanced_calculus_tool.py
 
+from pydantic import BaseModel, Field
 from sympy import symbols, sympify, diff, integrate
 from sympy.core.sympify import SympifyError
-from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.interfaces.tools import AbstractTool, SideEffect, TextResult, ToolOutput
+
+
+class CalculusInput(BaseModel):
+    """A symbolic calculus command."""
+    expression: str = Field(
+        description="A calculus command such as 'derivative(x**2, x)' or 'integral(x**2, x, 0, 1)'."
+    )
 
 class AdvancedCalculusTool(AbstractTool):
     """
@@ -74,8 +82,21 @@ class AdvancedCalculusTool(AbstractTool):
         "  integral(sin(x), x)\n"
         "  integral(x**2, x, 0, 2)"
     )
+    input_schema = CalculusInput
+    output_schema = TextResult
+    # Symbolic computation only; no I/O, no mutation.
+    side_effect = SideEffect.READ_ONLY
 
-    def use(self, expression: str) -> str:
+    async def acall(self, tool_input: CalculusInput) -> ToolOutput:
+        """Run the calculus command and wrap its result in a TextResult.
+
+        The symbolic computation reports unsupported commands and failed
+        evaluations as descriptive observation text, which the agent reads and
+        reacts to, so those are returned as TextResult rather than raised.
+        """
+        return TextResult(result=self._compute(tool_input.expression))
+
+    def _compute(self, expression: str) -> str:
         """
         Parses and executes a calculus command string.
         

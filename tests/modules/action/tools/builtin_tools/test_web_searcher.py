@@ -1,9 +1,17 @@
 # tests/modules/tools/builtin_tools/test_web_searcher.py
+import asyncio
 import json
 import pytest
 
 import fairlib.modules.action.tools.builtin_tools.web_searcher as ws
+from fairlib.modules.action.tools.builtin_tools.web_searcher import WebSearchInput
 from fairlib.core.errors import ConfigurationError, ToolInvocationError
+
+
+def _use(tool, query: str, **kwargs) -> str:
+    """Run the tool over the typed contract and return the rendered observation."""
+    output = asyncio.run(tool.acall(WebSearchInput(query=query, **kwargs)))
+    return output.render()
 
 
 class _FakeResponse:
@@ -250,14 +258,14 @@ def test_use_happy_path_with_cache(monkeypatch):
     monkeypatch.setattr(tool, "providers", [provider])
 
     # First call: cache miss, provider searched
-    out1 = json.loads(tool.use("climate data", search_type="general"))
+    out1 = json.loads(_use(tool, "climate data", search_type="general"))
     assert out1["enhanced_query"].startswith("climate data")
     assert out1["results"]  # ranked results present
     assert "from_cache" not in out1  # first response shape (no from_cache key)
     assert provider.calls and provider.calls[0]["kwargs"]["count"] == 5
 
     # Second call with same (enhanced) query → should serve from cache
-    out2 = json.loads(tool.use("climate data", search_type="general"))
+    out2 = json.loads(_use(tool, "climate data", search_type="general"))
     assert out2["from_cache"] is True
     assert out2["results"] == out1["results"]
 
@@ -270,7 +278,7 @@ def test_use_all_providers_fail_and_error_shape(monkeypatch):
     p2 = _FakeProvider(name="p2", exc=Exception("bad B"))
     monkeypatch.setattr(tool, "providers", [p1, p2])
 
-    payload = json.loads(tool.use("query that fails", search_type="news"))
+    payload = json.loads(_use(tool, "query that fails", search_type="news"))
     assert payload["error"] == "All search providers failed"
     assert "p1: bad A" in payload["details"][0]
     assert "p2: bad B" in payload["details"][1]

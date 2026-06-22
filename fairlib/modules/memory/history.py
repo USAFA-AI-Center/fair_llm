@@ -1,5 +1,3 @@
 """Backward-compatible import shim for conversation history utilities."""
 
-from fairlib.core.history import History
-
-__all__ = ["History"]
+from fairlib.core.history import History as History

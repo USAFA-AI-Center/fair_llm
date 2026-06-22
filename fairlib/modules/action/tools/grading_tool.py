@@ -19,11 +19,40 @@ This module contains two distinct tools:
 """
 import json
 import logging
-from pydantic import ValidationError
+from pydantic import BaseModel, Field, ValidationError
 from fairlib import AbstractTool, FinalGrade
+from fairlib.core.errors import ToolInvocationError
 from fairlib.core.interfaces.llm import AbstractChatModel
+from fairlib.core.interfaces.tools import SideEffect, ToolOutput
 
 logger = logging.getLogger(__name__)
+
+
+class GradeResult(ToolOutput):
+    """A validated grade. Rendered as the grade's indented JSON, the same
+    observation a string-returning grader produced before the typed contract."""
+    grade: FinalGrade
+
+    def render(self) -> str:
+        return self.grade.model_dump_json(indent=2)
+
+
+class GradeEssayInput(BaseModel):
+    """The essay and the analyses needed to grade it against the rubric."""
+    rubric: str = Field(description="The grading rubric.")
+    content_feedback: str = Field(description="The content analysis of the essay.")
+    style_feedback: str = Field(description="The writing-style analysis of the essay.")
+    fact_check_results: str = Field(description="The fact-checking results for the essay.")
+    essay: str = Field(description="The full essay to grade.")
+
+
+class GradeCodeInput(BaseModel):
+    """The code submission and the analyses needed to grade it against the rubric."""
+    rubric: str = Field(description="The grading rubric.")
+    test_results: str = Field(description="The unit-test results for the submission.")
+    static_analysis: str = Field(description="The static-analysis findings for the submission.")
+    logic_review: str = Field(description="The logic and efficiency review of the submission.")
+    code: str = Field(description="The full code submission to grade.")
 
 class GradeEssayFromRubricTool(AbstractTool):
     """
@@ -32,7 +61,11 @@ class GradeEssayFromRubricTool(AbstractTool):
     """
     name = "grade_essay_from_rubric"
     description = "Generates a structured JSON grade for an essay, synthesizing all provided analyses."
-    
+    input_schema = GradeEssayInput
+    output_schema = GradeResult
+    # Calls the LLM to synthesize the grade.
+    side_effect = SideEffect.EXTERNAL
+
     # This prompt is a carefully engineered instruction set for the LLM. It constrains
     # the model to act as a data-entry assistant, reducing the chance of creative
     # or unformatted output.
@@ -55,48 +88,57 @@ Your JSON Output:
     def __init__(self, llm: AbstractChatModel):
         self.llm = llm
 
-    def use(self, tool_input: str) -> str:
+    async def acall(self, tool_input: GradeEssayInput) -> ToolOutput:
         """
         Executes the structured JSON generation with a retry mechanism.
 
         Args:
-            tool_input: A JSON string containing all necessary components
-                        (essay, rubric, and various feedback strings).
+            tool_input: The essay and analyses needed to grade it.
 
         Returns:
-            A JSON string of the validated FinalGrade object, or an error message.
+            A GradeResult wrapping the validated FinalGrade.
+
+        Raises:
+            ToolInvocationError: when no valid grade could be produced after
+                the retry budget, or on an unexpected failure.
         """
         logger.info("RubricAligner is generating final structured grade for essay.")
         max_retries = 2
         last_error = ""
+        input_data = tool_input.model_dump()
         for attempt in range(max_retries):
             try:
-                input_data = json.loads(tool_input)
                 prompt = self.EXTRACTION_PROMPT_TEMPLATE.format(
                     schema=json.dumps(FinalGrade.model_json_schema(), indent=2),
                     **input_data
                 )
                 response_text = self.llm.chat([{"role": "system", "content": prompt}])
-                
+
                 # LLMs occasionally wrap their JSON output in markdown backticks.
                 # This line robustly removes them if they exist.
                 if response_text.strip().startswith("```json"):
                     response_text = response_text.strip()[7:-3]
-                
+
                 # Pydantic validates the structure and types of the JSON data.
                 # If this line fails, it raises a ValidationError.
                 validated_grade = FinalGrade.model_validate_json(response_text)
-                return validated_grade.model_dump_json(indent=2)
+                return GradeResult(grade=validated_grade)
             except (ValidationError, json.JSONDecodeError) as e:
                 last_error = str(e)
                 logger.warning(f"Structured essay grade validation failed (attempt {attempt + 1}/{max_retries}): {last_error}")
-                if attempt == max_retries - 1:
-                    logger.error("Final attempt to generate valid grade JSON failed.")
-                    return f"Error: Failed to generate valid grade JSON after {max_retries} attempts. Last error: {last_error}"
             except Exception as e:
                 logger.error(f"Unexpected error in GradeEssayFromRubricTool: {e}", exc_info=True)
-                return "Error: An unexpected error occurred during final grading."
-        return f"Error: Tool failed after all retries. Last error: {last_error}"
+                raise ToolInvocationError(
+                    "An unexpected error occurred during final grading.",
+                    tool_name=self.name,
+                    raw_output=str(e),
+                ) from e
+        logger.error("Final attempt to generate valid grade JSON failed.")
+        raise ToolInvocationError(
+            f"Failed to generate valid grade JSON after {max_retries} attempts. Last error: {last_error}",
+            tool_name=self.name,
+            raw_output=last_error,
+        )
 
 class GradeCodeFromRubricTool(AbstractTool):
     """
@@ -105,7 +147,11 @@ class GradeCodeFromRubricTool(AbstractTool):
     """
     name = "grade_code_from_rubric"
     description = "Generates a structured JSON grade for a programming assignment."
-    
+    input_schema = GradeCodeInput
+    output_schema = GradeResult
+    # Calls the LLM to synthesize the grade.
+    side_effect = SideEffect.EXTERNAL
+
     EXTRACTION_PROMPT_TEMPLATE = """
 You are a teaching assistant filling out a JSON grading form for a programming assignment. Your response MUST be ONLY the JSON object.
 
@@ -125,23 +171,26 @@ Your JSON Output:
     def __init__(self, llm: AbstractChatModel):
         self.llm = llm
 
-    def use(self, tool_input: str) -> str:
+    async def acall(self, tool_input: GradeCodeInput) -> ToolOutput:
         """
         Executes the structured JSON generation for the code grade.
-        
+
         Args:
-            tool_input: A JSON string containing all necessary components
-                        (code, rubric, test results, and reviews).
+            tool_input: The code submission and analyses needed to grade it.
 
         Returns:
-            A JSON string of the validated FinalGrade object, or an error message.
+            A GradeResult wrapping the validated FinalGrade.
+
+        Raises:
+            ToolInvocationError: when no valid grade could be produced after
+                the retry budget, or on an unexpected failure.
         """
         logger.info("RubricAligner is generating final structured grade for code.")
         max_retries = 2
         last_error = ""
+        input_data = tool_input.model_dump()
         for attempt in range(max_retries):
             try:
-                input_data = json.loads(tool_input)
                 prompt = self.EXTRACTION_PROMPT_TEMPLATE.format(
                     schema=json.dumps(FinalGrade.model_json_schema(), indent=2),
                     **input_data
@@ -150,14 +199,20 @@ Your JSON Output:
                 if response_text.strip().startswith("```json"):
                     response_text = response_text.strip()[7:-3]
                 validated_grade = FinalGrade.model_validate_json(response_text)
-                return validated_grade.model_dump_json(indent=2)
+                return GradeResult(grade=validated_grade)
             except (ValidationError, json.JSONDecodeError) as e:
                 last_error = str(e)
                 logger.warning(f"Structured code grade validation failed (attempt {attempt + 1}/{max_retries}): {last_error}")
-                if attempt == max_retries - 1:
-                    logger.error("Final attempt to generate valid code grade JSON failed.")
-                    return f"Error: Failed to generate valid grade JSON after {max_retries} attempts. Last error: {last_error}"
             except Exception as e:
                 logger.error(f"Unexpected error in GradeCodeFromRubricTool: {e}", exc_info=True)
-                return "Error: An unexpected error occurred during final grading."
-        return f"Error: Tool failed after all retries. Last error: {last_error}"
+                raise ToolInvocationError(
+                    "An unexpected error occurred during final grading.",
+                    tool_name=self.name,
+                    raw_output=str(e),
+                ) from e
+        logger.error("Final attempt to generate valid code grade JSON failed.")
+        raise ToolInvocationError(
+            f"Failed to generate valid grade JSON after {max_retries} attempts. Last error: {last_error}",
+            tool_name=self.name,
+            raw_output=last_error,
+        )

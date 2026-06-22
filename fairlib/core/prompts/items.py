@@ -11,7 +11,12 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from datetime import datetime
-from typing import Dict, List
+from typing import TYPE_CHECKING, Dict, List
+
+if TYPE_CHECKING:
+    # Type-only import: AgentCapability lives on its own surface and importing it
+    # at runtime would cycle (capabilities imports WorkerInstruction from here).
+    from fairlib.core.capabilities import AgentCapability
 
 
 class PromptItem(ABC):

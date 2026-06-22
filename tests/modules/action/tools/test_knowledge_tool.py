@@ -1,6 +1,15 @@
+import asyncio
+
 import pytest
-from fairlib.modules.action.tools.knowledge_tool import KnowledgeBaseQueryTool
+from fairlib.modules.action.tools.knowledge_tool import KnowledgeBaseQueryTool, KnowledgeQueryInput
+from fairlib.core.errors import ToolInvocationError
 from fairlib.core.types import Document
+
+
+def _use(tool, query: str) -> str:
+    """Run the tool over the typed contract and return the rendered observation."""
+    output = asyncio.run(tool.acall(KnowledgeQueryInput(query=query)))
+    return output.render()
 
 
 class _FakeRetriever:
@@ -31,25 +40,25 @@ class TestKnowledgeBaseQueryToolTopK:
     def test_use_passes_top_k_to_retriever(self):
         retriever = _FakeRetriever()
         tool = KnowledgeBaseQueryTool(retriever, top_k=1)
-        tool.use("some query")
+        _use(tool, "some query")
         assert retriever.last_top_k == 1
 
     def test_use_passes_default_top_k_to_retriever(self):
         retriever = _FakeRetriever()
         tool = KnowledgeBaseQueryTool(retriever)
-        tool.use("some query")
+        _use(tool, "some query")
         assert retriever.last_top_k == 2
 
     def test_use_passes_query_string(self):
         retriever = _FakeRetriever()
         tool = KnowledgeBaseQueryTool(retriever)
-        tool.use("test claim")
+        _use(tool, "test claim")
         assert retriever.last_query == "test claim"
 
     def test_use_formats_results(self):
         retriever = _FakeRetriever()
         tool = KnowledgeBaseQueryTool(retriever, top_k=2)
-        result = tool.use("q")
+        result = _use(tool, "q")
         assert "chunk A" in result
         assert "chunk B" in result
         assert result.startswith("Observation:")
@@ -57,14 +66,16 @@ class TestKnowledgeBaseQueryToolTopK:
     def test_use_returns_no_results_message_on_empty(self):
         retriever = _FakeRetriever(docs=[])
         tool = KnowledgeBaseQueryTool(retriever)
-        result = tool.use("q")
+        result = _use(tool, "q")
         assert "No relevant information" in result
 
-    def test_use_handles_retriever_exception(self):
+    def test_use_raises_on_retriever_exception(self):
         class _BrokenRetriever:
             def retrieve(self, **kwargs):
                 raise RuntimeError("db down")
 
         tool = KnowledgeBaseQueryTool(_BrokenRetriever())
-        result = tool.use("q")
-        assert "Error" in result
+        # The error seam: a retriever failure surfaces as a typed
+        # ToolInvocationError, not a stringified "Error: ..." observation.
+        with pytest.raises(ToolInvocationError):
+            asyncio.run(tool.acall(KnowledgeQueryInput(query="q")))
