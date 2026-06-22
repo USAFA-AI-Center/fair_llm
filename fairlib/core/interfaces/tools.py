@@ -2,9 +2,11 @@
 
 from abc import ABC, abstractmethod
 from enum import Enum
-from typing import Dict, Optional, Type
+from typing import Dict, Optional, Type, TypeVar, cast
 
 from pydantic import BaseModel
+
+from fairlib.core.errors import AmbiguousToolError, ToolNotFoundError
 
 """
 This module defines the abstract base classes for Tools and Tool Registries.
@@ -113,21 +115,83 @@ class AbstractTool(ABC):
         ...
 
 
+_T = TypeVar("_T", bound=AbstractTool)
+
+
 class AbstractToolRegistry(ABC):
+    """An interface for a class that manages a collection of tools.
+
+    The contract a concrete registry must implement is small: register a tool,
+    and expose every registered tool as a name-to-tool mapping. Name stays the
+    key the planner dispatches on - the LLM emits a tool name - so get_all_tools
+    and get_by_name are the name-keyed surface. On top of that minimal contract
+    this base provides type-safe lookup: get and try_get resolve a tool by its
+    class and return a correctly-typed result, so wiring code never looks a tool
+    up by a bare string and a rename cannot silently break the lookup.
     """
-    An abstract interface for a class that manages a collection of tools.
-    """
-    @abstractmethod
-    def register_tool(self, tool: AbstractTool):
-        """Adds a tool to the registry."""
-        pass
 
     @abstractmethod
-    def get_tool(self, name: str) -> Optional[AbstractTool]:
-        """Retrieves a single tool by its name."""
-        pass
+    def register_tool(self, tool: AbstractTool) -> None:
+        """Add a tool to the registry, keyed by its name."""
+        ...
 
     @abstractmethod
     def get_all_tools(self) -> Dict[str, AbstractTool]:
-        """Returns a dictionary of all registered tools."""
-        pass
+        """Return all registered tools as a name-to-tool mapping."""
+        ...
+
+    def get(self, tool_type: Type[_T]) -> _T:
+        """Return the single registered tool that is an instance of tool_type.
+
+        Type-safe lookup for wiring code: the result is typed as tool_type, so
+        a rename is caught by the type checker rather than failing at runtime
+        the way a bare string key would.
+
+        Raises:
+            ToolNotFoundError: no registered tool is an instance of tool_type.
+            AmbiguousToolError: more than one is; tool_type is not a unique key,
+                so look the tool up by name instead.
+        """
+        matches = [t for t in self.get_all_tools().values() if isinstance(t, tool_type)]
+        if not matches:
+            raise ToolNotFoundError(
+                f"No registered tool is an instance of {tool_type.__name__}."
+            )
+        if len(matches) > 1:
+            names = ", ".join(sorted(t.name for t in matches))
+            raise AmbiguousToolError(
+                f"{len(matches)} registered tools are instances of "
+                f"{tool_type.__name__} ({names}); look up by name instead."
+            )
+        return cast(_T, matches[0])
+
+    def try_get(self, tool_type: Type[_T]) -> Optional[_T]:
+        """Like get, but return None when no tool matches tool_type.
+
+        Still raises AmbiguousToolError when more than one matches: an ambiguous
+        type is a wiring error regardless of whether the caller treated absence
+        as optional.
+        """
+        matches = [t for t in self.get_all_tools().values() if isinstance(t, tool_type)]
+        if len(matches) > 1:
+            names = ", ".join(sorted(t.name for t in matches))
+            raise AmbiguousToolError(
+                f"{len(matches)} registered tools are instances of "
+                f"{tool_type.__name__} ({names}); look up by name instead."
+            )
+        return cast(_T, matches[0]) if matches else None
+
+    def get_by_name(self, name: str) -> AbstractTool:
+        """Return the registered tool with this name.
+
+        The name-keyed lookup the planner dispatches on. Raises rather than
+        returning None so a missing tool is a typed failure on the same channel
+        as the type-safe getters.
+
+        Raises:
+            ToolNotFoundError: no tool is registered under name.
+        """
+        tool = self.get_all_tools().get(name)
+        if tool is None:
+            raise ToolNotFoundError(f"No tool is registered under the name '{name}'.")
+        return tool

@@ -29,6 +29,12 @@ Hierarchy:
                                   key, an unreadable settings value)
         DocumentProcessingError - a document or its content could not be
                                   read, parsed, or extracted
+        ToolLookupError         - a tool-registry lookup could not be
+                                  satisfied
+            ToolNotFoundError   - no registered tool matches the requested
+                                  type or name
+            AmbiguousToolError  - more than one registered tool matches the
+                                  requested type; disambiguate by name
 """
 
 from typing import List, Optional
@@ -45,6 +51,9 @@ __all__ = [
     "EventBusError",
     "ConfigurationError",
     "DocumentProcessingError",
+    "ToolLookupError",
+    "ToolNotFoundError",
+    "AmbiguousToolError",
 ]
 
 
@@ -255,4 +264,34 @@ class DocumentProcessingError(FairlibError):
     Examples: an unsupported file type, an unreadable or corrupt file, a
     parser that produced no usable text. Lets callers distinguish an
     input-document problem from a model or tool failure.
+    """
+
+
+class ToolLookupError(FairlibError):
+    """Base for a tool-registry lookup that could not be satisfied.
+
+    Catch this to handle any typed-lookup failure uniformly; catch the
+    subclasses to distinguish "no such tool" from "more than one matches".
+    Distinct from ToolInvocationError, which signals a tool that was found
+    and dispatched but failed while running.
+    """
+
+
+class ToolNotFoundError(ToolLookupError):
+    """Raised when no registered tool matches the requested type or name.
+
+    Raised by AbstractToolRegistry.get (by type), get_by_name (by name),
+    and get_group (by group name). The soft variants - try_get and a plain
+    get_all_tools lookup - return None or an empty result instead of raising.
+    """
+
+
+class AmbiguousToolError(ToolLookupError):
+    """Raised when a type lookup matches more than one registered tool.
+
+    AbstractToolRegistry.get and try_get resolve a tool by type and require
+    exactly one match. When several registered tools are instances of the
+    requested type (for example two adapters of the same class, or a lookup
+    by a shared base class), the type is not a unique key; look the tool up
+    by name instead.
     """

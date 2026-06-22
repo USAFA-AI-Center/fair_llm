@@ -90,24 +90,6 @@ class CompositeToolRegistry(AbstractToolRegistry):
             raise ConfigurationError("No registries configured. Add at least one registry first.")
         self._registries[0].register_tool(tool)
 
-    def get_tool(self, name: str) -> Optional[AbstractTool]:
-        """
-        Get a tool by name, checking registries in order.
-
-        First match wins - earlier registries have priority.
-
-        Args:
-            name: Tool name to look up.
-
-        Returns:
-            Tool if found, None otherwise.
-        """
-        for registry in self._registries:
-            tool = registry.get_tool(name)
-            if tool is not None:
-                return tool
-        return None
-
     def get_all_tools(self) -> Dict[str, AbstractTool]:
         """
         Get all tools from all registries.
