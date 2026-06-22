@@ -87,8 +87,9 @@ class EditFileTool(RootedWriteTool):
             )
 
         updated = text.replace(tool_input.old_string, tool_input.new_string)
+        data = updated.encode("utf-8")
+        self._check_size(data, tool_input.path)
         try:
-            data = updated.encode("utf-8")
             target.write_bytes(data)
         except OSError as exc:
             raise ToolInvocationError(

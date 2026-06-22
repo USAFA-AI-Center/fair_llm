@@ -20,6 +20,7 @@ future work, the same way the code-execution tool documents it.
 """
 
 import subprocess
+from pathlib import Path
 
 from pydantic import BaseModel, Field
 
@@ -30,6 +31,19 @@ from fairlib.modules.action.tools.builtin_tools._rooted_file_tool import _Rooted
 
 DEFAULT_TIMEOUT_SECONDS = 30
 MAX_TIMEOUT_SECONDS = 300
+
+
+def _to_text(value: "str | bytes | None") -> str:
+    """Decode captured subprocess output to text.
+
+    A TimeoutExpired carries the partial output as raw bytes even when the call
+    passed text=True, so this handles bytes, str, and the no-output None case.
+    """
+    if value is None:
+        return ""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace")
+    return value
 
 
 class ShellInput(BaseModel):
@@ -87,7 +101,7 @@ class ShellTool(_RootedTool):
     side_effect = SideEffect.MUTATING
     required_capability = "shell.exec"
 
-    def __init__(self, root, security: AbstractSecurityManager):
+    def __init__(self, root: "str | Path | None", security: AbstractSecurityManager) -> None:
         """Confine the tool to root and screen each command through security.
 
         Args:
@@ -127,8 +141,8 @@ class ShellTool(_RootedTool):
             return ShellResult(
                 command=command,
                 exit_code=-1,
-                stdout=exc.stdout or "",
-                stderr=exc.stderr or "",
+                stdout=_to_text(exc.stdout),
+                stderr=_to_text(exc.stderr),
                 timed_out=True,
             )
         except OSError as exc:

@@ -23,13 +23,18 @@ from fairlib.core.interfaces.tools import AbstractTool, SideEffect
 # the true byte size, and asks for more if it needs it.
 DEFAULT_MAX_BYTES = 1_000_000
 
+# Write cap for a single file. A write or edit whose result exceeds this is
+# refused rather than committed, so a tool cannot exhaust the disk under the
+# granted root in a loop. Mirrors the read cap above; configurable per instance.
+DEFAULT_MAX_WRITE_BYTES = 1_000_000
+
 # Bytes sampled from the head of a file to decide whether it is binary. A NUL in
 # the sample is the conventional binary signal; a binary file is refused rather
 # than decoded into garbage that pollutes the observation.
 _BINARY_SNIFF_BYTES = 8192
 
 
-def normalize_root(root) -> Path:
+def normalize_root(root: "str | Path | None") -> Path:
     """Resolve and validate the confinement root at construction time.
 
     A standard file tool requires an explicit, existing directory as its root.
@@ -88,7 +93,7 @@ class _RootedTool(AbstractTool):
     input and output schemas, and implements acall.
     """
 
-    def __init__(self, root):
+    def __init__(self, root: "str | Path | None") -> None:
         """Confine the tool to root, an existing directory the caller grants.
 
         Raises:
@@ -130,9 +135,24 @@ class RootedWriteTool(_RootedTool):
     Declares a mutating side effect (run sequentially, never cached) and a
     filesystem.write capability hook, the most-restrictive class for a tool that
     changes local files. Confinement is inherited unchanged: a write still
-    cannot land outside the granted root. Enforcement of the capability arrives
-    with a later task.
+    cannot land outside the granted root. Carries the per-instance byte cap that
+    bounds how much a single write or edit may commit. Enforcement of the
+    capability arrives with a later task.
     """
 
     side_effect = SideEffect.MUTATING
     required_capability = "filesystem.write"
+
+    def __init__(self, root: "str | Path | None", max_bytes: int = DEFAULT_MAX_WRITE_BYTES) -> None:
+        """Confine the tool to root and cap how many bytes a write may commit."""
+        super().__init__(root)
+        self._max_bytes = max_bytes
+
+    def _check_size(self, data: bytes, path: str) -> None:
+        """Refuse a write whose byte length exceeds the per-instance cap."""
+        if len(data) > self._max_bytes:
+            raise ToolInvocationError(
+                f"Refusing to write '{path}': {len(data)} bytes exceeds the "
+                f"{self._max_bytes}-byte limit for this tool.",
+                tool_name=self.name,
+            )

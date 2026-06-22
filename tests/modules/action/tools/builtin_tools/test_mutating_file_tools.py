@@ -8,7 +8,6 @@ both of which fail as typed ToolInvocationErrors rather than guessing.
 
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 
 import pytest
@@ -122,3 +121,23 @@ async def test_edit_binary_refused(tree):
         await EditFileTool(tree).acall(
             EditFileInput(path="blob.bin", old_string="binary", new_string="text")
         )
+
+
+# --- write/edit byte cap ---------------------------------------------------
+@pytest.mark.asyncio
+async def test_write_refuses_oversize_content(tree):
+    with pytest.raises(ToolInvocationError, match="exceeds"):
+        await WriteFileTool(tree, max_bytes=10).acall(
+            WriteFileInput(path="big.txt", content="x" * 50)
+        )
+    assert not (tree / "big.txt").exists()
+
+
+@pytest.mark.asyncio
+async def test_edit_refuses_oversize_result(tree):
+    with pytest.raises(ToolInvocationError, match="exceeds"):
+        await EditFileTool(tree, max_bytes=10).acall(
+            EditFileInput(path="notes.txt", old_string="world", new_string="x" * 50)
+        )
+    # original untouched when the edit would exceed the cap
+    assert (tree / "notes.txt").read_text() == "hello world\n"

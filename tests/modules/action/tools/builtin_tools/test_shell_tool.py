@@ -17,7 +17,11 @@ import pytest
 from fairlib.core.errors import ConfigurationError, ToolInvocationError
 from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.interfaces.tools import SideEffect
-from fairlib.modules.action.tools.builtin_tools.shell_tool import ShellInput, ShellTool
+from fairlib.modules.action.tools.builtin_tools.shell_tool import (
+    ShellInput,
+    ShellTool,
+    _to_text,
+)
 
 
 class AllowAllSecurity(AbstractSecurityManager):
@@ -106,3 +110,13 @@ async def test_timeout_is_reported_on_output(root):
     )
     assert out.timed_out is True
     assert out.exit_code == -1
+
+
+def test_to_text_handles_bytes_str_and_none():
+    # TimeoutExpired carries partial output as raw bytes even under text=True;
+    # the decode helper must accept bytes, str, and None without raising.
+    assert _to_text(None) == ""
+    assert _to_text("plain") == "plain"
+    assert _to_text(b"bytes here") == "bytes here"
+    # invalid UTF-8 is replaced, not raised (U+FFFD per replaced byte)
+    assert _to_text(b"\xff\xfe") == "\ufffd\ufffd"

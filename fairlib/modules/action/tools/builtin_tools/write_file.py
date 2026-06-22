@@ -48,15 +48,25 @@ class WriteFileTool(RootedWriteTool):
 
     async def acall(self, tool_input: WriteFileInput) -> ToolOutput:
         target = self._resolve(tool_input.path)
-        if target.exists():
+        if target.is_dir():
             raise ToolInvocationError(
-                f"Path '{tool_input.path}' already exists; use edit_file to change it.",
+                f"Path '{tool_input.path}' is a directory, not a file.",
                 tool_name=self.name,
             )
+        data = tool_input.content.encode("utf-8")
+        self._check_size(data, tool_input.path)
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
-            data = tool_input.content.encode("utf-8")
-            target.write_bytes(data)
+            # Exclusive create: the OS refuses atomically if the path already
+            # exists, so create-only holds even if another writer races us
+            # between a check and the write.
+            with target.open("xb") as handle:
+                handle.write(data)
+        except FileExistsError as exc:
+            raise ToolInvocationError(
+                f"File '{tool_input.path}' already exists; use edit_file to change it.",
+                tool_name=self.name,
+            ) from exc
         except OSError as exc:
             raise ToolInvocationError(
                 f"Could not write '{tool_input.path}': {exc}",

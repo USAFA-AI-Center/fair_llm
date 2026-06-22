@@ -112,7 +112,7 @@ async def main():
         )
         for tool in tools:
             registry.register_tool(tool)
-        print(f"Tools: {[name for name in registry.get_all_tools()]}")
+        print(f"Tools: {list(registry.get_all_tools())}")
         print(f"Project root: {root}\n")
 
         executor = ToolExecutor(registry)
