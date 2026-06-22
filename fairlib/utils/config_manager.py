@@ -22,7 +22,14 @@ import json
 import logging
 from pathlib import Path
 from datetime import datetime
-from typing import Dict, Any
+from typing import Dict, Any, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    # Type-only, and the interface (core) not the concrete registry (modules):
+    # utils may import core but not modules, and the signature should advertise
+    # the contract anyway. The concrete ToolRegistry is imported function-locally
+    # at runtime inside _build_tool_registry.
+    from fairlib.core.interfaces.tools import AbstractToolRegistry
 
 logger = logging.getLogger(__name__)
 
@@ -252,7 +259,7 @@ def load_agent_config(path: str) -> Dict[str, Any]:
     return config
 
 
-def _build_tool_registry(agent_spec: Dict[str, Any]) -> "ToolRegistry":
+def _build_tool_registry(agent_spec: Dict[str, Any]) -> "AbstractToolRegistry":
     """Build a ToolRegistry from an agent spec's tools list.
 
     Skips unknown tool names, and skips a name repeated in the list (a duplicated entry in the
@@ -291,7 +298,6 @@ def load_agent(path: str, llm: 'AbstractChatModel') -> 'BaseAgent':
         A fully configured SimpleAgent
     """
     from fairlib import (
-        ToolRegistry,
         ToolExecutor,
         WorkingMemory,
         SimpleAgent,
@@ -464,7 +470,6 @@ def load_agent_from_config_dict(config: Dict[str, Any], llm: 'AbstractChatModel'
     Internal helper for load_multi_agent.
     """
     from fairlib import (
-        ToolRegistry,
         ToolExecutor,
         WorkingMemory,
         SimpleAgent,
