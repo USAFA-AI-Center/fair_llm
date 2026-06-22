@@ -67,22 +67,16 @@ FIXTURE_FILES = {
 # path so the agent has to search for the file that answers it. Order roughly
 # follows the tree, but the agent receives only the question text.
 QUESTIONS = [
-    # -> README.md
     "What is this project, according to its README, and where does the README "
     "say the pricing code lives? Give the file path you found this in.",
-    # -> billing/__init__.py
     "What single name does the billing package make importable directly from "
     "the package itself? Name the file that decides this.",
-    # -> billing/invoice.py
     "Which file defines the function compute_total, and what does that function "
     "return? Give the file path and a one-sentence description of the return value.",
-    # -> billing/discounts.py
     "Does this project have any coupon or discount logic? Name the function, the "
     "file it lives in, and explain what it computes.",
-    # -> catalog/products.py
     "What products does this project sell, and at what price each? Give the file "
     "that lists them.",
-    # -> notes.txt
     "Is there any outstanding note or to-do recorded in the project before "
     "launch? Quote it and give the file it is in.",
 ]
@@ -107,8 +101,7 @@ async def main():
         build_fixture(root)
 
         # Every file tool is confined to the fixture root granted here. The
-        # agent can navigate freely inside it and cannot reach anything above
-        # it; a path that tries resolves to a typed tool failure.
+        # agent can navigate freely inside it and cannot reach anything above it.
         registry = ToolRegistry()
         for tool in (ListDirTool(root), GlobTool(root), GrepTool(root), ReadFileTool(root)):
             registry.register_tool(tool)
@@ -116,17 +109,7 @@ async def main():
         print(f"Search root: {root}\n")
 
         executor = ToolExecutor(registry)
-
-        # SimpleReActPlanner uses a text key-value action format, which the
-        # framework recommends for local models over the JSON ReActPlanner. Its
-        # tool_input is a single value, so the role prompt coaches the model to
-        # pass a bare value rather than a "field: value" pair or a sentence - a
-        # local model otherwise tends to write "pattern: compute_total", which
-        # grep then searches for verbatim and misses. The permanent fix is the
-        # schema-aware tool catalog in the planner prompt (workplan task 8); this
-        # coaching is demo-local and does not touch the framework planner prompt.
-        # The planner is stateless, so one instance serves the whole session;
-        # the agent and its memory created below persist across every question.
+        
         planner = SimpleReActPlanner(llm, registry)
         planner.prompt_builder.role_definition = RoleDefinition(
             "You are a codebase navigator. You answer questions about a project "
@@ -138,10 +121,6 @@ async def main():
             "compute_total', not 'tool_input: pattern: compute_total'."
         )
 
-        # One agent, one memory, for the whole session: the questions form a
-        # single contiguous conversation, so the agent carries what it already
-        # found (the directory layout, files it has read) from one question to
-        # the next instead of rediscovering the tree each time.
         agent = SimpleAgent(
             llm=llm,
             planner=planner,

@@ -1,7 +1,7 @@
 # demo_sandboxed_edit_run.py
 
 """
-Sandboxed read-edit-run loop with the mutating standard tools (task 6c).
+Sandboxed read-edit-run loop with the mutating standard tools.
 
 This demo extends the agentic-search demo from a read-only navigator into an
 agent that can change the project and run it. It is given the read tools
@@ -13,17 +13,7 @@ the check through the shell to confirm the fix.
 Two containment boundaries are on display. Every file tool is confined to the
 granted root, so an edit cannot land outside the project. The shell tool runs
 every command through an injected security manager (here BasicSecurityManager)
-before it executes, with the root as its working directory - this is the seam
-exec tools route through (exec goes through modules/security, not around it).
-Strong isolation (containers, microVMs) belongs behind that same seam and is
-tracked as future work.
-
-This is a local-model demo: Qwen2.5-14B-Instruct through the HuggingFaceAdapter
-with the SimpleReActPlanner, the same setup the agentic-search demo uses.
-
-Run (downloads model weights on first use; needs the local compute the lab
-machines provide):
-    python demos/demo_sandboxed_edit_run.py
+before it executes, with the root as its working directory.
 """
 
 import asyncio
@@ -117,8 +107,6 @@ async def main():
 
         executor = ToolExecutor(registry)
 
-        # Same planner setup and bare-value coaching as the agentic-search demo;
-        # the schema-aware tool catalog (workplan task 8) is the permanent fix.
         planner = SimpleReActPlanner(llm, registry)
         planner.prompt_builder.role_definition = RoleDefinition(
             "You are a software-fixing agent working inside one project directory. "
