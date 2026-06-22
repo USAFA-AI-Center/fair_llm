@@ -36,7 +36,7 @@ async def main():
     # An agent is composed of several key parts, which we instantiate here.
 
     # a) The "Brain": The Language Model
-    llm = HuggingFaceAdapter("Qwen/Qwen2.5-14B-Instruct")
+    llm = HuggingFaceAdapter("dolphin3-qwen25-3b")
 
     # b) The "Toolbelt": The Tool Registry and Tools
     # The registry holds all the tools the agent can use.
@@ -96,6 +96,7 @@ async def main():
             # This is the main call. The agent takes the input and runs its
             # entire Reason-Act loop to come up with a response.
             agent_response = await agent.arun(user_input)
+            print(f"LLM Raw Output:\n{agent_response}")
             print(f"🤖 Agent: {agent_response}")
 
         except KeyboardInterrupt:
