@@ -2,30 +2,76 @@
 """
 Adapter that wraps an MCP tool as a fair_llm AbstractTool.
 
-Allows MCP tools to be used seamlessly with the existing ToolExecutor.
+An MCP tool is presented to the rest of the framework through the same typed
+contract as a native tool: a Pydantic input schema synthesized from the
+server's JSON schema, a side-effect class, a capability hook, and an async
+call. An agent cannot tell that the tool lives behind an MCP server rather
+than in process. The executor owns input normalization, so this adapter no longer
+parses raw strings itself; acall receives the validated input model, turns it
+back into the MCP arguments dict, and calls the server.
 """
-import asyncio
-import json
-from typing import Any, Dict, TYPE_CHECKING
+from typing import Any, Dict, Optional, Type, TYPE_CHECKING
 
-from fairlib.core.interfaces.tools import AbstractTool
+from pydantic import BaseModel, ConfigDict, create_model
+
+from fairlib.core.errors import ToolInvocationError
+from fairlib.core.interfaces.tools import AbstractTool, SideEffect, TextResult, ToolOutput
 
 if TYPE_CHECKING:
     from .mcp_client import MCPClient
+
+
+# JSON-schema primitive types mapped to Python types for model synthesis.
+_JSON_TYPE_MAP: Dict[str, type] = {
+    "string": str,
+    "integer": int,
+    "number": float,
+    "boolean": bool,
+    "array": list,
+    "object": dict,
+}
+
+
+def _model_from_json_schema(model_name: str, schema: Dict[str, Any]) -> Type[BaseModel]:
+    """Synthesize a Pydantic model from an MCP tool's JSON input schema.
+
+    Each declared property becomes a field; a property listed in required is a
+    required field, the rest default to None. Unknown property types fall back
+    to Any, and extra keys are allowed so a schema this synthesis does not
+    capture exactly still round-trips. If the schema cannot be turned into a
+    model (for example a property name that is not a valid identifier), a
+    permissive extra-allow model is used instead, so an MCP tool is never
+    stranded by an unusual schema.
+    """
+    properties = schema.get("properties", {}) if isinstance(schema, dict) else {}
+    required = set(schema.get("required", [])) if isinstance(schema, dict) else set()
+    config = ConfigDict(extra="allow")
+    try:
+        fields: Dict[str, Any] = {}
+        for prop_name, prop_def in properties.items():
+            py_type = _JSON_TYPE_MAP.get((prop_def or {}).get("type"), Any)
+            if prop_name in required:
+                fields[prop_name] = (py_type, ...)
+            else:
+                fields[prop_name] = (Optional[py_type], None)
+        return create_model(model_name, __config__=config, **fields)
+    except Exception:
+        return create_model(model_name, __config__=config)
 
 
 class MCPToolAdapter(AbstractTool):
     """
     Wraps an MCP tool to conform to the AbstractTool interface.
 
-    This adapter allows tools discovered from MCP servers to work
-    with fair_llm's existing ToolExecutor without any modifications.
-
-    The adapter handles:
-    - Converting string input to the JSON arguments MCP expects
-    - Running async MCP calls in a sync context
-    - Prefixing tool names to avoid conflicts
+    This adapter allows tools discovered from MCP servers to work with
+    fair_llm's existing ToolExecutor without any modifications.
     """
+
+    output_schema = TextResult
+    # An MCP tool runs on a remote server, so it is always external from the
+    # agent's point of view. What it actually does to the world is the server's
+    # concern; the conservative class keeps it sequential and uncached.
+    side_effect = SideEffect.EXTERNAL
 
     def __init__(
         self,
@@ -43,11 +89,15 @@ class MCPToolAdapter(AbstractTool):
         """
         self._client = mcp_client
         self._mcp_tool_name = tool_definition["name"]
-        self._input_schema = tool_definition.get("inputSchema", {})
+        self._raw_input_schema = tool_definition.get("inputSchema", {})
 
         # Set AbstractTool attributes
         self.name = f"{name_prefix}{self._mcp_tool_name}" if name_prefix else self._mcp_tool_name
         self.description = self._build_description(tool_definition)
+        # The typed input schema, synthesized from the server's JSON schema.
+        self.input_schema = _model_from_json_schema(
+            f"MCPInput_{self.name}", self._raw_input_schema
+        )
 
     def _build_description(self, tool_definition: Dict[str, Any]) -> str:
         """Build a rich description including schema info."""
@@ -72,114 +122,32 @@ class MCPToolAdapter(AbstractTool):
         base_desc += f"\n\n[MCP Server: {self._client.name}]"
         return base_desc
 
-    def use(self, tool_input: str) -> str:
+    async def acall(self, tool_input: BaseModel) -> ToolOutput:
         """
-        Execute the MCP tool with the given input.
+        Execute the MCP tool over the validated input model.
 
-        The input is expected to be either:
-        1. A JSON string that can be parsed into arguments
-        2. A simple string that becomes {"input": tool_input} or similar
+        The input model is turned back into the arguments dict the MCP server
+        expects (unset optional fields are dropped), the server is called, and
+        its result is returned as a TextResult.
 
-        Args:
-            tool_input: String input from the agent.
-
-        Returns:
-            String result from the MCP tool.
+        Raises:
+            ToolInvocationError: when the MCP call fails.
         """
-        # Parse input to arguments
-        arguments = self._parse_input(tool_input)
-
-        # Run async in sync context
+        arguments = tool_input.model_dump(exclude_none=True)
         try:
-            # Check if we're already in an async context
-            try:
-                loop = asyncio.get_running_loop()
-                # We're in an async context - schedule on the running loop
-                # Use run_coroutine_threadsafe to safely run from sync context
-                # TODO:: potential deadlock risk
-                future = asyncio.run_coroutine_threadsafe(
-                    self._client.call_tool(self._mcp_tool_name, arguments),
-                    loop
-                )
-                # Wait for result with timeout
-                return future.result(timeout=self._client.config.timeout)
-            except RuntimeError:
-                # No running loop, we can use asyncio.run directly
-                return asyncio.run(
-                    self._client.call_tool(self._mcp_tool_name, arguments)
-                )
+            result = await self._client.call_tool(self._mcp_tool_name, arguments)
         except Exception as e:
-            return f"Error calling MCP tool '{self._mcp_tool_name}': {e}"
-
-    async def ause(self, tool_input: str) -> str:
-        """
-        Async execution of the MCP tool.
-
-        Args:
-            tool_input: String input from the agent.
-
-        Returns:
-            String result from the MCP tool.
-        """
-        arguments = self._parse_input(tool_input)
-        return await self._client.call_tool(self._mcp_tool_name, arguments)
-
-    def _parse_input(self, tool_input: str) -> Dict[str, Any]:
-        """
-        Parse string input into arguments dict.
-
-        Attempts to parse as JSON first, then falls back to
-        simple string handling based on schema.
-        """
-        # Try JSON first
-        try:
-            parsed = json.loads(tool_input)
-            if isinstance(parsed, dict):
-                return parsed
-            # If parsed to non-dict, wrap it
-            return self._wrap_simple_input(str(parsed))
-        except json.JSONDecodeError:
-            pass
-
-        # Fall back to simple string handling
-        return self._wrap_simple_input(tool_input)
-
-    def _wrap_simple_input(self, value: str) -> Dict[str, Any]:
-        """
-        Wrap a simple string value into the expected schema format.
-        """
-        schema = self._input_schema
-        properties = schema.get("properties", {})
-        required = schema.get("required", [])
-
-        # If there's exactly one required string property, use it
-        string_props = [
-            name for name, prop in properties.items()
-            if prop.get("type") == "string"
-        ]
-
-        if len(required) == 1 and required[0] in string_props:
-            return {required[0]: value}
-
-        if len(string_props) == 1:
-            return {string_props[0]: value}
-
-        # Common conventions
-        for common_name in ["input", "query", "text", "content", "path", "message"]:
-            if common_name in properties:
-                return {common_name: value}
-
-        # Last resort: first property or generic "input"
-        if properties:
-            first_prop = list(properties.keys())[0]
-            return {first_prop: value}
-
-        return {"input": value}
+            raise ToolInvocationError(
+                f"Error calling MCP tool '{self._mcp_tool_name}': {e}",
+                tool_name=self.name,
+                raw_output=str(e),
+            ) from e
+        return TextResult(result=result if isinstance(result, str) else str(result))
 
     @property
-    def input_schema(self) -> Dict[str, Any]:
-        """Return the JSON schema for this tool's input."""
-        return self._input_schema
+    def raw_input_schema(self) -> Dict[str, Any]:
+        """Return the original MCP JSON schema for this tool's input."""
+        return self._raw_input_schema
 
     @property
     def mcp_server_name(self) -> str:

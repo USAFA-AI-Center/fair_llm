@@ -2,8 +2,17 @@
 
 import ast
 import operator as op
-from fairlib.core.interfaces.tools import AbstractTool
+
+from pydantic import BaseModel, Field
+
+from fairlib.core.interfaces.tools import AbstractTool, SideEffect, TextResult, ToolOutput
 from fairlib.core.errors import ToolInvocationError
+
+
+class CalculatorInput(BaseModel):
+    """The arithmetic expression to evaluate."""
+    expression: str = Field(description="An arithmetic expression, e.g. '10 + 5 * (2 - 3)'.")
+
 
 class SafeCalculatorTool(AbstractTool):
     """
@@ -17,6 +26,9 @@ class SafeCalculatorTool(AbstractTool):
         "Input should be a string like '10 + 5 * (2 - 3)'. "
         "Supports +, -, *, / operators and parentheses."
     )
+    input_schema = CalculatorInput
+    output_schema = TextResult
+    side_effect = SideEffect.READ_ONLY
 
     def __init__(self):
         # Supported operators mapped to their actual implementations
@@ -29,17 +41,24 @@ class SafeCalculatorTool(AbstractTool):
             ast.UAdd: op.pos   # Unary plus
         }
 
-    def use(self, expression: str) -> str:
+    async def acall(self, tool_input: CalculatorInput) -> ToolOutput:
         """
         Evaluates a mathematical expression using the AST module.
         """
+        expression = tool_input.expression
         try:
             # Parse the expression into an AST
             expr_ast = ast.parse(expression, mode='eval')
             result = self._eval(expr_ast.body)
-            return f"The result of '{expression}' is {result}"
-        except Exception as e:
-            return f"Error: Could not evaluate expression. Details: {e}"
+        except ToolInvocationError:
+            raise
+        except SyntaxError as e:
+            raise ToolInvocationError(
+                f"Could not evaluate expression '{expression}': {e}",
+                tool_name=self.name,
+                raw_output=str(e),
+            ) from e
+        return TextResult(result=f"The result of '{expression}' is {result}")
 
     def _eval(self, node):
         """

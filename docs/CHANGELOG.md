@@ -22,6 +22,55 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `SemanticChunker`), metadata filtering through retrievers/vector stores, and incremental FAISS
   indexing with `mapping.json` persistence.
 
+## [0.3.6] - 2026-06-22
+
+The typed effector (tool) contract, plus a standard tool library for agentic file
+search and a sandboxed edit-and-run loop. The tool-contract change is breaking;
+the standard tools and the prompt-package reorg are additive or backward-compatible.
+
+Migration window note: unlike 0.3.5, downstream consumers are NOT migrated in this
+window. Per the v1.0.0 plan, the tutor and web UI stay pinned to their current
+version and migrate once against the stable v1.0.0 contract; the stale pin is
+accepted, intentional debt until then.
+
+### Changed (breaking)
+
+- The tool contract is now typed end to end. `AbstractTool` replaces the old
+  `use(self, tool_input: str) -> str` with `async def acall(self, tool_input: BaseModel) -> ToolOutput`.
+  Every tool declares `input_schema` and `output_schema` (Pydantic models), a
+  `side_effect` class (`READ_ONLY` / `MUTATING` / `EXTERNAL`), and an optional
+  `required_capability`. Tools raise `ToolInvocationError` instead of returning an
+  error string. Migration: a custom tool moves its `use` body into `acall`, takes a
+  validated input model (not a raw string), returns a `ToolOutput` (use the shared
+  `TextResult` for plain text), and declares the four contract attributes. Dispatch
+  through `ToolExecutor.aexecute(name, input)` or let `SimpleAgent` drive it; the
+  input may be a model, a dict, or a bare string for a single-field tool.
+- `ToolExecutor` is async-only: the synchronous `execute()` is removed. Use `await aexecute(...)`.
+- `ToolRegistry.register_tool` now raises `ConfigurationError` on a duplicate tool
+  name (was a silent overwrite).
+
+### Added
+
+- Standard tool library under `modules/action/tools/builtin_tools/`, each confined to
+  a root directory granted at construction, all exported from the top-level `fairlib` API:
+  - Read-only agentic search: `ReadFileTool`, `ListDirTool`, `GlobTool`, `GrepTool`.
+  - Mutating: `WriteFileTool` (create-only), `EditFileTool` (unique-substring replace),
+    and `ShellTool` (commands screened through an injected `AbstractSecurityManager`
+    and run with the root as the working directory under a wall-clock timeout).
+  - Tools declare `required_capability` (`filesystem.read` / `filesystem.write` /
+    `shell.exec`); enforcement arrives with the capability model in a later release.
+- Demos: `demos/demo_agentic_search.py` (read-only navigation) and
+  `demos/demo_sandboxed_edit_run.py` (read, edit, and run through the sandbox seam).
+
+### Changed
+
+- `core/prompts.py` is now the `core/prompts/` package (`items.py` for prompt item
+  types, `builders.py` for `PromptBuilder` / `ManagerPromptBuilder`). All historical
+  `from fairlib.core.prompts import ...` names still resolve. `History` moved to
+  `core/history.py` and `AgentCapability` to `core/capabilities.py`; both remain
+  importable from `fairlib` and `fairlib.core.prompts`, and `History` also from
+  `fairlib.modules.memory.history` via a shim. Backward-compatible.
+
 ## [0.3.5] - 2026-06-15
 
 Repository hygiene and interface-conformance pass, driven by the chassis analyzer. Breaking

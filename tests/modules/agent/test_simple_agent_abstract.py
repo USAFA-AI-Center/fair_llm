@@ -112,14 +112,23 @@ class TestSimpleAgentWorksWithArbitraryAbstractPlanner:
         # First step: call a tool. Second step: final answer.
         registry = ToolRegistry()
 
-        from fairlib.core.interfaces.tools import AbstractTool
+        from fairlib.core.interfaces.tools import (
+            AbstractTool,
+            SideEffect,
+            StringInput,
+            TextResult,
+            ToolOutput,
+        )
 
         class _EchoTool(AbstractTool):
             name = "echo"
             description = "echoes input"
+            input_schema = StringInput
+            output_schema = TextResult
+            side_effect = SideEffect.READ_ONLY
 
-            def use(self, tool_input):
-                return f"echoed:{tool_input}"
+            async def acall(self, tool_input: StringInput) -> ToolOutput:
+                return TextResult(result=f"echoed:{tool_input.input}")
 
         registry.register_tool(_EchoTool())
 

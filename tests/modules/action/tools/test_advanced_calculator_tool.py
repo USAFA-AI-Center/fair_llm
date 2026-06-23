@@ -1,6 +1,8 @@
+import asyncio
+
 import pytest
 from sympy import simplify, expand, symbols
-from fairlib.modules.action.tools.advanced_calculus_tool import AdvancedCalculusTool
+from fairlib.modules.action.tools.advanced_calculus_tool import AdvancedCalculusTool, CalculusInput
 
 
 class TestAdvancedCalculusTool:
@@ -9,7 +11,12 @@ class TestAdvancedCalculusTool:
     def setup_method(self):
         """Set up test fixtures."""
         self.calculus_tool = AdvancedCalculusTool()
-        
+
+    def _use(self, expression: str) -> str:
+        """Run the tool over the typed contract and return the rendered observation."""
+        output = asyncio.run(self.calculus_tool.acall(CalculusInput(expression=expression)))
+        return output.render()
+
     def _extract_expression(self, result: str) -> str:
         """Extract the mathematical expression from the tool result."""
         if "is:\n" in result:
@@ -52,7 +59,7 @@ class TestAdvancedCalculusTool:
         ]
         
         for expression, expected in test_cases:
-            result = self.calculus_tool.use(expression)
+            result = self._use(expression)
             assert "Error" not in result
             assert self._compare_expressions(result, expected), f"Expected {expected} in result: {result}"
 
@@ -66,7 +73,7 @@ class TestAdvancedCalculusTool:
         ]
         
         for expression, expected in test_cases:
-            result = self.calculus_tool.use(expression)
+            result = self._use(expression)
             assert "Error" not in result
             assert self._compare_expressions(result, expected), f"Expected {expected} in result: {result}"
 
@@ -82,7 +89,7 @@ class TestAdvancedCalculusTool:
         ]
         
         for expression, expected in test_cases:
-            result = self.calculus_tool.use(expression)
+            result = self._use(expression)
             assert "Error" not in result
             assert self._compare_expressions(result, expected), f"Expected {expected} in result: {result}"
 
@@ -95,7 +102,7 @@ class TestAdvancedCalculusTool:
         ]
         
         for expression, expected in test_cases:
-            result = self.calculus_tool.use(expression)
+            result = self._use(expression)
             assert "Error" not in result
             assert self._compare_expressions(result, expected), f"Expected {expected} in result: {result}"
 
@@ -109,7 +116,7 @@ class TestAdvancedCalculusTool:
         ]
         
         for expression, expected in test_cases:
-            result = self.calculus_tool.use(expression)
+            result = self._use(expression)
             assert "Error" not in result
             assert self._compare_expressions(result, expected), f"Expected {expected} in result: {result}"
 
@@ -122,7 +129,7 @@ class TestAdvancedCalculusTool:
         ]
         
         for expression, expected in test_cases:
-            result = self.calculus_tool.use(expression)
+            result = self._use(expression)
             assert "Error" not in result
             assert self._compare_expressions(result, expected), f"Expected {expected} in result: {result}"
 
@@ -137,7 +144,7 @@ class TestAdvancedCalculusTool:
         ]
         
         for expression in invalid_expressions:
-            result = self.calculus_tool.use(expression)
+            result = self._use(expression)
             assert "Error" in result
 
     def test_integral_error_handling(self):
@@ -151,7 +158,7 @@ class TestAdvancedCalculusTool:
         ]
         
         for expression in invalid_expressions:
-            result = self.calculus_tool.use(expression)
+            result = self._use(expression)
             assert "Error" in result
 
     def test_unsupported_commands(self):
@@ -165,7 +172,7 @@ class TestAdvancedCalculusTool:
         ]
         
         for command in unsupported_commands:
-            result = self.calculus_tool.use(command)
+            result = self._use(command)
             assert "Unsupported command" in result
 
     def test_whitespace_handling(self):
@@ -178,7 +185,7 @@ class TestAdvancedCalculusTool:
         ]
         
         for expression in expressions_with_whitespace:
-            result = self.calculus_tool.use(expression)
+            result = self._use(expression)
             assert "Error" not in result
 
     def test_mathematical_constants(self):
@@ -193,7 +200,7 @@ class TestAdvancedCalculusTool:
         ]
         
         for expression, expected in test_cases:
-            result = self.calculus_tool.use(expression)
+            result = self._use(expression)
             assert "Error" not in result
             assert self._compare_expressions(result, expected), f"Expected {expected} in result: {result}"
 
@@ -209,7 +216,7 @@ class TestAdvancedCalculusTool:
         ]
         
         for expression, expected in test_cases:
-            result = self.calculus_tool.use(expression)
+            result = self._use(expression)
             assert "Error" not in result
             assert self._compare_expressions(result, expected), f"Expected {expected} in result: {result}"
 
@@ -223,7 +230,7 @@ class TestAdvancedCalculusTool:
         ]
         
         for expression, expected in test_cases:
-            result = self.calculus_tool.use(expression)
+            result = self._use(expression)
             assert "Error" not in result
             assert self._compare_expressions(result, expected), f"Expected {expected} in result: {result}"
 
@@ -237,7 +244,7 @@ class TestAdvancedCalculusTool:
         ]
         
         for expression, expected in test_cases:
-            result = self.calculus_tool.use(expression)
+            result = self._use(expression)
             assert "Error" not in result
             assert self._compare_expressions(result, expected), f"Expected {expected} in result: {result}"
 
@@ -251,7 +258,7 @@ class TestAdvancedCalculusTool:
         ]
         
         for expression, expected in test_cases:
-            result = self.calculus_tool.use(expression)
+            result = self._use(expression)
             assert "Error" not in result
             assert self._compare_expressions(result, expected), f"Expected {expected} in result: {result}"
 
@@ -265,7 +272,7 @@ class TestAdvancedCalculusTool:
         ]
         
         for expression, expected in test_cases:
-            result = self.calculus_tool.use(expression)
+            result = self._use(expression)
             assert "Error" not in result
             assert self._compare_expressions(result, expected), f"Expected {expected} in result: {result}"
 
@@ -281,7 +288,7 @@ class TestAdvancedCalculusTool:
         ]
         
         for expression, expected in edge_cases:
-            result = self.calculus_tool.use(expression)
+            result = self._use(expression)
             assert "Error" not in result
             assert self._compare_expressions(result, expected), f"Expected {expected} in result: {result}"
 
@@ -294,23 +301,23 @@ class TestAdvancedCalculusTool:
         ]
         
         for expression, expected in complex_expressions:
-            result = self.calculus_tool.use(expression)
+            result = self._use(expression)
             assert "Error" not in result
             assert self._compare_expressions(result, expected), f"Expected {expected} in result: {result}"
 
     def test_error_messages(self):
         """Test that error messages are informative."""
         # Test malformed derivative
-        result = self.calculus_tool.use("derivative(x**2)")
+        result = self._use("derivative(x**2)")
         assert "Error" in result
         assert "parsing" in result or "Failed to compute" in result
         
         # Test malformed integral
-        result = self.calculus_tool.use("integral(x**2, x, 0)")
+        result = self._use("integral(x**2, x, 0)")
         assert "Error" in result
         assert "Invalid number of arguments" in result or "Failed to compute" in result
         
         # Test invalid function
-        result = self.calculus_tool.use("derivative(invalid_function(x), x)")
+        result = self._use("derivative(invalid_function(x), x)")
         assert "Error" in result
         assert "Failed to compute" in result or "parsing" in result

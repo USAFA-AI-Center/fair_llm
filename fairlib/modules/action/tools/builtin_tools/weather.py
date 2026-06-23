@@ -4,8 +4,15 @@ This module provides a built-in, simulated tool for fetching weather information
 """
 import re
 
+from pydantic import BaseModel, Field
+
 # The AbstractTool class defines the required interface for all tools.
-from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.interfaces.tools import AbstractTool, SideEffect, TextResult, ToolOutput
+
+
+class WeatherInput(BaseModel):
+    """The natural-language weather query."""
+    query: str = Field(description="A query naming a city, e.g. 'what is the weather in London?'.")
 
 
 class WeatherTool(AbstractTool):
@@ -20,8 +27,13 @@ class WeatherTool(AbstractTool):
     name: str = "weather"
     # The 'description' helps the planner understand what the tool does and when to use it.
     description: str = "Provides a simulated weather forecast for a given city. Use this to find the weather."
+    input_schema = WeatherInput
+    output_schema = TextResult
+    # Simulated: it returns hardcoded data and makes no real call, so it is
+    # read-only. A real weather tool calling an API would be EXTERNAL.
+    side_effect = SideEffect.READ_ONLY
 
-    def use(self, query: str) -> str:
+    async def acall(self, tool_input: WeatherInput) -> ToolOutput:
         """
         Executes the weather tool's logic.
 
@@ -29,12 +41,12 @@ class WeatherTool(AbstractTool):
         returns a fixed, simulated weather forecast for that city.
 
         Args:
-            query: The full natural language query from the user, e.g.,
-                   "what is the weather like in London?".
+            tool_input: The weather query carrying the natural language text.
 
         Returns:
-            A string containing the simulated weather information.
+            A TextResult containing the simulated weather information.
         """
+        query = tool_input.query
         # This regular expression looks for a city name following "in" or "at".
         # - (?:in|at): A non-capturing group to match either "in" or "at".
         # - \s+: Matches one or more whitespace characters.
@@ -47,4 +59,4 @@ class WeatherTool(AbstractTool):
 
         # This is a hardcoded response for simulation purposes.
         # A real implementation would make an API call to a weather service here.
-        return f"The weather in {city} is currently 22°C with scattered clouds."
+        return TextResult(result=f"The weather in {city} is currently 22°C with scattered clouds.")

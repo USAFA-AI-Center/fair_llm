@@ -23,14 +23,23 @@ robust sandboxing technology. Options include:
 
 Do not use this tool in a production environment as-is.
 """
-import json
 import logging
 import subprocess
 import sys
 from pathlib import Path
+
+from pydantic import BaseModel, Field
+
 from fairlib import AbstractTool
+from fairlib.core.interfaces.tools import SideEffect, TextResult, ToolOutput
 
 logger = logging.getLogger(__name__)
+
+
+class CodeExecutionInput(BaseModel):
+    """The student code and the test code to run it against."""
+    student_code: str = Field(description="The student's Python source under test.")
+    test_code: str = Field(description="The pytest test module to run against the student code.")
 
 def sandbox_code_execution(code: str, tests: str) -> str:
     """
@@ -78,21 +87,21 @@ class CodeExecutionTool(AbstractTool):
     """A tool that allows an agent to execute student code against unit tests."""
     name = "run_code_with_tests"
     description = "Executes a student's Python code against pytest unit tests in a sandbox and returns the results."
-    
-    def use(self, tool_input: str) -> str:
+    input_schema = CodeExecutionInput
+    output_schema = TextResult
+    # Writes temp files and spawns a subprocess, so it mutates local state.
+    side_effect = SideEffect.MUTATING
+    # Names the capability this tool needs; enforcement arrives with the
+    # default-deny capability model (a later task).
+    required_capability = "code_execution"
+
+    async def acall(self, tool_input: CodeExecutionInput) -> ToolOutput:
         """
-        Parses input and calls the sandboxed execution function.
-        
-        Args:
-            tool_input: A JSON string containing 'student_code' and 'test_code'.
+        Runs the sandboxed execution over the validated input.
 
         Returns:
-            The output from the code execution sandbox.
+            A TextResult carrying the output from the code execution sandbox.
         """
-        try:
-            data = json.loads(tool_input)
-            # This delegation is where the actual code execution happens.
-            return sandbox_code_execution(data['student_code'], data['test_code'])
-        except (json.JSONDecodeError, KeyError) as e:
-            logger.error(f"Invalid input format for CodeExecutionTool: {e}")
-            return f"Error: Invalid input format. Expected JSON with 'student_code' and 'test_code' keys. Details: {e}"
+        # This delegation is where the actual code execution happens.
+        result = sandbox_code_execution(tool_input.student_code, tool_input.test_code)
+        return TextResult(result=result)
