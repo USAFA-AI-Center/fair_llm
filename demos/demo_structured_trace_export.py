@@ -1,49 +1,44 @@
-"""Demo: structured trace export.
+"""Demo: structured trace export from a full SimpleAgent/ReAct loop.
 
 Run with:
     PYTHONPATH=. python demos/demo_structured_trace_export.py
 """
 
 import asyncio
+from pprint import pprint
 
-from fairlib.core.message import Action, FinalAnswer, Message, Thought
-from fairlib.modules.agent.simple_agent import SimpleAgent
-from fairlib.modules.memory.base import WorkingMemory
-
-
-class DemoPlanner:
-    def __init__(self):
-        self.calls = 0
-
-    async def aplan(self, history, current_request):
-        self.calls += 1
-        if self.calls == 1:
-            return Thought("Look up the fact."), Action("lookup", "FAIR")
-        return FinalAnswer("FAIR trace export worked.")
-
-    def format_turn_for_memory(self, item):
-        return Message(role="assistant", content=getattr(item, "text", repr(item)))
+from demo_agentic_support import ScriptedChatModel, StaticLookupTool, build_agent, react_json
 
 
-class DemoExecutor:
-    async def aexecute(self, tool_name, tool_input):
-        return f"{tool_name}({tool_input}) -> observed"
-
-
-class DemoLLM:
-    pass
-
-
-async def main():
-    agent = SimpleAgent(
-        llm=DemoLLM(),
-        planner=DemoPlanner(),
-        tool_executor=DemoExecutor(),
-        memory=WorkingMemory(),
-        max_steps=3,
+async def main() -> None:
+    llm = ScriptedChatModel(
+        [
+            react_json(
+                "static_lookup",
+                "FAIR trace",
+                "The user asked about trace export, so I should inspect the demo fact store.",
+            ),
+            react_json(
+                "final_answer",
+                "Structured trace export records each agent step and tool call on the event bus.",
+                "The lookup observation answers the request, so I can return the final answer.",
+            ),
+        ]
     )
-    trace = await agent.arun_with_trace("Show me the run trace.")
-    print(trace.to_dict())
+    agent = build_agent(
+        llm,
+        [StaticLookupTool({"FAIR trace": "TraceRecorder subscribes to the event bus."})],
+    )
+
+    trace = await agent.arun_with_trace(
+        "Show the trace for a lookup run.",
+        trace_metadata={"demo": "structured-trace-export"},
+    )
+
+    print("Final output:", trace.output)
+    print("Recorded event types:", [event.event_type for event in trace.events])
+    print("Grouped steps:")
+    pprint(trace.to_dict()["steps"])
 
 
 if __name__ == "__main__":

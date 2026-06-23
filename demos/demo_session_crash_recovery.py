@@ -1,45 +1,53 @@
-"""Demo: per-session registry + JSON session store crash recovery."""
+"""Demo: per-session registry + JSON session-store crash recovery.
 
+Run with:
+    PYTHONPATH=. python demos/demo_session_crash_recovery.py
+"""
+
+import asyncio
 import tempfile
 
-from fairlib.core.message import Message
-from fairlib.core.session import JsonSessionStore, SessionRegistry, SessionStatus
-from fairlib.modules.agent.simple_agent import SimpleAgent
-from fairlib.modules.memory.base import WorkingMemory
+from demo_agentic_support import ScriptedChatModel, build_agent, react_json
+from fairlib import JsonSessionStore, SafeCalculatorTool, SessionRegistry, SessionStatus
 
 
-class DemoPlanner:
-    async def aplan(self, history, current_request):
-        return None
+async def main() -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        store = JsonSessionStore(directory)
+        registry = SessionRegistry(store)
 
-    def format_turn_for_memory(self, item):
-        return Message(role="assistant", content=repr(item))
+        live_llm = ScriptedChatModel(
+            [
+                react_json("safe_calculator", "7 * 6", "Use the calculator before persisting the active session."),
+                react_json("final_answer", "7 * 6 = 42.", "The observation answers the first session turn."),
+            ]
+        )
+        live_agent = build_agent(live_llm, [SafeCalculatorTool()])
+        registry.register("classroom-demo", live_agent)
+        print("Live result:", await live_agent.arun("Calculate 7 * 6."))
+
+        # Simulate a process crash by persisting the agent while it is still marked running.
+        registry.persist(
+            "classroom-demo",
+            metadata={"course": "math142", "stage": "pre-crash"},
+            status=SessionStatus.RUNNING,
+        )
+        interrupted = store.recover_interrupted_sessions()
+        print("Interrupted sessions after restart:", [record.session_id for record in interrupted])
+
+        recovered_llm = ScriptedChatModel(
+            [
+                react_json("safe_calculator", "9 + 1", "Continue after recovery with a new calculation."),
+                react_json("final_answer", "9 + 1 = 10.", "The recovered agent has the observation for the new turn."),
+            ]
+        )
+        recovered_agent = build_agent(recovered_llm, [SafeCalculatorTool()])
+        registry.recover("classroom-demo", recovered_agent)
+        print("Recovered message count:", len(recovered_agent.memory.history))
+        print("Recovered result:", await recovered_agent.arun("Continue with 9 + 1."))
+        registry.unregister("classroom-demo")
+        print("Final stored status:", store.load("classroom-demo").status.value)
 
 
-class DemoExecutor:
-    pass
-
-
-class DemoLLM:
-    pass
-
-
-def make_agent():
-    return SimpleAgent(DemoLLM(), DemoPlanner(), DemoExecutor(), WorkingMemory())
-
-
-with tempfile.TemporaryDirectory() as d:
-    store = JsonSessionStore(d)
-    registry = SessionRegistry(store)
-
-    live = make_agent()
-    live.memory.add_message(Message(role="user", content="state before crash"))
-    registry.register("classroom-demo", live)
-    registry.persist("classroom-demo", status=SessionStatus.RUNNING)
-
-    interrupted = store.recover_interrupted_sessions()
-    print("interrupted sessions:", [r.session_id for r in interrupted])
-
-    recovered = make_agent()
-    registry.recover("classroom-demo", recovered)
-    print([m.content for m in recovered.memory.history])
+if __name__ == "__main__":
+    asyncio.run(main())
