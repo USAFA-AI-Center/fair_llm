@@ -7,13 +7,16 @@ Run with:
 import asyncio
 
 from demo_agentic_support import ScriptedChatModel, build_agent, react_json
-from fairlib import (
-    AbstractTool,
-    Document,
-    InMemoryVectorStore,
-    SimpleRetriever,
-)
+from fairlib import Document, InMemoryVectorStore, SimpleRetriever
+from fairlib.core.interfaces.tools import AbstractTool, SideEffect, TextResult, ToolOutput
 from fairlib.utils.document_processor import DocumentProcessor
+from pydantic import BaseModel, Field
+
+
+class FilteredRagInput(BaseModel):
+    """Scoped RAG query: topic filter and search text."""
+
+    query: str = Field(description="Search text, optionally prefixed with '<topic>|'.")
 
 
 class FilteredRagTool(AbstractTool):
@@ -21,18 +24,21 @@ class FilteredRagTool(AbstractTool):
 
     name = "filtered_rag_query"
     description = "Queries the demo RAG store. Input format: '<topic>|<query>'."
+    input_schema = FilteredRagInput
+    output_schema = TextResult
+    side_effect = SideEffect.READ_ONLY
 
     def __init__(self, retriever: SimpleRetriever) -> None:
         self.retriever = retriever
 
-    def use(self, tool_input: str) -> str:
-        topic, _, query = tool_input.partition("|")
+    async def acall(self, tool_input: FilteredRagInput) -> ToolOutput:
+        topic, _, query = tool_input.query.partition("|")
         topic = topic.strip()
-        query = query.strip() or tool_input
+        query = query.strip() or tool_input.query
         documents = self.retriever.retrieve(query, top_k=3, metadata_filter={"topic": topic})
         if not documents:
-            return f"No context found for topic={topic!r}."
-        return "\n".join(document.page_content for document in documents)
+            return TextResult(result=f"No context found for topic={topic!r}.")
+        return TextResult(result="\n".join(document.page_content for document in documents))
 
 
 async def main() -> None:

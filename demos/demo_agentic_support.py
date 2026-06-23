@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import json
 from collections.abc import AsyncIterator, Iterator
-from typing import Any, Iterable
+from typing import Any, Dict, Iterable
+
+from pydantic import BaseModel, Field
 
 from fairlib import (
     AbstractChatModel,
@@ -20,6 +22,7 @@ from fairlib import (
     ToolRegistry,
     WorkingMemory,
 )
+from fairlib.core.interfaces.tools import SideEffect, TextResult, ToolOutput
 
 
 def react_json(tool_name: str, tool_input: str, thought: str) -> str:
@@ -63,8 +66,14 @@ class ScriptedChatModel(AbstractChatModel):
     async def astream(self, messages: list[Message], **kwargs: Any) -> AsyncIterator[Message]:
         yield await self.ainvoke(messages, **kwargs)
 
-    def get_model_capabilities(self) -> dict[str, Any]:
+    def get_model_capabilities(self) -> Dict[str, Any]:
         return {"function_calling": False, "tool_calling": False, "max_context_window": 8192}
+
+
+class LookupInput(BaseModel):
+    """Lookup key for the static demo knowledge base."""
+
+    key: str = Field(description="Fact key to look up in the demo store.")
 
 
 class StaticLookupTool(AbstractTool):
@@ -72,12 +81,16 @@ class StaticLookupTool(AbstractTool):
 
     name = "static_lookup"
     description = "Looks up facts from a small in-memory demo knowledge base."
+    input_schema = LookupInput
+    output_schema = TextResult
+    side_effect = SideEffect.READ_ONLY
 
     def __init__(self, facts: dict[str, str]) -> None:
         self._facts = dict(facts)
 
-    def use(self, tool_input: str) -> str:
-        return self._facts.get(tool_input, f"No stored fact for {tool_input!r}.")
+    async def acall(self, tool_input: LookupInput) -> ToolOutput:
+        result = self._facts.get(tool_input.key, f"No stored fact for {tool_input.key!r}.")
+        return TextResult(result=result)
 
 
 def build_agent(llm: AbstractChatModel, tools: Iterable[AbstractTool], *, max_steps: int = 5) -> SimpleAgent:

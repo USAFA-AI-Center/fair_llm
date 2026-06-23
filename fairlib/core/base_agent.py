@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Mapping, Union
 
 from fairlib.core.checkpoint import AgentCheckpoint
+from fairlib.core.errors import InvalidAgentInputError
 from fairlib.core.message import Message
 
 
@@ -82,7 +83,7 @@ class BaseAgent(ABC):
 
     def _truncate_history_to(self, history_length: int) -> None:
         if history_length < 0:
-            raise ValueError("checkpoint history_length must be non-negative.")
+            raise InvalidAgentInputError("checkpoint history_length must be non-negative.")
         memory = getattr(self, "memory", None)
         history = getattr(memory, "history", None)
         if isinstance(history, list):

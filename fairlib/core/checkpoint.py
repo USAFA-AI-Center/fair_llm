@@ -15,6 +15,8 @@ from pathlib import Path
 from typing import Any, Mapping
 from uuid import uuid4
 
+from fairlib.core.errors import ConfigurationError
+
 CHECKPOINT_VERSION = 1
 
 
@@ -65,7 +67,7 @@ class AgentCheckpoint:
                 "metadata": dict(raw.get("metadata", {})),
             }
         elif version != CHECKPOINT_VERSION:
-            raise ValueError(f"Unsupported checkpoint version: {version}.")
+            raise ConfigurationError(f"Unsupported checkpoint version: {version}.")
         return cls(
             history_length=int(raw["history_length"]),
             checkpoint_id=str(raw.get("checkpoint_id", uuid4().hex)),

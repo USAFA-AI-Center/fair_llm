@@ -11,6 +11,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Iterable, Iterator, Mapping, Sequence
 
+from fairlib.core.errors import ConfigurationError
+
 
 @dataclass(frozen=True)
 class ResponsePoolState:
@@ -43,11 +45,11 @@ class ResponsePool:
     def __init__(self, templates: Iterable[str], *, start_index: int = 0) -> None:
         items = tuple(templates)
         if not items:
-            raise ValueError("ResponsePool requires at least one template.")
+            raise ConfigurationError("ResponsePool requires at least one template.")
         if any(not isinstance(item, str) for item in items):
-            raise TypeError("ResponsePool templates must all be strings.")
+            raise ConfigurationError("ResponsePool templates must all be strings.")
         if any(item == "" for item in items):
-            raise ValueError("ResponsePool templates must not be empty strings.")
+            raise ConfigurationError("ResponsePool templates must not be empty strings.")
         self._templates: tuple[str, ...] = items
         self._index = int(start_index) % len(self._templates)
 

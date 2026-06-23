@@ -6,6 +6,8 @@ import re
 from dataclasses import dataclass
 from typing import Iterable, Protocol
 
+from fairlib.core.errors import ConfigurationError
+
 
 class ChunkingStrategy(Protocol):
     """Protocol implemented by document chunkers."""
@@ -30,11 +32,11 @@ class FixedSizeChunker:
 
     def split_text(self, text: str, *, max_chars: int) -> list[str]:
         if max_chars <= 0:
-            raise ValueError("max_chars must be > 0.")
+            raise ConfigurationError("max_chars must be > 0.")
         if self.overlap < 0:
-            raise ValueError("overlap must be >= 0.")
+            raise ConfigurationError("overlap must be >= 0.")
         if self.overlap >= max_chars:
-            raise ValueError("overlap must be smaller than max_chars.")
+            raise ConfigurationError("overlap must be smaller than max_chars.")
         clean = text.strip()
         if not clean:
             return []
@@ -50,7 +52,7 @@ class SentenceChunker:
 
     def split_text(self, text: str, *, max_chars: int) -> list[str]:
         if max_chars <= 0:
-            raise ValueError("max_chars must be > 0.")
+            raise ConfigurationError("max_chars must be > 0.")
         sentences = _split_sentences(text)
         return _pack_units(sentences, max_chars=max_chars)
 
@@ -63,7 +65,7 @@ class SemanticChunker:
 
     def split_text(self, text: str, *, max_chars: int) -> list[str]:
         if max_chars <= 0:
-            raise ValueError("max_chars must be > 0.")
+            raise ConfigurationError("max_chars must be > 0.")
         units: list[str] = []
         for para in re.split(r"\n\s*\n+", text.strip()):
             para = para.strip()
@@ -90,7 +92,7 @@ def resolve_chunking_strategy(strategy: str | ChunkingStrategy | None) -> Chunki
         return SentenceChunker()
     if normalized in {"fixed", "fixed-size", "fixed_size", "chars", "character"}:
         return FixedSizeChunker()
-    raise ValueError(f"Unknown chunking strategy: {strategy!r}.")
+    raise ConfigurationError(f"Unknown chunking strategy: {strategy!r}.")
 
 
 def _split_sentences(text: str) -> list[str]:

@@ -5,7 +5,6 @@ Document Processor
 import os
 import io
 import zipfile
-import re
 from typing import List, Dict, Any, Optional, Callable
 from PIL import Image
 import traceback
@@ -28,13 +27,7 @@ import pandas as pd
 
 from fairlib.core.errors import DocumentProcessingError
 from fairlib.core.types import Document
-from fairlib.utils.chunking import (
-    ChunkingStrategy,
-    FixedSizeChunker,
-    SemanticChunker,
-    SentenceChunker,
-    resolve_chunking_strategy,
-)
+from fairlib.utils.chunking import ChunkingStrategy, resolve_chunking_strategy
 
 logger = logging.getLogger(__name__)
 

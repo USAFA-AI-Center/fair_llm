@@ -9,13 +9,14 @@ from __future__ import annotations
 
 import json
 import threading
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
 from typing import Any, Iterable, Mapping, MutableMapping, Optional
 
 from fairlib.core.checkpoint import AgentCheckpoint
+from fairlib.core.errors import ConfigurationError
 from fairlib.core.message import Message
 
 SESSION_RECORD_VERSION = 2
@@ -77,7 +78,7 @@ class SessionRecord:
             raw["version"] = SESSION_RECORD_VERSION
             raw.setdefault("status", SessionStatus.IDLE.value)
         elif version != SESSION_RECORD_VERSION:
-            raise ValueError(f"Unsupported session record version: {version}.")
+            raise ConfigurationError(f"Unsupported session record version: {version}.")
         status = SessionStatus(str(raw.get("status", SessionStatus.IDLE.value)))
         return cls(
             session_id=str(raw["session_id"]),
@@ -101,7 +102,7 @@ class JsonSessionStore:
     def _path(self, session_id: str) -> Path:
         safe = "".join(ch if ch.isalnum() or ch in {"-", "_", "."} else "_" for ch in session_id)
         if not safe:
-            raise ValueError("session_id must contain at least one safe character.")
+            raise ConfigurationError("session_id must contain at least one safe character.")
         return self.directory / f"{safe}.json"
 
     def save(

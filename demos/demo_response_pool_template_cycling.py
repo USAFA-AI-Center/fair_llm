@@ -7,7 +7,8 @@ Run with:
 import asyncio
 
 from demo_agentic_support import ScriptedChatModel, build_agent, react_json
-from fairlib import AbstractTool, ResponsePool
+from fairlib import ResponsePool
+from fairlib.core.interfaces.tools import AbstractTool, SideEffect, StringInput, TextResult, ToolOutput
 
 
 class TutorRedirectTool(AbstractTool):
@@ -15,12 +16,15 @@ class TutorRedirectTool(AbstractTool):
 
     name = "tutor_redirect"
     description = "Returns a deterministic, non-repetitive tutor redirect message for a hint."
+    input_schema = StringInput
+    output_schema = TextResult
+    side_effect = SideEffect.READ_ONLY
 
     def __init__(self, pool: ResponsePool) -> None:
         self.pool = pool
 
-    def use(self, tool_input: str) -> str:
-        return self.pool.render(hint=tool_input)
+    async def acall(self, tool_input: StringInput) -> ToolOutput:
+        return TextResult(result=self.pool.render(hint=tool_input.input))
 
 
 async def main() -> None:
