@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Structured trace export (#59): `TraceRecorder`, `AgentRunTrace`, and `SimpleAgent.arun_with_trace()`
   for append-only, per-turn causal telemetry built on the event bus.
-- Response pool / template cycling (#60): `ResponsePool`, `ResponsePoolState`, and `TemplateCycler`
+- Response pool / template cycling (#60): `ResponsePool` and `ResponsePoolState`
   for deterministic fallback phrasing with cursor save/load.
 - Checkpoint & resume (#61): `AgentCheckpoint` plus `BaseAgent.save_state()` / `load_state()` for
   lightweight history-position rewind with versioned JSON and legacy migration.

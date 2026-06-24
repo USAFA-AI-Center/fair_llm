@@ -2,7 +2,7 @@ from pathlib import Path
 
 from fairlib.core.checkpoint import AgentCheckpoint
 from fairlib.core.message import Message
-from fairlib.core.response_pool import ResponsePool, TemplateCycler
+from fairlib.core.response_pool import ResponsePool
 from fairlib.core.session import JsonSessionStore, SessionRegistry, SessionStatus
 from fairlib.modules.memory.base import WorkingMemory
 from fairlib.core.base_agent import BaseAgent
@@ -21,7 +21,7 @@ def test_response_pool_cycles_deterministically_and_renders():
     assert pool.render(name="C") == "First C"
 
     state = pool.state()
-    other = TemplateCycler(["First {name}", "Second {name}"])
+    other = ResponsePool(["First {name}", "Second {name}"])
     other.load_state(state)
     assert other.render(name="D") == pool.render(name="D")
 

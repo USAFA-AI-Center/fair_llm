@@ -2,14 +2,9 @@ name: Tests
 
 on:
   pull_request:
-    branches:
-      - main
-      - FAIR_LLM_27-29
+    branches: [main]
   push:
-    branches:
-      - main
-      - FAIR_LLM_27-29
-      - "FAIR_LLM_27-29-*"
+    branches: [main]
   workflow_dispatch:
 
 jobs:

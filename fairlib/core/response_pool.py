@@ -113,7 +113,4 @@ class ResponsePool:
         return self.render(**values)
 
 
-# TemplateCycler is the issue wording; keep it as a friendly alias.
-TemplateCycler = ResponsePool
-
-__all__ = ["ResponsePool", "ResponsePoolState", "TemplateCycler"]
+__all__ = ["ResponsePool", "ResponsePoolState"]
