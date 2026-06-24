@@ -4,7 +4,7 @@ Tool registry that discovers and manages tools from MCP servers.
 
 Implements AbstractToolRegistry to integrate with existing code.
 """
-from typing import Dict, List, Optional, TYPE_CHECKING
+from typing import Dict, List, TYPE_CHECKING
 
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry
@@ -27,7 +27,7 @@ class MCPToolRegistry(AbstractToolRegistry):
         registry = MCPToolRegistry()
         await registry.add_server(config)
         await registry.discover_tools()
-        # Now tools are available via get_tool() and get_all_tools()
+        # Discovered tools are available via get_by_name() and get_all_tools()
 
     The registry can be used directly with ToolExecutor:
         executor = ToolExecutor(registry)
@@ -147,10 +147,6 @@ class MCPToolRegistry(AbstractToolRegistry):
             raise ConfigurationError("Tool must have a name attribute.")
         print(f"Registering tool: {tool.name}")
         self._tools[tool.name] = tool
-
-    def get_tool(self, name: str) -> Optional[AbstractTool]:
-        """Get a tool by name."""
-        return self._tools.get(name)
 
     def get_all_tools(self) -> Dict[str, AbstractTool]:
         """Get all registered tools."""

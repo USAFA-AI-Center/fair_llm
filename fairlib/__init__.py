@@ -56,6 +56,10 @@ from fairlib.core.errors import (
     EventBusError,
     ConfigurationError,
     DocumentProcessingError,
+    ToolLookupError,
+    ToolNotFoundError,
+    AmbiguousToolError,
+    ToolGroupNotFoundError,
 )
 from fairlib.core.events import (
     AgentStepEvent,
@@ -205,6 +209,10 @@ __all__ = [
     "EventBusError",
     "ConfigurationError",
     "DocumentProcessingError",
+    "ToolLookupError",
+    "ToolNotFoundError",
+    "AmbiguousToolError",
+    "ToolGroupNotFoundError",
     "AgentStepEvent",
     "FairlibEvent",
     "GuardType",

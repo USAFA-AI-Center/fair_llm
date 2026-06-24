@@ -1,11 +1,4 @@
-# action/tools/base.py
-
-from abc import ABC, abstractmethod
-from enum import Enum
-from typing import Dict, Optional, Type
-
-from pydantic import BaseModel
-
+# core/interfaces/tools.py
 """
 This module defines the abstract base classes for Tools and Tool Registries.
 
@@ -16,6 +9,14 @@ capability it needs. Tools implement a single async call method that takes
 a validated input model and returns a typed output. Tools never parse raw
 strings themselves and never hand-format error strings.
 """
+
+from abc import ABC, abstractmethod
+from enum import Enum
+from typing import Dict, List, Optional, Type, TypeVar, cast
+
+from pydantic import BaseModel
+
+from fairlib.core.errors import AmbiguousToolError, ToolNotFoundError
 
 
 class SideEffect(str, Enum):
@@ -113,21 +114,87 @@ class AbstractTool(ABC):
         ...
 
 
+_T = TypeVar("_T", bound=AbstractTool)
+
+
 class AbstractToolRegistry(ABC):
+    """An interface for a class that manages a collection of tools.
+
+    The contract a concrete registry must implement is small: register a tool,
+    and expose every registered tool as a name-to-tool mapping. Name is the key
+    the planner dispatches on - the LLM emits a tool name - so get_all_tools and
+    get_by_name are the name-keyed surface. On top of that minimal contract this
+    base provides type-safe lookup: get and try_get resolve a tool by its class
+    and return a correctly-typed result, so wiring code resolves a tool by class
+    and a rename surfaces at the type checker rather than as a runtime miss.
     """
-    An abstract interface for a class that manages a collection of tools.
-    """
-    @abstractmethod
-    def register_tool(self, tool: AbstractTool):
-        """Adds a tool to the registry."""
-        pass
 
     @abstractmethod
-    def get_tool(self, name: str) -> Optional[AbstractTool]:
-        """Retrieves a single tool by its name."""
-        pass
+    def register_tool(self, tool: AbstractTool) -> None:
+        """Add a tool to the registry, keyed by its name."""
+        ...
 
     @abstractmethod
     def get_all_tools(self) -> Dict[str, AbstractTool]:
-        """Returns a dictionary of all registered tools."""
-        pass
+        """Return all registered tools as a name-to-tool mapping."""
+        ...
+
+    def _match_by_type(self, tool_type: Type[_T]) -> List[_T]:
+        """Return every registered tool that is an instance of tool_type.
+
+        Shared resolver for get and try_get. Raises on ambiguity here so both
+        getters reject a non-unique type identically; the two differ only in
+        how they treat zero matches. Tool names may be empty on a registry that
+        does not enforce them, so the ambiguity message sorts on a non-None key.
+        """
+        matches = [t for t in self.get_all_tools().values() if isinstance(t, tool_type)]
+        if len(matches) > 1:
+            names = ", ".join(sorted(t.name or "" for t in matches))
+            raise AmbiguousToolError(
+                f"{len(matches)} registered tools are instances of "
+                f"{tool_type.__name__} ({names}); look up by name instead."
+            )
+        return [cast(_T, t) for t in matches]
+
+    def get(self, tool_type: Type[_T]) -> _T:
+        """Return the single registered tool that is an instance of tool_type.
+
+        Type-safe lookup for wiring code: the result is typed as tool_type, so
+        a rename surfaces at the type checker rather than as a runtime miss.
+
+        Raises:
+            ToolNotFoundError: no registered tool is an instance of tool_type.
+            AmbiguousToolError: more than one is; tool_type is not a unique key,
+                so look the tool up by name instead.
+        """
+        matches = self._match_by_type(tool_type)
+        if not matches:
+            raise ToolNotFoundError(
+                f"No registered tool is an instance of {tool_type.__name__}."
+            )
+        return matches[0]
+
+    def try_get(self, tool_type: Type[_T]) -> Optional[_T]:
+        """Like get, but return None when no tool matches tool_type.
+
+        Still raises AmbiguousToolError when more than one matches: an ambiguous
+        type is a wiring error regardless of whether the caller treated absence
+        as optional.
+        """
+        matches = self._match_by_type(tool_type)
+        return matches[0] if matches else None
+
+    def get_by_name(self, name: str) -> AbstractTool:
+        """Return the registered tool with this name.
+
+        The name-keyed lookup the planner dispatches on. Raises rather than
+        returning None so a missing tool is a typed failure on the same channel
+        as the type-safe getters.
+
+        Raises:
+            ToolNotFoundError: no tool is registered under name.
+        """
+        tool = self.get_all_tools().get(name)
+        if tool is None:
+            raise ToolNotFoundError(f"No tool is registered under the name '{name}'.")
+        return tool

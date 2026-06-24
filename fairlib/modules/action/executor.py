@@ -5,7 +5,7 @@ from typing import Optional
 
 from pydantic import BaseModel, ValidationError
 
-from fairlib.core.errors import ToolInvocationError
+from fairlib.core.errors import ToolInvocationError, ToolNotFoundError
 from fairlib.core.interfaces.executor import AbstractToolExecutor
 from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry, ToolOutput
@@ -57,14 +57,15 @@ class ToolExecutor(AbstractToolExecutor):
             ToolInvocationError: on a missing tool, rejected input, a
                 normalization failure, or a failure inside the tool.
         """
-        tool = self.tool_registry.get_tool(tool_name)
-        if tool is None:
+        try:
+            tool = self.tool_registry.get_by_name(tool_name)
+        except ToolNotFoundError as exc:
             # A hallucinated tool name is a tool failure from the agent's point
-            # of view. Raise the typed error.
+            # of view. Convert the typed lookup miss onto the tool-failure channel.
             raise ToolInvocationError(
                 f"Tool '{tool_name}' not found.",
                 tool_name=tool_name,
-            )
+            ) from exc
 
         model = self._normalize_input(tool, tool_input)
 
