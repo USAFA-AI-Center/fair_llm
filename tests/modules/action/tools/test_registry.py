@@ -1,15 +1,13 @@
 """Tests for the typed tool registry: type-safe lookup, name lookup, and groups.
 
 The headline contract is refactor-safety: get(Type) returns a correctly-typed
-tool and fails loudly (ToolNotFoundError / AmbiguousToolError) rather than the
-silent None a bare string key gave. The name-keyed surface (get_by_name) stays
-for the planner's dispatch path, and groups let related tools be wired and
-fetched as a unit.
+tool and fails loudly (ToolNotFoundError / AmbiguousToolError) rather than
+returning a silent None. The name-keyed surface (get_by_name) is the planner's
+dispatch path, and groups let related tools be wired and fetched as a unit.
 """
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Dict
 
 import pytest
@@ -17,6 +15,7 @@ import pytest
 from fairlib.core.errors import (
     AmbiguousToolError,
     ConfigurationError,
+    ToolGroupNotFoundError,
     ToolLookupError,
     ToolNotFoundError,
 )
@@ -78,7 +77,7 @@ def test_get_by_type_missing_raises_not_found():
         reg.get(GrepTool)
 
 
-def test_get_by_type_ambiguous_same_class_raises(tmp_path):
+def test_get_by_type_ambiguous_same_class_raises():
     reg = ToolRegistry()
     reg.register_tool(_NamedTool("a"))
     reg.register_tool(_NamedTool("b"))
@@ -157,7 +156,14 @@ def test_tool_can_belong_to_multiple_groups(tmp_path):
 
 
 def test_get_group_missing_raises(tmp_path):
-    with pytest.raises(ToolNotFoundError):
+    with pytest.raises(ToolGroupNotFoundError):
+        ToolRegistry().get_group("absent")
+
+
+def test_get_group_missing_is_a_tool_lookup_error():
+    # a missing group is distinct from a missing tool, but both route through
+    # the common base for callers that catch broadly
+    with pytest.raises(ToolLookupError):
         ToolRegistry().get_group("absent")
 
 
@@ -173,6 +179,51 @@ def test_group_name_collision_with_different_tool_rejected(tmp_path):
     reg.register_tool(_NamedTool("grep"))  # occupies the name "grep"
     with pytest.raises(ConfigurationError):
         reg.register_group("search", [GrepTool(tmp_path)])  # different tool, same name
+
+
+def test_register_group_dedupes_repeated_instance(tmp_path):
+    # the same tool listed twice in one call is tagged once, and the group is
+    # retrievable (a duplicated member must not poison get_group)
+    reg = ToolRegistry()
+    grep = GrepTool(tmp_path)
+    reg.register_group("search", [grep, grep])
+    group = reg.get_group("search")
+    assert set(group.get_all_tools()) == {"grep"}
+    assert group.get(GrepTool) is grep
+
+
+def test_register_group_rejects_empty():
+    with pytest.raises(ConfigurationError):
+        ToolRegistry().register_group("empty", [])
+
+
+def test_register_group_two_different_tools_same_name_rejected(tmp_path):
+    reg = ToolRegistry()
+    with pytest.raises(ConfigurationError):
+        reg.register_group("search", [GrepTool(tmp_path), _NamedTool("grep")])
+
+
+def test_register_group_is_atomic_on_failure(tmp_path):
+    # a mid-list collision must leave the registry and the group table untouched,
+    # not leak the tools listed before the bad one
+    reg = ToolRegistry()
+    reg.register_tool(_NamedTool("glob"))  # occupies the name "glob"
+    good = GrepTool(tmp_path)
+    conflicting = GlobTool(tmp_path)  # different tool, name "glob" already taken
+    with pytest.raises(ConfigurationError):
+        reg.register_group("search", [good, conflicting])
+    assert "grep" not in reg.get_all_tools()  # earlier member not leaked
+    with pytest.raises(ToolGroupNotFoundError):
+        reg.get_group("search")  # group not recorded
+
+
+def test_get_all_tools_returns_a_snapshot():
+    # mutating the returned mapping must not change the registry
+    reg = ToolRegistry()
+    reg.register_tool(_NamedTool("a"))
+    snapshot = reg.get_all_tools()
+    snapshot["b"] = _NamedTool("b")
+    assert "b" not in reg.get_all_tools()
 
 
 # --- inherited contract on a minimal implementer ---------------------------

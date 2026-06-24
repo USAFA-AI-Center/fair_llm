@@ -7,7 +7,7 @@ Allows using local tools and MCP tools together seamlessly.
 from typing import Dict, List, Optional
 
 from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry
-from fairlib.core.errors import ConfigurationError
+from fairlib.core.errors import ConfigurationError, ToolNotFoundError
 
 
 class CompositeToolRegistry(AbstractToolRegistry):
@@ -106,6 +106,25 @@ class CompositeToolRegistry(AbstractToolRegistry):
             all_tools.update(registry.get_all_tools())
 
         return all_tools
+
+    def get_by_name(self, name: str) -> AbstractTool:
+        """Return the tool registered under name, searched in priority order.
+
+        Overrides the base name lookup to stop at the first registry that holds
+        the name instead of merging every registry's catalog first. Earlier
+        registries win, matching the priority get_all_tools applies.
+
+        Args:
+            name: The tool name the planner dispatches on.
+
+        Raises:
+            ToolNotFoundError: no registry holds a tool under name.
+        """
+        for registry in self._registries:
+            tool = registry.get_all_tools().get(name)
+            if tool is not None:
+                return tool
+        raise ToolNotFoundError(f"No tool is registered under the name '{name}'.")
 
     def get_tools_from_registry(self, index: int) -> Dict[str, AbstractTool]:
         """

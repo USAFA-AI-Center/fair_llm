@@ -27,7 +27,7 @@ class MCPToolRegistry(AbstractToolRegistry):
         registry = MCPToolRegistry()
         await registry.add_server(config)
         await registry.discover_tools()
-        # Now tools are available via get_tool() and get_all_tools()
+        # Discovered tools are available via get_by_name() and get_all_tools()
 
     The registry can be used directly with ToolExecutor:
         executor = ToolExecutor(registry)

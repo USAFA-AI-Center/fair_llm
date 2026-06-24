@@ -35,6 +35,8 @@ Hierarchy:
                                   type or name
             AmbiguousToolError  - more than one registered tool matches the
                                   requested type; disambiguate by name
+            ToolGroupNotFoundError - no tool group is registered under the
+                                  requested group name
 """
 
 from typing import List, Optional
@@ -54,6 +56,7 @@ __all__ = [
     "ToolLookupError",
     "ToolNotFoundError",
     "AmbiguousToolError",
+    "ToolGroupNotFoundError",
 ]
 
 
@@ -280,9 +283,9 @@ class ToolLookupError(FairlibError):
 class ToolNotFoundError(ToolLookupError):
     """Raised when no registered tool matches the requested type or name.
 
-    Raised by AbstractToolRegistry.get (by type), get_by_name (by name),
-    and get_group (by group name). The soft variants - try_get and a plain
-    get_all_tools lookup - return None or an empty result instead of raising.
+    Raised by AbstractToolRegistry.get (by type) and get_by_name (by name).
+    The soft variants - try_get and a plain get_all_tools lookup - return
+    None or an empty result instead of raising.
     """
 
 
@@ -294,4 +297,13 @@ class AmbiguousToolError(ToolLookupError):
     requested type (for example two adapters of the same class, or a lookup
     by a shared base class), the type is not a unique key; look the tool up
     by name instead.
+    """
+
+
+class ToolGroupNotFoundError(ToolLookupError):
+    """Raised when no tool group is registered under the requested name.
+
+    A group names a subset of registered tools. Asking for a group that was
+    never registered is distinct from asking for a missing tool, so it carries
+    its own type; both share ToolLookupError for callers that catch broadly.
     """

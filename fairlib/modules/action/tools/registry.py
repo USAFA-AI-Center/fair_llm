@@ -6,7 +6,7 @@ This module provides a concrete implementation of the AbstractToolRegistry.
 import logging
 from typing import Dict, Iterable, Tuple
 
-from fairlib.core.errors import ConfigurationError, ToolNotFoundError
+from fairlib.core.errors import ConfigurationError, ToolGroupNotFoundError
 from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry
 
 logger = logging.getLogger(__name__)
@@ -56,46 +56,74 @@ class ToolRegistry(AbstractToolRegistry):
 
     def get_all_tools(self) -> Dict[str, AbstractTool]:
         """
-        Returns a dictionary of all tools currently in the registry.
+        Returns a name-to-tool mapping of every tool in the registry.
+
+        The returned dict is a snapshot: mutating it does not change the
+        registry, so the unique-name guard in register_tool stays the only
+        way tools enter. The type-safe getters built on this method read a
+        consistent view.
 
         Returns:
-            A dictionary where keys are tool names and values are the
+            A new dictionary where keys are tool names and values are the
             tool instances.
         """
-        return self._tools
+        return dict(self._tools)
 
     def register_group(self, name: str, tools: Iterable[AbstractTool]) -> None:
         """Register a named group of related tools.
 
         Each tool is registered if it is not already present; passing a tool
         that is already registered (the same instance) just tags it into the
-        group, so a tool may belong to more than one group. The group name
-        itself must be unique.
+        group, so a tool may belong to more than one group. A tool listed more
+        than once in the same call is tagged once. The group name itself must be
+        unique, and a group must have at least one member.
+
+        The whole group is validated before anything is mutated: if any member
+        is invalid the registry is left untouched and the group is not recorded,
+        so a failed call never leaves some of the group's tools registered.
 
         Args:
             name: The group's name.
             tools: The tools that make up the group.
 
         Raises:
-            ConfigurationError: if the group name is already taken, or a tool in
-                the group collides by name with a different already-registered
-                tool.
+            ConfigurationError: if the group name is already taken, the group is
+                empty, a member collides by name with a different
+                already-registered tool, or the call lists two different tools
+                under one name.
         """
         if name in self._groups:
             raise ConfigurationError(
                 f"A tool group named '{name}' is already registered."
             )
-        members = []
+        members: list[str] = []
+        to_register: list[AbstractTool] = []
+        seen: Dict[str, AbstractTool] = {}
         for tool in tools:
             existing = self._tools.get(tool.name)
-            if existing is None:
-                self.register_tool(tool)
-            elif existing is not tool:
+            if existing is not None and existing is not tool:
                 raise ConfigurationError(
                     f"Group '{name}' includes a tool named '{tool.name}', but a "
                     f"different tool is already registered under that name."
                 )
+            batch = seen.get(tool.name)
+            if batch is not None and batch is not tool:
+                raise ConfigurationError(
+                    f"Group '{name}' lists two different tools under the name "
+                    f"'{tool.name}'."
+                )
+            if batch is not None:
+                continue
+            seen[tool.name] = tool
             members.append(tool.name)
+            if existing is None:
+                to_register.append(tool)
+        if not members:
+            raise ConfigurationError(
+                f"Tool group '{name}' must contain at least one tool."
+            )
+        for tool in to_register:
+            self.register_tool(tool)
         self._groups[name] = tuple(members)
 
     def get_group(self, name: str) -> "ToolRegistry":
@@ -112,10 +140,10 @@ class ToolRegistry(AbstractToolRegistry):
             A new ToolRegistry containing only the group's tools.
 
         Raises:
-            ToolNotFoundError: no group is registered under name.
+            ToolGroupNotFoundError: no group is registered under name.
         """
         if name not in self._groups:
-            raise ToolNotFoundError(
+            raise ToolGroupNotFoundError(
                 f"No tool group is registered under the name '{name}'."
             )
         view = ToolRegistry()
