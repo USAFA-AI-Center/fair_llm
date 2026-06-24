@@ -12,6 +12,8 @@ Hierarchy:
         PlannerParseError       - planner could not extract usable content
         AdapterError            - LLM adapter / provider failure
         ToolInvocationError     - tool executor raised during tool.acall()
+            ToolInputValidationError - tool_input did not match the tool's
+                                  input schema; rejected before dispatch
         MaxStepsExceeded        - agent reached max_steps without a FinalAnswer
         InvalidAgentInputError  - caller handed an agent entry-point a
                                   malformed input (e.g. wrong role on a
@@ -46,6 +48,7 @@ __all__ = [
     "PlannerParseError",
     "AdapterError",
     "ToolInvocationError",
+    "ToolInputValidationError",
     "MaxStepsExceeded",
     "InvalidAgentInputError",
     "ValidatorRejectedError",
@@ -135,6 +138,17 @@ class ToolInvocationError(FairlibError):
         super().__init__(message)
         self.tool_name = tool_name
         self.raw_output = raw_output
+
+
+class ToolInputValidationError(ToolInvocationError):
+    """Raised when tool_input does not match the tool's input schema.
+
+    The executor validates the planner's tool_input against the tool's Pydantic
+    input schema before dispatch; a mismatch is raised here rather than letting a
+    pydantic ValidationError leak. It subclasses ToolInvocationError so existing
+    handlers catch it unchanged, while callers that want to tell a bad-input
+    rejection apart from a failure inside the tool can catch this specifically.
+    """
 
 
 class InvalidAgentInputError(FairlibError):

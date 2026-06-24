@@ -89,10 +89,9 @@ class ShellTool(_RootedTool):
 
     name = "shell"
     description = (
-        "Run a shell command from the allowed directory. Provide 'command' (the "
-        "shell command line) and optionally 'timeout' in seconds. Returns the "
-        "exit code and the captured stdout and stderr. Commands run with the "
-        "allowed directory as their working directory."
+        "Run a shell command from the allowed directory. Returns the exit code "
+        "and the captured stdout and stderr. Commands run with the allowed "
+        "directory as their working directory."
     )
     input_schema = ShellInput
     output_schema = ShellResult

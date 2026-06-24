@@ -7,6 +7,7 @@ rendered string, so the behaviour runs in CI instead of only when someone runs t
 """
 
 import pytest
+from pydantic import BaseModel, Field
 
 from fairlib.core.interfaces.tools import (
     AbstractTool,
@@ -80,6 +81,73 @@ def test_removing_a_tool_instruction_drops_it_from_the_prompt(builder: PromptBui
     builder.tool_instructions.remove(target)
     prompt = builder.build_system_prompt_string()
     assert "weather_tool" not in prompt
+
+
+def _catalog_for(schema: type) -> str:
+    """Render the tool catalog for a throwaway tool carrying the given schema."""
+    class _SchemaTool(AbstractTool):
+        name = "lookup"
+        description = "Look something up."
+        input_schema = schema
+        output_schema = TextResult
+        side_effect = SideEffect.READ_ONLY
+
+        async def acall(self, tool_input):  # pragma: no cover - not invoked here
+            return TextResult(result="ok")
+
+    registry = ToolRegistry()
+    registry.register_tool(_SchemaTool())
+    builder = PromptBuilder()
+    builder.add_tool_registry(registry)
+    return builder.render_tool_catalog()
+
+
+def test_tool_catalog_renders_fields_types_and_requiredness() -> None:
+    class _LookupInput(BaseModel):
+        query: str = Field(description="What to look up.")
+        limit: int = Field(default=5, description="Max results.")
+
+    catalog = _catalog_for(_LookupInput)
+    assert "- lookup: Look something up." in catalog
+    assert "query (string, required): What to look up." in catalog
+    assert "limit (integer, default 5): Max results." in catalog
+
+
+def test_tool_catalog_labels_unions_generics_literals_and_enums() -> None:
+    import enum
+    from typing import List, Literal, Optional
+
+    class _Choice(enum.Enum):
+        A = "alpha"
+        B = "beta"
+
+    class _RichInput(BaseModel):
+        maybe: Optional[str] = Field(default=None, description="optional text")
+        modern: int | None = Field(default=None, description="PEP 604 optional")
+        tags: List[str] = Field(default_factory=list, description="a list field")
+        mode: Literal["fast", "safe"] = Field(default="fast", description="a literal field")
+        choice: _Choice = Field(default=_Choice.A, description="an enum field")
+
+    catalog = _catalog_for(_RichInput)
+    assert "maybe (string, optional): optional text" in catalog
+    assert "modern (integer, optional): PEP 604 optional" in catalog   # PEP 604 unwrapped
+    assert "tags (array, optional): a list field" in catalog            # generic -> container
+    assert "mode (one of 'fast', 'safe'" in catalog                     # literal values shown
+    assert "choice (one of 'alpha', 'beta'" in catalog                  # enum values shown
+
+
+def test_tool_catalog_follows_schema_field_renames() -> None:
+    # The catalog is derived from the schema, so renaming a field propagates to
+    # the prompt - it cannot go stale against the code the executor enforces.
+    class _Before(BaseModel):
+        original: str = Field(description="x")
+
+    class _After(BaseModel):
+        renamed: str = Field(description="x")
+
+    assert "original (" in _catalog_for(_Before)
+    assert "renamed (" in _catalog_for(_After)
+    assert "original (" not in _catalog_for(_After)
 
 
 def test_history_feeds_the_message_list_not_the_system_prompt(builder: PromptBuilder) -> None:

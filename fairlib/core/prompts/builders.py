@@ -15,6 +15,7 @@ from fairlib.core.prompts.items import (
     FormatInstruction,
     RoleDefinition,
     StrictFormatInstruction,
+    ToolCatalogEntry,
     ToolInstruction,
     WorkerInstruction,
 )
@@ -38,10 +39,20 @@ class PromptBuilder:
         """Creates a deep copy of this builder instance."""
         return copy.deepcopy(self)
 
-    def add_tool_registry(self, tool_registry: AbstractToolRegistry):
-        """Helper to populate tool instructions from a registry."""
+    def add_tool_registry(self, tool_registry: AbstractToolRegistry) -> None:
+        """Populate the tool catalog from a registry.
+
+        Each entry is derived from the tool's input schema, so the field list the
+        model sees stays in lockstep with the schema the executor enforces.
+        """
         for name, tool in tool_registry.get_all_tools().items():
-            self.tool_instructions.append(ToolInstruction(name, tool.description))
+            self.tool_instructions.append(
+                ToolCatalogEntry(name, tool.description, tool.input_schema)
+            )
+
+    def render_tool_catalog(self) -> str:
+        """Render the available-tools section from the configured tool entries."""
+        return "\n".join(item.render() for item in self.tool_instructions)
 
     def add_worker_dict(self, workers: Dict[str, BaseAgent]):
         """Helper to populate worker instructions from a dictionary."""
@@ -57,8 +68,7 @@ class PromptBuilder:
         if self.role_definition:
             prompt_parts.append(f"# --- Role and Goal ---\n{self.role_definition.render()}")
         if self.tool_instructions:
-            rendered_tools = "\n".join([item.render() for item in self.tool_instructions])
-            prompt_parts.append(f"# --- Available Tools ---\n{rendered_tools}")
+            prompt_parts.append(f"# --- Available Tools ---\n{self.render_tool_catalog()}")
         if self.worker_instructions:
             rendered_workers = "\n".join([item.render() for item in self.worker_instructions])
             prompt_parts.append(f"# --- Available Workers ---\n{rendered_workers}")

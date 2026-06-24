@@ -22,6 +22,7 @@ _LAZY_LOAD_MAP = {
     "PromptItem": "fairlib.core.prompts.items",
     "RoleDefinition": "fairlib.core.prompts.items",
     "ToolInstruction": "fairlib.core.prompts.items",
+    "ToolCatalogEntry": "fairlib.core.prompts.items",
     "WorkerInstruction": "fairlib.core.prompts.items",
     "FormatInstruction": "fairlib.core.prompts.items",
     "Example": "fairlib.core.prompts.items",
@@ -41,6 +42,7 @@ __all__ = [
     "PromptItem",
     "RoleDefinition",
     "ToolInstruction",
+    "ToolCatalogEntry",
     "WorkerInstruction",
     "FormatInstruction",
     "Example",
@@ -82,6 +84,7 @@ if TYPE_CHECKING:
         PromptItem,
         RoleDefinition,
         StrictFormatInstruction,
+        ToolCatalogEntry,
         ToolInstruction,
         WorkerInstruction,
     )

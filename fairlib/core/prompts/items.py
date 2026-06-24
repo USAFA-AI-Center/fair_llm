@@ -9,9 +9,14 @@ are re-exported from :mod:`fairlib.core.prompts` for backwards compatibility.
 
 from __future__ import annotations
 
+import enum
+import types
 from abc import ABC, abstractmethod
 from datetime import datetime
-from typing import TYPE_CHECKING, Dict, List
+from typing import TYPE_CHECKING, Dict, List, Literal, Union, get_args, get_origin
+
+from pydantic import BaseModel
+from pydantic.fields import FieldInfo
 
 if TYPE_CHECKING:
     # Type-only import: AgentCapability lives on its own surface and importing it
@@ -47,6 +52,91 @@ class ToolInstruction(PromptItem):
 
     def render(self) -> str:
         return f"- {self.name}: {self.description}"
+
+
+_PRIMITIVE_TYPE_LABELS = {
+    str: "string",
+    int: "integer",
+    float: "number",
+    bool: "boolean",
+    list: "array",
+    dict: "object",
+}
+
+
+def _type_label(annotation: object) -> str:
+    """A short, model-readable name for a field's type annotation.
+
+    Optional and Union annotations (both Optional[str] and the str or None form)
+    are unwrapped to their non-None members, so an optional field reads as its
+    underlying type. A Literal or an Enum enumerates its allowed values, so the
+    model sees the legal choices. A parameterized generic such as list[str] is
+    labelled by its container. Anything else falls back to the type's own name.
+    """
+    origin = get_origin(annotation)
+    if origin is Union or isinstance(annotation, types.UnionType):
+        members = [arg for arg in get_args(annotation) if arg is not type(None)]
+        if len(members) == 1:
+            return _type_label(members[0])
+        if members:
+            return " or ".join(_type_label(arg) for arg in members)
+    if origin is Literal:
+        return "one of " + ", ".join(_format_default(value) for value in get_args(annotation))
+    if origin is not None:
+        return _PRIMITIVE_TYPE_LABELS.get(origin, getattr(origin, "__name__", str(origin)))
+    if isinstance(annotation, type) and issubclass(annotation, enum.Enum):
+        return "one of " + ", ".join(_format_default(member.value) for member in annotation)
+    return _PRIMITIVE_TYPE_LABELS.get(annotation, getattr(annotation, "__name__", str(annotation)))
+
+
+def _format_default(value: object) -> str:
+    """Render a field default the way the model should read it."""
+    if value is True:
+        return "true"
+    if value is False:
+        return "false"
+    if isinstance(value, str):
+        return repr(value)
+    return str(value)
+
+
+def _field_qualifier(field: FieldInfo) -> str:
+    """The type-and-requiredness clause for one schema field.
+
+    Required fields say so; optional fields show a concrete default when they
+    have one, or read as optional when the default is None or a factory.
+    """
+    label = _type_label(field.annotation)
+    if field.is_required():
+        return f"{label}, required"
+    if field.default_factory is not None or field.default is None:
+        return f"{label}, optional"
+    return f"{label}, default {_format_default(field.default)}"
+
+
+class ToolCatalogEntry(ToolInstruction):
+    """A tool's catalog entry, with its input fields derived from its schema.
+
+    Subclasses ToolInstruction so the tool name and one-line summary store and
+    serialize the same way. Its render adds one line per input field - name,
+    type, whether it is required, any default, and the field's own description -
+    read from the tool's Pydantic input schema, so the prompt the model sees and
+    the schema the executor enforces cannot drift apart.
+    """
+
+    def __init__(self, name: str, summary: str, input_schema: type[BaseModel]):
+        super().__init__(name, summary)
+        self.input_schema = input_schema
+
+    def render(self) -> str:
+        lines = [f"- {self.name}: {self.description}"]
+        fields = self.input_schema.model_fields
+        if not fields:
+            lines.append("    (no input)")
+        for field_name, field in fields.items():
+            description = field.description or "no description"
+            lines.append(f"    {field_name} ({_field_qualifier(field)}): {description}")
+        return "\n".join(lines)
 
 
 class WorkerInstruction(PromptItem):
@@ -262,6 +352,7 @@ __all__ = [
     "PromptItem",
     "RoleDefinition",
     "ToolInstruction",
+    "ToolCatalogEntry",
     "WorkerInstruction",
     "FormatInstruction",
     "Example",
