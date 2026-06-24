@@ -1,19 +1,18 @@
 # demo_typed_tool_registry.py
 
 """
-Type-safe tool registry and tool groups (task 7).
+Type-safe tool registry and tool groups.
 
-The registry used to be a bag of tools keyed by string name: looking one up
-meant get_tool("grep") and hoping the name still matched, with a silent None
-when it did not. This demo shows the typed surface that replaces that for
-wiring code:
+The registry keys tools by name for the planner to dispatch on, and layers a
+typed surface on top for wiring code:
 
-- get(ToolType) returns a correctly-typed tool, and fails loudly
-  (ToolNotFoundError) instead of returning None - a rename is now caught.
+- get(ToolType) returns a correctly-typed tool and fails loudly
+  (ToolNotFoundError) on a miss, so a rename is caught at the call site rather
+  than as a runtime surprise.
 - get(BaseType) when several tools share that type raises AmbiguousToolError
   rather than guessing which one you meant.
-- get_by_name(name) stays as the dispatch path the planner uses (the model
-  still emits a tool name).
+- get_by_name(name) is the dispatch path the planner uses (the model emits a
+  tool name).
 - register_group / get_group bundle related tools and hand them back as a
   registry view you can pass straight to an agent.
 
@@ -58,7 +57,7 @@ def main() -> None:
         # 3. Name lookup: the dispatch path the planner uses (LLM emits a name).
         print(f"get_by_name('grep') -> {registry.get_by_name('grep').name!r}\n")
 
-        # 4. Loud failures replace the old silent None: a miss raises.
+        # 4. A miss is a loud, typed failure: get raises rather than returning None.
         try:
             ToolRegistry().get(SafeCalculatorTool)
         except ToolNotFoundError as exc:
