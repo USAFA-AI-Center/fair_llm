@@ -120,8 +120,9 @@ async def main() -> None:
             "candidates, grep to locate a symbol, and read the few files that "
             "matter before answering. Do not guess paths you have not seen. Pass "
             "each tool a single bare value as tool_input, never a 'field: value' "
-            "pair: to grep for compute_total, write 'tool_input: compute_total', "
-            "not 'tool_input: pattern: compute_total'."
+            "pair and never wrapped in quotes: to grep for compute_total, write "
+            "tool_input: compute_total (not tool_input: pattern: compute_total, and "
+            "not tool_input with the value in quotes)."
         )
 
         agent = SimpleAgent(

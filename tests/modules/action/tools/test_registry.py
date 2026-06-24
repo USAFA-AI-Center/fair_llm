@@ -235,3 +235,25 @@ def test_typed_getters_inherited_by_any_implementer():
     assert reg.try_get(GrepTool) is None
     with pytest.raises(ToolNotFoundError):
         reg.get_by_name("missing")
+
+
+# --- composite priority lookup ---------------------------------------------
+def test_composite_get_by_name_prefers_earlier_registry():
+    from fairlib.modules.action.tools.composite_registry import CompositeToolRegistry
+
+    primary, secondary = ToolRegistry(), ToolRegistry()
+    primary.register_tool(_NamedTool("dup"))
+    secondary.register_tool(_NamedTool("dup"))  # same name, different instance
+    secondary.register_tool(_NamedTool("only_secondary"))
+    composite = CompositeToolRegistry([primary, secondary])
+    # earlier registry wins for a shared name (first-match short-circuit)...
+    assert composite.get_by_name("dup") is primary.get_by_name("dup")
+    # ...and a name only in a later registry still resolves
+    assert composite.get_by_name("only_secondary").name == "only_secondary"
+
+
+def test_composite_get_by_name_missing_raises():
+    from fairlib.modules.action.tools.composite_registry import CompositeToolRegistry
+
+    with pytest.raises(ToolNotFoundError):
+        CompositeToolRegistry([ToolRegistry()]).get_by_name("nope")
