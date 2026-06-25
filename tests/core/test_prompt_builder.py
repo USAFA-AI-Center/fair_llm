@@ -133,7 +133,9 @@ def test_tool_catalog_labels_unions_generics_literals_and_enums() -> None:
     assert "modern (integer, optional): PEP 604 optional" in catalog   # PEP 604 unwrapped
     assert "tags (array of string, optional): a list field" in catalog  # element type unwrapped
     assert "mode (one of 'fast', 'safe'" in catalog                     # literal values shown
-    assert "choice (one of 'alpha', 'beta'" in catalog                  # enum values shown
+    # An enum default renders as its value ('alpha'), not the member (_Choice.A),
+    # so it reads the same way the enum's choices do.
+    assert "choice (one of 'alpha', 'beta', default 'alpha'): an enum field" in catalog
 
 
 def test_tool_catalog_unwraps_container_elements_and_nested_models() -> None:
@@ -166,6 +168,40 @@ def test_tool_catalog_unwraps_container_elements_and_nested_models() -> None:
     assert "origin (object {x (integer), y (integer)}, required): a nested point" in catalog
     assert "path (array of object {x (integer), y (integer)}, optional): a route" in catalog
     assert "anchor (object {x (integer), y (integer)}, optional): optional point" in catalog
+
+
+def test_render_schema_hint_includes_a_valid_json_example() -> None:
+    import enum
+    import json
+    from typing import List, Literal
+
+    from fairlib.core.prompts.items import render_schema_hint
+
+    class _Choice(enum.Enum):
+        A = "alpha"
+        B = "beta"
+
+    class _Point(BaseModel):
+        x: int = Field(description="x coord")
+        y: int = Field(description="y coord")
+
+    class _HintInput(BaseModel):
+        name: str = Field(description="a name")
+        where: _Point = Field(description="a nested point")
+        mode: Literal["fast", "safe"] = Field(default="fast", description="a mode")
+        pick: _Choice = Field(default=_Choice.A, description="an enum")
+        tags: List[Literal["work", "urgent"]] = Field(default_factory=list, description="labels")
+
+    hint = render_schema_hint(_HintInput)
+    # The field grammar is still present.
+    assert "where (object {x (integer), y (integer)}, required): a nested point" in hint
+    # And a concrete, parseable example call follows, with the right shapes:
+    assert "Example call:" in hint
+    example = json.loads(hint.split("Example call:", 1)[1].strip())
+    assert example["where"] == {"x": 0, "y": 0}      # nested model expanded
+    assert example["mode"] == "fast"                  # first literal choice
+    assert example["pick"] == "alpha"                 # first enum value
+    assert example["tags"] == ["work"]                # one-element array of first literal
 
 
 def test_tool_catalog_bounds_nested_model_depth() -> None:

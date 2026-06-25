@@ -49,6 +49,7 @@ from fairlib.core.events import (
     ResponseRepeatEvent,
     ToolCallPostEvent,
     ToolCallPreEvent,
+    UnverifiedCompletionEvent,
     Validator,
     Verdict,
 )
@@ -439,6 +440,11 @@ class SimpleAgent(BaseAgent):
         _consecutive_tool_errors = 0
         _repeat_signature_tripped = False
         _consecutive_error_tripped = False
+        # Run-level tallies for the unverified-completion check: an agent that
+        # tries tools, never succeeds, and then declares a final answer is
+        # asserting a result no tool produced.
+        _tool_attempts = 0
+        _tool_successes = 0
 
         for step in range(self.max_steps):
             logger.info(f"--- Step {step + 1}/{self.max_steps} ---")
@@ -511,6 +517,21 @@ class SimpleAgent(BaseAgent):
                 final_answer_text = plan_result.text
                 logger.info(f"Thought: {final_answer_text}")
                 logger.info("Action: Final Answer")
+                # The agent is declaring completion. If it attempted tools and
+                # none ever succeeded, the answer asserts a result no tool
+                # produced - a likely hallucinated success. Emit a typed event so
+                # consumers can flag the answer rather than trust it. Detection
+                # only, consistent with the loop guards: the loop still returns
+                # the answer, but the degraded state is observable, not silent.
+                if _tool_attempts > 0 and _tool_successes == 0:
+                    self.events.emit(
+                        UnverifiedCompletionEvent(
+                            tool_attempts=_tool_attempts,
+                            tool_failures=_tool_attempts,
+                            step=step,
+                            output=final_answer_text,
+                        )
+                    )
                 # Dispatch memory serialization through the abstract
                 # planner contract. The planner decides how its own
                 # output must look in history so that the next turn's
@@ -652,10 +673,15 @@ class SimpleAgent(BaseAgent):
                 )
             )
 
+            # A tool was dispatched this step; tally it for the
+            # unverified-completion check at final-answer time.
+            _tool_attempts += 1
+
             # Consecutive-error guard: success resets the counter, failure
             # bumps it. Edge-triggered like the repeat-signature guard;
             # one fire per crossing.
             if _tool_error is None:
+                _tool_successes += 1
                 _consecutive_tool_errors = 0
                 _consecutive_error_tripped = False
             else:

@@ -10,6 +10,7 @@ are re-exported from :mod:`fairlib.core.prompts` for backwards compatibility.
 from __future__ import annotations
 
 import enum
+import json
 import types
 from abc import ABC, abstractmethod
 from datetime import datetime
@@ -114,6 +115,10 @@ def _type_label(annotation: object, _depth: int = 0) -> str:
 
 def _format_default(value: object) -> str:
     """Render a field default the way the model should read it."""
+    if isinstance(value, enum.Enum):
+        # Show the value the model must emit ('normal'), not the member (Priority.NORMAL),
+        # so a default reads the same way the enum's choices do.
+        return _format_default(value.value)
     if value is True:
         return "true"
     if value is False:
@@ -155,6 +160,75 @@ def render_schema_fields(schema: type[BaseModel]) -> str:
         description = field.description or "no description"
         lines.append(f"    {field_name} ({_field_qualifier(field)}): {description}")
     return "\n".join(lines)
+
+
+def _example_value(annotation: object, _depth: int = 0) -> object:
+    """A minimal placeholder value for a field annotation, for an example call.
+
+    Mirrors _type_label's structure: Optional/Union picks the first concrete
+    member, a Literal or Enum uses its first legal choice, a sequence becomes a
+    one-element array, and a nested model becomes an example object one level
+    deep. Deeper nesting collapses to a string placeholder so a self-referential
+    schema cannot recurse forever. The result is structurally valid, not
+    necessarily semantically meaningful.
+    """
+    origin = get_origin(annotation)
+    if origin is Union or isinstance(annotation, types.UnionType):
+        members = [arg for arg in get_args(annotation) if arg is not type(None)]
+        if members:
+            return _example_value(members[0], _depth)
+    if origin is Literal:
+        args = get_args(annotation)
+        return args[0] if args else "value"
+    if origin in _SEQUENCE_ORIGINS:
+        elements = [arg for arg in get_args(annotation) if arg not in (Ellipsis, type(None))]
+        return [_example_value(elements[0], _depth)] if len(elements) == 1 else []
+    if origin is not None:
+        # dict and other generics: an empty object is the safe placeholder.
+        return {}
+    if isinstance(annotation, type) and issubclass(annotation, enum.Enum):
+        members = list(annotation)
+        return members[0].value if members else "value"
+    if isinstance(annotation, type) and issubclass(annotation, BaseModel) and _depth < 1:
+        return {
+            field_name: _example_value(field.annotation, _depth + 1)
+            for field_name, field in annotation.model_fields.items()
+        }
+    if annotation is bool:
+        return True
+    if annotation is int:
+        return 0
+    if annotation is float:
+        return 0.0
+    return "text" if annotation is str else "value"
+
+
+def render_schema_example(schema: type[BaseModel]) -> str:
+    """Render a minimal example tool_input JSON object for a schema.
+
+    A weak model often does not infer from the field grammar alone that it must
+    emit a JSON object; a concrete example makes the shape unambiguous. Each
+    value is a placeholder - a Literal or Enum uses its first legal choice, a
+    nested model becomes a nested object - so the example is structurally valid.
+    """
+    example = {
+        field_name: _example_value(field.annotation)
+        for field_name, field in schema.model_fields.items()
+    }
+    return json.dumps(example)
+
+
+def render_schema_hint(schema: type[BaseModel]) -> str:
+    """The correction block for a rejected tool call: field spec plus an example.
+
+    The field lines say what each field is; the example line says the literal
+    JSON shape to emit. A capable model needs only the fields; a weak one that
+    did not realize it must produce JSON is shown the shape outright. This is
+    what the agent loop echoes back into the observation on a validation error.
+    """
+    if not schema.model_fields:
+        return render_schema_fields(schema)
+    return f"{render_schema_fields(schema)}\n    Example call: {render_schema_example(schema)}"
 
 
 class ToolCatalogEntry(ToolInstruction):
@@ -390,6 +464,8 @@ __all__ = [
     "ToolInstruction",
     "ToolCatalogEntry",
     "render_schema_fields",
+    "render_schema_example",
+    "render_schema_hint",
     "WorkerInstruction",
     "FormatInstruction",
     "Example",

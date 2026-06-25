@@ -33,6 +33,7 @@ __all__ = [
     "SummarizationReason",
     "ToolCallPostEvent",
     "ToolCallPreEvent",
+    "UnverifiedCompletionEvent",
     "Validator",
     "Verdict",
 ]
@@ -305,3 +306,29 @@ class LoopGuardTrippedEvent(FairlibEvent):
     count: int
     threshold: int
     step: int
+
+
+@dataclass(frozen=True)
+class UnverifiedCompletionEvent(FairlibEvent):
+    """Fired when the agent emits a FinalAnswer after every tool attempt failed.
+
+    The agent dispatched at least one tool and none succeeded, yet it produced a
+    final answer - so the answer asserts a result no tool ever returned, the
+    classic weak-model hallucinated success. Detection-only, like the loop
+    guards: the framework does not block or rewrite the answer, it still returns.
+    The signal exists so a consumer can flag, discard, or escalate the answer
+    instead of trusting it - the degraded state is observable rather than silent.
+
+    Attributes:
+        tool_attempts: How many tool calls the run dispatched.
+        tool_failures: How many of those failed. Equal to tool_attempts here,
+            since the event only fires when none succeeded; carried explicitly
+            so a subscriber need not assume the invariant.
+        step: The step at which the final answer was produced.
+        output: The final answer text returned despite no tool success.
+    """
+
+    tool_attempts: int
+    tool_failures: int
+    step: int
+    output: str

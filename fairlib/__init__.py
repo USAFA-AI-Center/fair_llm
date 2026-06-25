@@ -73,6 +73,7 @@ from fairlib.core.events import (
     SummarizationReason,
     ToolCallPostEvent,
     ToolCallPreEvent,
+    UnverifiedCompletionEvent,
     Validator,
     Verdict,
 )
@@ -225,6 +226,7 @@ __all__ = [
     "SummarizationReason",
     "ToolCallPostEvent",
     "ToolCallPreEvent",
+    "UnverifiedCompletionEvent",
     "Validator",
     "Verdict",
     "AbstractEventBus",

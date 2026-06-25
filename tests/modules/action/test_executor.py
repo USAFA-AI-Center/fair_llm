@@ -7,6 +7,7 @@ input's serialized form, so every input shape is checked before the tool runs.
 """
 
 import asyncio
+import json
 from typing import Any, Optional
 
 import pytest
@@ -128,3 +129,9 @@ def test_validation_error_carries_schema_hint() -> None:
     assert hint is not None
     assert "a (string, required)" in hint
     assert "b (string, required)" in hint
+    # The hint also carries a concrete example call, so a weak model that did not
+    # realize it must emit JSON is shown the literal shape.
+    assert "Example call:" in hint
+    example_json = hint.split("Example call:", 1)[1].strip()
+    parsed = json.loads(example_json)
+    assert set(parsed) == {"a", "b"}

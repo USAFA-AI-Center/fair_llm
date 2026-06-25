@@ -13,7 +13,7 @@ from fairlib.core.errors import (
 from fairlib.core.interfaces.executor import AbstractToolExecutor
 from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry, ToolOutput
-from fairlib.core.prompts.items import render_schema_fields
+from fairlib.core.prompts.items import render_schema_hint
 
 
 class ToolExecutor(AbstractToolExecutor):
@@ -168,7 +168,7 @@ class ToolExecutor(AbstractToolExecutor):
                 f"{schema.__name__}: {exc}",
                 tool_name=tool.name,
                 raw_output=str(tool_input),
-                schema_hint=render_schema_fields(schema),
+                schema_hint=render_schema_hint(schema),
             ) from exc
 
     @staticmethod
