@@ -116,3 +116,15 @@ def test_input_validation_error_is_a_tool_invocation_error() -> None:
     ex = _executor(_PairTool())
     with pytest.raises(ToolInvocationError):
         asyncio.run(ex.aexecute("pair", {"a": "only-a"}))
+
+
+def test_validation_error_carries_schema_hint() -> None:
+    # The rejection carries the tool's expected field spec so the agent loop can
+    # coach the model back to a valid call without re-deriving it from the schema.
+    ex = _executor(_PairTool())
+    with pytest.raises(ToolInputValidationError) as ei:
+        asyncio.run(ex.aexecute("pair", {"a": "only-a"}))  # missing required 'b'
+    hint = ei.value.schema_hint
+    assert hint is not None
+    assert "a (string, required)" in hint
+    assert "b (string, required)" in hint

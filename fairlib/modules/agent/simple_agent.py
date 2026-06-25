@@ -35,6 +35,7 @@ from fairlib.core.errors import (
     InvalidAgentInputError,
     MaxStepsExceeded,
     PlannerParseError,
+    ToolInputValidationError,
     ToolInvocationError,
     ValidatorError,
     ValidatorRejectedError,
@@ -609,6 +610,16 @@ class SimpleAgent(BaseAgent):
                 observation_output = (
                     f"Error in tool '{exc.tool_name}': {exc}"
                 )
+                # A validation rejection means the model's tool_input did not fit
+                # the schema and the tool never ran - the fix is in the model's
+                # next message. Echo the tool's expected input shape, the same
+                # field spec the catalog showed up front, so it can self-correct
+                # instead of retrying the same malformed call. An in-tool failure
+                # carries no hint and is left as-is.
+                if isinstance(exc, ToolInputValidationError) and exc.schema_hint:
+                    observation_output += (
+                        f"\nExpected input for '{exc.tool_name}':\n{exc.schema_hint}"
+                    )
                 logger.error(observation_output)
                 _tool_error = exc
             except Exception as exc:

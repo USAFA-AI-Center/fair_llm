@@ -131,9 +131,58 @@ def test_tool_catalog_labels_unions_generics_literals_and_enums() -> None:
     catalog = _catalog_for(_RichInput)
     assert "maybe (string, optional): optional text" in catalog
     assert "modern (integer, optional): PEP 604 optional" in catalog   # PEP 604 unwrapped
-    assert "tags (array, optional): a list field" in catalog            # generic -> container
+    assert "tags (array of string, optional): a list field" in catalog  # element type unwrapped
     assert "mode (one of 'fast', 'safe'" in catalog                     # literal values shown
     assert "choice (one of 'alpha', 'beta'" in catalog                  # enum values shown
+
+
+def test_tool_catalog_unwraps_container_elements_and_nested_models() -> None:
+    import enum
+    from typing import List, Literal, Optional
+
+    class _Choice(enum.Enum):
+        A = "alpha"
+        B = "beta"
+
+    class _Point(BaseModel):
+        x: int = Field(description="the x coord")
+        y: int = Field(description="the y coord")
+
+    class _DeepInput(BaseModel):
+        # A list of literals must keep its allowed values, not collapse to "array".
+        flags: List[Literal["on", "off"]] = Field(default_factory=list, description="toggles")
+        # A list of enums likewise enumerates the element's choices.
+        picks: List[_Choice] = Field(default_factory=list, description="choices")
+        # A nested model is expanded one level so the model sees the shape.
+        origin: _Point = Field(description="a nested point")
+        # A list of nested models combines both: array of an expanded object.
+        path: List[_Point] = Field(default_factory=list, description="a route")
+        # An optional nested model still expands; requiredness is separate.
+        anchor: Optional[_Point] = Field(default=None, description="optional point")
+
+    catalog = _catalog_for(_DeepInput)
+    assert "flags (array of one of 'on', 'off', optional): toggles" in catalog
+    assert "picks (array of one of 'alpha', 'beta', optional): choices" in catalog
+    assert "origin (object {x (integer), y (integer)}, required): a nested point" in catalog
+    assert "path (array of object {x (integer), y (integer)}, optional): a route" in catalog
+    assert "anchor (object {x (integer), y (integer)}, optional): optional point" in catalog
+
+
+def test_tool_catalog_bounds_nested_model_depth() -> None:
+    # Expansion stops after one level so a deep tree cannot blow up the line:
+    # the second-level model renders as its bare name, not its fields.
+    class _Inner(BaseModel):
+        deep: int = Field(description="deep value")
+
+    class _Middle(BaseModel):
+        inner: _Inner = Field(description="the inner model")
+
+    class _OuterInput(BaseModel):
+        mid: _Middle = Field(description="the middle model")
+
+    catalog = _catalog_for(_OuterInput)
+    # One level expands (mid -> its inner field); the next level stops at the name.
+    assert "mid (object {inner (_Inner)}, required): the middle model" in catalog
 
 
 def test_tool_catalog_follows_schema_field_renames() -> None:

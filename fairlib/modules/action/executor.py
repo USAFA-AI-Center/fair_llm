@@ -13,6 +13,7 @@ from fairlib.core.errors import (
 from fairlib.core.interfaces.executor import AbstractToolExecutor
 from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry, ToolOutput
+from fairlib.core.prompts.items import render_schema_fields
 
 
 class ToolExecutor(AbstractToolExecutor):
@@ -159,11 +160,15 @@ class ToolExecutor(AbstractToolExecutor):
 
             return schema.model_validate(tool_input)
         except (ValidationError, ValueError, TypeError) as exc:
+            # Carry the schema's field spec on the error so the agent loop can
+            # coach the model with the same shape the catalog showed up front,
+            # rather than leaving it to retry the same malformed call.
             raise ToolInputValidationError(
                 f"Input for tool '{tool.name}' did not match its schema "
                 f"{schema.__name__}: {exc}",
                 tool_name=tool.name,
                 raw_output=str(tool_input),
+                schema_hint=render_schema_fields(schema),
             ) from exc
 
     @staticmethod

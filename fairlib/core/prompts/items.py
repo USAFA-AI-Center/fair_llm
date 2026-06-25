@@ -60,32 +60,55 @@ _PRIMITIVE_TYPE_LABELS = {
     float: "number",
     bool: "boolean",
     list: "array",
+    tuple: "array",
+    set: "array",
+    frozenset: "array",
     dict: "object",
 }
 
+# Container origins whose single element type is worth unwrapping into the label.
+# JSON has only arrays, so all of these read as "array of <element>".
+_SEQUENCE_ORIGINS = (list, tuple, set, frozenset)
 
-def _type_label(annotation: object) -> str:
+
+def _type_label(annotation: object, _depth: int = 0) -> str:
     """A short, model-readable name for a field's type annotation.
 
     Optional and Union annotations (both Optional[str] and the str or None form)
     are unwrapped to their non-None members, so an optional field reads as its
     underlying type. A Literal or an Enum enumerates its allowed values, so the
-    model sees the legal choices. A parameterized generic such as list[str] is
-    labelled by its container. Anything else falls back to the type's own name.
+    model sees the legal choices. A homogeneous sequence such as list[str] reads
+    as "array of string", so the element type - and any Literal or Enum choices
+    on it - reach the model instead of collapsing to a bare "array". A nested
+    model is expanded one level into "object {field (type), ...}" so the model
+    can see the shape it must build; deeper nesting and self-referential models
+    stop at the type name to keep the line bounded. Anything else falls back to
+    the type's own name.
     """
     origin = get_origin(annotation)
     if origin is Union or isinstance(annotation, types.UnionType):
         members = [arg for arg in get_args(annotation) if arg is not type(None)]
         if len(members) == 1:
-            return _type_label(members[0])
+            return _type_label(members[0], _depth)
         if members:
-            return " or ".join(_type_label(arg) for arg in members)
+            return " or ".join(_type_label(arg, _depth) for arg in members)
     if origin is Literal:
         return "one of " + ", ".join(_format_default(value) for value in get_args(annotation))
     if origin is not None:
-        return _PRIMITIVE_TYPE_LABELS.get(origin, getattr(origin, "__name__", str(origin)))
+        container = _PRIMITIVE_TYPE_LABELS.get(origin, getattr(origin, "__name__", str(origin)))
+        if origin in _SEQUENCE_ORIGINS:
+            elements = [arg for arg in get_args(annotation) if arg not in (Ellipsis, type(None))]
+            if len(elements) == 1:
+                return f"{container} of {_type_label(elements[0], _depth)}"
+        return container
     if isinstance(annotation, type) and issubclass(annotation, enum.Enum):
         return "one of " + ", ".join(_format_default(member.value) for member in annotation)
+    if isinstance(annotation, type) and issubclass(annotation, BaseModel) and _depth == 0:
+        inner = ", ".join(
+            f"{field_name} ({_type_label(field.annotation, _depth + 1)})"
+            for field_name, field in annotation.model_fields.items()
+        )
+        return f"object {{{inner}}}" if inner else "object"
     return _PRIMITIVE_TYPE_LABELS.get(annotation, getattr(annotation, "__name__", str(annotation)))
 
 
@@ -114,6 +137,26 @@ def _field_qualifier(field: FieldInfo) -> str:
     return f"{label}, default {_format_default(field.default)}"
 
 
+def render_schema_fields(schema: type[BaseModel]) -> str:
+    """Render one indented line per input field of a Pydantic schema.
+
+    Each line is "name (type, requiredness): description" - the type and
+    requiredness from the field annotation, the description from the field. A
+    schema with no fields renders a single "(no input)" line. This is the one
+    description of a tool's input shape: the prompt catalog shows it up front,
+    and the executor echoes it back when it rejects a malformed call, so the
+    model is coached from the same source it was given.
+    """
+    fields = schema.model_fields
+    if not fields:
+        return "    (no input)"
+    lines = []
+    for field_name, field in fields.items():
+        description = field.description or "no description"
+        lines.append(f"    {field_name} ({_field_qualifier(field)}): {description}")
+    return "\n".join(lines)
+
+
 class ToolCatalogEntry(ToolInstruction):
     """A tool's catalog entry, with its input fields derived from its schema.
 
@@ -129,14 +172,7 @@ class ToolCatalogEntry(ToolInstruction):
         self.input_schema = input_schema
 
     def render(self) -> str:
-        lines = [f"- {self.name}: {self.description}"]
-        fields = self.input_schema.model_fields
-        if not fields:
-            lines.append("    (no input)")
-        for field_name, field in fields.items():
-            description = field.description or "no description"
-            lines.append(f"    {field_name} ({_field_qualifier(field)}): {description}")
-        return "\n".join(lines)
+        return f"- {self.name}: {self.description}\n{render_schema_fields(self.input_schema)}"
 
 
 class WorkerInstruction(PromptItem):
@@ -353,6 +389,7 @@ __all__ = [
     "RoleDefinition",
     "ToolInstruction",
     "ToolCatalogEntry",
+    "render_schema_fields",
     "WorkerInstruction",
     "FormatInstruction",
     "Example",

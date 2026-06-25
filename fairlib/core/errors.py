@@ -148,7 +148,24 @@ class ToolInputValidationError(ToolInvocationError):
     pydantic ValidationError leak. It subclasses ToolInvocationError so existing
     handlers catch it unchanged, while callers that want to tell a bad-input
     rejection apart from a failure inside the tool can catch this specifically.
+
+    Attributes:
+        schema_hint: A rendered description of the tool's expected input fields,
+            so the agent loop can echo the shape back to the model as a
+            correction without re-deriving it from the schema. None when the
+            executor had no schema to describe.
     """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        tool_name: str,
+        raw_output: Optional[str] = None,
+        schema_hint: Optional[str] = None,
+    ) -> None:
+        super().__init__(message, tool_name=tool_name, raw_output=raw_output)
+        self.schema_hint = schema_hint
 
 
 class InvalidAgentInputError(FairlibError):
