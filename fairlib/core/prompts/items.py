@@ -2,9 +2,10 @@
 Prompt item value types for FAIR-LLM prompt construction.
 
 This module contains the small, renderable objects that make up prompt sections.
-Prompt builders live in :mod:`fairlib.core.prompts.builders`; non-prompt concerns
-such as conversation history and agent capabilities live on their own surfaces and
-are re-exported from :mod:`fairlib.core.prompts` for backwards compatibility.
+Prompt builders live in fairlib.core.prompts.builders; schema-to-text rendering
+lives in fairlib.core.prompts.schema_render; non-prompt concerns such as
+conversation history and agent capabilities live on their own surfaces and are
+re-exported from fairlib.core.prompts for backwards compatibility.
 """
 
 from __future__ import annotations
@@ -12,6 +13,10 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from datetime import datetime
 from typing import TYPE_CHECKING, Dict, List
+
+from pydantic import BaseModel
+
+from fairlib.core.prompts.schema_render import render_schema_fields
 
 if TYPE_CHECKING:
     # Type-only import: AgentCapability lives on its own surface and importing it
@@ -47,6 +52,24 @@ class ToolInstruction(PromptItem):
 
     def render(self) -> str:
         return f"- {self.name}: {self.description}"
+
+
+class ToolCatalogEntry(ToolInstruction):
+    """A tool's catalog entry, with its input fields derived from its schema.
+
+    Subclasses ToolInstruction so the tool name and one-line summary store and
+    serialize the same way. Its render adds one line per input field - name,
+    type, whether it is required, any default, and the field's own description -
+    read from the tool's Pydantic input schema, so the prompt the model sees and
+    the schema the executor enforces cannot drift apart.
+    """
+
+    def __init__(self, name: str, summary: str, input_schema: type[BaseModel]):
+        super().__init__(name, summary)
+        self.input_schema = input_schema
+
+    def render(self) -> str:
+        return f"- {self.name}: {self.description}\n{render_schema_fields(self.input_schema)}"
 
 
 class WorkerInstruction(PromptItem):
@@ -262,6 +285,7 @@ __all__ = [
     "PromptItem",
     "RoleDefinition",
     "ToolInstruction",
+    "ToolCatalogEntry",
     "WorkerInstruction",
     "FormatInstruction",
     "Example",

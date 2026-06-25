@@ -7,6 +7,7 @@ rendered string, so the behaviour runs in CI instead of only when someone runs t
 """
 
 import pytest
+from pydantic import BaseModel, Field
 
 from fairlib.core.interfaces.tools import (
     AbstractTool,
@@ -80,6 +81,158 @@ def test_removing_a_tool_instruction_drops_it_from_the_prompt(builder: PromptBui
     builder.tool_instructions.remove(target)
     prompt = builder.build_system_prompt_string()
     assert "weather_tool" not in prompt
+
+
+def _catalog_for(schema: type) -> str:
+    """Render the tool catalog for a throwaway tool carrying the given schema."""
+    class _SchemaTool(AbstractTool):
+        name = "lookup"
+        description = "Look something up."
+        input_schema = schema
+        output_schema = TextResult
+        side_effect = SideEffect.READ_ONLY
+
+        async def acall(self, tool_input):  # pragma: no cover - not invoked here
+            return TextResult(result="ok")
+
+    registry = ToolRegistry()
+    registry.register_tool(_SchemaTool())
+    builder = PromptBuilder()
+    builder.add_tool_registry(registry)
+    return builder.render_tool_catalog()
+
+
+def test_tool_catalog_renders_fields_types_and_requiredness() -> None:
+    class _LookupInput(BaseModel):
+        query: str = Field(description="What to look up.")
+        limit: int = Field(default=5, description="Max results.")
+
+    catalog = _catalog_for(_LookupInput)
+    assert "- lookup: Look something up." in catalog
+    assert "query (string, required): What to look up." in catalog
+    assert "limit (integer, default 5): Max results." in catalog
+
+
+def test_tool_catalog_labels_unions_generics_literals_and_enums() -> None:
+    import enum
+    from typing import List, Literal, Optional
+
+    class _Choice(enum.Enum):
+        A = "alpha"
+        B = "beta"
+
+    class _RichInput(BaseModel):
+        maybe: Optional[str] = Field(default=None, description="optional text")
+        modern: int | None = Field(default=None, description="PEP 604 optional")
+        tags: List[str] = Field(default_factory=list, description="a list field")
+        mode: Literal["fast", "safe"] = Field(default="fast", description="a literal field")
+        choice: _Choice = Field(default=_Choice.A, description="an enum field")
+
+    catalog = _catalog_for(_RichInput)
+    assert "maybe (string, optional): optional text" in catalog
+    assert "modern (integer, optional): PEP 604 optional" in catalog   # PEP 604 unwrapped
+    assert "tags (array of string, optional): a list field" in catalog  # element type unwrapped
+    assert "mode (one of 'fast', 'safe'" in catalog                     # literal values shown
+    # An enum default renders as its value ('alpha'), not the member (_Choice.A),
+    # so it reads the same way the enum's choices do.
+    assert "choice (one of 'alpha', 'beta', default 'alpha'): an enum field" in catalog
+
+
+def test_tool_catalog_unwraps_container_elements_and_nested_models() -> None:
+    import enum
+    from typing import List, Literal, Optional
+
+    class _Choice(enum.Enum):
+        A = "alpha"
+        B = "beta"
+
+    class _Point(BaseModel):
+        x: int = Field(description="the x coord")
+        y: int = Field(description="the y coord")
+
+    class _DeepInput(BaseModel):
+        # A list of literals must keep its allowed values, not collapse to "array".
+        flags: List[Literal["on", "off"]] = Field(default_factory=list, description="toggles")
+        # A list of enums likewise enumerates the element's choices.
+        picks: List[_Choice] = Field(default_factory=list, description="choices")
+        # A nested model is expanded one level so the model sees the shape.
+        origin: _Point = Field(description="a nested point")
+        # A list of nested models combines both: array of an expanded object.
+        path: List[_Point] = Field(default_factory=list, description="a route")
+        # An optional nested model still expands; requiredness is separate.
+        anchor: Optional[_Point] = Field(default=None, description="optional point")
+
+    catalog = _catalog_for(_DeepInput)
+    assert "flags (array of one of 'on', 'off', optional): toggles" in catalog
+    assert "picks (array of one of 'alpha', 'beta', optional): choices" in catalog
+    assert "origin (object {x (integer), y (integer)}, required): a nested point" in catalog
+    assert "path (array of object {x (integer), y (integer)}, optional): a route" in catalog
+    assert "anchor (object {x (integer), y (integer)}, optional): optional point" in catalog
+
+
+def test_render_schema_hint_includes_a_valid_json_example() -> None:
+    import enum
+    import json
+    from typing import List, Literal
+
+    from fairlib.core.prompts import render_schema_hint
+
+    class _Choice(enum.Enum):
+        A = "alpha"
+        B = "beta"
+
+    class _Point(BaseModel):
+        x: int = Field(description="x coord")
+        y: int = Field(description="y coord")
+
+    class _HintInput(BaseModel):
+        name: str = Field(description="a name")
+        where: _Point = Field(description="a nested point")
+        mode: Literal["fast", "safe"] = Field(default="fast", description="a mode")
+        pick: _Choice = Field(default=_Choice.A, description="an enum")
+        tags: List[Literal["work", "urgent"]] = Field(default_factory=list, description="labels")
+
+    hint = render_schema_hint(_HintInput)
+    # The field grammar is still present.
+    assert "where (object {x (integer), y (integer)}, required): a nested point" in hint
+    # And a concrete, parseable example call follows, with the right shapes:
+    assert "Example call:" in hint
+    example = json.loads(hint.split("Example call:", 1)[1].strip())
+    assert example["where"] == {"x": 0, "y": 0}      # nested model expanded
+    assert example["mode"] == "fast"                  # first literal choice
+    assert example["pick"] == "alpha"                 # first enum value
+    assert example["tags"] == ["work"]                # one-element array of first literal
+
+
+def test_tool_catalog_bounds_nested_model_depth() -> None:
+    # Expansion stops after one level so a deep tree cannot blow up the line:
+    # the second-level model renders as its bare name, not its fields.
+    class _Inner(BaseModel):
+        deep: int = Field(description="deep value")
+
+    class _Middle(BaseModel):
+        inner: _Inner = Field(description="the inner model")
+
+    class _OuterInput(BaseModel):
+        mid: _Middle = Field(description="the middle model")
+
+    catalog = _catalog_for(_OuterInput)
+    # One level expands (mid -> its inner field); the next level stops at the name.
+    assert "mid (object {inner (_Inner)}, required): the middle model" in catalog
+
+
+def test_tool_catalog_follows_schema_field_renames() -> None:
+    # The catalog is derived from the schema, so renaming a field propagates to
+    # the prompt - it cannot go stale against the code the executor enforces.
+    class _Before(BaseModel):
+        original: str = Field(description="x")
+
+    class _After(BaseModel):
+        renamed: str = Field(description="x")
+
+    assert "original (" in _catalog_for(_Before)
+    assert "renamed (" in _catalog_for(_After)
+    assert "original (" not in _catalog_for(_After)
 
 
 def test_history_feeds_the_message_list_not_the_system_prompt(builder: PromptBuilder) -> None:

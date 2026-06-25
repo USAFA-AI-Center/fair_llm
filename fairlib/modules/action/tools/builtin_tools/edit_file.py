@@ -43,9 +43,8 @@ class EditFileTool(RootedWriteTool):
     name = "edit_file"
     description = (
         "Edit an existing text file within the allowed directory by replacing an "
-        "exact substring. Provide 'path' relative to the root, 'old_string' (which "
-        "must appear exactly once in the file), and 'new_string'. Fails if "
-        "old_string is missing or appears more than once. Binary files are not edited."
+        "exact substring. Fails if the target text is missing from the file or "
+        "appears more than once. Binary files are not edited."
     )
     input_schema = EditFileInput
     output_schema = EditResult

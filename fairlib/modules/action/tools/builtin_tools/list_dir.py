@@ -66,8 +66,7 @@ class ListDirTool(RootedFileTool):
 
     name = "list_dir"
     description = (
-        "List the contents of a directory within the allowed directory. Provide "
-        "'path' relative to the root, or leave it empty to list the root. Returns "
+        "List the contents of a directory within the allowed directory. Returns "
         "each entry with its type, size in bytes, and modification time, so you "
         "can decide which files are worth opening."
     )

@@ -22,9 +22,8 @@ class SafeCalculatorTool(AbstractTool):
 
     name = "safe_calculator"
     description = (
-        "A tool to evaluate basic arithmetic expressions. "
-        "Input should be a string like '10 + 5 * (2 - 3)'. "
-        "Supports +, -, *, / operators and parentheses."
+        "Evaluate a basic arithmetic expression. Supports +, -, *, / operators "
+        "and parentheses."
     )
     input_schema = CalculatorInput
     output_schema = TextResult

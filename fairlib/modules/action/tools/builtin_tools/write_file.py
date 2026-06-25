@@ -38,10 +38,9 @@ class WriteFileTool(RootedWriteTool):
 
     name = "write_file"
     description = (
-        "Create a new text file within the allowed directory. Provide 'path' "
-        "relative to the root and 'content'. Fails if the file already exists - "
-        "use edit_file to change an existing file. Missing parent directories "
-        "within the root are created."
+        "Create a new text file within the allowed directory. Fails if the file "
+        "already exists - use edit_file to change an existing file. Missing parent "
+        "directories within the root are created."
     )
     input_schema = WriteFileInput
     output_schema = WriteResult

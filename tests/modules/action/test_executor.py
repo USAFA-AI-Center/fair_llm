@@ -7,12 +7,13 @@ input's serialized form, so every input shape is checked before the tool runs.
 """
 
 import asyncio
+import json
 from typing import Any, Optional
 
 import pytest
 from pydantic import BaseModel
 
-from fairlib.core.errors import ToolInvocationError
+from fairlib.core.errors import ToolInputValidationError, ToolInvocationError
 from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.interfaces.tools import (
     AbstractTool, SideEffect, StringInput, TextResult, ToolOutput,
@@ -99,3 +100,38 @@ def test_string_input_still_scanned() -> None:
 def test_no_security_manager_runs_normally() -> None:
     ex = _executor(_PairTool())  # no security manager configured
     assert asyncio.run(ex.aexecute("pair", {"a": "1", "b": "2"})) == "1|2"
+
+
+def test_schema_mismatch_raises_tool_input_validation_error() -> None:
+    # A multi-required schema has no single text target to rescue a bad dict, so
+    # a missing required field is a hard schema mismatch, rejected before dispatch.
+    ex = _executor(_PairTool())
+    with pytest.raises(ToolInputValidationError) as ei:
+        asyncio.run(ex.aexecute("pair", {"a": "only-a"}))  # missing required 'b'
+    assert ei.value.tool_name == "pair"
+
+
+def test_input_validation_error_is_a_tool_invocation_error() -> None:
+    # Existing handlers that catch ToolInvocationError must still catch the
+    # validation subclass unchanged.
+    ex = _executor(_PairTool())
+    with pytest.raises(ToolInvocationError):
+        asyncio.run(ex.aexecute("pair", {"a": "only-a"}))
+
+
+def test_validation_error_carries_schema_hint() -> None:
+    # The rejection carries the tool's expected field spec so the agent loop can
+    # coach the model back to a valid call without re-deriving it from the schema.
+    ex = _executor(_PairTool())
+    with pytest.raises(ToolInputValidationError) as ei:
+        asyncio.run(ex.aexecute("pair", {"a": "only-a"}))  # missing required 'b'
+    hint = ei.value.schema_hint
+    assert hint is not None
+    assert "a (string, required)" in hint
+    assert "b (string, required)" in hint
+    # The hint also carries a concrete example call, so a weak model that did not
+    # realize it must emit JSON is shown the literal shape.
+    assert "Example call:" in hint
+    example_json = hint.split("Example call:", 1)[1].strip()
+    parsed = json.loads(example_json)
+    assert set(parsed) == {"a", "b"}

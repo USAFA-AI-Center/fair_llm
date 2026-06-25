@@ -67,9 +67,8 @@ class GlobTool(RootedFileTool):
     name = "glob"
     description = (
         "Find files and directories by glob pattern within the allowed "
-        "directory. Provide 'pattern' relative to the root (use '**' to recurse, "
-        "e.g. '**/*.py'). Returns matching paths sorted by modification time, "
-        "newest first, each with its size and modification time."
+        "directory. Returns matching paths sorted by modification time, newest "
+        "first, each with its size and modification time."
     )
     input_schema = GlobInput
     output_schema = GlobMatches

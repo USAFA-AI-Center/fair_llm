@@ -2,10 +2,11 @@
 Core prompt engineering infrastructure.
 
 The package is split by concern:
-- prompt item value types live in :mod:`fairlib.core.prompts.items`
-- prompt builders live in :mod:`fairlib.core.prompts.builders`
-- conversation history lives in :mod:`fairlib.core.history`
-- agent capabilities live in :mod:`fairlib.core.capabilities`
+- prompt item value types live in fairlib.core.prompts.items
+- prompt builders live in fairlib.core.prompts.builders
+- schema-to-text rendering lives in fairlib.core.prompts.schema_render
+- conversation history lives in fairlib.core.history
+- agent capabilities live in fairlib.core.capabilities
 
 For backwards compatibility, every historical ``fairlib.core.prompts`` public
 name is lazily re-exported here, so imports such as
@@ -22,6 +23,7 @@ _LAZY_LOAD_MAP = {
     "PromptItem": "fairlib.core.prompts.items",
     "RoleDefinition": "fairlib.core.prompts.items",
     "ToolInstruction": "fairlib.core.prompts.items",
+    "ToolCatalogEntry": "fairlib.core.prompts.items",
     "WorkerInstruction": "fairlib.core.prompts.items",
     "FormatInstruction": "fairlib.core.prompts.items",
     "Example": "fairlib.core.prompts.items",
@@ -29,6 +31,10 @@ _LAZY_LOAD_MAP = {
     "DateContextMixin": "fairlib.core.prompts.items",
     "DelegationExample": "fairlib.core.prompts.items",
     "EnhancedWorkerInstruction": "fairlib.core.prompts.items",
+    # Schema-to-text rendering (shared by the catalog and the tool executor)
+    "render_schema_fields": "fairlib.core.prompts.schema_render",
+    "render_schema_example": "fairlib.core.prompts.schema_render",
+    "render_schema_hint": "fairlib.core.prompts.schema_render",
     # Builders
     "PromptBuilder": "fairlib.core.prompts.builders",
     "ManagerPromptBuilder": "fairlib.core.prompts.builders",
@@ -41,6 +47,7 @@ __all__ = [
     "PromptItem",
     "RoleDefinition",
     "ToolInstruction",
+    "ToolCatalogEntry",
     "WorkerInstruction",
     "FormatInstruction",
     "Example",
@@ -48,6 +55,9 @@ __all__ = [
     "DateContextMixin",
     "DelegationExample",
     "EnhancedWorkerInstruction",
+    "render_schema_fields",
+    "render_schema_example",
+    "render_schema_hint",
     "PromptBuilder",
     "ManagerPromptBuilder",
     "History",
@@ -82,7 +92,13 @@ if TYPE_CHECKING:
         PromptItem,
         RoleDefinition,
         StrictFormatInstruction,
+        ToolCatalogEntry,
         ToolInstruction,
         WorkerInstruction,
+    )
+    from fairlib.core.prompts.schema_render import (
+        render_schema_example,
+        render_schema_fields,
+        render_schema_hint,
     )
     from fairlib.core.history import History

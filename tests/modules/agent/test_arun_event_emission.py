@@ -20,6 +20,7 @@ from fairlib import (
     PlannerParseErrorEvent,
     ToolCallPostEvent,
     ToolCallPreEvent,
+    UnverifiedCompletionEvent,
 )
 from fairlib.core.errors import (
     MaxStepsExceeded,
@@ -551,3 +552,64 @@ class TestEventsBusOnAgent:
         _planner_returns_final_answer(comps, text="ok")
         result = await agent.arun("hi")
         assert result == "ok"
+
+
+# UnverifiedCompletionEvent
+
+
+class TestUnverifiedCompletionEvent:
+    """An agent that tries tools, never succeeds, then declares a final answer
+    is asserting a result no tool produced. The loop emits a typed event so a
+    consumer can flag the answer rather than trust it; the loop still returns."""
+
+    @pytest.mark.asyncio
+    async def test_fires_when_all_tool_attempts_failed(self, comps):
+        events: List[UnverifiedCompletionEvent] = []
+        agent = _build_agent(comps)
+        agent.events.subscribe(UnverifiedCompletionEvent, events.append)
+        # One tool attempt, then a final answer; the executor always fails.
+        _planner_returns_actions_then_final(
+            comps,
+            [Action(tool_name="schedule_event", tool_input="garbage")],
+            final_text="All set, your event is scheduled.",
+        )
+        comps["tool_executor"].aexecute = AsyncMock(
+            side_effect=ToolInvocationError("bad input", tool_name="schedule_event")
+        )
+
+        result = await agent.arun("schedule it")
+
+        assert result == "All set, your event is scheduled."
+        assert len(events) == 1
+        assert events[0].tool_attempts == 1
+        assert events[0].tool_failures == 1
+        assert events[0].output == "All set, your event is scheduled."
+
+    @pytest.mark.asyncio
+    async def test_does_not_fire_when_a_tool_succeeded(self, comps):
+        events: List[UnverifiedCompletionEvent] = []
+        agent = _build_agent(comps)
+        agent.events.subscribe(UnverifiedCompletionEvent, events.append)
+        _planner_returns_actions_then_final(
+            comps,
+            [Action(tool_name="schedule_event", tool_input="ok")],
+            final_text="Scheduled.",
+        )
+        comps["tool_executor"].aexecute = AsyncMock(return_value="Scheduled it.")
+
+        await agent.arun("schedule it")
+
+        assert events == []
+
+    @pytest.mark.asyncio
+    async def test_does_not_fire_when_no_tool_was_attempted(self, comps):
+        # A direct final answer with no tool calls is a normal answer, not an
+        # unverified completion - the agent claimed nothing it had to verify.
+        events: List[UnverifiedCompletionEvent] = []
+        agent = _build_agent(comps)
+        agent.events.subscribe(UnverifiedCompletionEvent, events.append)
+        _planner_returns_final_answer(comps, text="42")
+
+        await agent.arun("what is 6 times 7")
+
+        assert events == []

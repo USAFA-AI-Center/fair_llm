@@ -12,7 +12,7 @@ PlannerParseError dispatch is covered separately in test_simple_agent_retry.
 
 arun() returns the final-answer string on success and raises a typed
 FairlibError subclass on failure. There is no apology copy and no
-_last_error mirror — implementors catch the typed exception.
+_last_error mirror - implementors catch the typed exception.
 """
 
 import asyncio
@@ -23,6 +23,7 @@ from unittest.mock import AsyncMock, MagicMock
 from fairlib.core.errors import (
     AdapterError,
     MaxStepsExceeded,
+    ToolInputValidationError,
     ToolInvocationError,
 )
 from fairlib.core.interfaces.planner import AbstractPlanner
@@ -76,7 +77,7 @@ def test_adapter_error_propagates_with_typed_cause(mock_components):
         asyncio.run(agent.arun("anything"))
     assert ei.value.provider == "openai"
     assert ei.value.raw_output == "HTTP 503"
-    # No retry — adapter outage is not a re-prompt-able condition.
+    # No retry - adapter outage is not a re-prompt-able condition.
     assert mock_components["planner"].aplan.await_count == 1
 
 
@@ -128,6 +129,50 @@ def test_tool_invocation_error_surfaces_tool_name_in_observation(mock_components
     ), f"Expected typed observation referencing 'calculator'; got {added_contents}"
 
 
+def test_validation_error_echoes_expected_input_into_observation(mock_components):
+    """A ToolInputValidationError carries a schema_hint; the loop appends the
+    tool's expected input shape to the observation so the model can self-correct
+    rather than retry the same malformed call. An in-tool failure (no hint) does
+    not get this treatment - covered by the test above."""
+    agent = _build_agent(mock_components)
+
+    thought = Thought(text="Convert the money.")
+    action = Action(tool_name="currency_convert", tool_input={"amount": "oops"})
+
+    mock_components["planner"].aplan = AsyncMock(
+        side_effect=[
+            (thought, action),
+            FinalAnswer(text="Recovered after seeing the schema."),
+        ]
+    )
+    mock_components["planner"].format_turn_for_memory = MagicMock(
+        return_value=Message(role="assistant", content="turn")
+    )
+    mock_components["tool_executor"].aexecute = AsyncMock(
+        side_effect=ToolInputValidationError(
+            "Input for tool 'currency_convert' did not match its schema",
+            tool_name="currency_convert",
+            raw_output="{'amount': 'oops'}",
+            schema_hint="    amount (number, required): The amount to convert.",
+        )
+    )
+
+    result = asyncio.run(agent.arun("convert 250 usd"))
+
+    assert result == "Recovered after seeing the schema."
+    added_contents = [
+        call.args[0].content
+        for call in mock_components["memory"].add_message.call_args_list
+        if isinstance(call.args[0], Message)
+    ]
+    # The observation carries the typed error AND the echoed expected-input shape.
+    assert any(
+        "Expected input for 'currency_convert'" in c
+        and "amount (number, required)" in c
+        for c in added_contents
+    ), f"Expected the schema hint echoed into the observation; got {added_contents}"
+
+
 def test_bare_executor_exception_is_wrapped_as_tool_invocation_error(mock_components):
     """When the executor raises a bare Exception, the agent must wrap
     it as ToolInvocationError so the failure channel is uniform."""
@@ -174,7 +219,7 @@ def test_max_steps_exhausted_raises_with_partial_history(mock_components):
     thought = Thought(text="step")
     action = Action(tool_name="noop", tool_input="x")
 
-    # Planner never produces a FinalAnswer — every step returns a (thought, action).
+    # Planner never produces a FinalAnswer - every step returns a (thought, action).
     mock_components["planner"].aplan = AsyncMock(return_value=(thought, action))
     mock_components["planner"].format_turn_for_memory = MagicMock(
         return_value=Message(role="assistant", content="turn")

@@ -89,10 +89,8 @@ class GrepTool(RootedFileTool):
     name = "grep"
     description = (
         "Search file contents by regular expression within the allowed "
-        "directory. Provide 'pattern' (a regex). Optionally scope with 'path' (a "
-        "file or directory relative to the root) and 'glob' (a filter like "
-        "'*.py'), and set 'ignore_case'. Returns per-file match counts followed "
-        "by matching lines as 'path:line: text'. Binary files are skipped."
+        "directory. Returns per-file match counts followed by matching lines as "
+        "'path:line: text'. Binary files are skipped."
     )
     input_schema = GrepInput
     output_schema = GrepResult

@@ -73,11 +73,9 @@ class ReadFileTool(RootedFileTool):
 
     name = "read_file"
     description = (
-        "Read the contents of a text file within the allowed directory. "
-        "Provide 'path' relative to the root. Optionally provide 'offset' (a "
-        "zero-based start line) and 'limit' (a maximum number of lines) to read "
-        "a window of a large file. Returns the text with the file's size and "
-        "whether the read was truncated. Binary files are not read."
+        "Read the contents of a text file within the allowed directory, "
+        "optionally a line window of a large file. Returns the text with the "
+        "file's size and whether the read was truncated. Binary files are not read."
     )
     input_schema = ReadFileInput
     output_schema = FileContent

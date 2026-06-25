@@ -5,10 +5,15 @@ from typing import Optional
 
 from pydantic import BaseModel, ValidationError
 
-from fairlib.core.errors import ToolInvocationError, ToolNotFoundError
+from fairlib.core.errors import (
+    ToolInputValidationError,
+    ToolInvocationError,
+    ToolNotFoundError,
+)
 from fairlib.core.interfaces.executor import AbstractToolExecutor
 from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry, ToolOutput
+from fairlib.core.prompts.schema_render import render_schema_hint
 
 
 class ToolExecutor(AbstractToolExecutor):
@@ -117,9 +122,9 @@ class ToolExecutor(AbstractToolExecutor):
         expression, a search query, a blob the tool parses itself). When a JSON
         object does not fit the schema but the schema has a single text target,
         the original text is wrapped instead, so a tool that parses its own
-        input still receives it verbatim. Robust validation before dispatch and
-        an auto-generated catalog are a later task; this keeps the existing call
-        shapes working over the typed contract.
+        input still receives it verbatim. Whatever the input shape, the schema's
+        own model_validate is the authority: a value that does not satisfy the
+        schema is rejected here, before dispatch, as a ToolInputValidationError.
         """
         schema = tool.input_schema
         try:
@@ -155,11 +160,15 @@ class ToolExecutor(AbstractToolExecutor):
 
             return schema.model_validate(tool_input)
         except (ValidationError, ValueError, TypeError) as exc:
-            raise ToolInvocationError(
+            # Carry the schema's field spec on the error so the agent loop can
+            # coach the model with the same shape the catalog showed up front,
+            # rather than leaving it to retry the same malformed call.
+            raise ToolInputValidationError(
                 f"Input for tool '{tool.name}' did not match its schema "
                 f"{schema.__name__}: {exc}",
                 tool_name=tool.name,
                 raw_output=str(tool_input),
+                schema_hint=render_schema_hint(schema),
             ) from exc
 
     @staticmethod
