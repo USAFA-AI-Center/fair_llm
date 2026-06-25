@@ -17,11 +17,11 @@ README files. RAG is the process of providing the LLM with that knowledge at the
 moment it's needed.
 
 **The Workflow:**
-1.  **Chunking (#63):** ``DocumentProcessor`` supports pluggable strategies
+1.  **Chunking:** ``DocumentProcessor`` supports pluggable strategies
     (sentence, fixed-size, semantic) instead of ad-hoc string splitting.
-2.  **Metadata filters (#63):** ``SimpleRetriever`` can scope retrieval to
+2.  **Metadata filters:** ``SimpleRetriever`` can scope retrieval to
     documents matching metadata predicates.
-3.  **Incremental indexing (#63):** vector stores accept ``add_documents()`` to
+3.  **Incremental indexing:** vector stores accept ``add_documents()`` to
     append without rebuilding the entire index.
 4.  **Load:** We use ``DocumentProcessor`` to load a document (README.md).
 5.  **Embed & Store:** ``SentenceTransformerEmbedder`` + ``ChromaDBVectorStore``.
@@ -33,6 +33,7 @@ This script shows how to assemble these modular components into a powerful,
 knowledge-grounded agent.
 """
 import asyncio
+import os
 import logging
 from pathlib import Path
 
@@ -65,11 +66,11 @@ from fairlib import (
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 logger = logging.getLogger(__name__)
 
-MODEL_NAME = "dolphin3-qwen25-3b"
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 
 
 def demo_chunking_filters_incremental() -> None:
-    """Part 1 (#63): chunking strategies, metadata filters, incremental adds."""
+    """Part 1: chunking strategies, metadata filters, incremental adds."""
     print("\n=== Part 1: Chunking, metadata filters, incremental indexing ===")
 
     processor = DocumentProcessor(

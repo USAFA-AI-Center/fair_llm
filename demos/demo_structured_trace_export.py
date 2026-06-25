@@ -2,7 +2,7 @@
 
 """
 ================================================================================
-              Structured Trace Export Demonstration (#59)
+              Structured Trace Export Demonstration
 ================================================================================
 
 **Purpose:**
@@ -21,10 +21,11 @@ step.
 **Run:**
     PYTHONPATH=. python demos/demo_structured_trace_export.py
 
-Requires a GPU and the ``dolphin3-qwen25-3b`` weights (downloaded on first run).
+Requires a GPU and local HuggingFace weights. Set ``FAIR_LLM_DEMO_MODEL`` to override the default model.
 """
 
 import asyncio
+import os
 from pprint import pprint
 
 from fairlib import (
@@ -38,7 +39,7 @@ from fairlib import (
     WorkingMemory,
 )
 
-MODEL_NAME = "dolphin3-qwen25-3b"
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 
 
 async def main() -> None:

@@ -2,7 +2,7 @@
 
 """
 ================================================================================
-                 Checkpoint & Resume Demonstration (#61)
+                 Checkpoint & Resume Demonstration
 ================================================================================
 
 **Purpose:**
@@ -23,6 +23,7 @@ back to that position.
 """
 
 import asyncio
+import os
 import tempfile
 from pathlib import Path
 
@@ -38,7 +39,7 @@ from fairlib import (
     WorkingMemory,
 )
 
-MODEL_NAME = "dolphin3-qwen25-3b"
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 
 
 def print_history(agent) -> None:

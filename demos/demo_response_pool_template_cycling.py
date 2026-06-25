@@ -2,7 +2,7 @@
 
 """
 ================================================================================
-           Response Pool / Template Cycling Demonstration (#60)
+           Response Pool / Template Cycling Demonstration
 ================================================================================
 
 **Purpose:**
@@ -22,6 +22,7 @@ templates and can persist its cursor across restarts.
 """
 
 import asyncio
+import os
 
 from pydantic import BaseModel, Field
 
@@ -37,7 +38,7 @@ from fairlib import (
 )
 from fairlib.core.interfaces.tools import AbstractTool, SideEffect, TextResult, ToolOutput
 
-MODEL_NAME = "dolphin3-qwen25-3b"
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 
 
 class HintInput(BaseModel):

@@ -9,7 +9,7 @@ AbstractVectorStore contract (Documents in, Documents out); ChromaDB's string pa
 and metadata dicts are mapped to and from Document objects at the boundary.
 """
 
-from typing import Any, List
+from typing import Any, List, Mapping, Optional
 
 from fairlib.core.interfaces.memory import AbstractEmbedder, AbstractVectorStore
 from fairlib.core.types import Document
@@ -72,16 +72,36 @@ class ChromaDBVectorStore(AbstractVectorStore):
             ids=ids,
         )
 
-    def similarity_search(self, query: str, k: int = 5) -> List[Document]:
+    def similarity_search(
+        self,
+        query: str,
+        k: int = 5,
+        *,
+        metadata_filter: Optional[Mapping[str, Any]] = None,
+        **kwargs: Any,
+    ) -> List[Document]:
         """
         Performs semantic similarity search against the ChromaDB collection and
         returns the matches as Document objects (content plus any stored metadata).
+
+        Args:
+            query: Search text to embed and query against the collection.
+            k: Maximum number of matching documents to return.
+            metadata_filter: Optional Chroma-compatible ``where`` filter used to
+                scope results by metadata.
+            **kwargs: Reserved for backend-specific search options accepted by
+                future vector-store implementations.
         """
-        if not query:
+        if not query or k <= 0:
             return []
 
         query_embedding = self.embedder.embed_query(query)
-        results = self.collection.query(query_embeddings=[query_embedding], n_results=k)
+        query_kwargs = {"query_embeddings": [query_embedding], "n_results": k}
+        if metadata_filter:
+            # Chroma calls metadata filters ``where`` filters. Keep the public
+            # fairlib interface backend-neutral while delegating to Chroma's API.
+            query_kwargs["where"] = dict(metadata_filter)
+        results = self.collection.query(**query_kwargs)
 
         docs = results["documents"][0] if results and results.get("documents") else []
         meta_lists = results.get("metadatas") if results else None
