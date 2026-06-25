@@ -3,7 +3,7 @@
 This module defines fundamental, general-purpose data structures for the framework.
 
 These types are not specific to the agent's internal messaging system (which is
-defined in `core/message.py`) but are used across various capabilities, such as
+defined in core/message.py) but are used across various capabilities, such as
 the data representation for Retrieval-Augmented Generation (RAG).
 """
 
@@ -16,7 +16,7 @@ class Document:
     Retrieval-Augmented Generation (RAG) pipelines.
 
     An external piece of knowledge, like a PDF or a text file, is often split
-    into multiple `Document` objects for easier processing and retrieval.
+    into multiple Document objects for easier processing and retrieval.
 
     Attributes:
         page_content (str): The actual text content of the document chunk.

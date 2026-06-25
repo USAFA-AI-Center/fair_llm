@@ -35,7 +35,7 @@ class AbstractSecurityManager(abc.ABC):
 
         Returns:
             The result of the execution, which could be the standard output,
-            an error message, or a return value. Typed as `Any` for flexibility.
+            an error message, or a return value. Typed as Any for flexibility.
         """
         ...
 
@@ -44,7 +44,7 @@ class AbstractSecurityManager(abc.ABC):
         """
         Asynchronously executes a string of code in a sandboxed environment.
 
-        This is the asynchronous version of `sandbox_code_execution` and should be
+        This is the asynchronous version of sandbox_code_execution and should be
         preferred in asyncio applications.
 
         Args:
@@ -71,6 +71,6 @@ class AbstractSecurityManager(abc.ABC):
                     data must adhere to.
 
         Returns:
-            `True` if the input is valid and safe, `False` otherwise.
+            True if the input is valid and safe, False otherwise.
         """
         ...

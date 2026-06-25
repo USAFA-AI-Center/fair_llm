@@ -8,9 +8,9 @@ The package is split by concern:
 - conversation history lives in fairlib.core.history
 - agent capabilities live in fairlib.core.capabilities
 
-For backwards compatibility, every historical ``fairlib.core.prompts`` public
+For backwards compatibility, every historical fairlib.core.prompts public
 name is lazily re-exported here, so imports such as
-``from fairlib.core.prompts import PromptBuilder, History`` continue to work.
+"from fairlib.core.prompts import PromptBuilder, History" continue to work.
 """
 
 from __future__ import annotations
@@ -76,7 +76,7 @@ def __getattr__(name: str) -> Any:
 
 
 def __dir__() -> list[str]:
-    """Return the public prompt package names for tab completion and ``dir()``."""
+    """Return the public prompt package names for tab completion and dir()."""
     return sorted(__all__)
 
 

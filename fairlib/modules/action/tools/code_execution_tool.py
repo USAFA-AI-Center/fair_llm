@@ -6,7 +6,7 @@ This module provides a tool for executing student code against a set of unit
 tests. It is a critical component for assessing the correctness of programming
 assignments.
 
-CRITICAL SECURITY WARNING — sandboxing required.
+CRITICAL SECURITY WARNING - sandboxing required.
 
 The function sandbox_code_execution in this module is a non-secure placeholder.
 It uses Python's built-in subprocess module, which does not provide sufficient
@@ -44,7 +44,7 @@ class CodeExecutionInput(BaseModel):
 def sandbox_code_execution(code: str, tests: str) -> str:
     """
     Executes student code against unit tests in a sandboxed environment.
-    **WARNING: THIS IS A NON-SECURE PLACEHOLDER IMPLEMENTATION.**
+    WARNING: THIS IS A NON-SECURE PLACEHOLDER IMPLEMENTATION.
     """
     logger.warning("Executing code in a NON-SECURE sandbox. For demonstration purposes only.")
     temp_student_code_file = Path("temp_student_code.py")
@@ -55,8 +55,8 @@ def sandbox_code_execution(code: str, tests: str) -> str:
         temp_student_code_file.write_text(code, encoding='utf-8')
         
         # Modify the test file to import from the temp student file name.
-        # This assumes a convention in the test file, e.g., `from student_code import ...`
-        # which we replace with `from temp_student_code import ...`
+        # This assumes a convention in the test file, e.g., from student_code import ...
+        # which we replace with from temp_student_code import ...
         modified_test_code = tests.replace("from student_code", "from temp_student_code")
         temp_tests_file.write_text(modified_test_code, encoding='utf-8')
         

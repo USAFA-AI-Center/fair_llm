@@ -709,7 +709,7 @@ class TestErrorHandling:
 
     # --- Verbose printing for constructor errors ---
 
-    def test_verbose_prints_error_on_not_found(self, capsys):
+    def test_verbose_prints_error_on_not_found(self, caplog):
         """When verbose=True (default), constructor errors are printed before raising."""
         with patch("fairlib.modules.mal.huggingface_adapter.AutoTokenizer") as mock_tok_cls, \
              patch("fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM"), \
@@ -725,12 +725,11 @@ class TestErrorHandling:
             from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
             with pytest.raises(RuntimeError):
                 HuggingFaceAdapter(model_name="fake/model", verbose=True)
-            captured = capsys.readouterr()
-            assert "[HuggingFaceAdapter] ERROR" in captured.out
-            assert "not found" in captured.out.lower()
-            assert "Double-check the model name" in captured.out
+            assert "[HuggingFaceAdapter] ERROR" in caplog.text
+            assert "not found" in caplog.text.lower()
+            assert "Double-check the model name" in caplog.text
 
-    def test_verbose_false_suppresses_error_print(self, capsys):
+    def test_verbose_false_suppresses_error_print(self, caplog):
         """When verbose=False, constructor errors are NOT printed (only raised)."""
         with patch("fairlib.modules.mal.huggingface_adapter.AutoTokenizer") as mock_tok_cls, \
              patch("fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM"), \
@@ -746,8 +745,7 @@ class TestErrorHandling:
             from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
             with pytest.raises(RuntimeError):
                 HuggingFaceAdapter(model_name="fake/model", verbose=False)
-            captured = capsys.readouterr()
-            assert "[HuggingFaceAdapter] ERROR" not in captured.out
+            assert "[HuggingFaceAdapter] ERROR" not in caplog.text
 
     # --- Exception chaining ---
 
@@ -845,7 +843,7 @@ class TestErrorHandling:
 
     # --- Verbose printing for different error types ---
 
-    def test_verbose_prints_oom_error(self, capsys):
+    def test_verbose_prints_oom_error(self, caplog):
         """Verbose mode prints OOM error before raising."""
         with patch("fairlib.modules.mal.huggingface_adapter.AutoTokenizer") as mock_tok_cls, \
              patch("fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM") as mock_model_cls, \
@@ -862,11 +860,10 @@ class TestErrorHandling:
             from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
             with pytest.raises(RuntimeError):
                 HuggingFaceAdapter(verbose=True)
-            captured = capsys.readouterr()
-            assert "[HuggingFaceAdapter] ERROR" in captured.out
-            assert "GPU out of memory" in captured.out
+            assert "[HuggingFaceAdapter] ERROR" in caplog.text
+            assert "GPU out of memory" in caplog.text
 
-    def test_verbose_prints_gated_repo_error(self, capsys):
+    def test_verbose_prints_gated_repo_error(self, caplog):
         """Verbose mode prints gated repo error with fix instructions."""
         with patch("fairlib.modules.mal.huggingface_adapter.AutoTokenizer") as mock_tok_cls, \
              patch("fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM"), \
@@ -882,12 +879,11 @@ class TestErrorHandling:
             from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
             with pytest.raises(RuntimeError):
                 HuggingFaceAdapter(verbose=True)
-            captured = capsys.readouterr()
-            assert "[HuggingFaceAdapter] ERROR" in captured.out
-            assert "gated model" in captured.out
-            assert "HF_TOKEN" in captured.out
+            assert "[HuggingFaceAdapter] ERROR" in caplog.text
+            assert "gated model" in caplog.text
+            assert "HF_TOKEN" in caplog.text
 
-    def test_verbose_prints_quant_library_error(self, capsys):
+    def test_verbose_prints_quant_library_error(self, caplog):
         """Verbose mode prints missing quantization library with pip install hints."""
         with patch("fairlib.modules.mal.huggingface_adapter.AutoTokenizer") as mock_tok_cls, \
              patch("fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM") as mock_model_cls, \
@@ -904,9 +900,8 @@ class TestErrorHandling:
             from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
             with pytest.raises(ImportError):
                 HuggingFaceAdapter(verbose=True)
-            captured = capsys.readouterr()
-            assert "[HuggingFaceAdapter] ERROR" in captured.out
-            assert "pip install" in captured.out
+            assert "[HuggingFaceAdapter] ERROR" in caplog.text
+            assert "pip install" in caplog.text
 
 
 # TestReconcileModelDtypes
@@ -960,7 +955,7 @@ class TestReconcileModelDtypes:
         adapter._reconcile_model_dtypes()
         original_data.to.assert_called_once_with(dtype=torch.bfloat16)
 
-    def test_fp8_params_verbose_prints_message(self, capsys):
+    def test_fp8_params_verbose_prints_message(self, caplog):
         """When verbose=True, FP8 casting should print an informational message."""
         adapter, mocks = _make_adapter(verbose=True)
         import torch
@@ -981,9 +976,8 @@ class TestReconcileModelDtypes:
         adapter.model.parameters.return_value = [bf16_param, fp8_param]
 
         adapter._reconcile_model_dtypes()
-        captured = capsys.readouterr()
-        assert "FP8" in captured.out
-        assert "1" in captured.out
+        assert "FP8" in caplog.text
+        assert "1" in caplog.text
 
     def test_all_fp8_falls_back_to_bfloat16(self):
         """If ALL params are FP8 (no non-FP8 majority), fallback to bfloat16."""
@@ -1134,17 +1128,15 @@ class TestRaiseWithPrint:
             adapter._raise_with_print("wrapper", cause=original)
         assert exc_info.value.__cause__ is original
 
-    def test_verbose_true_prints(self, capsys):
+    def test_verbose_true_prints(self, caplog):
         adapter, _ = _make_adapter(verbose=True)
         with pytest.raises(RuntimeError):
             adapter._raise_with_print("visible error")
-        captured = capsys.readouterr()
-        assert "[HuggingFaceAdapter] ERROR" in captured.out
-        assert "visible error" in captured.out
+        assert "[HuggingFaceAdapter] ERROR" in caplog.text
+        assert "visible error" in caplog.text
 
-    def test_verbose_false_suppresses_print(self, capsys):
+    def test_verbose_false_suppresses_print(self, caplog):
         adapter, _ = _make_adapter(verbose=False)
         with pytest.raises(RuntimeError):
             adapter._raise_with_print("hidden error")
-        captured = capsys.readouterr()
-        assert captured.out == ""
+        assert "[HuggingFaceAdapter] ERROR" not in caplog.text

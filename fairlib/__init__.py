@@ -48,6 +48,7 @@ from fairlib.core.errors import (
     FairlibError,
     PlannerParseError,
     AdapterError,
+    MCPError,
     ToolInvocationError,
     ToolInputValidationError,
     MaxStepsExceeded,
@@ -187,7 +188,7 @@ _LAZY_LOAD_MAP = {
 }
 
 # The public API exposed by this module. Used by tab-completion, IDE
-# autocompletion, and `from fairlib import *`. Written as a literal list
+# autocompletion, and "from fairlib import *". Written as a literal list
 # (rather than computed from _LAZY_LOAD_MAP) because static analyzers
 # resolve names from __all__ and cannot statically expand a dict-keys
 # spread. Section ordering mirrors _LAZY_LOAD_MAP so drift is obvious.
@@ -203,6 +204,7 @@ __all__ = [
     "FairlibError",
     "PlannerParseError",
     "AdapterError",
+    "MCPError",
     "ToolInvocationError",
     "ToolInputValidationError",
     "MaxStepsExceeded",

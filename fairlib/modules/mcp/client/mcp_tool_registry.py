@@ -4,6 +4,7 @@ Tool registry that discovers and manages tools from MCP servers.
 
 Implements AbstractToolRegistry to integrate with existing code.
 """
+import logging
 from typing import Dict, List, TYPE_CHECKING
 
 from fairlib.core.errors import ConfigurationError
@@ -13,6 +14,8 @@ from .mcp_tool_adapter import MCPToolAdapter
 
 if TYPE_CHECKING:
     from fairlib.core.config_schemas import MCPServerConfig
+
+logger = logging.getLogger(__name__)
 
 
 class MCPToolRegistry(AbstractToolRegistry):
@@ -80,7 +83,7 @@ class MCPToolRegistry(AbstractToolRegistry):
         for tool_def in tools:
             adapter = MCPToolAdapter(client, tool_def, name_prefix=server_prefix)
             self._tools[adapter.name] = adapter
-            print(f"Registered MCP tool: {adapter.name}")
+            logger.info(f"Registered MCP tool: {adapter.name}")
 
     async def discover_tools(self, refresh: bool = False) -> None:
         """
@@ -134,7 +137,7 @@ class MCPToolRegistry(AbstractToolRegistry):
         self._tools.clear()
         self._discovered = False
 
-    # --- AbstractToolRegistry Implementation ---
+    # AbstractToolRegistry Implementation
 
     def register_tool(self, tool: AbstractTool) -> None:
         """
@@ -145,7 +148,7 @@ class MCPToolRegistry(AbstractToolRegistry):
         """
         if not tool.name:
             raise ConfigurationError("Tool must have a name attribute.")
-        print(f"Registering tool: {tool.name}")
+        logger.info(f"Registering tool: {tool.name}")
         self._tools[tool.name] = tool
 
     def get_all_tools(self) -> Dict[str, AbstractTool]:

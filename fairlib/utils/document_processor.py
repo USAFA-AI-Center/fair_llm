@@ -518,7 +518,7 @@ class DocumentProcessor:
     def process_file(self, file_path: str) -> List[Document]:
         """
         Process a single file and return a list of Document objects.
-        Each Document contains one chunk in `page_content` and a rich `metadata`.
+        Each Document contains one chunk in page_content and a rich metadata.
         """
         documents: List[Document] = []
 

@@ -3,9 +3,12 @@
 This module provides a concrete implementation of the AbstractRetriever interface.
 Retrievers are responsible for fetching relevant information from a vector store.
 """
+import logging
 from typing import List, Any
 from fairlib.core.interfaces.memory import AbstractRetriever, AbstractVectorStore
 from fairlib.core.types import Document
+
+logger = logging.getLogger(__name__)
 
 
 class SimpleRetriever(AbstractRetriever):
@@ -14,7 +17,7 @@ class SimpleRetriever(AbstractRetriever):
 
     This class acts as a thin wrapper around a vector store. Its primary role
     is to expose the vector store's search functionality to the rest of the
-    framework (e.g., to a `RetrieverTool` used by an agent) in a standardized way.
+    framework (e.g., to a RetrieverTool used by an agent) in a standardized way.
     It aligns with the design that the Vector Store itself handles the embedding
     of queries.
     """
@@ -28,7 +31,7 @@ class SimpleRetriever(AbstractRetriever):
         """
         # The retriever's sole dependency is the vector store it will search.
         self.vector_store = vector_store
-        print("✅ SimpleRetriever initialized.")
+        logger.info("SimpleRetriever initialized.")
 
     def retrieve(self, query: str, top_k: int = 2, **kwargs: Any) -> List[Document]:
         """

@@ -142,7 +142,7 @@ class AnthropicAdapter(AbstractChatModel):
                     yield Message(role="assistant", content=text)
         except anthropic.APIError as e:
             error_msg = f"An error occurred with the Anthropic API (astream): {e}"
-            print(error_msg)
+            logger.error(error_msg)
             yield Message(role="assistant", content=error_msg)
 
     def stream(self, messages: List[Message], **kwargs: Any) -> Iterator[Message]:

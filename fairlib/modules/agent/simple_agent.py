@@ -473,7 +473,7 @@ class SimpleAgent(BaseAgent):
                 # propagate) is unchanged. The event's will_retry field is
                 # narrower: the retry budget is necessary but not
                 # sufficient, because a parse error on the final step has
-                # no next iteration to retry into - the loop's `continue`
+                # no next iteration to retry into - the loop's continue
                 # falls out and MaxStepsExceeded propagates. Reporting
                 # will_retry on the budget alone would promise a replan
                 # the loop cannot honor, so the event also checks that a

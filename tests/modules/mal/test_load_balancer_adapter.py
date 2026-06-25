@@ -126,7 +126,7 @@ class TestConstructor:
             mock_requests.get.side_effect = _real_requests.exceptions.ConnectionError("refused")
 
             from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
-            with pytest.raises(ConnectionError):
+            with pytest.raises(AdapterError):
                 LoadBalancerAdapter(
                     manager_ip="10.0.0.1", model="any",
                     verbose=False, preload_model=False)

@@ -47,6 +47,7 @@ __all__ = [
     "FairlibError",
     "PlannerParseError",
     "AdapterError",
+    "MCPError",
     "ToolInvocationError",
     "ToolInputValidationError",
     "MaxStepsExceeded",
@@ -112,6 +113,17 @@ class AdapterError(FairlibError):
         super().__init__(message)
         self.raw_output = raw_output
         self.provider = provider
+
+
+class MCPError(FairlibError):
+    """Raised when communication with an MCP server fails.
+
+    Covers the MCP transport and protocol: a connection that cannot be
+    established or times out, a call issued while disconnected, or a tool
+    invocation that times out. Typed so a consumer can catch MCP failures by
+    type rather than a raw ConnectionError or TimeoutError, which would not
+    carry the fairlib contract.
+    """
 
 
 class ToolInvocationError(FairlibError):

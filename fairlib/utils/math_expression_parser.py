@@ -5,9 +5,9 @@ import re
 def parse_math_expression(expr: str) -> str:
     """
     Converts symbolic math input into structured function call syntax:
-    - '∫(x * sin(x**2)) dx'  → 'integral(x * sin(x**2), x)'
-    - '∫₀² (x**2 + 1) dx'    → 'integral(x**2 + 1, x, 0, 2)'
-    - 'd/dx x**2 + sin(x)'   → 'derivative(x**2 + sin(x), x)'
+    - '∫(x * sin(x**2)) dx'  -> 'integral(x * sin(x**2), x)'
+    - '∫₀² (x**2 + 1) dx'    -> 'integral(x**2 + 1, x, 0, 2)'
+    - 'd/dx x**2 + sin(x)'   -> 'derivative(x**2 + sin(x), x)'
     """
     expr = expr.strip()
 

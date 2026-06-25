@@ -51,6 +51,6 @@ class AbstractModelManager(abc.ABC):
         to know which models are registered and available for use.
 
         Returns:
-            A list of strings, where each string is a `model_id`.
+            A list of strings, where each string is a model_id.
         """
         ...

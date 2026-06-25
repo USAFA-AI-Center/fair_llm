@@ -3,8 +3,11 @@
 This module provides a foundational perception component for cleaning and
 normalizing raw text input.
 """
+import logging
 from typing import Any
 from fairlib.core.interfaces.perception import AbstractPerception
+
+logger = logging.getLogger(__name__)
 
 class TextParser(AbstractPerception):
     """
@@ -25,7 +28,7 @@ class TextParser(AbstractPerception):
         """
         self.do_strip = do_strip
         self.do_lowercase = do_lowercase
-        print("✅ TextParser initialized.")
+        logger.info("TextParser initialized.")
 
     def process_input(self, raw_input: Any, **kwargs: Any) -> str:
         """
@@ -63,7 +66,7 @@ class TextParser(AbstractPerception):
         Asynchronously normalizes the raw input text.
 
         As text normalization is a fast, CPU-bound operation, this method
-        directly calls the synchronous `process_input` method.
+        directly calls the synchronous process_input method.
 
         Args:
             raw_input: The raw data to be processed.

@@ -31,7 +31,7 @@ class ToolRegistry(AbstractToolRegistry):
         """
         Adds a tool instance to the registry, making it available for use.
 
-        The tool is stored using its `name` attribute as the key. A name is the
+        The tool is stored using its name attribute as the key. A name is the
         identifier the planner emits to dispatch the tool, so it must be unique:
         registering a second tool under a name already present would silently
         shadow the first and make dispatch ambiguous. That is a configuration

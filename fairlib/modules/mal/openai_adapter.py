@@ -163,7 +163,7 @@ class OpenAIAdapter(AbstractChatModel):
                 if delta and delta.content:
                     yield Message(role="assistant", content=delta.content)
         except Exception as e:
-            print(f"An error occurred with the OpenAI API (stream): {e}")
+            logger.error(f"An error occurred with the OpenAI API (stream): {e}")
             yield Message(role="assistant", content=f"Error: {e}")
 
     async def astream(self, messages: List[Message], **kwargs: Any) -> AsyncIterator[Message]:
@@ -183,7 +183,7 @@ class OpenAIAdapter(AbstractChatModel):
                 if delta and delta.content:
                     yield Message(role="assistant", content=delta.content)
         except Exception as e:
-            print(f"An error occurred with the OpenAI API (astream): {e}")
+            logger.error(f"An error occurred with the OpenAI API (astream): {e}")
             yield Message(role="assistant", content=f"Error: {e}")
 
     def get_model_capabilities(self) -> Dict[str, Any]:

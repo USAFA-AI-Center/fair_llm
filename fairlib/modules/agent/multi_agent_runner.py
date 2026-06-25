@@ -227,7 +227,10 @@ class ManagerPlanner(AbstractPlanner):
             # the JSON object.
             json_match = re.search(r'\{.*\}', response_text, re.DOTALL)
             if not json_match:
-                raise KeyError("No JSON object found in the response.")
+                raise PlannerParseError(
+                    "No JSON object found in the response.",
+                    raw_output=response_text,
+                )
 
             action_json_str = json_match.group(0)
             thought_text = response_text.split(action_json_str)[0].strip()
@@ -238,7 +241,10 @@ class ManagerPlanner(AbstractPlanner):
             tool_input = action_data.get("tool_input")
 
             if not tool_name or tool_input is None:
-                raise KeyError("Parsed action JSON is missing 'tool_name' or 'tool_input'.")
+                raise PlannerParseError(
+                    "Parsed action JSON is missing 'tool_name' or 'tool_input'.",
+                    raw_output=response_text,
+                )
 
             thought = Thought(text=thought_text if thought_text else "No thought provided.")
 

@@ -4,29 +4,29 @@
         Retrieval-Augmented Generation (RAG) Demonstration (Refactored)
 ================================================================================
 
-**Purpose:**
+Purpose:
 This script provides a complete, hands-on tutorial for Retrieval-Augmented
 Generation (RAG), a fundamental pattern for creating knowledgeable AI agents.
 This refactored version demonstrates how to build a RAG pipeline using the
 core, reusable components of the FAIR-LLM framework.
 
-**The Use Case:**
+The Use Case:
 Imagine you want to build an AI assistant that is an expert on YOUR project's
 documentation. The base language model has no knowledge of your specific code or
 README files. RAG is the process of providing the LLM with that knowledge at the
 moment it's needed.
 
-**The Workflow:**
-1.  **Load:** We will use the framework's `DocumentLoader` to load a document
+The Workflow:
+1.  Load: We will use the framework's DocumentLoader to load a document
     (our project's README.md).
-2.  **Split:** We'll break the document into smaller, manageable chunks.
-3.  **Embed:** We'll use the framework's `SentenceTransformerEmbedder` to convert
+2.  Split: We'll break the document into smaller, manageable chunks.
+3.  Embed: We'll use the framework's SentenceTransformerEmbedder to convert
     each chunk into a numerical vector.
-4.  **Store:** We will store these vectors in a `ChromaDBVectorStore`.
-5.  **Retrieve & Augment:** When a user asks a question, the agent will use the
-    framework's `KnowledgeBaseQueryTool` to search the vector store for the most
+4.  Store: We will store these vectors in a ChromaDBVectorStore.
+5.  Retrieve and Augment: When a user asks a question, the agent will use the
+    framework's KnowledgeBaseQueryTool to search the vector store for the most
     relevant document chunks and use them as context.
-6.  **Generate:** The LLM, now equipped with the relevant context, generates a
+6.  Generate: The LLM, now equipped with the relevant context, generates a
     well-informed answer.
 
 This script shows how to assemble these modular components into a powerful,
@@ -49,7 +49,7 @@ except ImportError:
 # We now use the DocumentProcessor from our shared utilities.
 from fairlib.utils.document_processor import DocumentProcessor
 
-# All other components are imported from the central `fairlib` API, promoting
+# All other components are imported from the central fairlib API, promoting
 # consistency and ease of use.
 from fairlib import (
     HuggingFaceAdapter,
@@ -143,8 +143,8 @@ async def main():
     # --- Step 4: Create the RAG-Powered Agent ---
     logger.info("\nBuilding the RAG agent...")
     
-    # The agent is given the official `KnowledgeBaseQueryTool` to access its new knowledge.
-    # This is the same tool used by the `FactChecker` in our autograders.
+    # The agent is given the official KnowledgeBaseQueryTool to access its new knowledge.
+    # This is the same tool used by the FactChecker in our autograders.
     knowledge_tool = KnowledgeBaseQueryTool(retriever)
     
     tool_registry = ToolRegistry()

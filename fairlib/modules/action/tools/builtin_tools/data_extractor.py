@@ -770,7 +770,7 @@ class WebDataExtractor(AbstractTool):
             context
         )
         
-        print("GOT CONSTRUCTED URL FROM LLM: ", content_analysis)
+        logger.debug(f"Got constructed URL from LLM: {content_analysis}")
 
         if content_analysis:
             # Try the suggested approach
@@ -1243,7 +1243,7 @@ If no actual data is found, return:
 def _strip_code_fences(text: str) -> str:
     s = text.strip()
     if s.startswith("```"):
-        # drop the first line (``` or ```json)
+        # drop the first line (the opening code fence, optionally json-tagged)
         parts = s.split("\n", 1)
         s = parts[1] if len(parts) > 1 else ""
         if s.endswith("```"):

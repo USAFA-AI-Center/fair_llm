@@ -35,9 +35,9 @@ class ChromaDBVectorStore(AbstractVectorStore):
         Constructor for ChromaDBVectorStore.
 
         Args:
-            embedder: An object that provides `embed_documents()` and `embed_query()` methods.
+            embedder: An object that provides embed_documents() and embed_query() methods.
                       Must implement AbstractEmbedder.
-            client: A ChromaDB client object (typically from `chromadb.Client()`).
+            client: A ChromaDB client object (typically from chromadb.Client()).
             collection_name: Name of the ChromaDB collection to use or create.
         """
         try:

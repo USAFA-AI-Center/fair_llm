@@ -154,7 +154,7 @@ class SummarizingMemory(AbstractMemory):
         underlying self.history is not mutated.
         """
         # This is a simplified, blocking version. The async version is preferred.
-        # A real-world sync implementation might use `asyncio.run(self.aget_history())`.
+        # A real-world sync implementation might use asyncio.run(self.aget_history()).
         if len(self.history) <= self.max_history_length:
             return _sanitize_history(self.history)
         # The async version contains the full, correct logic. The sync

@@ -2,10 +2,13 @@
 """
 This module provides a basic implementation of the AbstractSecurityManager.
 """
+import logging
 import re
 from typing import Any, List, Optional, Pattern
 
 from fairlib.core.interfaces.security import AbstractSecurityManager
+
+logger = logging.getLogger(__name__)
 
 # A default list of patterns to detect common prompt injection attempts.
 # In a production system, these would be managed in a configuration file.
@@ -22,7 +25,7 @@ class BasicSecurityManager(AbstractSecurityManager):
     against a list of regular expression patterns to prevent simple prompt
     injection attacks.
 
-    It also includes a **non-secure** placeholder for code execution.
+    It also includes a non-secure placeholder for code execution.
     """
     def __init__(self, patterns: Optional[List[Pattern]] = None):
         """
@@ -33,7 +36,7 @@ class BasicSecurityManager(AbstractSecurityManager):
                       to screen for. If None, uses the default list.
         """
         self.validation_patterns = patterns or DEFAULT_PROMPT_INJECTION_PATTERNS
-        print("✅ BasicSecurityManager initialized.")
+        logger.info("BasicSecurityManager initialized.")
 
     def validate_input(self, input_data: Any, schema: Optional[dict] = None) -> bool:
         """
@@ -47,7 +50,7 @@ class BasicSecurityManager(AbstractSecurityManager):
             schema: An optional schema (ignored in this implementation).
 
         Returns:
-            `True` if the input is considered safe, `False` otherwise.
+            True if the input is considered safe, False otherwise.
         """
         # This basic validator only processes string inputs.
         if not isinstance(input_data, str):
@@ -57,7 +60,7 @@ class BasicSecurityManager(AbstractSecurityManager):
         # Check the input against each configured pattern.
         for pattern in self.validation_patterns:
             if pattern.search(input_data):
-                print(f"Validation failed: Detected potentially harmful pattern: {pattern.pattern}")
+                logger.warning(f"Validation failed: Detected potentially harmful pattern: {pattern.pattern}")
                 return False
         
         # If no patterns are matched, the input is considered valid.
@@ -65,7 +68,7 @@ class BasicSecurityManager(AbstractSecurityManager):
 
     def sandbox_code_execution(self, code: str, language: str = "python") -> Any:
         """
-        Executes code using Python's built-in `exec`.
+        Executes code using Python's built-in exec.
 
         WARNING: this method is NOT secure and should not be used in a
         production environment. It does not provide a true sandbox and can
@@ -74,7 +77,7 @@ class BasicSecurityManager(AbstractSecurityManager):
         implementation should use a secure sandboxing technology like Docker
         containers or gVisor.
         """
-        print("WARNING: Executing code in a non-secure environment.")
+        logger.warning("Executing code in a non-secure environment.")
         if language.lower() == "python":
             try:
                 # Use a dictionary to capture the result of the execution.

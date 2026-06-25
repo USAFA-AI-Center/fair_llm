@@ -79,14 +79,14 @@ class AbstractVectorStore(abc.ABC):
     @abc.abstractmethod
     def similarity_search(self, query: str, k: int = 5) -> List[Document]:
         """
-        Synchronously finds the `k` most similar document chunks to a given
+        Synchronously finds the k most similar document chunks to a given
         query string. The implementation should handle embedding the query.
         """
         ...
 
     async def asimilarity_search(self, query: str, k: int = 5) -> List[Document]:
         """
-        Asynchronously finds the `k` most similar document chunks to a query.
+        Asynchronously finds the k most similar document chunks to a query.
         """
         # Provides a default async implementation.
         return await asyncio.to_thread(self.similarity_search, query, k=k)
