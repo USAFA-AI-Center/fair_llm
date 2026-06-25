@@ -175,7 +175,7 @@ def test_render_schema_hint_includes_a_valid_json_example() -> None:
     import json
     from typing import List, Literal
 
-    from fairlib.core.prompts.items import render_schema_hint
+    from fairlib.core.prompts import render_schema_hint
 
     class _Choice(enum.Enum):
         A = "alpha"

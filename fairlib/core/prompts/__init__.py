@@ -30,6 +30,10 @@ _LAZY_LOAD_MAP = {
     "DateContextMixin": "fairlib.core.prompts.items",
     "DelegationExample": "fairlib.core.prompts.items",
     "EnhancedWorkerInstruction": "fairlib.core.prompts.items",
+    # Schema-to-text rendering (shared by the catalog and the tool executor)
+    "render_schema_fields": "fairlib.core.prompts.schema_render",
+    "render_schema_example": "fairlib.core.prompts.schema_render",
+    "render_schema_hint": "fairlib.core.prompts.schema_render",
     # Builders
     "PromptBuilder": "fairlib.core.prompts.builders",
     "ManagerPromptBuilder": "fairlib.core.prompts.builders",
@@ -50,6 +54,9 @@ __all__ = [
     "DateContextMixin",
     "DelegationExample",
     "EnhancedWorkerInstruction",
+    "render_schema_fields",
+    "render_schema_example",
+    "render_schema_hint",
     "PromptBuilder",
     "ManagerPromptBuilder",
     "History",
@@ -87,5 +94,10 @@ if TYPE_CHECKING:
         ToolCatalogEntry,
         ToolInstruction,
         WorkerInstruction,
+    )
+    from fairlib.core.prompts.schema_render import (
+        render_schema_example,
+        render_schema_fields,
+        render_schema_hint,
     )
     from fairlib.core.history import History

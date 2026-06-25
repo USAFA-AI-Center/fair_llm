@@ -13,7 +13,7 @@ from fairlib.core.errors import (
 from fairlib.core.interfaces.executor import AbstractToolExecutor
 from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry, ToolOutput
-from fairlib.core.prompts.items import render_schema_hint
+from fairlib.core.prompts.schema_render import render_schema_hint
 
 
 class ToolExecutor(AbstractToolExecutor):
