@@ -12,7 +12,7 @@ PlannerParseError dispatch is covered separately in test_simple_agent_retry.
 
 arun() returns the final-answer string on success and raises a typed
 FairlibError subclass on failure. There is no apology copy and no
-_last_error mirror — implementors catch the typed exception.
+_last_error mirror - implementors catch the typed exception.
 """
 
 import asyncio
@@ -77,7 +77,7 @@ def test_adapter_error_propagates_with_typed_cause(mock_components):
         asyncio.run(agent.arun("anything"))
     assert ei.value.provider == "openai"
     assert ei.value.raw_output == "HTTP 503"
-    # No retry — adapter outage is not a re-prompt-able condition.
+    # No retry - adapter outage is not a re-prompt-able condition.
     assert mock_components["planner"].aplan.await_count == 1
 
 
@@ -219,7 +219,7 @@ def test_max_steps_exhausted_raises_with_partial_history(mock_components):
     thought = Thought(text="step")
     action = Action(tool_name="noop", tool_input="x")
 
-    # Planner never produces a FinalAnswer — every step returns a (thought, action).
+    # Planner never produces a FinalAnswer - every step returns a (thought, action).
     mock_components["planner"].aplan = AsyncMock(return_value=(thought, action))
     mock_components["planner"].format_turn_for_memory = MagicMock(
         return_value=Message(role="assistant", content="turn")

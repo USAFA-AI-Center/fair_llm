@@ -2,10 +2,11 @@
 Core prompt engineering infrastructure.
 
 The package is split by concern:
-- prompt item value types live in :mod:`fairlib.core.prompts.items`
-- prompt builders live in :mod:`fairlib.core.prompts.builders`
-- conversation history lives in :mod:`fairlib.core.history`
-- agent capabilities live in :mod:`fairlib.core.capabilities`
+- prompt item value types live in fairlib.core.prompts.items
+- prompt builders live in fairlib.core.prompts.builders
+- schema-to-text rendering lives in fairlib.core.prompts.schema_render
+- conversation history lives in fairlib.core.history
+- agent capabilities live in fairlib.core.capabilities
 
 For backwards compatibility, every historical ``fairlib.core.prompts`` public
 name is lazily re-exported here, so imports such as

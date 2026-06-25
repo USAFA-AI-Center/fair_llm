@@ -2,9 +2,10 @@
 Prompt item value types for FAIR-LLM prompt construction.
 
 This module contains the small, renderable objects that make up prompt sections.
-Prompt builders live in :mod:`fairlib.core.prompts.builders`; non-prompt concerns
-such as conversation history and agent capabilities live on their own surfaces and
-are re-exported from :mod:`fairlib.core.prompts` for backwards compatibility.
+Prompt builders live in fairlib.core.prompts.builders; schema-to-text rendering
+lives in fairlib.core.prompts.schema_render; non-prompt concerns such as
+conversation history and agent capabilities live on their own surfaces and are
+re-exported from fairlib.core.prompts for backwards compatibility.
 """
 
 from __future__ import annotations
