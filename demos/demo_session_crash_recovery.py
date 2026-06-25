@@ -1,25 +1,21 @@
 # demo_session_crash_recovery.py
 
 """
-================================================================================
-        Per-Session Registry & Crash Recovery Demonstration
-================================================================================
+Per-session registry and crash recovery demonstration.
 
-**Purpose:**
 Checkpoints rewind in-process history, but a real crash wipes memory entirely.
-``JsonSessionStore`` persists messages and checkpoint metadata to disk.
-``SessionRegistry`` tracks live agents per session id and can hydrate a fresh
+JsonSessionStore persists messages and checkpoint metadata to disk.
+SessionRegistry tracks live agents per session id and can hydrate a fresh
 agent after a restart.
 
-**What you will see:**
-1. Register a live calculator agent under a session id.
-2. Run a turn, then persist the session while it is still ``running``.
-3. Simulate a crash: ``recover_interrupted_sessions()`` marks stale runs.
-4. Build a fresh agent and ``recover()`` message history from disk.
-5. Continue the conversation on the recovered agent.
+You will register a live calculator agent under a session id, run a turn, then
+persist the session while it is still marked running. recover_interrupted_sessions
+simulates a crash by marking stale runs. A fresh agent is built and recover
+loads message history from disk. The demo continues the conversation on the
+recovered agent.
 
-**Run:**
-    PYTHONPATH=. python demos/demo_session_crash_recovery.py
+Run: PYTHONPATH=. python demos/demo_session_crash_recovery.py
+Requires a GPU. Set FAIR_LLM_DEMO_MODEL to override the default model.
 """
 
 import asyncio

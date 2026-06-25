@@ -1,36 +1,24 @@
 # demo_rag_from_documents.py
 """
-================================================================================
-        Retrieval-Augmented Generation (RAG) Demonstration (Refactored)
-================================================================================
+Retrieval-Augmented Generation (RAG) demonstration.
 
-**Purpose:**
-This script provides a complete, hands-on tutorial for Retrieval-Augmented
-Generation (RAG), a fundamental pattern for creating knowledgeable AI agents.
-It demonstrates how to build a RAG pipeline using the core, reusable components
-of the FAIR-LLM framework.
+This script is a hands-on tutorial for RAG, the pattern of giving an LLM
+project-specific knowledge at query time. It uses the core FAIR-LLM components
+for ingestion, retrieval, and agent-driven generation.
 
-**The Use Case:**
-Imagine you want to build an AI assistant that is an expert on YOUR project's
-documentation. The base language model has no knowledge of your specific code or
-README files. RAG is the process of providing the LLM with that knowledge at the
-moment it's needed.
+Imagine building an assistant that knows your README and docs. The base model
+does not; RAG loads documents, chunks them, embeds them, stores vectors, and
+retrieves relevant passages when the user asks a question.
 
-**The Workflow:**
-1.  **Chunking:** ``DocumentProcessor`` supports pluggable strategies
-    (sentence, fixed-size, semantic) instead of ad-hoc string splitting.
-2.  **Metadata filters:** ``SimpleRetriever`` can scope retrieval to
-    documents matching metadata predicates.
-3.  **Incremental indexing:** vector stores accept ``add_documents()`` to
-    append without rebuilding the entire index.
-4.  **Load:** We use ``DocumentProcessor`` to load a document (README.md).
-5.  **Embed & Store:** ``SentenceTransformerEmbedder`` + ``ChromaDBVectorStore``.
-6.  **Retrieve & Augment:** The agent uses ``KnowledgeBaseQueryTool`` to fetch
-    relevant chunks as context.
-7.  **Generate:** A real local HuggingFace model produces the final answer.
+The workflow covers chunking strategies through DocumentProcessor (sentence,
+fixed-size, semantic), metadata filters on SimpleRetriever, incremental
+add_documents on vector stores, loading README.md, embedding with
+SentenceTransformerEmbedder, storing in ChromaDBVectorStore, retrieving with
+KnowledgeBaseQueryTool, and generating answers with a local HuggingFace model.
 
-This script shows how to assemble these modular components into a powerful,
-knowledge-grounded agent.
+Run: PYTHONPATH=. python demos/demo_rag_from_documents.py
+Requires chromadb, sentence-transformers, and a GPU for the agent section.
+Set FAIR_LLM_DEMO_MODEL to override the default model.
 """
 import asyncio
 import os

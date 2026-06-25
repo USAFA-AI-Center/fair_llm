@@ -1,27 +1,21 @@
 # demo_structured_trace_export.py
 
 """
-================================================================================
-              Structured Trace Export Demonstration
-================================================================================
+Structured trace export demonstration.
 
-**Purpose:**
 When an agent finishes a run, the caller normally receives only the final
-answer string. That makes it hard to explain *why* the agent chose a tool or
-what happened when something failed. Structured trace export solves this by
-recording an append-only stream of framework events and grouping them by agent
-step.
+answer string. That makes it hard to explain why the agent chose a tool or
+what happened when something failed. Structured trace export records an
+append-only stream of framework events and groups them by agent step.
 
-**What you will see:**
-1. A real agent loop (local HuggingFace model + calculator tool).
-2. A call to ``BaseAgent.arun_with_trace()`` — same behavior as ``arun()``,
-   but it also returns an ``AgentRunTrace``. Any agent with an event bus can use it.
-3. The trace's event types and per-step groupings printed for inspection.
+You will see a real agent loop (local HuggingFace model plus calculator tool),
+a call to BaseAgent.arun_with_trace (same behavior as arun, but it also returns
+an AgentRunTrace), and the trace event types and per-step groupings printed
+for inspection. Any agent with an event bus can use arun_with_trace.
 
-**Run:**
-    PYTHONPATH=. python demos/demo_structured_trace_export.py
-
-Requires a GPU and local HuggingFace weights. Set ``FAIR_LLM_DEMO_MODEL`` to override the default model.
+Run: PYTHONPATH=. python demos/demo_structured_trace_export.py
+Requires a GPU and local HuggingFace weights. Set FAIR_LLM_DEMO_MODEL to
+override the default model.
 """
 
 import asyncio

@@ -1,24 +1,19 @@
 # demo_response_pool_template_cycling.py
 
 """
-================================================================================
-           Response Pool / Template Cycling Demonstration
-================================================================================
+Response pool and template cycling demonstration.
 
-**Purpose:**
 Tutor and fallback flows often need varied wording without repeating the same
-phrase every time. ``ResponsePool`` cycles deterministically through a list of
+phrase every time. ResponsePool cycles deterministically through a list of
 templates and can persist its cursor across restarts.
 
-**What you will see:**
-1. **Part A — the primitive:** direct ``ResponsePool`` cycling with no LLM.
-2. **Part B — in an agent loop:** a small inline tool that calls ``pool.render()``
-   inside a real HuggingFace-driven agent so cadets see the pool inside a full
-   ReAct loop.
-3. **Persistence:** ``state()`` / ``load_state()`` so the cursor survives a restart.
+Part A shows direct ResponsePool cycling with no LLM. Part B wires the pool
+into a small inline tool inside a real HuggingFace-driven agent so the pool
+runs inside a full ReAct loop. The demo also shows state and load_state so the
+cursor survives a restart.
 
-**Run:**
-    PYTHONPATH=. python demos/demo_response_pool_template_cycling.py
+Run: PYTHONPATH=. python demos/demo_response_pool_template_cycling.py
+Requires a GPU for Part B. Set FAIR_LLM_DEMO_MODEL to override the default model.
 """
 
 import asyncio

@@ -1,25 +1,20 @@
 # demo_checkpoint_resume.py
 
 """
-================================================================================
-                 Checkpoint & Resume Demonstration
-================================================================================
+Checkpoint and resume demonstration.
 
-**Purpose:**
 Agents keep conversation history in memory, but until now there was no standard
-way to bookmark a position and rewind. ``AgentCheckpoint`` stores only a
-*history length* (not message copies). Rewinding truncates ``memory.history``
-back to that position.
+way to bookmark a position and rewind. AgentCheckpoint stores only a history
+length (not message copies). Rewinding truncates memory.history back to that
+position.
 
-**What you will see:**
-1. A real calculator + weather agent driven by a local HuggingFace model.
-2. Turn 1 completes and we ``save_state()`` to disk.
-3. Turn 2 runs, growing the history.
-4. ``load_state()`` rewinds to the bookmark.
-5. Turn 3 continues from the rewound position with a new question.
+You will see a calculator and weather agent driven by a local HuggingFace model.
+Turn 1 completes and save_state writes a bookmark to disk. Turn 2 grows the
+history. load_state rewinds to the bookmark. Turn 3 continues from the
+rewound position with a new question.
 
-**Run:**
-    PYTHONPATH=. python demos/demo_checkpoint_resume.py
+Run: PYTHONPATH=. python demos/demo_checkpoint_resume.py
+Requires a GPU. Set FAIR_LLM_DEMO_MODEL to override the default model.
 """
 
 import asyncio
