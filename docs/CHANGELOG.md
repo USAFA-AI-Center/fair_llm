@@ -9,9 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Structured trace export (#59): `TraceRecorder`, `AgentRunTrace`, and `SimpleAgent.arun_with_trace()`
+- Structured trace export (#59): `TraceRecorder`, `AgentRunTrace`, and `BaseAgent.arun_with_trace()`
   for append-only, per-turn causal telemetry built on the event bus.
-- Response pool / template cycling (#60): `ResponsePool` and `ResponsePoolState`
+- Response pool / template cycling (#60): `ResponsePool` and `ResponsePoolState` in `fairlib.utils`
   for deterministic fallback phrasing with cursor save/load.
 - Checkpoint & resume (#61): `AgentCheckpoint` plus `BaseAgent.save_state()` / `load_state()` for
   lightweight history-position rewind with versioned JSON and legacy migration.

@@ -14,8 +14,8 @@ step.
 
 **What you will see:**
 1. A real agent loop (local HuggingFace model + calculator tool).
-2. A call to ``SimpleAgent.arun_with_trace()`` — same behavior as ``arun()``,
-   but it also returns an ``AgentRunTrace``.
+2. A call to ``BaseAgent.arun_with_trace()`` — same behavior as ``arun()``,
+   but it also returns an ``AgentRunTrace``. Any agent with an event bus can use it.
 3. The trace's event types and per-step groupings printed for inspection.
 
 **Run:**

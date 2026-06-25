@@ -6,11 +6,12 @@ implementations must follow.
 
 from abc import ABC, abstractmethod
 from pathlib import Path
-from typing import Any, Mapping, Union
+from typing import Any, Mapping, Optional, Union
 
 from fairlib.core.checkpoint import AgentCheckpoint
-from fairlib.core.errors import InvalidAgentInputError
+from fairlib.core.errors import ConfigurationError, InvalidAgentInputError
 from fairlib.core.message import Message
+from fairlib.core.trace import AgentRunTrace, TraceRecorder
 
 
 class BaseAgent(ABC):
@@ -31,7 +32,48 @@ class BaseAgent(ABC):
     # multi-agent systems to help a manager agent understand the capabilities
     # of its workers. It's good practice to set this on concrete agent instances.
     role_description: str = "An AI agent."
+    last_trace: Optional[AgentRunTrace] = None
 
+    async def arun_with_trace(
+        self,
+        user_input: Union[str, Message],
+        *,
+        trace_metadata: Optional[Mapping[str, Any]] = None,
+        **arun_kwargs: Any,
+    ) -> AgentRunTrace:
+        """Run the agent and return a structured trace for the run.
+
+        Any concrete agent that exposes an :class:`~fairlib.core.interfaces.event_bus.AbstractEventBus`
+        at ``self.events`` can use this entry point. The trace recorder subscribes to
+        that bus for the duration of the call. ``arun`` behavior is unchanged. On
+        failure, the trace is stored on ``last_trace`` and the original typed
+        exception is re-raised.
+        """
+
+        events = getattr(self, "events", None)
+        if events is None:
+            raise ConfigurationError(
+                "arun_with_trace requires the agent to expose an event bus at self.events."
+            )
+        current_request = self._trace_input_text(user_input)
+        recorder = TraceRecorder(events, metadata=dict(trace_metadata or {}))
+        recorder.start()
+        try:
+            output = await self.arun(user_input, **arun_kwargs)
+        except Exception as exc:
+            self.last_trace = recorder.finish(input_text=current_request, error=exc)
+            raise
+        self.last_trace = recorder.finish(input_text=current_request, output=output)
+        return self.last_trace
+
+    def _trace_input_text(self, user_input: Union[str, Message]) -> str:
+        if isinstance(user_input, Message):
+            if user_input.role != "user":
+                raise InvalidAgentInputError(
+                    f"Expected a user Message at the agent entry point, got role={user_input.role!r}."
+                )
+            return user_input.content
+        return str(user_input)
 
     def save_state(
         self,
@@ -79,7 +121,7 @@ class BaseAgent(ABC):
         get_history = getattr(memory, "get_history", None)
         if callable(get_history):
             return len(get_history())
-        raise AttributeError("agent.memory does not expose history for checkpointing.")
+        raise ConfigurationError("agent.memory does not expose history for checkpointing.")
 
     def _truncate_history_to(self, history_length: int) -> None:
         if history_length < 0:
@@ -92,7 +134,7 @@ class BaseAgent(ABC):
             if callable(checker):
                 checker()
             return
-        raise AttributeError("agent.memory does not expose a mutable history list.")
+        raise ConfigurationError("agent.memory does not expose a mutable history list.")
 
     @abstractmethod
     async def arun(self, user_input: Union[str, Message]) -> str:

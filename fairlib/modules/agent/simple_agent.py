@@ -52,7 +52,6 @@ from fairlib.core.events import (
     Verdict,
 )
 from fairlib.core.interfaces.event_bus import AbstractEventBus
-from fairlib.core.trace import AgentRunTrace, TraceRecorder
 from fairlib.core.interfaces.executor import AbstractToolExecutor
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractMemory
@@ -132,42 +131,6 @@ class SimpleAgent(BaseAgent):
         self.repeat_signature_threshold = repeat_signature_threshold
         self.consecutive_error_threshold = consecutive_error_threshold
         self._checkpoints = []
-        self.last_trace: Optional[AgentRunTrace] = None
-
-
-    async def arun_with_trace(
-        self,
-        user_input: Union[str, Message],
-        *,
-        validator: Optional[Validator] = None,
-        max_retries: int = 2,
-        similarity_threshold: float = 0.95,
-        trace_metadata: Optional[dict] = None,
-    ) -> AgentRunTrace:
-        """Run the agent and return a structured trace for the run.
-
-        The trace recorder subscribes to this agent's existing event bus, so it
-        observes the same append-only event stream external telemetry consumers
-        already receive. ``arun`` behavior is unchanged. On failure, the trace
-        is stored on ``last_trace`` and the original typed exception is
-        re-raised so callers do not lose the framework's error semantics.
-        """
-
-        _user_msg, current_request = self._normalize_user_input(user_input)
-        recorder = TraceRecorder(self.events, metadata=trace_metadata)
-        recorder.start()
-        try:
-            output = await self.arun(
-                user_input,
-                validator=validator,
-                max_retries=max_retries,
-                similarity_threshold=similarity_threshold,
-            )
-        except Exception as exc:
-            self.last_trace = recorder.finish(input_text=current_request, error=exc)
-            raise
-        self.last_trace = recorder.finish(input_text=current_request, output=output)
-        return self.last_trace
 
     def _normalize_user_input(
         self, user_input: Union[str, Message]

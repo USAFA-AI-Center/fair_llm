@@ -85,8 +85,8 @@ _LAZY_LOAD_MAP = {
     "AgentCheckpoint": "fairlib.core.checkpoint",
     "AgentRunTrace": "fairlib.core.trace",
     "JsonSessionStore": "fairlib.core.session",
-    "ResponsePool": "fairlib.core.response_pool",
-    "ResponsePoolState": "fairlib.core.response_pool",
+    "ResponsePool": "fairlib.utils.response_pool",
+    "ResponsePoolState": "fairlib.utils.response_pool",
     "SessionRecord": "fairlib.core.session",
     "SessionRegistry": "fairlib.core.session",
     "SessionStatus": "fairlib.core.session",
@@ -366,7 +366,7 @@ if TYPE_CHECKING:
     # Core Data Types
     from fairlib.core.types import Document, FinalGrade, GradingCriterion
     from fairlib.core.checkpoint import AgentCheckpoint
-    from fairlib.core.response_pool import ResponsePool, ResponsePoolState
+    from fairlib.utils.response_pool import ResponsePool, ResponsePoolState
     from fairlib.core.session import JsonSessionStore, SessionRecord, SessionRegistry, SessionStatus
     from fairlib.core.trace import AgentRunTrace, TraceEventRecord, TraceRecorder, TraceStepRecord
     

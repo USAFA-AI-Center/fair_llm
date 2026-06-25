@@ -15,6 +15,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Iterable, Mapping, MutableMapping, Optional
 
+from fairlib.core.base_agent import BaseAgent
 from fairlib.core.checkpoint import AgentCheckpoint
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.message import Message
@@ -157,7 +158,7 @@ class JsonSessionStore:
     def save_agent(
         self,
         session_id: str,
-        agent: object,
+        agent: BaseAgent,
         *,
         metadata: Optional[Mapping[str, Any]] = None,
         status: SessionStatus = SessionStatus.IDLE,
@@ -166,7 +167,7 @@ class JsonSessionStore:
         checkpoints = tuple(getattr(agent, "_checkpoints", ()))
         return self.save(session_id, history, checkpoints=checkpoints, metadata=metadata, status=status)
 
-    def restore_agent(self, session_id: str, agent: object) -> SessionRecord:
+    def restore_agent(self, session_id: str, agent: BaseAgent) -> SessionRecord:
         record = self.load(session_id)
         _replace_agent_history(agent, list(record.messages))
         if hasattr(agent, "_checkpoints"):
@@ -219,10 +220,10 @@ class SessionRegistry:
 
     def __init__(self, store: Optional[JsonSessionStore] = None) -> None:
         self.store = store
-        self._agents: MutableMapping[str, object] = {}
+        self._agents: MutableMapping[str, BaseAgent] = {}
         self._lock = threading.Lock()
 
-    def register(self, session_id: str, agent: object, *, recover: bool = False) -> object:
+    def register(self, session_id: str, agent: BaseAgent, *, recover: bool = False) -> BaseAgent:
         with self._lock:
             self._agents[session_id] = agent
             if recover and self.store is not None and self.store.exists(session_id):
@@ -231,7 +232,7 @@ class SessionRegistry:
                 self.store.save_agent(session_id, agent, status=SessionStatus.RUNNING)
         return agent
 
-    def get(self, session_id: str) -> object | None:
+    def get(self, session_id: str) -> BaseAgent | None:
         with self._lock:
             return self._agents.get(session_id)
 
@@ -249,14 +250,14 @@ class SessionRegistry:
         status: SessionStatus = SessionStatus.RUNNING,
     ) -> SessionRecord:
         if self.store is None:
-            raise RuntimeError("SessionRegistry.persist requires a JsonSessionStore.")
+            raise ConfigurationError("SessionRegistry.persist requires a JsonSessionStore.")
         with self._lock:
             agent = self._agents[session_id]
             return self.store.save_agent(session_id, agent, metadata=metadata, status=status)
 
-    def recover(self, session_id: str, agent: object) -> SessionRecord:
+    def recover(self, session_id: str, agent: BaseAgent) -> SessionRecord:
         if self.store is None:
-            raise RuntimeError("SessionRegistry.recover requires a JsonSessionStore.")
+            raise ConfigurationError("SessionRegistry.recover requires a JsonSessionStore.")
         with self._lock:
             self._agents[session_id] = agent
             return self.store.restore_agent(session_id, agent)
@@ -266,7 +267,7 @@ class SessionRegistry:
             return sorted(self._agents)
 
 
-def _read_agent_history(agent: object) -> list[Message]:
+def _read_agent_history(agent: BaseAgent) -> list[Message]:
     memory = getattr(agent, "memory", None)
     if memory is None:
         return []
@@ -279,14 +280,14 @@ def _read_agent_history(agent: object) -> list[Message]:
     return []
 
 
-def _replace_agent_history(agent: object, messages: list[Message]) -> None:
+def _replace_agent_history(agent: BaseAgent, messages: list[Message]) -> None:
     memory = getattr(agent, "memory", None)
     if memory is None:
-        raise AttributeError("agent has no memory attribute to restore.")
+        raise ConfigurationError("agent has no memory attribute to restore.")
     if hasattr(memory, "history"):
         memory.history = list(messages)
         return
-    raise AttributeError("agent.memory does not expose a mutable history list.")
+    raise ConfigurationError("agent.memory does not expose a mutable history list.")
 
 
 __all__ = [
