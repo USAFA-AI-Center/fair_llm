@@ -18,6 +18,11 @@ from typing import Any, Iterable, Mapping, MutableMapping, Optional
 from fairlib.core.base_agent import BaseAgent
 from fairlib.core.checkpoint import AgentCheckpoint
 from fairlib.core.errors import ConfigurationError
+from fairlib.core.interfaces.session import (
+    AbstractSessionRecord,
+    AbstractSessionRegistry,
+    AbstractSessionStore,
+)
 from fairlib.core.message import Message
 
 SESSION_RECORD_VERSION = 2
@@ -38,7 +43,7 @@ def _utc_now() -> str:
 
 
 @dataclass(frozen=True)
-class SessionRecord:
+class SessionRecord(AbstractSessionRecord):
     """Versioned on-disk session payload."""
 
     session_id: str
@@ -93,7 +98,7 @@ class SessionRecord:
         )
 
 
-class JsonSessionStore:
+class JsonSessionStore(AbstractSessionStore):
     """Small file-backed session store using one JSON file per session."""
 
     def __init__(self, directory: str | Path) -> None:
@@ -215,10 +220,10 @@ class JsonSessionStore:
         return recovered
 
 
-class SessionRegistry:
+class SessionRegistry(AbstractSessionRegistry):
     """Instance-scoped registry of active agents by session id."""
 
-    def __init__(self, store: Optional[JsonSessionStore] = None) -> None:
+    def __init__(self, store: Optional[AbstractSessionStore] = None) -> None:
         self.store = store
         self._agents: MutableMapping[str, BaseAgent] = {}
         self._lock = threading.Lock()
@@ -250,14 +255,14 @@ class SessionRegistry:
         status: SessionStatus = SessionStatus.RUNNING,
     ) -> SessionRecord:
         if self.store is None:
-            raise ConfigurationError("SessionRegistry.persist requires a JsonSessionStore.")
+            raise ConfigurationError("SessionRegistry.persist requires a session store.")
         with self._lock:
             agent = self._agents[session_id]
             return self.store.save_agent(session_id, agent, metadata=metadata, status=status)
 
     def recover(self, session_id: str, agent: BaseAgent) -> SessionRecord:
         if self.store is None:
-            raise ConfigurationError("SessionRegistry.recover requires a JsonSessionStore.")
+            raise ConfigurationError("SessionRegistry.recover requires a session store.")
         with self._lock:
             self._agents[session_id] = agent
             return self.store.restore_agent(session_id, agent)

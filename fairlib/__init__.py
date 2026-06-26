@@ -116,6 +116,15 @@ _LAZY_LOAD_MAP = {
     "AbstractEmbedder": "fairlib.core.interfaces.embedder",
     "AbstractPerception": "fairlib.core.interfaces.perception",
     "AbstractSecurityManager": "fairlib.core.interfaces.security",
+    "AbstractCheckpoint": "fairlib.core.interfaces.checkpoint",
+    "AbstractSessionRecord": "fairlib.core.interfaces.session",
+    "AbstractSessionRegistry": "fairlib.core.interfaces.session",
+    "AbstractSessionStore": "fairlib.core.interfaces.session",
+    "AbstractAgentRunTrace": "fairlib.core.interfaces.trace",
+    "AbstractTraceEventRecord": "fairlib.core.interfaces.trace",
+    "AbstractTraceRecorder": "fairlib.core.interfaces.trace",
+    "AbstractTraceStepRecord": "fairlib.core.interfaces.trace",
+    "AbstractResponsePool": "fairlib.core.interfaces.response_pool",
 
     # Agent Primitives & Orchestrators
     "BaseAgent": "fairlib.core.base_agent",
@@ -273,6 +282,15 @@ __all__ = [
     "AbstractEmbedder",
     "AbstractPerception",
     "AbstractSecurityManager",
+    "AbstractCheckpoint",
+    "AbstractSessionRecord",
+    "AbstractSessionRegistry",
+    "AbstractSessionStore",
+    "AbstractAgentRunTrace",
+    "AbstractTraceEventRecord",
+    "AbstractTraceRecorder",
+    "AbstractTraceStepRecord",
+    "AbstractResponsePool",
 
     # Agent Primitives & Orchestrators
     "BaseAgent",
@@ -388,6 +406,19 @@ if TYPE_CHECKING:
     from fairlib.core.interfaces.embedder import AbstractEmbedder
     from fairlib.core.interfaces.perception import AbstractPerception
     from fairlib.core.interfaces.security import AbstractSecurityManager
+    from fairlib.core.interfaces.checkpoint import AbstractCheckpoint
+    from fairlib.core.interfaces.session import (
+        AbstractSessionRecord,
+        AbstractSessionRegistry,
+        AbstractSessionStore,
+    )
+    from fairlib.core.interfaces.trace import (
+        AbstractAgentRunTrace,
+        AbstractTraceEventRecord,
+        AbstractTraceRecorder,
+        AbstractTraceStepRecord,
+    )
+    from fairlib.core.interfaces.response_pool import AbstractResponsePool
     
     # Agent Primitives & Orchestrators
     from fairlib.core.base_agent import BaseAgent

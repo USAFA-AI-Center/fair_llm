@@ -16,6 +16,7 @@ from typing import Any, Mapping
 from uuid import uuid4
 
 from fairlib.core.errors import ConfigurationError
+from fairlib.core.interfaces.checkpoint import AbstractCheckpoint
 
 CHECKPOINT_VERSION = 1
 
@@ -25,7 +26,7 @@ def _utc_now() -> str:
 
 
 @dataclass(frozen=True)
-class AgentCheckpoint:
+class AgentCheckpoint(AbstractCheckpoint):
     """Versioned, JSON-serializable checkpoint for an agent instance."""
 
     history_length: int

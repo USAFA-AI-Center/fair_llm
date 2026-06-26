@@ -21,6 +21,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - RAG improvements (#63): pluggable chunking strategies (`FixedSizeChunker`, `SentenceChunker`,
   `SemanticChunker`), metadata filtering through retrievers/vector stores, and incremental FAISS
   indexing with `mapping.json` persistence.
+- Swappable interfaces for wave-1 platform types: `AbstractSessionStore`, `AbstractSessionRegistry`,
+  `AbstractSessionRecord`, `AbstractCheckpoint`, `AbstractResponsePool`, `AbstractTraceRecorder`,
+  `AbstractAgentRunTrace`, `AbstractTraceEventRecord`, and `AbstractTraceStepRecord`.
 
 ## [0.3.6] - 2026-06-22
 

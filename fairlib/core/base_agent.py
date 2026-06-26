@@ -10,8 +10,10 @@ from typing import Any, Mapping, Optional, Union
 
 from fairlib.core.checkpoint import AgentCheckpoint
 from fairlib.core.errors import ConfigurationError, InvalidAgentInputError
+from fairlib.core.interfaces.checkpoint import AbstractCheckpoint
+from fairlib.core.interfaces.trace import AbstractAgentRunTrace
 from fairlib.core.message import Message
-from fairlib.core.trace import AgentRunTrace, TraceRecorder
+from fairlib.core.trace import TraceRecorder
 
 
 class BaseAgent(ABC):
@@ -32,7 +34,7 @@ class BaseAgent(ABC):
     # multi-agent systems to help a manager agent understand the capabilities
     # of its workers. It's good practice to set this on concrete agent instances.
     role_description: str = "An AI agent."
-    last_trace: Optional[AgentRunTrace] = None
+    last_trace: Optional[AbstractAgentRunTrace] = None
 
     async def arun_with_trace(
         self,
@@ -40,7 +42,7 @@ class BaseAgent(ABC):
         *,
         trace_metadata: Optional[Mapping[str, Any]] = None,
         **arun_kwargs: Any,
-    ) -> AgentRunTrace:
+    ) -> AbstractAgentRunTrace:
         """Run the agent and return a structured trace for the run.
 
         Any concrete agent that exposes an :class:`~fairlib.core.interfaces.event_bus.AbstractEventBus`
@@ -80,7 +82,7 @@ class BaseAgent(ABC):
         path: str | Path | None = None,
         *,
         metadata: Mapping[str, Any] | None = None,
-    ) -> AgentCheckpoint:
+    ) -> AbstractCheckpoint:
         """Create a lightweight checkpoint anchored to the memory position.
 
         The checkpoint stores only the current history length. It does not copy
@@ -101,7 +103,7 @@ class BaseAgent(ABC):
             checkpoint.save(path)
         return checkpoint
 
-    def load_state(self, checkpoint: AgentCheckpoint | Mapping[str, Any] | str | Path) -> AgentCheckpoint:
+    def load_state(self, checkpoint: AbstractCheckpoint | Mapping[str, Any] | str | Path) -> AbstractCheckpoint:
         """Rewind this agent's memory to a saved checkpoint position."""
 
         if isinstance(checkpoint, (str, Path)):

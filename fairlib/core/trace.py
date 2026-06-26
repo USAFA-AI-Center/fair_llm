@@ -20,6 +20,12 @@ from fairlib.core.events import (
     ToolCallPreEvent,
 )
 from fairlib.core.interfaces.event_bus import AbstractEventBus, SubscriptionHandle
+from fairlib.core.interfaces.trace import (
+    AbstractAgentRunTrace,
+    AbstractTraceEventRecord,
+    AbstractTraceRecorder,
+    AbstractTraceStepRecord,
+)
 from fairlib.core.message import Message
 
 
@@ -39,7 +45,7 @@ _TRACE_EVENT_TYPES: tuple[type[FairlibEvent], ...] = (
 
 
 @dataclass(frozen=True)
-class TraceEventRecord:
+class TraceEventRecord(AbstractTraceEventRecord):
     """Append-only record of one event observed during a run."""
 
     sequence: int
@@ -49,7 +55,7 @@ class TraceEventRecord:
 
 
 @dataclass(frozen=True)
-class TraceStepRecord:
+class TraceStepRecord(AbstractTraceStepRecord):
     """Causal view of events grouped by agent step."""
 
     step: int
@@ -57,7 +63,7 @@ class TraceStepRecord:
 
 
 @dataclass(frozen=True)
-class AgentRunTrace:
+class AgentRunTrace(AbstractAgentRunTrace):
     """Structured trace for one agent run."""
 
     run_id: str
@@ -100,7 +106,7 @@ class AgentRunTrace:
         return target
 
 
-class TraceRecorder:
+class TraceRecorder(AbstractTraceRecorder):
     """Subscribe to an event bus and build an append-only run trace."""
 
     def __init__(self, bus: AbstractEventBus, *, run_id: Optional[str] = None, metadata: Optional[dict[str, Any]] = None) -> None:
@@ -113,11 +119,8 @@ class TraceRecorder:
         self._closed = False
 
     def __enter__(self) -> "TraceRecorder":
-        self.start()
+        super().__enter__()
         return self
-
-    def __exit__(self, exc_type, exc, tb) -> None:
-        self.stop()
 
     def start(self) -> None:
         if self._handles:
@@ -149,7 +152,7 @@ class TraceRecorder:
         input_text: str,
         output: Optional[str] = None,
         error: Optional[BaseException] = None,
-    ) -> AgentRunTrace:
+    ) -> AbstractAgentRunTrace:
         self.stop()
         status = "error" if error is not None else "ok"
         return AgentRunTrace(

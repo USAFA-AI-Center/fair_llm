@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from typing import Iterable, Iterator, Mapping, Sequence
 
 from fairlib.core.errors import ConfigurationError
+from fairlib.core.interfaces.response_pool import AbstractResponsePool
 
 
 @dataclass(frozen=True)
@@ -21,7 +22,7 @@ class ResponsePoolState:
     index: int
 
 
-class ResponsePool:
+class ResponsePool(AbstractResponsePool):
     """Cycle deterministically through a non-empty set of templates.
 
     Args:
