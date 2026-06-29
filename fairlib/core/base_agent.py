@@ -5,9 +5,15 @@ implementations must follow.
 """
 
 from abc import ABC, abstractmethod
-from typing import Union
+from pathlib import Path
+from typing import Any, Mapping, Optional, Union
 
+from fairlib.core.checkpoint import AgentCheckpoint
+from fairlib.core.errors import ConfigurationError, InvalidAgentInputError
+from fairlib.core.interfaces.checkpoint import AbstractCheckpoint
+from fairlib.core.interfaces.trace import AbstractAgentRunTrace
 from fairlib.core.message import Message
+from fairlib.core.trace import TraceRecorder
 
 
 class BaseAgent(ABC):
@@ -28,6 +34,109 @@ class BaseAgent(ABC):
     # multi-agent systems to help a manager agent understand the capabilities
     # of its workers. It's good practice to set this on concrete agent instances.
     role_description: str = "An AI agent."
+    last_trace: Optional[AbstractAgentRunTrace] = None
+
+    async def arun_with_trace(
+        self,
+        user_input: Union[str, Message],
+        *,
+        trace_metadata: Optional[Mapping[str, Any]] = None,
+        **arun_kwargs: Any,
+    ) -> AbstractAgentRunTrace:
+        """Run the agent and return a structured trace for the run.
+
+        Any concrete agent that exposes an :class:`~fairlib.core.interfaces.event_bus.AbstractEventBus`
+        at ``self.events`` can use this entry point. The trace recorder subscribes to
+        that bus for the duration of the call. ``arun`` behavior is unchanged. On
+        failure, the trace is stored on ``last_trace`` and the original typed
+        exception is re-raised.
+        """
+
+        events = getattr(self, "events", None)
+        if events is None:
+            raise ConfigurationError(
+                "arun_with_trace requires the agent to expose an event bus at self.events."
+            )
+        current_request = self._trace_input_text(user_input)
+        recorder = TraceRecorder(events, metadata=dict(trace_metadata or {}))
+        recorder.start()
+        try:
+            output = await self.arun(user_input, **arun_kwargs)
+        except Exception as exc:
+            self.last_trace = recorder.finish(input_text=current_request, error=exc)
+            raise
+        self.last_trace = recorder.finish(input_text=current_request, output=output)
+        return self.last_trace
+
+    def _trace_input_text(self, user_input: Union[str, Message]) -> str:
+        if isinstance(user_input, Message):
+            if user_input.role != "user":
+                raise InvalidAgentInputError(
+                    f"Expected a user Message at the agent entry point, got role={user_input.role!r}."
+                )
+            return user_input.content
+        return str(user_input)
+
+    def save_state(
+        self,
+        path: str | Path | None = None,
+        *,
+        metadata: Mapping[str, Any] | None = None,
+    ) -> AbstractCheckpoint:
+        """Create a lightweight checkpoint anchored to the memory position.
+
+        The checkpoint stores only the current history length. It does not copy
+        messages. Calling :meth:`load_state` later rewinds by truncating the
+        agent's instance-scoped memory list back to that position.
+        """
+
+        checkpoint = AgentCheckpoint(
+            history_length=self._checkpoint_history_length(),
+            metadata=dict(metadata or {}),
+        )
+        checkpoints = getattr(self, "_checkpoints", None)
+        if checkpoints is None:
+            setattr(self, "_checkpoints", [checkpoint])
+        else:
+            checkpoints.append(checkpoint)
+        if path is not None:
+            checkpoint.save(path)
+        return checkpoint
+
+    def load_state(self, checkpoint: AbstractCheckpoint | Mapping[str, Any] | str | Path) -> AbstractCheckpoint:
+        """Rewind this agent's memory to a saved checkpoint position."""
+
+        if isinstance(checkpoint, (str, Path)):
+            loaded = AgentCheckpoint.load(checkpoint)
+        elif isinstance(checkpoint, AgentCheckpoint):
+            loaded = checkpoint
+        else:
+            loaded = AgentCheckpoint.from_dict(checkpoint)
+        self._truncate_history_to(loaded.history_length)
+        return loaded
+
+    def _checkpoint_history_length(self) -> int:
+        memory = getattr(self, "memory", None)
+        history = getattr(memory, "history", None)
+        if isinstance(history, list):
+            return len(history)
+        get_history = getattr(memory, "get_history", None)
+        if callable(get_history):
+            return len(get_history())
+        raise ConfigurationError("agent.memory does not expose history for checkpointing.")
+
+    def _truncate_history_to(self, history_length: int) -> None:
+        if history_length < 0:
+            raise InvalidAgentInputError("checkpoint history_length must be non-negative.")
+        memory = getattr(self, "memory", None)
+        history = getattr(memory, "history", None)
+        if isinstance(history, list):
+            del history[history_length:]
+            checker = getattr(memory, "_check_pinning_threshold", None)
+            if callable(checker):
+                checker()
+            return
+        raise ConfigurationError("agent.memory does not expose a mutable history list.")
 
     @abstractmethod
     async def arun(self, user_input: Union[str, Message]) -> str:

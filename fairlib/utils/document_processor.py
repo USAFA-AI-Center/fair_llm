@@ -5,7 +5,6 @@ Document Processor
 import os
 import io
 import zipfile
-import re
 from typing import List, Dict, Any, Optional, Callable
 from PIL import Image
 import traceback
@@ -28,6 +27,7 @@ import pandas as pd
 
 from fairlib.core.errors import DocumentProcessingError
 from fairlib.core.types import Document
+from fairlib.utils.chunking import ChunkingStrategy, resolve_chunking_strategy
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +52,21 @@ class DocumentProcessor:
             config: Optional configuration dictionary
         """
         self.config = config or {}
+
+        # Safe defaults keep the processor usable in tests and lightweight
+        # deployments where the global FAIR settings object is unavailable.
+        self.files_directory = self.config.get("files_directory", "./files")
+        self.supported_extensions = self.config.get(
+            "supported_extensions",
+            {".pdf", ".docx", ".pptx", ".xlsx", ".txt", ".csv", ".sql"},
+        )
+        self.max_chunk_chars = self.config.get("max_chunk_chars", 1000)
+        self.enable_ocr = self.config.get("enable_ocr", False) and PDF_LIBS_AVAILABLE
+        self.ocr_dpi = self.config.get("ocr_dpi", 200)
+        self.ocr_grayscale = self.config.get("ocr_grayscale", True)
+        self.chunking_strategy: ChunkingStrategy = resolve_chunking_strategy(
+            self.config.get("chunking_strategy", self.config.get("chunking", "semantic"))
+        )
         
         # Load configuration from settings if available
         if CONFIG_AVAILABLE and hasattr(settings, 'rag_system'):
@@ -69,6 +84,9 @@ class DocumentProcessor:
             self.max_chunk_chars = self.config.get(
                 "max_chunk_chars",
                 rag_config.document_processing.max_chunk_chars
+            )
+            self.chunking_strategy = resolve_chunking_strategy(
+                self.config.get("chunking_strategy", self.config.get("chunking", "semantic"))
             )
             
             # OCR configuration
@@ -399,71 +417,33 @@ class DocumentProcessor:
         
         return segments
     
-    def split_text_semantic(self, text: str, max_chars: Optional[int] = None) -> List[str]:
-        """
-        Split text into semantic chunks
-        
-        Args:
-            text: Text to split
-            max_chars: Maximum characters per chunk (uses config default if None)
-            
-        Returns:
-            List of text chunks
-        """
+    def split_text(
+        self,
+        text: str,
+        max_chars: Optional[int] = None,
+        *,
+        strategy: Optional[str | ChunkingStrategy] = None,
+    ) -> List[str]:
+        """Split text with a named or custom chunking strategy."""
+
         max_chars = max_chars or self.max_chunk_chars
-        logger.debug(f"Splitting text (length {len(text)}) semantically, max_chars {max_chars}")
-        
-        def _split_by_delimiters(text_block, delimiters_regex):
-            parts = re.split(delimiters_regex, text_block)
-            result = []
-            for i in range(0, len(parts), 2):
-                part_text = parts[i]
-                delimiter = parts[i+1] if (i+1 < len(parts) and parts[i+1]) else ''
-                if part_text or delimiter:
-                    result.append(part_text + delimiter)
-            return [p.strip() for p in result if p.strip()]
-        
-        # Split into initial chunks (paragraphs and sentences)
-        initial_chunks = []
-        paragraphs = re.split(r'\n\s*\n+', text.strip())
-        
-        for para in paragraphs:
-            if not para.strip():
-                continue
-            sentences = _split_by_delimiters(para, r'([.!?])\s+')
-            initial_chunks.extend(sentences)
-        
-        # Combine into final chunks respecting max_chars
-        final_chunks = []
-        current_chunk = ""
-        
-        for chunk_part in initial_chunks:
-            if not chunk_part:
-                continue
-            
-            if len(current_chunk) + len(chunk_part) + 1 <= max_chars:
-                current_chunk = chunk_part if not current_chunk else current_chunk + " " + chunk_part
-            else:
-                if current_chunk:
-                    final_chunks.append(current_chunk.strip())
-                
-                if len(chunk_part) > max_chars:
-                    logger.debug(f"Hard splitting oversized chunk (len {len(chunk_part)})")
-                    for i in range(0, len(chunk_part), max_chars):
-                        final_chunks.append(chunk_part[i:i+max_chars].strip())
-                    current_chunk = ""
-                else:
-                    current_chunk = chunk_part
-        
-        if current_chunk:
-            final_chunks.append(current_chunk.strip())
-        
-        result = [c for c in final_chunks if c]
+        chunker = resolve_chunking_strategy(strategy) if strategy is not None else self.chunking_strategy
+        logger.debug(
+            "Splitting text (length %d) with strategy=%s, max_chars=%d",
+            len(text),
+            getattr(chunker, "name", type(chunker).__name__),
+            max_chars,
+        )
+        result = chunker.split_text(text, max_chars=max_chars)
         self.stats["total_chunks"] += len(result)
-        logger.debug(f"Text split into {len(result)} chunks")
-        
+        logger.debug("Text split into %d chunks", len(result))
         return result
-    
+
+    def split_text_semantic(self, text: str, max_chars: Optional[int] = None) -> List[str]:
+        """Backward-compatible alias for semantic chunking."""
+
+        return self.split_text(text, max_chars=max_chars, strategy="semantic")
+
     def load_documents_from_folder(
         self,
         folder_path: Optional[str] = None,
@@ -528,7 +508,7 @@ class DocumentProcessor:
             if not txt:
                 continue
 
-            seg_chunks = self.split_text_semantic(txt)
+            seg_chunks = self.split_text(txt)
             for chunk_idx, chunk in enumerate(seg_chunks):
                 # Build source identifier and metadata
                 meta = dict(seg.get("metadata", {}))  # copy

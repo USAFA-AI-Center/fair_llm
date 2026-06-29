@@ -53,9 +53,22 @@ class LongTermMemory(AbstractMemory):
             content = [content]
         self.vector_store.add_documents([Document(page_content=c, metadata=metadata or {}) for c in content])
 
-    def retrieve_relevant_chunks(self, query: str, top_k: int = 5) -> List[str]:
-        """Retrieves the most relevant document chunks for a given query, as plain text."""
-        hits = self.vector_store.similarity_search(query, k=top_k)
+    def retrieve_relevant_chunks(
+        self,
+        query: str,
+        top_k: int = 5,
+        *,
+        metadata_filter: Optional[Dict[str, Any]] = None,
+    ) -> List[str]:
+        """Retrieves the most relevant document chunks for a query, as plain text."""
+        if metadata_filter is None:
+            hits = self.vector_store.similarity_search(query, k=top_k)
+        else:
+            hits = self.vector_store.similarity_search(
+                query,
+                k=top_k,
+                metadata_filter=metadata_filter,
+            )
         return [doc.page_content for doc in hits]
 
     # These methods are part of the AbstractMemory interface but are less relevant

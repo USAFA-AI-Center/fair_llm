@@ -46,7 +46,12 @@ def test_WorkingMemory():
 class MockVectorStore(AbstractVectorStore):
     def __init__(self):
         self.documents = []
-    def similarity_search(self, query, k=5):
+    def similarity_search(self, query, k=5, *, metadata_filter=None, **kwargs):
+        if metadata_filter:
+            return [
+                doc for doc in self.documents
+                if all(doc.metadata.get(key) == value for key, value in metadata_filter.items())
+            ][0:k]
         return self.documents[0:k]
     def add_documents(self, documents):
         self.documents.extend(documents)

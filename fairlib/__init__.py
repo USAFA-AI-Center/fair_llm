@@ -88,6 +88,17 @@ _LAZY_LOAD_MAP = {
     # Core Data Types (less common or more specialized)
     "FinalGrade": "fairlib.core.types",
     "GradingCriterion": "fairlib.core.types",
+    "AgentCheckpoint": "fairlib.core.checkpoint",
+    "AgentRunTrace": "fairlib.core.trace",
+    "JsonSessionStore": "fairlib.core.session",
+    "ResponsePool": "fairlib.utils.response_pool",
+    "ResponsePoolState": "fairlib.utils.response_pool",
+    "SessionRecord": "fairlib.core.session",
+    "SessionRegistry": "fairlib.core.session",
+    "SessionStatus": "fairlib.core.session",
+    "TraceEventRecord": "fairlib.core.trace",
+    "TraceRecorder": "fairlib.core.trace",
+    "TraceStepRecord": "fairlib.core.trace",
 
     # Prompt Engineering Infrastructure
     "PromptBuilder": "fairlib.core.prompts",
@@ -111,6 +122,15 @@ _LAZY_LOAD_MAP = {
     "AbstractEmbedder": "fairlib.core.interfaces.embedder",
     "AbstractPerception": "fairlib.core.interfaces.perception",
     "AbstractSecurityManager": "fairlib.core.interfaces.security",
+    "AbstractCheckpoint": "fairlib.core.interfaces.checkpoint",
+    "AbstractSessionRecord": "fairlib.core.interfaces.session",
+    "AbstractSessionRegistry": "fairlib.core.interfaces.session",
+    "AbstractSessionStore": "fairlib.core.interfaces.session",
+    "AbstractAgentRunTrace": "fairlib.core.interfaces.trace",
+    "AbstractTraceEventRecord": "fairlib.core.interfaces.trace",
+    "AbstractTraceRecorder": "fairlib.core.interfaces.trace",
+    "AbstractTraceStepRecord": "fairlib.core.interfaces.trace",
+    "AbstractResponsePool": "fairlib.core.interfaces.response_pool",
 
     # Agent Primitives & Orchestrators
     "BaseAgent": "fairlib.core.base_agent",
@@ -132,6 +152,10 @@ _LAZY_LOAD_MAP = {
     "SentenceTransformerEmbedder": "fairlib.modules.memory.embedder",
     "DummyEmbedder": "fairlib.modules.memory.embedder",
     "SimpleRetriever": "fairlib.modules.memory.retriever",
+    "HybridRetrievalResult": "fairlib.modules.memory.retriever",
+    "FixedSizeChunker": "fairlib.utils.chunking",
+    "SemanticChunker": "fairlib.utils.chunking",
+    "SentenceChunker": "fairlib.utils.chunking",
 
     # Model Adapters (MAL)
     "OpenAIAdapter": "fairlib.modules.mal.openai_adapter",
@@ -236,6 +260,17 @@ __all__ = [
     # Core Data Types
     "FinalGrade",
     "GradingCriterion",
+    "AgentCheckpoint",
+    "AgentRunTrace",
+    "JsonSessionStore",
+    "ResponsePool",
+    "ResponsePoolState",
+    "SessionRecord",
+    "SessionRegistry",
+    "SessionStatus",
+    "TraceEventRecord",
+    "TraceRecorder",
+    "TraceStepRecord",
 
     # Prompt Engineering Infrastructure
     "PromptBuilder",
@@ -259,6 +294,15 @@ __all__ = [
     "AbstractEmbedder",
     "AbstractPerception",
     "AbstractSecurityManager",
+    "AbstractCheckpoint",
+    "AbstractSessionRecord",
+    "AbstractSessionRegistry",
+    "AbstractSessionStore",
+    "AbstractAgentRunTrace",
+    "AbstractTraceEventRecord",
+    "AbstractTraceRecorder",
+    "AbstractTraceStepRecord",
+    "AbstractResponsePool",
 
     # Agent Primitives & Orchestrators
     "BaseAgent",
@@ -280,6 +324,10 @@ __all__ = [
     "SentenceTransformerEmbedder",
     "DummyEmbedder",
     "SimpleRetriever",
+    "HybridRetrievalResult",
+    "FixedSizeChunker",
+    "SemanticChunker",
+    "SentenceChunker",
 
     # Model Adapters (MAL)
     "OpenAIAdapter",
@@ -347,6 +395,10 @@ if TYPE_CHECKING:
 
     # Core Data Types
     from fairlib.core.types import Document, FinalGrade, GradingCriterion
+    from fairlib.core.checkpoint import AgentCheckpoint
+    from fairlib.utils.response_pool import ResponsePool, ResponsePoolState
+    from fairlib.core.session import JsonSessionStore, SessionRecord, SessionRegistry, SessionStatus
+    from fairlib.core.trace import AgentRunTrace, TraceEventRecord, TraceRecorder, TraceStepRecord
     
     # Prompt Engineering
     from fairlib.core.prompts import (
@@ -366,6 +418,19 @@ if TYPE_CHECKING:
     from fairlib.core.interfaces.embedder import AbstractEmbedder
     from fairlib.core.interfaces.perception import AbstractPerception
     from fairlib.core.interfaces.security import AbstractSecurityManager
+    from fairlib.core.interfaces.checkpoint import AbstractCheckpoint
+    from fairlib.core.interfaces.session import (
+        AbstractSessionRecord,
+        AbstractSessionRegistry,
+        AbstractSessionStore,
+    )
+    from fairlib.core.interfaces.trace import (
+        AbstractAgentRunTrace,
+        AbstractTraceEventRecord,
+        AbstractTraceRecorder,
+        AbstractTraceStepRecord,
+    )
+    from fairlib.core.interfaces.response_pool import AbstractResponsePool
     
     # Agent Primitives & Orchestrators
     from fairlib.core.base_agent import BaseAgent
@@ -380,7 +445,8 @@ if TYPE_CHECKING:
     from fairlib.modules.memory.base import LongTermMemory, WorkingMemory
     from fairlib.modules.memory.summarization import SummarizingMemory
     from fairlib.modules.memory.embedder import DummyEmbedder, SentenceTransformerEmbedder
-    from fairlib.modules.memory.retriever import SimpleRetriever
+    from fairlib.modules.memory.retriever import HybridRetrievalResult, SimpleRetriever
+    from fairlib.utils.chunking import FixedSizeChunker, SemanticChunker, SentenceChunker
     from fairlib.modules.memory.vector_chroma import ChromaDBVectorStore
     from fairlib.modules.memory.vector_faiss import FaissVectorStore
     from fairlib.modules.memory.vector_inmemory import InMemoryVectorStore

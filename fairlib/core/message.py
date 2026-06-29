@@ -106,10 +106,33 @@ class Message:
 
         This is a crucial utility method used by prompt builders and other
         components that need a plain Python dictionary representation of the
-        message, for example, to format it into a prompt string.
+        message, for example, to format it into a prompt string. It is also the
+        stable JSON shape used by session-store crash recovery.
         """
         # asdict recursively converts dataclass instances to dicts.
         return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "Message":
+        """Rehydrate a Message from :meth:`to_dict` output.
+
+        Unknown keys are ignored for forward compatibility with older session
+        files and provider-specific payloads. Missing optional keys get the
+        dataclass defaults.
+        """
+        known = {
+            "role",
+            "content",
+            "tool_calls",
+            "name",
+            "tool_call_id",
+            "metadata",
+            "importance",
+        }
+        payload = {k: v for k, v in dict(data).items() if k in known}
+        payload.setdefault("metadata", {})
+        payload.setdefault("importance", "normal")
+        return cls(**payload)
 
 # --- ReAct Loop Data Structures ---
 # The following classes provide a structured way to represent the internal
