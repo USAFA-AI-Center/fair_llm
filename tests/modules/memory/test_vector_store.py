@@ -32,8 +32,8 @@ class _FakeCollection:
             dict(embeddings=embeddings, documents=documents, metadatas=metadatas, ids=ids)
         )
 
-    def query(self, *, query_embeddings, n_results):
-        self.query_calls.append(dict(query_embeddings=query_embeddings, n_results=n_results))
+    def query(self, *, query_embeddings, n_results, where=None):
+        self.query_calls.append(dict(query_embeddings=query_embeddings, n_results=n_results, where=where))
         # Return documents shaped like Chroma's typical structure
         # (list-of-lists, one list per query; we only do single query)
         pool = [f"D{i}" for i in range(10)]
@@ -153,6 +153,21 @@ def test_chromadb_similarity_search_basic(monkeypatch):
     qc = col.query_calls[0]
     assert qc["query_embeddings"] == [[99.0]]  # list-of-one embedding
     assert qc["n_results"] == 4
+    assert qc["where"] is None
+
+
+def test_chromadb_similarity_search_forwards_metadata_filter(monkeypatch):
+    _install_fake_chromadb(monkeypatch)
+
+    embedder = _FakeEmbedder()
+    client = _FakeClient()
+    store = ChromaDBVectorStore(embedder=embedder, client=client, collection_name="filtered")
+
+    out = store.similarity_search("search", k=2, metadata_filter={"topic": "math"})
+
+    assert [d.page_content for d in out] == ["D0", "D1"]
+    col = client.collections["filtered"]
+    assert col.query_calls[0]["where"] == {"topic": "math"}
 
 
 def test_chromadb_similarity_search_empty_query(monkeypatch):
@@ -166,8 +181,8 @@ def test_chromadb_similarity_search_handles_empty_results(monkeypatch):
     _install_fake_chromadb(monkeypatch)
 
     class _EmptyResultCollection(_FakeCollection):
-        def query(self, *, query_embeddings, n_results):
-            self.query_calls.append(dict(query_embeddings=query_embeddings, n_results=n_results))
+        def query(self, *, query_embeddings, n_results, where=None):
+            self.query_calls.append(dict(query_embeddings=query_embeddings, n_results=n_results, where=where))
             return {"documents": []}  # no per-query list
 
     class _ClientWithEmpty(_FakeClient):

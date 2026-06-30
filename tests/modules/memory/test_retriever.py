@@ -78,6 +78,17 @@ async def test_aretrieve_uses_vector_store_async_and_respects_top_k():
 
 
 @pytest.mark.asyncio
+async def test_aretrieve_forwards_metadata_filter():
+    vs = _FakeVectorStore()
+    r = retriever_mod.SimpleRetriever(vs)
+
+    out = await r.aretrieve("q", top_k=2, metadata_filter={"topic": "math"})
+
+    assert out == ["DOC_0", "DOC_1"]
+    assert vs.last_async["kwargs"] == {"metadata_filter": {"topic": "math"}}
+
+
+@pytest.mark.asyncio
 async def test_aretrieve_ignores_extra_kwargs():
     vs = _FakeVectorStore()
     r = retriever_mod.SimpleRetriever(vs)

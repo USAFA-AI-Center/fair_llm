@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 import os
+import json
 import pickle
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Mapping
 import numpy as np
 
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.memory import AbstractVectorStore, AbstractEmbedder
 from fairlib.core.types import Document
+from fairlib.modules.memory.filters import metadata_matches
 
 try:
     import faiss
@@ -51,6 +53,7 @@ class FaissVectorStore(AbstractVectorStore):
 
         self._index_path = os.path.join(self.index_dir, "index.faiss")
         self._mapping_path = os.path.join(self.index_dir, "mapping.pkl")
+        self._mapping_json_path = os.path.join(self.index_dir, "mapping.json")
 
         self.index = None                 # faiss.Index (wrapped in IndexIDMap)
         self.gpu_index = None             # optional GPU mirror
@@ -77,7 +80,15 @@ class FaissVectorStore(AbstractVectorStore):
         self._maybe_refresh_gpu()
         self.persist()
 
-    def similarity_search(self, query: str, k: int = 5) -> List[Document]:
+    def similarity_search(
+        self,
+        query: str,
+        k: int = 5,
+        *,
+        metadata_filter: Optional[Mapping[str, Any]] = None,
+        fetch_k: Optional[int] = None,
+        **kwargs: Any,
+    ) -> List[Document]:
         if not query or self.index is None or self.ntotal == 0:
             return []
 
@@ -86,18 +97,41 @@ class FaissVectorStore(AbstractVectorStore):
             faiss.normalize_L2(q)
 
         search_index = self.gpu_index if (self.faiss_on_gpu and self.gpu_index is not None) else self.index
-        _, I = search_index.search(q, min(k, self.ntotal))
+        if metadata_filter:
+            search_k = min(fetch_k or self.ntotal, self.ntotal)
+        else:
+            search_k = min(fetch_k or k, self.ntotal)
+        _, I = search_index.search(q, search_k)
 
         hits: List[Document] = []
         for idx in I[0]:
             if 0 <= idx < len(self._documents):
-                hits.append(self._documents[idx])
+                doc = self._documents[idx]
+                if metadata_matches(doc.metadata, metadata_filter):
+                    hits.append(doc)
+                    if len(hits) >= k:
+                        break
         return hits
 
-    async def asimilarity_search(self, query: str, k: int = 5) -> List[Document]:
+    async def asimilarity_search(
+        self,
+        query: str,
+        k: int = 5,
+        *,
+        metadata_filter: Optional[Mapping[str, Any]] = None,
+        fetch_k: Optional[int] = None,
+        **kwargs: Any,
+    ) -> List[Document]:
         # Default async behavior is fine, but explicit override is ok too.
         import asyncio
-        return await asyncio.to_thread(self.similarity_search, query, k)
+        return await asyncio.to_thread(
+            self.similarity_search,
+            query,
+            k,
+            metadata_filter=metadata_filter,
+            fetch_k=fetch_k,
+            **kwargs,
+        )
 
     @property
     def ntotal(self) -> int:
@@ -105,15 +139,24 @@ class FaissVectorStore(AbstractVectorStore):
 
     def load(self) -> bool:
         """Load index and mapping from disk. Returns True if successful."""
-        if not (os.path.exists(self._index_path) and os.path.exists(self._mapping_path)):
+        has_json_mapping = os.path.exists(self._mapping_json_path)
+        has_pickle_mapping = os.path.exists(self._mapping_path)
+        if not (os.path.exists(self._index_path) and (has_json_mapping or has_pickle_mapping)):
             return False
 
         cpu_index = faiss.read_index(self._index_path)
         self.index = cpu_index
         self.index_dim = cpu_index.d
 
-        with open(self._mapping_path, "rb") as f:
-            data = pickle.load(f)
+        if has_json_mapping:
+            with open(self._mapping_json_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        else:
+            # Backward-compatible fallback for indexes produced before the
+            # versioned JSON mapping file existed. Only load trusted local
+            # mappings; pickle can execute code during unpickling.
+            with open(self._mapping_path, "rb") as f:
+                data = pickle.load(f)
 
         texts: List[str] = list(data.get("page_contents", []))
         metas: List[Dict[str, Any]] = list(data.get("metadatas", [{} for _ in texts]))
@@ -134,8 +177,13 @@ class FaissVectorStore(AbstractVectorStore):
 
         texts = [d.page_content for d in self._documents]
         metas = [d.metadata for d in self._documents]
+        payload = {"version": 1, "page_contents": texts, "metadatas": metas, "dim": self.index_dim}
+        with open(self._mapping_json_path, "w", encoding="utf-8") as f:
+            json.dump(payload, f, indent=2, sort_keys=True)
+        # Keep the historical filename for existing tests and downstream tools
+        # that still look for mapping.pkl. New code should prefer mapping.json.
         with open(self._mapping_path, "wb") as f:
-            pickle.dump({"page_contents": texts, "metadatas": metas, "dim": self.index_dim}, f)
+            pickle.dump(payload, f)
 
     def clear(self):
         """Clear in-memory index/mappings (does not delete files)."""

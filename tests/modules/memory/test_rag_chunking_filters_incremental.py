@@ -1,0 +1,144 @@
+import importlib
+import os
+import pickle
+import sys
+import types
+
+import numpy as np
+
+from fairlib.core.types import Document
+from fairlib.modules.memory.retriever import SimpleRetriever
+from fairlib.modules.memory.vector_inmemory import InMemoryVectorStore
+from fairlib.utils.chunking import FixedSizeChunker, SemanticChunker, SentenceChunker
+from fairlib.utils.document_processor import DocumentProcessor
+
+import fairlib.modules.memory.vector_faiss as vf_mod
+
+
+class _DummyEmbedder:
+    def __init__(self, dim=3):
+        self.dim = dim
+
+    def _vec_for_text(self, text):
+        v = np.zeros(self.dim, dtype=np.float32)
+        v[0] = float(len(text))
+        v[1] = float(sum(1 for c in text.lower() if c == "z"))
+        v[2] = 1.0
+        return v.tolist()
+
+    def embed_documents(self, texts):
+        return [self._vec_for_text(t) for t in texts]
+
+    def embed_query(self, text):
+        return self._vec_for_text(text)
+
+
+class _FakeIndexFlatIP:
+    def __init__(self, d):
+        self.d = d
+        self._vecs = np.zeros((0, d), dtype=np.float32)
+
+
+class _FakeIndexIDMap:
+    def __init__(self, base):
+        self.base = base
+        self.d = base.d
+        self._ids = np.array([], dtype=np.int64)
+
+    @property
+    def ntotal(self):
+        return int(self._ids.size)
+
+    def add_with_ids(self, embs, ids):
+        self.base._vecs = embs if self.base._vecs.size == 0 else np.vstack([self.base._vecs, embs])
+        self._ids = np.concatenate([self._ids, ids])
+
+    def search(self, q, k):
+        sims = self.base._vecs @ q[0]
+        order = np.argsort(-sims)[:k]
+        return sims[order][None, :], self._ids[order][None, :]
+
+
+def _normalize_l2(arr):
+    norms = np.linalg.norm(arr, axis=1, keepdims=True) + 1e-12
+    arr /= norms
+
+
+def _write_index(index, path):
+    with open(path, "wb") as f:
+        pickle.dump({"d": index.d, "ids": index._ids, "vecs": index.base._vecs}, f)
+
+
+def _read_index(path):
+    with open(path, "rb") as f:
+        payload = pickle.load(f)
+    base = _FakeIndexFlatIP(payload["d"])
+    base._vecs = payload["vecs"]
+    idx = _FakeIndexIDMap(base)
+    idx._ids = payload["ids"]
+    return idx
+
+
+def _install_fake_faiss(monkeypatch):
+    fake = types.SimpleNamespace(
+        IndexFlatIP=_FakeIndexFlatIP,
+        IndexIDMap=_FakeIndexIDMap,
+        normalize_L2=_normalize_l2,
+        write_index=_write_index,
+        read_index=_read_index,
+        omp_set_num_threads=lambda n: None,
+    )
+    sys.modules["faiss"] = fake
+    importlib.reload(vf_mod)
+    monkeypatch.setattr(vf_mod, "_TORCH_AVAILABLE", False, raising=True)
+
+
+def test_document_processor_supports_pluggable_chunkers(tmp_path):
+    text = "Alpha sentence. Beta sentence.\n\nGamma paragraph is here."
+    proc = DocumentProcessor({
+        "files_directory": str(tmp_path / "files"),
+        "supported_extensions": {".txt"},
+        "max_chunk_chars": 20,
+        "chunking_strategy": "sentence",
+    })
+
+    sentence_chunks = proc.split_text(text)
+    fixed_chunks = proc.split_text(text, strategy=FixedSizeChunker(overlap=2), max_chars=10)
+    semantic_chunks = SemanticChunker().split_text(text, max_chars=30)
+
+    assert all(len(chunk) <= 20 for chunk in sentence_chunks)
+    assert all(len(chunk) <= 10 for chunk in fixed_chunks)
+    assert any("Gamma" in chunk for chunk in semantic_chunks)
+    assert SentenceChunker().name == "sentence"
+
+
+def test_retriever_passes_metadata_filters_to_inmemory_store():
+    store = InMemoryVectorStore()
+    store.add_documents([
+        Document("algebra", {"topic": "math"}),
+        Document("poetry", {"topic": "literature"}),
+        Document("geometry", {"topic": "math"}),
+    ])
+    retriever = SimpleRetriever(store)
+
+    hits = retriever.retrieve("anything", top_k=5, metadata_filter={"topic": "math"})
+
+    assert [doc.page_content for doc in hits] == ["algebra", "geometry"]
+
+
+def test_faiss_store_incremental_add_filter_and_json_mapping(tmp_path, monkeypatch):
+    _install_fake_faiss(monkeypatch)
+    store = vf_mod.FaissVectorStore(_DummyEmbedder(), index_dir=str(tmp_path), normalize=False)
+    store.add_documents([Document("alpha", {"topic": "a"})])
+    store.add_documents([Document("zzzzzz", {"topic": "z"})])
+
+    assert store.ntotal == 2
+    assert os.path.exists(tmp_path / "mapping.json")
+
+    hits = store.similarity_search("zz", k=1, metadata_filter={"topic": "z"})
+    assert [doc.page_content for doc in hits] == ["zzzzzz"]
+
+    reloaded = vf_mod.FaissVectorStore(_DummyEmbedder(), index_dir=str(tmp_path), normalize=False)
+    assert reloaded.load() is True
+    assert reloaded.ntotal == 2
+    assert reloaded.similarity_search("zz", k=1, metadata_filter={"topic": "z"})[0].metadata["topic"] == "z"

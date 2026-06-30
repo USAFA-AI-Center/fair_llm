@@ -132,6 +132,7 @@ class SimpleAgent(BaseAgent):
         self.events: AbstractEventBus = events if events is not None else AgentEventBus()
         self.repeat_signature_threshold = repeat_signature_threshold
         self.consecutive_error_threshold = consecutive_error_threshold
+        self._checkpoints = []
 
     def _normalize_user_input(
         self, user_input: Union[str, Message]
