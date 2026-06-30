@@ -34,7 +34,7 @@ from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.errors import PlannerParseError
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.tools import AbstractToolRegistry
-from fairlib.core.message import Message, Thought, Action, FinalAnswer
+from fairlib.core.message import Message, Thought, Action, FinalAnswer, ToolCallBatch
 
 # --- Prompt Engineering Imports ---
 from fairlib.core.prompts import (
@@ -355,14 +355,14 @@ class ReActPlanner(AbstractPlanner):
         )
         return local_builder.build_message_list(history, user_input)
 
-    def plan(self, history: List[Message], user_input: str) -> Union[FinalAnswer, Tuple[Thought, Action]]:
+    def plan(self, history: List[Message], user_input: str) -> Union[FinalAnswer, Tuple[Thought, Action], ToolCallBatch]:
         """
         Synchronously generates the next reasoning step. This is a wrapper
         around the async 'aplan' method for use in synchronous contexts.
         """
         return asyncio.run(self.aplan(history, user_input))
 
-    async def aplan(self, history: List[Message], user_input: str) -> Union[FinalAnswer, Tuple[Thought, Action]]:
+    async def aplan(self, history: List[Message], user_input: str) -> Union[FinalAnswer, Tuple[Thought, Action], ToolCallBatch]:
         """
         Asynchronously generates the next plan for the agent by building the
         prompt and calling the async LLM method.
@@ -549,16 +549,16 @@ class SimpleReActPlanner(AbstractPlanner):
         
         return local_builder.build_message_list(history, effective_input)
 
-    def plan(self, history: List[Message], 
-             user_input: str) -> Union[FinalAnswer, Tuple[Thought, Action]]:
-        
+    def plan(self, history: List[Message],
+             user_input: str) -> Union[FinalAnswer, Tuple[Thought, Action], ToolCallBatch]:
+
         """
         Synchronously generates the next reasoning step by wrapping the async version.
         """
         return asyncio.run(self.aplan(history, user_input))
 
     async def aplan(self, history: List[Message],
-                    user_input: str) -> Union[FinalAnswer, Tuple[Thought, Action]]:
+                    user_input: str) -> Union[FinalAnswer, Tuple[Thought, Action], ToolCallBatch]:
         """
         Asynchronously generates the next plan for the agent.
         """

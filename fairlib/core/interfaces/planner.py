@@ -1,6 +1,6 @@
 import abc
 from typing import List, Union, Tuple
-from fairlib.core.message import Message, Thought, Action, FinalAnswer
+from fairlib.core.message import Message, Thought, Action, FinalAnswer, ToolCallBatch
 
 
 class AbstractPlanner(abc.ABC):
@@ -21,7 +21,7 @@ class AbstractPlanner(abc.ABC):
     @abc.abstractmethod
     def plan(
         self, messages: List[Message], **kwargs
-    ) -> Union[Tuple[Thought, Action], FinalAnswer]:
+    ) -> Union[Tuple[Thought, Action], ToolCallBatch, FinalAnswer]:
         """
         Synchronously determines the next step for the agent.
 
@@ -31,15 +31,17 @@ class AbstractPlanner(abc.ABC):
             **kwargs: Placeholder for additional implementation-specific arguments.
 
         Returns:
-            Either a FinalAnswer if the task is complete, or a tuple containing
-            the agent's Thought and the next Action to execute.
+            A FinalAnswer if the task is complete, a (Thought, Action) tuple for
+            a single tool call, or a ToolCallBatch when the turn issues several
+            tool calls under one Thought. A planner that only ever issues one
+            call per turn returns just the tuple or FinalAnswer.
         """
         ...
 
     @abc.abstractmethod
     async def aplan(
         self, messages: List[Message], **kwargs
-    ) -> Union[Tuple[Thought, Action], FinalAnswer]:
+    ) -> Union[Tuple[Thought, Action], ToolCallBatch, FinalAnswer]:
         """
         Asynchronously determines the next step for the agent.
 
@@ -52,14 +54,16 @@ class AbstractPlanner(abc.ABC):
             **kwargs: Placeholder for additional implementation-specific arguments.
 
         Returns:
-            Either a FinalAnswer if the task is complete, or a tuple containing
-            the agent's Thought and the next Action to execute.
+            A FinalAnswer if the task is complete, a (Thought, Action) tuple for
+            a single tool call, or a ToolCallBatch when the turn issues several
+            tool calls under one Thought. A planner that only ever issues one
+            call per turn returns just the tuple or FinalAnswer.
         """
         ...
 
     @abc.abstractmethod
     def format_turn_for_memory(
-        self, step: Union[Tuple[Thought, Action], FinalAnswer]
+        self, step: Union[Tuple[Thought, Action], ToolCallBatch, FinalAnswer]
     ) -> Message:
         """Render a plan step into the memory format this planner's parser
         can round-trip.
@@ -79,8 +83,10 @@ class AbstractPlanner(abc.ABC):
               to the agent's caller.
 
         Args:
-            step: Exactly what aplan() returned - either a (Thought, Action)
-                tuple or a FinalAnswer.
+            step: Exactly what aplan() returned - a (Thought, Action) tuple, a
+                ToolCallBatch, or a FinalAnswer. A planner that can return a
+                ToolCallBatch must serialize all of its actions in the one
+                assistant message so the turn round-trips through its parser.
 
         Returns:
             A single assistant-role Message ready to add to memory.

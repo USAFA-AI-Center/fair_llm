@@ -58,7 +58,7 @@ from fairlib.core.interfaces.executor import AbstractToolExecutor
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.interfaces.planner import AbstractPlanner
-from fairlib.core.message import FinalAnswer, Message
+from fairlib.core.message import FinalAnswer, Message, ToolCallBatch
 from fairlib.core.capabilities import AgentCapability
 
 logger = logging.getLogger(__name__)
@@ -554,6 +554,117 @@ class SimpleAgent(BaseAgent):
                 for msg in turn_messages:
                     self.memory.add_message(msg)
                 return final_answer_text, final_msg
+
+            if isinstance(plan_result, ToolCallBatch):
+                if not plan_result.actions:
+                    # The contract requires at least one action; an empty batch
+                    # is a malformed plan. Route it through the parse-retry path
+                    # rather than committing an empty, no-op turn.
+                    raise PlannerParseError(
+                        "Planner returned a ToolCallBatch with no actions.",
+                        raw_output=repr(plan_result),
+                    )
+                thought = plan_result.thought
+                actions = plan_result.actions
+                logger.info(f"Thought: {thought.text}")
+                logger.info(
+                    "Action: batch of %d tool calls [%s]",
+                    len(actions),
+                    ", ".join(a.tool_name for a in actions),
+                )
+
+                # Repeat-signature guard over the whole batch: the signature is
+                # the ordered tuple of every (tool, input) in the turn, so a
+                # planner re-issuing the same batch step after step trips the
+                # guard. Edge-triggered, identical to the single-action path.
+                batch_signature = tuple(
+                    (a.tool_name, a.tool_input) for a in actions
+                )
+                if _last_action_signature == batch_signature:
+                    _repeat_signature_count += 1
+                else:
+                    _repeat_signature_count = 1
+                    _repeat_signature_tripped = False
+                _last_action_signature = batch_signature
+                if (
+                    self.repeat_signature_threshold > 0
+                    and _repeat_signature_count == self.repeat_signature_threshold
+                    and not _repeat_signature_tripped
+                ):
+                    _repeat_signature_tripped = True
+                    self.events.emit(
+                        LoopGuardTrippedEvent(
+                            guard_type=GuardType.REPEAT_SIGNATURE,
+                            count=_repeat_signature_count,
+                            threshold=self.repeat_signature_threshold,
+                            step=step,
+                        )
+                    )
+
+                # The planner owns serialization; one assistant message carries
+                # the whole batch so it round-trips through the planner's parser.
+                turn_messages.append(
+                    self.planner.format_turn_for_memory(plan_result)
+                )
+
+                # Side-effect-aware batch dispatch. The executor schedules
+                # read-only calls in parallel and mutating/external ones as
+                # barriers, never raises per call, and returns one result per
+                # action in original order. The per-call ToolCallPreEvent and
+                # ToolCallPostEvent (and the ToolBatchScheduledEvent) are emitted
+                # by the executor on its own bus, not here - cross-cutting
+                # observability wires through the layer that owns the scheduling
+                # decision, and emitting here too would double-count.
+                results = await self.tool_executor.aexecute_batch(actions)
+
+                # One Observation per result, in original call order, so the
+                # call/observation pairing in history stays balanced (N actions
+                # to N observations) and the turn is safe to summarize/resume.
+                for result in results:
+                    observation_str = str(result.observation)
+                    logger.info(f"Observation: {observation_str}")
+                    if not result.succeeded:
+                        logger.error(observation_str)
+                    turn_messages.append(
+                        Message(
+                            role="system",
+                            content=f"Observation [{result.tool_name}]: {observation_str}",
+                        )
+                    )
+
+                # Tally each call for the unverified-completion check.
+                _tool_attempts += len(results)
+                _tool_successes += sum(1 for r in results if r.succeeded)
+
+                # Consecutive-error guard, per turn: a batch in which every call
+                # failed is one error crossing; any success resets the counter.
+                if any(r.succeeded for r in results):
+                    _consecutive_tool_errors = 0
+                    _consecutive_error_tripped = False
+                else:
+                    _consecutive_tool_errors += 1
+                    if (
+                        self.consecutive_error_threshold > 0
+                        and _consecutive_tool_errors == self.consecutive_error_threshold
+                        and not _consecutive_error_tripped
+                    ):
+                        _consecutive_error_tripped = True
+                        self.events.emit(
+                            LoopGuardTrippedEvent(
+                                guard_type=GuardType.CONSECUTIVE_ERROR,
+                                count=_consecutive_tool_errors,
+                                threshold=self.consecutive_error_threshold,
+                                step=step,
+                            )
+                        )
+
+                # Commit the whole turn and clear the buffer, mirroring the
+                # single-action path's end-of-step commit.
+                for msg in turn_messages:
+                    self.memory.add_message(msg)
+                turn_messages = []
+                current_request = ""
+                continue
 
             try:
                 thought, action = plan_result

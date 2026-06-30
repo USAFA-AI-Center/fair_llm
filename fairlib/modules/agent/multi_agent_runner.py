@@ -36,7 +36,7 @@ from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.errors import MaxStepsExceeded, PlannerParseError
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.base_agent import BaseAgent
-from fairlib.core.message import Message, Thought, Action, FinalAnswer
+from fairlib.core.message import Message, Thought, Action, FinalAnswer, ToolCallBatch
 
 # --- Prompt Engineering Imports ---
 from fairlib.core.prompts import (
@@ -173,7 +173,7 @@ class ManagerPlanner(AbstractPlanner):
         local_builder.add_worker_dict(self.workers)
         return local_builder.build_message_list(history, user_input)
 
-    async def aplan(self, history: List[Message], user_input: str) -> Union[FinalAnswer, Tuple[Thought, Action]]:
+    async def aplan(self, history: List[Message], user_input: str) -> Union[FinalAnswer, Tuple[Thought, Action], ToolCallBatch]:
         """
         Asynchronously generates the manager's next plan.
         """
@@ -185,7 +185,7 @@ class ManagerPlanner(AbstractPlanner):
         # Use the robust JSON parser
         return self._parse_json_response(response_message.content)
 
-    def plan(self, history: List[Message], user_input: str) -> Union[FinalAnswer, Tuple[Thought, Action]]:
+    def plan(self, history: List[Message], user_input: str) -> Union[FinalAnswer, Tuple[Thought, Action], ToolCallBatch]:
         """Synchronous wrapper for aplan."""
         return asyncio.run(self.aplan(history, user_input))
 

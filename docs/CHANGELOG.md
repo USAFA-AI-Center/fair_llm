@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Multi-tool turns (#43.5): a turn can now issue several tool calls. The planner contract gains a
+  `ToolCallBatch` arm (a shared `Thought` plus an ordered tuple of `Action`s) alongside the existing
+  single `(Thought, Action)` and `FinalAnswer`; `SimpleAgent` branches on it - one action takes the
+  unchanged `aexecute` path, several go through `aexecute_batch` and commit one balanced `Observation`
+  per call in order. New `MultiActionReActPlanner` emits 1..N actions from one JSON completion (a
+  single-element turn stays the one-call path). Existing single-action planners are unchanged - the
+  new arm is additive. Native provider tool-calling is the durable producer and remains a future task.
 - Side-effect-aware tool dispatch (#43): `AbstractToolExecutor.aexecute_batch()` and `ToolCallResult`
   schedule a turn's tool calls by their declared `SideEffect` - contiguous `READ_ONLY` calls run
   concurrently (bounded by `ToolDispatchSettings.max_parallel_tools`), while `MUTATING` and `EXTERNAL`
