@@ -198,7 +198,7 @@ class DocumentProcessor:
             segments = method(file_path, filename)
             self.stats["files_processed"] += 1
             return segments
-        except Exception as e:
+        except Exception:
             logger.error(f"Error extracting text from {filename}: {traceback.format_exc()}")
             self.stats["extraction_errors"] += 1
             return []

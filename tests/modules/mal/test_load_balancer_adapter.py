@@ -8,7 +8,7 @@ All tests mock the requests library — no real vLLM server needed.
 import pytest
 import asyncio
 import requests as _real_requests
-from unittest.mock import MagicMock, patch, AsyncMock
+from unittest.mock import MagicMock, patch
 
 from fairlib.core.errors import AdapterError
 from fairlib.core.message import Message

@@ -159,11 +159,12 @@ async def grade_single_essay(essay_doc, rubric, knowledge_base):
         "Present the structured grade as your final answer."
     ])
     
+    workflow_text = "".join(f"{i+1}. {step}\n" for i, step in enumerate(workflow_steps))
     manager_prompt = f"""
     Please coordinate your team to grade the following student essay based on the provided rubric.
 
     Workflow Steps:
-    {"".join([f"{i+1}. {step}\n" for i, step in enumerate(workflow_steps)])}
+    {workflow_text}
     **Rubric:**
     {rubric}
 

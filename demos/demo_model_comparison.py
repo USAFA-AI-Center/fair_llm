@@ -1,12 +1,11 @@
 # demo_model_comparison.py
-import asyncio
-from typing import Dict
-
 """
 This module provides a tutorial on comparing the outputs of different Large
 Language Models (LLMs) for the same task, showcasing the power of the framework's
 Model Abstraction Layer (MAL).
 """
+import asyncio
+from typing import Dict
 
 # --- Step 1: Import all necessary components ---
 from fairlib import (

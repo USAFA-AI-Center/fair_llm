@@ -7,8 +7,7 @@ All tests mock torch, transformers, model, and tokenizer — no GPU or downloads
 
 import pytest
 import asyncio
-from unittest.mock import MagicMock, patch, PropertyMock
-from typing import Iterator
+from unittest.mock import MagicMock, patch
 
 from fairlib.core.errors import AdapterError
 from fairlib.core.message import Message

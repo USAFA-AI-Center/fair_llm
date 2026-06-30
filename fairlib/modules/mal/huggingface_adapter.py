@@ -49,6 +49,10 @@ except ImportError:
     BitsAndBytesConfig = None
     TRANSFORMERS_INSTALLED = False
 
+from fairlib.core.errors import AdapterError
+from fairlib.core.interfaces.llm import AbstractChatModel
+from fairlib.core.message import Message
+
 # [v5 CHANGE] Version detection - gates all v5-specific behavior in this module.
 # Transformers v5 introduced several breaking changes:
 #   - apply_chat_template() may return BatchEncoding instead of str
@@ -64,10 +68,6 @@ if TRANSFORMERS_INSTALLED:
         TRANSFORMERS_V5 = parse_version(transformers.__version__) >= parse_version("5.0.0")
     except Exception:
         pass
-
-from fairlib.core.errors import AdapterError
-from fairlib.core.interfaces.llm import AbstractChatModel
-from fairlib.core.message import Message
 
 logger = logging.getLogger(__name__)
 

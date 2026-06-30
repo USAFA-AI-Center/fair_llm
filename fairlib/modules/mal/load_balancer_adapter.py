@@ -15,15 +15,15 @@ Features:
 """
 
 import asyncio
+import logging
 import requests
 from typing import List, Dict, Any, Iterator, AsyncIterator
 
 from fairlib.core.errors import AdapterError
-import logging
-
-logger = logging.getLogger(__name__)
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import Message
+
+logger = logging.getLogger(__name__)
 
 
 class LoadBalancerAdapter(AbstractChatModel):
@@ -128,7 +128,7 @@ class LoadBalancerAdapter(AbstractChatModel):
         dummy_messages = [{"role": "user", "content": "Hello"}]
         
         try:
-            response = self._send_chat_request(dummy_messages, max_tokens=1)
+            self._send_chat_request(dummy_messages, max_tokens=1)
             if self.verbose:
                 logger.info(f"Model '{self.model}' is loaded and ready")
         except Exception as e:
@@ -204,7 +204,7 @@ class LoadBalancerAdapter(AbstractChatModel):
                     try:
                         error_data = e.response.json()
                         error_msg = error_data.get("error", str(e))
-                    except:
+                    except Exception:
                         error_msg = str(e)
                 else:
                     error_msg = str(e)

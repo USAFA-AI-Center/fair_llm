@@ -31,8 +31,6 @@ if TYPE_CHECKING:
     # at runtime inside _build_tool_registry.
     from fairlib.core.interfaces.tools import AbstractToolRegistry
 
-logger = logging.getLogger(__name__)
-
 from fairlib.core.errors import ConfigurationError
 from fairlib import (
     PromptBuilder,
@@ -40,6 +38,8 @@ from fairlib import (
     AbstractChatModel,
     HierarchicalAgentRunner
 )
+
+logger = logging.getLogger(__name__)
 
 def _get_tool_registry() -> Dict[str, type]:
     """

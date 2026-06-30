@@ -14,8 +14,6 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-logger = logging.getLogger(__name__)
-
 # Guard for optional dependency
 try:
     from mcp.server import Server
@@ -45,6 +43,8 @@ except ImportError:
 from fairlib.core.errors import ToolInvocationError
 from fairlib.core.interfaces.tools import AbstractToolRegistry
 from fairlib.modules.action.executor import ToolExecutor
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)

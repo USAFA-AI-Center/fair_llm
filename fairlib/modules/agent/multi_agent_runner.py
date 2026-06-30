@@ -316,7 +316,7 @@ class HierarchicalAgentRunner:
                 raise
 
             if isinstance(plan_result, FinalAnswer):
-                logger.info(f"Manager has concluded the task with a final answer.")
+                logger.info("Manager has concluded the task with a final answer.")
                 return plan_result.text
 
             try:
@@ -344,7 +344,7 @@ class HierarchicalAgentRunner:
 
             if action.tool_name == "delegate":
                 if not isinstance(action.tool_input, dict):
-                    error_msg = f"Error: Manager's delegate input was not a valid dictionary."
+                    error_msg = "Error: Manager's delegate input was not a valid dictionary."
                     self.manager.memory.add_message(Message(role="tool", content=error_msg, name="delegate"))
                     continue
                 worker_name = action.tool_input.get("worker_name")

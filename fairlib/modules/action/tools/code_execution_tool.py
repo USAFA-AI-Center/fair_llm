@@ -80,8 +80,10 @@ def sandbox_code_execution(code: str, tests: str) -> str:
         return f"Error: An unexpected error occurred during code execution: {e}"
     finally:
         # A crucial step: ensure temporary files are always deleted, even if an error occurs.
-        if temp_student_code_file.exists(): temp_student_code_file.unlink()
-        if temp_tests_file.exists(): temp_tests_file.unlink()
+        if temp_student_code_file.exists():
+            temp_student_code_file.unlink()
+        if temp_tests_file.exists():
+            temp_tests_file.unlink()
 
 class CodeExecutionTool(AbstractTool):
     """A tool that allows an agent to execute student code against unit tests."""

@@ -41,7 +41,7 @@ class ChromaDBVectorStore(AbstractVectorStore):
             collection_name: Name of the ChromaDB collection to use or create.
         """
         try:
-            import chromadb  # Just to confirm the library is installed
+            import chromadb  # noqa: F401  # imported only to confirm the optional backend is installed
         except ImportError:
             raise ImportError("ChromaDB is not installed. Run `pip install chromadb` to use this backend.")
 

@@ -64,7 +64,7 @@ class URLCleaner:
         try:
             from urllib.parse import unquote
             url = unquote(url)
-        except:
+        except Exception:
             pass
         
         # Validate and normalize
@@ -76,7 +76,7 @@ class URLCleaner:
                 parsed = urlparse(url)
             # Reconstruct
             url = urlunparse(parsed)
-        except:
+        except Exception:
             logger.warning(f"Could not parse URL: {url}")
         
         return url
@@ -983,7 +983,7 @@ class WebDataExtractor(AbstractTool):
                 try:
                     float(str(value))
                     numeric_values += 1
-                except:
+                except Exception:
                     pass
         
         # If we have a good proportion of numeric values, it's likely data
@@ -1006,7 +1006,7 @@ class WebDataExtractor(AbstractTool):
                 try:
                     pd.to_datetime(str(val))
                     return True
-                except:
+                except Exception:
                     pass
         
         return False

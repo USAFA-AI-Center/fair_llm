@@ -4,10 +4,13 @@ MCP Client for connecting to Model Context Protocol servers.
 
 Handles connection lifecycle, tool discovery, and tool invocation.
 """
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, TYPE_CHECKING
 import asyncio
 
 from fairlib.core.errors import ConfigurationError, MCPError
+
+if TYPE_CHECKING:
+    from fairlib.core.config_schemas import MCPServerConfig
 
 # Guard for optional dependency
 try:

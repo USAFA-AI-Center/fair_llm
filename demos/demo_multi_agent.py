@@ -1,6 +1,4 @@
 # demo_multi_agent.py
-import asyncio
-
 """
 This script serves as a hands-on tutorial and demonstration of the framework's
 most advanced feature: Hierarchical Multi-Agent Collaboration.
@@ -16,6 +14,7 @@ information gathering (research) and mathematical computation (analysis). No sin
 agent can solve this alone, but by collaborating, the team can deliver a
 comprehensive solution.
 """
+import asyncio
 
 # --- Step 1: Import all necessary components ---
 from fairlib import (
