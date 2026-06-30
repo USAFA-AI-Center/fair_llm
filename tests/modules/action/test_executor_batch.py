@@ -240,6 +240,28 @@ async def test_unknown_tool_is_a_barrier_and_typed_failure():
 
 
 @pytest.mark.asyncio
+async def test_registered_tool_missing_side_effect_does_not_raise_across_batch():
+    # Scheduling reads side_effect before _arun_one's capture, so a registered
+    # tool that omits the required attribute must not raise across the batch
+    # boundary; it falls back to the conservative MUTATING barrier and its own
+    # call still runs and succeeds.
+    tracker = _Tracker()
+    malformed = _InstrumentedTool("noattr", SideEffect.READ_ONLY, tracker)
+    del malformed.side_effect
+    ex = _executor(
+        _InstrumentedTool("r0", SideEffect.READ_ONLY, tracker),
+        malformed,
+        tracker=tracker,
+    )
+
+    results = await ex.aexecute_batch(_calls("r0", "noattr"))
+
+    assert [r.tool_name for r in results] == ["r0", "noattr"]
+    assert all(r.succeeded for r in results)
+    assert results[1].side_effect == SideEffect.MUTATING
+
+
+@pytest.mark.asyncio
 async def test_parallel_disabled_degrades_to_sequential():
     tracker_par = _Tracker()
     par_tools = [

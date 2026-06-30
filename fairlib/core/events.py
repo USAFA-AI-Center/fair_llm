@@ -230,7 +230,10 @@ class ToolCallPreEvent(FairlibEvent):
     even when the tool raises; the post event carries the failure.
 
     Attributes:
-        step: The agent step at which this tool call originated.
+        step: The agent step at which this tool call originated. Batch
+            dispatch (aexecute_batch) reuses this field for the call's
+            original index within the turn's batch, so it locates the call
+            in either the single-call loop or the in-turn batch.
         tool_name: The tool's registered name in the executor.
         tool_input: The input the planner produced for this call. The
             field type is intentionally permissive: planners may emit
@@ -260,7 +263,9 @@ class ToolCallPostEvent(FairlibEvent):
     same content for both success and failure paths.
 
     Attributes:
-        step: The agent step at which this tool call originated.
+        step: The agent step at which this tool call originated. Batch
+            dispatch reuses this field for the call's original index within
+            the turn's batch, matching the paired ToolCallPreEvent.
         tool_name: The tool's registered name. On wrapped failures
             this is the name the executor reported, identical to the
             paired ToolCallPreEvent.tool_name.

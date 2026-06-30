@@ -3,7 +3,7 @@
 import asyncio
 import copy
 import json
-from typing import List, Optional, Sequence
+from typing import List, Optional, Sequence, Tuple
 
 from pydantic import BaseModel, ValidationError
 
@@ -284,16 +284,21 @@ class ToolExecutor(AbstractToolExecutor):
 
         An unknown tool name is scheduled as a MUTATING barrier - the most
         conservative choice - so a hallucinated call never runs concurrently;
-        its not-found failure surfaces when _arun_one runs it.
+        its not-found failure surfaces when _arun_one runs it. A registered tool
+        that omits the required side_effect attribute is treated the same way:
+        scheduling runs before _arun_one, outside its capture, so a missing
+        attribute must not raise across the batch boundary - it falls back to
+        the conservative MUTATING class and the tool runs as a barrier.
         """
         try:
-            return self.tool_registry.get_by_name(action.tool_name).side_effect
+            tool = self.tool_registry.get_by_name(action.tool_name)
         except ToolNotFoundError:
             return SideEffect.MUTATING
+        return getattr(tool, "side_effect", SideEffect.MUTATING)
 
     def _group_calls(
         self, side_effects: List[SideEffect]
-    ) -> List[tuple]:
+    ) -> List[Tuple[bool, List[int]]]:
         """Partition call indices into ordered scheduling groups.
 
         Each group is (parallel, indices). A maximal contiguous run of READ_ONLY
@@ -304,7 +309,7 @@ class ToolExecutor(AbstractToolExecutor):
         n = len(side_effects)
         if not self._parallel_read_only:
             return [(False, [i]) for i in range(n)]
-        groups: List[tuple] = []
+        groups: List[Tuple[bool, List[int]]] = []
         i = 0
         while i < n:
             if side_effects[i] == SideEffect.READ_ONLY:
@@ -322,7 +327,7 @@ class ToolExecutor(AbstractToolExecutor):
         self,
         calls: List[Action],
         side_effects: List[SideEffect],
-        groups: List[tuple],
+        groups: List[Tuple[bool, List[int]]],
     ) -> None:
         """Emit one ToolBatchScheduledEvent describing the grouping, if a bus is set."""
         if self._events is None:
