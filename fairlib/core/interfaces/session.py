@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import abc
-from typing import Any, Iterable, Mapping, Optional, TYPE_CHECKING
+from typing import Any, Iterable, Mapping, Optional, Self, TYPE_CHECKING
 
 from fairlib.core.interfaces.checkpoint import AbstractCheckpoint
 from fairlib.core.message import Message
@@ -22,7 +22,7 @@ class AbstractSessionRecord(abc.ABC):
 
     @classmethod
     @abc.abstractmethod
-    def from_dict(cls, data: Mapping[str, Any]) -> "AbstractSessionRecord":
+    def from_dict(cls, data: Mapping[str, Any]) -> Self:
         ...
 
 

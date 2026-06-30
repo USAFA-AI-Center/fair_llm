@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 import abc
-from typing import TYPE_CHECKING, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Mapping, Sequence
 
-if TYPE_CHECKING:
-    from fairlib.utils.response_pool import ResponsePoolState
+
+@dataclass(frozen=True)
+class ResponsePoolState:
+    """Serializable cursor state for a ResponsePool."""
+
+    index: int
 
 
 class AbstractResponsePool(abc.ABC):
@@ -30,7 +35,7 @@ class AbstractResponsePool(abc.ABC):
         ...
 
     @abc.abstractmethod
-    def state(self) -> "ResponsePoolState":
+    def state(self) -> ResponsePoolState:
         ...
 
     @abc.abstractmethod
@@ -38,4 +43,4 @@ class AbstractResponsePool(abc.ABC):
         ...
 
 
-__all__ = ["AbstractResponsePool"]
+__all__ = ["AbstractResponsePool", "ResponsePoolState"]

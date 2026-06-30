@@ -32,7 +32,10 @@ Example usage (server):
     server = MCPServer(registry)
     server.run()
 """
+import logging
 from typing import List, Optional, TYPE_CHECKING
+
+logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from fairlib.core.interfaces.tools import AbstractToolRegistry
@@ -96,9 +99,9 @@ async def create_mcp_enhanced_registry(
         for config in mcp_configs:
             try:
                 await mcp_registry.add_server(config)
-                print(f"Connected to MCP server: {config.name}")
+                logger.info(f"Connected to MCP server: {config.name}")
             except Exception as e:
-                print(f"Warning: Failed to connect to MCP server '{config.name}': {e}")
+                logger.warning(f"Failed to connect to MCP server '{config.name}': {e}")
 
         composite.add_registry(mcp_registry)
 

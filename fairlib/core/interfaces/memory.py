@@ -86,7 +86,7 @@ class AbstractVectorStore(abc.ABC):
         **kwargs: Any,
     ) -> List[Document]:
         """
-        Synchronously finds the `k` most similar document chunks to a given
+        Synchronously finds the k most similar document chunks to a given
         query string. The implementation should handle embedding the query.
         """
         ...
@@ -100,7 +100,7 @@ class AbstractVectorStore(abc.ABC):
         **kwargs: Any,
     ) -> List[Document]:
         """
-        Asynchronously finds the `k` most similar document chunks to a query.
+        Asynchronously finds the k most similar document chunks to a query.
         """
         # Provides a default async implementation.
         return await asyncio.to_thread(

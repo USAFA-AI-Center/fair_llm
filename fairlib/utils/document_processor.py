@@ -198,7 +198,7 @@ class DocumentProcessor:
             segments = method(file_path, filename)
             self.stats["files_processed"] += 1
             return segments
-        except Exception as e:
+        except Exception:
             logger.error(f"Error extracting text from {filename}: {traceback.format_exc()}")
             self.stats["extraction_errors"] += 1
             return []
@@ -498,7 +498,7 @@ class DocumentProcessor:
     def process_file(self, file_path: str) -> List[Document]:
         """
         Process a single file and return a list of Document objects.
-        Each Document contains one chunk in `page_content` and a rich `metadata`.
+        Each Document contains one chunk in page_content and a rich metadata.
         """
         documents: List[Document] = []
 

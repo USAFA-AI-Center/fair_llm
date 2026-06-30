@@ -43,7 +43,7 @@ class AbstractPlanner(abc.ABC):
         """
         Asynchronously determines the next step for the agent.
 
-        This is the asynchronous version of `plan` and should be preferred in
+        This is the asynchronous version of plan and should be preferred in
         asyncio applications to avoid blocking the event loop.
 
         Args:
@@ -79,7 +79,7 @@ class AbstractPlanner(abc.ABC):
               to the agent's caller.
 
         Args:
-            step: Exactly what aplan() returned — either a (Thought, Action)
+            step: Exactly what aplan() returned - either a (Thought, Action)
                 tuple or a FinalAnswer.
 
         Returns:

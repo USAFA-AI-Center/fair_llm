@@ -4,14 +4,17 @@ This module provides concrete implementations of the AbstractEmbedder interface.
 
 Embedders are responsible for converting text into numerical vectors, which is a
 foundational step for semantic search and Retrieval-Augmented Generation (RAG).
-This file includes a `DummyEmbedder` for testing and a functional
-`SentenceTransformerEmbedder` for production use.
+This file includes a DummyEmbedder for testing and a functional
+SentenceTransformerEmbedder for production use.
 """
 
+import logging
 from typing import List
 from fairlib.core.interfaces.embedder import AbstractEmbedder
 
-# --- Handle Optional Dependency ---
+logger = logging.getLogger(__name__)
+
+# Handle Optional Dependency
 # This block safely imports the 'sentence_transformers' library. If the library
 # is not installed, it sets a flag to False and the program can continue to run,
 # allowing the use of other components like the DummyEmbedder.
@@ -21,7 +24,6 @@ try:
 except ImportError:
     SentenceTransformer = None
     SENTENCE_TRANSFORMERS_AVAILABLE = False
-# ---
 
 class DummyEmbedder(AbstractEmbedder):
     """
@@ -81,7 +83,7 @@ class SentenceTransformerEmbedder(AbstractEmbedder):
 
         # Load the specified model from the Hugging Face Hub. This can take time on first run.
         self.model = SentenceTransformer(model_name)
-        print(f"✅ SentenceTransformerEmbedder initialized with model: {model_name}")
+        logger.info(f"SentenceTransformerEmbedder initialized with model: {model_name}")
 
     def embed_documents(self, texts: List[str]) -> List[List[float]]:
         """
@@ -97,8 +99,8 @@ class SentenceTransformerEmbedder(AbstractEmbedder):
         # The 'encode' method returns a NumPy array, so we convert it to a standard Python list.
         return self.model.encode(text).tolist()
 
-    # Note on async methods: The `aembed_documents` and `aembed_query` methods
+    # Note on async methods: The aembed_documents and aembed_query methods
     # are inherited from the AbstractEmbedder base class. The default implementation
-    # correctly runs the synchronous `encode` method in a separate thread using
-    # `asyncio.to_thread`, preventing it from blocking the main event loop.
+    # correctly runs the synchronous encode method in a separate thread using
+    # asyncio.to_thread, preventing it from blocking the main event loop.
     # This is sufficient for most use cases.

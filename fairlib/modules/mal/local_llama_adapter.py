@@ -4,18 +4,21 @@ This module provides a model adapter for connecting to local language models
 served by the Ollama platform.
 
 This adapter requires a running Ollama instance. To run a model, execute a
-command in your terminal like: `ollama run llama3`
+command in your terminal like: ollama run llama3
 
 It also requires the 'httpx' library for async HTTP requests.
-You can install it with: `pip install httpx`
+You can install it with: pip install httpx
 """
 import asyncio
 import json
+import logging
 from typing import Any, AsyncIterator, Dict, Iterator, List
 
 from fairlib.core.errors import AdapterError
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import Message
+
+logger = logging.getLogger(__name__)
 
 # Guard for optional dependency
 try:
@@ -54,7 +57,7 @@ class OllamaAdapter(AbstractChatModel):
         self.model_name = model_name
         self.api_url = f"{host.strip('/')}/api/chat"
         self.client = httpx.AsyncClient(timeout=60.0)
-        print(f"✅ OllamaAdapter initialized for model '{self.model_name}' at '{self.api_url}'")
+        logger.info(f"OllamaAdapter initialized for model '{self.model_name}' at '{self.api_url}'")
 
     def _prepare_payload(self, messages: List[Message], stream: bool, **kwargs: Any) -> Dict[str, Any]:
         """Helper to create the JSON payload for the Ollama API."""
@@ -130,11 +133,11 @@ class OllamaAdapter(AbstractChatModel):
                             yield Message(role="assistant", content=delta)
         except httpx.ConnectError as e:
             error_msg = f"Connection to Ollama server at {self.api_url} failed during stream. Is Ollama running? Error: {e}"
-            print(error_msg)
+            logger.error(error_msg)
             yield Message(role="assistant", content=error_msg)
         except httpx.HTTPStatusError as e:
             error_msg = f"Ollama API returned an error during stream: {e.response.status_code} {e.response.text}"
-            print(error_msg)
+            logger.error(error_msg)
             yield Message(role="assistant", content=error_msg)
 
     def stream(self, messages: List[Message], **kwargs: Any) -> Iterator[Message]:

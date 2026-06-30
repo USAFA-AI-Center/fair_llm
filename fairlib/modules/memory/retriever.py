@@ -3,10 +3,13 @@
 This module provides a concrete implementation of the AbstractRetriever interface.
 Retrievers are responsible for fetching relevant information from a vector store.
 """
+import logging
 from dataclasses import dataclass
 from typing import List, Any, Mapping, Optional
 from fairlib.core.interfaces.memory import AbstractRetriever, AbstractVectorStore
 from fairlib.core.types import Document
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -25,7 +28,7 @@ class SimpleRetriever(AbstractRetriever):
 
     This class acts as a thin wrapper around a vector store. Its primary role
     is to expose the vector store's search functionality to the rest of the
-    framework (e.g., to a `RetrieverTool` used by an agent) in a standardized way.
+    framework (e.g., to a RetrieverTool used by an agent) in a standardized way.
     It aligns with the design that the Vector Store itself handles the embedding
     of queries.
     """
@@ -39,7 +42,7 @@ class SimpleRetriever(AbstractRetriever):
         """
         # The retriever's sole dependency is the vector store it will search.
         self.vector_store = vector_store
-        print("✅ SimpleRetriever initialized.")
+        logger.info("SimpleRetriever initialized.")
 
     def retrieve(
         self,
@@ -117,8 +120,8 @@ class SimpleRetriever(AbstractRetriever):
     ) -> HybridRetrievalResult:
         """Preload high-signal context and leave a deferred retrieval budget.
 
-        The caller can inject ``preloaded`` into the prompt up front, then expose
-        ``deferred_query``/``deferred_top_k`` to a retrieval tool so the agent can
+        The caller can inject preloaded into the prompt up front, then expose
+        deferred_query and deferred_top_k to a retrieval tool so the agent can
         explore additional context only when needed.
         """
 

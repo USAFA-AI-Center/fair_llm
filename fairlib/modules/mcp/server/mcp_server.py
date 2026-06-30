@@ -10,7 +10,7 @@ tool behaves identically whether an agent calls it in process or an external
 client calls it over MCP.
 """
 import asyncio
-import sys
+import logging
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -43,6 +43,8 @@ except ImportError:
 from fairlib.core.errors import ToolInvocationError
 from fairlib.core.interfaces.tools import AbstractToolRegistry
 from fairlib.modules.action.executor import ToolExecutor
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -261,7 +263,7 @@ class MCPServer:
         This starts the stdio server and blocks until terminated.
         Typically used as the main entry point for a server script.
         """
-        print(f"Starting MCP server '{self._name}'...", file=sys.stderr)
+        logger.info(f"Starting MCP server '{self._name}'...")
         asyncio.run(self.arun())
 
     async def arun(self) -> None:

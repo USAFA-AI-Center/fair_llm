@@ -4,10 +4,13 @@ MCP Client for connecting to Model Context Protocol servers.
 
 Handles connection lifecycle, tool discovery, and tool invocation.
 """
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, TYPE_CHECKING
 import asyncio
 
-from fairlib.core.errors import ConfigurationError
+from fairlib.core.errors import ConfigurationError, MCPError
+
+if TYPE_CHECKING:
+    from fairlib.core.config_schemas import MCPServerConfig
 
 # Guard for optional dependency
 try:
@@ -125,10 +128,10 @@ class MCPClient:
             )
         except asyncio.TimeoutError:
             self._shutdown_event.set()
-            raise ConnectionError(f"Connection to MCP server '{self.name}' timed out")
+            raise MCPError(f"Connection to MCP server '{self.name}' timed out")
 
         if self._connection_error:
-            raise ConnectionError(f"Failed to connect to MCP server '{self.name}': {self._connection_error}")
+            raise MCPError(f"Failed to connect to MCP server '{self.name}': {self._connection_error}")
 
     async def _run_stdio_connection(self) -> None:
         """Run the stdio connection lifecycle in a dedicated task."""
@@ -243,7 +246,7 @@ class MCPClient:
             ConnectionError: If not connected to MCP server.
         """
         if not self.is_connected:
-            raise ConnectionError("Not connected to MCP server")
+            raise MCPError("Not connected to MCP server")
 
         if self._tools_cache is not None and not refresh:
             return self._tools_cache
@@ -277,7 +280,7 @@ class MCPClient:
             TimeoutError: If tool execution times out.
         """
         if not self.is_connected:
-            raise ConnectionError("Not connected to MCP server")
+            raise MCPError("Not connected to MCP server")
 
         try:
             result = await asyncio.wait_for(
@@ -301,7 +304,7 @@ class MCPClient:
             return str(result)
 
         except asyncio.TimeoutError:
-            raise TimeoutError(f"Tool '{tool_name}' timed out after {self.config.timeout}s")
+            raise MCPError(f"Tool '{tool_name}' timed out after {self.config.timeout}s")
 
     async def __aenter__(self) -> 'MCPClient':
         """Async context manager entry."""

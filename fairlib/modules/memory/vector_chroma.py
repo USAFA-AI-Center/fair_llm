@@ -35,13 +35,13 @@ class ChromaDBVectorStore(AbstractVectorStore):
         Constructor for ChromaDBVectorStore.
 
         Args:
-            embedder: An object that provides `embed_documents()` and `embed_query()` methods.
+            embedder: An object that provides embed_documents() and embed_query() methods.
                       Must implement AbstractEmbedder.
-            client: A ChromaDB client object (typically from `chromadb.Client()`).
+            client: A ChromaDB client object (typically from chromadb.Client()).
             collection_name: Name of the ChromaDB collection to use or create.
         """
         try:
-            import chromadb  # Just to confirm the library is installed
+            import chromadb  # noqa: F401  # imported only to confirm the optional backend is installed
         except ImportError:
             raise ImportError("ChromaDB is not installed. Run `pip install chromadb` to use this backend.")
 
@@ -87,7 +87,7 @@ class ChromaDBVectorStore(AbstractVectorStore):
         Args:
             query: Search text to embed and query against the collection.
             k: Maximum number of matching documents to return.
-            metadata_filter: Optional Chroma-compatible ``where`` filter used to
+            metadata_filter: Optional Chroma-compatible where filter used to
                 scope results by metadata.
             **kwargs: Reserved for backend-specific search options accepted by
                 future vector-store implementations.
@@ -98,7 +98,7 @@ class ChromaDBVectorStore(AbstractVectorStore):
         query_embedding = self.embedder.embed_query(query)
         query_kwargs = {"query_embeddings": [query_embedding], "n_results": k}
         if metadata_filter:
-            # Chroma calls metadata filters ``where`` filters. Keep the public
+            # Chroma calls metadata filters where filters. Keep the public
             # fairlib interface backend-neutral while delegating to Chroma's API.
             query_kwargs["where"] = dict(metadata_filter)
         results = self.collection.query(**query_kwargs)

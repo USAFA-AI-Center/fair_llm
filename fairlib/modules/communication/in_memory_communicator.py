@@ -1,9 +1,12 @@
 # fairlib.modules.communication/in_memory_communicator.py
 
+import logging
 from typing import Optional, List, Dict
 from collections import defaultdict
 from fairlib.core.interfaces.communicator import AbstractCommunicator
 from fairlib.core.message import Message
+
+logger = logging.getLogger(__name__)
 
 class InMemoryCommunicator(AbstractCommunicator):
     """
@@ -58,7 +61,7 @@ class InMemoryCommunicator(AbstractCommunicator):
     def send_message(self, recipient_agent_id: str, message: Message):
         """Appends a message to the recipient's queue."""
         sender_id = message.metadata.get("sender_id", "unknown")
-        print(f"COMMUNICATOR: Queuing message from {sender_id} to {recipient_agent_id}")
+        logger.info(f"COMMUNICATOR: Queuing message from {sender_id} to {recipient_agent_id}")
         self._message_queues[recipient_agent_id].append(message)
 
     async def asend_message(self, recipient_agent_id: str, message: Message):
@@ -70,7 +73,7 @@ class InMemoryCommunicator(AbstractCommunicator):
         if self._message_queues[agent_id]:
             message = self._message_queues[agent_id].pop(0)
             sender_id = message.metadata.get("sender_id", "unknown")
-            print(f"COMMUNICATOR: Agent {agent_id} received message from {sender_id}")
+            logger.info(f"COMMUNICATOR: Agent {agent_id} received message from {sender_id}")
             return message
         return None
 
@@ -81,7 +84,7 @@ class InMemoryCommunicator(AbstractCommunicator):
     def broadcast(self, message: Message):
         """Sends a message to all registered agents except the sender."""
         sender_id = message.metadata.get("sender_id", "unknown")
-        print(f"COMMUNICATOR: Broadcasting message from {sender_id} to all agents.")
+        logger.info(f"COMMUNICATOR: Broadcasting message from {sender_id} to all agents.")
         for agent_id in self._registered_agents:
             if agent_id != sender_id:
                 self.send_message(agent_id, message)

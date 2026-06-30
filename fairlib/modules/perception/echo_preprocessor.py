@@ -40,7 +40,7 @@ class EchoPreprocessor(AbstractPerception):
             **kwargs: Ignored. Included for interface compatibility.
 
         Returns:
-            The original, unaltered `raw_input`.
+            The original, unaltered raw_input.
         """
 
         """
@@ -100,7 +100,7 @@ class EchoPreprocessor(AbstractPerception):
             **kwargs: Ignored. Included for interface compatibility.
 
         Returns:
-            The original, unaltered `raw_input`.
+            The original, unaltered raw_input.
         """
         # As this is a non-blocking operation, the async method can also
         # directly return the input.

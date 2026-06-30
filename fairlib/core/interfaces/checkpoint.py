@@ -4,9 +4,7 @@ from __future__ import annotations
 
 import abc
 from pathlib import Path
-from typing import Any, Mapping, TypeVar
-
-SelfT = TypeVar("SelfT", bound="AbstractCheckpoint")
+from typing import Any, Mapping, Self
 
 
 class AbstractCheckpoint(abc.ABC):
@@ -18,7 +16,7 @@ class AbstractCheckpoint(abc.ABC):
 
     @classmethod
     @abc.abstractmethod
-    def from_dict(cls: type[SelfT], data: Mapping[str, Any]) -> SelfT:
+    def from_dict(cls, data: Mapping[str, Any]) -> Self:
         """Load a checkpoint from a mapping."""
 
     @abc.abstractmethod
@@ -27,7 +25,7 @@ class AbstractCheckpoint(abc.ABC):
 
     @classmethod
     @abc.abstractmethod
-    def load(cls: type[SelfT], path: str | Path) -> SelfT:
+    def load(cls, path: str | Path) -> Self:
         """Load a checkpoint from disk."""
 
 

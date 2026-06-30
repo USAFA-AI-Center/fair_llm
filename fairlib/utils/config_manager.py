@@ -31,8 +31,6 @@ if TYPE_CHECKING:
     # at runtime inside _build_tool_registry.
     from fairlib.core.interfaces.tools import AbstractToolRegistry
 
-logger = logging.getLogger(__name__)
-
 from fairlib.core.errors import ConfigurationError
 from fairlib import (
     PromptBuilder,
@@ -40,6 +38,8 @@ from fairlib import (
     AbstractChatModel,
     HierarchicalAgentRunner
 )
+
+logger = logging.getLogger(__name__)
 
 def _get_tool_registry() -> Dict[str, type]:
     """
@@ -58,7 +58,7 @@ def extract_prompts(builder: 'PromptBuilder') -> Dict[str, Any]:
     Extract prompts from a PromptBuilder into a serializable dict.
 
     This is the canonical serialization of PromptBuilder state.
-    Maps exactly to the `prompts` section of config JSON.
+    Maps exactly to the prompts section of config JSON.
     """
     # Handle role_definition - could be RoleDefinition object or string
     role_def = builder.role_definition

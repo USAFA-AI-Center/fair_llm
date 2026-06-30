@@ -29,7 +29,7 @@ class AbstractPerception(abc.ABC):
 
         Args:
             raw_input: The raw data from the environment, e.g., a user's text
-                       query, data from a sensor, etc. Typed as `Any` for
+                       query, data from a sensor, etc. Typed as Any for
                        maximum flexibility.
             **kwargs: Placeholder for additional implementation-specific arguments.
 
@@ -44,7 +44,7 @@ class AbstractPerception(abc.ABC):
         """
         Asynchronously processes raw input data into a structured format.
 
-        This is the asynchronous version of `process_input` and should be
+        This is the asynchronous version of process_input and should be
         preferred in asyncio applications.
 
         Args:

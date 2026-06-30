@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
-from typing import Any, Iterable, Mapping, MutableMapping, Optional
+from typing import Any, Iterable, Mapping, MutableMapping, Optional, Self
 
 from fairlib.core.base_agent import BaseAgent
 from fairlib.core.checkpoint import AgentCheckpoint
@@ -68,7 +68,7 @@ class SessionRecord(AbstractSessionRecord):
         }
 
     @classmethod
-    def from_dict(cls, data: Mapping[str, Any]) -> "SessionRecord":
+    def from_dict(cls, data: Mapping[str, Any]) -> Self:
         raw = dict(data)
         version = int(raw.get("version", 0))
         if version == 0:
@@ -119,12 +119,12 @@ class JsonSessionStore(AbstractSessionStore):
         checkpoints: Iterable[AgentCheckpoint] = (),
         metadata: Optional[Mapping[str, Any]] = None,
         status: SessionStatus = SessionStatus.IDLE,
-    ) -> SessionRecord:
+    ) -> AbstractSessionRecord:
         existing_created_at = _utc_now()
         existing_status = status
         if self.exists(session_id):
             try:
-                existing = self.load(session_id)
+                existing = self._load_record(session_id)
                 existing_created_at = existing.created_at
                 if status == SessionStatus.IDLE:
                     existing_status = existing.status
@@ -145,7 +145,12 @@ class JsonSessionStore(AbstractSessionStore):
         path.write_text(json.dumps(record.to_dict(), indent=2, sort_keys=True), encoding="utf-8")
         return record
 
-    def load(self, session_id: str) -> SessionRecord:
+    def load(self, session_id: str) -> AbstractSessionRecord:
+        return self._load_record(session_id)
+
+    def _load_record(self, session_id: str) -> SessionRecord:
+        """Concrete-typed load used internally where record fields are read."""
+
         return SessionRecord.from_dict(json.loads(self._path(session_id).read_text(encoding="utf-8")))
 
     def exists(self, session_id: str) -> bool:
@@ -167,27 +172,27 @@ class JsonSessionStore(AbstractSessionStore):
         *,
         metadata: Optional[Mapping[str, Any]] = None,
         status: SessionStatus = SessionStatus.IDLE,
-    ) -> SessionRecord:
+    ) -> AbstractSessionRecord:
         history = _read_agent_history(agent)
         checkpoints = tuple(getattr(agent, "_checkpoints", ()))
         return self.save(session_id, history, checkpoints=checkpoints, metadata=metadata, status=status)
 
-    def restore_agent(self, session_id: str, agent: BaseAgent) -> SessionRecord:
-        record = self.load(session_id)
+    def restore_agent(self, session_id: str, agent: BaseAgent) -> AbstractSessionRecord:
+        record = self._load_record(session_id)
         _replace_agent_history(agent, list(record.messages))
         if hasattr(agent, "_checkpoints"):
             setattr(agent, "_checkpoints", list(record.checkpoints))
         return record
 
-    def search(self, query: str, *, limit: int | None = None) -> list[SessionRecord]:
+    def search(self, query: str, *, limit: int | None = None) -> list[AbstractSessionRecord]:
         """Return sessions whose message content contains the query (case-insensitive)."""
 
         needle = query.strip().lower()
         if not needle:
             return []
-        matches: list[SessionRecord] = []
+        matches: list[AbstractSessionRecord] = []
         for session_id in self.list_sessions():
-            record = self.load(session_id)
+            record = self._load_record(session_id)
             haystack = " ".join(m.content for m in record.messages).lower()
             if needle in haystack or needle in json.dumps(record.metadata, sort_keys=True).lower():
                 matches.append(record)
@@ -195,12 +200,12 @@ class JsonSessionStore(AbstractSessionStore):
             return matches[:limit]
         return matches
 
-    def recover_interrupted_sessions(self) -> list[SessionRecord]:
+    def recover_interrupted_sessions(self) -> list[AbstractSessionRecord]:
         """Mark any session left in RUNNING as INTERRUPTED after a crash/restart."""
 
-        recovered: list[SessionRecord] = []
+        recovered: list[AbstractSessionRecord] = []
         for session_id in self.list_sessions():
-            record = self.load(session_id)
+            record = self._load_record(session_id)
             if record.status != SessionStatus.RUNNING:
                 continue
             updated = SessionRecord(
@@ -237,7 +242,7 @@ class SessionRegistry(AbstractSessionRegistry):
                 self.store.save_agent(session_id, agent, status=SessionStatus.RUNNING)
         return agent
 
-    def get(self, session_id: str) -> BaseAgent | None:
+    def get(self, session_id: str) -> Optional[BaseAgent]:
         with self._lock:
             return self._agents.get(session_id)
 
@@ -253,14 +258,14 @@ class SessionRegistry(AbstractSessionRegistry):
         *,
         metadata: Optional[Mapping[str, Any]] = None,
         status: SessionStatus = SessionStatus.RUNNING,
-    ) -> SessionRecord:
+    ) -> AbstractSessionRecord:
         if self.store is None:
             raise ConfigurationError("SessionRegistry.persist requires a session store.")
         with self._lock:
             agent = self._agents[session_id]
             return self.store.save_agent(session_id, agent, metadata=metadata, status=status)
 
-    def recover(self, session_id: str, agent: BaseAgent) -> SessionRecord:
+    def recover(self, session_id: str, agent: BaseAgent) -> AbstractSessionRecord:
         if self.store is None:
             raise ConfigurationError("SessionRegistry.recover requires a session store.")
         with self._lock:

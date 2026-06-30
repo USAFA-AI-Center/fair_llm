@@ -16,7 +16,7 @@ This module also includes:
 """
 
 import asyncio
-import sys
+import logging
 import argparse
 import os
 from threading import Thread
@@ -49,7 +49,11 @@ except ImportError:
     BitsAndBytesConfig = None
     TRANSFORMERS_INSTALLED = False
 
-# [v5 CHANGE] Version detection — gates all v5-specific behavior in this module.
+from fairlib.core.errors import AdapterError
+from fairlib.core.interfaces.llm import AbstractChatModel
+from fairlib.core.message import Message
+
+# [v5 CHANGE] Version detection - gates all v5-specific behavior in this module.
 # Transformers v5 introduced several breaking changes:
 #   - apply_chat_template() may return BatchEncoding instead of str
 #   - Jinja2 chat templates reject unexpected dict keys (metadata, None fields)
@@ -65,9 +69,7 @@ if TRANSFORMERS_INSTALLED:
     except Exception:
         pass
 
-from fairlib.core.errors import AdapterError
-from fairlib.core.interfaces.llm import AbstractChatModel
-from fairlib.core.message import Message
+logger = logging.getLogger(__name__)
 
 # Optional aliases for popular models
 MODEL_REGISTRY = {
@@ -144,7 +146,7 @@ class HuggingFaceAdapter(AbstractChatModel):
             raise ImportError("This adapter requires both 'torch' and 'transformers' libraries.")
 
         if self.verbose:
-            print(f"Loading HuggingFace model: {self.model_name} (quantized={quantized}, stream={stream})")
+            logger.info(f"Loading HuggingFace model: {self.model_name} (quantized={quantized}, stream={stream})")
 
         loading_args = {"token": self.auth_token} if self.auth_token else {}
 
@@ -162,7 +164,7 @@ class HuggingFaceAdapter(AbstractChatModel):
                 load_in_4bit=True, bnb_4bit_compute_dtype=compute_dtype
             )
         else:
-            # [v5 CHANGE] In transformers v5, `torch_dtype` was renamed to `dtype`
+            # [v5 CHANGE] In transformers v5, torch_dtype was renamed to dtype
             # in from_pretrained(). Using the old name emits a deprecation warning.
             if TRANSFORMERS_V5:
                 model_kwargs["dtype"] = dtype
@@ -212,7 +214,7 @@ class HuggingFaceAdapter(AbstractChatModel):
     def _raise_with_print(self, msg: str, exc_type=RuntimeError, cause=None):
         """Print a friendly error message (when verbose) and raise."""
         if self.verbose:
-            print(f"\n[HuggingFaceAdapter] ERROR: {msg}\n")
+            logger.error(f"\n[HuggingFaceAdapter] ERROR: {msg}\n")
         if cause is not None:
             raise exc_type(msg) from cause
         raise exc_type(msg)
@@ -394,7 +396,7 @@ class HuggingFaceAdapter(AbstractChatModel):
             target_dtype = torch.bfloat16
 
         if self.verbose:
-            print(
+            logger.warning(
                 f"[HuggingFaceAdapter] Detected {len(fp8_params)} FP8 parameter(s) "
                 f"incompatible with this GPU. Casting to {target_dtype}. "
                 f"This may increase memory usage."
@@ -412,7 +414,7 @@ class HuggingFaceAdapter(AbstractChatModel):
             {"role": "user", "content": "hi", "name": None, "tool_calls": None,
              "tool_call_id": None, "metadata": {}}
         In v4, apply_chat_template was lenient and ignored extra keys. In v5, the
-        Jinja2 chat templates became strict — unexpected keys like "metadata" or
+        Jinja2 chat templates became strict - unexpected keys like "metadata" or
         None-valued fields cause template rendering errors or get inserted literally
         into the prompt. This method only includes fields that are actually set.
         """
@@ -448,7 +450,7 @@ class HuggingFaceAdapter(AbstractChatModel):
             )
             if isinstance(templated, str):
                 return templated
-            # [v5 CHANGE] Handle BatchEncoding return — decode token ids back to text
+            # [v5 CHANGE] Handle BatchEncoding return - decode token ids back to text
             if hasattr(templated, "input_ids"):
                 return self.tokenizer.decode(templated.input_ids[0], skip_special_tokens=False)
             return str(templated)
@@ -469,7 +471,7 @@ class HuggingFaceAdapter(AbstractChatModel):
 
         [v5 CHANGE] Uses return_full_text=False instead of the old approach of
         slicing the prompt off by string length: result[0]['generated_text'][len(prompt):]
-        That slicing is fragile — if the tokenizer re-encodes the prompt slightly
+        That slicing is fragile - if the tokenizer re-encodes the prompt slightly
         differently (which v5 does in some cases), the slice index is wrong and
         output is garbled. return_full_text=False works correctly on both v4 and v5.
         """
@@ -556,7 +558,7 @@ class HuggingFaceAdapter(AbstractChatModel):
                 )
             else:
                 error_msg = f"An error occurred during inference (stream): {e}"
-            print(error_msg)
+            logger.error(error_msg)
             yield Message(role="assistant", content=f"Error: {error_msg}")
 
     async def astream(self, messages: List[Message], **kwargs) -> AsyncIterator[Message]:
@@ -606,7 +608,7 @@ class HuggingFaceAdapter(AbstractChatModel):
                 )
             else:
                 error_msg = f"An error occurred during inference (astream): {e}"
-            print(error_msg)
+            logger.error(error_msg)
             yield Message(role="assistant", content=f"Error: {error_msg}")
 
     def estimate_token_count(self, text: str) -> int:
@@ -648,7 +650,7 @@ def run_cli():
     parser.add_argument("--token", type=str, default=None, help="Hugging Face Hub authentication token.")
     args = parser.parse_args()
 
-    print(f"Using model: {args.model} (quantized={args.quant})")
+    logger.info(f"Using model: {args.model} (quantized={args.quant})")
     adapter = HuggingFaceAdapter(
         model_name=args.model,
         quantized=args.quant,
@@ -656,7 +658,7 @@ def run_cli():
         auth_token=args.token
     )
 
-    print("\nType 'exit' to quit.\n")
+    logger.info("\nType 'exit' to quit.\n")
 
     history = []
     while True:
@@ -670,15 +672,15 @@ def run_cli():
             response = adapter.invoke(history)
 
             if not args.stream:
-                 print(f"Assistant: {response.content}\n")
+                 logger.info(f"Assistant: {response.content}\n")
 
             history.append(response)
 
         except KeyboardInterrupt:
-            print("\nExiting...")
+            logger.info("\nExiting...")
             break
         except Exception as e:
-            print(f"\nAn unexpected error occurred: {e}", file=sys.stderr)
+            logger.error(f"\nAn unexpected error occurred: {e}")
 
 if __name__ == "__main__":
     run_cli()

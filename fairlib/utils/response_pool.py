@@ -8,18 +8,13 @@ simple by storing the integer cursor if they need to resume a cycle.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from typing import Iterable, Iterator, Mapping, Sequence
 
 from fairlib.core.errors import ConfigurationError
-from fairlib.core.interfaces.response_pool import AbstractResponsePool
-
-
-@dataclass(frozen=True)
-class ResponsePoolState:
-    """Serializable cursor state for a :class:`ResponsePool`."""
-
-    index: int
+from fairlib.core.interfaces.response_pool import (
+    AbstractResponsePool,
+    ResponsePoolState,
+)
 
 
 class ResponsePool(AbstractResponsePool):
@@ -62,7 +57,7 @@ class ResponsePool(AbstractResponsePool):
 
     @property
     def index(self) -> int:
-        """The index that will be returned on the next call to :meth:`next`."""
+        """The index that will be returned on the next call to next()."""
 
         return self._index
 
@@ -74,7 +69,7 @@ class ResponsePool(AbstractResponsePool):
         return template
 
     def render(self, **values: object) -> str:
-        """Return the next template formatted with ``str.format`` values."""
+        """Return the next template formatted with str.format values."""
 
         return self.next().format(**values)
 
@@ -94,7 +89,7 @@ class ResponsePool(AbstractResponsePool):
         return ResponsePoolState(index=self._index)
 
     def load_state(self, state: ResponsePoolState | Mapping[str, int]) -> None:
-        """Restore the cursor from :meth:`state` or a compatible mapping."""
+        """Restore the cursor from state() or a compatible mapping."""
 
         if isinstance(state, ResponsePoolState):
             index = state.index
@@ -103,15 +98,15 @@ class ResponsePool(AbstractResponsePool):
         self.reset(index)
 
     def __iter__(self) -> Iterator[str]:
-        """Yield templates forever, advancing the same cursor as :meth:`next`."""
+        """Yield templates forever, advancing the same cursor as next()."""
 
         while True:
             yield self.next()
 
     def __call__(self, **values: object) -> str:
-        """Alias for :meth:`render`, convenient when passing as a callback."""
+        """Alias for render(), convenient when passing as a callback."""
 
         return self.render(**values)
 
 
-__all__ = ["ResponsePool", "ResponsePoolState"]
+__all__ = ["ResponsePool"]

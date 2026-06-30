@@ -4,8 +4,8 @@ This module defines the abstract interfaces for language models.
 
 The framework supports two primary types of language model interactions, each
 represented by its own abstract base class:
-1.  `AbstractLanguageModel`: For simpler text-completion models (text-in, text-out).
-2.  `AbstractChatModel`: For more sophisticated chat-based models that operate on a
+1.  AbstractLanguageModel: For simpler text-completion models (text-in, text-out).
+2.  AbstractChatModel: For more sophisticated chat-based models that operate on a
     structured list of messages. This is the primary interface used for agentic workflows.
 
 These contracts ensure that any language model can be seamlessly integrated into the
@@ -56,7 +56,7 @@ class AbstractChatModel(abc.ABC):
     An abstract interface for a chat-based language model.
 
     This is the primary and more powerful interface used for building agents.
-    It operates on a list of `Message` objects, allowing it to understand
+    It operates on a list of Message objects, allowing it to understand
     conversational history and roles (system, user, assistant, tool).
     """
     @abc.abstractmethod
@@ -65,11 +65,11 @@ class AbstractChatModel(abc.ABC):
         Makes a single, synchronous call to the chat model with a list of messages.
 
         Args:
-            messages: A list of `Message` objects representing the conversation.
-            **kwargs: Provider-specific options, e.g., `temperature`, `top_p`.
+            messages: A list of Message objects representing the conversation.
+            **kwargs: Provider-specific options, e.g., temperature, top_p.
 
         Returns:
-            A single `Message` object containing the assistant's complete response.
+            A single Message object containing the assistant's complete response.
         """
         ...
 
@@ -79,11 +79,11 @@ class AbstractChatModel(abc.ABC):
         Makes a single, asynchronous call to the chat model with a list of messages.
         
         Args:
-            messages: A list of `Message` objects representing the conversation.
+            messages: A list of Message objects representing the conversation.
             **kwargs: Provider-specific options.
 
         Returns:
-            A single `Message` object containing the assistant's complete response.
+            A single Message object containing the assistant's complete response.
         """
         ...
 
@@ -92,15 +92,15 @@ class AbstractChatModel(abc.ABC):
         """
         Creates a synchronous iterator that streams chunks of the model's response.
 
-        Each yielded item should be a `Message` object, allowing the content to be
+        Each yielded item should be a Message object, allowing the content to be
         built up incrementally.
 
         Args:
-            messages: A list of `Message` objects representing the conversation.
+            messages: A list of Message objects representing the conversation.
             **kwargs: Provider-specific options.
 
         Yields:
-            `Message` objects representing chunks of the response.
+            Message objects representing chunks of the response.
         """
         ...
 
@@ -110,11 +110,11 @@ class AbstractChatModel(abc.ABC):
         Creates an asynchronous iterator that streams chunks of the model's response.
 
         Args:
-            messages: A list of `Message` objects representing the conversation.
+            messages: A list of Message objects representing the conversation.
             **kwargs: Provider-specific options.
 
         Yields:
-            `Message` objects representing chunks of the response.
+            Message objects representing chunks of the response.
         """
         ...
 
@@ -148,7 +148,7 @@ class AbstractChatModel(abc.ABC):
 
         Args:
             messages: The messages about to be sent to the model.
-            threshold: The fraction (0.0–1.0) of the context window at or above
+            threshold: The fraction (0.0 - 1.0) of the context window at or above
                 which a warning is emitted. Defaults to 0.5 (50%).
         """
         capabilities = self.get_model_capabilities()
@@ -185,7 +185,7 @@ class AbstractChatModel(abc.ABC):
 
         logger.warning(warning)
 
-        # --- The `chat` method can now be a simple wrapper around `invoke` ---
+        # The chat method can now be a simple wrapper around invoke.
     def chat(self, messages: List[Message], temperature: float = 0.7) -> str:
         """A simplified chat method for convenience, consistent with our demos."""
         response_message = self.invoke(messages, temperature=temperature)

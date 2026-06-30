@@ -12,7 +12,7 @@ import json
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Mapping, Self
 from uuid import uuid4
 
 from fairlib.core.errors import ConfigurationError
@@ -49,12 +49,13 @@ class AgentCheckpoint(AbstractCheckpoint):
         return target
 
     @classmethod
-    def from_dict(cls, data: Mapping[str, Any]) -> "AgentCheckpoint":
+    def from_dict(cls, data: Mapping[str, Any]) -> Self:
         """Load the current or an older checkpoint shape.
 
-        Version 0 was the prototype shape used in demos: ``{"position": N}``.
-        The migration maps ``position`` to ``history_length`` and stamps the
-        current version while preserving metadata when present.
+        Version 0 was the prototype shape used in demos: a bare position mapping
+        of the form {"position": N}. The migration maps that position to
+        history_length and stamps the current version while preserving metadata
+        when present.
         """
 
         raw = dict(data)
@@ -78,7 +79,7 @@ class AgentCheckpoint(AbstractCheckpoint):
         )
 
     @classmethod
-    def load(cls, path: str | Path) -> "AgentCheckpoint":
+    def load(cls, path: str | Path) -> Self:
         """Read a checkpoint from disk."""
 
         return cls.from_dict(json.loads(Path(path).read_text(encoding="utf-8")))

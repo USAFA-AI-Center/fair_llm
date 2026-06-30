@@ -48,6 +48,7 @@ from fairlib.core.errors import (
     FairlibError,
     PlannerParseError,
     AdapterError,
+    MCPError,
     ToolInvocationError,
     ToolInputValidationError,
     MaxStepsExceeded,
@@ -92,7 +93,7 @@ _LAZY_LOAD_MAP = {
     "AgentRunTrace": "fairlib.core.trace",
     "JsonSessionStore": "fairlib.core.session",
     "ResponsePool": "fairlib.utils.response_pool",
-    "ResponsePoolState": "fairlib.utils.response_pool",
+    "ResponsePoolState": "fairlib.core.interfaces.response_pool",
     "SessionRecord": "fairlib.core.session",
     "SessionRegistry": "fairlib.core.session",
     "SessionStatus": "fairlib.core.session",
@@ -211,7 +212,7 @@ _LAZY_LOAD_MAP = {
 }
 
 # The public API exposed by this module. Used by tab-completion, IDE
-# autocompletion, and `from fairlib import *`. Written as a literal list
+# autocompletion, and "from fairlib import *". Written as a literal list
 # (rather than computed from _LAZY_LOAD_MAP) because static analyzers
 # resolve names from __all__ and cannot statically expand a dict-keys
 # spread. Section ordering mirrors _LAZY_LOAD_MAP so drift is obvious.
@@ -227,6 +228,7 @@ __all__ = [
     "FairlibError",
     "PlannerParseError",
     "AdapterError",
+    "MCPError",
     "ToolInvocationError",
     "ToolInputValidationError",
     "MaxStepsExceeded",
@@ -396,7 +398,7 @@ if TYPE_CHECKING:
     # Core Data Types
     from fairlib.core.types import Document, FinalGrade, GradingCriterion
     from fairlib.core.checkpoint import AgentCheckpoint
-    from fairlib.utils.response_pool import ResponsePool, ResponsePoolState
+    from fairlib.utils.response_pool import ResponsePool
     from fairlib.core.session import JsonSessionStore, SessionRecord, SessionRegistry, SessionStatus
     from fairlib.core.trace import AgentRunTrace, TraceEventRecord, TraceRecorder, TraceStepRecord
     
@@ -430,7 +432,10 @@ if TYPE_CHECKING:
         AbstractTraceRecorder,
         AbstractTraceStepRecord,
     )
-    from fairlib.core.interfaces.response_pool import AbstractResponsePool
+    from fairlib.core.interfaces.response_pool import (
+        AbstractResponsePool,
+        ResponsePoolState,
+    )
     
     # Agent Primitives & Orchestrators
     from fairlib.core.base_agent import BaseAgent

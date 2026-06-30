@@ -227,7 +227,10 @@ class ManagerPlanner(AbstractPlanner):
             # the JSON object.
             json_match = re.search(r'\{.*\}', response_text, re.DOTALL)
             if not json_match:
-                raise KeyError("No JSON object found in the response.")
+                raise PlannerParseError(
+                    "No JSON object found in the response.",
+                    raw_output=response_text,
+                )
 
             action_json_str = json_match.group(0)
             thought_text = response_text.split(action_json_str)[0].strip()
@@ -238,7 +241,10 @@ class ManagerPlanner(AbstractPlanner):
             tool_input = action_data.get("tool_input")
 
             if not tool_name or tool_input is None:
-                raise KeyError("Parsed action JSON is missing 'tool_name' or 'tool_input'.")
+                raise PlannerParseError(
+                    "Parsed action JSON is missing 'tool_name' or 'tool_input'.",
+                    raw_output=response_text,
+                )
 
             thought = Thought(text=thought_text if thought_text else "No thought provided.")
 
@@ -310,7 +316,7 @@ class HierarchicalAgentRunner:
                 raise
 
             if isinstance(plan_result, FinalAnswer):
-                logger.info(f"Manager has concluded the task with a final answer.")
+                logger.info("Manager has concluded the task with a final answer.")
                 return plan_result.text
 
             try:
@@ -338,7 +344,7 @@ class HierarchicalAgentRunner:
 
             if action.tool_name == "delegate":
                 if not isinstance(action.tool_input, dict):
-                    error_msg = f"Error: Manager's delegate input was not a valid dictionary."
+                    error_msg = "Error: Manager's delegate input was not a valid dictionary."
                     self.manager.memory.add_message(Message(role="tool", content=error_msg, name="delegate"))
                     continue
                 worker_name = action.tool_input.get("worker_name")

@@ -8,7 +8,7 @@ All tests mock the requests library — no real vLLM server needed.
 import pytest
 import asyncio
 import requests as _real_requests
-from unittest.mock import MagicMock, patch, AsyncMock
+from unittest.mock import MagicMock, patch
 
 from fairlib.core.errors import AdapterError
 from fairlib.core.message import Message
@@ -126,7 +126,7 @@ class TestConstructor:
             mock_requests.get.side_effect = _real_requests.exceptions.ConnectionError("refused")
 
             from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
-            with pytest.raises(ConnectionError):
+            with pytest.raises(AdapterError):
                 LoadBalancerAdapter(
                     manager_ip="10.0.0.1", model="any",
                     verbose=False, preload_model=False)

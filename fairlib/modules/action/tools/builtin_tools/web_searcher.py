@@ -265,7 +265,7 @@ class WebSearcherTool(AbstractTool):
                     results = provider.search(enhanced_query, count=self.max_results)
                     
                     if results:
-                        print(f"Got {len(results)} results from {provider.name}")
+                        logger.info(f"Got {len(results)} results from {provider.name}")
                         break
                         
                 except Exception as e:

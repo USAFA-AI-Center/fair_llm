@@ -424,13 +424,19 @@ class ReActPlanner(AbstractPlanner):
             action_data = response_data.get("action")
 
             if not thought_text or not action_data:
-                raise KeyError("The JSON response is missing 'thought' or 'action' keys.")
+                raise PlannerParseError(
+                    "The JSON response is missing 'thought' or 'action' keys.",
+                    raw_output=response_text,
+                )
 
             tool_name = action_data.get("tool_name")
             tool_input = action_data.get("tool_input")
 
             if not tool_name or tool_input is None:
-                raise KeyError("The 'action' object is missing 'tool_name' or 'tool_input' keys.")
+                raise PlannerParseError(
+                    "The 'action' object is missing 'tool_name' or 'tool_input' keys.",
+                    raw_output=response_text,
+                )
 
             thought = Thought(text=str(thought_text))
 
@@ -631,7 +637,10 @@ class SimpleReActPlanner(AbstractPlanner):
                 tool_name = action_data.get("tool_name")
                 tool_input = action_data.get("tool_input")
                 if not all([thought_text, action_data, tool_name, tool_input is not None]):
-                    raise KeyError("JSON response is missing required keys.")
+                    raise PlannerParseError(
+                        "JSON response is missing required keys.",
+                        raw_output=response_text,
+                    )
             except (json.JSONDecodeError, KeyError, ValueError, AttributeError) as e:
                 logger.warning(
                     "SimpleReActPlanner: response did not match KV or JSON shape."

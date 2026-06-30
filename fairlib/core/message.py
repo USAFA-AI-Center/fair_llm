@@ -114,7 +114,7 @@ class Message:
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "Message":
-        """Rehydrate a Message from :meth:`to_dict` output.
+        """Rehydrate a Message from to_dict() output.
 
         Unknown keys are ignored for forward compatibility with older session
         files and provider-specific payloads. Missing optional keys get the

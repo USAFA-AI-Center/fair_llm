@@ -21,16 +21,16 @@ class BaseAgent(ABC):
     The abstract blueprint for an agent.
 
     This class is not meant to be instantiated directly. Instead, it should be
-    inherited by concrete agent classes (e.g., `SimpleAgent`). Its purpose is to
+    inherited by concrete agent classes (e.g., SimpleAgent). Its purpose is to
     ensure that any agent created within the framework has a consistent,
     predictable structure and entry point.
 
-    By defining an abstract `arun` method, we guarantee that every agent has a
+    By defining an abstract arun method, we guarantee that every agent has a
     primary method for execution, which will contain its fairlib.core.reasoning loop
     (like a ReAct cycle, a plan-and-execute strategy, etc.).
     """
 
-    # The `role_description` is a helpful attribute that can be used in
+    # The role_description is a helpful attribute that can be used in
     # multi-agent systems to help a manager agent understand the capabilities
     # of its workers. It's good practice to set this on concrete agent instances.
     role_description: str = "An AI agent."
@@ -45,11 +45,10 @@ class BaseAgent(ABC):
     ) -> AbstractAgentRunTrace:
         """Run the agent and return a structured trace for the run.
 
-        Any concrete agent that exposes an :class:`~fairlib.core.interfaces.event_bus.AbstractEventBus`
-        at ``self.events`` can use this entry point. The trace recorder subscribes to
-        that bus for the duration of the call. ``arun`` behavior is unchanged. On
-        failure, the trace is stored on ``last_trace`` and the original typed
-        exception is re-raised.
+        Any concrete agent that exposes an AbstractEventBus at self.events can use
+        this entry point. The trace recorder subscribes to that bus for the
+        duration of the call. arun behavior is unchanged. On failure, the trace is
+        stored on last_trace and the original typed exception is re-raised.
         """
 
         events = getattr(self, "events", None)
@@ -86,8 +85,8 @@ class BaseAgent(ABC):
         """Create a lightweight checkpoint anchored to the memory position.
 
         The checkpoint stores only the current history length. It does not copy
-        messages. Calling :meth:`load_state` later rewinds by truncating the
-        agent's instance-scoped memory list back to that position.
+        messages. Calling load_state() later rewinds by truncating the agent's
+        instance-scoped memory list back to that position.
         """
 
         checkpoint = AgentCheckpoint(
@@ -147,7 +146,7 @@ class BaseAgent(ABC):
         contain the agent's fairlib.core.reasoning and action loop.
 
         Args:
-            user_input: Either a plain string (the simple case — the agent
+            user_input: Either a plain string (the simple case - the agent
                         constructs a default user Message internally) or a
                         pre-built Message with role="user". Passing a Message
                         lets the caller attach Message.importance="pinned" or

@@ -64,7 +64,7 @@ class URLCleaner:
         try:
             from urllib.parse import unquote
             url = unquote(url)
-        except:
+        except Exception:
             pass
         
         # Validate and normalize
@@ -76,7 +76,7 @@ class URLCleaner:
                 parsed = urlparse(url)
             # Reconstruct
             url = urlunparse(parsed)
-        except:
+        except Exception:
             logger.warning(f"Could not parse URL: {url}")
         
         return url
@@ -770,7 +770,7 @@ class WebDataExtractor(AbstractTool):
             context
         )
         
-        print("GOT CONSTRUCTED URL FROM LLM: ", content_analysis)
+        logger.debug(f"Got constructed URL from LLM: {content_analysis}")
 
         if content_analysis:
             # Try the suggested approach
@@ -983,7 +983,7 @@ class WebDataExtractor(AbstractTool):
                 try:
                     float(str(value))
                     numeric_values += 1
-                except:
+                except Exception:
                     pass
         
         # If we have a good proportion of numeric values, it's likely data
@@ -1006,7 +1006,7 @@ class WebDataExtractor(AbstractTool):
                 try:
                     pd.to_datetime(str(val))
                     return True
-                except:
+                except Exception:
                     pass
         
         return False
@@ -1243,7 +1243,7 @@ If no actual data is found, return:
 def _strip_code_fences(text: str) -> str:
     s = text.strip()
     if s.startswith("```"):
-        # drop the first line (``` or ```json)
+        # drop the first line (the opening code fence, optionally json-tagged)
         parts = s.split("\n", 1)
         s = parts[1] if len(parts) > 1 else ""
         if s.endswith("```"):

@@ -15,12 +15,15 @@ Features:
 """
 
 import asyncio
+import logging
 import requests
 from typing import List, Dict, Any, Iterator, AsyncIterator
 
 from fairlib.core.errors import AdapterError
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import Message
+
+logger = logging.getLogger(__name__)
 
 
 class LoadBalancerAdapter(AbstractChatModel):
@@ -70,8 +73,8 @@ class LoadBalancerAdapter(AbstractChatModel):
         self.default_gen_kwargs.update(kwargs)
         
         if self.verbose:
-            print(f"🔧 Initializing load balancer adapter for model: {self.model}")
-            print(f"   Manager: {self.base_url}")
+            logger.info(f"Initializing load balancer adapter for model: {self.model}")
+            logger.info(f"Manager: {self.base_url}")
         
         # Validate that the model is supported
         self._validate_model()
@@ -106,12 +109,13 @@ class LoadBalancerAdapter(AbstractChatModel):
                 )
             
             if self.verbose:
-                print(f"✓ Model '{self.model}' is supported")
+                logger.info(f"Model '{self.model}' is supported")
                 
         except requests.exceptions.RequestException as e:
-            raise ConnectionError(
-                f"Failed to connect to load manager at {self.base_url}: {e}"
-            )
+            raise AdapterError(
+                f"Failed to connect to load manager at {self.base_url}: {e}",
+                provider="load_balancer",
+            ) from e
     
     def _preload_model(self) -> None:
         """
@@ -119,18 +123,18 @@ class LoadBalancerAdapter(AbstractChatModel):
         This ensures the model is ready for subsequent requests.
         """
         if self.verbose:
-            print(f"🔄 Pre-loading model '{self.model}' on a node...")
+            logger.info(f"Pre-loading model '{self.model}' on a node...")
         
         dummy_messages = [{"role": "user", "content": "Hello"}]
         
         try:
-            response = self._send_chat_request(dummy_messages, max_tokens=1)
+            self._send_chat_request(dummy_messages, max_tokens=1)
             if self.verbose:
-                print(f"✓ Model '{self.model}' is loaded and ready")
+                logger.info(f"Model '{self.model}' is loaded and ready")
         except Exception as e:
             if self.verbose:
-                print(f"⚠ Warning: Pre-load request failed: {e}")
-                print("  The model will be loaded on the first actual request.")
+                logger.warning(f"Pre-load request failed: {e}")
+                logger.warning("The model will be loaded on the first actual request.")
     
     def _send_chat_request(
         self, 
@@ -172,25 +176,26 @@ class LoadBalancerAdapter(AbstractChatModel):
                 if response.status_code == 503:
                     error_msg = response.json().get("error", "No online nodes available")
                     if attempt == 0 and retry:
-                        print(f"⚠ Queue full or no nodes available: {error_msg}")
-                        print("  Retrying in 5 seconds...")
+                        logger.warning(f"Queue full or no nodes available: {error_msg}")
+                        logger.warning("Retrying in 5 seconds...")
                         import time
                         time.sleep(5)
                         continue
                     else:
-                        raise RuntimeError(f"Service unavailable after retry: {error_msg}")
+                        raise AdapterError(f"Service unavailable after retry: {error_msg}", provider="load_balancer")
                 
                 response.raise_for_status()
                 return response.json()
                 
             except requests.exceptions.Timeout:
                 if attempt == 0 and retry:
-                    print(f"⚠ Request timed out after {self.timeout}s")
-                    print("  Retrying once...")
+                    logger.warning(f"Request timed out after {self.timeout}s")
+                    logger.warning("Retrying once...")
                     continue
                 else:
-                    raise RuntimeError(
-                        f"Request timed out after {self.timeout}s (after retry)"
+                    raise AdapterError(
+                        f"Request timed out after {self.timeout}s (after retry)",
+                        provider="load_balancer",
                     )
                     
             except requests.exceptions.RequestException as e:
@@ -199,21 +204,21 @@ class LoadBalancerAdapter(AbstractChatModel):
                     try:
                         error_data = e.response.json()
                         error_msg = error_data.get("error", str(e))
-                    except:
+                    except Exception:
                         error_msg = str(e)
                 else:
                     error_msg = str(e)
                 
                 if attempt == 0 and retry:
-                    print(f"⚠ Request failed: {error_msg}")
-                    print("  Retrying once...")
+                    logger.warning(f"Request failed: {error_msg}")
+                    logger.warning("Retrying once...")
                     import time
                     time.sleep(2)
                     continue
                 else:
-                    raise RuntimeError(f"Request failed after retry: {error_msg}")
+                    raise AdapterError(f"Request failed after retry: {error_msg}", provider="load_balancer")
         
-        raise RuntimeError("Unexpected error in request loop")
+        raise AdapterError("Unexpected error in request loop", provider="load_balancer")
     
     def _messages_to_api_format(self, messages: List[Message]) -> List[Dict[str, Any]]:
         """
@@ -356,7 +361,7 @@ class LoadBalancerAdapter(AbstractChatModel):
             response.raise_for_status()
             return response.json()
         except requests.exceptions.RequestException as e:
-            raise ConnectionError(f"Failed to get health status: {e}")
+            raise AdapterError(f"Failed to get health status: {e}", provider="load_balancer") from e
     
     def get_supported_models(self) -> List[str]:
         """
@@ -377,5 +382,5 @@ class LoadBalancerAdapter(AbstractChatModel):
             data = response.json()
             return data.get("supported_models", [])
         except requests.exceptions.RequestException as e:
-            raise ConnectionError(f"Failed to get supported models: {e}")
+            raise AdapterError(f"Failed to get supported models: {e}", provider="load_balancer") from e
 
