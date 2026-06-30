@@ -9,7 +9,7 @@ import pytest
 import asyncio
 from unittest.mock import MagicMock, AsyncMock, patch
 
-from fairlib.core.errors import AdapterError
+from fairlib.core.errors import AdapterError, DegradedResponse
 from fairlib.core.message import Message
 
 
@@ -62,7 +62,7 @@ class TestConstructor:
              patch("fairlib.modules.mal.openai_adapter.OpenAI") as mock_sync, \
              patch("fairlib.modules.mal.openai_adapter.AsyncOpenAI"):
             from fairlib.modules.mal.openai_adapter import OpenAIAdapter
-            adapter = OpenAIAdapter()
+            OpenAIAdapter()
             mock_sync.assert_called_once_with(api_key="env-key")
 
     def test_model_name_stored(self):
@@ -150,6 +150,23 @@ class TestInvoke:
         assert ei.value.provider == "openai"
         assert "API down" in str(ei.value)
 
+    def test_invoke_classifies_rate_limit_as_degraded(self):
+        adapter, mocks = _make_adapter()
+
+        class RateLimitError(Exception):
+            status_code = 429
+            retry_after = 7
+
+        mocks["sync_client"].chat.completions.create.side_effect = RateLimitError("slow down")
+
+        with pytest.raises(DegradedResponse) as ei:
+            adapter.invoke([Message(role="user", content="hi")])
+        assert ei.value.kind is DegradedResponse.Kind.RATE_LIMIT
+        assert ei.value.retryable is True
+        assert ei.value.retry_after == 7.0
+        assert ei.value.status_code == 429
+        assert isinstance(ei.value.__cause__, RateLimitError)
+
     def test_invoke_forwards_kwargs(self):
         adapter, mocks = _make_adapter()
         mock_response = MagicMock()
@@ -233,13 +250,14 @@ class TestStream:
         call_kwargs = mocks["sync_client"].chat.completions.create.call_args.kwargs
         assert call_kwargs["stream"] is True
 
-    def test_stream_on_error_yields_error(self):
+    def test_stream_on_error_raises_degraded(self):
         adapter, mocks = _make_adapter()
         mocks["sync_client"].chat.completions.create.side_effect = Exception("stream fail")
 
-        results = list(adapter.stream([Message(role="user", content="hi")]))
-        assert len(results) == 1
-        assert "Error" in results[0].content
+        with pytest.raises(DegradedResponse) as ei:
+            list(adapter.stream([Message(role="user", content="hi")]))
+        assert ei.value.provider == "openai"
+        assert "stream fail" in str(ei.value)
 
 
 # TestAStream

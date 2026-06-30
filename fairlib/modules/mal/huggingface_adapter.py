@@ -49,7 +49,7 @@ except ImportError:
     BitsAndBytesConfig = None
     TRANSFORMERS_INSTALLED = False
 
-from fairlib.core.errors import AdapterError
+from fairlib.core.errors import DegradedResponse
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import Message
 
@@ -146,7 +146,12 @@ class HuggingFaceAdapter(AbstractChatModel):
             raise ImportError("This adapter requires both 'torch' and 'transformers' libraries.")
 
         if self.verbose:
-            logger.info(f"Loading HuggingFace model: {self.model_name} (quantized={quantized}, stream={stream})")
+            logger.info(
+                "Loading HuggingFace model: %s (quantized=%s, stream=%s)",
+                self.model_name,
+                quantized,
+                stream,
+            )
 
         loading_args = {"token": self.auth_token} if self.auth_token else {}
 
@@ -164,8 +169,7 @@ class HuggingFaceAdapter(AbstractChatModel):
                 load_in_4bit=True, bnb_4bit_compute_dtype=compute_dtype
             )
         else:
-            # [v5 CHANGE] In transformers v5, torch_dtype was renamed to dtype
-            # in from_pretrained(). Using the old name emits a deprecation warning.
+            # In transformers v5, dtype replaced torch_dtype in from_pretrained().
             if TRANSFORMERS_V5:
                 model_kwargs["dtype"] = dtype
             else:
@@ -199,7 +203,7 @@ class HuggingFaceAdapter(AbstractChatModel):
         try:
             self.generator = pipeline("text-generation", model=self.model, tokenizer=self.tokenizer, **kwargs)
         except Exception as e:
-            self._raise_with_print(
+            self._log_and_raise(
                 f"Failed to create text-generation pipeline for '{self.model_name}': {e}\n\n"
                 "The model and tokenizer loaded successfully, but the generation pipeline "
                 "could not be initialized. Possible causes:\n"
@@ -211,13 +215,37 @@ class HuggingFaceAdapter(AbstractChatModel):
                 cause=e,
             )
 
-    def _raise_with_print(self, msg: str, exc_type=RuntimeError, cause=None):
-        """Print a friendly error message (when verbose) and raise."""
+    def _log_and_raise(self, msg: str, cause=None):
+        """Log a friendly error message (when verbose) and raise a typed degradation.
+
+        An ImportError-family cause re-raises as ImportError (a missing
+        dependency is a setup problem, not a provider degradation);
+        everything else raises DegradedResponse with the kind classified
+        from the cause. NameError is deliberately not in the import
+        family: it usually indicates a library-internal bug, which
+        should surface as the typed signal, not as a fabricated
+        missing-dependency message.
+        """
         if self.verbose:
-            logger.error(f"\n[HuggingFaceAdapter] ERROR: {msg}\n")
+            logger.error("[HuggingFaceAdapter] %s", msg)
         if cause is not None:
-            raise exc_type(msg) from cause
-        raise exc_type(msg)
+            if isinstance(cause, (ImportError, ModuleNotFoundError)):
+                raise ImportError(msg) from cause
+            # Classify the cause for kind/policy, but keep the friendly msg.
+            classified = DegradedResponse.classify(cause, provider="huggingface")
+            raise DegradedResponse.for_kind(
+                classified.kind,
+                msg,
+                provider="huggingface",
+                raw_output=classified.raw_output,
+                retry_after=classified.retry_after,
+                status_code=classified.status_code,
+            ) from cause
+        raise DegradedResponse.for_kind(
+            DegradedResponse.Kind.UNKNOWN,
+            msg,
+            provider="huggingface",
+        )
 
     def _load_tokenizer(self, loading_args: dict):
         """Load tokenizer with student-friendly error messages."""
@@ -225,7 +253,7 @@ class HuggingFaceAdapter(AbstractChatModel):
             return AutoTokenizer.from_pretrained(self.model_name, **loading_args)
         except ValueError as e:
             if "trust_remote_code" in str(e).lower():
-                self._raise_with_print(
+                self._log_and_raise(
                     f"The model '{self.model_name}' requires custom code to load its tokenizer.\n\n"
                     "This model ships with custom Python code that must be explicitly trusted.\n"
                     "If you trust this model's source, pass trust_remote_code=True:\n"
@@ -234,14 +262,14 @@ class HuggingFaceAdapter(AbstractChatModel):
                     "trust_remote_code runs arbitrary Python from the model repo.",
                     cause=e,
                 )
-            self._raise_with_print(
+            self._log_and_raise(
                 f"Failed to load tokenizer for '{self.model_name}': {e}",
                 cause=e,
             )
         except OSError as e:
             err = str(e).lower()
             if "gated repo" in err or "401" in err:
-                self._raise_with_print(
+                self._log_and_raise(
                     f"The model '{self.model_name}' is a gated model that requires access approval.\n\n"
                     "Steps to fix:\n"
                     "  1. Go to https://huggingface.co/{model} and accept the license agreement\n"
@@ -252,21 +280,21 @@ class HuggingFaceAdapter(AbstractChatModel):
                     cause=e,
                 )
             if "404" in err or "not found" in err:
-                self._raise_with_print(
+                self._log_and_raise(
                     f"Model '{self.model_name}' was not found on HuggingFace Hub.\n\n"
                     "Double-check the model name for typos. You can search for models at:\n"
                     "  https://huggingface.co/models\n\n"
                     "Common format: 'organization/model-name' (e.g., 'meta-llama/Llama-3-8B-Instruct')",
                     cause=e,
                 )
-            self._raise_with_print(
+            self._log_and_raise(
                 f"Failed to download tokenizer for '{self.model_name}': {e}\n\n"
                 "Check your internet connection and try again. If you are behind a firewall\n"
                 "or proxy, ensure HuggingFace Hub (huggingface.co) is accessible.",
                 cause=e,
             )
         except Exception as e:
-            self._raise_with_print(
+            self._log_and_raise(
                 f"Unexpected error loading tokenizer for '{self.model_name}': {e}",
                 cause=e,
             )
@@ -276,7 +304,7 @@ class HuggingFaceAdapter(AbstractChatModel):
         try:
             return AutoModelForCausalLM.from_pretrained(self.model_name, **model_kwargs)
         except (ImportError, NameError, ModuleNotFoundError) as e:
-            self._raise_with_print(
+            self._log_and_raise(
                 f"Failed to load '{self.model_name}': {e}\n\n"
                 "This usually means the model requires a quantization library that is "
                 "not installed. Common fixes:\n"
@@ -285,13 +313,12 @@ class HuggingFaceAdapter(AbstractChatModel):
                 "  - GGUF models:  use llama-cpp-python instead of this adapter\n"
                 "If the model is not quantized, check that 'torch' and 'transformers' "
                 "are up to date.",
-                exc_type=ImportError,
                 cause=e,
             )
         except RuntimeError as e:
             err = str(e).lower()
             if "cuda out of memory" in err or ("cuda" in err and "out of memory" in err):
-                self._raise_with_print(
+                self._log_and_raise(
                     f"GPU out of memory while loading '{self.model_name}'.\n\n"
                     "The model is too large for your available GPU memory. Try:\n"
                     "  1. Use a quantized model: HuggingFaceAdapter('model', quantized=True)\n"
@@ -300,13 +327,13 @@ class HuggingFaceAdapter(AbstractChatModel):
                     "  4. If on a shared machine, wait for other jobs to finish",
                     cause=e,
                 )
-            self._raise_with_print(
+            self._log_and_raise(
                 f"Failed to load model '{self.model_name}': {e}",
                 cause=e,
             )
         except ValueError as e:
             if "trust_remote_code" in str(e).lower():
-                self._raise_with_print(
+                self._log_and_raise(
                     f"The model '{self.model_name}' requires custom code to load.\n\n"
                     "This model ships with custom Python code that must be explicitly trusted.\n"
                     "If you trust this model's source, pass trust_remote_code=True:\n"
@@ -315,14 +342,14 @@ class HuggingFaceAdapter(AbstractChatModel):
                     "trust_remote_code runs arbitrary Python from the model repo.",
                     cause=e,
                 )
-            self._raise_with_print(
+            self._log_and_raise(
                 f"Failed to load model '{self.model_name}': {e}",
                 cause=e,
             )
         except OSError as e:
             err = str(e).lower()
             if "gated repo" in err or "401" in err:
-                self._raise_with_print(
+                self._log_and_raise(
                     f"The model '{self.model_name}' is a gated model that requires access approval.\n\n"
                     "Steps to fix:\n"
                     "  1. Go to https://huggingface.co/{model} and accept the license agreement\n"
@@ -333,7 +360,7 @@ class HuggingFaceAdapter(AbstractChatModel):
                     cause=e,
                 )
             if "404" in err or "not found" in err:
-                self._raise_with_print(
+                self._log_and_raise(
                     f"Model '{self.model_name}' was not found on HuggingFace Hub.\n\n"
                     "Double-check the model name for typos. You can search for models at:\n"
                     "  https://huggingface.co/models\n\n"
@@ -341,14 +368,14 @@ class HuggingFaceAdapter(AbstractChatModel):
                     "note that this adapter only supports causal (text-generation) models.",
                     cause=e,
                 )
-            self._raise_with_print(
+            self._log_and_raise(
                 f"Failed to download model '{self.model_name}': {e}\n\n"
                 "Check your internet connection and try again. If you are behind a firewall\n"
                 "or proxy, ensure HuggingFace Hub (huggingface.co) is accessible.",
                 cause=e,
             )
         except Exception as e:
-            self._raise_with_print(
+            self._log_and_raise(
                 f"Unexpected error loading model '{self.model_name}': {e}",
                 cause=e,
             )
@@ -397,9 +424,10 @@ class HuggingFaceAdapter(AbstractChatModel):
 
         if self.verbose:
             logger.warning(
-                f"[HuggingFaceAdapter] Detected {len(fp8_params)} FP8 parameter(s) "
-                f"incompatible with this GPU. Casting to {target_dtype}. "
-                f"This may increase memory usage."
+                "Detected %s FP8 parameter(s) incompatible with this GPU. "
+                "Casting to %s. This may increase memory usage.",
+                len(fp8_params),
+                target_dtype,
             )
 
         for name, param in fp8_params:
@@ -465,6 +493,33 @@ class HuggingFaceAdapter(AbstractChatModel):
                 return True
         return isinstance(e, RuntimeError) and "cuda out of memory" in str(e).lower()
 
+    def _degraded(self, e: Exception, *, phase: str) -> DegradedResponse:
+        """Build a typed DegradedResponse for a failed inference.
+
+        Out-of-memory failures classify as RESOURCE_EXHAUSTED - local
+        capacity ran out, distinct from a CONTEXT_LENGTH window overflow but
+        sharing its recovery: not retryable as-is, recoverable by shrinking
+        the context (should_compress=True), so a caller can compress history
+        and retry. DegradedResponse.for_kind() fills that policy from the
+        table, so the kind alone decides it. Everything else goes to
+        DegradedResponse.classify().
+        """
+        # The v4 astream fallback delegates to ainvoke(), which already
+        # raises a typed DegradedResponse - pass it through rather than
+        # re-classifying its message text.
+        if isinstance(e, DegradedResponse):
+            return e
+        if self._is_oom_error(e):
+            return DegradedResponse.for_kind(
+                DegradedResponse.Kind.RESOURCE_EXHAUSTED,
+                f"GPU out of memory during {phase} with '{self.model_name}'. "
+                "Try reducing max_new_tokens, shortening conversation history, "
+                "or using a quantized/smaller model.",
+                provider="huggingface",
+                raw_output=str(e),
+            )
+        return DegradedResponse.classify(e, provider="huggingface")
+
     def invoke(self, messages: List[Message], **kwargs) -> Message:
         """
         Synchronously generates a chat response given message history.
@@ -476,15 +531,9 @@ class HuggingFaceAdapter(AbstractChatModel):
         output is garbled. return_full_text=False works correctly on both v4 and v5.
         """
         self._check_context_window_usage(messages)
+
         try:
             prompt_string = self._format_prompt(messages)
-
-            # [v5 CHANGE] In v5, passing generation kwargs (max_new_tokens, temperature, etc.)
-            # as loose arguments alongside the pipeline's built-in generation_config is
-            # deprecated. We wrap them in a GenerationConfig object instead. We also set
-            # max_length=None to avoid the "both max_new_tokens and max_length set" warning
-            # (the model's default generation_config has max_length=20).
-            # On v4, we pass all generation kwargs directly as before.
             if TRANSFORMERS_V5:
                 from transformers import GenerationConfig
                 merged_kwargs = {**self.default_gen_kwargs, **kwargs, "max_length": None}
@@ -493,30 +542,18 @@ class HuggingFaceAdapter(AbstractChatModel):
             else:
                 generation_args = {**self.default_gen_kwargs, **kwargs, "return_full_text": False}
                 result = self.generator(prompt_string, **generation_args)
-
             assistant_reply = result[0]['generated_text'].strip()
             return Message(role="assistant", content=assistant_reply)
         except Exception as e:
-            if self._is_oom_error(e):
-                error_msg = (
-                    f"GPU out of memory during inference with '{self.model_name}'. "
-                    "Try reducing max_new_tokens, shortening conversation history, "
-                    "or using a quantized/smaller model."
-                )
-            else:
-                error_msg = f"Inference failed (invoke): {e}"
-            raise AdapterError(
-                error_msg,
-                provider="huggingface",
-                raw_output=str(e),
-            ) from e
+            raise self._degraded(e, phase="inference") from e
 
     async def ainvoke(self, messages: List[Message], **kwargs) -> Message:
         """Async version of invoke, using a background thread.
 
         Raises:
-            AdapterError: AdapterError raised inside invoke() propagates
-                through unchanged so callers see one typed failure mode.
+            DegradedResponse: the typed signal raised inside invoke()
+                propagates through unchanged so callers see one typed
+                failure mode.
         """
         return await asyncio.to_thread(self.invoke, messages, **kwargs)
 
@@ -535,31 +572,18 @@ class HuggingFaceAdapter(AbstractChatModel):
         try:
             prompt_string = self._format_prompt(messages)
             inputs = self.tokenizer(prompt_string, return_tensors="pt").to(self.model.device)
-
             streamer = TextIteratorStreamer(self.tokenizer, skip_prompt=True)
             generation_args = {**self.default_gen_kwargs, **kwargs}
             generation_args.pop("return_full_text", None)
             generation_args["streamer"] = streamer
-
             thread = Thread(target=self.model.generate, kwargs={**inputs, **generation_args})
             thread.start()
-
             for text_chunk in streamer:
                 if text_chunk:
                     yield Message(role="assistant", content=text_chunk)
-
             thread.join()
         except Exception as e:
-            if self._is_oom_error(e):
-                error_msg = (
-                    f"GPU out of memory during streaming with '{self.model_name}'.\n"
-                    "Try reducing max_new_tokens, shortening conversation history, "
-                    "or using a quantized/smaller model."
-                )
-            else:
-                error_msg = f"An error occurred during inference (stream): {e}"
-            logger.error(error_msg)
-            yield Message(role="assistant", content=f"Error: {error_msg}")
+            raise self._degraded(e, phase="streaming") from e
 
     async def astream(self, messages: List[Message], **kwargs) -> AsyncIterator[Message]:
         """
@@ -600,16 +624,7 @@ class HuggingFaceAdapter(AbstractChatModel):
                 result = await self.ainvoke(messages, **kwargs)
                 yield result
         except Exception as e:
-            if self._is_oom_error(e):
-                error_msg = (
-                    f"GPU out of memory during async streaming with '{self.model_name}'.\n"
-                    "Try reducing max_new_tokens, shortening conversation history, "
-                    "or using a quantized/smaller model."
-                )
-            else:
-                error_msg = f"An error occurred during inference (astream): {e}"
-            logger.error(error_msg)
-            yield Message(role="assistant", content=f"Error: {error_msg}")
+            raise self._degraded(e, phase="async streaming") from e
 
     def estimate_token_count(self, text: str) -> int:
         """Uses the real tokenizer for accurate token counting."""
@@ -643,6 +658,7 @@ def run_cli():
     """
     Simple command-line interface to interact with a local LLM using the adapter.
     """
+    cli_logger = logging.getLogger(__name__ + ".cli")
     parser = argparse.ArgumentParser(description="Run HuggingFace LLM in CLI")
     parser.add_argument("--model", type=str, default="mistral-7b", help="Model name or alias")
     parser.add_argument("--quant", action="store_true", help="Use quantized (4-bit) model")
@@ -650,7 +666,7 @@ def run_cli():
     parser.add_argument("--token", type=str, default=None, help="Hugging Face Hub authentication token.")
     args = parser.parse_args()
 
-    logger.info(f"Using model: {args.model} (quantized={args.quant})")
+    cli_logger.info("Using model: %s (quantized=%s)", args.model, args.quant)
     adapter = HuggingFaceAdapter(
         model_name=args.model,
         quantized=args.quant,
@@ -658,7 +674,7 @@ def run_cli():
         auth_token=args.token
     )
 
-    logger.info("\nType 'exit' to quit.\n")
+    cli_logger.info("Type 'exit' to quit.")
 
     history = []
     while True:
@@ -672,15 +688,15 @@ def run_cli():
             response = adapter.invoke(history)
 
             if not args.stream:
-                 logger.info(f"Assistant: {response.content}\n")
+                cli_logger.info("Assistant: %s", response.content)
 
             history.append(response)
 
         except KeyboardInterrupt:
-            logger.info("\nExiting...")
+            cli_logger.info("Exiting...")
             break
         except Exception as e:
-            logger.error(f"\nAn unexpected error occurred: {e}")
+            cli_logger.error("An unexpected error occurred: %s", e)
 
 if __name__ == "__main__":
     run_cli()
