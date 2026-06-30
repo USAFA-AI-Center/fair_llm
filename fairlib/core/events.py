@@ -20,6 +20,7 @@ from enum import Enum
 from typing import Awaitable, Callable, Optional
 
 from fairlib.core.errors import FairlibError
+from fairlib.core.interfaces.tools import SideEffect
 from fairlib.core.message import Message
 
 __all__ = [
@@ -30,7 +31,9 @@ __all__ = [
     "MemorySummarizedEvent",
     "PlannerParseErrorEvent",
     "ResponseRepeatEvent",
+    "ScheduledGroup",
     "SummarizationReason",
+    "ToolBatchScheduledEvent",
     "ToolCallPostEvent",
     "ToolCallPreEvent",
     "UnverifiedCompletionEvent",
@@ -227,7 +230,10 @@ class ToolCallPreEvent(FairlibEvent):
     even when the tool raises; the post event carries the failure.
 
     Attributes:
-        step: The agent step at which this tool call originated.
+        step: The agent step at which this tool call originated. Batch
+            dispatch (aexecute_batch) reuses this field for the call's
+            original index within the turn's batch, so it locates the call
+            in either the single-call loop or the in-turn batch.
         tool_name: The tool's registered name in the executor.
         tool_input: The input the planner produced for this call. The
             field type is intentionally permissive: planners may emit
@@ -257,7 +263,9 @@ class ToolCallPostEvent(FairlibEvent):
     same content for both success and failure paths.
 
     Attributes:
-        step: The agent step at which this tool call originated.
+        step: The agent step at which this tool call originated. Batch
+            dispatch reuses this field for the call's original index within
+            the turn's batch, matching the paired ToolCallPreEvent.
         tool_name: The tool's registered name. On wrapped failures
             this is the name the executor reported, identical to the
             paired ToolCallPreEvent.tool_name.
@@ -275,6 +283,45 @@ class ToolCallPostEvent(FairlibEvent):
     succeeded: bool
     observation: str
     error: Optional[FairlibError] = None
+
+
+@dataclass(frozen=True)
+class ScheduledGroup:
+    """One scheduling group within a tool batch.
+
+    A group is either a parallel run of contiguous READ_ONLY calls or a single
+    sequential barrier (a MUTATING or EXTERNAL call, or a lone READ_ONLY call
+    when parallelism is disabled).
+
+    Attributes:
+        side_effect: The side-effect class that placed these calls together.
+        parallel: True iff the group's members run concurrently.
+        tool_names: The tool names in the group, in original call order.
+    """
+
+    side_effect: SideEffect
+    parallel: bool
+    tool_names: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ToolBatchScheduledEvent(FairlibEvent):
+    """Payload fired once when a batch of tool calls is scheduled.
+
+    Makes the parallel-versus-sequential decision observable directly rather
+    than inferred: a subscriber sees how the turn's calls were grouped before
+    any of them run. Per-call execution still rides the ToolCallPreEvent and
+    ToolCallPostEvent pair, so a failed or degraded member is observed there.
+
+    Attributes:
+        batch_size: The number of tool calls in the batch.
+        max_parallel_tools: The concurrency ceiling applied to parallel groups.
+        groups: The scheduling groups, in execution (original call) order.
+    """
+
+    batch_size: int
+    max_parallel_tools: int
+    groups: tuple[ScheduledGroup, ...]
 
 
 @dataclass(frozen=True)

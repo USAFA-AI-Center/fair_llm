@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Side-effect-aware tool dispatch (#43): `AbstractToolExecutor.aexecute_batch()` and `ToolCallResult`
+  schedule a turn's tool calls by their declared `SideEffect` - contiguous `READ_ONLY` calls run
+  concurrently (bounded by `ToolDispatchSettings.max_parallel_tools`), while `MUTATING` and `EXTERNAL`
+  calls run as sequential barriers; results return in original call order and a failed call is a typed
+  result, never an exception across the batch boundary. Emits `ToolBatchScheduledEvent` (with
+  `ScheduledGroup`) plus the per-call `ToolCallPreEvent`/`ToolCallPostEvent` pair. New `tool_dispatch`
+  config block. The agent loop still dispatches one tool per step; wiring a multi-action planner into
+  this primitive is a separate follow-up.
 - Structured trace export (#59): `TraceRecorder`, `AgentRunTrace`, and `BaseAgent.arun_with_trace()`
   for append-only, per-turn causal telemetry built on the event bus.
 - Response pool / template cycling (#60): `ResponsePool` and `ResponsePoolState` in `fairlib.utils`

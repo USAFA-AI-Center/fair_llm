@@ -126,3 +126,10 @@ llm:
   max_retries: 3
   timeout: 120
   streaming_enabled: true
+
+# --- Tool Dispatch Configuration ---
+# How a turn's batch of tool calls is scheduled. Read-only calls may run
+# concurrently; mutating and external calls always run sequentially.
+tool_dispatch:
+  parallel_read_only: true
+  max_parallel_tools: 8

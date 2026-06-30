@@ -1,0 +1,357 @@
+"""Tests for side-effect-aware batch dispatch (ToolExecutor.aexecute_batch).
+
+These cover the scheduling contract: contiguous READ_ONLY calls run
+concurrently, MUTATING and EXTERNAL calls are sequential barriers, results come
+back in original call order, a failing call never aborts a sibling, the
+concurrency ceiling is honoured, the parallel switch degrades to sequential, and
+the scheduling decision plus per-call outcomes are observable on the event bus.
+"""
+
+import asyncio
+from typing import List
+
+import pytest
+
+from fairlib.core.errors import ToolInvocationError
+from fairlib.core.event_bus import AgentEventBus
+from fairlib.core.events import (
+    ToolBatchScheduledEvent,
+    ToolCallPostEvent,
+)
+from fairlib.core.interfaces.executor import AbstractToolExecutor, ToolCallResult
+from fairlib.core.interfaces.tools import (
+    AbstractTool,
+    SideEffect,
+    StringInput,
+    TextResult,
+    ToolOutput,
+)
+from fairlib.core.message import Action
+from fairlib.modules.action.executor import ToolExecutor
+from fairlib.modules.action.tools.registry import ToolRegistry
+
+
+class _Tracker:
+    """Records concurrency as tools run, in a single asyncio thread.
+
+    enter/exit bracket each tool's awaited work. in_flight is mutated only
+    between awaits, so the high-water mark max_in_flight is an exact count of
+    how many tools were running at once.
+    """
+
+    def __init__(self) -> None:
+        self.in_flight = 0
+        self.max_in_flight = 0
+        self.completed: List[str] = []
+
+    def enter(self) -> None:
+        self.in_flight += 1
+        self.max_in_flight = max(self.max_in_flight, self.in_flight)
+
+    def exit(self, name: str) -> None:
+        self.completed.append(name)
+        self.in_flight -= 1
+
+
+class _InstrumentedTool(AbstractTool):
+    """A tool whose side effect, delay, and failure are set per instance."""
+
+    input_schema = StringInput
+    output_schema = TextResult
+
+    def __init__(
+        self,
+        name: str,
+        side_effect: SideEffect,
+        tracker: _Tracker,
+        *,
+        delay: float = 0.02,
+        fail: bool = False,
+    ) -> None:
+        self.name = name
+        self.description = f"instrumented {name}"
+        self.side_effect = side_effect
+        self._tracker = tracker
+        self._delay = delay
+        self._fail = fail
+
+    async def acall(self, tool_input: StringInput) -> ToolOutput:
+        self._tracker.enter()
+        try:
+            await asyncio.sleep(self._delay)
+            if self._fail:
+                raise ToolInvocationError(f"{self.name} failed.", tool_name=self.name)
+            return TextResult(result=f"{self.name}:{tool_input.input}")
+        finally:
+            self._tracker.exit(self.name)
+
+
+def _executor(*tools, tracker=None, **kwargs) -> ToolExecutor:
+    registry = ToolRegistry()
+    for tool in tools:
+        registry.register_tool(tool)
+    # Explicit scheduling kwargs keep the executor independent of settings.yml.
+    kwargs.setdefault("parallel_read_only", True)
+    kwargs.setdefault("max_parallel_tools", 8)
+    return ToolExecutor(registry, **kwargs)
+
+
+def _calls(*names) -> List[Action]:
+    return [Action(tool_name=name, tool_input="x") for name in names]
+
+
+@pytest.mark.asyncio
+async def test_order_preserved_all_read_only():
+    tracker = _Tracker()
+    tools = [_InstrumentedTool(f"r{i}", SideEffect.READ_ONLY, tracker) for i in range(4)]
+    ex = _executor(*tools, tracker=tracker)
+
+    results = await ex.aexecute_batch(_calls("r0", "r1", "r2", "r3"))
+
+    assert [r.tool_name for r in results] == ["r0", "r1", "r2", "r3"]
+    assert all(r.succeeded for r in results)
+    assert [r.observation for r in results] == [f"r{i}:x" for i in range(4)]
+
+
+@pytest.mark.asyncio
+async def test_read_only_run_concurrently():
+    tracker = _Tracker()
+    tools = [_InstrumentedTool(f"r{i}", SideEffect.READ_ONLY, tracker) for i in range(4)]
+    ex = _executor(*tools, tracker=tracker)
+
+    await ex.aexecute_batch(_calls("r0", "r1", "r2", "r3"))
+
+    assert tracker.max_in_flight == 4
+
+
+@pytest.mark.asyncio
+async def test_mutating_is_a_barrier():
+    tracker = _Tracker()
+    tools = [
+        _InstrumentedTool("r0", SideEffect.READ_ONLY, tracker),
+        _InstrumentedTool("r1", SideEffect.READ_ONLY, tracker),
+        _InstrumentedTool("m", SideEffect.MUTATING, tracker),
+        _InstrumentedTool("r2", SideEffect.READ_ONLY, tracker),
+        _InstrumentedTool("r3", SideEffect.READ_ONLY, tracker),
+    ]
+    ex = _executor(*tools, tracker=tracker)
+
+    results = await ex.aexecute_batch(_calls("r0", "r1", "m", "r2", "r3"))
+
+    # Two read groups of two, with the mutating call alone between them. If the
+    # mutating call overlapped any read, the high-water mark would be 3+.
+    assert tracker.max_in_flight == 2
+    assert [r.tool_name for r in results] == ["r0", "r1", "m", "r2", "r3"]
+
+
+@pytest.mark.asyncio
+async def test_external_is_sequential_not_parallel():
+    tracker = _Tracker()
+    tools = [_InstrumentedTool(f"e{i}", SideEffect.EXTERNAL, tracker) for i in range(3)]
+    ex = _executor(*tools, tracker=tracker)
+
+    await ex.aexecute_batch(_calls("e0", "e1", "e2"))
+
+    # EXTERNAL is a barrier: only READ_ONLY is parallel-safe per the contract.
+    assert tracker.max_in_flight == 1
+
+
+@pytest.mark.asyncio
+async def test_mixed_order_preserved():
+    tracker = _Tracker()
+    tools = [
+        _InstrumentedTool("r0", SideEffect.READ_ONLY, tracker),
+        _InstrumentedTool("m", SideEffect.MUTATING, tracker),
+        _InstrumentedTool("e", SideEffect.EXTERNAL, tracker),
+        _InstrumentedTool("r1", SideEffect.READ_ONLY, tracker),
+    ]
+    ex = _executor(*tools, tracker=tracker)
+
+    results = await ex.aexecute_batch(_calls("r0", "m", "e", "r1"))
+
+    assert [r.tool_name for r in results] == ["r0", "m", "e", "r1"]
+    assert [r.side_effect for r in results] == [
+        SideEffect.READ_ONLY,
+        SideEffect.MUTATING,
+        SideEffect.EXTERNAL,
+        SideEffect.READ_ONLY,
+    ]
+
+
+@pytest.mark.asyncio
+async def test_parallel_failure_isolated():
+    tracker = _Tracker()
+    tools = [
+        _InstrumentedTool("r0", SideEffect.READ_ONLY, tracker),
+        _InstrumentedTool("boom", SideEffect.READ_ONLY, tracker, fail=True),
+        _InstrumentedTool("r2", SideEffect.READ_ONLY, tracker),
+    ]
+    ex = _executor(*tools, tracker=tracker)
+
+    results = await ex.aexecute_batch(_calls("r0", "boom", "r2"))
+
+    assert [r.tool_name for r in results] == ["r0", "boom", "r2"]
+    assert results[0].succeeded and results[2].succeeded
+    assert not results[1].succeeded
+    assert isinstance(results[1].error, ToolInvocationError)
+    assert results[1].error.tool_name == "boom"
+
+
+@pytest.mark.asyncio
+async def test_sequential_failure_does_not_abort_remainder():
+    tracker = _Tracker()
+    tools = [
+        _InstrumentedTool("m0", SideEffect.MUTATING, tracker, fail=True),
+        _InstrumentedTool("m1", SideEffect.MUTATING, tracker),
+    ]
+    ex = _executor(*tools, tracker=tracker)
+
+    results = await ex.aexecute_batch(_calls("m0", "m1"))
+
+    assert not results[0].succeeded
+    assert results[1].succeeded
+    assert results[1].observation == "m1:x"
+
+
+@pytest.mark.asyncio
+async def test_semaphore_bounds_concurrency():
+    tracker = _Tracker()
+    tools = [_InstrumentedTool(f"r{i}", SideEffect.READ_ONLY, tracker) for i in range(5)]
+    ex = _executor(*tools, tracker=tracker, max_parallel_tools=2)
+
+    await ex.aexecute_batch(_calls("r0", "r1", "r2", "r3", "r4"))
+
+    assert tracker.max_in_flight == 2
+
+
+@pytest.mark.asyncio
+async def test_unknown_tool_is_a_barrier_and_typed_failure():
+    tracker = _Tracker()
+    ex = _executor(
+        _InstrumentedTool("r0", SideEffect.READ_ONLY, tracker), tracker=tracker
+    )
+
+    results = await ex.aexecute_batch(_calls("r0", "ghost"))
+
+    assert results[0].succeeded
+    assert not results[1].succeeded
+    assert results[1].side_effect == SideEffect.MUTATING
+    assert isinstance(results[1].error, ToolInvocationError)
+
+
+@pytest.mark.asyncio
+async def test_registered_tool_missing_side_effect_does_not_raise_across_batch():
+    # Scheduling reads side_effect before _arun_one's capture, so a registered
+    # tool that omits the required attribute must not raise across the batch
+    # boundary; it falls back to the conservative MUTATING barrier and its own
+    # call still runs and succeeds.
+    tracker = _Tracker()
+    malformed = _InstrumentedTool("noattr", SideEffect.READ_ONLY, tracker)
+    del malformed.side_effect
+    ex = _executor(
+        _InstrumentedTool("r0", SideEffect.READ_ONLY, tracker),
+        malformed,
+        tracker=tracker,
+    )
+
+    results = await ex.aexecute_batch(_calls("r0", "noattr"))
+
+    assert [r.tool_name for r in results] == ["r0", "noattr"]
+    assert all(r.succeeded for r in results)
+    assert results[1].side_effect == SideEffect.MUTATING
+
+
+@pytest.mark.asyncio
+async def test_parallel_disabled_degrades_to_sequential():
+    tracker_par = _Tracker()
+    par_tools = [
+        _InstrumentedTool(f"r{i}", SideEffect.READ_ONLY, tracker_par) for i in range(4)
+    ]
+    parallel = await _executor(*par_tools, tracker=tracker_par).aexecute_batch(
+        _calls("r0", "r1", "r2", "r3")
+    )
+
+    tracker_seq = _Tracker()
+    seq_tools = [
+        _InstrumentedTool(f"r{i}", SideEffect.READ_ONLY, tracker_seq) for i in range(4)
+    ]
+    sequential = await _executor(
+        *seq_tools, tracker=tracker_seq, parallel_read_only=False
+    ).aexecute_batch(_calls("r0", "r1", "r2", "r3"))
+
+    assert tracker_seq.max_in_flight == 1
+    # Same ordered observations whether scheduled in parallel or sequentially.
+    assert [r.observation for r in parallel] == [r.observation for r in sequential]
+
+
+@pytest.mark.asyncio
+async def test_empty_batch_returns_empty():
+    ex = _executor(_InstrumentedTool("r0", SideEffect.READ_ONLY, _Tracker()))
+    assert await ex.aexecute_batch([]) == []
+
+
+@pytest.mark.asyncio
+async def test_events_emitted():
+    tracker = _Tracker()
+    bus = AgentEventBus()
+    scheduled: List[ToolBatchScheduledEvent] = []
+    posts: List[ToolCallPostEvent] = []
+    bus.subscribe(ToolBatchScheduledEvent, scheduled.append)
+    bus.subscribe(ToolCallPostEvent, posts.append)
+
+    tools = [
+        _InstrumentedTool("r0", SideEffect.READ_ONLY, tracker),
+        _InstrumentedTool("r1", SideEffect.READ_ONLY, tracker),
+        _InstrumentedTool("m", SideEffect.MUTATING, tracker, fail=True),
+    ]
+    ex = _executor(*tools, tracker=tracker, events=bus)
+
+    await ex.aexecute_batch(_calls("r0", "r1", "m"))
+
+    assert len(scheduled) == 1
+    groups = scheduled[0].groups
+    assert scheduled[0].batch_size == 3
+    assert len(groups) == 2
+    assert groups[0].parallel is True
+    assert groups[0].side_effect == SideEffect.READ_ONLY
+    assert groups[0].tool_names == ("r0", "r1")
+    assert groups[1].parallel is False
+    assert groups[1].side_effect == SideEffect.MUTATING
+    assert groups[1].tool_names == ("m",)
+
+    # One post per call, with the original index as step and the right outcome.
+    assert len(posts) == 3
+    by_name = {p.tool_name: p for p in posts}
+    assert by_name["r0"].succeeded and by_name["r1"].succeeded
+    assert not by_name["m"].succeeded
+    assert isinstance(by_name["m"].error, ToolInvocationError)
+    assert {p.step for p in posts} == {0, 1, 2}
+
+
+class _MinimalExecutor(AbstractToolExecutor):
+    """Implements only aexecute, to exercise the ABC's default aexecute_batch."""
+
+    def __init__(self) -> None:
+        self.seen: List[str] = []
+
+    async def aexecute(self, tool_name: str, tool_input: object) -> str:
+        self.seen.append(tool_name)
+        if tool_name == "bad":
+            raise ToolInvocationError("nope", tool_name=tool_name)
+        return f"{tool_name}:{tool_input}"
+
+
+@pytest.mark.asyncio
+async def test_abc_default_is_sequential_and_ordered():
+    ex = _MinimalExecutor()
+
+    results = await ex.aexecute_batch(_calls("a", "bad", "c"))
+
+    assert ex.seen == ["a", "bad", "c"]  # sequential, in order
+    assert [r.tool_name for r in results] == ["a", "bad", "c"]
+    assert results[0].succeeded and results[2].succeeded
+    assert not results[1].succeeded
+    assert isinstance(results[1].error, ToolInvocationError)
+    # The default cannot see side effects through aexecute, so labels conservatively.
+    assert all(r.side_effect == SideEffect.MUTATING for r in results)
+    assert isinstance(results[0], ToolCallResult)
