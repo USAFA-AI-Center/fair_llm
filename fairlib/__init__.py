@@ -71,7 +71,9 @@ from fairlib.core.events import (
     MemorySummarizedEvent,
     PlannerParseErrorEvent,
     ResponseRepeatEvent,
+    ScheduledGroup,
     SummarizationReason,
+    ToolBatchScheduledEvent,
     ToolCallPostEvent,
     ToolCallPreEvent,
     UnverifiedCompletionEvent,
@@ -168,6 +170,7 @@ _LAZY_LOAD_MAP = {
     # Tool Components
     "ToolRegistry": "fairlib.modules.action.tools.registry",
     "ToolExecutor": "fairlib.modules.action.executor",
+    "ToolCallResult": "fairlib.core.interfaces.executor",
 
     # Built-in Tools
     "SafeCalculatorTool": "fairlib.modules.action.tools.builtin_tools.safe_calculator",
@@ -249,7 +252,9 @@ __all__ = [
     "MemorySummarizedEvent",
     "PlannerParseErrorEvent",
     "ResponseRepeatEvent",
+    "ScheduledGroup",
     "SummarizationReason",
+    "ToolBatchScheduledEvent",
     "ToolCallPostEvent",
     "ToolCallPreEvent",
     "UnverifiedCompletionEvent",
@@ -341,6 +346,7 @@ __all__ = [
     # Tool Components
     "ToolRegistry",
     "ToolExecutor",
+    "ToolCallResult",
 
     # Built-in Tools
     "SafeCalculatorTool",
@@ -464,6 +470,7 @@ if TYPE_CHECKING:
     from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
     
     # Tool Components
+    from fairlib.core.interfaces.executor import ToolCallResult
     from fairlib.modules.action.executor import ToolExecutor
     from fairlib.modules.action.tools.registry import ToolRegistry
     

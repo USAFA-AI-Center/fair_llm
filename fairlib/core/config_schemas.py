@@ -246,6 +246,22 @@ class MCPSettings(BaseModel):
 
 # Main Application Settings
 
+class ToolDispatchSettings(BaseModel):
+    """Schema for how a batch of tool calls is scheduled in one agent turn.
+
+    These knobs drive the executor's side-effect-aware batch dispatch: whether
+    independent (READ_ONLY) calls may run concurrently, and the ceiling on how
+    many run at once. Mutating and external calls always run sequentially
+    regardless of these settings.
+    """
+
+    parallel_read_only: bool = True
+    """If True, contiguous read-only tool calls in a batch run concurrently."""
+
+    max_parallel_tools: int = Field(default=8, ge=1)
+    """Maximum read-only tool calls to run at once within a parallel group."""
+
+
 class AppSettings(BaseModel):
     """
     The main configuration schema for the entire FAIR-LLM application.
@@ -291,3 +307,6 @@ class AppSettings(BaseModel):
 
     mcp: MCPSettings = Field(default_factory=MCPSettings)
     """MCP (Model Context Protocol) configuration for external tool servers."""
+
+    tool_dispatch: ToolDispatchSettings = Field(default_factory=ToolDispatchSettings)
+    """How a turn's batch of tool calls is scheduled (parallelism for read-only calls)."""

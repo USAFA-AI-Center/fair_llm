@@ -1,6 +1,12 @@
 # fairlib.core.interfaces/executor.py
 
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
+from typing import List, Optional, Sequence
+
+from fairlib.core.errors import ToolInvocationError
+from fairlib.core.interfaces.tools import SideEffect
+from fairlib.core.message import Action
 
 """
 This module defines the abstract interface for a tool-executing component.
@@ -10,7 +16,41 @@ receives the planner's raw tool_input (a string, a dict, or an already-built
 model), changes it into the target tool's input schema, awaits the tool, and
 returns the rendered observation string. Execution is async only: the agent
 loop awaits it, and tools are async by contract.
+
+A batch of tool calls in one turn is dispatched through aexecute_batch, which
+schedules calls by their declared side-effect class and returns one result per
+call in the original order. ToolCallResult is the typed element of that ordered
+result list: a failure is a result with succeeded False carrying the typed
+error, never an exception raised across the batch boundary.
 """
+
+
+@dataclass(frozen=True)
+class ToolCallResult:
+    """The outcome of one tool call within a batch, in original call order.
+
+    A batch never raises for an individual call's failure: a failed call is a
+    result with succeeded False whose error carries the typed
+    ToolInvocationError, so one call's failure can never abort another and the
+    returned list stays aligned 1:1 with the input calls.
+
+    Attributes:
+        tool_name: The registered name of the tool this result is for.
+        observation: The rendered observation string - the tool's output on
+            success, or the human-readable failure text on failure.
+        succeeded: True iff the tool returned without raising.
+        side_effect: The side-effect class used to schedule this call. It
+            decides whether the call could run in parallel (READ_ONLY) or as a
+            sequential barrier (MUTATING, EXTERNAL); an unknown tool is
+            scheduled conservatively as MUTATING.
+        error: The typed ToolInvocationError when succeeded is False, else None.
+    """
+
+    tool_name: str
+    observation: str
+    succeeded: bool
+    side_effect: SideEffect
+    error: Optional[ToolInvocationError] = None
 
 
 class AbstractToolExecutor(ABC):
@@ -44,3 +84,43 @@ class AbstractToolExecutor(ABC):
                 without parsing the observation string.
         """
         ...
+
+    async def aexecute_batch(self, calls: Sequence[Action]) -> List[ToolCallResult]:
+        """Execute a batch of tool calls, returning results in original order.
+
+        The returned list is aligned 1:1 with calls: results[i] is the outcome
+        of calls[i], success or failure. A call that fails becomes a result with
+        succeeded False carrying the typed error; it never aborts another call.
+
+        This default runs every call sequentially through aexecute, in input
+        order. It is correct for any implementer (a failure is captured, order
+        is preserved) but does no parallelism - it cannot see a tool's
+        side-effect class through the aexecute string contract, so it labels
+        every call MUTATING, the conservative sequential class. A concrete
+        executor that owns the registry overrides this to run contiguous
+        READ_ONLY calls concurrently while keeping MUTATING and EXTERNAL calls
+        as sequential barriers, and must still preserve input order.
+        """
+        results: List[ToolCallResult] = []
+        for call in calls:
+            try:
+                observation = await self.aexecute(call.tool_name, call.tool_input)
+                results.append(
+                    ToolCallResult(
+                        tool_name=call.tool_name,
+                        observation=observation,
+                        succeeded=True,
+                        side_effect=SideEffect.MUTATING,
+                    )
+                )
+            except ToolInvocationError as exc:
+                results.append(
+                    ToolCallResult(
+                        tool_name=call.tool_name,
+                        observation=f"Error in tool '{exc.tool_name}': {exc}",
+                        succeeded=False,
+                        side_effect=SideEffect.MUTATING,
+                        error=exc,
+                    )
+                )
+        return results

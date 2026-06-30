@@ -12,13 +12,53 @@ import pytest
 from fairlib.core.events import (
     MemorySummarizedEvent,
     ResponseRepeatEvent,
+    ScheduledGroup,
+    ToolBatchScheduledEvent,
     Verdict,
 )
+from fairlib.core.interfaces.tools import SideEffect
 from fairlib.core.message import Message
 
 
 def _msg(role="user", content="x", importance="normal"):
     return Message(role=role, content=content, importance=importance)
+
+
+class TestToolBatchScheduledEvent:
+    """ToolBatchScheduledEvent makes the batch scheduling decision observable."""
+
+    def test_construction_carries_groups(self):
+        event = ToolBatchScheduledEvent(
+            batch_size=3,
+            max_parallel_tools=8,
+            groups=(
+                ScheduledGroup(
+                    side_effect=SideEffect.READ_ONLY,
+                    parallel=True,
+                    tool_names=("a", "b"),
+                ),
+                ScheduledGroup(
+                    side_effect=SideEffect.MUTATING,
+                    parallel=False,
+                    tool_names=("c",),
+                ),
+            ),
+        )
+        assert event.batch_size == 3
+        assert event.groups[0].parallel is True
+        assert event.groups[1].tool_names == ("c",)
+
+    def test_event_is_frozen(self):
+        event = ToolBatchScheduledEvent(batch_size=0, max_parallel_tools=1, groups=())
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            event.batch_size = 5  # type: ignore[misc]
+
+    def test_group_is_frozen(self):
+        group = ScheduledGroup(
+            side_effect=SideEffect.READ_ONLY, parallel=True, tool_names=("a",)
+        )
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            group.parallel = False  # type: ignore[misc]
 
 
 class TestMemorySummarizedEventConstruction:
