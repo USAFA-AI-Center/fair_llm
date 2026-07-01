@@ -19,11 +19,12 @@ import logging
 import time
 
 import requests
-from typing import List, Dict, Any, Iterator, AsyncIterator
+from typing import List, Dict, Any, Iterator, AsyncIterator, Optional
 
 from fairlib.core.errors import AdapterError, DegradedResponse
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import Message
+from fairlib.modules.mal.resilience import Resilience
 
 logger = logging.getLogger(__name__)
 
@@ -42,7 +43,7 @@ class LoadBalancerAdapter(AbstractChatModel):
         manager_ip: str, 
         model: str,
         port: int = 8123,
-        timeout: int = 1000,
+        timeout: Optional[float] = None,
         verbose: bool = True,
         preload_model: bool = True,
         **kwargs
@@ -54,15 +55,23 @@ class LoadBalancerAdapter(AbstractChatModel):
             manager_ip: IP address of the vLLM load manager
             model: Model identifier (e.g., "mistralai/Mistral-7B-Instruct-v0.3")
             port: Port of the load manager (default: 8123)
-            timeout: Request timeout in seconds (default: 300)
+            timeout: Per-attempt request timeout in seconds. Defaults to
+                None, which means no deadline; pass a positive number of
+                seconds to opt in. With the retry-once policy the
+                worst-case wall time for one invoke is 2x timeout plus a
+                short back-off sleep.
             verbose: Whether to print status messages (default: True)
             preload_model: Whether to send a dummy request to load the model (default: True)
             **kwargs: Additional generation parameters (temperature, max_tokens, etc.)
+
+        Raises:
+            ConfigurationError: If timeout is zero, negative, NaN, or
+                non-numeric. None is valid and means no deadline.
         """
         self.manager_ip = manager_ip
         self.port = port
         self.model = model
-        self.timeout = timeout
+        self.timeout = Resilience.normalize_timeout(timeout)
         self.verbose = verbose
         
         self.base_url = f"http://{manager_ip}:{port}"
@@ -294,8 +303,12 @@ class LoadBalancerAdapter(AbstractChatModel):
         """
         api_messages = self._messages_to_api_format(messages)
 
-        # _send_chat_request raises DegradedResponse for every failure mode,
-        # so no translation is needed here.
+        # The per-attempt requests timeout inside _send_chat_request is the
+        # real wall-clock bound; the retry-once policy means a
+        # worst case of 2x timeout plus back-off, which is the documented
+        # budget for this adapter. _send_chat_request raises
+        # DegradedResponse for every failure mode, so no translation is
+        # needed here.
         response = self._send_chat_request(api_messages, **kwargs)
 
         choices = response.get("choices", [])

@@ -19,6 +19,7 @@ except ImportError:
 from fairlib.core.errors import AdapterError, DegradedResponse
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import Message
+from fairlib.modules.mal.resilience import Resilience
 
 logger = logging.getLogger(__name__)
 
@@ -31,7 +32,7 @@ class AnthropicAdapter(AbstractChatModel):
     and correctly handles the separation of the system prompt for optimal
     performance with Claude models.
     """
-    def __init__(self, api_key: Optional[str] = None, model_name: str = "claude-3-opus-20240229"):
+    def __init__(self, api_key: Optional[str] = None, model_name: str = "claude-3-opus-20240229", timeout: Optional[float] = None):
         """
         Initializes the AnthropicAdapter.
 
@@ -40,11 +41,18 @@ class AnthropicAdapter(AbstractChatModel):
                                      it will be read from the ANTHROPIC_API_KEY
                                      environment variable.
             model_name (str): The name of the Anthropic model to use.
+            timeout (Optional[float]): Wall-clock deadline in seconds for
+                                       each call. Defaults to None, which
+                                       means no deadline; pass a positive
+                                       number of seconds to opt in.
 
         Raises:
             ImportError: If the 'anthropic' library is not installed.
             AdapterError: If the API key is not provided either directly or as
                           an environment variable.
+            ConfigurationError: If timeout is zero, negative, NaN, or
+                                non-numeric. None is valid and means no
+                                deadline.
         """
         if not ANTHROPIC_INSTALLED:
             raise ImportError(
@@ -56,9 +64,16 @@ class AnthropicAdapter(AbstractChatModel):
         if not resolved_api_key:
             raise AdapterError("Anthropic API key not found. Please provide it directly or set the ANTHROPIC_API_KEY environment variable.", provider="anthropic")
 
-        # Initialize both clients for sync and async methods
-        self.sync_client = Anthropic(api_key=resolved_api_key)
-        self.async_client = AsyncAnthropic(api_key=resolved_api_key)
+        self._resilience = Resilience(provider="anthropic", timeout=timeout)
+        # Read by the SDK clients below and by callers inspecting the
+        # adapter; the async wait_for layer reads the same value through
+        # self._resilience.
+        self.timeout = self._resilience.timeout
+        # The SDK-native timeout is what actually cancels a hung request
+        # (the SDK otherwise defaults to 600s); the async resilience
+        # wrapper is belt-and-suspenders on top of it.
+        self.sync_client = Anthropic(api_key=resolved_api_key, timeout=self.timeout)
+        self.async_client = AsyncAnthropic(api_key=resolved_api_key, timeout=self.timeout)
         self.model_name = model_name
 
     def _prepare_messages(self, messages: List[Message]) -> Tuple[str, List[Dict[str, Any]]]:
@@ -103,28 +118,34 @@ class AnthropicAdapter(AbstractChatModel):
         # pop (not get) so a caller-supplied max_tokens is not passed twice -
         # a duplicate-kwarg TypeError would escape the typed contract below.
         max_tokens = kwargs.pop("max_tokens", 2048)
-        try:
-            # Use the async client for a non-blocking API call
-            response = await self.async_client.messages.create(
-                model=self.model_name,
-                system=system_prompt,
-                messages=anthropic_messages,
-                max_tokens=max_tokens,
-                **kwargs
-            )
-        except anthropic.APIError as e:
-            raise DegradedResponse.classify(e, provider="anthropic") from e
-        # The text lives in the first content block. An empty content list or
-        # a non-text leading block (e.g. tool_use) is a malformed reply for
-        # this chat contract - surface it typed, not as an IndexError.
-        if not response.content or not hasattr(response.content[0], "text"):
-            raise DegradedResponse.for_kind(
-                DegradedResponse.Kind.MALFORMED_RESPONSE,
-                "Anthropic returned a response with no text content block.",
-                provider="anthropic",
-                raw_output=str(response.content),
-            )
-        return Message(role="assistant", content=response.content[0].text)
+
+        # The SDK-native timeout on the client is the real bound; the
+        # resilience wrapper is async belt-and-suspenders.
+        async def _call() -> Message:
+            try:
+                response = await self.async_client.messages.create(
+                    model=self.model_name,
+                    system=system_prompt,
+                    messages=anthropic_messages,
+                    max_tokens=max_tokens,
+                    **kwargs
+                )
+            except anthropic.APIError as e:
+                raise DegradedResponse.classify(e, provider="anthropic") from e
+            # The text lives in the first content block. An empty content
+            # list or a non-text leading block (e.g. tool_use) is a
+            # malformed reply for this chat contract - surface it typed,
+            # not as an IndexError.
+            if not response.content or not hasattr(response.content[0], "text"):
+                raise DegradedResponse.for_kind(
+                    DegradedResponse.Kind.MALFORMED_RESPONSE,
+                    "Anthropic returned a response with no text content block.",
+                    provider="anthropic",
+                    raw_output=str(response.content),
+                )
+            return Message(role="assistant", content=response.content[0].text)
+
+        return await self._resilience.invoke_async(_call)
 
     def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
         """
@@ -144,20 +165,23 @@ class AnthropicAdapter(AbstractChatModel):
         system_prompt, anthropic_messages = self._prepare_messages(messages)
         # pop (not get): see ainvoke - avoids a duplicate-kwarg TypeError.
         max_tokens = kwargs.pop("max_tokens", 2048)
-        try:
-            # Use the async client's streaming context manager
-            async with self.async_client.messages.stream(
-                model=self.model_name,
-                system=system_prompt,
-                messages=anthropic_messages,
-                max_tokens=max_tokens,
-                **kwargs
-            ) as stream:
-                # Asynchronously iterate over the text chunks
-                async for text in stream.text_stream:
-                    yield Message(role="assistant", content=text)
-        except anthropic.APIError as e:
-            raise DegradedResponse.classify(e, provider="anthropic") from e
+
+        async def _call() -> AsyncIterator[Message]:
+            try:
+                async with self.async_client.messages.stream(
+                    model=self.model_name,
+                    system=system_prompt,
+                    messages=anthropic_messages,
+                    max_tokens=max_tokens,
+                    **kwargs
+                ) as stream:
+                    async for text in stream.text_stream:
+                        yield Message(role="assistant", content=text)
+            except anthropic.APIError as e:
+                raise DegradedResponse.classify(e, provider="anthropic") from e
+
+        async for msg in self._resilience.stream_async(_call):
+            yield msg
 
     def stream(self, messages: List[Message], **kwargs: Any) -> Iterator[Message]:
         """
