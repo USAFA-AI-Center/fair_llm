@@ -24,6 +24,7 @@ needs to change." Rejected responses are never committed to memory;
 validator feedback is ephemeral retry context, not session state.
 """
 
+import asyncio
 import copy
 import difflib
 import logging
@@ -41,6 +42,7 @@ from fairlib.core.errors import (
     ValidatorError,
     ValidatorRejectedError,
 )
+from fairlib.core.tool_observations import synthetic_tool_observation
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
     AgentStepEvent,
@@ -783,10 +785,14 @@ class SimpleAgent(BaseAgent):
                     )
                 )
                 _tool_error: Optional[ToolInvocationError] = None
+                observation_output: Optional[str] = None
                 try:
                     observation_output = await self.tool_executor.aexecute(
                         action.tool_name, action.tool_input
                     )
+                except asyncio.CancelledError:
+                    # BaseException sibling; re-raise so task cancel is never swallowed.
+                    raise
                 except ToolInvocationError as exc:
                     # Executor already typed the failure. render_observation
                     # is the single owner of the failure format (schema hint
@@ -803,7 +809,17 @@ class SimpleAgent(BaseAgent):
                     observation_output = wrapped.render_observation()
                     _tool_error = wrapped
 
-                observation_str = str(observation_output)
+                if observation_output is None:
+                    _tool_error = _tool_error or ToolInvocationError(
+                        synthetic_tool_observation(
+                            action.tool_name,
+                            "dispatch ended without a tool result",
+                        ),
+                        tool_name=action.tool_name,
+                    )
+                    observation_output = _tool_error.render_observation()
+
+                observation_str = observation_output
                 self.events.emit(
                     ToolCallPostEvent(
                         step=step,
@@ -903,7 +919,20 @@ class SimpleAgent(BaseAgent):
                         f"dispatch: {dispatch_failure}"
                     ) from dispatch_failure
                 for idx, result in enumerate(results):
-                    observation_str = str(result.observation)
+                    if result.observation is None:
+                        error = result.error or ToolInvocationError(
+                            synthetic_tool_observation(
+                                result.tool_name,
+                                "batch result missing observation",
+                            ),
+                            tool_name=result.tool_name,
+                        )
+                        observation_str = error.render_observation()
+                        succeeded = False
+                    else:
+                        observation_str = str(result.observation)
+                        succeeded = result.succeeded
+                        error = result.error
                     if not self._executor_owns_tool_events:
                         self.events.emit(
                             ToolCallPostEvent(
@@ -912,16 +941,16 @@ class SimpleAgent(BaseAgent):
                                 tool_input=copy.deepcopy(
                                     actions[idx].tool_input
                                 ),
-                                succeeded=result.succeeded,
+                                succeeded=succeeded,
                                 observation=observation_str,
-                                error=result.error,
+                                error=error,
                             )
                         )
                     outcomes.append(
                         _CallOutcome(
                             tool_name=result.tool_name,
                             observation=observation_str,
-                            succeeded=result.succeeded,
+                            succeeded=succeeded,
                         )
                     )
 
