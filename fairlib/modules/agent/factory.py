@@ -43,6 +43,7 @@ from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.planning.manager_planner import ManagerPlanner
 from fairlib.modules.planning.react_planner import ReActPlanner
 from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
+from fairlib.modules.planning.parse_helpers import provider_from_llm
 
 logger = logging.getLogger(__name__)
 
@@ -246,7 +247,9 @@ def load_agent(path: str, llm: 'AbstractChatModel') -> 'BaseAgent':
     tool_registry = _build_tool_registry(agent_spec)
     
     # --- Build Planner with PromptBuilder ---
-    planner = SimpleReActPlanner(llm, tool_registry)
+    planner = SimpleReActPlanner(
+        llm, tool_registry, provider=provider_from_llm(llm)
+    )
     
     # Apply prompts to the planner's prompt_builder
     apply_prompts(prompts, planner.prompt_builder)
@@ -408,9 +411,11 @@ def load_agent_from_config_dict(config: Dict[str, Any], llm: 'AbstractChatModel'
     # Build planner - respect the saved planner_type
     planner_type = agent_spec.get("planner_type", "SimpleReActPlanner")
     if planner_type == "ReActPlanner":
-        planner = ReActPlanner(llm, tool_registry)
+        planner = ReActPlanner(llm, tool_registry, provider=provider_from_llm(llm))
     else:
-        planner = SimpleReActPlanner(llm, tool_registry)
+        planner = SimpleReActPlanner(
+            llm, tool_registry, provider=provider_from_llm(llm)
+        )
     apply_prompts(prompts, planner.prompt_builder)
     
     # Build agent

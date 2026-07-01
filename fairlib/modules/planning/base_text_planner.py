@@ -81,6 +81,7 @@ import logging
 from typing import List, Optional, Tuple, Union
 
 from fairlib.core.errors import ConfigurationError, PlannerParseError
+from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.tools import AbstractToolRegistry
@@ -93,6 +94,10 @@ from fairlib.core.message import (
     ToolCallBatch,
 )
 from fairlib.core.prompts import FormatInstruction, PromptBuilder, ToolInstruction
+from fairlib.modules.planning.parse_helpers import (
+    provider_from_llm,
+    sanitizer_enabled_from_settings,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -128,6 +133,9 @@ class BaseTextPlanner(AbstractPlanner):
         llm: AbstractChatModel,
         tool_registry: Optional[AbstractToolRegistry] = None,
         prompt_builder: Optional[PromptBuilder] = None,
+        *,
+        sanitizer_enabled: Optional[bool] = None,
+        provider: Optional[str] = None,
     ):
         self.llm = llm
         # Cache slot first: the tool_registry assignment below routes
@@ -135,10 +143,17 @@ class BaseTextPlanner(AbstractPlanner):
         self._prepared_cache: Optional[_PreparedCache] = None
         self.tool_registry = tool_registry
         self._user_prompt_builder = prompt_builder
+        self._sanitizer_enabled = sanitizer_enabled_from_settings(sanitizer_enabled)
+        self._provider = provider if provider is not None else provider_from_llm(llm)
+        self._event_bus: Optional[AbstractEventBus] = None
         # fairlib ships no prompt content: the default builder is EMPTY, and
         # the prepared prompt is mandatory rules + catalog until the
         # application supplies content through prompt_builder.
         self._default_builder = PromptBuilder()
+
+    def bind_event_bus(self, bus: AbstractEventBus) -> None:
+        """Emit DegenerateOutputTrimmedEvent on the bus when trim recovery succeeds."""
+        self._event_bus = bus
 
     # Hooks a subclass supplies.
 

@@ -29,6 +29,7 @@ __all__ = [
     "GuardType",
     "LoopGuardTrippedEvent",
     "MemorySummarizedEvent",
+    "DegenerateOutputTrimmedEvent",
     "PlannerParseErrorEvent",
     "ResponseRepeatEvent",
     "ScheduledGroup",
@@ -255,6 +256,23 @@ class DegradedResponseEvent(FairlibEvent):
     retry_after: Optional[float]
     status_code: Optional[int]
     message: str
+
+
+@dataclass(frozen=True)
+class DegenerateOutputTrimmedEvent(FairlibEvent):
+    """Payload fired when a planner parse succeeds only after degenerate trim.
+
+    Attributes:
+        provider: Short adapter or provider label (e.g. ollama).
+        original_length: Character length of the raw completion.
+        retained_length: Character length after trim.
+        original_text: Raw completion text (truncated for event fan-out).
+    """
+
+    provider: str
+    original_length: int
+    retained_length: int
+    original_text: str
 
 
 @dataclass(frozen=True)

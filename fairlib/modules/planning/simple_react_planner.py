@@ -19,7 +19,6 @@ from typing import List, Optional, Tuple, Union
 from fairlib.core.errors import PlannerParseError
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.tools import AbstractToolRegistry
-from fairlib.core.json_utils import safe_json_loads
 from fairlib.core.message import (
     FINAL_ANSWER_TOOL,
     Action,
@@ -31,6 +30,7 @@ from fairlib.core.prompts import FormatInstruction, PromptBuilder, ToolInstructi
 from fairlib.modules.planning.base_text_planner import (
     BaseTextPlanner,
 )
+from fairlib.modules.planning.parse_helpers import load_json_with_degenerate_fallback
 
 logger = logging.getLogger(__name__)
 
@@ -58,8 +58,17 @@ class SimpleReActPlanner(BaseTextPlanner):
         llm: AbstractChatModel,
         tool_registry: AbstractToolRegistry,
         prompt_builder: Optional[PromptBuilder] = None,
+        *,
+        sanitizer_enabled: Optional[bool] = None,
+        provider: Optional[str] = None,
     ):
-        super().__init__(llm, tool_registry, prompt_builder)
+        super().__init__(
+            llm,
+            tool_registry,
+            prompt_builder,
+            sanitizer_enabled=sanitizer_enabled,
+            provider=provider,
+        )
 
     def _mandatory_instructions(self) -> List[FormatInstruction]:
         """The format rules _parse_simplified_response depends on.
@@ -177,7 +186,12 @@ class SimpleReActPlanner(BaseTextPlanner):
         else:
             # Secondary accepted shape: JSON object.
             try:
-                response_data = safe_json_loads(response_text.strip())
+                response_data = load_json_with_degenerate_fallback(
+                    response_text,
+                    sanitizer_enabled=getattr(self, "_sanitizer_enabled", False),
+                    provider=getattr(self, "_provider", "mal"),
+                    event_bus=getattr(self, "_event_bus", None),
+                )
                 thought_text = response_data.get("thought")
                 action_data = response_data.get("action") or {}
                 tool_name = action_data.get("tool_name")

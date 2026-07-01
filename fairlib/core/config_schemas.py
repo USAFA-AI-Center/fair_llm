@@ -294,6 +294,17 @@ class BreakerSettings(BaseModel):
     """How long the breaker stays open before a single half-open probe."""
 
 
+class SanitizerSettings(BaseModel):
+    """Schema for degenerate-output recovery on planner parse failure.
+
+    When enabled, planners retry JSON parsing on a trimmed copy of the raw
+    completion and emit DegenerateOutputTrimmedEvent on success.
+    """
+
+    enabled: bool = False
+    """If False, planner parse failures do not attempt degenerate trim."""
+
+
 class AppSettings(BaseModel):
     """
     The main configuration schema for the entire FAIR-LLM application.
@@ -345,3 +356,6 @@ class AppSettings(BaseModel):
 
     breaker: BreakerSettings = Field(default_factory=BreakerSettings)
     """Per-provider MAL circuit breaker thresholds (async ainvoke/astream only)."""
+
+    sanitizer: SanitizerSettings = Field(default_factory=SanitizerSettings)
+    """Degenerate-output recovery on planner parse failure (opt-in)."""

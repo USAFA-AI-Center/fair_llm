@@ -3,8 +3,14 @@
 Sync adapter paths are bounded by their transport's native deadline
 (OpenAI/Anthropic SDK timeout= kwarg, httpx/requests timeouts,
 transformers max_time), because a thread-side wrapper cannot cancel a
-running call. The Resilience class supplies timeout validation and
-asyncio.wait_for belt-and-suspenders on ainvoke/astream only.
+running call. The Resilience class supplies timeout validation,
+asyncio.wait_for belt-and-suspenders on ainvoke/astream (with per-chunk
+liveness deadlines for streams). Streams are exempt from whole-completion
+post-processing by design: chunks are delivered as they arrive.
+
+Degenerate-output recovery lives in planner parse-failure fallback (see
+fairlib.modules.planning.parse_helpers) and is opt-in via the sanitizer
+settings block.
 
 The optional circuit breaker (OpenAI, Anthropic, Ollama adapters) fails
 fast while a provider is unhealthy. HuggingFace and the load balancer do
