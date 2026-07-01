@@ -17,6 +17,7 @@ except ImportError:
     ANTHROPIC_INSTALLED = False
 
 from fairlib.core.errors import AdapterError, DegradedResponse
+from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import Message
 from fairlib.modules.mal.resilience import Resilience
@@ -198,6 +199,9 @@ class AnthropicAdapter(AbstractChatModel):
                 yield loop.run_until_complete(gen.__anext__())
             except StopAsyncIteration:
                 break
+
+    def bind_event_bus(self, bus: AbstractEventBus) -> None:
+        self._resilience.bind_event_bus(bus)
 
     def get_model_capabilities(self) -> Dict[str, Any]:
         """

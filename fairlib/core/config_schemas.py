@@ -274,6 +274,26 @@ class ToolDispatchSettings(BaseModel):
     """
 
 
+class BreakerSettings(BaseModel):
+    """Schema for per-provider MAL circuit breaker knobs.
+
+    Wired into Resilience when adapters construct their guard instance.
+    When disabled, async calls run without breaker fail-fast.
+    """
+
+    enabled: bool = False
+    """If False, breakers are not consulted on ainvoke/astream paths."""
+
+    failure_threshold: int = Field(default=5, ge=1)
+    """Provider-health failures within the window that trip the breaker open."""
+
+    window_seconds: float = Field(default=60.0, gt=0)
+    """Rolling window for counting provider-health failures."""
+
+    cooldown_seconds: float = Field(default=30.0, gt=0)
+    """How long the breaker stays open before a single half-open probe."""
+
+
 class AppSettings(BaseModel):
     """
     The main configuration schema for the entire FAIR-LLM application.
@@ -322,3 +342,6 @@ class AppSettings(BaseModel):
 
     tool_dispatch: ToolDispatchSettings = Field(default_factory=ToolDispatchSettings)
     """How a turn's batch of tool calls is scheduled (parallelism for read-only calls)."""
+
+    breaker: BreakerSettings = Field(default_factory=BreakerSettings)
+    """Per-provider MAL circuit breaker thresholds (async ainvoke/astream only)."""
