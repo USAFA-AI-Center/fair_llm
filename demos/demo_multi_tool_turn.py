@@ -3,12 +3,11 @@
 """
 A real local model driving a multi-tool turn.
 
-This is the end-to-end companion to the side-effect-aware dispatcher demo. Here a
-real local model (via Ollama) decides, on its own, that a turn needs two
-independent tool calls and emits them together; the agent loop dispatches that
-batch through the side-effect-aware executor (the two read-only lookups run in
-parallel), then the model synthesizes a single final answer in a follow-up turn
-that takes the ordinary one-call path.
+A real local model (loaded through the HuggingFaceAdapter) decides, on its
+own, that a turn needs two independent tool calls and emits them together; the
+agent loop dispatches that batch through the side-effect-aware executor (the
+two read-only lookups run in parallel), then the model synthesizes a single
+final answer in a follow-up turn that takes the ordinary one-call path.
 
 What it shows:
   - MultiActionReActPlanner turns one completion into one OR several actions.
@@ -16,11 +15,16 @@ What it shows:
     and a single action through aexecute - the LLM chooses which, not the demo.
   - One shared event bus carries the executor's ToolBatchScheduledEvent and
     per-call ToolCallPostEvent, so the scheduling decision is observable.
+  - A deterministic, model-free verification pass at the end drives the
+    executor directly with a mixed read/mutate batch and hard-asserts the
+    scheduling contract: original order preserved, read-only calls overlapped,
+    and the mutating call ran as a barrier.
 
-Requirements: a local HuggingFace model (transformers, and a GPU for a model of
-this size). The first run downloads the weights. Set FAIR_LLM_DEMO_MODEL to
-override the default. This is a demo script, not part of the unit suite; it needs
-a live model and is best-effort on the model emitting clean multi-action JSON.
+Requirements: a local HuggingFace model (transformers; a GPU is recommended).
+The first run downloads the weights. Set FAIR_LLM_DEMO_MODEL to override the
+default. This is a demo script, not part of the unit suite; the model-driven
+part is best-effort on the model emitting clean multi-action JSON, while the
+verification pass at the end is deterministic and needs no model.
 
 Run:
     python demos/demo_multi_tool_turn.py
@@ -48,7 +52,7 @@ from fairlib.core.interfaces.tools import (
     ToolOutput,
 )
 
-MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "Qwen/Qwen2.5-14B-Instruct")
+MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "Qwen/Qwen2.5-7B-Instruct")
 
 # Tiny canned knowledge bases so the demo is self-contained and deterministic.
 _CAPITALS = {"france": "Paris", "japan": "Tokyo", "brazil": "Brasilia"}
@@ -79,6 +83,73 @@ class _SlowLookupTool(AbstractTool):
             return TextResult(result=value)
         finally:
             _in_flight["now"] -= 1
+
+
+class _ReportWriterTool(AbstractTool):
+    """A mutating write that appends to a shared log, so barrier ordering is
+    provable: every read that entered before the write must have finished
+    before the write starts."""
+
+    input_schema = StringInput
+    output_schema = TextResult
+    side_effect = SideEffect.MUTATING
+
+    name = "save_report"
+    description = "Persist a report line to the shared log."
+
+    def __init__(self, log: list) -> None:
+        self._log = log
+
+    async def acall(self, tool_input: StringInput) -> ToolOutput:
+        # A mutating barrier must never overlap a read.
+        assert _in_flight["now"] == 0, "mutating call overlapped a read"
+        self._log.append(tool_input.input)
+        return TextResult(result="saved")
+
+
+async def _verify_scheduling_contract() -> None:
+    """Deterministic, model-free check of the batch scheduling contract.
+
+    Drives the executor directly with a mixed read/mutate batch and
+    hard-asserts what the model-driven section can only show best-effort:
+    results come back in original call order, the read-only calls overlap,
+    and the mutating call runs strictly as a barrier.
+    """
+    from fairlib.core.message import Action
+
+    _in_flight["now"] = 0
+    _in_flight["max"] = 0
+    write_log: list = []
+    registry = ToolRegistry()
+    registry.register_tool(
+        _SlowLookupTool("get_capital", "Return the capital city of a country.", _CAPITALS)
+    )
+    registry.register_tool(
+        _SlowLookupTool("get_population", "Return the population of a country.", _POPULATIONS)
+    )
+    registry.register_tool(_ReportWriterTool(write_log))
+
+    executor = ToolExecutor(registry)
+    calls = [
+        Action("get_capital", "France"),
+        Action("get_population", "Japan"),
+        Action("save_report", "capitals-and-populations"),
+        Action("get_capital", "Brazil"),
+    ]
+    results = await executor.aexecute_batch(calls)
+
+    assert [r.tool_name for r in results] == [c.tool_name for c in calls], (
+        "results must come back in original call order"
+    )
+    assert all(r.succeeded for r in results), "every call in the batch must succeed"
+    assert _in_flight["max"] >= 2, (
+        "the two leading read-only calls must have overlapped"
+    )
+    assert write_log == ["capitals-and-populations"], "the mutating call must have run"
+    print(
+        "[verify] scheduling contract holds: order preserved, reads overlapped "
+        f"(peak {_in_flight['max']}), mutating call ran as a barrier."
+    )
 
 
 def _on_schedule(event: ToolBatchScheduledEvent) -> None:
@@ -137,4 +208,7 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
+    # The deterministic contract check runs first: it needs no model, so a
+    # broken scheduler fails fast before any weights download.
+    asyncio.run(_verify_scheduling_contract())
     asyncio.run(main())

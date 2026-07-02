@@ -33,7 +33,7 @@ from typing import Dict, List, Union, Tuple
 
 # --- Core Framework Imports ---
 from fairlib.core.interfaces.llm import AbstractChatModel
-from fairlib.core.errors import MaxStepsExceeded, PlannerParseError
+from fairlib.core.errors import ConfigurationError, MaxStepsExceeded, PlannerParseError
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.base_agent import BaseAgent
 from fairlib.core.message import Message, Thought, Action, FinalAnswer, ToolCallBatch
@@ -206,7 +206,7 @@ class ManagerPlanner(AbstractPlanner):
         thought, _action = step
         return Message(role="assistant", content=thought.text)
 
-    def _parse_json_response(self, response_text: str) -> Union[FinalAnswer, Tuple[Thought, Action]]:
+    def _parse_json_response(self, response_text: str) -> Union[FinalAnswer, Tuple[Thought, Action], ToolCallBatch]:
         """Parse the manager's response under the strict delegation contract.
 
         Expects a JSON object with 'tool_name' and 'tool_input' keys. A
@@ -318,6 +318,19 @@ class HierarchicalAgentRunner:
             if isinstance(plan_result, FinalAnswer):
                 logger.info("Manager has concluded the task with a final answer.")
                 return plan_result.text
+
+            if isinstance(plan_result, ToolCallBatch):
+                # A structural misconfiguration, not a transient parse
+                # failure: re-prompting cannot change what planner class the
+                # manager was wired with, so fail loudly at the misuse point
+                # instead of burning the parse-retry budget on it. Workers
+                # are unaffected - each runs its own SimpleAgent loop, which
+                # handles batches.
+                raise ConfigurationError(
+                    "HierarchicalAgentRunner's manager loop does not support "
+                    "multi-action planners; the manager planner must return "
+                    "a single (Thought, Action) or a FinalAnswer per turn."
+                )
 
             try:
                 thought, action = plan_result

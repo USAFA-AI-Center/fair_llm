@@ -62,6 +62,17 @@ class AbstractToolExecutor(ABC):
     strategies (e.g., local, sandboxed, remote).
     """
 
+    @property
+    def event_bus(self):
+        """The event bus this executor emits tool events on, or None.
+
+        Read-only. An agent that owns an event bus checks this at construction
+        so per-call tool events from batch dispatch cannot silently land on a
+        bus no subscriber sees. The default is None: an executor that does not
+        emit events reports having no bus.
+        """
+        return None
+
     @abstractmethod
     async def aexecute(self, tool_name: str, tool_input: object) -> str:
         """

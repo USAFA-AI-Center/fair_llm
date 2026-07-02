@@ -24,7 +24,7 @@ where they originate.
 import asyncio
 import json
 import logging
-from typing import List, Tuple, Union
+from typing import List, Optional, Tuple, Union
 
 from fairlib.core.errors import PlannerParseError
 from fairlib.core.interfaces.llm import AbstractChatModel
@@ -86,9 +86,10 @@ def _create_default_multi_action_builder() -> PromptBuilder:
         FormatInstruction(
             "# --- REASONING WORKFLOW ---\n"
             "1.  Analyze the user's request and the conversation history.\n"
-            "2.  Each tool's result returns as a 'system' message prefixed with "
-            "'Observation [<tool_name>]:'. When you issue several actions, you "
-            "receive one observation per action, in the order you listed them.\n"
+            "2.  Each tool's result returns as a 'system' message of the form "
+            "'Observation: [<tool_name>] <result>'. When you issue several "
+            "actions, you receive one observation per action, in the order you "
+            "listed them.\n"
             "3.  Issue independent calls together; issue a dependent call only "
             "after you have seen what it depends on.\n"
             "4.  When the observations fully answer the request, emit a single "
@@ -118,8 +119,8 @@ def _create_default_multi_action_builder() -> PromptBuilder:
             '        {"tool_name": "get_weather", "tool_input": "Tokyo"}\n'
             '    ]\n'
             '}\n\n'
-            'system: Observation [get_weather]: Paris is 22C and sunny.\n'
-            'system: Observation [get_weather]: Tokyo is 18C and rainy.\n\n'
+            'system: Observation: [get_weather] Paris is 22C and sunny.\n'
+            'system: Observation: [get_weather] Tokyo is 18C and rainy.\n\n'
             'assistant: {\n'
             '    "thought": "I have both results and can answer.",\n'
             '    "actions": [\n'
@@ -144,12 +145,22 @@ class MultiActionReActPlanner(AbstractPlanner):
         self,
         llm: AbstractChatModel,
         tool_registry: AbstractToolRegistry,
-        prompt_builder: PromptBuilder = None,
+        prompt_builder: Optional[PromptBuilder] = None,
+        max_actions_per_turn: Optional[int] = None,
     ):
         self.llm = llm
         self.tool_registry = tool_registry
         self._user_prompt_builder = prompt_builder
         self._default_builder = _create_default_multi_action_builder()
+        if max_actions_per_turn is None:
+            # Fall back to the centralized config so the per-turn ceiling lives
+            # in the Pydantic schema, not in ad-hoc call sites. Imported lazily
+            # so the planner stays constructable without loading settings when
+            # the knob is passed explicitly.
+            from fairlib.core.config import settings
+
+            max_actions_per_turn = settings.tool_dispatch.max_actions_per_turn
+        self._max_actions_per_turn = max(1, int(max_actions_per_turn))
 
     @property
     def prompt_builder(self) -> PromptBuilder:
@@ -227,6 +238,18 @@ class MultiActionReActPlanner(AbstractPlanner):
             }
         return Message(role="assistant", content=json.dumps(payload, indent=4))
 
+    def format_observation_for_memory(self, tool_name: str, observation: str) -> Message:
+        """Tag each observation with its tool so N results pair to N calls.
+
+        The tag sits AFTER the "Observation: " marker: memory sanitation keys
+        orphaned-observation pairing on that exact prefix, so moving it would
+        silently hide these messages from summarization in long sessions.
+        """
+        return Message(
+            role="system",
+            content=f"Observation: [{tool_name}] {observation}",
+        )
+
     def _parse_response(
         self, response_text: str
     ) -> Union[FinalAnswer, Tuple[Thought, Action], ToolCallBatch]:
@@ -238,10 +261,18 @@ class MultiActionReActPlanner(AbstractPlanner):
         ToolCallBatch; a single 'final_answer' action returns a FinalAnswer.
 
         Raises:
-            PlannerParseError: on invalid JSON, a missing thought or actions, an
-                empty actions array, a malformed action, or 'final_answer' mixed
-                with other actions. The original text is preserved on raw_output.
+            PlannerParseError: on a missing or non-string response, invalid
+                JSON, a missing thought or actions, an empty actions array,
+                more actions than max_actions_per_turn, a malformed action, or
+                'final_answer' mixed with other actions. The original text is
+                preserved on raw_output.
         """
+        if not isinstance(response_text, str):
+            raise PlannerParseError(
+                "MultiActionReActPlanner: the model returned no usable text "
+                "content to parse.",
+                raw_output=repr(response_text),
+            )
         try:
             from fairlib.utils.json_utils import safe_json_loads
 
@@ -263,11 +294,23 @@ class MultiActionReActPlanner(AbstractPlanner):
 
         thought_text = data.get("thought")
         actions_data = data.get("actions")
-        if not thought_text or not isinstance(actions_data, list) or not actions_data:
+        # An empty thought string is a usable turn; only a missing thought is a
+        # contract violation, matching the tool_input is-None rule below.
+        if thought_text is None or not isinstance(actions_data, list) or not actions_data:
             raise PlannerParseError(
                 "MultiActionReActPlanner: response is missing 'thought' or a "
                 "non-empty 'actions' array.",
                 raw_output=response_text,
+            )
+
+        # Enforce the per-turn ceiling before any element is examined, so an
+        # oversized turn costs one length check, never a walk of the payload.
+        if len(actions_data) > self._max_actions_per_turn:
+            raise PlannerParseError(
+                "MultiActionReActPlanner: the turn requested "
+                f"{len(actions_data)} actions but max_actions_per_turn is "
+                f"{self._max_actions_per_turn}.",
+                raw_output=response_text[:2000],
             )
 
         parsed: List[Action] = []
@@ -286,7 +329,13 @@ class MultiActionReActPlanner(AbstractPlanner):
                     "or 'tool_input'.",
                     raw_output=response_text,
                 )
-            parsed.append(Action(tool_name=str(tool_name), tool_input=tool_input))
+            if not isinstance(tool_name, str):
+                raise PlannerParseError(
+                    "MultiActionReActPlanner: 'tool_name' must be a string, "
+                    f"got {type(tool_name).__name__}.",
+                    raw_output=response_text,
+                )
+            parsed.append(Action(tool_name=tool_name, tool_input=tool_input))
 
         thought = Thought(text=str(thought_text))
 

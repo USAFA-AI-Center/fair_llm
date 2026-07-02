@@ -5,13 +5,15 @@ Covers the loop branch added for task 9.5:
     aexecute) and commits one Observation per result, in original call order.
   - A single (Thought, Action) turn still takes the aexecute path, unchanged.
   - The repeat-signature guard keys on the whole batch.
-  - The consecutive-error guard increments only when every call in the batch
-    fails, and resets on any success.
-  - The loop emits no ToolCallPre/Post or ToolBatchScheduled events on the
-    batch path - the executor owns that emission.
+  - The consecutive-error guard counts a turn with ANY failed call as one
+    error crossing, and resets only on a fully clean turn.
+  - Batch-path tool events: when the executor shares the agent's bus it owns
+    emission; when the executor has no bus the agent emits the per-call
+    ToolCallPre/Post pairs itself, so batch turns are never silent.
+  - Mismatched agent/executor buses are rejected at construction.
   - A batch whose calls all fail, followed by a FinalAnswer, flags an
     unverified completion.
-  - An empty ToolCallBatch is a malformed plan and raises PlannerParseError.
+  - An empty ToolCallBatch raises PlannerParseError at construction.
 """
 
 import asyncio
@@ -24,7 +26,6 @@ from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
     GuardType,
     LoopGuardTrippedEvent,
-    ToolBatchScheduledEvent,
     ToolCallPostEvent,
     ToolCallPreEvent,
     UnverifiedCompletionEvent,
@@ -49,6 +50,13 @@ def mock_components():
     components["memory"].aget_history = AsyncMock(return_value=[])
     components["planner"].format_turn_for_memory = MagicMock(
         return_value=Message(role="assistant", content="turn")
+    )
+    # Mirror MultiActionReActPlanner's observation shape: the tool tag sits
+    # after the "Observation: " marker the summarizer keys on.
+    components["planner"].format_observation_for_memory = MagicMock(
+        side_effect=lambda tool_name, observation: Message(
+            role="system", content=f"Observation: [{tool_name}] {observation}"
+        )
     )
     return components
 
@@ -108,11 +116,11 @@ def test_batch_dispatches_via_aexecute_batch_in_order(mock_components):
     # The single-call path was never used.
     mock_components["tool_executor"].aexecute.assert_not_awaited()
     # One Observation per result, tagged and in original order.
-    observations = [c for c in _added_contents(mock_components["memory"]) if c.startswith("Observation [")]
+    observations = [c for c in _added_contents(mock_components["memory"]) if c.startswith("Observation: [")]
     assert observations == [
-        "Observation [read_a]: obs-read_a",
-        "Observation [read_b]: obs-read_b",
-        "Observation [read_c]: obs-read_c",
+        "Observation: [read_a] obs-read_a",
+        "Observation: [read_b] obs-read_b",
+        "Observation: [read_c] obs-read_c",
     ]
 
 
@@ -135,11 +143,14 @@ def test_single_action_turn_still_uses_aexecute(mock_components):
     mock_components["tool_executor"].aexecute_batch.assert_not_awaited()
 
 
-def test_loop_emits_no_tool_events_on_batch_path(mock_components):
+def test_batch_path_emits_per_call_events_when_executor_bus_unshared(mock_components):
     bus = AgentEventBus()
-    seen = []
-    for et in (ToolCallPreEvent, ToolCallPostEvent, ToolBatchScheduledEvent):
-        bus.subscribe(et, seen.append)
+    pre, post = [], []
+    bus.subscribe(ToolCallPreEvent, pre.append)
+    bus.subscribe(ToolCallPostEvent, post.append)
+    # The spec'd executor mock exposes event_bus as a MagicMock, which is not
+    # an AbstractEventBus - so the agent must own per-call emission for the
+    # batch, or these calls would be invisible on the agent's bus.
     agent = _build_agent(mock_components, events=bus)
     batch = ToolCallBatch(
         thought=Thought(text="t"),
@@ -154,9 +165,59 @@ def test_loop_emits_no_tool_events_on_batch_path(mock_components):
 
     asyncio.run(agent.arun("go"))
 
-    # The mock executor emits nothing; any tool event here would be the loop
-    # double-emitting. The executor owns batch-path emission.
-    assert seen == []
+    assert [e.tool_name for e in pre] == ["a", "b"]
+    assert [e.tool_name for e in post] == ["a", "b"]
+    assert all(e.succeeded for e in post)
+
+
+def test_batch_path_defers_events_to_executor_when_bus_shared(mock_components):
+    bus = AgentEventBus()
+    pre = []
+    bus.subscribe(ToolCallPreEvent, pre.append)
+
+    class _SharedBusExecutor:
+        # Quacks like an executor whose event_bus IS the agent's bus; emits
+        # nothing itself so any Pre event seen here is the loop double-emitting.
+        def __init__(self, bus):
+            self.event_bus = bus
+
+        async def aexecute(self, tool_name, tool_input):
+            return "obs"
+
+        async def aexecute_batch(self, calls):
+            return [_result(c.tool_name) for c in calls]
+
+    mock_components["tool_executor"] = _SharedBusExecutor(bus)
+    agent = _build_agent(mock_components, events=bus)
+    batch = ToolCallBatch(
+        thought=Thought(text="t"),
+        actions=(Action("a", "x"), Action("b", "y")),
+    )
+    mock_components["planner"].aplan = AsyncMock(
+        side_effect=[batch, FinalAnswer(text="done")]
+    )
+
+    asyncio.run(agent.arun("go"))
+
+    assert pre == [], "executor owns batch emission when the bus is shared"
+
+
+def test_constructor_raises_on_mismatched_event_buses(mock_components):
+    class _OtherBusExecutor:
+        def __init__(self):
+            self.event_bus = AgentEventBus()
+
+        async def aexecute(self, tool_name, tool_input):
+            return "obs"
+
+        async def aexecute_batch(self, calls):
+            return []
+
+    from fairlib.core.errors import ConfigurationError
+
+    mock_components["tool_executor"] = _OtherBusExecutor()
+    with pytest.raises(ConfigurationError):
+        _build_agent(mock_components, events=AgentEventBus())
 
 
 def test_repeat_signature_guard_fires_on_repeated_batch(mock_components):
@@ -182,7 +243,7 @@ def test_repeat_signature_guard_fires_on_repeated_batch(mock_components):
     ), "repeat-signature guard should fire on a repeated batch"
 
 
-def test_consecutive_error_guard_only_when_all_calls_fail(mock_components):
+def test_consecutive_error_guard_fires_when_all_calls_fail(mock_components):
     bus = AgentEventBus()
     guard_events = []
     bus.subscribe(LoopGuardTrippedEvent, guard_events.append)
@@ -233,11 +294,111 @@ def test_unverified_completion_flagged_after_all_failed_batch(mock_components):
     assert unverified[0].tool_attempts == 2
 
 
-def test_empty_batch_raises_planner_parse_error(mock_components):
-    agent = _build_agent(mock_components)
-    mock_components["planner"].aplan = AsyncMock(
-        return_value=ToolCallBatch(thought=Thought(text="t"), actions=())
+def test_empty_batch_raises_planner_parse_error_at_construction():
+    # Non-emptiness is enforced at the construction boundary (message.py), so
+    # no producer - in-repo or custom - can hand the loop an empty batch.
+    with pytest.raises(PlannerParseError):
+        ToolCallBatch(thought=Thought(text="t"), actions=())
+
+
+def test_consecutive_error_guard_trips_on_mixed_failure_batch(mock_components):
+    # A persistently failing call must not be hidden by a trivial success in
+    # the same turn: any failed call counts the turn as an error crossing.
+    bus = AgentEventBus()
+    guard_events = []
+    bus.subscribe(LoopGuardTrippedEvent, guard_events.append)
+    agent = _build_agent(
+        mock_components, events=bus, consecutive_error_threshold=2, max_steps=6
+    )
+    counter = {"n": 0}
+
+    async def _plan(*a, **k):
+        counter["n"] += 1
+        return ToolCallBatch(
+            thought=Thought(text="t"),
+            actions=(
+                Action("real_work", f"x{counter['n']}"),
+                Action("noop", f"y{counter['n']}"),
+            ),
+        )
+
+    mock_components["planner"].aplan = AsyncMock(side_effect=_plan)
+    mock_components["tool_executor"].aexecute_batch = AsyncMock(
+        return_value=[_result("real_work", ok=False), _result("noop", ok=True)]
     )
 
-    with pytest.raises(PlannerParseError):
+    with pytest.raises(Exception):
         asyncio.run(agent.arun("go"))
+
+    assert any(
+        e.guard_type == GuardType.CONSECUTIVE_ERROR for e in guard_events
+    ), "mixed-failure batches must trip the consecutive-error guard"
+
+
+def test_batch_observation_appends_schema_hint_on_validation_error(mock_components):
+    from fairlib.core.errors import ToolInputValidationError
+
+    agent = _build_agent(mock_components)
+    err = ToolInputValidationError(
+        "bad input",
+        tool_name="strict_tool",
+        schema_hint="field_a (str), field_b (int)",
+    )
+    failed = ToolCallResult(
+        tool_name="strict_tool",
+        observation="Error in tool 'strict_tool': bad input",
+        succeeded=False,
+        side_effect=SideEffect.READ_ONLY,
+        error=err,
+    )
+    batch = ToolCallBatch(
+        thought=Thought(text="t"),
+        actions=(Action("strict_tool", "x"), Action("other", "y")),
+    )
+    mock_components["planner"].aplan = AsyncMock(
+        side_effect=[batch, FinalAnswer(text="done")]
+    )
+    mock_components["tool_executor"].aexecute_batch = AsyncMock(
+        return_value=[failed, _result("other")]
+    )
+
+    asyncio.run(agent.arun("go"))
+
+    contents = _added_contents(mock_components["memory"])
+    assert any(
+        "Expected input for 'strict_tool'" in c and "field_a" in c
+        for c in contents
+    ), f"schema hint missing from batch observation; got {contents}"
+
+
+def test_single_and_batch_observation_share_format_via_planner(mock_components):
+    agent = _build_agent(mock_components)
+    mock_components["planner"].aplan = AsyncMock(
+        side_effect=[
+            (Thought(text="one"), Action("solo", "x")),
+            ToolCallBatch(
+                thought=Thought(text="two"),
+                actions=(Action("a", "x"), Action("b", "y")),
+            ),
+            FinalAnswer(text="done"),
+        ]
+    )
+    mock_components["tool_executor"].aexecute = AsyncMock(return_value="solo-obs")
+    mock_components["tool_executor"].aexecute_batch = AsyncMock(
+        return_value=[_result("a"), _result("b")]
+    )
+
+    asyncio.run(agent.arun("go"))
+
+    observations = [
+        c
+        for c in _added_contents(mock_components["memory"])
+        if c.startswith("Observation: [")
+    ]
+    # Both the single-call turn and the batch turn route through the same
+    # planner-owned formatter, so one shape appears in history.
+    assert observations == [
+        "Observation: [solo] solo-obs",
+        "Observation: [a] obs-a",
+        "Observation: [b] obs-b",
+    ]

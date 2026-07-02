@@ -14,6 +14,8 @@ import re
 import logging
 from typing import Any
 
+from fairlib.core.errors import PlannerParseError
+
 logger = logging.getLogger(__name__)
 
 # Valid JSON escape sequences after the backslash character:
@@ -80,9 +82,18 @@ def safe_json_loads(text: str) -> Any:
     Raises:
         json.JSONDecodeError: If the text cannot be parsed even after
             sanitization.
+        PlannerParseError: If the text is nested too deeply for the parser.
+            Model output is the usual source of such payloads, and the typed
+            error routes them through the planner retry path instead of
+            crashing the run with a bare RecursionError.
     """
     try:
         return json.loads(text)
+    except RecursionError as exc:
+        raise PlannerParseError(
+            "JSON nesting too deep to parse safely.",
+            raw_output=text[:500],
+        ) from exc
     except json.JSONDecodeError as original_error:
         # Only retry if the error mentions an escape issue
         if '\\' in text:
@@ -95,4 +106,9 @@ def safe_json_loads(text: str) -> Any:
                 return result
             except json.JSONDecodeError:
                 pass  # Fall through to raise original error
+            except RecursionError as exc:
+                raise PlannerParseError(
+                    "JSON nesting too deep to parse safely.",
+                    raw_output=text[:500],
+                ) from exc
         raise original_error

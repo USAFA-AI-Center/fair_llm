@@ -100,6 +100,16 @@ class ToolExecutor(AbstractToolExecutor):
         self._parallel_read_only = bool(parallel_read_only)
         self._max_parallel_tools = max(1, int(max_parallel_tools))
 
+    @property
+    def event_bus(self):
+        """The event bus batch dispatch emits on, or None when unwired.
+
+        Read-only view of the events constructor argument, exposed so an agent
+        holding its own bus can verify at construction that tool events from
+        the batch path will land where its subscribers listen.
+        """
+        return self._events
+
     async def aexecute(self, tool_name: str, tool_input: object) -> str:
         """
         Find the named tool, normalize and validate its input, run it, and

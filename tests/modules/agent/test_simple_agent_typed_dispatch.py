@@ -43,6 +43,14 @@ def mock_components():
         "llm": MagicMock(spec=AbstractChatModel),
     }
     components["memory"].aget_history = AsyncMock(return_value=[])
+    # The spec'd mock would return a child MagicMock for the concrete ABC
+    # method; give it the real default shape so observations land in memory
+    # as genuine Messages.
+    components["planner"].format_observation_for_memory = MagicMock(
+        side_effect=lambda tool_name, observation: Message(
+            role="system", content=f"Observation: {observation}"
+        )
+    )
     return components
 
 

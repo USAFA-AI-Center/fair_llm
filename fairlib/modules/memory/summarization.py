@@ -29,34 +29,44 @@ _logger = logging.getLogger(__name__)
 
 _PINNING_WARNING_FRACTION = 0.8
 
-# The exact prefix fairlib writes when it builds an observation message
-# in SimpleAgent._arun_loop: the literal "Observation: " with its
-# trailing space (content is f"Observation: {observation_str}").
-# Sanitation matches the same prefix including the space so a system
-# message such as "Observation:nospace" is not misidentified as a
-# framework observation - the framework owns the marker.
+# The exact prefix fairlib writes at the start of every observation
+# message. The planner owns the message via format_observation_for_memory
+# (core/interfaces/planner.py), and its contract requires the content to
+# begin with this literal marker, trailing space included - planner
+# tagging goes after it. Sanitation matches the same prefix including
+# the space so a system message such as "Observation:nospace" is not
+# misidentified as a framework observation.
 _OBSERVATION_PREFIX = "Observation: "
 
 
 def _sanitize_history(messages: List[Message]) -> List[Message]:
     """Return a sanitized copy of messages with orphaned observations dropped.
 
-    An 'Observation:' system message is orphaned when it does not
-    immediately follow an assistant message (the planner's tool-call
-    turn). Orphans are removed; the rest of the sequence is preserved
-    in order, unchanged.
+    An 'Observation:' system message is orphaned when it is not part of a
+    contiguous run of observations immediately following an assistant
+    message (the planner's tool-call turn). A multi-action turn commits one
+    assistant message followed by N observations in call order, so every
+    observation in that run is paired, not orphaned. Orphans are removed;
+    the rest of the sequence is preserved in order, unchanged.
     """
     cleaned: List[Message] = []
+    prev_kept_observation = False
     for msg in messages:
         is_observation = (
             msg.role == "system"
             and msg.content.startswith(_OBSERVATION_PREFIX)
         )
-        if is_observation and (not cleaned or cleaned[-1].role != "assistant"):
-            # Orphaned observation - no preceding assistant tool-call
-            # message. Dropping it prevents the next planner from
-            # parsing a malformed history shape.
-            continue
+        if is_observation:
+            follows_assistant = bool(cleaned) and cleaned[-1].role == "assistant"
+            if not (follows_assistant or prev_kept_observation):
+                # Orphaned observation - no preceding assistant tool-call
+                # message and not a continuation of a kept observation run.
+                # Dropping it prevents the next planner from parsing a
+                # malformed history shape.
+                continue
+            prev_kept_observation = True
+        else:
+            prev_kept_observation = False
         cleaned.append(msg)
     return cleaned
 

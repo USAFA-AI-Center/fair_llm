@@ -18,9 +18,12 @@ from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.planning.multi_action_planner import MultiActionReActPlanner
 
 
-def _parser():
-    # Bypass __init__: _parse_response needs no llm or registry.
-    return MultiActionReActPlanner.__new__(MultiActionReActPlanner)
+def _parser(max_actions_per_turn: int = 16):
+    # Bypass __init__: _parse_response needs no llm or registry, only the
+    # per-turn ceiling normally resolved from config.
+    planner = MultiActionReActPlanner.__new__(MultiActionReActPlanner)
+    planner._max_actions_per_turn = max_actions_per_turn
+    return planner
 
 
 def test_single_action_returns_tuple():
@@ -122,3 +125,45 @@ def test_aplan_over_mock_llm_returns_batch():
     assert isinstance(result, ToolCallBatch)
     assert [a.tool_input for a in result.actions] == ["Paris", "Tokyo"]
     llm.ainvoke.assert_awaited_once()
+
+
+# Parser hardening (PR #109 review findings)
+
+def test_content_none_raises_planner_parse_error():
+    with pytest.raises(PlannerParseError):
+        _parser()._parse_response(None)
+
+
+def test_actions_exceeding_cap_raises_planner_parse_error():
+    actions = ", ".join(
+        '{"tool_name": "calc", "tool_input": "1"}' for _ in range(3)
+    )
+    payload = '{"thought": "t", "actions": [' + actions + "]}"
+    with pytest.raises(PlannerParseError) as excinfo:
+        _parser(max_actions_per_turn=2)._parse_response(payload)
+    assert "max_actions_per_turn" in str(excinfo.value)
+
+
+def test_empty_thought_is_accepted():
+    result = _parser()._parse_response(
+        '{"thought": "", "actions": [{"tool_name": "calc", "tool_input": "1+1"}]}'
+    )
+    thought, action = result
+    assert thought.text == ""
+    assert action.tool_name == "calc"
+
+
+def test_non_string_tool_name_raises_planner_parse_error():
+    with pytest.raises(PlannerParseError):
+        _parser()._parse_response(
+            '{"thought": "t", "actions": [{"tool_name": 123, "tool_input": "x"}]}'
+        )
+
+
+def test_format_observation_prefix_matches_sanitation_marker():
+    from fairlib.modules.memory.summarization import _OBSERVATION_PREFIX
+
+    msg = _parser().format_observation_for_memory("calc", "42")
+    assert msg.role == "system"
+    assert msg.content.startswith(_OBSERVATION_PREFIX)
+    assert "[calc]" in msg.content

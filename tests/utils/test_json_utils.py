@@ -61,7 +61,6 @@ class TestSanitizeJsonString:
 
     def test_latex_inline_math(self):
         """\\( and \\) are not valid JSON escapes and should be doubled."""
-        text = r'{"text": "solve \\(x + 1 = 2\\)"}'
         # After sanitization, the single backslash before ( and ) should be doubled
         # But \\( in the raw string is actually two chars: \ and (
         # Let's test with what the LLM actually produces
@@ -257,3 +256,16 @@ class TestRealisticLLMOutput:
         result = safe_json_loads(bad)
         assert result["tool_name"] == "final_answer"
         assert "2x" in result["tool_input"]
+
+
+class TestSafeJsonLoadsDeepNesting:
+    """Model-controlled nesting depth must surface as a typed error."""
+
+    def test_deep_nesting_raises_planner_parse_error(self):
+        from fairlib.core.errors import PlannerParseError
+
+        deep = "[" * 10000 + "]" * 10000
+        with pytest.raises(PlannerParseError) as excinfo:
+            safe_json_loads(deep)
+        assert excinfo.value.raw_output is not None
+        assert len(excinfo.value.raw_output) <= 500

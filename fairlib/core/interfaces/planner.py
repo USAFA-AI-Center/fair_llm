@@ -92,3 +92,29 @@ class AbstractPlanner(abc.ABC):
             A single assistant-role Message ready to add to memory.
         """
         ...
+
+    def format_observation_for_memory(self, tool_name: str, observation: str) -> Message:
+        """Render one tool result into the memory format this planner expects.
+
+        The agent calls this once per tool call, in original call order, so the
+        planner that defines the prompt also defines how results read back in
+        history. Concrete with a default so existing planners keep their
+        current stored shape without overriding anything.
+
+        Contract:
+            - The returned Message has role="system".
+            - Its content must begin with the framework observation marker
+              "Observation: " (trailing space included) - memory sanitation
+              keys orphaned-observation pairing on that exact prefix, so a
+              planner that moves it breaks summarization of long sessions.
+              Planner-specific tagging goes after the marker.
+
+        Args:
+            tool_name: The tool that produced the result.
+            observation: The result text, including any appended guidance such
+                as a schema hint on a validation failure.
+
+        Returns:
+            A single system-role Message ready to add to memory.
+        """
+        return Message(role="system", content=f"Observation: {observation}")

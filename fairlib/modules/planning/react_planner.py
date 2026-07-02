@@ -403,7 +403,7 @@ class ReActPlanner(AbstractPlanner):
             }
         return Message(role="assistant", content=json.dumps(payload, indent=4))
 
-    def _parse_json_response(self, response_text: str) -> Union[FinalAnswer, Tuple[Thought, Action]]:
+    def _parse_json_response(self, response_text: str) -> Union[FinalAnswer, Tuple[Thought, Action], ToolCallBatch]:
         """Parse the JSON response under the strict ReAct contract.
 
         Expects a single JSON object with a top-level 'thought' string and
@@ -605,7 +605,7 @@ class SimpleReActPlanner(AbstractPlanner):
         )
 
     def _parse_simplified_response(self,
-                                   response_text: str) -> Union[FinalAnswer, Tuple[Thought, Action]]:
+                                   response_text: str) -> Union[FinalAnswer, Tuple[Thought, Action], ToolCallBatch]:
         """Parse the simplified key-value response under the strict contract.
 
         Expects 'Thought:', 'Action:', 'tool_name:', and 'tool_input:' lines,

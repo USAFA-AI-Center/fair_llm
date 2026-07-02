@@ -135,3 +135,22 @@ def test_validation_error_carries_schema_hint() -> None:
     example_json = hint.split("Example call:", 1)[1].strip()
     parsed = json.loads(example_json)
     assert set(parsed) == {"a", "b"}
+
+
+class TestExecutorEventBusProperty:
+    """The read-only bus accessor an agent checks at construction."""
+
+    def test_event_bus_returns_wired_bus(self):
+        from fairlib.core.event_bus import AgentEventBus
+
+        bus = AgentEventBus()
+        executor = ToolExecutor(
+            ToolRegistry(), events=bus, parallel_read_only=True, max_parallel_tools=2
+        )
+        assert executor.event_bus is bus
+
+    def test_event_bus_none_when_unwired(self):
+        executor = ToolExecutor(
+            ToolRegistry(), parallel_read_only=True, max_parallel_tools=2
+        )
+        assert executor.event_bus is None

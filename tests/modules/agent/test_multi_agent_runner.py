@@ -325,3 +325,33 @@ def test_parse_json_malformed_empty_after_strip(monkeypatch):
         mp._parse_json_response(raw)
 
 
+
+
+class TestManagerRejectsMultiActionPlanner:
+    """The manager loop is single-action; a batch is a wiring mistake."""
+
+    def test_manager_loop_rejects_tool_call_batch_with_configuration_error(self):
+        import asyncio
+        from unittest.mock import AsyncMock, MagicMock
+
+        from fairlib.core.errors import ConfigurationError
+        from fairlib.core.message import Action, Thought, ToolCallBatch
+        from fairlib.modules.agent.multi_agent_runner import (
+            HierarchicalAgentRunner,
+        )
+
+        manager = MagicMock()
+        manager.planner.aplan = AsyncMock(
+            return_value=ToolCallBatch(
+                thought=Thought(text="t"),
+                actions=(Action("a", "x"), Action("b", "y")),
+            )
+        )
+        manager.memory.aget_history = AsyncMock(return_value=[])
+        runner = HierarchicalAgentRunner(manager_agent=manager, workers={})
+
+        with pytest.raises(ConfigurationError):
+            asyncio.run(runner.arun("task"))
+
+        # One immediate typed failure - no parse-retry burn, no re-prompt.
+        assert manager.planner.aplan.await_count == 1

@@ -34,3 +34,12 @@ def test_app_settings_provides_tool_dispatch_by_default():
     from fairlib.core.config import settings
 
     assert settings.tool_dispatch.max_parallel_tools >= 1
+
+
+def test_max_actions_per_turn_default():
+    assert ToolDispatchSettings().max_actions_per_turn == 16
+
+
+def test_max_actions_per_turn_must_be_at_least_one():
+    with pytest.raises(ValidationError):
+        ToolDispatchSettings(max_actions_per_turn=0)

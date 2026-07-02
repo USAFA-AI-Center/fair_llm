@@ -202,3 +202,13 @@ class ToolCallBatch:
 
     thought: Thought
     actions: Tuple[Action, ...]
+
+    def __post_init__(self) -> None:
+        # Non-emptiness is enforced at the construction boundary so every
+        # producer is covered, not just the planners this repo ships.
+        if not self.actions:
+            from fairlib.core.errors import PlannerParseError
+
+            raise PlannerParseError(
+                "ToolCallBatch requires at least one action; got an empty batch."
+            )
