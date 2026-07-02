@@ -222,6 +222,42 @@ class PlannerParseErrorEvent(FairlibEvent):
 
 
 @dataclass(frozen=True)
+class DegradedResponseEvent(FairlibEvent):
+    """Payload fired when an LLM call inside the agent raises DegradedResponse.
+
+    Emitted at the agent's LLM call sites before the typed exception
+    propagates to the caller, so telemetry and monitoring see every
+    provider degradation as an event - the "no silent fallbacks" half of
+    the degraded-response contract that catching alone does not provide.
+    The exception still propagates; this event is observability, not
+    control flow.
+
+    Attributes:
+        kind: The DegradedResponse.Kind classification value (its string
+            form, e.g. "rate_limit"), so subscribers do not need to
+            import the errors module to route on it.
+        provider: Short adapter name that raised (e.g. "openai"), when
+            the adapter supplied one.
+        retryable: Whether resending the same call unchanged may succeed.
+        should_compress: Whether the caller should compress the context
+            and retry.
+        retry_after: Server-suggested back-off in seconds, when provided.
+        status_code: The HTTP status behind the failure, when available.
+        message: The exception message. May contain provider error text;
+            treat as potentially sensitive when forwarding to external
+            telemetry.
+    """
+
+    kind: str
+    provider: Optional[str]
+    retryable: bool
+    should_compress: bool
+    retry_after: Optional[float]
+    status_code: Optional[int]
+    message: str
+
+
+@dataclass(frozen=True)
 class ToolCallPreEvent(FairlibEvent):
     """Payload fired immediately before a tool is dispatched.
 

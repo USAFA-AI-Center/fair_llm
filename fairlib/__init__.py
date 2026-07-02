@@ -48,6 +48,7 @@ from fairlib.core.errors import (
     FairlibError,
     PlannerParseError,
     AdapterError,
+    DegradedResponse,
     MCPError,
     ToolInvocationError,
     ToolInputValidationError,
@@ -65,6 +66,7 @@ from fairlib.core.errors import (
 )
 from fairlib.core.events import (
     AgentStepEvent,
+    DegradedResponseEvent,
     FairlibEvent,
     GuardType,
     LoopGuardTrippedEvent,
@@ -231,6 +233,7 @@ __all__ = [
     "FairlibError",
     "PlannerParseError",
     "AdapterError",
+    "DegradedResponse",
     "MCPError",
     "ToolInvocationError",
     "ToolInputValidationError",
@@ -250,6 +253,7 @@ __all__ = [
     "GuardType",
     "LoopGuardTrippedEvent",
     "MemorySummarizedEvent",
+    "DegradedResponseEvent",
     "PlannerParseErrorEvent",
     "ResponseRepeatEvent",
     "ScheduledGroup",

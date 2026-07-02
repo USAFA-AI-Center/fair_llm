@@ -16,6 +16,7 @@ import pytest
 
 from fairlib import (
     AgentStepEvent,
+    DegradedResponseEvent,
     LoopGuardTrippedEvent,
     PlannerParseErrorEvent,
     ToolCallPostEvent,
@@ -23,6 +24,7 @@ from fairlib import (
     UnverifiedCompletionEvent,
 )
 from fairlib.core.errors import (
+    DegradedResponse,
     MaxStepsExceeded,
     PlannerParseError,
     ToolInvocationError,
@@ -612,4 +614,51 @@ class TestUnverifiedCompletionEvent:
 
         await agent.arun("what is 6 times 7")
 
+        assert events == []
+
+
+# DegradedResponseEvent
+
+class TestDegradedResponseEvent:
+    @pytest.mark.asyncio
+    async def test_fires_when_planner_llm_degrades_then_propagates(self, comps):
+        events: List[DegradedResponseEvent] = []
+        agent = _build_agent(comps, max_steps=3)
+        agent.events.subscribe(DegradedResponseEvent, events.append)
+
+        degraded = DegradedResponse.for_kind(
+            DegradedResponse.Kind.RATE_LIMIT,
+            "provider throttled",
+            provider="openai",
+            retry_after=1.5,
+            status_code=429,
+        )
+
+        async def _aplan(history, current_request):
+            raise degraded
+
+        comps["planner"].aplan = AsyncMock(side_effect=_aplan)
+
+        with pytest.raises(DegradedResponse):
+            await agent.arun("hi")
+
+        assert len(events) == 1
+        ev = events[0]
+        assert ev.kind == "rate_limit"
+        assert ev.provider == "openai"
+        assert ev.retryable is True
+        assert ev.should_compress is False
+        assert ev.retry_after == 1.5
+        assert ev.status_code == 429
+        assert "provider throttled" in ev.message
+
+    @pytest.mark.asyncio
+    async def test_no_event_on_clean_run(self, comps):
+        events: List[DegradedResponseEvent] = []
+        agent = _build_agent(comps)
+        agent.events.subscribe(DegradedResponseEvent, events.append)
+        _planner_returns_final_answer(comps, text="fine")
+
+        result = await agent.arun("hello")
+        assert result == "fine"
         assert events == []

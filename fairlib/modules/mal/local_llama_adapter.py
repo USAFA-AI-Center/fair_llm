@@ -6,15 +6,15 @@ served by the Ollama platform.
 This adapter requires a running Ollama instance. To run a model, execute a
 command in your terminal like: ollama run llama3
 
-It also requires the 'httpx' library for async HTTP requests.
+It also requires the httpx library for async HTTP requests.
 You can install it with: pip install httpx
 """
 import asyncio
-import json
 import logging
+import json
 from typing import Any, AsyncIterator, Dict, Iterator, List
 
-from fairlib.core.errors import AdapterError
+from fairlib.core.errors import DegradedResponse
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import Message
 
@@ -57,7 +57,11 @@ class OllamaAdapter(AbstractChatModel):
         self.model_name = model_name
         self.api_url = f"{host.strip('/')}/api/chat"
         self.client = httpx.AsyncClient(timeout=60.0)
-        logger.info(f"OllamaAdapter initialized for model '{self.model_name}' at '{self.api_url}'")
+        logger.info(
+            "OllamaAdapter initialized for model '%s' at '%s'",
+            self.model_name,
+            self.api_url,
+        )
 
     def _prepare_payload(self, messages: List[Message], stream: bool, **kwargs: Any) -> Dict[str, Any]:
         """Helper to create the JSON payload for the Ollama API."""
@@ -77,8 +81,10 @@ class OllamaAdapter(AbstractChatModel):
         Makes a single, asynchronous call to the Ollama chat endpoint.
 
         Raises:
-            AdapterError: on connection failure or non-2xx response from
-                the Ollama server. The original exception is chained.
+            DegradedResponse: on connection failure or non-2xx response
+                from the Ollama server. A subclass of AdapterError carrying
+                the classification and recovery policy; the original
+                exception is chained.
         """
         payload = self._prepare_payload(messages, stream=False, **kwargs)
 
@@ -93,20 +99,8 @@ class OllamaAdapter(AbstractChatModel):
                 role=assistant_message.get("role", "assistant"),
                 content=assistant_message.get("content", "").strip()
             )
-        except httpx.ConnectError as e:
-            raise AdapterError(
-                f"Connection to Ollama server at {self.api_url} failed. "
-                f"Is Ollama running? Error: {e}",
-                provider="ollama",
-                raw_output=str(e),
-            ) from e
-        except httpx.HTTPStatusError as e:
-            raise AdapterError(
-                f"Ollama API returned an error: "
-                f"{e.response.status_code} {e.response.text}",
-                provider="ollama",
-                raw_output=e.response.text,
-            ) from e
+        except (httpx.ConnectError, httpx.HTTPStatusError) as e:
+            raise DegradedResponse.classify(e, provider="ollama") from e
 
     def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
         """
@@ -119,9 +113,15 @@ class OllamaAdapter(AbstractChatModel):
     async def astream(self, messages: List[Message], **kwargs: Any) -> AsyncIterator[Message]:
         """
         Creates an asynchronous generator that streams chunks of the model's response.
+
+        Raises:
+            DegradedResponse: on connection failure or non-2xx response
+                from the Ollama server, instead of yielding an error-prose
+                chunk, so consumers react to a typed signal rather than to
+                message text.
         """
         payload = self._prepare_payload(messages, stream=True, **kwargs)
-        
+
         try:
             async with self.client.stream("POST", self.api_url, json=payload) as response:
                 response.raise_for_status()
@@ -131,14 +131,8 @@ class OllamaAdapter(AbstractChatModel):
                         delta = chunk.get("message", {}).get("content", "")
                         if delta:
                             yield Message(role="assistant", content=delta)
-        except httpx.ConnectError as e:
-            error_msg = f"Connection to Ollama server at {self.api_url} failed during stream. Is Ollama running? Error: {e}"
-            logger.error(error_msg)
-            yield Message(role="assistant", content=error_msg)
-        except httpx.HTTPStatusError as e:
-            error_msg = f"Ollama API returned an error during stream: {e.response.status_code} {e.response.text}"
-            logger.error(error_msg)
-            yield Message(role="assistant", content=error_msg)
+        except (httpx.ConnectError, httpx.HTTPStatusError) as e:
+            raise DegradedResponse.classify(e, provider="ollama") from e
 
     def stream(self, messages: List[Message], **kwargs: Any) -> Iterator[Message]:
         """

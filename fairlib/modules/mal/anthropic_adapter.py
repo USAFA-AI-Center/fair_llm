@@ -16,7 +16,7 @@ try:
 except ImportError:
     ANTHROPIC_INSTALLED = False
 
-from fairlib.core.errors import AdapterError
+from fairlib.core.errors import AdapterError, DegradedResponse
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import Message
 
@@ -93,29 +93,38 @@ class AnthropicAdapter(AbstractChatModel):
         Asynchronously invokes the model to get a single response.
 
         Raises:
-            AdapterError: when the Anthropic client raises an APIError.
-                The original exception is chained via __cause__.
+            DegradedResponse: when the Anthropic client raises an APIError.
+                A subclass of AdapterError carrying the classification and
+                recovery policy; the original exception is chained via
+                __cause__.
         """
         self._check_context_window_usage(messages)
         system_prompt, anthropic_messages = self._prepare_messages(messages)
+        # pop (not get) so a caller-supplied max_tokens is not passed twice -
+        # a duplicate-kwarg TypeError would escape the typed contract below.
+        max_tokens = kwargs.pop("max_tokens", 2048)
         try:
             # Use the async client for a non-blocking API call
             response = await self.async_client.messages.create(
                 model=self.model_name,
                 system=system_prompt,
                 messages=anthropic_messages,
-                max_tokens=kwargs.get("max_tokens", 2048),
+                max_tokens=max_tokens,
                 **kwargs
             )
-            # The main content is in the first block of the response content list
-            content = response.content[0].text
-            return Message(role="assistant", content=content)
         except anthropic.APIError as e:
-            raise AdapterError(
-                f"Anthropic API error during ainvoke: {e}",
+            raise DegradedResponse.classify(e, provider="anthropic") from e
+        # The text lives in the first content block. An empty content list or
+        # a non-text leading block (e.g. tool_use) is a malformed reply for
+        # this chat contract - surface it typed, not as an IndexError.
+        if not response.content or not hasattr(response.content[0], "text"):
+            raise DegradedResponse.for_kind(
+                DegradedResponse.Kind.MALFORMED_RESPONSE,
+                "Anthropic returned a response with no text content block.",
                 provider="anthropic",
-                raw_output=str(e),
-            ) from e
+                raw_output=str(response.content),
+            )
+        return Message(role="assistant", content=response.content[0].text)
 
     def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
         """
@@ -126,24 +135,29 @@ class AnthropicAdapter(AbstractChatModel):
     async def astream(self, messages: List[Message], **kwargs: Any) -> AsyncIterator[Message]:
         """
         Asynchronously streams the model's response chunk by chunk.
+
+        Raises:
+            DegradedResponse: when the Anthropic client raises an APIError,
+                instead of yielding an error-prose chunk, so consumers
+                react to a typed signal rather than to message text.
         """
         system_prompt, anthropic_messages = self._prepare_messages(messages)
+        # pop (not get): see ainvoke - avoids a duplicate-kwarg TypeError.
+        max_tokens = kwargs.pop("max_tokens", 2048)
         try:
             # Use the async client's streaming context manager
             async with self.async_client.messages.stream(
                 model=self.model_name,
                 system=system_prompt,
                 messages=anthropic_messages,
-                max_tokens=kwargs.get("max_tokens", 2048),
+                max_tokens=max_tokens,
                 **kwargs
             ) as stream:
                 # Asynchronously iterate over the text chunks
                 async for text in stream.text_stream:
                     yield Message(role="assistant", content=text)
         except anthropic.APIError as e:
-            error_msg = f"An error occurred with the Anthropic API (astream): {e}"
-            logger.error(error_msg)
-            yield Message(role="assistant", content=error_msg)
+            raise DegradedResponse.classify(e, provider="anthropic") from e
 
     def stream(self, messages: List[Message], **kwargs: Any) -> Iterator[Message]:
         """

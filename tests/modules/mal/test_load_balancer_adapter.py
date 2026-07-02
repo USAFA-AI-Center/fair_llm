@@ -10,7 +10,7 @@ import asyncio
 import requests as _real_requests
 from unittest.mock import MagicMock, patch
 
-from fairlib.core.errors import AdapterError
+from fairlib.core.errors import AdapterError, DegradedResponse
 from fairlib.core.message import Message
 
 # We need to keep the patch active for the adapter's lifetime because
@@ -126,7 +126,7 @@ class TestConstructor:
             mock_requests.get.side_effect = _real_requests.exceptions.ConnectionError("refused")
 
             from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
-            with pytest.raises(AdapterError):
+            with pytest.raises(DegradedResponse):
                 LoadBalancerAdapter(
                     manager_ip="10.0.0.1", model="any",
                     verbose=False, preload_model=False)
@@ -184,10 +184,15 @@ class TestInvoke:
         resp.status_code = 200
         mock_requests.post.return_value = resp
 
-        with pytest.raises(AdapterError) as ei:
+        with pytest.raises(DegradedResponse) as ei:
             adapter.invoke([Message(role="user", content="hi")])
         assert ei.value.provider == "load_balancer"
         assert "no choices" in str(ei.value).lower()
+        assert ei.value.kind is DegradedResponse.Kind.MALFORMED_RESPONSE
+        # Policy must come from the table (via degraded_for), not from
+        # hand-written fields - so the two cannot silently drift apart.
+        expected = DegradedResponse._POLICY[DegradedResponse.Kind.MALFORMED_RESPONSE]
+        assert (ei.value.retryable, ei.value.should_compress) == expected
 
     def test_invoke_posts_correct_payload(self, adapter_and_mocks):
         adapter, mock_requests = adapter_and_mocks
@@ -286,6 +291,63 @@ class TestRetryLogic:
 
         result = adapter.invoke([Message(role="user", content="hi")])
         assert result.content == "after retry"
+
+    def test_503_exhausted_raises_degraded_server_error(self, adapter_and_mocks):
+        adapter, mock_requests = adapter_and_mocks
+        mock_503 = MagicMock()
+        mock_503.status_code = 503
+        mock_503.json.return_value = {"error": "queue full"}
+        mock_503.headers = {}
+        # Both attempts return 503 -> retry exhausted -> SERVER_ERROR directly.
+        mock_requests.post.side_effect = [mock_503, mock_503]
+
+        with pytest.raises(DegradedResponse) as ei:
+            adapter.invoke([Message(role="user", content="hi")])
+        assert ei.value.provider == "load_balancer"
+        assert ei.value.kind is DegradedResponse.Kind.SERVER_ERROR
+        assert ei.value.retryable is True
+        assert ei.value.status_code == 503
+
+    def test_503_with_non_json_body_still_server_error(self, adapter_and_mocks):
+        # Regression: a reverse proxy answering 503 returns HTML or an empty
+        # body. The json parse failure must not change the classification -
+        # the 503 is plainly retryable SERVER_ERROR either way.
+        adapter, mock_requests = adapter_and_mocks
+        mock_503 = MagicMock()
+        mock_503.status_code = 503
+        mock_503.json.side_effect = ValueError("No JSON object could be decoded")
+        mock_503.text = "<html>503 Service Unavailable</html>"
+        mock_503.headers = {"Retry-After": "7"}
+        mock_requests.post.side_effect = [mock_503, mock_503]
+
+        with pytest.raises(DegradedResponse) as ei:
+            adapter.invoke([Message(role="user", content="hi")])
+        assert ei.value.kind is DegradedResponse.Kind.SERVER_ERROR
+        assert ei.value.retryable is True
+        assert ei.value.status_code == 503
+        assert ei.value.retry_after == 7.0
+
+    def test_429_exhausted_classified_as_retryable_rate_limit(self, adapter_and_mocks):
+        # Regression: the adapter flattens transport failures into a
+        # RuntimeError. The upstream 429 status must survive that so
+        # DegradedResponse.classify() types it as a retryable RATE_LIMIT. The error text is
+        # deliberately keyword-free ("throttled by upstream"), so only the
+        # preserved status code can produce the right kind - without it the
+        # failure would fall through to UNKNOWN / not-retryable.
+        adapter, mock_requests = adapter_and_mocks
+        mock_429 = MagicMock()
+        mock_429.status_code = 429
+        mock_429.json.return_value = {"error": "throttled by upstream"}
+        http_error = _real_requests.exceptions.HTTPError("429 Client Error")
+        http_error.response = mock_429
+        mock_429.raise_for_status.side_effect = http_error
+        mock_requests.post.side_effect = [mock_429, mock_429]
+
+        with pytest.raises(DegradedResponse) as ei:
+            adapter.invoke([Message(role="user", content="hi")])
+        assert ei.value.kind is DegradedResponse.Kind.RATE_LIMIT
+        assert ei.value.retryable is True
+        assert ei.value.status_code == 429
 
 
 # TestHealthAndModels

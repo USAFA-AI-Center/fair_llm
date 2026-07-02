@@ -11,6 +11,11 @@ Hierarchy:
     FairlibError
         PlannerParseError       - planner could not extract usable content
         AdapterError            - LLM adapter / provider failure
+            DegradedResponse    - typed degradation signal carrying a
+                                  classification (DegradedResponse.Kind)
+                                  and the policy fields a caller needs to
+                                  react (retryable, should_compress,
+                                  retry_after)
         ToolInvocationError     - tool executor raised during tool.acall()
             ToolInputValidationError - tool_input did not match the tool's
                                   input schema; rejected before dispatch
@@ -41,12 +46,14 @@ Hierarchy:
                                   requested group name
 """
 
-from typing import List, Optional
+from enum import Enum
+from typing import Any, List, Optional
 
 __all__ = [
     "FairlibError",
     "PlannerParseError",
     "AdapterError",
+    "DegradedResponse",
     "MCPError",
     "ToolInvocationError",
     "ToolInputValidationError",
@@ -113,6 +120,296 @@ class AdapterError(FairlibError):
         super().__init__(message)
         self.raw_output = raw_output
         self.provider = provider
+
+
+class DegradedResponse(AdapterError):
+    """Typed degradation signal raised when an adapter call falls back.
+
+    Subclasses AdapterError, so every existing except AdapterError site
+    keeps catching it; new code can catch DegradedResponse specifically to
+    read the policy fields. Pairs a classification (kind) with the
+    machine-readable policy a caller needs to recover, replacing the
+    fallback prose strings adapters used to yield.
+
+    Everything an adapter needs lives on this one class: the Kind
+    classification enum is nested here, and the two builders are
+    classmethods - DegradedResponse.classify(exc) for a raw provider
+    exception, DegradedResponse.for_kind(kind, message) when the adapter
+    already knows what went wrong. One import covers raising and catching.
+
+    retryable and should_compress are independent recovery axes, not a
+    hierarchy: retryable is about resending the request unchanged;
+    should_compress is about recovering by shrinking the context first.
+    Check should_compress before retryable - a context overflow is not
+    fixed by resending the same oversized prompt, so it is deliberately
+    retryable=False. Both flags are derived from the per-kind _POLICY
+    table in __init__ - callers choose the kind and never hand-write the
+    policy, so kind and policy cannot drift apart.
+
+    Attributes:
+        kind: The Kind classification - what went wrong.
+        retryable: True if retrying the same, unchanged call may succeed
+            (transient failures: rate limit, timeout, connection, 5xx).
+            False when resending unchanged cannot help: permanent failures
+            (auth, quota, bad request) and overflow cases that first need
+            the context compressed (context length, GPU out-of-memory).
+            Derived from _POLICY[kind]; not settable by callers.
+        should_compress: True if the caller should compress / shrink its
+            context and retry (context-length overflow, GPU OOM). An
+            axis independent of retryable: a should_compress failure is
+            retryable=False, because resending the same oversized request
+            would just fail again - the caller must compress, then retry.
+            Derived from _POLICY[kind]; not settable by callers.
+        retry_after: Suggested back-off in seconds before retrying, when
+            the provider supplied one (e.g. a Retry-After header). None
+            means the caller should apply its own default back-off.
+        status_code: The HTTP status code behind the failure, when one is
+            available (the value classify() resolved the kind from). None
+            for non-HTTP failures (e.g. a local GPU OOM). Kept alongside
+            kind so callers can log it or route on something finer than
+            the coarse classification.
+    """
+
+    class Kind(str, Enum):
+        """What kind of provider failure occurred - the classification axis.
+
+        This answers "what went wrong" and is kept deliberately separate
+        from policy (what to do about it). Policy lives in the
+        DegradedResponse fields retryable / should_compress / retry_after,
+        so recovery logic reacts to typed values rather than re-parsing
+        prose. Nested inside DegradedResponse so adapters import a single
+        name to raise and catch the signal.
+
+        Subclasses str (the SummarizationReason / GuardType convention) so
+        a DegradedResponse.kind compares equal to its plain string value.
+        """
+
+        RATE_LIMIT = "rate_limit"          # provider throttled us (HTTP 429)
+        TIMEOUT = "timeout"                # request timed out (HTTP 408)
+        CONNECTION = "connection"          # could not reach the provider
+        SERVER_ERROR = "server_error"      # provider-side 5xx
+        AUTH = "auth"                      # bad / missing credentials (401/403)
+        QUOTA = "quota"                    # account quota or billing exhausted
+        CONTEXT_LENGTH = "context_length"  # prompt exceeded the context window
+        RESOURCE_EXHAUSTED = "resource_exhausted"  # local capacity ran out (e.g. GPU OOM)
+        BAD_REQUEST = "bad_request"        # malformed request the provider rejected (400)
+        MALFORMED_RESPONSE = "malformed_response"  # provider replied with unusable content
+        UNKNOWN = "unknown"                # could not be classified
+
+    # Per-kind recovery policy: (retryable, should_compress). Single source
+    # of truth so classify() only has to resolve the kind.
+    #
+    # CONTEXT_LENGTH and RESOURCE_EXHAUSTED are not retryable as-is:
+    # resending the same oversized prompt fails again. Recovery is
+    # should_compress=True - shrink the context, then retry. RESOURCE_
+    # EXHAUSTED (e.g. GPU OOM) shares that recovery: the cause is local
+    # capacity rather than a window overflow, but the fix is the same.
+    _POLICY: dict = {
+        Kind.RATE_LIMIT: (True, False),
+        Kind.TIMEOUT: (True, False),
+        Kind.CONNECTION: (True, False),
+        Kind.SERVER_ERROR: (True, False),
+        Kind.AUTH: (False, False),
+        Kind.QUOTA: (False, False),
+        Kind.CONTEXT_LENGTH: (False, True),
+        Kind.RESOURCE_EXHAUSTED: (False, True),
+        Kind.BAD_REQUEST: (False, False),
+        Kind.MALFORMED_RESPONSE: (False, False),
+        Kind.UNKNOWN: (False, False),
+    }
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        kind: "DegradedResponse.Kind" = Kind.UNKNOWN,
+        retry_after: Optional[float] = None,
+        status_code: Optional[int] = None,
+        raw_output: Optional[str] = None,
+        provider: Optional[str] = None,
+    ) -> None:
+        super().__init__(message, raw_output=raw_output, provider=provider)
+        self.kind = kind
+        # Policy is always resolved from the table, never hand-written, so
+        # a CONTEXT_LENGTH can never be constructed retryable=True by
+        # accident - the table is enforced, not just documented.
+        self.retryable, self.should_compress = self._POLICY[kind]
+        self.retry_after = retry_after
+        self.status_code = status_code
+
+    @classmethod
+    def for_kind(
+        cls,
+        kind: "DegradedResponse.Kind",
+        message: str,
+        *,
+        provider: Optional[str] = None,
+        raw_output: Optional[str] = None,
+        retry_after: Optional[float] = None,
+        status_code: Optional[int] = None,
+    ) -> "DegradedResponse":
+        """Build a DegradedResponse for a kind the caller already resolved.
+
+        Used by classify() and by adapters that recognize the failure
+        themselves (e.g. a HuggingFace GPU OOM mapped to
+        RESOURCE_EXHAUSTED). The recovery policy comes from the _POLICY
+        table via __init__, keyed by the kind.
+        """
+        return cls(
+            message,
+            kind=kind,
+            retry_after=retry_after,
+            status_code=status_code,
+            raw_output=raw_output,
+            provider=provider,
+        )
+
+    @classmethod
+    def classify(
+        cls,
+        exc: BaseException,
+        *,
+        provider: Optional[str] = None,
+        status_code: Optional[int] = None,
+    ) -> "DegradedResponse":
+        """Turn a raw provider exception into a typed DegradedResponse.
+
+        Classification (the Kind) is resolved from the exception; the
+        recovery policy (retryable / should_compress) is then looked up
+        from a single table via for_kind(). Raise the result with from exc
+        to preserve the original cause on __cause__.
+
+        Args:
+            exc: The exception the provider SDK / transport raised.
+            provider: Short adapter name for routing / observability (e.g.
+                "openai", "anthropic", "ollama").
+            status_code: An HTTP status code the caller already knows,
+                for transports that flatten failures into plain exceptions
+                (e.g. a load balancer surfacing a 503 as a RuntimeError).
+                When given it drives classification directly instead of
+                being re-derived from the exception.
+
+        Returns:
+            A DegradedResponse carrying the classification and policy fields.
+        """
+        status = status_code if status_code is not None else cls._status_code_of(exc)
+        kind = cls._kind_of(exc, status)
+        text = str(exc)
+        return cls.for_kind(
+            kind,
+            f"{provider or 'provider'} call degraded ({kind.value}): {text}",
+            provider=provider,
+            raw_output=text,
+            retry_after=cls._retry_after_of(exc),
+            status_code=status,
+        )
+
+    @staticmethod
+    def _status_code_of(exc: Any) -> Optional[int]:
+        """Best-effort extraction of an HTTP status code from an exception."""
+        code = getattr(exc, "status_code", None)
+        if code is None:
+            response = getattr(exc, "response", None)
+            code = getattr(response, "status_code", None)
+        try:
+            return int(code) if code is not None else None
+        except (TypeError, ValueError):
+            return None
+
+    @staticmethod
+    def _retry_after_of(exc: Any) -> Optional[float]:
+        """Best-effort extraction of a Retry-After back-off (seconds)."""
+        value = getattr(exc, "retry_after", None)
+        if value is None:
+            headers = getattr(getattr(exc, "response", None), "headers", None)
+            if headers is not None:
+                try:
+                    value = headers.get("retry-after")
+                except AttributeError:
+                    value = None
+        try:
+            return float(value) if value is not None else None
+        except (TypeError, ValueError):
+            return None
+
+    @classmethod
+    def _kind_of(cls, exc: Any, status: Optional[int] = None) -> "DegradedResponse.Kind":
+        """Map a raw provider exception to a Kind via heuristics.
+
+        The HTTP status code is the authoritative signal and is checked
+        first; the exception class name and message text are fallbacks
+        used only when no status resolved the kind. Text is untrusted:
+        a 401 whose body happens to say "timed out" must still classify
+        AUTH (never retryable with the same credentials), and a 429 whose
+        body mentions "quota" must still classify RATE_LIMIT (retryable).
+        No provider SDK is imported, so this stays dependency-free and
+        unit-testable without one.
+
+        The one exception to status-first: a context-length overflow is
+        probed in the message text before the status mapping, because
+        providers surface it as a plain 400 while it is actually
+        recoverable by compressing the context - the text is the only
+        signal that distinguishes it from a dead-end bad request.
+
+        status may be passed in by a caller that has already resolved it
+        (so it is not extracted twice); when omitted it is read from the
+        exception.
+        """
+        if status is None:
+            status = cls._status_code_of(exc)
+        name = type(exc).__name__.lower()
+        text = str(exc).lower()
+
+        # Context-length overflow first: usually a 400, but it is
+        # retryable-after-compression, not a dead end.
+        if (
+            "context length" in text
+            or "maximum context" in text
+            or "context_length_exceeded" in text
+            or "too many tokens" in text
+        ):
+            return cls.Kind.CONTEXT_LENGTH
+
+        # Authoritative: the status code, when we have one.
+        if status is not None:
+            if status == 429:
+                # 429 is ambiguous: usually transient throttling, but
+                # OpenAI ships permanent billing exhaustion as 429 with
+                # the insufficient_quota marker - that must classify
+                # QUOTA (non-retryable), or a caller honoring the policy
+                # would retry a permanently failing call.
+                if "insufficient_quota" in text or "insufficient_quota" in name:
+                    return cls.Kind.QUOTA
+                return cls.Kind.RATE_LIMIT
+            if status == 408:
+                return cls.Kind.TIMEOUT
+            if status in (401, 403):
+                return cls.Kind.AUTH
+            if 500 <= status < 600:
+                return cls.Kind.SERVER_ERROR
+            if status == 400:
+                return cls.Kind.BAD_REQUEST
+
+        # Fallback heuristics: exception class name, then message text.
+        # Only reached when the status did not resolve the kind.
+        if "out of memory" in text or "outofmemory" in name:
+            return cls.Kind.RESOURCE_EXHAUSTED
+        if "quota" in text or "insufficient_quota" in name:
+            return cls.Kind.QUOTA
+        if "ratelimit" in name or "rate limit" in text or "rate_limit" in text:
+            return cls.Kind.RATE_LIMIT
+        if "timeout" in name or "timed out" in text:
+            return cls.Kind.TIMEOUT
+        if "authentication" in name or "permission" in name or "unauthorized" in text:
+            return cls.Kind.AUTH
+        if "connect" in name or "connection" in text:
+            return cls.Kind.CONNECTION
+        if "internalservererror" in name or "serviceunavailable" in name or "unavailable" in text:
+            return cls.Kind.SERVER_ERROR
+        if "badrequest" in name:
+            return cls.Kind.BAD_REQUEST
+
+        return cls.Kind.UNKNOWN
 
 
 class MCPError(FairlibError):

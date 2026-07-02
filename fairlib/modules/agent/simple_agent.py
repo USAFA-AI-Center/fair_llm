@@ -31,6 +31,7 @@ from typing import List, Optional, Tuple, Union
 
 from fairlib.core.base_agent import BaseAgent
 from fairlib.core.errors import (
+    DegradedResponse,
     FairlibError,
     InvalidAgentInputError,
     MaxStepsExceeded,
@@ -43,6 +44,7 @@ from fairlib.core.errors import (
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
     AgentStepEvent,
+    DegradedResponseEvent,
     GuardType,
     LoopGuardTrippedEvent,
     PlannerParseErrorEvent,
@@ -370,10 +372,35 @@ class SimpleAgent(BaseAgent):
                 "reason above."
             ),
         )
-        response_msg = await self.llm.ainvoke(
-            [system_msg, *history, rejected_turn, feedback_msg]
-        )
+        try:
+            response_msg = await self.llm.ainvoke(
+                [system_msg, *history, rejected_turn, feedback_msg]
+            )
+        except DegradedResponse as exc:
+            # Same contract as the planner path: every degraded LLM call
+            # is emitted as an event before the typed error propagates.
+            self._emit_degraded_response(exc)
+            raise
         return response_msg.content
+
+    def _emit_degraded_response(self, exc: DegradedResponse) -> None:
+        """Emit a DegradedResponseEvent for a degraded LLM call.
+
+        Observability only, not control flow: the caller re-raises the
+        exception right after. Emitting here (the agent owns the bus)
+        keeps adapters bus-free while ensuring no degradation is silent.
+        """
+        self.events.emit(
+            DegradedResponseEvent(
+                kind=exc.kind.value,
+                provider=exc.provider,
+                retryable=exc.retryable,
+                should_compress=exc.should_compress,
+                retry_after=exc.retry_after,
+                status_code=exc.status_code,
+                message=str(exc),
+            )
+        )
 
     def _maybe_emit_response_repeat(
         self,
@@ -467,6 +494,12 @@ class SimpleAgent(BaseAgent):
             try:
                 plan_result = await self.planner.aplan(history, current_request)
                 _consecutive_parse_failures = 0
+            except DegradedResponse as exc:
+                # Typed degradation from the LLM behind the planner: emit
+                # the event so the failure is observable, then propagate -
+                # adapter errors are not recoverable by re-prompting.
+                self._emit_degraded_response(exc)
+                raise
             except PlannerParseError as exc:
                 _consecutive_parse_failures += 1
                 # Control flow is governed by the retry budget alone, so
