@@ -4,6 +4,7 @@ import pytest
 
 from fairlib import (
     AdapterError,
+    DegradedResponse,
     EventBusError,
     FairlibError,
     MaxStepsExceeded,
@@ -173,3 +174,279 @@ class TestValidatorError:
     def test_attempt_is_keyword_only(self):
         with pytest.raises(TypeError):
             ValidatorError("validator raised", 1)  # type: ignore[misc]
+
+
+# --- Helpers for DegradedResponse.classify() tests: fake provider exceptions ----------------
+
+
+def _exc(name, *, status=None, response_status=None, retry_after=None,
+         headers=None, message="boom"):
+    """Build a throwaway exception that looks like a provider error.
+
+    Lets the DegradedResponse.classify() tests exercise the heuristics (status code,
+    class name, message text, retry-after) without importing any SDK.
+    """
+    attrs = {}
+    if status is not None:
+        attrs["status_code"] = status
+    if retry_after is not None:
+        attrs["retry_after"] = retry_after
+    if response_status is not None or headers is not None:
+        response = type("FakeResponse", (), {})()
+        if response_status is not None:
+            response.status_code = response_status
+        if headers is not None:
+            response.headers = headers
+        attrs["response"] = response
+    cls = type(name, (Exception,), attrs)
+    return cls(message)
+
+
+class TestDegradedResponse:
+    def test_is_adapter_error_and_fairlib_error(self):
+        assert issubclass(DegradedResponse, AdapterError)
+        assert issubclass(DegradedResponse, FairlibError)
+
+    def test_caught_as_adapter_error(self):
+        # Backward compatibility: existing `except AdapterError` sites keep
+        # catching the new typed signal.
+        with pytest.raises(AdapterError):
+            raise DegradedResponse("x")
+
+    def test_defaults(self):
+        e = DegradedResponse("x")
+        assert e.kind is DegradedResponse.Kind.UNKNOWN
+        assert e.retryable is False
+        assert e.should_compress is False
+        assert e.retry_after is None
+        assert e.status_code is None
+        assert e.provider is None
+        assert e.raw_output is None
+
+    def test_fields_preserved(self):
+        e = DegradedResponse(
+            "x",
+            kind=DegradedResponse.Kind.CONTEXT_LENGTH,
+            retry_after=3.5,
+            status_code=400,
+            raw_output="raw",
+            provider="openai",
+        )
+        assert e.kind is DegradedResponse.Kind.CONTEXT_LENGTH
+        assert e.retry_after == 3.5
+        assert e.status_code == 400
+        assert e.raw_output == "raw"
+        assert e.provider == "openai"
+
+    def test_policy_always_derived_from_table(self):
+        # Policy flags are not constructor parameters; they always come
+        # from _POLICY[kind], so kind and policy cannot drift apart.
+        e = DegradedResponse("x", kind=DegradedResponse.Kind.CONTEXT_LENGTH)
+        assert (e.retryable, e.should_compress) == (False, True)
+        with pytest.raises(TypeError):
+            DegradedResponse("x", kind=DegradedResponse.Kind.AUTH, retryable=True)
+
+    def test_policy_fields_are_keyword_only(self):
+        with pytest.raises(TypeError):
+            DegradedResponse("x", DegradedResponse.Kind.AUTH)  # type: ignore[misc]
+
+
+class TestClassify:
+    def test_rate_limit_by_status(self):
+        e = DegradedResponse.classify(_exc("WeirdError", status=429), provider="openai")
+        assert e.kind is DegradedResponse.Kind.RATE_LIMIT
+        assert e.retryable is True
+        assert e.should_compress is False
+        assert e.provider == "openai"
+
+    def test_rate_limit_by_class_name(self):
+        assert DegradedResponse.classify(_exc("RateLimitError")).kind is DegradedResponse.Kind.RATE_LIMIT
+
+    def test_timeout_by_status_and_text(self):
+        assert DegradedResponse.classify(_exc("X", status=408)).kind is DegradedResponse.Kind.TIMEOUT
+        assert DegradedResponse.classify(_exc("APITimeoutError")).kind is DegradedResponse.Kind.TIMEOUT
+        assert DegradedResponse.classify(_exc("X", message="request timed out")).kind is DegradedResponse.Kind.TIMEOUT
+
+    def test_connection(self):
+        assert DegradedResponse.classify(_exc("ConnectError")).kind is DegradedResponse.Kind.CONNECTION
+        assert DegradedResponse.classify(_exc("APIConnectionError")).kind is DegradedResponse.Kind.CONNECTION
+
+    def test_server_error(self):
+        assert DegradedResponse.classify(_exc("X", status=500)).kind is DegradedResponse.Kind.SERVER_ERROR
+        assert DegradedResponse.classify(_exc("X", response_status=503)).kind is DegradedResponse.Kind.SERVER_ERROR
+        assert DegradedResponse.classify(_exc("X", message="Service unavailable after retry")).kind is DegradedResponse.Kind.SERVER_ERROR
+
+    def test_auth(self):
+        for status in (401, 403):
+            e = DegradedResponse.classify(_exc("X", status=status))
+            assert e.kind is DegradedResponse.Kind.AUTH
+            assert e.retryable is False
+        assert DegradedResponse.classify(_exc("AuthenticationError")).kind is DegradedResponse.Kind.AUTH
+        assert DegradedResponse.classify(_exc("PermissionDeniedError")).kind is DegradedResponse.Kind.AUTH
+
+    def test_quota(self):
+        e = DegradedResponse.classify(_exc("X", message="You exceeded your current quota"))
+        assert e.kind is DegradedResponse.Kind.QUOTA
+        assert e.retryable is False
+
+    def test_context_length_sets_compress(self):
+        e = DegradedResponse.classify(_exc("BadRequestError", status=400,
+                          message="This model's maximum context length is 8192 tokens"))
+        assert e.kind is DegradedResponse.Kind.CONTEXT_LENGTH
+        # should_compress and retryable are independent axes: an overflow is
+        # not fixed by resending the same oversized prompt unchanged, so it is
+        # retryable=False and recovered via should_compress (compress, retry).
+        assert e.retryable is False
+        assert e.should_compress is True
+
+    def test_bad_request(self):
+        e = DegradedResponse.classify(_exc("X", status=400, message="invalid 'messages' field"))
+        assert e.kind is DegradedResponse.Kind.BAD_REQUEST
+        assert e.retryable is False
+
+    def test_unknown(self):
+        e = DegradedResponse.classify(_exc("SomethingOdd", message="no idea"))
+        assert e.kind is DegradedResponse.Kind.UNKNOWN
+        assert e.retryable is False
+
+    def test_retry_after_from_attribute(self):
+        assert DegradedResponse.classify(_exc("RateLimitError", retry_after=12)).retry_after == 12.0
+
+    def test_retry_after_from_header(self):
+        e = DegradedResponse.classify(_exc("RateLimitError", status=429, headers={"retry-after": "30"}))
+        assert e.retry_after == 30.0
+
+    def test_retry_after_absent_is_none(self):
+        assert DegradedResponse.classify(_exc("RateLimitError", status=429)).retry_after is None
+
+    def test_retry_after_uncoercible_is_none(self):
+        assert DegradedResponse.classify(_exc("RateLimitError", retry_after="soon")).retry_after is None
+
+    def test_status_code_preserved_from_attribute(self):
+        assert DegradedResponse.classify(_exc("X", status=429)).status_code == 429
+
+    def test_status_code_preserved_from_response(self):
+        assert DegradedResponse.classify(_exc("X", response_status=503)).status_code == 503
+
+    def test_status_code_absent_is_none(self):
+        # A failure with no HTTP status (e.g. a local error) leaves it None.
+        assert DegradedResponse.classify(_exc("ConnectError")).status_code is None
+
+    def test_provider_propagates_and_cause_chains(self):
+        raw = _exc("RateLimitError", status=429)
+        try:
+            raise DegradedResponse.classify(raw, provider="anthropic") from raw
+        except DegradedResponse as e:
+            assert e.provider == "anthropic"
+            assert e.__cause__ is raw
+            assert e.raw_output == str(raw)
+
+    # --- Adversarial cases: the status code is authoritative over text ---
+    # Real providers and proxies put misleading words in error bodies. A 401
+    # whose body says "timed out" must never classify as retryable, and a
+    # transient 429 whose body mentions "quota" must stay retryable.
+
+    def test_auth_status_beats_timeout_text(self):
+        e = DegradedResponse.classify(
+            _exc("X", status=401, message="upstream auth service timed out")
+        )
+        assert e.kind is DegradedResponse.Kind.AUTH
+        assert e.retryable is False
+
+    def test_auth_status_beats_rate_limit_text(self):
+        e = DegradedResponse.classify(
+            _exc("X", status=403, message="rate limit policy denied this key")
+        )
+        assert e.kind is DegradedResponse.Kind.AUTH
+        assert e.retryable is False
+
+    def test_rate_limit_status_beats_quota_text(self):
+        e = DegradedResponse.classify(
+            _exc("X", status=429, message="request quota exceeded, slow down")
+        )
+        assert e.kind is DegradedResponse.Kind.RATE_LIMIT
+        assert e.retryable is True
+
+    def test_server_error_status_beats_connection_text(self):
+        e = DegradedResponse.classify(
+            _exc("X", status=502, message="connection reset by upstream")
+        )
+        assert e.kind is DegradedResponse.Kind.SERVER_ERROR
+        assert e.retryable is True
+
+    def test_out_of_memory_text_maps_to_resource_exhausted(self):
+        # No HTTP status on a local OOM; the text fallback must resolve it
+        # (covers load-time OOM routed through classify()).
+        e = DegradedResponse.classify(
+            _exc("RuntimeError", message="CUDA out of memory. Tried to allocate 2.00 GiB")
+        )
+        assert e.kind is DegradedResponse.Kind.RESOURCE_EXHAUSTED
+        assert e.should_compress is True
+
+    def test_out_of_memory_class_name_maps_to_resource_exhausted(self):
+        e = DegradedResponse.classify(_exc("OutOfMemoryError", message="alloc failed"))
+        assert e.kind is DegradedResponse.Kind.RESOURCE_EXHAUSTED
+
+    def test_429_with_insufficient_quota_marker_is_permanent_quota(self):
+        # OpenAI ships permanent billing exhaustion as HTTP 429 with the
+        # insufficient_quota marker. That must classify QUOTA/non-retryable -
+        # retrying a permanently exhausted account cannot succeed. Contrast
+        # with test_rate_limit_status_beats_quota_text: a 429 whose body only
+        # loosely mentions "quota" stays a retryable RATE_LIMIT.
+        e = DegradedResponse.classify(
+            _exc(
+                "RateLimitError",
+                status=429,
+                message="You exceeded your current quota (insufficient_quota).",
+            )
+        )
+        assert e.kind is DegradedResponse.Kind.QUOTA
+        assert e.retryable is False
+
+
+class TestDegradedFor:
+    """DegradedResponse.for_kind() is the single constructor that sets policy, so kind
+    and policy can never drift apart (the bug that motivated a dedicated
+    RESOURCE_EXHAUSTED kind for GPU OOM instead of a hand-overridden one).
+    """
+
+    def test_policy_comes_from_the_table(self):
+        # Caller picks the kind; retryable / should_compress are not passed.
+        e = DegradedResponse.for_kind(DegradedResponse.Kind.RATE_LIMIT, "msg")
+        assert e.retryable is True
+        assert e.should_compress is False
+
+    def test_resource_exhausted_is_compress_not_retry(self):
+        # GPU OOM maps here: distinct kind from CONTEXT_LENGTH, same recovery.
+        e = DegradedResponse.for_kind(DegradedResponse.Kind.RESOURCE_EXHAUSTED, "GPU OOM")
+        assert e.kind is DegradedResponse.Kind.RESOURCE_EXHAUSTED
+        assert e.retryable is False
+        assert e.should_compress is True
+
+    def test_resource_exhausted_shares_context_length_policy(self):
+        # The two compress-then-retry kinds resolve to the same policy.
+        ctx = DegradedResponse.for_kind(DegradedResponse.Kind.CONTEXT_LENGTH, "overflow")
+        oom = DegradedResponse.for_kind(DegradedResponse.Kind.RESOURCE_EXHAUSTED, "oom")
+        assert (ctx.retryable, ctx.should_compress) == (oom.retryable, oom.should_compress)
+
+    def test_passes_through_metadata(self):
+        e = DegradedResponse.for_kind(
+            DegradedResponse.Kind.SERVER_ERROR,
+            "boom",
+            provider="huggingface",
+            raw_output="trace",
+            retry_after=2.0,
+            status_code=503,
+        )
+        assert e.provider == "huggingface"
+        assert e.raw_output == "trace"
+        assert e.retry_after == 2.0
+        assert e.status_code == 503
+
+    def test_every_kind_has_a_policy(self):
+        # Guards against adding a DegradedResponse.Kind without a _POLICY entry:
+        # degraded_for would otherwise KeyError at call time.
+        for kind in DegradedResponse.Kind:
+            e = DegradedResponse.for_kind(kind, "msg")
+            assert isinstance(e.retryable, bool)
+            assert isinstance(e.should_compress, bool)

@@ -18,7 +18,7 @@ except ImportError:
     AsyncOpenAI = None
     OPENAI_INSTALLED = False
 
-from fairlib.core.errors import AdapterError
+from fairlib.core.errors import AdapterError, DegradedResponse
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import Message
 
@@ -91,8 +91,10 @@ class OpenAIAdapter(AbstractChatModel):
         Synchronously invokes the model to get a single response.
 
         Raises:
-            AdapterError: when the underlying OpenAI client raises. The
-                original exception is chained via __cause__ for debugging.
+            DegradedResponse: when the underlying OpenAI client raises. A
+                subclass of AdapterError carrying the classification and
+                recovery policy; the original exception is chained via
+                __cause__ for debugging.
         """
         self._check_context_window_usage(messages)
         openai_messages = self._prepare_messages(messages)
@@ -110,19 +112,17 @@ class OpenAIAdapter(AbstractChatModel):
                 tool_calls=response_message.tool_calls
             )
         except Exception as e:
-            raise AdapterError(
-                f"OpenAI API error during invoke: {e}",
-                provider="openai",
-                raw_output=str(e),
-            ) from e
+            raise DegradedResponse.classify(e, provider="openai") from e
 
     async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
         """
         Asynchronously invokes the model using a true async client.
 
         Raises:
-            AdapterError: when the underlying OpenAI client raises. The
-                original exception is chained via __cause__ for debugging.
+            DegradedResponse: when the underlying OpenAI client raises. A
+                subclass of AdapterError carrying the classification and
+                recovery policy; the original exception is chained via
+                __cause__ for debugging.
         """
         self._check_context_window_usage(messages)
         openai_messages = self._prepare_messages(messages)
@@ -140,15 +140,16 @@ class OpenAIAdapter(AbstractChatModel):
                 tool_calls=response_message.tool_calls
             )
         except Exception as e:
-            raise AdapterError(
-                f"OpenAI API error during ainvoke: {e}",
-                provider="openai",
-                raw_output=str(e),
-            ) from e
+            raise DegradedResponse.classify(e, provider="openai") from e
 
     def stream(self, messages: List[Message], **kwargs: Any) -> Iterator[Message]:
         """
         Streams the model's response chunk by chunk synchronously.
+
+        Raises:
+            DegradedResponse: when the underlying OpenAI client raises,
+                instead of yielding an error-prose chunk, so consumers
+                react to a typed signal rather than to message text.
         """
         openai_messages = self._prepare_messages(messages)
         try:
@@ -163,12 +164,16 @@ class OpenAIAdapter(AbstractChatModel):
                 if delta and delta.content:
                     yield Message(role="assistant", content=delta.content)
         except Exception as e:
-            logger.error(f"An error occurred with the OpenAI API (stream): {e}")
-            yield Message(role="assistant", content=f"Error: {e}")
+            raise DegradedResponse.classify(e, provider="openai") from e
 
     async def astream(self, messages: List[Message], **kwargs: Any) -> AsyncIterator[Message]:
         """
         Asynchronously streams the model's response chunk by chunk.
+
+        Raises:
+            DegradedResponse: when the underlying OpenAI client raises,
+                instead of yielding an error-prose chunk, so consumers
+                react to a typed signal rather than to message text.
         """
         openai_messages = self._prepare_messages(messages)
         try:
@@ -183,8 +188,7 @@ class OpenAIAdapter(AbstractChatModel):
                 if delta and delta.content:
                     yield Message(role="assistant", content=delta.content)
         except Exception as e:
-            logger.error(f"An error occurred with the OpenAI API (astream): {e}")
-            yield Message(role="assistant", content=f"Error: {e}")
+            raise DegradedResponse.classify(e, provider="openai") from e
 
     def get_model_capabilities(self) -> Dict[str, Any]:
         """

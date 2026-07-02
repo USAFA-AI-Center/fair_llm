@@ -27,6 +27,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   back to the model, matching single-call turns. Memory sanitation now keeps a contiguous run of
   observations after an assistant turn (a batch commits N of them); previously only the first
   observation after an assistant message survived.
+- Typed degraded-response signal (#35): adapters raise `DegradedResponse` (subclass of
+  `AdapterError`) carrying a nested `Kind` classification and table-driven recovery policy
+  (`retryable`, `should_compress`, `retry_after`). Build via `DegradedResponse.classify(exc)`
+  or `DegradedResponse.for_kind(kind, message)`. The agent emits `DegradedResponseEvent`
+  on its bus for every degraded LLM call.
 - Side-effect-aware tool dispatch (#43): `AbstractToolExecutor.aexecute_batch()` and `ToolCallResult`
   schedule a turn's tool calls by their declared `SideEffect` - contiguous `READ_ONLY` calls run
   concurrently (bounded by `ToolDispatchSettings.max_parallel_tools`), while `MUTATING` and `EXTERNAL`
@@ -50,6 +55,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Swappable interfaces for wave-1 platform types: `AbstractSessionStore`, `AbstractSessionRegistry`,
   `AbstractSessionRecord`, `AbstractCheckpoint`, `AbstractResponsePool`, `AbstractTraceRecorder`,
   `AbstractAgentRunTrace`, `AbstractTraceEventRecord`, and `AbstractTraceStepRecord`.
+
+
+### Changed
+
+- **Breaking** (#35): `stream()`/`astream()` on all MAL adapters now raise `DegradedResponse`
+  on provider failure instead of yielding an error-text `Message` chunk into the stream.
+  Consumers that render streams (tutor/web UIs) must wrap iteration in `try/except
+  DegradedResponse`. Raw provider error prose is no longer spliced into assistant-visible
+  chat.
 
 ## [0.3.6] - 2026-06-22
 

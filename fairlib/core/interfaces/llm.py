@@ -70,6 +70,12 @@ class AbstractChatModel(abc.ABC):
 
         Returns:
             A single Message object containing the assistant's complete response.
+
+        Raises:
+            DegradedResponse: when the provider call fails. Carries the
+                classification (kind) and recovery policy (retryable,
+                should_compress, retry_after) so callers react to typed
+                fields, never to error prose.
         """
         ...
 
@@ -84,6 +90,9 @@ class AbstractChatModel(abc.ABC):
 
         Returns:
             A single Message object containing the assistant's complete response.
+
+        Raises:
+            DegradedResponse: when the provider call fails (see invoke).
         """
         ...
 
@@ -93,7 +102,9 @@ class AbstractChatModel(abc.ABC):
         Creates a synchronous iterator that streams chunks of the model's response.
 
         Each yielded item should be a Message object, allowing the content to be
-        built up incrementally.
+        built up incrementally. Yielded chunks are response content only:
+        provider failures raise (below) rather than appearing as an
+        error-prose chunk spliced into the stream.
 
         Args:
             messages: A list of Message objects representing the conversation.
@@ -101,6 +112,12 @@ class AbstractChatModel(abc.ABC):
 
         Yields:
             Message objects representing chunks of the response.
+
+        Raises:
+            DegradedResponse: when the provider call fails, before or
+                during iteration. Consumers that render streams should
+                wrap iteration in a try/except rather than expecting an
+                error message chunk (the pre-v1.0 contract).
         """
         ...
 
@@ -115,6 +132,10 @@ class AbstractChatModel(abc.ABC):
 
         Yields:
             Message objects representing chunks of the response.
+
+        Raises:
+            DegradedResponse: when the provider call fails, before or
+                during iteration (see stream).
         """
         ...
 

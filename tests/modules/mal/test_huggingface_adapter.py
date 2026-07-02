@@ -9,7 +9,7 @@ import pytest
 import asyncio
 from unittest.mock import MagicMock, patch
 
-from fairlib.core.errors import AdapterError
+from fairlib.core.errors import AdapterError, DegradedResponse
 from fairlib.core.message import Message
 
 
@@ -500,7 +500,7 @@ class TestErrorHandling:
                 "Loading this model requires trust_remote_code=True"
             )
             from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
-            with pytest.raises(RuntimeError, match="trust_remote_code"):
+            with pytest.raises(DegradedResponse, match="trust_remote_code"):
                 HuggingFaceAdapter(verbose=False)
 
     def test_tokenizer_gated_repo(self):
@@ -516,7 +516,7 @@ class TestErrorHandling:
                 "You are trying to access a gated repo."
             )
             from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
-            with pytest.raises(RuntimeError, match="gated model") as exc_info:
+            with pytest.raises(DegradedResponse, match="gated model") as exc_info:
                 HuggingFaceAdapter(verbose=False)
             assert "accept the license" in str(exc_info.value)
             assert "HF_TOKEN" in str(exc_info.value)
@@ -534,7 +534,7 @@ class TestErrorHandling:
                 "404 Client Error: Not Found"
             )
             from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
-            with pytest.raises(RuntimeError, match="not found") as exc_info:
+            with pytest.raises(DegradedResponse, match="not found") as exc_info:
                 HuggingFaceAdapter(model_name="fake-org/nonexistent", verbose=False)
             assert "Double-check the model name" in str(exc_info.value)
 
@@ -551,7 +551,7 @@ class TestErrorHandling:
                 "Connection error"
             )
             from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
-            with pytest.raises(RuntimeError, match="internet connection"):
+            with pytest.raises(DegradedResponse, match="internet connection"):
                 HuggingFaceAdapter(verbose=False)
 
     # --- Model errors ---
@@ -570,7 +570,7 @@ class TestErrorHandling:
                 "CUDA out of memory. Tried to allocate 2.00 GiB"
             )
             from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
-            with pytest.raises(RuntimeError, match="GPU out of memory") as exc_info:
+            with pytest.raises(DegradedResponse, match="GPU out of memory") as exc_info:
                 HuggingFaceAdapter(verbose=False)
             assert "quantized=True" in str(exc_info.value)
             assert "nvidia-smi" in str(exc_info.value)
@@ -589,7 +589,7 @@ class TestErrorHandling:
                 "Loading this model requires trust_remote_code=True"
             )
             from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
-            with pytest.raises(RuntimeError, match="trust_remote_code"):
+            with pytest.raises(DegradedResponse, match="trust_remote_code"):
                 HuggingFaceAdapter(verbose=False)
 
     def test_model_gated_repo(self):
@@ -606,7 +606,7 @@ class TestErrorHandling:
                 "401 Client Error: gated repo access denied"
             )
             from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
-            with pytest.raises(RuntimeError, match="gated model"):
+            with pytest.raises(DegradedResponse, match="gated model"):
                 HuggingFaceAdapter(verbose=False)
 
     def test_model_not_found(self):
@@ -623,7 +623,7 @@ class TestErrorHandling:
                 "404 Client Error: Not Found"
             )
             from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
-            with pytest.raises(RuntimeError, match="not found") as exc_info:
+            with pytest.raises(DegradedResponse, match="not found") as exc_info:
                 HuggingFaceAdapter(verbose=False)
             assert "BERT" in str(exc_info.value) or "causal" in str(exc_info.value)
 
@@ -662,12 +662,12 @@ class TestErrorHandling:
             mock_pipeline.side_effect = ValueError("Unrecognized model type")
 
             from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
-            with pytest.raises(RuntimeError, match="pipeline") as exc_info:
+            with pytest.raises(DegradedResponse, match="pipeline") as exc_info:
                 HuggingFaceAdapter(verbose=False)
             assert "causal" in str(exc_info.value).lower()
 
-    # --- Runtime errors (invoke / ainvoke) raise AdapterError; streams
-    # still return error Messages because their contract is different.
+    # --- Runtime errors (invoke / ainvoke / stream / astream) raise a
+    # typed DegradedResponse carrying classification + recovery policy.
 
     def test_invoke_raises_adapter_error(self):
         adapter, mocks = _make_adapter()
@@ -680,19 +680,25 @@ class TestErrorHandling:
     def test_invoke_oom_raises_with_helpful_message(self):
         adapter, mocks = _make_adapter()
         mocks["generator"].side_effect = RuntimeError("CUDA out of memory. Tried to allocate 512 MiB")
-        with pytest.raises(AdapterError) as ei:
+        with pytest.raises(DegradedResponse) as ei:
             adapter.invoke([Message(role="user", content="hi")])
         assert ei.value.provider == "huggingface"
         assert "GPU out of memory" in str(ei.value)
         assert "max_new_tokens" in str(ei.value)
+        # OOM classifies as RESOURCE_EXHAUSTED (local capacity), recoverable
+        # by shrinking context: compress and retry.
+        assert ei.value.kind is DegradedResponse.Kind.RESOURCE_EXHAUSTED
+        assert ei.value.should_compress is True
+        assert ei.value.retryable is False
 
-    def test_stream_returns_error_message(self):
+    def test_stream_raises_degraded(self):
         adapter, mocks = _make_adapter(stream=True)
         # Make the tokenizer call raise during stream
         mocks["tokenizer"].side_effect = RuntimeError("tokenizer crashed")
-        results = list(adapter.stream([Message(role="user", content="hi")]))
-        assert len(results) == 1
-        assert "Error:" in results[0].content
+        with pytest.raises(DegradedResponse) as ei:
+            list(adapter.stream([Message(role="user", content="hi")]))
+        assert ei.value.provider == "huggingface"
+        assert "tokenizer crashed" in str(ei.value)
 
     def test_stream_disabled_still_raises(self):
         """NotImplementedError for disabled streaming must NOT be caught."""
@@ -709,7 +715,7 @@ class TestErrorHandling:
     # --- Verbose printing for constructor errors ---
 
     def test_verbose_prints_error_on_not_found(self, caplog):
-        """When verbose=True (default), constructor errors are printed before raising."""
+        """When verbose=True (default), constructor errors are logged before raising."""
         with patch("fairlib.modules.mal.huggingface_adapter.AutoTokenizer") as mock_tok_cls, \
              patch("fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM"), \
              patch("fairlib.modules.mal.huggingface_adapter.pipeline"), \
@@ -722,14 +728,13 @@ class TestErrorHandling:
                 "404 Client Error: Not Found"
             )
             from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
-            with pytest.raises(RuntimeError):
+            with pytest.raises(DegradedResponse):
                 HuggingFaceAdapter(model_name="fake/model", verbose=True)
-            assert "[HuggingFaceAdapter] ERROR" in caplog.text
-            assert "not found" in caplog.text.lower()
-            assert "Double-check the model name" in caplog.text
+            assert any("[HuggingFaceAdapter]" in r.message for r in caplog.records)
+            assert any("not found" in r.message.lower() for r in caplog.records)
 
     def test_verbose_false_suppresses_error_print(self, caplog):
-        """When verbose=False, constructor errors are NOT printed (only raised)."""
+        """When verbose=False, constructor errors are NOT logged (only raised)."""
         with patch("fairlib.modules.mal.huggingface_adapter.AutoTokenizer") as mock_tok_cls, \
              patch("fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM"), \
              patch("fairlib.modules.mal.huggingface_adapter.pipeline"), \
@@ -742,14 +747,14 @@ class TestErrorHandling:
                 "404 Client Error: Not Found"
             )
             from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
-            with pytest.raises(RuntimeError):
+            with pytest.raises(DegradedResponse):
                 HuggingFaceAdapter(model_name="fake/model", verbose=False)
-            assert "[HuggingFaceAdapter] ERROR" not in caplog.text
+            assert not any("[HuggingFaceAdapter]" in r.message for r in caplog.records)
 
     # --- Exception chaining ---
 
     def test_exception_chaining_preserved(self):
-        """All _raise_with_print errors should chain the original exception via __cause__."""
+        """All _log_and_raise errors should chain the original exception via __cause__."""
         with patch("fairlib.modules.mal.huggingface_adapter.AutoTokenizer") as mock_tok_cls, \
              patch("fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM"), \
              patch("fairlib.modules.mal.huggingface_adapter.pipeline"), \
@@ -761,7 +766,7 @@ class TestErrorHandling:
             original = OSError("404 Client Error: Not Found")
             mock_tok_cls.from_pretrained.side_effect = original
             from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
-            with pytest.raises(RuntimeError) as exc_info:
+            with pytest.raises(DegradedResponse) as exc_info:
                 HuggingFaceAdapter(verbose=False)
             assert exc_info.value.__cause__ is original
 
@@ -780,7 +785,7 @@ class TestErrorHandling:
             mock_tok_cls.from_pretrained.return_value = MagicMock()
             mock_model_cls.from_pretrained.side_effect = OSError("Connection error")
             from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
-            with pytest.raises(RuntimeError, match="internet connection"):
+            with pytest.raises(DegradedResponse, match="internet connection"):
                 HuggingFaceAdapter(verbose=False)
 
     # --- Generic/unexpected exception fallbacks ---
@@ -797,7 +802,7 @@ class TestErrorHandling:
             mock_torch.float16 = "float16"
             mock_tok_cls.from_pretrained.side_effect = TypeError("unexpected kwarg")
             from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
-            with pytest.raises(RuntimeError, match="Unexpected error loading tokenizer"):
+            with pytest.raises(DegradedResponse, match="Unexpected error loading tokenizer"):
                 HuggingFaceAdapter(verbose=False)
 
     def test_model_unexpected_error(self):
@@ -813,7 +818,7 @@ class TestErrorHandling:
             mock_tok_cls.from_pretrained.return_value = MagicMock()
             mock_model_cls.from_pretrained.side_effect = TypeError("weird model error")
             from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
-            with pytest.raises(RuntimeError, match="Unexpected error loading model"):
+            with pytest.raises(DegradedResponse, match="Unexpected error loading model"):
                 HuggingFaceAdapter(verbose=False)
 
     # --- ainvoke error handling ---
@@ -829,21 +834,24 @@ class TestErrorHandling:
 
     # --- Stream OOM ---
 
-    def test_stream_oom_returns_helpful_message(self):
-        """Stream OOM should return a Message with GPU-specific guidance."""
+    def test_stream_oom_raises_degraded_with_compress(self):
+        """Stream OOM raises a DegradedResponse with GPU-specific guidance
+        and the should_compress recovery signal."""
         adapter, mocks = _make_adapter(stream=True)
         mocks["tokenizer"].side_effect = RuntimeError(
             "CUDA out of memory. Tried to allocate 512 MiB"
         )
-        results = list(adapter.stream([Message(role="user", content="hi")]))
-        assert len(results) == 1
-        assert "GPU out of memory" in results[0].content
-        assert "max_new_tokens" in results[0].content
+        with pytest.raises(DegradedResponse) as ei:
+            list(adapter.stream([Message(role="user", content="hi")]))
+        assert "GPU out of memory" in str(ei.value)
+        assert "max_new_tokens" in str(ei.value)
+        assert ei.value.kind is DegradedResponse.Kind.RESOURCE_EXHAUSTED
+        assert ei.value.should_compress is True
 
     # --- Verbose printing for different error types ---
 
     def test_verbose_prints_oom_error(self, caplog):
-        """Verbose mode prints OOM error before raising."""
+        """Verbose mode logs OOM error before raising."""
         with patch("fairlib.modules.mal.huggingface_adapter.AutoTokenizer") as mock_tok_cls, \
              patch("fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM") as mock_model_cls, \
              patch("fairlib.modules.mal.huggingface_adapter.pipeline"), \
@@ -857,13 +865,12 @@ class TestErrorHandling:
                 "CUDA out of memory. Tried to allocate 2.00 GiB"
             )
             from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
-            with pytest.raises(RuntimeError):
+            with pytest.raises(DegradedResponse):
                 HuggingFaceAdapter(verbose=True)
-            assert "[HuggingFaceAdapter] ERROR" in caplog.text
-            assert "GPU out of memory" in caplog.text
+            assert any("GPU out of memory" in r.message for r in caplog.records)
 
     def test_verbose_prints_gated_repo_error(self, caplog):
-        """Verbose mode prints gated repo error with fix instructions."""
+        """Verbose mode logs gated repo error with fix instructions."""
         with patch("fairlib.modules.mal.huggingface_adapter.AutoTokenizer") as mock_tok_cls, \
              patch("fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM"), \
              patch("fairlib.modules.mal.huggingface_adapter.pipeline"), \
@@ -876,14 +883,13 @@ class TestErrorHandling:
                 "You are trying to access a gated repo."
             )
             from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
-            with pytest.raises(RuntimeError):
+            with pytest.raises(DegradedResponse):
                 HuggingFaceAdapter(verbose=True)
-            assert "[HuggingFaceAdapter] ERROR" in caplog.text
-            assert "gated model" in caplog.text
-            assert "HF_TOKEN" in caplog.text
+            assert any("gated model" in r.message for r in caplog.records)
+            assert any("HF_TOKEN" in r.message for r in caplog.records)
 
     def test_verbose_prints_quant_library_error(self, caplog):
-        """Verbose mode prints missing quantization library with pip install hints."""
+        """Verbose mode logs missing quantization library with pip install hints."""
         with patch("fairlib.modules.mal.huggingface_adapter.AutoTokenizer") as mock_tok_cls, \
              patch("fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM") as mock_model_cls, \
              patch("fairlib.modules.mal.huggingface_adapter.pipeline"), \
@@ -899,8 +905,7 @@ class TestErrorHandling:
             from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
             with pytest.raises(ImportError):
                 HuggingFaceAdapter(verbose=True)
-            assert "[HuggingFaceAdapter] ERROR" in caplog.text
-            assert "pip install" in caplog.text
+            assert any("pip install" in r.message for r in caplog.records)
 
 
 # TestReconcileModelDtypes
@@ -955,7 +960,7 @@ class TestReconcileModelDtypes:
         original_data.to.assert_called_once_with(dtype=torch.bfloat16)
 
     def test_fp8_params_verbose_prints_message(self, caplog):
-        """When verbose=True, FP8 casting should print an informational message."""
+        """When verbose=True, FP8 casting should log an informational message."""
         adapter, mocks = _make_adapter(verbose=True)
         import torch
 
@@ -975,8 +980,8 @@ class TestReconcileModelDtypes:
         adapter.model.parameters.return_value = [bf16_param, fp8_param]
 
         adapter._reconcile_model_dtypes()
-        assert "FP8" in caplog.text
-        assert "1" in caplog.text
+        assert any("FP8" in r.message for r in caplog.records)
+        assert any("1" in r.message for r in caplog.records)
 
     def test_all_fp8_falls_back_to_bfloat16(self):
         """If ALL params are FP8 (no non-FP8 majority), fallback to bfloat16."""
@@ -1105,37 +1110,39 @@ class TestDtypeDefaults:
             assert bnb_kwargs["bnb_4bit_compute_dtype"] == real_torch.bfloat16
 
 
-# TestRaiseWithPrint
+# TestLogAndRaise
 
-class TestRaiseWithPrint:
-    """Verify the _raise_with_print helper directly."""
+class TestLogAndRaise:
+    """Verify the _log_and_raise helper directly."""
 
-    def test_raises_runtime_error_by_default(self):
+    def test_raises_degraded_response_by_default(self):
         adapter, _ = _make_adapter()
-        with pytest.raises(RuntimeError, match="test message"):
-            adapter._raise_with_print("test message")
+        with pytest.raises(DegradedResponse, match="test message"):
+            adapter._log_and_raise("test message")
 
-    def test_raises_custom_exception_type(self):
+    def test_import_error_cause_reraises_as_import_error(self):
+        # A missing dependency is a setup problem, not a provider
+        # degradation - the ImportError family passes through as-is.
         adapter, _ = _make_adapter()
+        cause = ImportError("no module")
         with pytest.raises(ImportError, match="missing dep"):
-            adapter._raise_with_print("missing dep", exc_type=ImportError)
+            adapter._log_and_raise("missing dep", cause=cause)
 
     def test_chains_cause_exception(self):
         adapter, _ = _make_adapter()
         original = ValueError("original error")
-        with pytest.raises(RuntimeError) as exc_info:
-            adapter._raise_with_print("wrapper", cause=original)
+        with pytest.raises(DegradedResponse) as exc_info:
+            adapter._log_and_raise("wrapper", cause=original)
         assert exc_info.value.__cause__ is original
 
-    def test_verbose_true_prints(self, caplog):
+    def test_verbose_true_logs(self, caplog):
         adapter, _ = _make_adapter(verbose=True)
-        with pytest.raises(RuntimeError):
-            adapter._raise_with_print("visible error")
-        assert "[HuggingFaceAdapter] ERROR" in caplog.text
-        assert "visible error" in caplog.text
+        with pytest.raises(DegradedResponse):
+            adapter._log_and_raise("visible error")
+        assert any("visible error" in r.message for r in caplog.records)
 
-    def test_verbose_false_suppresses_print(self, caplog):
+    def test_verbose_false_suppresses_log(self, caplog):
         adapter, _ = _make_adapter(verbose=False)
-        with pytest.raises(RuntimeError):
-            adapter._raise_with_print("hidden error")
-        assert "[HuggingFaceAdapter] ERROR" not in caplog.text
+        with pytest.raises(DegradedResponse):
+            adapter._log_and_raise("hidden error")
+        assert not any("hidden error" in r.message for r in caplog.records)
