@@ -63,7 +63,7 @@ class TestConstructor:
              patch("fairlib.modules.mal.openai_adapter.AsyncOpenAI"):
             from fairlib.modules.mal.openai_adapter import OpenAIAdapter
             OpenAIAdapter()
-            mock_sync.assert_called_once_with(api_key="env-key")
+            assert mock_sync.call_args.kwargs["api_key"] == "env-key"
 
     def test_model_name_stored(self):
         adapter, _ = _make_adapter(model_name="gpt-3.5-turbo")

@@ -19,6 +19,7 @@ import asyncio
 import logging
 import argparse
 import os
+import queue
 from threading import Thread
 from typing import List, Dict, Any, AsyncIterator, Iterator, Optional
 
@@ -52,6 +53,7 @@ except ImportError:
 from fairlib.core.errors import DegradedResponse
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import Message
+from fairlib.modules.mal.resilience import Resilience
 
 # [v5 CHANGE] Version detection - gates all v5-specific behavior in this module.
 # Transformers v5 introduced several breaking changes:
@@ -136,6 +138,10 @@ class HuggingFaceAdapter(AbstractChatModel):
         self.model_name = MODEL_REGISTRY.get(model_name.lower(), model_name)
         self.verbose = kwargs.pop("verbose", True)
         self.enable_streaming = stream
+        # Shared normalization: None (the default) means no generation
+        # deadline; zero/negative/NaN are rejected with a typed error.
+        # Pass a positive number of seconds to opt in.
+        self.timeout = Resilience.normalize_timeout(kwargs.pop("timeout", None))
 
         # [v5 CHANGE] HF_TOKEN is the standard env var recognized by huggingface_hub
         # and transformers v5. We check it first, with fallback to the legacy name
@@ -532,15 +538,22 @@ class HuggingFaceAdapter(AbstractChatModel):
         """
         self._check_context_window_usage(messages)
 
+        # Local inference has no transport to cancel, so the wall-clock
+        # bound is transformers' own cooperative max_time deadline, which
+        # stops generation from inside the loop.
         try:
             prompt_string = self._format_prompt(messages)
             if TRANSFORMERS_V5:
                 from transformers import GenerationConfig
                 merged_kwargs = {**self.default_gen_kwargs, **kwargs, "max_length": None}
+                if self.timeout is not None:
+                    merged_kwargs.setdefault("max_time", self.timeout)
                 gen_config = GenerationConfig(**merged_kwargs)
                 result = self.generator(prompt_string, generation_config=gen_config, return_full_text=False)
             else:
                 generation_args = {**self.default_gen_kwargs, **kwargs, "return_full_text": False}
+                if self.timeout is not None:
+                    generation_args.setdefault("max_time", self.timeout)
                 result = self.generator(prompt_string, **generation_args)
             assistant_reply = result[0]['generated_text'].strip()
             return Message(role="assistant", content=assistant_reply)
@@ -569,12 +582,18 @@ class HuggingFaceAdapter(AbstractChatModel):
         if not self.enable_streaming:
             raise NotImplementedError("Streaming not enabled for this instance")
 
+        # Two cooperative deadlines bound this path: max_time
+        # stops generate() from inside its loop, and the streamer's queue
+        # timeout raises queue.Empty if no chunk arrives in time - so a
+        # stall surfaces per-chunk while healthy chunks flow immediately.
         try:
             prompt_string = self._format_prompt(messages)
             inputs = self.tokenizer(prompt_string, return_tensors="pt").to(self.model.device)
-            streamer = TextIteratorStreamer(self.tokenizer, skip_prompt=True)
+            streamer = TextIteratorStreamer(self.tokenizer, skip_prompt=True, timeout=self.timeout)
             generation_args = {**self.default_gen_kwargs, **kwargs}
             generation_args.pop("return_full_text", None)
+            if self.timeout is not None:
+                generation_args.setdefault("max_time", self.timeout)
             generation_args["streamer"] = streamer
             thread = Thread(target=self.model.generate, kwargs={**inputs, **generation_args})
             thread.start()
@@ -582,6 +601,12 @@ class HuggingFaceAdapter(AbstractChatModel):
                 if text_chunk:
                     yield Message(role="assistant", content=text_chunk)
             thread.join()
+        except queue.Empty as e:
+            raise DegradedResponse.for_kind(
+                DegradedResponse.Kind.TIMEOUT,
+                f"huggingface stream produced no chunk within {self.timeout}s",
+                provider="huggingface",
+            ) from e
         except Exception as e:
             raise self._degraded(e, phase="streaming") from e
 
@@ -605,9 +630,17 @@ class HuggingFaceAdapter(AbstractChatModel):
                 prompt_string = self._format_prompt(messages)
                 inputs = self.tokenizer(prompt_string, return_tensors="pt").to(self.model.device)
 
-                async_streamer = AsyncTextIteratorStreamer(self.tokenizer, skip_prompt=True)
+                # Same two cooperative deadlines as stream(): max_time
+                # bounds generate() and the streamer timeout bounds each
+                # chunk wait, so this path honors the same wall-clock
+                # contract.
+                async_streamer = AsyncTextIteratorStreamer(
+                    self.tokenizer, skip_prompt=True, timeout=self.timeout
+                )
                 generation_args = {**self.default_gen_kwargs, **kwargs}
                 generation_args.pop("return_full_text", None)
+                if self.timeout is not None:
+                    generation_args.setdefault("max_time", self.timeout)
                 generation_args["streamer"] = async_streamer
 
                 thread = Thread(target=self.model.generate, kwargs={**inputs, **generation_args})
@@ -623,6 +656,12 @@ class HuggingFaceAdapter(AbstractChatModel):
                 # so we delegate to ainvoke() and yield a single complete Message.
                 result = await self.ainvoke(messages, **kwargs)
                 yield result
+        except (queue.Empty, asyncio.TimeoutError) as e:
+            raise DegradedResponse.for_kind(
+                DegradedResponse.Kind.TIMEOUT,
+                f"huggingface astream produced no chunk within {self.timeout}s",
+                provider="huggingface",
+            ) from e
         except Exception as e:
             raise self._degraded(e, phase="async streaming") from e
 

@@ -68,8 +68,8 @@ class TestConstructor:
              patch("fairlib.modules.mal.anthropic_adapter.Anthropic") as mock_sync, \
              patch("fairlib.modules.mal.anthropic_adapter.AsyncAnthropic"):
             from fairlib.modules.mal.anthropic_adapter import AnthropicAdapter
-            adapter = AnthropicAdapter()
-            mock_sync.assert_called_once_with(api_key="env-key")
+            AnthropicAdapter()
+            assert mock_sync.call_args.kwargs["api_key"] == "env-key"
 
     def test_model_name_stored(self):
         adapter, _ = _make_adapter(model_name="claude-3-haiku-20240307")
