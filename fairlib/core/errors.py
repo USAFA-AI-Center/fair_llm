@@ -448,6 +448,22 @@ class ToolInvocationError(FairlibError):
         self.tool_name = tool_name
         self.raw_output = raw_output
 
+    def render_observation(self) -> str:
+        """Render this failure as the observation string the model sees.
+
+        Single owner of the tool-failure observation format: the executor's
+        per-call paths, the batch default, and the agent loop all call this,
+        so the text stored in memory and carried on ToolCallPostEvent is
+        identical no matter which boundary caught the failure. A validation
+        rejection appends the tool's expected input shape so the model can
+        self-correct instead of retrying the same malformed call.
+        """
+        text = f"Error in tool '{self.tool_name}': {self}"
+        schema_hint = getattr(self, "schema_hint", None)
+        if schema_hint:
+            text += f"\nExpected input for '{self.tool_name}':\n{schema_hint}"
+        return text
+
 
 class ToolInputValidationError(ToolInvocationError):
     """Raised when tool_input does not match the tool's input schema.

@@ -211,8 +211,27 @@ class SummarizingMemory(AbstractMemory):
         # so messages_to_keep_at_end == 0 must be handled explicitly.
         first = self.history[0]
         n = self.messages_to_keep_at_end
-        last_n = self.history[-n:] if n > 0 else []
-        middle = self.history[1:len(self.history) - n] if n > 0 else self.history[1:]
+        if n > 0:
+            # Never let the verbatim tail begin inside a turn. If the slice
+            # started on an observation message, the assistant message that
+            # owns it (and, for a multi-action turn, the run's earlier
+            # observations) would be summarized away, and sanitation below
+            # would then drop the whole surviving run - silently losing the
+            # most recent tool results. Walk the boundary back so the tail
+            # starts at the observations' assistant head instead. Index 0
+            # stays reserved for [first].
+            start = len(self.history) - n
+            while (
+                start > 1
+                and self.history[start].role == "system"
+                and self.history[start].content.startswith(_OBSERVATION_PREFIX)
+            ):
+                start -= 1
+            last_n = self.history[start:]
+            middle = self.history[1:start]
+        else:
+            last_n = []
+            middle = self.history[1:]
 
         pinned_middle = [m for m in middle if m.importance == "pinned"]
         summarizable = [m for m in middle if m.importance != "pinned"]

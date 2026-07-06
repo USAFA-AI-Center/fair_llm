@@ -37,7 +37,6 @@ from fairlib.core.errors import (
     InvalidAgentInputError,
     MaxStepsExceeded,
     PlannerParseError,
-    ToolInputValidationError,
     ToolInvocationError,
     ValidatorError,
     ValidatorRejectedError,
@@ -79,7 +78,7 @@ class _CallOutcome(NamedTuple):
     tool_name: str
     observation: str
     succeeded: bool
-    error: Optional[ToolInvocationError]
+
 
 # Upper bound on the raw planner output carried on PlannerParseErrorEvent.
 # The verbatim model output can be large and may echo system or user
@@ -109,6 +108,7 @@ class SimpleAgent(BaseAgent):
         events: Optional[AbstractEventBus] = None,
         repeat_signature_threshold: int = 3,
         consecutive_error_threshold: int = 3,
+        max_actions_per_turn: Optional[int] = None,
     ):
         """
         Initializes the SimpleAgent.
@@ -145,6 +145,13 @@ class SimpleAgent(BaseAgent):
                 dispatch failures may occur before a
                 LoopGuardTrippedEvent fires. Default 3. Set to 0 to
                 disable the guard. Detection only.
+            max_actions_per_turn: Upper bound on how many tool calls one
+                planner turn may dispatch. None (the default) reads
+                tool_dispatch.max_actions_per_turn from central config.
+                Enforced here at the dispatch boundary so it covers every
+                ToolCallBatch producer, not only the planners this repo
+                ships; an oversized turn raises PlannerParseError on the
+                corrective re-prompt path.
         """
         self.llm = llm
         self.planner = planner
@@ -174,6 +181,15 @@ class SimpleAgent(BaseAgent):
         )
         self.repeat_signature_threshold = repeat_signature_threshold
         self.consecutive_error_threshold = consecutive_error_threshold
+        if max_actions_per_turn is None:
+            # Fall back to the centralized config so the ceiling lives in the
+            # Pydantic schema. Imported lazily so the agent stays
+            # constructable without loading settings when the knob is passed
+            # explicitly.
+            from fairlib.core.config import settings
+
+            max_actions_per_turn = settings.tool_dispatch.max_actions_per_turn
+        self._max_actions_per_turn = max(1, int(max_actions_per_turn))
         self._checkpoints = []
 
     def _normalize_user_input(
@@ -206,7 +222,21 @@ class SimpleAgent(BaseAgent):
         typed error the retry path routes on.
         """
         if isinstance(plan_result, ToolCallBatch):
-            return plan_result.thought, plan_result.actions
+            actions = plan_result.actions
+            # Enforced at the dispatch boundary so the per-turn ceiling
+            # covers every ToolCallBatch producer, not just the planners
+            # this repo ships; the shipped multi-action planner also
+            # rejects an oversized turn at parse time with model-facing
+            # wording.
+            if len(actions) > self._max_actions_per_turn:
+                raise PlannerParseError(
+                    f"Turn issued {len(actions)} tool calls; the configured "
+                    f"ceiling is tool_dispatch.max_actions_per_turn="
+                    f"{self._max_actions_per_turn}. Issue at most "
+                    f"{self._max_actions_per_turn} calls in one turn.",
+                    raw_output=", ".join(a.tool_name for a in actions),
+                )
+            return plan_result.thought, actions
         try:
             thought, action = plan_result
         except (ValueError, TypeError) as exc:
@@ -561,6 +591,14 @@ class SimpleAgent(BaseAgent):
             # so the caller can route on the typed cause.
             try:
                 plan_result = await self.planner.aplan(history, current_request)
+                # Normalize inside the retry scope: a malformed plan SHAPE
+                # (or an over-ceiling batch) takes the same corrective
+                # re-prompt path as unparseable planner text, instead of
+                # aborting the run with an uncaught typed error.
+                if isinstance(plan_result, FinalAnswer):
+                    normalized_step = None
+                else:
+                    normalized_step = self._normalize_step(plan_result)
                 _consecutive_parse_failures = 0
             except DegradedResponse as exc:
                 # Typed degradation from the LLM behind the planner: emit
@@ -656,12 +694,12 @@ class SimpleAgent(BaseAgent):
                     self.memory.add_message(msg)
                 return final_answer_text, final_msg
 
-            # Every non-final step runs one body: normalize to a thought
-            # plus an ordered actions tuple, dispatch, then build
+            # Every non-final step runs one body: the thought plus ordered
+            # actions tuple normalized above, dispatch, then build
             # observations, update guards, and commit exactly once. A
             # one-action turn keeps the plain aexecute path; only a turn
             # with several actions takes the batch scheduler.
-            thought, actions = self._normalize_step(plan_result)
+            thought, actions = normalized_step
             logger.info(f"Thought: {thought.text}")
             if len(actions) == 1:
                 logger.info(
@@ -735,19 +773,12 @@ class SimpleAgent(BaseAgent):
                         action.tool_name, action.tool_input
                     )
                 except ToolInvocationError as exc:
-                    # Executor already typed the failure. Use the carried
-                    # tool_name verbatim so downstream consumers can route
-                    # on it without parsing the observation string.
-                    observation_output = f"Error in tool '{exc.tool_name}': {exc}"
-                    # A validation rejection means the model's tool_input did
-                    # not fit the schema and the tool never ran - the fix is
-                    # in the model's next message. Echo the tool's expected
-                    # input shape so it can self-correct instead of retrying
-                    # the same malformed call.
-                    if isinstance(exc, ToolInputValidationError) and exc.schema_hint:
-                        observation_output += (
-                            f"\nExpected input for '{exc.tool_name}':\n{exc.schema_hint}"
-                        )
+                    # Executor already typed the failure. render_observation
+                    # is the single owner of the failure format (schema hint
+                    # included for a validation rejection), so the stored
+                    # text matches what any batch path produces for the same
+                    # error.
+                    observation_output = exc.render_observation()
                     _tool_error = exc
                 except Exception as exc:
                     # Executor raised an untyped error. Wrap it so the
@@ -758,9 +789,7 @@ class SimpleAgent(BaseAgent):
                         tool_name=action.tool_name,
                         raw_output=str(exc),
                     )
-                    observation_output = (
-                        f"Error in tool '{wrapped.tool_name}': {wrapped}"
-                    )
+                    observation_output = wrapped.render_observation()
                     _tool_error = wrapped
 
                 observation_str = str(observation_output)
@@ -782,64 +811,70 @@ class SimpleAgent(BaseAgent):
                         tool_name=action.tool_name,
                         observation=observation_str,
                         succeeded=_tool_error is None,
-                        error=_tool_error,
                     )
                 )
             else:
                 # Side-effect-aware batch dispatch. The executor schedules
                 # read-only calls in parallel and mutating/external ones as
                 # barriers, never raises per call, and returns one result per
-                # action in original order. When the executor was wired with
-                # this agent's bus it emits the per-call ToolCallPreEvent and
-                # ToolCallPostEvent (plus ToolBatchScheduledEvent) at actual
-                # call time and emitting here too would double-count; when it
-                # has no bus, the agent emits the per-call pairs itself after
-                # the batch returns, so batch turns are never silent on the
-                # agent's bus.
-                results = await self.tool_executor.aexecute_batch(actions)
-                for act, result in zip(actions, results):
-                    raw_observation = str(result.observation)
-                    if not self._executor_owns_tool_events:
-                        # The fallback pairs carry the RAW observation, the
-                        # same payload the executor's own emission would have
-                        # carried, so subscribers see one event shape
-                        # regardless of how the executor was wired.
+                # action in original order (failure observations, schema hint
+                # included, are rendered by ToolInvocationError.
+                # render_observation at the executor boundary). When the
+                # executor was wired with this agent's bus it emits the
+                # per-call ToolCallPreEvent and ToolCallPostEvent (plus
+                # ToolBatchScheduledEvent) at actual call time and emitting
+                # here too would double-count; when it has no bus, the agent
+                # emits the per-call pairs itself under the same payload
+                # contract the executor follows: step carries the call's
+                # index within the turn's batch (see core/events.py), pre
+                # fires before dispatch, post carries the observation exactly
+                # as stored in memory.
+                if not self._executor_owns_tool_events:
+                    for idx, act in enumerate(actions):
+                        # Deep copy per event, matching the single prong and
+                        # the executor's own emission: a subscriber that
+                        # mutates the pre payload in place must not corrupt
+                        # the paired post event's audit record, nor reach the
+                        # live input the dispatch below uses.
                         self.events.emit(
                             ToolCallPreEvent(
-                                step=step,
+                                step=idx,
                                 tool_name=act.tool_name,
                                 tool_input=copy.deepcopy(act.tool_input),
                             )
                         )
+                results = await self.tool_executor.aexecute_batch(actions)
+                if len(results) != len(actions):
+                    # The 1:1 alignment is the batch contract every consumer
+                    # below relies on: balanced call/observation pairing in
+                    # history, event pairing, and guard tallies. A short or
+                    # long result list is a broken executor - fail loudly
+                    # rather than silently committing an unbalanced turn.
+                    raise ConfigurationError(
+                        f"Tool executor returned {len(results)} results for "
+                        f"{len(actions)} actions; aexecute_batch must return "
+                        "exactly one result per action, in order."
+                    )
+                for idx, result in enumerate(results):
+                    observation_str = str(result.observation)
+                    if not self._executor_owns_tool_events:
                         self.events.emit(
                             ToolCallPostEvent(
-                                step=step,
-                                tool_name=act.tool_name,
-                                tool_input=copy.deepcopy(act.tool_input),
+                                step=idx,
+                                tool_name=result.tool_name,
+                                tool_input=copy.deepcopy(
+                                    actions[idx].tool_input
+                                ),
                                 succeeded=result.succeeded,
-                                observation=raw_observation,
+                                observation=observation_str,
                                 error=result.error,
                             )
-                        )
-                    # Same self-correction contract as the single prong: a
-                    # validation rejection carries the tool's expected input
-                    # shape back to the model in the stored observation.
-                    observation_str = raw_observation
-                    if (
-                        result.error is not None
-                        and isinstance(result.error, ToolInputValidationError)
-                        and result.error.schema_hint
-                    ):
-                        observation_str += (
-                            f"\nExpected input for '{result.error.tool_name}':"
-                            f"\n{result.error.schema_hint}"
                         )
                     outcomes.append(
                         _CallOutcome(
                             tool_name=result.tool_name,
                             observation=observation_str,
                             succeeded=result.succeeded,
-                            error=result.error,
                         )
                     )
 

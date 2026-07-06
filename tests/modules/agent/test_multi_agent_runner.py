@@ -325,8 +325,6 @@ def test_parse_json_malformed_empty_after_strip(monkeypatch):
         mp._parse_json_response(raw)
 
 
-
-
 class TestManagerRejectsMultiActionPlanner:
     """The manager loop is single-action; a batch is a wiring mistake."""
 

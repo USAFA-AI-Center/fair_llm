@@ -154,3 +154,26 @@ class TestExecutorEventBusProperty:
             ToolRegistry(), parallel_read_only=True, max_parallel_tools=2
         )
         assert executor.event_bus is None
+
+
+def test_abc_default_batch_wraps_untyped_exceptions():
+    """The batch contract holds on the ABC default: an implementer's aexecute
+    raising an untyped error becomes a failed ToolCallResult, never an
+    exception across the batch boundary - the same wrapping the agent loop
+    applies on the single-call path."""
+    from fairlib.core.interfaces.executor import AbstractToolExecutor
+    from fairlib.core.message import Action
+
+    class _RaisingExecutor(AbstractToolExecutor):
+        async def aexecute(self, tool_name, tool_input):
+            raise KeyError("untyped boom")
+
+    results = asyncio.run(
+        _RaisingExecutor().aexecute_batch(
+            [Action("t1", "x"), Action("t2", "y")]
+        )
+    )
+    assert [r.succeeded for r in results] == [False, False]
+    assert all(isinstance(r.error, ToolInvocationError) for r in results)
+    assert all(r.observation.startswith("Error in tool") for r in results)
+    assert [r.tool_name for r in results] == ["t1", "t2"]

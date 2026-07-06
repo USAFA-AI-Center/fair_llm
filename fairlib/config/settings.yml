@@ -133,3 +133,6 @@ llm:
 tool_dispatch:
   parallel_read_only: true
   max_parallel_tools: 8
+  # Upper bound on tool calls one planner turn may issue; an oversized turn
+  # is rejected as a malformed plan before any call dispatches.
+  max_actions_per_turn: 16

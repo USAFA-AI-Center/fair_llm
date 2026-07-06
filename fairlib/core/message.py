@@ -26,6 +26,8 @@ Key components:
 from dataclasses import dataclass, field, asdict
 from typing import Any, Dict, List, Literal, Optional, Tuple
 
+from fairlib.core.errors import PlannerParseError
+
 # Defines the possible roles in a conversation, aligning with standards from
 # major language model providers like OpenAI and Anthropic.
 Role = Literal["user", "assistant", "system", "tool"]
@@ -207,8 +209,6 @@ class ToolCallBatch:
         # Non-emptiness is enforced at the construction boundary so every
         # producer is covered, not just the planners this repo ships.
         if not self.actions:
-            from fairlib.core.errors import PlannerParseError
-
             raise PlannerParseError(
                 "ToolCallBatch requires at least one action; got an empty batch."
             )

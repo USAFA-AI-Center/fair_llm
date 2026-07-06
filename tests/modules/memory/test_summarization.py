@@ -785,3 +785,37 @@ class TestSummarizingMemoryRecoveryPhaseD:
             "Summarization LLM failed" in r.getMessage()
             for r in caplog.records
         )
+
+
+@pytest.mark.asyncio
+async def test_tail_slice_never_splits_batch_turn_from_its_observations():
+    """A multi-action turn commits assistant + N observations. If the verbatim
+    tail sliced between them, the assistant head would be summarized away and
+    sanitation would drop the whole surviving run - the planner would silently
+    lose every recent tool result. The tail must extend back to the run's head."""
+    mem = summ_mod.SummarizingMemory(
+        _FakeLLM(), max_history_length=8, messages_to_keep_at_end=4
+    )
+    for m in _mk_msgs(2):
+        mem.add_message(m)
+    mem.add_message(Message(role="assistant", content="batch turn"))
+    for i in range(4):
+        mem.add_message(Message(role="system", content=f"Observation: o{i + 1}"))
+    # 10 messages > 8 triggers summarization; a naive tail of 4 would be
+    # exactly the four observations, beheading the batch turn.
+
+    history = await mem.aget_history()
+
+    contents = [m.content for m in history]
+    kept_observations = [
+        c for c in contents if c.startswith("Observation: ")
+    ]
+    assert kept_observations == [
+        "Observation: o1",
+        "Observation: o2",
+        "Observation: o3",
+        "Observation: o4",
+    ], f"batch observations must survive summarization; got {contents}"
+    assert "batch turn" in contents, (
+        "the assistant head must be kept verbatim with its observation run"
+    )

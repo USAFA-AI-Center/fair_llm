@@ -335,7 +335,10 @@ def test_consecutive_error_guard_trips_on_mixed_failure_batch(mock_components):
     ), "mixed-failure batches must trip the consecutive-error guard"
 
 
-def test_batch_observation_appends_schema_hint_on_validation_error(mock_components):
+def test_batch_observation_carries_schema_hint_on_validation_error(mock_components):
+    """The executor boundary renders the failure observation (hint included)
+    via ToolInvocationError.render_observation; the agent stores the result's
+    observation verbatim, so memory matches what any event carried."""
     from fairlib.core.errors import ToolInputValidationError
 
     agent = _build_agent(mock_components)
@@ -346,7 +349,7 @@ def test_batch_observation_appends_schema_hint_on_validation_error(mock_componen
     )
     failed = ToolCallResult(
         tool_name="strict_tool",
-        observation="Error in tool 'strict_tool': bad input",
+        observation=err.render_observation(),
         succeeded=False,
         side_effect=SideEffect.READ_ONLY,
         error=err,
@@ -402,3 +405,117 @@ def test_single_and_batch_observation_share_format_via_planner(mock_components):
         "Observation: [a] obs-a",
         "Observation: [b] obs-b",
     ]
+
+
+def test_oversized_batch_takes_corrective_reprompt_path(mock_components):
+    """The per-turn ceiling is enforced at the dispatch boundary for every
+    ToolCallBatch producer: an oversized turn never dispatches, and takes
+    the same corrective re-prompt path as unparseable planner text."""
+    from fairlib.core.events import PlannerParseErrorEvent
+
+    bus = AgentEventBus()
+    parse_events = []
+    bus.subscribe(PlannerParseErrorEvent, parse_events.append)
+    agent = _build_agent(mock_components, events=bus, max_actions_per_turn=2)
+    oversized = ToolCallBatch(
+        thought=Thought(text="t"),
+        actions=(Action("a", "1"), Action("b", "2"), Action("c", "3")),
+    )
+    mock_components["planner"].aplan = AsyncMock(
+        side_effect=[oversized, FinalAnswer(text="done")]
+    )
+    mock_components["tool_executor"].aexecute_batch = AsyncMock()
+
+    result = asyncio.run(agent.arun("go"))
+
+    assert result == "done"
+    mock_components["tool_executor"].aexecute_batch.assert_not_awaited()
+    assert len(parse_events) == 1
+    contents = _added_contents(mock_components["memory"])
+    assert any(
+        "could not be parsed" in c for c in contents
+    ), "the corrective system message must be committed for the re-prompt"
+
+
+def test_malformed_plan_result_takes_corrective_reprompt_path(mock_components):
+    """A plan_result that is neither FinalAnswer, tuple, nor ToolCallBatch is
+    re-prompted like any parse failure, with the event emitted - it must not
+    abort the run with an uncaught PlannerParseError."""
+    from fairlib.core.events import PlannerParseErrorEvent
+
+    bus = AgentEventBus()
+    parse_events = []
+    bus.subscribe(PlannerParseErrorEvent, parse_events.append)
+    agent = _build_agent(mock_components, events=bus)
+    mock_components["planner"].aplan = AsyncMock(
+        side_effect=[
+            Message(role="assistant", content="not a plan shape"),
+            FinalAnswer(text="done"),
+        ]
+    )
+
+    result = asyncio.run(agent.arun("go"))
+
+    assert result == "done"
+    assert len(parse_events) == 1
+
+
+def test_short_batch_results_raise_configuration_error(mock_components):
+    """An executor that breaks the 1:1 results contract fails the turn loudly
+    instead of committing an unbalanced history."""
+    from fairlib.core.errors import ConfigurationError
+
+    agent = _build_agent(mock_components)
+    batch = ToolCallBatch(
+        thought=Thought(text="t"),
+        actions=(Action("a", "x"), Action("b", "y")),
+    )
+    mock_components["planner"].aplan = AsyncMock(return_value=batch)
+    mock_components["tool_executor"].aexecute_batch = AsyncMock(
+        return_value=[_result("a")]
+    )
+
+    with pytest.raises(ConfigurationError):
+        asyncio.run(agent.arun("go"))
+
+
+def test_fallback_batch_events_use_batch_index_and_pre_fires_before_dispatch(
+    mock_components,
+):
+    """The agent's fallback emission follows the documented event contract:
+    step carries the call's index within the turn's batch (the same value the
+    executor's own emission uses) and every pre event fires before dispatch."""
+    bus = AgentEventBus()
+    order = []
+    bus.subscribe(
+        ToolCallPreEvent, lambda e: order.append(("pre", e.step, e.tool_name))
+    )
+    bus.subscribe(
+        ToolCallPostEvent, lambda e: order.append(("post", e.step, e.tool_name))
+    )
+    agent = _build_agent(mock_components, events=bus)
+    batch = ToolCallBatch(
+        thought=Thought(text="t"),
+        actions=(Action("a", "x"), Action("b", "y")),
+    )
+    mock_components["planner"].aplan = AsyncMock(
+        side_effect=[batch, FinalAnswer(text="done")]
+    )
+
+    async def _dispatch(actions):
+        order.append(("dispatch", None, None))
+        return [_result("a"), _result("b")]
+
+    mock_components["tool_executor"].aexecute_batch = AsyncMock(
+        side_effect=_dispatch
+    )
+
+    asyncio.run(agent.arun("go"))
+
+    assert order == [
+        ("pre", 0, "a"),
+        ("pre", 1, "b"),
+        ("dispatch", None, None),
+        ("post", 0, "a"),
+        ("post", 1, "b"),
+    ], "pre must precede dispatch and step must be the batch index"

@@ -19,14 +19,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   per-run tool-call ceiling is `max_steps` times this value). Existing single-action planners are
   unchanged - the new arm is additive. Native provider tool-calling is the durable producer and
   remains a future task.
-- Batch-turn observability contract: an executor wired to a different event bus than its agent is
-  rejected at construction (`ConfigurationError`); when the executor has no bus, the agent emits the
-  per-call `ToolCallPreEvent`/`ToolCallPostEvent` pairs itself, so batch turns are never silent. The
+- Batch-turn observability contract: when the executor has no bus, the agent emits the per-call
+  `ToolCallPreEvent`/`ToolCallPostEvent` pairs itself (pre before dispatch, `step` carrying the call's
+  batch index, the observation exactly as stored in memory), so batch turns are never silent. The
   consecutive-error loop guard now counts a turn with any failed call (previously a single success in
-  a batch hid persistent failures), and validation failures in a batch carry the tool's schema hint
-  back to the model, matching single-call turns. Memory sanitation now keeps a contiguous run of
-  observations after an assistant turn (a batch commits N of them); previously only the first
-  observation after an assistant message survived.
+  a batch hid persistent failures), and tool-failure observations - schema hint included for a
+  validation rejection - are rendered once by `ToolInvocationError.render_observation()`, so memory,
+  events, single-call turns, and batch turns all carry identical text. Memory sanitation now keeps a
+  contiguous run of observations after an assistant turn (a batch commits N of them); previously only
+  the first observation after an assistant message survived. Summarization never splits a turn's
+  assistant message from its observation run: the verbatim tail extends backward to the run's head.
+- **Breaking**: an executor wired to a DIFFERENT event bus than its agent is rejected at
+  `SimpleAgent` construction with `ConfigurationError`. Wiring that constructed at 0.3.6 (executor
+  given its own bus, agent bus omitted) now fails fast instead of losing batch tool events silently.
+  Migration: pass the same bus to both (`SimpleAgent(..., events=bus)` with
+  `ToolExecutor(registry, events=bus)`), or omit `events` on the executor.
 - Typed degraded-response signal (#35): adapters raise `DegradedResponse` (subclass of
   `AdapterError`) carrying a nested `Kind` classification and table-driven recovery policy
   (`retryable`, `should_compress`, `retry_after`). Build via `DegradedResponse.classify(exc)`

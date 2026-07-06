@@ -87,28 +87,27 @@ def safe_json_loads(text: str) -> Any:
             error routes them through the planner retry path instead of
             crashing the run with a bare RecursionError.
     """
+    # One handler covers both parse attempts: the depth of the payload is a
+    # property of the text, not of which pass parsed it, so the sanitized
+    # retry must convert a RecursionError identically to the first attempt.
     try:
-        return json.loads(text)
+        try:
+            return json.loads(text)
+        except json.JSONDecodeError as original_error:
+            # Only retry if the error mentions an escape issue
+            if '\\' in text:
+                sanitized = sanitize_json_string(text)
+                try:
+                    result = json.loads(sanitized)
+                    logger.debug(
+                        "Recovered JSON after sanitizing invalid backslash escapes"
+                    )
+                    return result
+                except json.JSONDecodeError:
+                    pass  # Fall through to raise original error
+            raise original_error
     except RecursionError as exc:
         raise PlannerParseError(
             "JSON nesting too deep to parse safely.",
             raw_output=text[:500],
         ) from exc
-    except json.JSONDecodeError as original_error:
-        # Only retry if the error mentions an escape issue
-        if '\\' in text:
-            sanitized = sanitize_json_string(text)
-            try:
-                result = json.loads(sanitized)
-                logger.debug(
-                    "Recovered JSON after sanitizing invalid backslash escapes"
-                )
-                return result
-            except json.JSONDecodeError:
-                pass  # Fall through to raise original error
-            except RecursionError as exc:
-                raise PlannerParseError(
-                    "JSON nesting too deep to parse safely.",
-                    raw_output=text[:500],
-                ) from exc
-        raise original_error

@@ -190,19 +190,25 @@ class ManagerPlanner(AbstractPlanner):
         return asyncio.run(self.aplan(history, user_input))
 
     def format_turn_for_memory(
-        self, step: Union[Tuple[Thought, Action], FinalAnswer]
+        self, step: Union[Tuple[Thought, Action], ToolCallBatch, FinalAnswer]
     ) -> Message:
         """Serialize a manager plan step for storage in the manager's memory.
 
         For a (Thought, Action) tuple the runner historically stores only the
         thought text (the action drives delegation rather than history), so
-        this method preserves that shape byte-for-byte. For a FinalAnswer
+        this method preserves that shape byte-for-byte. A ToolCallBatch is
+        stored the same way, by its shared thought; the manager run loop
+        raises ConfigurationError on any batch before a turn is formatted,
+        so this arm only serves subclasses that call the interface
+        uniformly. For a FinalAnswer
         the method emits the answer text directly; the default
         HierarchicalAgentRunner does not persist FinalAnswer turns, but
         subclasses or alternative runners may call this uniformly.
         """
         if isinstance(step, FinalAnswer):
             return Message(role="assistant", content=step.text)
+        if isinstance(step, ToolCallBatch):
+            return Message(role="assistant", content=step.thought.text)
         thought, _action = step
         return Message(role="assistant", content=thought.text)
 

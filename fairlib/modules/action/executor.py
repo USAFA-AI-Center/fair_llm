@@ -101,7 +101,7 @@ class ToolExecutor(AbstractToolExecutor):
         self._max_parallel_tools = max(1, int(max_parallel_tools))
 
     @property
-    def event_bus(self):
+    def event_bus(self) -> Optional[AbstractEventBus]:
         """The event bus batch dispatch emits on, or None when unwired.
 
         Read-only view of the events constructor argument, exposed so an agent
@@ -270,7 +270,7 @@ class ToolExecutor(AbstractToolExecutor):
         except ToolInvocationError as exc:
             return ToolCallResult(
                 tool_name=action.tool_name,
-                observation=f"Error in tool '{exc.tool_name}': {exc}",
+                observation=exc.render_observation(),
                 succeeded=False,
                 side_effect=side_effect,
                 error=exc,
@@ -283,7 +283,7 @@ class ToolExecutor(AbstractToolExecutor):
             )
             return ToolCallResult(
                 tool_name=action.tool_name,
-                observation=f"Error in tool '{wrapped.tool_name}': {wrapped}",
+                observation=wrapped.render_observation(),
                 succeeded=False,
                 side_effect=side_effect,
                 error=wrapped,
