@@ -276,11 +276,7 @@ class ToolExecutor(AbstractToolExecutor):
                 error=exc,
             )
         except Exception as exc:
-            wrapped = ToolInvocationError(
-                f"Tool '{action.tool_name}' raised: {exc}",
-                tool_name=action.tool_name,
-                raw_output=str(exc),
-            )
+            wrapped = ToolInvocationError.wrap(action.tool_name, exc)
             return ToolCallResult(
                 tool_name=action.tool_name,
                 observation=wrapped.render_observation(),

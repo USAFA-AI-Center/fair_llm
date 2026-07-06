@@ -56,7 +56,7 @@ from fairlib.core.events import (
     Verdict,
 )
 from fairlib.core.interfaces.event_bus import AbstractEventBus
-from fairlib.core.interfaces.executor import AbstractToolExecutor
+from fairlib.core.interfaces.executor import AbstractToolExecutor, ToolCallResult
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.interfaces.planner import AbstractPlanner
@@ -323,6 +323,10 @@ class SimpleAgent(BaseAgent):
                 validator retries - those do not invoke tools.
             MaxStepsExceeded: when the first ReAct cycle reaches
                 max_steps without the planner producing a FinalAnswer.
+            ConfigurationError: when the wired tool executor breaks the
+                batch contract during a multi-action turn - it returned a
+                result list not aligned 1:1 with the actions, or raised
+                an untyped error from aexecute_batch.
             ValidatorRejectedError: when every attempt under validator=
                 was rejected. Carries last_response, last_feedback,
                 attempt_count.
@@ -636,12 +640,20 @@ class SimpleAgent(BaseAgent):
                         "(attempt %d). Retrying.",
                         _consecutive_parse_failures,
                     )
+                    # The corrective message carries the parse error's own
+                    # wording (bounded), not a generic complaint: an
+                    # over-ceiling turn or a shape violation can only be
+                    # self-corrected if the model is told what was wrong.
+                    # raw_output is deliberately NOT echoed here - the error
+                    # message describes the problem without replaying the
+                    # response.
                     retry_msg = Message(
                         role="system",
                         content=(
-                            "Your previous response was empty or could not "
-                            "be parsed. Restate your thought process and "
-                            "try again. You MUST adhere to formatting instructions!"
+                            "Your previous response could not be used: "
+                            f"{str(exc)[:500]} Restate your thought process "
+                            "and try again. You MUST adhere to formatting "
+                            "instructions!"
                         ),
                     )
                     self.memory.add_message(retry_msg)
@@ -784,11 +796,7 @@ class SimpleAgent(BaseAgent):
                     # Executor raised an untyped error. Wrap it so the
                     # tool-failure channel is uniform regardless of which
                     # executor implementation is plugged in.
-                    wrapped = ToolInvocationError(
-                        f"Tool '{action.tool_name}' raised: {exc}",
-                        tool_name=action.tool_name,
-                        raw_output=str(exc),
-                    )
+                    wrapped = ToolInvocationError.wrap(action.tool_name, exc)
                     observation_output = wrapped.render_observation()
                     _tool_error = wrapped
 
@@ -843,18 +851,53 @@ class SimpleAgent(BaseAgent):
                                 tool_input=copy.deepcopy(act.tool_input),
                             )
                         )
-                results = await self.tool_executor.aexecute_batch(actions)
-                if len(results) != len(actions):
+                dispatch_failure: Optional[Exception] = None
+                results: List[ToolCallResult] = []
+                try:
+                    results = await self.tool_executor.aexecute_batch(actions)
+                except Exception as exc:
+                    # The batch contract says a call's failure becomes a
+                    # failed result, never an exception - so anything raised
+                    # here is a broken executor, not a failed tool.
+                    dispatch_failure = exc
+                if dispatch_failure is None and len(results) != len(actions):
                     # The 1:1 alignment is the batch contract every consumer
                     # below relies on: balanced call/observation pairing in
                     # history, event pairing, and guard tallies. A short or
                     # long result list is a broken executor - fail loudly
                     # rather than silently committing an unbalanced turn.
-                    raise ConfigurationError(
+                    dispatch_failure = ConfigurationError(
                         f"Tool executor returned {len(results)} results for "
                         f"{len(actions)} actions; aexecute_batch must return "
                         "exactly one result per action, in order."
                     )
+                if dispatch_failure is not None:
+                    # The turn is aborting, but the fallback pre events above
+                    # already announced every call: close each pair with a
+                    # failed post so the documented one-post-per-pre pairing
+                    # holds for subscribers even on a broken executor.
+                    if not self._executor_owns_tool_events:
+                        failure_text = (
+                            "Batch dispatch failed before results were "
+                            f"returned: {dispatch_failure}"
+                        )
+                        for idx, act in enumerate(actions):
+                            self.events.emit(
+                                ToolCallPostEvent(
+                                    step=idx,
+                                    tool_name=act.tool_name,
+                                    tool_input=copy.deepcopy(act.tool_input),
+                                    succeeded=False,
+                                    observation=failure_text,
+                                    error=None,
+                                )
+                            )
+                    if isinstance(dispatch_failure, FairlibError):
+                        raise dispatch_failure
+                    raise ConfigurationError(
+                        "Tool executor raised an untyped error during batch "
+                        f"dispatch: {dispatch_failure}"
+                    ) from dispatch_failure
                 for idx, result in enumerate(results):
                     observation_str = str(result.observation)
                     if not self._executor_owns_tool_events:

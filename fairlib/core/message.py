@@ -32,6 +32,12 @@ from fairlib.core.errors import PlannerParseError
 # major language model providers like OpenAI and Anthropic.
 Role = Literal["user", "assistant", "system", "tool"]
 
+# The exact marker every framework observation message starts with, trailing
+# space included. Planners write it (format_observation_for_memory) and memory
+# sanitation keys call/observation pairing on it, so both sides must share one
+# definition - a drifted copy silently hides observations from summarization.
+OBSERVATION_PREFIX = "Observation: "
+
 @dataclass
 class Message:
     """

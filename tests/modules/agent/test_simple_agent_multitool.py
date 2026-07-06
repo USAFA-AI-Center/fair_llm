@@ -432,9 +432,11 @@ def test_oversized_batch_takes_corrective_reprompt_path(mock_components):
     mock_components["tool_executor"].aexecute_batch.assert_not_awaited()
     assert len(parse_events) == 1
     contents = _added_contents(mock_components["memory"])
-    assert any(
-        "could not be parsed" in c for c in contents
-    ), "the corrective system message must be committed for the re-prompt"
+    corrective = [c for c in contents if "could not be used" in c]
+    assert corrective, "the corrective system message must be committed"
+    # Self-correction requires the model to be TOLD the ceiling - the
+    # corrective message must carry the parse error's own wording.
+    assert "max_actions_per_turn=2" in corrective[0], corrective[0]
 
 
 def test_malformed_plan_result_takes_corrective_reprompt_path(mock_components):
@@ -477,6 +479,59 @@ def test_short_batch_results_raise_configuration_error(mock_components):
 
     with pytest.raises(ConfigurationError):
         asyncio.run(agent.arun("go"))
+
+
+def test_batch_dispatch_failure_still_pairs_every_pre_event(mock_components):
+    """When the fallback pre events have fired and the executor then breaks
+    the batch contract, every pre is closed with a failed post before the
+    typed error propagates - the documented one-post-per-pre pairing holds
+    even on a broken executor."""
+    from fairlib.core.errors import ConfigurationError
+
+    bus = AgentEventBus()
+    pre, post = [], []
+    bus.subscribe(ToolCallPreEvent, pre.append)
+    bus.subscribe(ToolCallPostEvent, post.append)
+    agent = _build_agent(mock_components, events=bus)
+    batch = ToolCallBatch(
+        thought=Thought(text="t"),
+        actions=(Action("a", "x"), Action("b", "y"), Action("c", "z")),
+    )
+    mock_components["planner"].aplan = AsyncMock(return_value=batch)
+    mock_components["tool_executor"].aexecute_batch = AsyncMock(
+        return_value=[_result("a")]
+    )
+
+    with pytest.raises(ConfigurationError):
+        asyncio.run(agent.arun("go"))
+
+    assert len(pre) == 3
+    assert len(post) == 3, "every pre event must be paired with a post"
+    assert [e.step for e in post] == [0, 1, 2]
+    assert all(not e.succeeded for e in post)
+    assert all("Batch dispatch failed" in e.observation for e in post)
+
+
+def test_batch_dispatch_untyped_raise_becomes_configuration_error(
+    mock_components,
+):
+    """An executor whose aexecute_batch raises an untyped error crosses the
+    fairlib boundary as a typed ConfigurationError, never a raw exception."""
+    from fairlib.core.errors import ConfigurationError
+
+    agent = _build_agent(mock_components)
+    batch = ToolCallBatch(
+        thought=Thought(text="t"),
+        actions=(Action("a", "x"), Action("b", "y")),
+    )
+    mock_components["planner"].aplan = AsyncMock(return_value=batch)
+    mock_components["tool_executor"].aexecute_batch = AsyncMock(
+        side_effect=KeyError("untyped boom")
+    )
+
+    with pytest.raises(ConfigurationError) as excinfo:
+        asyncio.run(agent.arun("go"))
+    assert isinstance(excinfo.value.__cause__, KeyError)
 
 
 def test_fallback_batch_events_use_batch_index_and_pre_fires_before_dispatch(

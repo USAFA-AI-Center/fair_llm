@@ -30,7 +30,14 @@ from fairlib.core.errors import PlannerParseError
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.tools import AbstractToolRegistry
-from fairlib.core.message import Action, FinalAnswer, Message, Thought, ToolCallBatch
+from fairlib.core.message import (
+    Action,
+    FinalAnswer,
+    Message,
+    OBSERVATION_PREFIX,
+    Thought,
+    ToolCallBatch,
+)
 from fairlib.core.prompts import (
     Example,
     FormatInstruction,
@@ -44,8 +51,15 @@ logger = logging.getLogger(__name__)
 FINAL_ANSWER_TOOL = "final_answer"
 
 
-def _get_mandatory_multi_action_format_instructions() -> List[FormatInstruction]:
-    """The format rules the parser depends on, merged into any custom builder."""
+def _get_mandatory_multi_action_format_instructions(
+    max_actions_per_turn: int,
+) -> List[FormatInstruction]:
+    """The format rules the parser depends on, merged into any custom builder.
+
+    The per-turn action ceiling is stated to the model here because the
+    parser and the agent dispatch boundary both reject an oversized turn;
+    a ceiling the prompt never mentions cannot be self-corrected.
+    """
     return [
         FormatInstruction(
             "# --- RESPONSE FORMAT (MANDATORY JSON) ---\n"
@@ -58,8 +72,10 @@ def _get_mandatory_multi_action_format_instructions() -> List[FormatInstruction]
             "could run at the same time (for example, several lookups that do not "
             "depend on each other's result). If one action's input depends on "
             "another's result, emit just that one action this turn and wait for "
-            "its Observation. To finish, emit a single action whose tool_name is "
-            "'final_answer' and whose tool_input is the complete answer."
+            f"its Observation. Never issue more than {max_actions_per_turn} "
+            "actions in one turn; split larger work across turns. To finish, "
+            "emit a single action whose tool_name is 'final_answer' and whose "
+            "tool_input is the complete answer."
         ),
         FormatInstruction(
             "# --- JSON RULES ---\n"
@@ -70,7 +86,9 @@ def _get_mandatory_multi_action_format_instructions() -> List[FormatInstruction]
     ]
 
 
-def _create_default_multi_action_builder() -> PromptBuilder:
+def _create_default_multi_action_builder(
+    max_actions_per_turn: int,
+) -> PromptBuilder:
     """A default prompt builder for the JSON multi-action contract."""
     builder = PromptBuilder()
     builder.role_definition = RoleDefinition(
@@ -80,7 +98,7 @@ def _create_default_multi_action_builder() -> PromptBuilder:
         "can run at once."
     )
     builder.format_instructions.extend(
-        _get_mandatory_multi_action_format_instructions()
+        _get_mandatory_multi_action_format_instructions(max_actions_per_turn)
     )
     builder.format_instructions.append(
         FormatInstruction(
@@ -151,7 +169,6 @@ class MultiActionReActPlanner(AbstractPlanner):
         self.llm = llm
         self.tool_registry = tool_registry
         self._user_prompt_builder = prompt_builder
-        self._default_builder = _create_default_multi_action_builder()
         if max_actions_per_turn is None:
             # Fall back to the centralized config so the per-turn ceiling lives
             # in the Pydantic schema, not in ad-hoc call sites. Imported lazily
@@ -161,6 +178,12 @@ class MultiActionReActPlanner(AbstractPlanner):
 
             max_actions_per_turn = settings.tool_dispatch.max_actions_per_turn
         self._max_actions_per_turn = max(1, int(max_actions_per_turn))
+        # Built after the ceiling resolves: the default prompt states the
+        # ceiling to the model, so the limit the parser enforces is one the
+        # model was actually told.
+        self._default_builder = _create_default_multi_action_builder(
+            self._max_actions_per_turn
+        )
 
     @property
     def prompt_builder(self) -> PromptBuilder:
@@ -180,7 +203,9 @@ class MultiActionReActPlanner(AbstractPlanner):
         """Build the LLM message list, always including the mandatory format rules."""
         if self._user_prompt_builder is not None:
             local_builder = self._user_prompt_builder.clone()
-            mandatory = _get_mandatory_multi_action_format_instructions()
+            mandatory = _get_mandatory_multi_action_format_instructions(
+                self._max_actions_per_turn
+            )
             local_builder.format_instructions = mandatory + local_builder.format_instructions
         else:
             local_builder = self._default_builder.clone()
@@ -247,7 +272,7 @@ class MultiActionReActPlanner(AbstractPlanner):
         """
         return Message(
             role="system",
-            content=f"Observation: [{tool_name}] {observation}",
+            content=f"{OBSERVATION_PREFIX}[{tool_name}] {observation}",
         )
 
     def _parse_response(
@@ -265,7 +290,9 @@ class MultiActionReActPlanner(AbstractPlanner):
                 JSON, a missing thought or actions, an empty actions array,
                 more actions than max_actions_per_turn, a malformed action, or
                 'final_answer' mixed with other actions. The original text is
-                preserved on raw_output.
+                preserved on raw_output, except the oversized-turn case which
+                truncates it to 2000 characters (the payload itself is the
+                problem there, and events cap raw_output anyway).
         """
         if not isinstance(response_text, str):
             raise PlannerParseError(

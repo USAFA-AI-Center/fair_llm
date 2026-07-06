@@ -1,6 +1,13 @@
 import abc
 from typing import List, Union, Tuple
-from fairlib.core.message import Message, Thought, Action, FinalAnswer, ToolCallBatch
+from fairlib.core.message import (
+    Message,
+    OBSERVATION_PREFIX,
+    Thought,
+    Action,
+    FinalAnswer,
+    ToolCallBatch,
+)
 
 
 class AbstractPlanner(abc.ABC):
@@ -117,4 +124,4 @@ class AbstractPlanner(abc.ABC):
         Returns:
             A single system-role Message ready to add to memory.
         """
-        return Message(role="system", content=f"Observation: {observation}")
+        return Message(role="system", content=f"{OBSERVATION_PREFIX}{observation}")

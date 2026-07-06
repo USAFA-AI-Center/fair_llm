@@ -147,11 +147,7 @@ class AbstractToolExecutor(ABC):
                 # contract is that a call's failure becomes a failed result,
                 # never an exception across the batch boundary - the same
                 # wrapping the agent loop applies on the single-call path.
-                wrapped = ToolInvocationError(
-                    f"Tool '{call.tool_name}' raised: {exc}",
-                    tool_name=call.tool_name,
-                    raw_output=str(exc),
-                )
+                wrapped = ToolInvocationError.wrap(call.tool_name, exc)
                 results.append(
                     ToolCallResult(
                         tool_name=call.tool_name,
