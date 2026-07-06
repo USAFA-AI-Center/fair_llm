@@ -14,7 +14,7 @@ import re
 import logging
 from typing import Any
 
-from fairlib.core.errors import PlannerParseError
+from fairlib.core.errors import PLANNER_RAW_OUTPUT_MAX, PlannerParseError
 
 logger = logging.getLogger(__name__)
 
@@ -109,5 +109,5 @@ def safe_json_loads(text: str) -> Any:
     except RecursionError as exc:
         raise PlannerParseError(
             "JSON nesting too deep to parse safely.",
-            raw_output=text[:500],
+            raw_output=text[:PLANNER_RAW_OUTPUT_MAX],
         ) from exc

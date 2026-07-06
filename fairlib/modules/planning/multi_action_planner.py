@@ -21,16 +21,15 @@ provider's native tool_calls into actions at the MAL boundary is a separate,
 future capability; the contract here already accepts N actions regardless of
 where they originate.
 """
-import asyncio
 import json
 import logging
 from typing import List, Optional, Tuple, Union
 
-from fairlib.core.errors import PlannerParseError
+from fairlib.core.errors import PLANNER_RAW_OUTPUT_MAX, PlannerParseError
 from fairlib.core.interfaces.llm import AbstractChatModel
-from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.tools import AbstractToolRegistry
 from fairlib.core.message import (
+    FINAL_ANSWER_TOOL,
     Action,
     FinalAnswer,
     Message,
@@ -38,6 +37,7 @@ from fairlib.core.message import (
     Thought,
     ToolCallBatch,
 )
+from fairlib.modules.planning.base_react_planner import BaseReActPlanner
 from fairlib.core.prompts import (
     Example,
     FormatInstruction,
@@ -47,8 +47,6 @@ from fairlib.core.prompts import (
 )
 
 logger = logging.getLogger(__name__)
-
-FINAL_ANSWER_TOOL = "final_answer"
 
 
 def _get_mandatory_multi_action_format_instructions(
@@ -86,19 +84,21 @@ def _get_mandatory_multi_action_format_instructions(
     ]
 
 
-def _create_default_multi_action_builder(
-    max_actions_per_turn: int,
-) -> PromptBuilder:
-    """A default prompt builder for the JSON multi-action contract."""
+def _create_default_multi_action_builder() -> PromptBuilder:
+    """A default prompt builder for the JSON multi-action contract.
+
+    The MANDATORY format instructions (which state the per-turn ceiling) are
+    NOT baked here: the planner base merges _get_mandatory_multi_action_
+    format_instructions() ahead of these on every build, for the default and
+    user builders alike.
+    """
     builder = PromptBuilder()
+    # The independent-calls-together / dependent-calls-one-at-a-time batching
+    # rule is stated ONCE, in the mandatory format instructions; the role,
+    # workflow, and example below deliberately do not restate it.
     builder.role_definition = RoleDefinition(
         "You are a precise, reasoning agent. You solve a user's request by "
-        "reasoning, then acting with one or more tools per turn. When a turn "
-        "needs several independent tool calls, you issue them together so they "
-        "can run at once."
-    )
-    builder.format_instructions.extend(
-        _get_mandatory_multi_action_format_instructions(max_actions_per_turn)
+        "reasoning, then acting with one or more tools per turn."
     )
     builder.format_instructions.append(
         FormatInstruction(
@@ -108,30 +108,15 @@ def _create_default_multi_action_builder(
             "'Observation: [<tool_name>] <result>'. When you issue several "
             "actions, you receive one observation per action, in the order you "
             "listed them.\n"
-            "3.  Issue independent calls together; issue a dependent call only "
-            "after you have seen what it depends on.\n"
-            "4.  When the observations fully answer the request, emit a single "
+            "3.  When the observations fully answer the request, emit a single "
             "'final_answer' action."
         )
     )
     builder.examples.append(
         Example(
-            '# --- Example 1: one tool ---\n'
-            'user: "What is 12 * 9?"\n\n'
-            'assistant: {\n'
-            '    "thought": "I will compute the product with the calculator.",\n'
-            '    "actions": [\n'
-            '        {"tool_name": "safe_calculator", "tool_input": "12 * 9"}\n'
-            '    ]\n'
-            '}'
-        )
-    )
-    builder.examples.append(
-        Example(
-            '# --- Example 2: two independent tools in one turn ---\n'
             'user: "What is the weather in Paris and the weather in Tokyo?"\n\n'
             'assistant: {\n'
-            '    "thought": "The two lookups are independent, so I issue them together.",\n'
+            '    "thought": "I need the weather in two cities to answer.",\n'
             '    "actions": [\n'
             '        {"tool_name": "get_weather", "tool_input": "Paris"},\n'
             '        {"tool_name": "get_weather", "tool_input": "Tokyo"}\n'
@@ -150,7 +135,7 @@ def _create_default_multi_action_builder(
     return builder
 
 
-class MultiActionReActPlanner(AbstractPlanner):
+class MultiActionReActPlanner(BaseReActPlanner):
     """A ReAct planner that can issue several independent tool calls per turn.
 
     Returns a (Thought, Action) tuple for a single-call turn, a ToolCallBatch
@@ -170,9 +155,6 @@ class MultiActionReActPlanner(AbstractPlanner):
         prompt_builder: Optional[PromptBuilder] = None,
         max_actions_per_turn: Optional[int] = None,
     ):
-        self.llm = llm
-        self.tool_registry = tool_registry
-        self._user_prompt_builder = prompt_builder
         if max_actions_per_turn is None:
             # Fall back to the centralized config so the per-turn ceiling lives
             # in the Pydantic schema, not in ad-hoc call sites. Imported lazily
@@ -181,62 +163,25 @@ class MultiActionReActPlanner(AbstractPlanner):
             from fairlib.core.config import settings
 
             max_actions_per_turn = settings.tool_dispatch.max_actions_per_turn
+        # Resolved before the base constructor runs: _mandatory_instructions
+        # states the ceiling to the model, so the limit the parser enforces
+        # is one the model was actually told.
         self._max_actions_per_turn = max(1, int(max_actions_per_turn))
-        # Built after the ceiling resolves: the default prompt states the
-        # ceiling to the model, so the limit the parser enforces is one the
-        # model was actually told.
-        self._default_builder = _create_default_multi_action_builder(
+        super().__init__(llm, tool_registry, prompt_builder)
+
+    def _build_default_builder(self) -> PromptBuilder:
+        return _create_default_multi_action_builder()
+
+    def _mandatory_instructions(self) -> List[FormatInstruction]:
+        return _get_mandatory_multi_action_format_instructions(
             self._max_actions_per_turn
         )
 
-    @property
-    def prompt_builder(self) -> PromptBuilder:
-        """The prompt builder, for customization. Mandatory format instructions
-        are still merged at build time so the parser keeps working."""
-        if self._user_prompt_builder is not None:
-            return self._user_prompt_builder
-        return self._default_builder
-
-    @prompt_builder.setter
-    def prompt_builder(self, value: PromptBuilder):
-        self._user_prompt_builder = value
-
-    def _prepare_and_build_messages(
-        self, history: List[Message], user_input: str
-    ) -> List[Message]:
-        """Build the LLM message list, always including the mandatory format rules."""
-        if self._user_prompt_builder is not None:
-            local_builder = self._user_prompt_builder.clone()
-            mandatory = _get_mandatory_multi_action_format_instructions(
-                self._max_actions_per_turn
-            )
-            local_builder.format_instructions = mandatory + local_builder.format_instructions
-        else:
-            local_builder = self._default_builder.clone()
-
-        local_builder.add_tool_registry(self.tool_registry)
-        local_builder.tool_instructions.append(
-            ToolInstruction(
-                FINAL_ANSWER_TOOL,
-                "Use this as the only action to provide the final answer when the task is complete.",
-            )
+    def _final_answer_instruction(self) -> Optional[ToolInstruction]:
+        return ToolInstruction(
+            FINAL_ANSWER_TOOL,
+            "Use this as the only action to provide the final answer when the task is complete.",
         )
-        return local_builder.build_message_list(history, user_input)
-
-    def plan(
-        self, history: List[Message], user_input: str
-    ) -> Union[FinalAnswer, Tuple[Thought, Action], ToolCallBatch]:
-        """Synchronous wrapper around aplan."""
-        return asyncio.run(self.aplan(history, user_input))
-
-    async def aplan(
-        self, history: List[Message], user_input: str
-    ) -> Union[FinalAnswer, Tuple[Thought, Action], ToolCallBatch]:
-        """Produce the next step: a FinalAnswer, a single (Thought, Action), or a
-        ToolCallBatch when the turn issues several independent calls."""
-        messages = self._prepare_and_build_messages(history, user_input)
-        response_message = await self.llm.ainvoke(messages)
-        return self._parse_response(response_message.content)
 
     def format_turn_for_memory(
         self, step: Union[Tuple[Thought, Action], ToolCallBatch, FinalAnswer]
@@ -265,7 +210,7 @@ class MultiActionReActPlanner(AbstractPlanner):
                     {"tool_name": action.tool_name, "tool_input": action.tool_input}
                 ],
             }
-        return Message(role="assistant", content=json.dumps(payload, indent=4))
+        return self._dump_turn(payload)
 
     def format_observation_for_memory(self, tool_name: str, observation: str) -> Message:
         """Tag each observation with its tool so N results pair to N calls.
@@ -341,7 +286,7 @@ class MultiActionReActPlanner(AbstractPlanner):
                 "MultiActionReActPlanner: the turn requested "
                 f"{len(actions_data)} actions but max_actions_per_turn is "
                 f"{self._max_actions_per_turn}.",
-                raw_output=response_text[:2000],
+                raw_output=response_text[:PLANNER_RAW_OUTPUT_MAX],
             )
 
         parsed: List[Action] = []
@@ -370,7 +315,9 @@ class MultiActionReActPlanner(AbstractPlanner):
 
         thought = Thought(text=str(thought_text))
 
-        final_answers = [a for a in parsed if a.tool_name == FINAL_ANSWER_TOOL]
+        final_answers = [
+            a for a in parsed if self._is_final_answer_name(a.tool_name)
+        ]
         if final_answers:
             if len(parsed) != 1:
                 raise PlannerParseError(

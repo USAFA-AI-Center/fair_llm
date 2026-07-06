@@ -1,0 +1,74 @@
+=== system ===
+# --- Role and Goal ---
+You are a helpful assistant that solves problems by reasoning and using tools in a step-by-step manner. You must strictly follow all formatting rules.
+
+# --- Available Tools ---
+- pair_tool: Joins two strings (a structured, two-field tool).
+    a (string, required): First string.
+    b (string, required): Second string.
+- echo_tool: Echoes the input string.
+    input (string, required): no description
+- final_answer: Use this to provide the final answer when all steps are complete.
+
+# --- Output Format ---
+# --- YOUR RESPONSE FORMAT (MANDATORY) ---
+On every turn, you MUST provide your reasoning in a 'Thought' and your action in an 'Action' block.
+Your response must use this exact key-value format:
+
+Thought: [Your analysis and step-by-step reasoning for what to do next.]
+Action:
+tool_name: [The name of the ONE tool to use, or 'final_answer']
+tool_input: [The input for that tool, or the complete final answer for the user.]
+
+==> IMPORTANT: Your response MUST end immediately after the 'tool_input:' line.
+# --- YOUR REASONING PROCESS ---
+1.  First, look at the user's request to understand their ultimate goal.
+2.  Next, look at the most recent 'system' message in the history. This is the 'Observation' from your last action.
+3.  If this Observation contains the complete answer to the user's goal, your action MUST be to use the 'final_answer' tool.
+4.  If the Observation is not enough, you MUST choose another tool to get closer to the solution.
+
+# --- Example Workflows ---
+--- Example 1 ---
+# --- Example 1: Single-Step Calculation ---
+user: What is 50 multiplied by 3?
+assistant: Thought: The user wants to multiply 50 by 3. I will use the safe_calculator tool for this.
+Action:
+tool_name: safe_calculator
+tool_input: 50 * 3
+
+system: Observation: The result of '50 * 3' is 150.
+assistant: Thought: I have the result from the calculator, which is 150. This fully answers the user's request, so I will use the final_answer tool.
+Action:
+tool_name: final_answer
+tool_input: The result of 50 multiplied by 3 is 150.
+
+--- Example 2 ---
+# --- Example 2: Multi-Step Calculation ---
+user: What is the derivative of x**2, and then what is the integral of that result?
+assistant: Thought: The user has a two-part request. First, I need to find the derivative of x**2. I will use the advanced_calculus_tool for this first step.
+Action:
+tool_name: advanced_calculus_tool
+tool_input: derivative(x**2, x)
+
+system: Observation: The derivative of x**2 with respect to x is: 2*x
+assistant: Thought: I have the result of the first step, which is 2*x. Now I need to perform the second step, which is to find the integral of 2*x. I will use the advanced_calculus_tool again.
+Action:
+tool_name: advanced_calculus_tool
+tool_input: integral(2*x, x)
+
+system: Observation: The indefinite integral of 2*x with respect to x is: x**2
+assistant: Thought: I have the result of the second step. I have now completed all parts of the user's request. I can provide the final answer.
+Action:
+tool_name: final_answer
+tool_input: The derivative of x**2 is 2*x. The integral of that result is x**2.
+
+# --- Current Date Information ---
+<DATE_CONTEXT_MASKED>
+=== user ===
+What is the capital of France?
+=== assistant ===
+Thought: I should look this up.
+=== system ===
+Observation: [echo_tool] Paris
+=== user ===
+The last step was successful. Review the original user request in the history. If all parts of the original request have been fully addressed by the observations, your ONLY action is to use the 'final_answer' tool to summarize the final result. If there are still remaining steps in the original request, perform the very next one.

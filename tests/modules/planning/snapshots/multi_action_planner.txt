@@ -1,0 +1,61 @@
+=== system ===
+# --- Role and Goal ---
+You are a precise, reasoning agent. You solve a user's request by reasoning, then acting with one or more tools per turn.
+
+# --- Available Tools ---
+- pair_tool: Joins two strings (a structured, two-field tool).
+    a (string, required): First string.
+    b (string, required): Second string.
+- echo_tool: Echoes the input string.
+    input (string, required): no description
+- final_answer: Use this as the only action to provide the final answer when the task is complete.
+
+# --- Output Format ---
+# --- RESPONSE FORMAT (MANDATORY JSON) ---
+Your entire response MUST be a single, valid JSON object with exactly two top-level keys: 'thought' and 'actions'.
+
+1.  thought: a string explaining your reasoning for this turn.
+2.  actions: a non-empty array. Each element is an object with 'tool_name' (string) and 'tool_input' (string).
+
+Put SEVERAL actions in the array only when they are INDEPENDENT and could run at the same time (for example, several lookups that do not depend on each other's result). If one action's input depends on another's result, emit just that one action this turn and wait for its Observation. Never issue more than 16 actions in one turn; split larger work across turns. To finish, emit a single action whose tool_name is 'final_answer' and whose tool_input is the complete answer.
+# --- JSON RULES ---
+- ALWAYS use double quotes for all keys and string values.
+- Do NOT include any text or markdown (like ```json) outside the JSON object.
+- 'final_answer' must be the only action in the array when you use it.
+# --- REASONING WORKFLOW ---
+1.  Analyze the user's request and the conversation history.
+2.  Each tool's result returns as a 'system' message of the form 'Observation: [<tool_name>] <result>'. When you issue several actions, you receive one observation per action, in the order you listed them.
+3.  When the observations fully answer the request, emit a single 'final_answer' action.
+
+# --- Example Workflows ---
+--- Example 1 ---
+user: "What is the weather in Paris and the weather in Tokyo?"
+
+assistant: {
+    "thought": "I need the weather in two cities to answer.",
+    "actions": [
+        {"tool_name": "get_weather", "tool_input": "Paris"},
+        {"tool_name": "get_weather", "tool_input": "Tokyo"}
+    ]
+}
+
+system: Observation: [get_weather] Paris is 22C and sunny.
+system: Observation: [get_weather] Tokyo is 18C and rainy.
+
+assistant: {
+    "thought": "I have both results and can answer.",
+    "actions": [
+        {"tool_name": "final_answer", "tool_input": "Paris is 22C and sunny; Tokyo is 18C and rainy."}
+    ]
+}
+
+# --- Current Date Information ---
+<DATE_CONTEXT_MASKED>
+=== user ===
+What is the capital of France?
+=== assistant ===
+Thought: I should look this up.
+=== system ===
+Observation: [echo_tool] Paris
+=== user ===
+Now compare it with the capital of Spain.

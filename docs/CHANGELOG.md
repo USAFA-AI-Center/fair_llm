@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Shared planner base (#110): the four text planners (`ReActPlanner`, `SimpleReActPlanner`,
+  `MultiActionReActPlanner`, `ManagerPlanner`) now subclass one `BaseReActPlanner`
+  (`fairlib.modules.planning.base_react_planner`) owning the previously-copied class shell:
+  builder property, mandatory-instruction merge (now uniform - the default builders no longer
+  bake the mandatory rules; the base merges them on every build), plan/aplan shim, parse
+  preamble, and the stored-turn JSON skeleton. Prompt bytes are pinned unchanged by snapshot
+  tests. The base also memoizes the prepared prompt: the builder is cloned and the tool
+  catalog's Pydantic schemas rendered once per (builder, catalog) rather than on every step;
+  the cache invalidates on `prompt_builder` re-assignment, on tool registration/removal, and
+  on manager-worker changes. `ManagerPlanner` moved to
+  `fairlib.modules.planning.manager_planner` (its planner home); `from fairlib import
+  ManagerPlanner` and the old `fairlib.modules.agent.multi_agent_runner` import path both
+  keep working. New shared constants: `fairlib.core.message.FINAL_ANSWER_TOOL` and
+  `fairlib.core.errors.PLANNER_RAW_OUTPUT_MAX` (one truncation cap for parse-error
+  raw_output; deep-nesting errors from `safe_json_loads` now carry up to 2000 chars,
+  previously 500).
+
 - Multi-tool turns (#103): a turn can now issue several tool calls. The planner contract gains a
   `ToolCallBatch` arm (a shared `Thought` plus an ordered tuple of `Action`s) alongside the existing
   single `(Thought, Action)` and `FinalAnswer`; `SimpleAgent` normalizes every non-final turn into one
@@ -73,6 +90,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 
 ### Changed
+
+- **Breaking** (#110): mutating a planner's prompt builder IN PLACE after construction no
+  longer takes effect on the next plan call - the prepared prompt is cached. Migration:
+  re-assign the property (`planner.prompt_builder = builder`) after mutating; assignment
+  invalidates the cache. Registering tools or adding workers is detected automatically.
+- Planner behavior (#110): the `final_answer` sentinel now matches case-insensitively on
+  every planner (previously only `SimpleReActPlanner` did) - a model emitting
+  `Final_Answer` finishes cleanly instead of dispatching a nonexistent tool. The
+  multi-action default prompt was slimmed: the batching rule is stated once (in the
+  mandatory format instructions, with the per-turn ceiling), and one two-tool example is
+  kept; models see a shorter system prompt with the same contract.
 
 - **Breaking** (#103): an executor wired to a DIFFERENT event bus than its agent is rejected at
   `SimpleAgent` construction with `ConfigurationError`. Wiring that constructed at 0.3.6 (executor

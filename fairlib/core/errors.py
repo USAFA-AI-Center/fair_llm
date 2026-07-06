@@ -78,6 +78,14 @@ class FairlibError(Exception):
     """
 
 
+# Upper bound on the raw model output carried on a PlannerParseError's
+# raw_output attribute (and on parse errors from shared JSON helpers). One
+# constant so every parse site truncates identically; the agent's event
+# payload applies its own, deliberately tighter exposure cap before fan-out
+# (see simple_agent._RAW_OUTPUT_EVENT_MAX).
+PLANNER_RAW_OUTPUT_MAX = 2000
+
+
 class PlannerParseError(FairlibError):
     """Raised when the planner cannot extract any usable content from the LLM response.
 

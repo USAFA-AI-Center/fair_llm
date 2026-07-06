@@ -262,10 +262,11 @@ class TestSafeJsonLoadsDeepNesting:
     """Model-controlled nesting depth must surface as a typed error."""
 
     def test_deep_nesting_raises_planner_parse_error(self):
-        from fairlib.core.errors import PlannerParseError
+        from fairlib.core.errors import PLANNER_RAW_OUTPUT_MAX, PlannerParseError
 
         deep = "[" * 10000 + "]" * 10000
         with pytest.raises(PlannerParseError) as excinfo:
             safe_json_loads(deep)
         assert excinfo.value.raw_output is not None
-        assert len(excinfo.value.raw_output) <= 500
+        # One shared cap for raw_output on parse errors (PLANNER_RAW_OUTPUT_MAX).
+        assert len(excinfo.value.raw_output) <= PLANNER_RAW_OUTPUT_MAX

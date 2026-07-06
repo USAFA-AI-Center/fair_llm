@@ -174,7 +174,7 @@ def test_batch_capability_is_declared_not_inferred():
     single-action planners keep the interface default so consumers can route
     on the declaration instead of isinstance-checking plan results."""
     from fairlib.core.interfaces.planner import AbstractPlanner
-    from fairlib.modules.agent.multi_agent_runner import ManagerPlanner
+    from fairlib.modules.planning.manager_planner import ManagerPlanner
     from fairlib.modules.planning.multi_action_planner import (
         MultiActionReActPlanner,
     )
