@@ -549,9 +549,9 @@ class SimpleReActPlanner(AbstractPlanner):
         
         return local_builder.build_message_list(history, effective_input)
 
-    def plan(self, history: List[Message], 
+    def plan(self, history: List[Message],
              user_input: str) -> Union[FinalAnswer, Tuple[Thought, Action]]:
-        
+
         """
         Synchronously generates the next reasoning step by wrapping the async version.
         """

@@ -87,21 +87,20 @@ class TestObservationOrphanDropping:
         ]
         assert sanitize_history(messages) == messages
 
-    def test_drops_orphan_between_valid_pairs(self):
+    def test_keeps_contiguous_observation_run_after_assistant(self):
+        # Contract change with multi-tool turns (task 9.5): one assistant
+        # turn may legitimately be followed by N observations (one per call,
+        # in order), so a contiguous run after an assistant message is
+        # paired, not orphaned. Only an observation with no assistant-led
+        # run behind it is dropped.
         messages = [
             _msg("assistant", '{"action":1}'),
             _msg("system", "Observation: paired"),
-            _msg("system", "Observation: orphan"),
+            _msg("system", "Observation: second-of-batch"),
             _msg("assistant", '{"action":2}'),
             _msg("system", "Observation: paired"),
         ]
-        expected = [
-            _msg("assistant", '{"action":1}'),
-            _msg("system", "Observation: paired"),
-            _msg("assistant", '{"action":2}'),
-            _msg("system", "Observation: paired"),
-        ]
-        assert sanitize_history(messages) == expected
+        assert sanitize_history(messages) == messages
 
 
 class TestNonObservationSystemMessagesPreserved:
@@ -168,3 +167,42 @@ class TestRoleEdgeCases:
             _msg("user", "what about another problem?"),
         ]
         assert sanitize_history(messages) == messages
+
+
+class TestMultiActionObservationRuns:
+    """A batch turn commits one assistant message then N observations in call
+    order; every observation in that contiguous run is paired, not orphaned."""
+
+    def test_contiguous_observation_run_after_assistant_is_kept(self):
+        history = [
+            Message(role="user", content="go"),
+            Message(role="assistant", content='{"thought": "t", "actions": []}'),
+            Message(role="system", content="Observation: [read_a] obs-a"),
+            Message(role="system", content="Observation: [read_b] obs-b"),
+            Message(role="system", content="Observation: [read_c] obs-c"),
+        ]
+        cleaned = sanitize_history(history)
+        assert len(cleaned) == 5, "no observation of a batch turn may be dropped"
+
+    def test_observation_run_without_assistant_is_still_dropped(self):
+        history = [
+            Message(role="user", content="go"),
+            Message(role="system", content="Observation: orphan-1"),
+            Message(role="system", content="Observation: orphan-2"),
+        ]
+        cleaned = sanitize_history(history)
+        assert [m.role for m in cleaned] == ["user"], (
+            "an observation run with no preceding assistant turn is orphaned"
+        )
+
+    def test_non_observation_system_message_breaks_the_run(self):
+        history = [
+            Message(role="assistant", content="turn"),
+            Message(role="system", content="Observation: kept-1"),
+            Message(role="system", content="You are a helpful assistant."),
+            Message(role="system", content="Observation: dropped-orphan"),
+        ]
+        cleaned = sanitize_history(history)
+        contents = [m.content for m in cleaned]
+        assert "Observation: kept-1" in contents
+        assert "Observation: dropped-orphan" not in contents

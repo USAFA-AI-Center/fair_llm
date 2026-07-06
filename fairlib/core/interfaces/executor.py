@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import List, Optional, Sequence
 
 from fairlib.core.errors import ToolInvocationError
+from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.tools import SideEffect
 from fairlib.core.message import Action
 
@@ -62,6 +63,24 @@ class AbstractToolExecutor(ABC):
     strategies (e.g., local, sandboxed, remote).
     """
 
+    @property
+    def event_bus(self) -> Optional[AbstractEventBus]:
+        """The event bus this executor emits tool events on, or None.
+
+        Read-only. An agent that owns an event bus checks this at construction
+        so per-call tool events from batch dispatch cannot silently land on a
+        bus no subscriber sees. The default is None: an executor that does not
+        emit events reports having no bus.
+
+        Contract: returning a bus here is a commitment that this executor
+        emits ToolCallPreEvent and ToolCallPostEvent on it for every call it
+        dispatches through aexecute_batch. An agent seeing its own bus here
+        suppresses its fallback emission, so an executor that reports a bus
+        but does not emit makes batch turns silent - if an implementation
+        does not emit, it must leave this property at the None default.
+        """
+        return None
+
     @abstractmethod
     async def aexecute(self, tool_name: str, tool_input: object) -> str:
         """
@@ -117,10 +136,25 @@ class AbstractToolExecutor(ABC):
                 results.append(
                     ToolCallResult(
                         tool_name=call.tool_name,
-                        observation=f"Error in tool '{exc.tool_name}': {exc}",
+                        observation=exc.render_observation(),
                         succeeded=False,
                         side_effect=SideEffect.MUTATING,
                         error=exc,
+                    )
+                )
+            except Exception as exc:
+                # An implementer's aexecute raised an untyped error. The batch
+                # contract is that a call's failure becomes a failed result,
+                # never an exception across the batch boundary - the same
+                # wrapping the agent loop applies on the single-call path.
+                wrapped = ToolInvocationError.wrap(call.tool_name, exc)
+                results.append(
+                    ToolCallResult(
+                        tool_name=call.tool_name,
+                        observation=wrapped.render_observation(),
+                        succeeded=False,
+                        side_effect=SideEffect.MUTATING,
+                        error=wrapped,
                     )
                 )
         return results

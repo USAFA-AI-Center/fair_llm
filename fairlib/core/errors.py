@@ -448,6 +448,32 @@ class ToolInvocationError(FairlibError):
         self.tool_name = tool_name
         self.raw_output = raw_output
 
+    @classmethod
+    def wrap(cls, tool_name: str, exc: Exception) -> "ToolInvocationError":
+        """Wrap an untyped exception from a tool or executor into this type.
+
+        Single owner of the untyped-crash wrapping every dispatch boundary
+        applies (executor per-call path, batch default, agent loop), so the
+        failure message format cannot drift between them.
+        """
+        return cls(
+            f"Tool '{tool_name}' raised: {exc}",
+            tool_name=tool_name,
+            raw_output=str(exc),
+        )
+
+    def render_observation(self) -> str:
+        """Render this failure as the observation string the model sees.
+
+        Single owner of the tool-failure observation format: the executor's
+        per-call paths, the batch default, and the agent loop all call this,
+        so the text stored in memory and carried on ToolCallPostEvent is
+        identical no matter which boundary caught the failure. Subclasses
+        extend the text with their own guidance (see
+        ToolInputValidationError).
+        """
+        return f"Error in tool '{self.tool_name}': {self}"
+
 
 class ToolInputValidationError(ToolInvocationError):
     """Raised when tool_input does not match the tool's input schema.
@@ -475,6 +501,19 @@ class ToolInputValidationError(ToolInvocationError):
     ) -> None:
         super().__init__(message, tool_name=tool_name, raw_output=raw_output)
         self.schema_hint = schema_hint
+
+    def render_observation(self) -> str:
+        """The base failure text plus the tool's expected input shape.
+
+        A validation rejection means the model's tool_input did not fit the
+        schema and the tool never ran - the fix is in the model's next
+        message, so the hint travels with the observation everywhere it is
+        stored or emitted.
+        """
+        text = super().render_observation()
+        if self.schema_hint:
+            text += f"\nExpected input for '{self.tool_name}':\n{self.schema_hint}"
+        return text
 
 
 class InvalidAgentInputError(FairlibError):

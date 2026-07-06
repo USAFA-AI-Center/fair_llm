@@ -785,3 +785,89 @@ class TestSummarizingMemoryRecoveryPhaseD:
             "Summarization LLM failed" in r.getMessage()
             for r in caplog.records
         )
+
+
+@pytest.mark.asyncio
+async def test_tail_slice_never_splits_batch_turn_from_its_observations():
+    """A multi-action turn commits assistant + N observations. If the verbatim
+    tail sliced between them, the assistant head would be summarized away and
+    sanitation would drop the whole surviving run - the planner would silently
+    lose every recent tool result. The tail must extend back to the run's head."""
+    mem = summ_mod.SummarizingMemory(
+        _FakeLLM(), max_history_length=8, messages_to_keep_at_end=4
+    )
+    for m in _mk_msgs(2):
+        mem.add_message(m)
+    mem.add_message(Message(role="assistant", content="batch turn"))
+    for i in range(4):
+        mem.add_message(Message(role="system", content=f"Observation: o{i + 1}"))
+    # 10 messages > 8 triggers summarization; a naive tail of 4 would be
+    # exactly the four observations, beheading the batch turn.
+
+    history = await mem.aget_history()
+
+    contents = [m.content for m in history]
+    kept_observations = [
+        c for c in contents if c.startswith("Observation: ")
+    ]
+    assert kept_observations == [
+        "Observation: o1",
+        "Observation: o2",
+        "Observation: o3",
+        "Observation: o4",
+    ], f"batch observations must survive summarization; got {contents}"
+    assert "batch turn" in contents, (
+        "the assistant head must be kept verbatim with its observation run"
+    )
+
+
+@pytest.mark.asyncio
+async def test_walk_back_that_cannot_compress_skips_the_llm_entirely():
+    """When one turn is wider than the keep-at-end window, the walk-back can
+    leave nothing summarizable but the previous summary. Re-invoking the LLM
+    then would produce a summary-of-the-summary on every read - a wasted call
+    and a spurious event per agent step with no compression. The guard skips
+    compression instead and repeated reads stay stable."""
+    llm = _FakeLLM()
+    mem = summ_mod.SummarizingMemory(
+        llm, max_history_length=10, messages_to_keep_at_end=4
+    )
+    mem.add_message(Message(role="user", content="task"))
+    mem.add_message(Message(role="system", content="old summary"))
+    mem.add_message(Message(role="assistant", content="batch turn"))
+    for i in range(8):
+        mem.add_message(Message(role="system", content=f"Observation: o{i + 1}"))
+    # 11 messages > 10; the tail walk-back reaches back to the assistant head,
+    # leaving middle = [old summary] only - compression cannot shrink this.
+
+    first_read = await mem.aget_history()
+    second_read = await mem.aget_history()
+
+    assert llm.calls == 0, "no-compression reads must not invoke the LLM"
+    assert [m.content for m in first_read] == [m.content for m in second_read]
+    contents = [m.content for m in first_read]
+    assert "batch turn" in contents
+    assert sum(1 for c in contents if c.startswith("Observation: ")) == 8
+
+
+def test_sync_get_history_keeps_batch_turn_with_its_observations():
+    """The sync placeholder path shares the turn-boundary rule: the tail must
+    not start inside an assistant + observation run, or sanitation drops all
+    of the turn's results from the view sync callers plan against."""
+    mem = summ_mod.SummarizingMemory(
+        _FakeLLM(), max_history_length=10, messages_to_keep_at_end=4
+    )
+    for m in _mk_msgs(3):
+        mem.add_message(m)
+    mem.add_message(Message(role="assistant", content="batch turn"))
+    for i in range(6):
+        mem.add_message(Message(role="system", content=f"Observation: o{i + 1}"))
+
+    history = mem.get_history()
+
+    contents = [m.content for m in history]
+    kept_observations = [c for c in contents if c.startswith("Observation: ")]
+    assert len(kept_observations) == 6, (
+        f"sync view must keep the batch run; got {contents}"
+    )
+    assert "batch turn" in contents

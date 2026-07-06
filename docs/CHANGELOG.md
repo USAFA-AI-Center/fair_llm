@@ -9,6 +9,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Multi-tool turns (#103): a turn can now issue several tool calls. The planner contract gains a
+  `ToolCallBatch` arm (a shared `Thought` plus an ordered tuple of `Action`s) alongside the existing
+  single `(Thought, Action)` and `FinalAnswer`; `SimpleAgent` normalizes every non-final turn into one
+  dispatch body - one action takes the unchanged `aexecute` path, several go through `aexecute_batch` -
+  and commits one balanced `Observation` per call in order via the planner-owned
+  `format_observation_for_memory`. New `MultiActionReActPlanner` emits 1..N actions from one JSON
+  completion, capped by the new `tool_dispatch.max_actions_per_turn` setting (default 16; the true
+  per-run tool-call ceiling is `max_steps` times this value). Existing single-action planners are
+  unchanged - the new arm is additive, planners declare batch capability via
+  `AbstractPlanner.emits_tool_call_batches` (default False), and `HierarchicalAgentRunner` rejects a
+  batch-capable manager planner at construction. Native provider tool-calling is the durable producer
+  and remains a future task.
+- Batch-turn observability contract: when the executor has no bus, the agent emits the per-call
+  `ToolCallPreEvent`/`ToolCallPostEvent` pairs itself (pre before dispatch, `step` carrying the call's
+  batch index, the observation carrying the same result text the memory commit wraps with the
+  planner's `Observation:` marker), so batch turns are never silent. The
+  consecutive-error loop guard now counts a turn with any failed call (previously a single success in
+  a batch hid persistent failures), and tool-failure observations - schema hint included for a
+  validation rejection - are rendered once by `ToolInvocationError.render_observation()`, so memory,
+  events, single-call turns, and batch turns all carry identical text. Memory sanitation now keeps a
+  contiguous run of observations after an assistant turn (a batch commits N of them); previously only
+  the first observation after an assistant message survived. Summarization never splits a turn's
+  assistant message from its observation run: the verbatim tail extends backward to the run's head.
 - Opt-in hard wall-clock timeout on external MAL calls (#37): every adapter accepts a
   `timeout` parameter (off by default - `None` means no deadline) that, when set, bounds
   provider calls via the transport's native deadline - OpenAI/Anthropic SDK `timeout=`,
@@ -19,29 +42,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Kind.TIMEOUT`. Streams enforce a per-chunk liveness deadline (a stall between chunks
   raises `DegradedResponse(TIMEOUT)`; a healthy stream that keeps producing has no
   aggregate cap, and chunks are delivered as they arrive).
-
 - Typed degraded-response signal (#35): adapters raise `DegradedResponse` (subclass of
   `AdapterError`) carrying a nested `Kind` classification and table-driven recovery policy
   (`retryable`, `should_compress`, `retry_after`). Build via `DegradedResponse.classify(exc)`
   or `DegradedResponse.for_kind(kind, message)`. The agent emits `DegradedResponseEvent`
   on its bus for every degraded LLM call.
-
-### Changed
-
-- **Breaking** (#37): adapter `timeout` validation tightened. `None` (the default) means
-  no deadline; zero, negative, and NaN values are rejected at construction with
-  `ConfigurationError` (previously `<= 0` silently disabled the wrapper while httpx
-  treated `0` as a zero-second budget). Adapter-specific defaults were removed in favor
-  of the uniform off-by-default: Ollama previously defaulted to a 60s httpx timeout and
-  the load balancer to 1000s per request; both are now unbounded unless a timeout is
-  passed explicitly.
-
-- **Breaking** (#35): `stream()`/`astream()` on all MAL adapters now raise `DegradedResponse`
-  on provider failure instead of yielding an error-text `Message` chunk into the stream.
-  Consumers that render streams (tutor/web UIs) must wrap iteration in `try/except
-  DegradedResponse`. Raw provider error prose is no longer spliced into assistant-visible
-  chat.
-
 - Side-effect-aware tool dispatch (#43): `AbstractToolExecutor.aexecute_batch()` and `ToolCallResult`
   schedule a turn's tool calls by their declared `SideEffect` - contiguous `READ_ONLY` calls run
   concurrently (bounded by `ToolDispatchSettings.max_parallel_tools`), while `MUTATING` and `EXTERNAL`
@@ -65,6 +70,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Swappable interfaces for wave-1 platform types: `AbstractSessionStore`, `AbstractSessionRegistry`,
   `AbstractSessionRecord`, `AbstractCheckpoint`, `AbstractResponsePool`, `AbstractTraceRecorder`,
   `AbstractAgentRunTrace`, `AbstractTraceEventRecord`, and `AbstractTraceStepRecord`.
+
+
+### Changed
+
+- **Breaking** (#103): an executor wired to a DIFFERENT event bus than its agent is rejected at
+  `SimpleAgent` construction with `ConfigurationError`. Wiring that constructed at 0.3.6 (executor
+  given its own bus, agent bus omitted) now fails fast instead of losing batch tool events silently.
+  Migration: pass the same bus to both (`SimpleAgent(..., events=bus)` with
+  `ToolExecutor(registry, events=bus)`), or omit `events` on the executor.
+
+- **Breaking** (#37): adapter `timeout` validation tightened. `None` (the default) means
+  no deadline; zero, negative, and NaN values are rejected at construction with
+  `ConfigurationError` (previously `<= 0` silently disabled the wrapper while httpx
+  treated `0` as a zero-second budget). Adapter-specific defaults were removed in favor
+  of the uniform off-by-default: Ollama previously defaulted to a 60s httpx timeout and
+  the load balancer to 1000s per request; both are now unbounded unless a timeout is
+  passed explicitly.
+
+- **Breaking** (#35): `stream()`/`astream()` on all MAL adapters now raise `DegradedResponse`
+  on provider failure instead of yielding an error-text `Message` chunk into the stream.
+  Consumers that render streams (tutor/web UIs) must wrap iteration in `try/except
+  DegradedResponse`. Raw provider error prose is no longer spliced into assistant-visible
+  chat.
 
 ## [0.3.6] - 2026-06-22
 

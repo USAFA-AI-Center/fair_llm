@@ -33,10 +33,10 @@ from typing import Dict, List, Union, Tuple
 
 # --- Core Framework Imports ---
 from fairlib.core.interfaces.llm import AbstractChatModel
-from fairlib.core.errors import MaxStepsExceeded, PlannerParseError
+from fairlib.core.errors import ConfigurationError, MaxStepsExceeded, PlannerParseError
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.base_agent import BaseAgent
-from fairlib.core.message import Message, Thought, Action, FinalAnswer
+from fairlib.core.message import Message, Thought, Action, FinalAnswer, ToolCallBatch
 
 # --- Prompt Engineering Imports ---
 from fairlib.core.prompts import (
@@ -150,7 +150,7 @@ class ManagerPlanner(AbstractPlanner):
         """
         self._user_prompt_builder = value
 
-    def _prepare_and_build_messages(self, history: List[Message], user_input: str) -> List[Dict[str, str]]:
+    def _prepare_and_build_messages(self, history: List[Message], user_input: str) -> List[Message]:
         """
         Prepare the prompt builder and build messages for the LLM.
 
@@ -193,6 +193,11 @@ class ManagerPlanner(AbstractPlanner):
         self, step: Union[Tuple[Thought, Action], FinalAnswer]
     ) -> Message:
         """Serialize a manager plan step for storage in the manager's memory.
+
+        Narrower than the AbstractPlanner signature by the round-trip
+        invariant documented on the interface: this method never receives
+        a step shape this planner cannot produce, and ManagerPlanner never
+        produces a ToolCallBatch (emits_tool_call_batches stays False).
 
         For a (Thought, Action) tuple the runner historically stores only the
         thought text (the action drives delegation rather than history), so
@@ -268,6 +273,26 @@ class ManagerPlanner(AbstractPlanner):
 class HierarchicalAgentRunner:
     """Orchestrates a team of agents with a central manager and multiple workers."""
     def __init__(self, manager_agent: BaseAgent, workers: Dict[str, BaseAgent], max_steps: int = 15):
+        # The manager loop is single-action by design: each turn delegates to
+        # exactly one worker. A batch-capable planner declares itself via the
+        # AbstractPlanner.emits_tool_call_batches capability, so the wiring
+        # mistake fails here at construction instead of surfacing mid-run on
+        # the first turn the model happens to batch. The strict is-True
+        # comparison keeps spec'd mocks in tests from tripping the check (a
+        # MagicMock attribute is truthy but is not True). Workers are
+        # unaffected - each runs its own SimpleAgent loop, which handles
+        # batches. The run loop keeps its isinstance rejection as the hard
+        # backstop for planners that emit a batch without declaring the
+        # capability.
+        manager_planner = getattr(manager_agent, "planner", None)
+        if getattr(manager_planner, "emits_tool_call_batches", False) is True:
+            raise ConfigurationError(
+                "HierarchicalAgentRunner's manager loop is single-action, but "
+                "the manager agent's planner declares "
+                "emits_tool_call_batches=True. Wire the manager with a "
+                "single-action planner (e.g. ManagerPlanner); workers may use "
+                "multi-action planners."
+            )
         self.manager = manager_agent
         self.workers = workers
         self.max_steps = max_steps
@@ -318,6 +343,19 @@ class HierarchicalAgentRunner:
             if isinstance(plan_result, FinalAnswer):
                 logger.info("Manager has concluded the task with a final answer.")
                 return plan_result.text
+
+            if isinstance(plan_result, ToolCallBatch):
+                # A structural misconfiguration, not a transient parse
+                # failure: re-prompting cannot change what planner class the
+                # manager was wired with, so fail loudly at the misuse point
+                # instead of burning the parse-retry budget on it. Workers
+                # are unaffected - each runs its own SimpleAgent loop, which
+                # handles batches.
+                raise ConfigurationError(
+                    "HierarchicalAgentRunner's manager loop does not support "
+                    "multi-action planners; the manager planner must return "
+                    "a single (Thought, Action) or a FinalAnswer per turn."
+                )
 
             try:
                 thought, action = plan_result

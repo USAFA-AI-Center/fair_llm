@@ -1,6 +1,13 @@
 import abc
 from typing import List, Union, Tuple
-from fairlib.core.message import Message, Thought, Action, FinalAnswer
+from fairlib.core.message import (
+    Message,
+    OBSERVATION_PREFIX,
+    Thought,
+    Action,
+    FinalAnswer,
+    ToolCallBatch,
+)
 
 
 class AbstractPlanner(abc.ABC):
@@ -18,10 +25,22 @@ class AbstractPlanner(abc.ABC):
     valid plan step.
     """
 
+    # Capability declaration: True when this planner's plan()/aplan() can
+    # return a ToolCallBatch. Consumers that only support single-action
+    # planners (e.g. the hierarchical manager loop) route on this flag at
+    # construction, so a wiring mistake fails before any turn runs; such a
+    # consumer may keep a runtime rejection as the backstop for planners
+    # that emit a batch without declaring the capability. Capabilities are
+    # declared, not inferred, per the workspace design principles.
+    # Single-action planners keep the default and may also keep their
+    # narrower plan/aplan return annotations (return-type narrowing in a
+    # subclass is Liskov-safe).
+    emits_tool_call_batches: bool = False
+
     @abc.abstractmethod
     def plan(
         self, messages: List[Message], **kwargs
-    ) -> Union[Tuple[Thought, Action], FinalAnswer]:
+    ) -> Union[Tuple[Thought, Action], ToolCallBatch, FinalAnswer]:
         """
         Synchronously determines the next step for the agent.
 
@@ -31,15 +50,17 @@ class AbstractPlanner(abc.ABC):
             **kwargs: Placeholder for additional implementation-specific arguments.
 
         Returns:
-            Either a FinalAnswer if the task is complete, or a tuple containing
-            the agent's Thought and the next Action to execute.
+            A FinalAnswer if the task is complete, a (Thought, Action) tuple for
+            a single tool call, or a ToolCallBatch when the turn issues several
+            tool calls under one Thought. A planner that only ever issues one
+            call per turn returns just the tuple or FinalAnswer.
         """
         ...
 
     @abc.abstractmethod
     async def aplan(
         self, messages: List[Message], **kwargs
-    ) -> Union[Tuple[Thought, Action], FinalAnswer]:
+    ) -> Union[Tuple[Thought, Action], ToolCallBatch, FinalAnswer]:
         """
         Asynchronously determines the next step for the agent.
 
@@ -52,14 +73,16 @@ class AbstractPlanner(abc.ABC):
             **kwargs: Placeholder for additional implementation-specific arguments.
 
         Returns:
-            Either a FinalAnswer if the task is complete, or a tuple containing
-            the agent's Thought and the next Action to execute.
+            A FinalAnswer if the task is complete, a (Thought, Action) tuple for
+            a single tool call, or a ToolCallBatch when the turn issues several
+            tool calls under one Thought. A planner that only ever issues one
+            call per turn returns just the tuple or FinalAnswer.
         """
         ...
 
     @abc.abstractmethod
     def format_turn_for_memory(
-        self, step: Union[Tuple[Thought, Action], FinalAnswer]
+        self, step: Union[Tuple[Thought, Action], ToolCallBatch, FinalAnswer]
     ) -> Message:
         """Render a plan step into the memory format this planner's parser
         can round-trip.
@@ -68,6 +91,16 @@ class AbstractPlanner(abc.ABC):
         assistant-role entry to memory. Every concrete planner owns its
         own memory serialization, so agents never need to know which
         concrete planner is in use.
+
+        Round-trip invariant: this method never receives a step SHAPE
+        this planner cannot produce. A planner whose plan()/aplan() never
+        returns a ToolCallBatch (emits_tool_call_batches is False) is
+        never handed one, so single-action planners may keep their
+        narrower step signatures; only batch-capable planners must
+        accept the ToolCallBatch arm. One caveat: the validator retry
+        path may hand this method a framework-constructed FinalAnswer
+        that did not round-trip through this planner's parser, so the
+        FinalAnswer arm must not assume its text came from plan().
 
         Contract:
             - The returned Message must have role="assistant".
@@ -79,10 +112,38 @@ class AbstractPlanner(abc.ABC):
               to the agent's caller.
 
         Args:
-            step: Exactly what aplan() returned - either a (Thought, Action)
-                tuple or a FinalAnswer.
+            step: Exactly what aplan() returned - a (Thought, Action) tuple, a
+                ToolCallBatch, or a FinalAnswer. A planner that can return a
+                ToolCallBatch must serialize all of its actions in the one
+                assistant message so the turn round-trips through its parser.
 
         Returns:
             A single assistant-role Message ready to add to memory.
         """
         ...
+
+    def format_observation_for_memory(self, tool_name: str, observation: str) -> Message:
+        """Render one tool result into the memory format this planner expects.
+
+        The agent calls this once per tool call, in original call order, so the
+        planner that defines the prompt also defines how results read back in
+        history. Concrete with a default so existing planners keep their
+        current stored shape without overriding anything.
+
+        Contract:
+            - The returned Message has role="system".
+            - Its content must begin with the framework observation marker
+              "Observation: " (trailing space included) - memory sanitation
+              keys orphaned-observation pairing on that exact prefix, so a
+              planner that moves it breaks summarization of long sessions.
+              Planner-specific tagging goes after the marker.
+
+        Args:
+            tool_name: The tool that produced the result.
+            observation: The result text, including any appended guidance such
+                as a schema hint on a validation failure.
+
+        Returns:
+            A single system-role Message ready to add to memory.
+        """
+        return Message(role="system", content=f"{OBSERVATION_PREFIX}{observation}")

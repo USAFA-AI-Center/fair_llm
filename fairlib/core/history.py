@@ -38,7 +38,8 @@ class History:
         - Messages with role="assistant" are included as raw content because
           they already contain thought/observation formatting.
         - Messages with role="tool" are no longer specially prefixed because
-          the "Observation:" prefix is added directly in the SimpleAgent.
+          the "Observation:" prefix is written by the planner's
+          format_observation_for_memory when the agent commits the turn.
 
         Returns:
             A formatted string representing the conversation history, with each

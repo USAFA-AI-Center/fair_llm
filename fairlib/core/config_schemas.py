@@ -261,6 +261,18 @@ class ToolDispatchSettings(BaseModel):
     max_parallel_tools: int = Field(default=8, ge=1)
     """Maximum read-only tool calls to run at once within a parallel group."""
 
+    max_actions_per_turn: int = Field(default=16, ge=1)
+    """Upper bound on how many actions one planner turn may issue.
+
+    Enforced at the agent's dispatch boundary for every ToolCallBatch
+    producer: an oversized turn raises PlannerParseError before any call
+    dispatches and takes the corrective re-prompt path. The shipped
+    multi-action planner also rejects an oversized turn at parse time with
+    model-facing wording. Together these bound the worst-case side effects
+    of a run to max_steps times this value, a ceiling the model cannot
+    raise from inside a completion.
+    """
+
 
 class AppSettings(BaseModel):
     """

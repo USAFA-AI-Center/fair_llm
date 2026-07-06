@@ -100,6 +100,16 @@ class ToolExecutor(AbstractToolExecutor):
         self._parallel_read_only = bool(parallel_read_only)
         self._max_parallel_tools = max(1, int(max_parallel_tools))
 
+    @property
+    def event_bus(self) -> Optional[AbstractEventBus]:
+        """The event bus batch dispatch emits on, or None when unwired.
+
+        Read-only view of the events constructor argument, exposed so an agent
+        holding its own bus can verify at construction that tool events from
+        the batch path will land where its subscribers listen.
+        """
+        return self._events
+
     async def aexecute(self, tool_name: str, tool_input: object) -> str:
         """
         Find the named tool, normalize and validate its input, run it, and
@@ -260,20 +270,16 @@ class ToolExecutor(AbstractToolExecutor):
         except ToolInvocationError as exc:
             return ToolCallResult(
                 tool_name=action.tool_name,
-                observation=f"Error in tool '{exc.tool_name}': {exc}",
+                observation=exc.render_observation(),
                 succeeded=False,
                 side_effect=side_effect,
                 error=exc,
             )
         except Exception as exc:
-            wrapped = ToolInvocationError(
-                f"Tool '{action.tool_name}' raised: {exc}",
-                tool_name=action.tool_name,
-                raw_output=str(exc),
-            )
+            wrapped = ToolInvocationError.wrap(action.tool_name, exc)
             return ToolCallResult(
                 tool_name=action.tool_name,
-                observation=f"Error in tool '{wrapped.tool_name}': {wrapped}",
+                observation=wrapped.render_observation(),
                 succeeded=False,
                 side_effect=side_effect,
                 error=wrapped,

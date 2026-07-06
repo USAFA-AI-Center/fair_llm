@@ -24,11 +24,19 @@ Key components:
 """
 
 from dataclasses import dataclass, field, asdict
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional, Tuple
+
+from fairlib.core.errors import PlannerParseError
 
 # Defines the possible roles in a conversation, aligning with standards from
 # major language model providers like OpenAI and Anthropic.
 Role = Literal["user", "assistant", "system", "tool"]
+
+# The exact marker every framework observation message starts with, trailing
+# space included. Planners write it (format_observation_for_memory) and memory
+# sanitation keys call/observation pairing on it, so both sides must share one
+# definition - a drifted copy silently hides observations from summarization.
+OBSERVATION_PREFIX = "Observation: "
 
 @dataclass
 class Message:
@@ -183,3 +191,30 @@ class FinalAnswer:
     """
     # The final, synthesized answer to be presented to the user.
     text: str
+
+
+@dataclass(frozen=True)
+class ToolCallBatch:
+    """A single turn that issues several tool calls under one shared Thought.
+
+    This is the multi-action arm of a planner's per-turn output, alongside the
+    single Tuple[Thought, Action] shape and FinalAnswer. actions is an ordered
+    tuple of at least one Action; the agent loop dispatches it through the
+    executor's side-effect-aware batch path (read-only calls in parallel,
+    mutating and external calls as sequential barriers) and commits exactly one
+    observation per action in this same order, so the call/observation pairing
+    stays balanced. A turn with a single action stays the plain
+    Tuple[Thought, Action]; this arm is used only when a turn issues two or more
+    calls. Frozen so a batch a planner hands off cannot be rebound afterwards.
+    """
+
+    thought: Thought
+    actions: Tuple[Action, ...]
+
+    def __post_init__(self) -> None:
+        # Non-emptiness is enforced at the construction boundary so every
+        # producer is covered, not just the planners this repo ships.
+        if not self.actions:
+            raise PlannerParseError(
+                "ToolCallBatch requires at least one action; got an empty batch."
+            )

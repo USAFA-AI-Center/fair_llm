@@ -450,3 +450,28 @@ class TestDegradedFor:
             e = DegradedResponse.for_kind(kind, "msg")
             assert isinstance(e.retryable, bool)
             assert isinstance(e.should_compress, bool)
+
+
+class TestRenderObservation:
+    """render_observation is the single owner of the tool-failure text every
+    boundary (executor per-call, batch default, agent loop) hands the model."""
+
+    def test_plain_invocation_error(self):
+        err = ToolInvocationError("boom", tool_name="t")
+        assert err.render_observation() == "Error in tool 't': boom"
+
+    def test_validation_error_appends_schema_hint(self):
+        from fairlib.core.errors import ToolInputValidationError
+
+        err = ToolInputValidationError(
+            "bad", tool_name="t", schema_hint="field_a (str)"
+        )
+        rendered = err.render_observation()
+        assert rendered.startswith("Error in tool 't': bad")
+        assert "Expected input for 't':\nfield_a (str)" in rendered
+
+    def test_validation_error_without_hint_renders_plain(self):
+        from fairlib.core.errors import ToolInputValidationError
+
+        err = ToolInputValidationError("bad", tool_name="t")
+        assert err.render_observation() == "Error in tool 't': bad"

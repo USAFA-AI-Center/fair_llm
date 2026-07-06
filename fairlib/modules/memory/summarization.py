@@ -23,40 +23,47 @@ from fairlib.core.events import MemorySummarizedEvent, SummarizationReason
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractMemory
-from fairlib.core.message import Message
+from fairlib.core.message import Message, OBSERVATION_PREFIX
 
 _logger = logging.getLogger(__name__)
 
 _PINNING_WARNING_FRACTION = 0.8
 
-# The exact prefix fairlib writes when it builds an observation message
-# in SimpleAgent._arun_loop: the literal "Observation: " with its
-# trailing space (content is f"Observation: {observation_str}").
-# Sanitation matches the same prefix including the space so a system
-# message such as "Observation:nospace" is not misidentified as a
-# framework observation - the framework owns the marker.
-_OBSERVATION_PREFIX = "Observation: "
+# The framework observation marker, shared from core.message so the planners
+# that write it (format_observation_for_memory) and the sanitation that keys
+# on it can never drift. The trailing space is part of the marker: a system
+# message such as "Observation:nospace" is not a framework observation.
+_OBSERVATION_PREFIX = OBSERVATION_PREFIX
 
 
 def _sanitize_history(messages: List[Message]) -> List[Message]:
     """Return a sanitized copy of messages with orphaned observations dropped.
 
-    An 'Observation:' system message is orphaned when it does not
-    immediately follow an assistant message (the planner's tool-call
-    turn). Orphans are removed; the rest of the sequence is preserved
-    in order, unchanged.
+    An 'Observation:' system message is orphaned when it is not part of a
+    contiguous run of observations immediately following an assistant
+    message (the planner's tool-call turn). A multi-action turn commits one
+    assistant message followed by N observations in call order, so every
+    observation in that run is paired, not orphaned. Orphans are removed;
+    the rest of the sequence is preserved in order, unchanged.
     """
     cleaned: List[Message] = []
+    prev_kept_observation = False
     for msg in messages:
         is_observation = (
             msg.role == "system"
             and msg.content.startswith(_OBSERVATION_PREFIX)
         )
-        if is_observation and (not cleaned or cleaned[-1].role != "assistant"):
-            # Orphaned observation - no preceding assistant tool-call
-            # message. Dropping it prevents the next planner from
-            # parsing a malformed history shape.
-            continue
+        if is_observation:
+            follows_assistant = bool(cleaned) and cleaned[-1].role == "assistant"
+            if not (follows_assistant or prev_kept_observation):
+                # Orphaned observation - no preceding assistant tool-call
+                # message and not a continuation of a kept observation run.
+                # Dropping it prevents the next planner from parsing a
+                # malformed history shape.
+                continue
+            prev_kept_observation = True
+        else:
+            prev_kept_observation = False
         cleaned.append(msg)
     return cleaned
 
@@ -139,6 +146,27 @@ class SummarizingMemory(AbstractMemory):
         elif not is_over and self._pinning_warning_active:
             self._pinning_warning_active = False
 
+    def _verbatim_tail_start(self) -> int:
+        """The index where the verbatim keep-at-end tail begins.
+
+        Never lets the tail begin inside a turn: if the naive slice would
+        start on an observation message, the assistant message that owns it
+        (and, for a multi-action turn, the run's earlier observations) would
+        be cut away, and sanitation would then drop the whole surviving run -
+        silently losing the most recent tool results. The boundary walks back
+        to the observations' assistant head instead. Index 0 stays reserved
+        for the [first] message. Only meaningful when
+        messages_to_keep_at_end > 0.
+        """
+        start = len(self.history) - self.messages_to_keep_at_end
+        while (
+            start > 1
+            and self.history[start].role == "system"
+            and self.history[start].content.startswith(_OBSERVATION_PREFIX)
+        ):
+            start -= 1
+        return start
+
     def get_history(self) -> List[Message]:
         """
         Retrieves the conversation history.
@@ -165,7 +193,10 @@ class SummarizingMemory(AbstractMemory):
             "sync mode is not fully implemented and pinning is not honored. Use aget_history()."
         )
         n = self.messages_to_keep_at_end
-        tail = self.history[-n:] if n > 0 else []
+        # Same turn-boundary rule as the async path: the tail must not start
+        # inside an assistant + observation-run turn, or sanitation drops the
+        # run from the placeholder layout.
+        tail = self.history[self._verbatim_tail_start():] if n > 0 else []
         placeholder_layout = (
             self.history[:1] + [Message(role="system", content="...summary...")] + tail
         )
@@ -201,11 +232,32 @@ class SummarizingMemory(AbstractMemory):
         # so messages_to_keep_at_end == 0 must be handled explicitly.
         first = self.history[0]
         n = self.messages_to_keep_at_end
-        last_n = self.history[-n:] if n > 0 else []
-        middle = self.history[1:len(self.history) - n] if n > 0 else self.history[1:]
+        if n > 0:
+            # The tail must not begin inside an assistant + observation-run
+            # turn (see _verbatim_tail_start); the walk-back keeps the run
+            # with its head at the cost of a longer-than-n tail.
+            start = self._verbatim_tail_start()
+            last_n = self.history[start:]
+            middle = self.history[1:start]
+        else:
+            last_n = []
+            middle = self.history[1:]
 
         pinned_middle = [m for m in middle if m.importance == "pinned"]
         summarizable = [m for m in middle if m.importance != "pinned"]
+
+        # Convergence guard: compression must strictly shrink the history.
+        # When the walk-back leaves the tail covering nearly everything (one
+        # turn wider than the keep-at-end window), the summarizable slice can
+        # collapse to just the previous summary message - invoking the LLM
+        # then replaces that summary with a summary-of-itself on every read:
+        # a wasted call and an emitted event per agent step, compounding
+        # information loss, with the history never dropping under the limit.
+        # Keep the over-long tail verbatim instead and skip compression until
+        # new turns push the run out of the tail.
+        prospective_len = 1 + len(pinned_middle) + 1 + len(last_n)
+        if prospective_len >= len(self.history):
+            return _sanitize_history(self.history)
 
         if not summarizable:
             # All messages in the summarizable slice are pinned. No

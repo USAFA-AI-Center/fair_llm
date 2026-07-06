@@ -14,6 +14,8 @@ import re
 import logging
 from typing import Any
 
+from fairlib.core.errors import PlannerParseError
+
 logger = logging.getLogger(__name__)
 
 # Valid JSON escape sequences after the backslash character:
@@ -80,19 +82,32 @@ def safe_json_loads(text: str) -> Any:
     Raises:
         json.JSONDecodeError: If the text cannot be parsed even after
             sanitization.
+        PlannerParseError: If the text is nested too deeply for the parser.
+            Model output is the usual source of such payloads, and the typed
+            error routes them through the planner retry path instead of
+            crashing the run with a bare RecursionError.
     """
+    # One handler covers both parse attempts: the depth of the payload is a
+    # property of the text, not of which pass parsed it, so the sanitized
+    # retry must convert a RecursionError identically to the first attempt.
     try:
-        return json.loads(text)
-    except json.JSONDecodeError as original_error:
-        # Only retry if the error mentions an escape issue
-        if '\\' in text:
-            sanitized = sanitize_json_string(text)
-            try:
-                result = json.loads(sanitized)
-                logger.debug(
-                    "Recovered JSON after sanitizing invalid backslash escapes"
-                )
-                return result
-            except json.JSONDecodeError:
-                pass  # Fall through to raise original error
-        raise original_error
+        try:
+            return json.loads(text)
+        except json.JSONDecodeError as original_error:
+            # Only retry if the error mentions an escape issue
+            if '\\' in text:
+                sanitized = sanitize_json_string(text)
+                try:
+                    result = json.loads(sanitized)
+                    logger.debug(
+                        "Recovered JSON after sanitizing invalid backslash escapes"
+                    )
+                    return result
+                except json.JSONDecodeError:
+                    pass  # Fall through to raise original error
+            raise original_error
+    except RecursionError as exc:
+        raise PlannerParseError(
+            "JSON nesting too deep to parse safely.",
+            raw_output=text[:500],
+        ) from exc

@@ -102,3 +102,23 @@ class TestMessageBackwardsCompatibility:
         import dataclasses
 
         assert dataclasses.is_dataclass(Message)
+
+
+class TestToolCallBatchConstruction:
+    """Non-emptiness is enforced at the construction boundary."""
+
+    def test_empty_actions_raises_planner_parse_error(self):
+        from fairlib.core.errors import PlannerParseError
+        from fairlib.core.message import Thought, ToolCallBatch
+
+        with pytest.raises(PlannerParseError):
+            ToolCallBatch(thought=Thought(text="t"), actions=())
+
+    def test_single_action_batch_constructs(self):
+        from fairlib.core.message import Action, Thought, ToolCallBatch
+
+        batch = ToolCallBatch(
+            thought=Thought(text="t"),
+            actions=(Action(tool_name="a", tool_input="x"),),
+        )
+        assert len(batch.actions) == 1
