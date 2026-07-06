@@ -32,3 +32,34 @@ def test_known_tool_is_registered() -> None:
 
 def test_empty_spec_builds_empty_registry() -> None:
     assert _build_tool_registry({}).get_all_tools() == {}
+
+
+def test_load_prompts_into_agent_reaches_model_after_first_plan(tmp_path) -> None:
+    """Hot-reload contract: prompts loaded AFTER the agent has planned must
+    appear in the next built prompt. apply_prompts mutates the builder in
+    place, which the prepared-prompt cache cannot see, so
+    load_prompts_into_agent must invalidate the cache itself."""
+    import json
+
+    from fairlib.core.message import Message
+    from fairlib.modules.action.tools.registry import ToolRegistry
+    from fairlib.modules.planning.react_planner import ReActPlanner
+    from fairlib.utils.config_manager import load_prompts_into_agent
+
+    class _Agent:
+        def __init__(self, planner):
+            self.planner = planner
+
+    planner = ReActPlanner(llm=None, tool_registry=ToolRegistry())
+    agent = _Agent(planner)
+    history = [Message(role="user", content="hi")]
+    planner._prepare_and_build_messages(history, "go")  # primes the cache
+
+    config = tmp_path / "prompts.json"
+    config.write_text(json.dumps(
+        {"prompts": {"role_definition": "Hot-reloaded optimizer role."}}
+    ))
+    load_prompts_into_agent(str(config), agent)
+
+    prompt = planner._prepare_and_build_messages(history, "go")[0].content
+    assert "Hot-reloaded optimizer role." in prompt

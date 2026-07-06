@@ -40,6 +40,7 @@ from fairlib.core.message import (
     FinalAnswer,
 )
 from fairlib.modules.planning.base_react_planner import BaseReActPlanner
+from fairlib.utils.json_utils import safe_json_loads
 
 # --- Prompt Engineering Imports ---
 from fairlib.core.prompts import (
@@ -273,8 +274,15 @@ class ReActPlanner(BaseReActPlanner):
 
     Note: If you provide a custom prompt_builder, the mandatory JSON format
     instructions will be automatically merged to ensure parser compatibility.
-    You can customize the role_definition and examples without breaking parsing.
+    You can customize the role_definition and examples without breaking parsing
+    (after the first plan call, re-assign prompt_builder or call
+    invalidate_prompt_cache so the prepared-prompt cache picks the edit up).
     """
+
+    # Enforced by the base tool_registry setter: None is rejected at
+    # construction and on any later re-assignment - a ReAct planner without
+    # tools is a miswiring, not a configuration.
+    _registry_required = True
 
     def __init__(
         self,
@@ -282,9 +290,6 @@ class ReActPlanner(BaseReActPlanner):
         tool_registry: AbstractToolRegistry,
         prompt_builder: Optional[PromptBuilder] = None,
     ):
-        # The registry stays required here (the base allows None for the
-        # manager): a ReAct planner without tools is a miswiring better
-        # caught at construction than as a tool-less prompt at runtime.
         super().__init__(llm, tool_registry, prompt_builder)
 
     def _build_default_builder(self) -> PromptBuilder:
@@ -335,12 +340,12 @@ class ReActPlanner(BaseReActPlanner):
         as an answer.
 
         Raises:
-            PlannerParseError: when the response is not valid JSON or is
-                missing required keys. The original response text is
-                preserved on the error's raw_output attribute.
+            PlannerParseError: when the response is not valid JSON, is not
+                a JSON object, or is missing required keys. The response
+                text rides on the error's raw_output attribute (capped at
+                PLANNER_RAW_OUTPUT_MAX by the error type).
         """
         try:
-            from fairlib.utils.json_utils import safe_json_loads
             response_data = safe_json_loads(response_text.strip())
             thought_text = response_data.get("thought")
             action_data = response_data.get("action")
@@ -376,7 +381,11 @@ class ReActPlanner(BaseReActPlanner):
                 raw_output=response_text,
             ) from e
 
-        except (KeyError, TypeError) as e:
+        except (KeyError, TypeError, AttributeError) as e:
+            # AttributeError covers valid-JSON-but-wrong-shape completions:
+            # a bare list, string, or null at the top level, or a string
+            # where the 'action' object should be - .get on a non-dict.
+            # Untyped, these escape the agent's PlannerParseError retry path.
             logger.warning("ReActPlanner: LLM response was missing required keys.")
             raise PlannerParseError(
                 "ReActPlanner: LLM response was valid JSON but missing "
@@ -397,8 +406,13 @@ class SimpleReActPlanner(BaseReActPlanner):
 
     Note: If you provide a custom prompt_builder, the mandatory key-value format
     instructions will be automatically merged to ensure parser compatibility.
-    You can customize the role_definition and examples without breaking parsing.
+    You can customize the role_definition and examples without breaking parsing
+    (after the first plan call, re-assign prompt_builder or call
+    invalidate_prompt_cache so the prepared-prompt cache picks the edit up).
     """
+
+    # Same enforcement as ReActPlanner, via the base tool_registry setter.
+    _registry_required = True
 
     def __init__(
         self,
@@ -406,8 +420,6 @@ class SimpleReActPlanner(BaseReActPlanner):
         tool_registry: AbstractToolRegistry,
         prompt_builder: Optional[PromptBuilder] = None,
     ):
-        # Required for the same reason as ReActPlanner: catch a forgotten
-        # registry at construction, not as a tool-less prompt at runtime.
         super().__init__(llm, tool_registry, prompt_builder)
 
     def _build_default_builder(self) -> PromptBuilder:
@@ -457,7 +469,7 @@ class SimpleReActPlanner(BaseReActPlanner):
                 content=(
                     f"Thought: (final answer)\n"
                     f"Action:\n"
-                    f"tool_name: final_answer\n"
+                    f"tool_name: {FINAL_ANSWER_TOOL}\n"
                     f"tool_input: {step.text}"
                 ),
             )
@@ -485,20 +497,29 @@ class SimpleReActPlanner(BaseReActPlanner):
         Raises:
             PlannerParseError: when neither the key-value format nor the
                 JSON shape is parsable, or when a parsed action is missing
-                its tool_name. The original response text is preserved on
-                the error's raw_output attribute.
+                its tool_name. The response text rides on the error's
+                raw_output attribute (capped at PLANNER_RAW_OUTPUT_MAX by
+                the error type).
         """
         # Non-greedy tool_input so it stops at end-of-line and does not
         # consume hallucinated continuations.
         pattern = r"Thought:(.*?)(?=Action:|$).*?Action:\s*tool_name:\s*(.*?)\s*tool_input:\s*([^\n]*)"
-        match = re.search(pattern, response_text, re.DOTALL | re.IGNORECASE)
+        try:
+            match = re.search(pattern, response_text, re.DOTALL | re.IGNORECASE)
+        except TypeError as exc:
+            # A non-string reached the parser directly (the base preamble
+            # guards the plan path, not direct callers). Typed, so the
+            # retry loop still routes it.
+            raise PlannerParseError(
+                "SimpleReActPlanner: the completion was not text.",
+                raw_output=repr(response_text),
+            ) from exc
 
         if match:
             thought_text, tool_name, tool_input = match.groups()
         else:
             # Secondary accepted shape: JSON object.
             try:
-                from fairlib.utils.json_utils import safe_json_loads
                 response_data = safe_json_loads(response_text.strip())
                 thought_text = response_data.get("thought")
                 action_data = response_data.get("action") or {}

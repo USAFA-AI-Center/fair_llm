@@ -190,6 +190,9 @@ dynamic_goal_item.set_values(
     goal="Summarize the attached document",
     context="The user is a financial analyst."
 )
+# The planner caches its prepared prompt, and an in-place set_values call
+# is invisible to the cache - invalidate it so this run's values render.
+planner.invalidate_prompt_cache()
 # Now, when you call agent.arun(), the prompt will be correctly populated.
 # response = await agent.arun(user_input)
 \end{lstlisting}

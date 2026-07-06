@@ -353,6 +353,12 @@ def load_prompts_into_agent(path: str, agent: 'BaseAgent'):
     
     if hasattr(agent, 'planner') and hasattr(agent.planner, 'prompt_builder'):
         apply_prompts(prompts, agent.planner.prompt_builder)
+        # apply_prompts mutates the builder IN PLACE, which the planner's
+        # prepared-prompt cache cannot see; without this the hot-reloaded
+        # prompts would never reach the model on an agent that has already
+        # planned once.
+        if hasattr(agent.planner, 'invalidate_prompt_cache'):
+            agent.planner.invalidate_prompt_cache()
         logger.info(f"Loaded prompts into agent from {path}")
     else:
         raise ConfigurationError("Agent does not have a planner with prompt_builder")

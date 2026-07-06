@@ -257,3 +257,104 @@ def test_final_answer_sentinel_is_case_insensitive_everywhere():
         'Thought: done\n{"tool_name": "FINAL_answer", "tool_input": "42"}'
     )
     assert isinstance(step, FinalAnswer)
+
+
+# Independent-review regressions (PR #114 stage 5).
+
+
+def test_cache_invalidates_on_same_name_replacement_after_gc():
+    """MCP re-discovery drops the old tool BEFORE constructing its
+    replacement, so CPython can hand the new object the freed address - an
+    id()-based fingerprint compared equal there. The cache must hold the
+    snapshot objects and compare by identity."""
+    registry = _registry(2)
+    planner = ReActPlanner(llm=None, tool_registry=registry)
+    planner._prepare_and_build_messages(HISTORY, "go")
+
+    class _Replacement(AbstractTool):
+        name = "tool_00"
+        description = "Replacement registered after the original was freed."
+        input_schema = _FieldyInput
+        output_schema = TextResult
+        side_effect = SideEffect.READ_ONLY
+
+        async def acall(self, tool_input) -> ToolOutput:
+            return TextResult(result="replaced")
+
+    # Mirror MCPToolRegistry re-discovery ordering: remove first, then build
+    # the replacement.
+    del registry._tools["tool_00"]
+    registry.register_tool(_Replacement())
+    prompt = planner._prepare_and_build_messages(HISTORY, "go")[0].content
+    assert "Replacement registered after the original was freed." in prompt
+
+
+def test_tool_calling_planners_reject_missing_registry():
+    """The registry is required wherever the planner exists to call tools,
+    enforced by the base setter at construction AND on later re-assignment
+    (a tool-less prompt is a silent failure mode, not a configuration)."""
+    from fairlib.core.errors import ConfigurationError
+
+    with pytest.raises(ConfigurationError):
+        ReActPlanner(llm=None, tool_registry=None)
+    with pytest.raises(ConfigurationError):
+        SimpleReActPlanner(llm=None, tool_registry=None)
+    with pytest.raises(ConfigurationError):
+        MultiActionReActPlanner(
+            llm=None, tool_registry=None, max_actions_per_turn=4
+        )
+
+    planner = ReActPlanner(llm=None, tool_registry=_registry(1))
+    with pytest.raises(ConfigurationError):
+        planner.tool_registry = None
+
+
+def test_invalidate_prompt_cache_picks_up_in_place_mutation():
+    """The supported escape hatch for in-place edits: mutation alone is
+    served stale (documented), invalidate_prompt_cache forces the rebuild."""
+    from fairlib.core.prompts import RoleDefinition
+
+    planner = ReActPlanner(llm=None, tool_registry=_registry(1))
+    planner._prepare_and_build_messages(HISTORY, "go")
+
+    planner.prompt_builder.role_definition = RoleDefinition("Hot-swapped role.")
+    stale = planner._prepare_and_build_messages(HISTORY, "go")[0].content
+    assert "Hot-swapped role." not in stale
+
+    planner.invalidate_prompt_cache()
+    fresh = planner._prepare_and_build_messages(HISTORY, "go")[0].content
+    assert "Hot-swapped role." in fresh
+
+
+@pytest.mark.parametrize(
+    "degenerate",
+    [
+        '["step one"]',
+        '"done"',
+        'null',
+        '{"thought": "done", "action": "final_answer"}',
+    ],
+)
+def test_valid_json_wrong_shape_raises_typed_error(degenerate):
+    """Valid JSON that is not the contract shape must raise
+    PlannerParseError, never an untyped AttributeError that escapes the
+    agent's retry path."""
+    planner = ReActPlanner(llm=None, tool_registry=_registry(1))
+    with pytest.raises(PlannerParseError):
+        planner._parse_response(degenerate)
+
+
+def test_direct_parser_call_with_none_raises_typed_error():
+    """The base preamble guards the plan path; a direct parser call with a
+    non-string must still fail TYPED at the parser boundary."""
+    planners = [
+        ReActPlanner(llm=None, tool_registry=_registry(1)),
+        SimpleReActPlanner(llm=None, tool_registry=_registry(1)),
+        MultiActionReActPlanner(
+            llm=None, tool_registry=_registry(1), max_actions_per_turn=4
+        ),
+        ManagerPlanner(llm=None, workers={}),
+    ]
+    for planner in planners:
+        with pytest.raises(PlannerParseError):
+            planner._parse_response(None)

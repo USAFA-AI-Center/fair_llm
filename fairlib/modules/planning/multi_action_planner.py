@@ -38,6 +38,7 @@ from fairlib.core.message import (
     ToolCallBatch,
 )
 from fairlib.modules.planning.base_react_planner import BaseReActPlanner
+from fairlib.utils.json_utils import safe_json_loads
 from fairlib.core.prompts import (
     Example,
     FormatInstruction,
@@ -148,6 +149,10 @@ class MultiActionReActPlanner(BaseReActPlanner):
     # only support single-action planners route on this at construction.
     emits_tool_call_batches: bool = True
 
+    # Enforced by the base tool_registry setter: None is rejected at
+    # construction and on any later re-assignment.
+    _registry_required = True
+
     def __init__(
         self,
         llm: AbstractChatModel,
@@ -243,16 +248,19 @@ class MultiActionReActPlanner(BaseReActPlanner):
                 text is preserved on raw_output (the error type caps it).
         """
         try:
-            from fairlib.utils.json_utils import safe_json_loads
-
             data = safe_json_loads(response_text.strip())
-        except json.JSONDecodeError as exc:
+        except (json.JSONDecodeError, AttributeError) as exc:
+            # AttributeError: a non-string reached the parser directly (the
+            # base preamble guards the plan path, not direct callers) -
+            # .strip() on None. Typed, so the retry loop still routes it.
             logger.warning("MultiActionReActPlanner: response was not valid JSON.")
             raise PlannerParseError(
                 "MultiActionReActPlanner: LLM response was not valid JSON. The "
                 "contract requires a single JSON object with a 'thought' string "
                 "and a non-empty 'actions' array.",
-                raw_output=response_text,
+                raw_output=repr(response_text)
+                if not isinstance(response_text, str)
+                else response_text,
             ) from exc
 
         if not isinstance(data, dict):

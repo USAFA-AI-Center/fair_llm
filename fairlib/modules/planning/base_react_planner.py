@@ -33,16 +33,17 @@ Hooks a subclass provides:
 
 Prompt cache: the merged, catalog-attached builder is prepared once and
 reused across plan calls, keyed on the active builder object and the catalog
-fingerprint, so a 60-step run does not deep-copy the builder and re-render
+snapshot, so a 60-step run does not deep-copy the builder and re-render
 every tool's Pydantic schema per step. The cache invalidates when
 prompt_builder or tool_registry is re-assigned or when the catalog
-fingerprint changes: a tool or worker added, removed, or replaced under the
-same name (entries are fingerprinted by name and object identity). Mutating
-a user-supplied builder - or a tool or worker object - IN PLACE after
-wiring is not detected - re-assign prompt_builder or the registry to pick
-the change up. The date-context section
-stays fresh: PromptBuilder renders it at build_message_list time, which the
-base calls per plan.
+snapshot changes: a tool or worker added, removed, or replaced under the
+same name (the snapshot holds the entry objects and compares by identity).
+Mutating a user-supplied builder - or a tool or worker object - IN PLACE
+after wiring is not detected; re-assign prompt_builder / the registry, or
+call invalidate_prompt_cache(), to pick the change up
+(config_manager.load_prompts_into_agent does the latter). The date-context
+section stays fresh: PromptBuilder renders it at build_message_list time,
+which the base calls per plan.
 
 Stored-turn indent policy (documented once, here): the JSON turn serializers
 use json.dumps(indent=4) deliberately - stored turns mirror the
@@ -57,7 +58,7 @@ import json
 import logging
 from typing import List, Optional, Tuple, Union
 
-from fairlib.core.errors import PlannerParseError
+from fairlib.core.errors import ConfigurationError, PlannerParseError
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.tools import AbstractToolRegistry
@@ -75,10 +76,15 @@ logger = logging.getLogger(__name__)
 
 PlanStep = Union[FinalAnswer, Tuple[Thought, Action], ToolCallBatch]
 
-# Catalog fingerprint: sorted (entry name, entry object id) pairs.
-_CatalogFingerprint = Tuple[Tuple[str, int], ...]
-# Prompt-cache entry: ((builder id, catalog fingerprint), prepared builder).
-_PreparedCache = Tuple[Tuple[int, _CatalogFingerprint], PromptBuilder]
+# Catalog snapshot: (entry name, entry object) pairs sorted by name. The
+# cache entry holds these references STRONGLY and compares them by identity:
+# an id()-based fingerprint gave false cache hits when a replaced tool was
+# garbage-collected and its address reused by the same-named replacement
+# (exactly what an MCP re-discovery produces - it clears the registry before
+# re-registering).
+_CatalogSnapshot = Tuple[Tuple[str, object], ...]
+# Prompt-cache entry: (source builder, catalog snapshot, prepared builder).
+_PreparedCache = Tuple[PromptBuilder, _CatalogSnapshot, PromptBuilder]
 
 
 class BaseReActPlanner(AbstractPlanner):
@@ -89,6 +95,11 @@ class BaseReActPlanner(AbstractPlanner):
     instruction merge, catalog attachment, the plan/aplan shim, the parse
     preamble, and the prompt cache.
     """
+
+    # Subclasses that cannot function without a registry set this True; the
+    # tool_registry setter then rejects None at construction and on any
+    # later re-assignment.
+    _registry_required = False
 
     def __init__(
         self,
@@ -146,23 +157,23 @@ class BaseReActPlanner(AbstractPlanner):
         if final_instruction is not None:
             builder.tool_instructions.append(final_instruction)
 
-    def _catalog_fingerprint(self) -> _CatalogFingerprint:
-        """A cheap value that changes when the attachable catalog changes.
+    def _catalog_snapshot(self) -> _CatalogSnapshot:
+        """The attachable catalog as (name, entry object) pairs, name-sorted.
 
-        For registry-backed planners the fingerprint pairs each tool name
-        with the tool instance's identity, so registering, removing, or
-        REPLACING a tool - same name, new object, as a composite-registry
-        shadow or an MCP refresh produces - invalidates the prompt cache.
+        For registry-backed planners the entries are the tool instances, so
+        registering, removing, or REPLACING a tool - same name, new object,
+        as a composite-registry shadow or an MCP refresh produces -
+        invalidates the prompt cache (the cache compares entries by
+        identity and keeps them alive, so a recycled id can never alias).
         Mutating a tool's attributes in place on the same object is not
-        detected - re-assign tool_registry (or prompt_builder) to force a
-        rebuild.
+        detected - call invalidate_prompt_cache() to force a rebuild.
         """
         if self.tool_registry is None:
             return ()
         return tuple(
             sorted(
-                (name, id(tool))
-                for name, tool in self.tool_registry.get_all_tools().items()
+                self.tool_registry.get_all_tools().items(),
+                key=lambda pair: pair[0],
             )
         )
 
@@ -177,9 +188,10 @@ class BaseReActPlanner(AbstractPlanner):
         """The prompt builder, for customization.
 
         Mandatory format instructions are still merged at build time so the
-        parser keeps working whatever the builder carries. Re-assign this
-        property after mutating a builder in place - assignment is what
-        invalidates the prepared-prompt cache.
+        parser keeps working whatever the builder carries. After mutating a
+        builder in place, re-assign this property or call
+        invalidate_prompt_cache() - the prepared-prompt cache cannot see
+        in-place edits.
         """
         if self._user_prompt_builder is not None:
             return self._user_prompt_builder
@@ -202,8 +214,46 @@ class BaseReActPlanner(AbstractPlanner):
 
     @tool_registry.setter
     def tool_registry(self, value: Optional[AbstractToolRegistry]):
+        if value is None and self._registry_required:
+            raise ConfigurationError(
+                f"{type(self).__name__} requires a tool registry; without one "
+                "it would silently prompt the model with an empty catalog."
+            )
         self._tool_registry = value
         self._prepared_cache = None
+
+    def invalidate_prompt_cache(self) -> None:
+        """Force the next plan call to rebuild the prepared prompt.
+
+        The supported hook for pushing IN-PLACE edits through to the model:
+        a mutated prompt_builder (config_manager.load_prompts_into_agent
+        calls this after hot-reloading prompts, and per-turn dynamic
+        PromptItem updates need it too), or a tool or worker whose
+        attributes changed on the same object.
+        """
+        self._prepared_cache = None
+
+    def _cache_is_fresh(
+        self, source: PromptBuilder, snapshot: _CatalogSnapshot
+    ) -> bool:
+        """Whether the cached prepared builder still matches its inputs.
+
+        Names compare by value; the builder and every catalog entry compare
+        by IDENTITY (never __eq__, which value-typed tools may override).
+        The cache holds strong references to everything it compares, so a
+        freed object's recycled address can never produce a false hit.
+        """
+        if self._prepared_cache is None:
+            return False
+        cached_source, cached_snapshot, _ = self._prepared_cache
+        if cached_source is not source or len(cached_snapshot) != len(snapshot):
+            return False
+        return all(
+            cached_name == name and cached_entry is entry
+            for (cached_name, cached_entry), (name, entry) in zip(
+                cached_snapshot, snapshot
+            )
+        )
 
     def _prepared_builder(self) -> PromptBuilder:
         """The merged, catalog-attached builder, prepared once and cached.
@@ -211,20 +261,20 @@ class BaseReActPlanner(AbstractPlanner):
         The prepared builder is only ever READ after preparation (its
         build_message_list renders from it without mutating), so reuse
         across plan calls is safe; anything that changes what it should
-        contain (builder re-assignment, catalog fingerprint change) makes
-        a fresh one.
+        contain (builder re-assignment, a catalog snapshot change, an
+        explicit invalidate_prompt_cache call) makes a fresh one.
         """
         source = self.prompt_builder
-        key = (id(source), self._catalog_fingerprint())
-        if self._prepared_cache is not None and self._prepared_cache[0] == key:
-            return self._prepared_cache[1]
+        snapshot = self._catalog_snapshot()
+        if self._cache_is_fresh(source, snapshot):
+            return self._prepared_cache[2]
 
         local_builder = source.clone()
         local_builder.format_instructions = (
             self._mandatory_instructions() + local_builder.format_instructions
         )
         self._attach_catalog(local_builder)
-        self._prepared_cache = (key, local_builder)
+        self._prepared_cache = (source, snapshot, local_builder)
         return local_builder
 
     def _prepare_and_build_messages(

@@ -25,6 +25,7 @@ from fairlib.core.prompts import (
     ToolInstruction,
 )
 from fairlib.modules.planning.base_react_planner import BaseReActPlanner
+from fairlib.utils.json_utils import safe_json_loads
 
 logger = logging.getLogger(__name__)
 
@@ -127,13 +128,13 @@ class ManagerPlanner(BaseReActPlanner):
         super()._attach_catalog(builder)
         builder.add_worker_dict(self.workers)
 
-    def _catalog_fingerprint(self) -> Tuple[Tuple[str, int], ...]:
-        # Pair each worker name with the instance's identity so replacing a
-        # worker under the same name invalidates the prompt cache; mutating
-        # a worker's role_description in place is not detected.
-        return tuple(
-            sorted((name, id(worker)) for name, worker in self.workers.items())
-        )
+    def _catalog_snapshot(self) -> Tuple[Tuple[str, object], ...]:
+        # The catalog entries are the worker agents themselves, so replacing
+        # a worker under the same name invalidates the prompt cache (the
+        # base compares entries by identity and holds them alive); mutating
+        # a worker's role_description in place is not detected - call
+        # invalidate_prompt_cache().
+        return tuple(sorted(self.workers.items(), key=lambda pair: pair[0]))
 
     def _parse_response(
         self, response_text: str
@@ -173,12 +174,10 @@ class ManagerPlanner(BaseReActPlanner):
         Raises:
             PlannerParseError: when the response does not contain a
                 parsable JSON action block with the required keys. The
-                original response text is preserved on the error's
-                raw_output attribute.
+                response text rides on the error's raw_output attribute
+                (capped at PLANNER_RAW_OUTPUT_MAX by the error type).
         """
         try:
-            from fairlib.utils.json_utils import safe_json_loads
-
             # Manager prompts may include a Thought: prose prefix before
             # the JSON object. Extract first-'{' to last-'}' with find/rfind
             # rather than a greedy DOTALL regex: on degenerate brace-heavy

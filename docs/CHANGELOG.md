@@ -14,13 +14,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`fairlib.modules.planning.base_react_planner`) owning the previously-copied class shell:
   builder property, mandatory-instruction merge (now uniform - the default builders no longer
   bake the mandatory rules; the base merges them on every build), plan/aplan shim, parse
-  preamble, and the stored-turn JSON skeleton. Prompt bytes are pinned unchanged by snapshot
-  tests. The base also memoizes the prepared prompt: the builder is cloned and the tool
-  catalog's Pydantic schemas rendered once per (builder, catalog) rather than on every step;
-  the cache invalidates on `prompt_builder` or `tool_registry` re-assignment and on any
-  catalog change: a tool or worker added, removed, or replaced under the same name (catalog
-  entries are fingerprinted by name and object identity). Mutating a tool's or worker's
-  attributes in place is not detected - re-assign the registry or builder to force a rebuild.
+  preamble, and the stored-turn JSON skeleton. Prompt bytes for `ReActPlanner`,
+  `SimpleReActPlanner`, and `ManagerPlanner` are pinned unchanged by snapshot tests; the
+  multi-action prompt was deliberately slimmed (see the Changed entry below). The base also
+  memoizes the prepared prompt: the builder is cloned and the tool catalog's Pydantic schemas
+  rendered once per (builder, catalog) rather than on every step; the cache invalidates on
+  `prompt_builder` or `tool_registry` re-assignment and on any catalog change: a tool or
+  worker added, removed, or replaced under the same name (the cache snapshots the entry
+  objects and compares by identity). Mutating a tool's or worker's attributes in place is not
+  detected - re-assign the registry or builder, or call the planner's
+  `invalidate_prompt_cache()`, to force a rebuild (`load_prompts_into_agent` hot-reloading
+  does this automatically).
   `ManagerPlanner` moved to `fairlib.modules.planning.manager_planner` (its planner home);
   `from fairlib import ManagerPlanner` keeps working, and the old
   `fairlib.modules.agent.multi_agent_runner` import path is removed - import from the
