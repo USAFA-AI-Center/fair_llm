@@ -28,11 +28,13 @@ class AbstractPlanner(abc.ABC):
     # Capability declaration: True when this planner's plan()/aplan() can
     # return a ToolCallBatch. Consumers that only support single-action
     # planners (e.g. the hierarchical manager loop) route on this flag at
-    # construction instead of isinstance-checking plan results at runtime -
-    # capabilities are declared, not inferred, per the workspace design
-    # principles. Single-action planners keep the default and may also keep
-    # their narrower plan/aplan return annotations (return-type narrowing in
-    # a subclass is Liskov-safe).
+    # construction, so a wiring mistake fails before any turn runs; such a
+    # consumer may keep a runtime rejection as the backstop for planners
+    # that emit a batch without declaring the capability. Capabilities are
+    # declared, not inferred, per the workspace design principles.
+    # Single-action planners keep the default and may also keep their
+    # narrower plan/aplan return annotations (return-type narrowing in a
+    # subclass is Liskov-safe).
     emits_tool_call_batches: bool = False
 
     @abc.abstractmethod
@@ -90,12 +92,15 @@ class AbstractPlanner(abc.ABC):
         own memory serialization, so agents never need to know which
         concrete planner is in use.
 
-        Round-trip invariant: this method only ever receives this
-        planner's OWN plan output. A planner whose plan()/aplan() never
+        Round-trip invariant: this method never receives a step SHAPE
+        this planner cannot produce. A planner whose plan()/aplan() never
         returns a ToolCallBatch (emits_tool_call_batches is False) is
         never handed one, so single-action planners may keep their
         narrower step signatures; only batch-capable planners must
-        accept the ToolCallBatch arm.
+        accept the ToolCallBatch arm. One caveat: the validator retry
+        path may hand this method a framework-constructed FinalAnswer
+        that did not round-trip through this planner's parser, so the
+        FinalAnswer arm must not assume its text came from plan().
 
         Contract:
             - The returned Message must have role="assistant".

@@ -23,7 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and remains a future task.
 - Batch-turn observability contract: when the executor has no bus, the agent emits the per-call
   `ToolCallPreEvent`/`ToolCallPostEvent` pairs itself (pre before dispatch, `step` carrying the call's
-  batch index, the observation exactly as stored in memory), so batch turns are never silent. The
+  batch index, the observation carrying the same result text the memory commit wraps with the
+  planner's `Observation:` marker), so batch turns are never silent. The
   consecutive-error loop guard now counts a turn with any failed call (previously a single success in
   a batch hid persistent failures), and tool-failure observations - schema hint included for a
   validation rejection - are rendered once by `ToolInvocationError.render_observation()`, so memory,
@@ -31,11 +32,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   contiguous run of observations after an assistant turn (a batch commits N of them); previously only
   the first observation after an assistant message survived. Summarization never splits a turn's
   assistant message from its observation run: the verbatim tail extends backward to the run's head.
-- **Breaking**: an executor wired to a DIFFERENT event bus than its agent is rejected at
-  `SimpleAgent` construction with `ConfigurationError`. Wiring that constructed at 0.3.6 (executor
-  given its own bus, agent bus omitted) now fails fast instead of losing batch tool events silently.
-  Migration: pass the same bus to both (`SimpleAgent(..., events=bus)` with
-  `ToolExecutor(registry, events=bus)`), or omit `events` on the executor.
 - Opt-in hard wall-clock timeout on external MAL calls (#37): every adapter accepts a
   `timeout` parameter (off by default - `None` means no deadline) that, when set, bounds
   provider calls via the transport's native deadline - OpenAI/Anthropic SDK `timeout=`,
@@ -77,6 +73,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 
 ### Changed
+
+- **Breaking** (#103): an executor wired to a DIFFERENT event bus than its agent is rejected at
+  `SimpleAgent` construction with `ConfigurationError`. Wiring that constructed at 0.3.6 (executor
+  given its own bus, agent bus omitted) now fails fast instead of losing batch tool events silently.
+  Migration: pass the same bus to both (`SimpleAgent(..., events=bus)` with
+  `ToolExecutor(registry, events=bus)`), or omit `events` on the executor.
 
 - **Breaking** (#37): adapter `timeout` validation tightened. `None` (the default) means
   no deadline; zero, negative, and NaN values are rejected at construction with

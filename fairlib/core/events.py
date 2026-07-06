@@ -294,9 +294,17 @@ class ToolCallPostEvent(FairlibEvent):
     Pairs 1:1 with ToolCallPreEvent. On success, succeeded=True and
     error=None. On failure, succeeded=False and error carries the
     typed ToolInvocationError (wrapped from any untyped raise the
-    executor surfaced). The observation string is the human-readable
-    text the agent will feed back to the planner on the next step -
-    same content for both success and failure paths.
+    executor surfaced). The observation string is the result text the
+    agent feeds back to the planner on the next step - same content
+    for both success and failure paths; the planner's memory commit
+    then wraps it with the Observation: marker and any planner tag.
+
+    One exception to both rules: when a batch dispatch itself fails
+    before per-call results exist (a broken executor raised, or
+    returned a misaligned result list), the agent closes every pre
+    event with a failed post whose observation carries the dispatch
+    failure text and whose error is None - no per-call typed error
+    ever existed, and the turn raises instead of committing to memory.
 
     Attributes:
         step: The agent step at which this tool call originated. Batch
@@ -307,10 +315,11 @@ class ToolCallPostEvent(FairlibEvent):
             paired ToolCallPreEvent.tool_name.
         tool_input: The same input passed to the paired pre event.
         succeeded: True iff the tool returned without raising.
-        observation: The string committed to memory as the
-            Observation: ... message for the next planner step.
+        observation: The result text the memory commit wraps into the
+            Observation: ... message for the next planner step (or the
+            dispatch failure text on the batch-abort path above).
         error: The typed ToolInvocationError when succeeded=False,
-            None on success.
+            None on success and on the batch-abort path above.
     """
 
     step: int

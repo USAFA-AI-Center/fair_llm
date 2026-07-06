@@ -150,7 +150,7 @@ class ManagerPlanner(AbstractPlanner):
         """
         self._user_prompt_builder = value
 
-    def _prepare_and_build_messages(self, history: List[Message], user_input: str) -> List[Dict[str, str]]:
+    def _prepare_and_build_messages(self, history: List[Message], user_input: str) -> List[Message]:
         """
         Prepare the prompt builder and build messages for the LLM.
 
@@ -195,8 +195,8 @@ class ManagerPlanner(AbstractPlanner):
         """Serialize a manager plan step for storage in the manager's memory.
 
         Narrower than the AbstractPlanner signature by the round-trip
-        invariant documented on the interface: this method only ever
-        receives this planner's own plan output, and ManagerPlanner never
+        invariant documented on the interface: this method never receives
+        a step shape this planner cannot produce, and ManagerPlanner never
         produces a ToolCallBatch (emits_tool_call_batches stays False).
 
         For a (Thought, Action) tuple the runner historically stores only the

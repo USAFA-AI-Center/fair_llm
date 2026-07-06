@@ -835,8 +835,9 @@ class SimpleAgent(BaseAgent):
                 # emits the per-call pairs itself under the same payload
                 # contract the executor follows: step carries the call's
                 # index within the turn's batch (see core/events.py), pre
-                # fires before dispatch, post carries the observation exactly
-                # as stored in memory.
+                # fires before dispatch, post carries the same result text
+                # the memory commit wraps (the planner then prepends its
+                # Observation: marker and any tool tag).
                 if not self._executor_owns_tool_events:
                     for idx, act in enumerate(actions):
                         # Deep copy per event, matching the single prong and
