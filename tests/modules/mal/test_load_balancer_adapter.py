@@ -189,7 +189,7 @@ class TestInvoke:
         assert ei.value.provider == "load_balancer"
         assert "no choices" in str(ei.value).lower()
         assert ei.value.kind is DegradedResponse.Kind.MALFORMED_RESPONSE
-        # Policy must come from the table (via degraded_for), not from
+        # Policy must come from the table (via for_kind), not from
         # hand-written fields - so the two cannot silently drift apart.
         expected = DegradedResponse._POLICY[DegradedResponse.Kind.MALFORMED_RESPONSE]
         assert (ei.value.retryable, ei.value.should_compress) == expected

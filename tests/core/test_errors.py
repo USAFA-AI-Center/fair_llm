@@ -445,7 +445,7 @@ class TestDegradedFor:
 
     def test_every_kind_has_a_policy(self):
         # Guards against adding a DegradedResponse.Kind without a _POLICY entry:
-        # degraded_for would otherwise KeyError at call time.
+        # for_kind would otherwise KeyError at call time.
         for kind in DegradedResponse.Kind:
             e = DegradedResponse.for_kind(kind, "msg")
             assert isinstance(e.retryable, bool)

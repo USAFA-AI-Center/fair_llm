@@ -34,6 +34,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   given its own bus, agent bus omitted) now fails fast instead of losing batch tool events silently.
   Migration: pass the same bus to both (`SimpleAgent(..., events=bus)` with
   `ToolExecutor(registry, events=bus)`), or omit `events` on the executor.
+- Opt-in hard wall-clock timeout on external MAL calls (#37): every adapter accepts a
+  `timeout` parameter (off by default - `None` means no deadline) that, when set, bounds
+  provider calls via the transport's native deadline - OpenAI/Anthropic SDK `timeout=`,
+  httpx/requests timeouts for Ollama and the load balancer, and transformers' cooperative
+  `max_time` plus streamer queue timeouts for local HuggingFace inference. The new
+  `Resilience` class in `fairlib.modules.mal.resilience` owns timeout validation and adds an
+  `asyncio.wait_for` belt-and-suspenders layer on async paths. A deadline hit raises the typed `DegradedResponse` with
+  `Kind.TIMEOUT`. Streams enforce a per-chunk liveness deadline (a stall between chunks
+  raises `DegradedResponse(TIMEOUT)`; a healthy stream that keeps producing has no
+  aggregate cap, and chunks are delivered as they arrive).
 - Typed degraded-response signal (#35): adapters raise `DegradedResponse` (subclass of
   `AdapterError`) carrying a nested `Kind` classification and table-driven recovery policy
   (`retryable`, `should_compress`, `retry_after`). Build via `DegradedResponse.classify(exc)`
@@ -65,6 +75,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 
 ### Changed
+
+- **Breaking** (#37): adapter `timeout` validation tightened. `None` (the default) means
+  no deadline; zero, negative, and NaN values are rejected at construction with
+  `ConfigurationError` (previously `<= 0` silently disabled the wrapper while httpx
+  treated `0` as a zero-second budget). Adapter-specific defaults were removed in favor
+  of the uniform off-by-default: Ollama previously defaulted to a 60s httpx timeout and
+  the load balancer to 1000s per request; both are now unbounded unless a timeout is
+  passed explicitly.
 
 - **Breaking** (#35): `stream()`/`astream()` on all MAL adapters now raise `DegradedResponse`
   on provider failure instead of yielding an error-text `Message` chunk into the stream.

@@ -21,6 +21,7 @@ except ImportError:
 from fairlib.core.errors import AdapterError, DegradedResponse
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import Message
+from fairlib.modules.mal.resilience import Resilience
 
 logger = logging.getLogger(__name__)
 
@@ -33,7 +34,7 @@ class OpenAIAdapter(AbstractChatModel):
     and handles both synchronous and asynchronous operations for chat,
     streaming, and function/tool calling.
     """
-    def __init__(self, api_key: Optional[str] = None, model_name: str = "gpt-4o"):
+    def __init__(self, api_key: Optional[str] = None, model_name: str = "gpt-4o", timeout: Optional[float] = None):
         """
         Initializes the OpenAIAdapter.
 
@@ -42,11 +43,18 @@ class OpenAIAdapter(AbstractChatModel):
                                      will be read from the OPENAI_API_KEY
                                      environment variable.
             model_name (str): The name of the OpenAI model to use.
+            timeout (Optional[float]): Wall-clock deadline in seconds for
+                                       each call. Defaults to None, which
+                                       means no deadline; pass a positive
+                                       number of seconds to opt in.
 
         Raises:
             ImportError: If the 'openai' library is not installed.
             AdapterError: If the API key is not provided either directly or as
                           an environment variable.
+            ConfigurationError: If timeout is zero, negative, NaN, or
+                                non-numeric. None is valid and means no
+                                deadline.
         """
         if not OPENAI_INSTALLED:
             raise ImportError(
@@ -59,9 +67,13 @@ class OpenAIAdapter(AbstractChatModel):
         if not resolved_api_key:
             raise AdapterError("OpenAI API key not found. Please provide it directly or set the OPENAI_API_KEY environment variable.", provider="openai")
 
-        # Initialize both sync and async clients for their respective methods
-        self.sync_client = OpenAI(api_key=resolved_api_key)
-        self.async_client = AsyncOpenAI(api_key=resolved_api_key)
+        self._resilience = Resilience(provider="openai", timeout=timeout)
+        self.timeout = self._resilience.timeout
+        # The SDK-native timeout is what actually cancels a hung request
+        # (the SDK otherwise defaults to 600s); the async resilience
+        # wrapper is belt-and-suspenders on top of it.
+        self.sync_client = OpenAI(api_key=resolved_api_key, timeout=self.timeout)
+        self.async_client = AsyncOpenAI(api_key=resolved_api_key, timeout=self.timeout)
         self.model_name = model_name
 
     def _prepare_messages(self, messages: List[Message]) -> List[Dict[str, Any]]:
@@ -90,6 +102,9 @@ class OpenAIAdapter(AbstractChatModel):
         """
         Synchronously invokes the model to get a single response.
 
+        The wall-clock bound comes from the SDK-native timeout configured
+        on the client.
+
         Raises:
             DegradedResponse: when the underlying OpenAI client raises. A
                 subclass of AdapterError carrying the classification and
@@ -105,7 +120,6 @@ class OpenAIAdapter(AbstractChatModel):
                 **kwargs
             )
             response_message = response.choices[0].message
-            # Convert the OpenAI response message back to our framework's Message object
             return Message(
                 role="assistant",
                 content=response_message.content,
@@ -125,26 +139,33 @@ class OpenAIAdapter(AbstractChatModel):
                 __cause__ for debugging.
         """
         self._check_context_window_usage(messages)
-        openai_messages = self._prepare_messages(messages)
 
-        try:
-            response = await self.async_client.chat.completions.create(
-                model=self.model_name,
-                messages=openai_messages,
-                **kwargs
-            )
-            response_message = response.choices[0].message
-            return Message(
-                role="assistant",
-                content=response_message.content,
-                tool_calls=response_message.tool_calls
-            )
-        except Exception as e:
-            raise DegradedResponse.classify(e, provider="openai") from e
+        async def _call() -> Message:
+            openai_messages = self._prepare_messages(messages)
+            try:
+                response = await self.async_client.chat.completions.create(
+                    model=self.model_name,
+                    messages=openai_messages,
+                    **kwargs
+                )
+                response_message = response.choices[0].message
+                return Message(
+                    role="assistant",
+                    content=response_message.content,
+                    tool_calls=response_message.tool_calls
+                )
+            except Exception as e:
+                raise DegradedResponse.classify(e, provider="openai") from e
+
+        return await self._resilience.invoke_async(_call)
 
     def stream(self, messages: List[Message], **kwargs: Any) -> Iterator[Message]:
         """
         Streams the model's response chunk by chunk synchronously.
+
+        The SDK-native timeout bounds each network read, so a stalled
+        stream surfaces as a typed TIMEOUT while healthy chunks flow
+        through as they arrive.
 
         Raises:
             DegradedResponse: when the underlying OpenAI client raises,
@@ -175,20 +196,24 @@ class OpenAIAdapter(AbstractChatModel):
                 instead of yielding an error-prose chunk, so consumers
                 react to a typed signal rather than to message text.
         """
-        openai_messages = self._prepare_messages(messages)
-        try:
-            stream = await self.async_client.chat.completions.create(
-                model=self.model_name,
-                messages=openai_messages,
-                stream=True,
-                **kwargs
-            )
-            async for chunk in stream:
-                delta = chunk.choices[0].delta
-                if delta and delta.content:
-                    yield Message(role="assistant", content=delta.content)
-        except Exception as e:
-            raise DegradedResponse.classify(e, provider="openai") from e
+        async def _call() -> AsyncIterator[Message]:
+            openai_messages = self._prepare_messages(messages)
+            try:
+                stream = await self.async_client.chat.completions.create(
+                    model=self.model_name,
+                    messages=openai_messages,
+                    stream=True,
+                    **kwargs
+                )
+                async for chunk in stream:
+                    delta = chunk.choices[0].delta
+                    if delta and delta.content:
+                        yield Message(role="assistant", content=delta.content)
+            except Exception as e:
+                raise DegradedResponse.classify(e, provider="openai") from e
+
+        async for msg in self._resilience.stream_async(_call):
+            yield msg
 
     def get_model_capabilities(self) -> Dict[str, Any]:
         """
