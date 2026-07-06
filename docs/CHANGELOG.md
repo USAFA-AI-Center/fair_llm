@@ -17,8 +17,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `format_observation_for_memory`. New `MultiActionReActPlanner` emits 1..N actions from one JSON
   completion, capped by the new `tool_dispatch.max_actions_per_turn` setting (default 16; the true
   per-run tool-call ceiling is `max_steps` times this value). Existing single-action planners are
-  unchanged - the new arm is additive. Native provider tool-calling is the durable producer and
-  remains a future task.
+  unchanged - the new arm is additive, planners declare batch capability via
+  `AbstractPlanner.emits_tool_call_batches` (default False), and `HierarchicalAgentRunner` rejects a
+  batch-capable manager planner at construction. Native provider tool-calling is the durable producer
+  and remains a future task.
 - Batch-turn observability contract: when the executor has no bus, the agent emits the per-call
   `ToolCallPreEvent`/`ToolCallPostEvent` pairs itself (pre before dispatch, `step` carrying the call's
   batch index, the observation exactly as stored in memory), so batch turns are never silent. The

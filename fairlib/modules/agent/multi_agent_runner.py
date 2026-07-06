@@ -173,7 +173,7 @@ class ManagerPlanner(AbstractPlanner):
         local_builder.add_worker_dict(self.workers)
         return local_builder.build_message_list(history, user_input)
 
-    async def aplan(self, history: List[Message], user_input: str) -> Union[FinalAnswer, Tuple[Thought, Action], ToolCallBatch]:
+    async def aplan(self, history: List[Message], user_input: str) -> Union[FinalAnswer, Tuple[Thought, Action]]:
         """
         Asynchronously generates the manager's next plan.
         """
@@ -185,34 +185,33 @@ class ManagerPlanner(AbstractPlanner):
         # Use the robust JSON parser
         return self._parse_json_response(response_message.content)
 
-    def plan(self, history: List[Message], user_input: str) -> Union[FinalAnswer, Tuple[Thought, Action], ToolCallBatch]:
+    def plan(self, history: List[Message], user_input: str) -> Union[FinalAnswer, Tuple[Thought, Action]]:
         """Synchronous wrapper for aplan."""
         return asyncio.run(self.aplan(history, user_input))
 
     def format_turn_for_memory(
-        self, step: Union[Tuple[Thought, Action], ToolCallBatch, FinalAnswer]
+        self, step: Union[Tuple[Thought, Action], FinalAnswer]
     ) -> Message:
         """Serialize a manager plan step for storage in the manager's memory.
 
+        Narrower than the AbstractPlanner signature by the round-trip
+        invariant documented on the interface: this method only ever
+        receives this planner's own plan output, and ManagerPlanner never
+        produces a ToolCallBatch (emits_tool_call_batches stays False).
+
         For a (Thought, Action) tuple the runner historically stores only the
         thought text (the action drives delegation rather than history), so
-        this method preserves that shape byte-for-byte. A ToolCallBatch is
-        stored the same way, by its shared thought; the manager run loop
-        raises ConfigurationError on any batch before a turn is formatted,
-        so this arm only serves subclasses that call the interface
-        uniformly. For a FinalAnswer
+        this method preserves that shape byte-for-byte. For a FinalAnswer
         the method emits the answer text directly; the default
         HierarchicalAgentRunner does not persist FinalAnswer turns, but
         subclasses or alternative runners may call this uniformly.
         """
         if isinstance(step, FinalAnswer):
             return Message(role="assistant", content=step.text)
-        if isinstance(step, ToolCallBatch):
-            return Message(role="assistant", content=step.thought.text)
         thought, _action = step
         return Message(role="assistant", content=thought.text)
 
-    def _parse_json_response(self, response_text: str) -> Union[FinalAnswer, Tuple[Thought, Action], ToolCallBatch]:
+    def _parse_json_response(self, response_text: str) -> Union[FinalAnswer, Tuple[Thought, Action]]:
         """Parse the manager's response under the strict delegation contract.
 
         Expects a JSON object with 'tool_name' and 'tool_input' keys. A
@@ -274,6 +273,26 @@ class ManagerPlanner(AbstractPlanner):
 class HierarchicalAgentRunner:
     """Orchestrates a team of agents with a central manager and multiple workers."""
     def __init__(self, manager_agent: BaseAgent, workers: Dict[str, BaseAgent], max_steps: int = 15):
+        # The manager loop is single-action by design: each turn delegates to
+        # exactly one worker. A batch-capable planner declares itself via the
+        # AbstractPlanner.emits_tool_call_batches capability, so the wiring
+        # mistake fails here at construction instead of surfacing mid-run on
+        # the first turn the model happens to batch. The strict is-True
+        # comparison keeps spec'd mocks in tests from tripping the check (a
+        # MagicMock attribute is truthy but is not True). Workers are
+        # unaffected - each runs its own SimpleAgent loop, which handles
+        # batches. The run loop keeps its isinstance rejection as the hard
+        # backstop for planners that emit a batch without declaring the
+        # capability.
+        manager_planner = getattr(manager_agent, "planner", None)
+        if getattr(manager_planner, "emits_tool_call_batches", False) is True:
+            raise ConfigurationError(
+                "HierarchicalAgentRunner's manager loop is single-action, but "
+                "the manager agent's planner declares "
+                "emits_tool_call_batches=True. Wire the manager with a "
+                "single-action planner (e.g. ManagerPlanner); workers may use "
+                "multi-action planners."
+            )
         self.manager = manager_agent
         self.workers = workers
         self.max_steps = max_steps

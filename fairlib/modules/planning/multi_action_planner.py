@@ -159,6 +159,10 @@ class MultiActionReActPlanner(AbstractPlanner):
     JSON format instructions are merged so the parser stays compatible.
     """
 
+    # Capability declaration on the AbstractPlanner contract: consumers that
+    # only support single-action planners route on this at construction.
+    emits_tool_call_batches: bool = True
+
     def __init__(
         self,
         llm: AbstractChatModel,

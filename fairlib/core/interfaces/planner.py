@@ -25,6 +25,16 @@ class AbstractPlanner(abc.ABC):
     valid plan step.
     """
 
+    # Capability declaration: True when this planner's plan()/aplan() can
+    # return a ToolCallBatch. Consumers that only support single-action
+    # planners (e.g. the hierarchical manager loop) route on this flag at
+    # construction instead of isinstance-checking plan results at runtime -
+    # capabilities are declared, not inferred, per the workspace design
+    # principles. Single-action planners keep the default and may also keep
+    # their narrower plan/aplan return annotations (return-type narrowing in
+    # a subclass is Liskov-safe).
+    emits_tool_call_batches: bool = False
+
     @abc.abstractmethod
     def plan(
         self, messages: List[Message], **kwargs
@@ -79,6 +89,13 @@ class AbstractPlanner(abc.ABC):
         assistant-role entry to memory. Every concrete planner owns its
         own memory serialization, so agents never need to know which
         concrete planner is in use.
+
+        Round-trip invariant: this method only ever receives this
+        planner's OWN plan output. A planner whose plan()/aplan() never
+        returns a ToolCallBatch (emits_tool_call_batches is False) is
+        never handed one, so single-action planners may keep their
+        narrower step signatures; only batch-capable planners must
+        accept the ToolCallBatch arm.
 
         Contract:
             - The returned Message must have role="assistant".

@@ -34,7 +34,7 @@ from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.errors import PlannerParseError
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.tools import AbstractToolRegistry
-from fairlib.core.message import Message, Thought, Action, FinalAnswer, ToolCallBatch
+from fairlib.core.message import Message, Thought, Action, FinalAnswer
 
 # --- Prompt Engineering Imports ---
 from fairlib.core.prompts import (
@@ -355,14 +355,14 @@ class ReActPlanner(AbstractPlanner):
         )
         return local_builder.build_message_list(history, user_input)
 
-    def plan(self, history: List[Message], user_input: str) -> Union[FinalAnswer, Tuple[Thought, Action], ToolCallBatch]:
+    def plan(self, history: List[Message], user_input: str) -> Union[FinalAnswer, Tuple[Thought, Action]]:
         """
         Synchronously generates the next reasoning step. This is a wrapper
         around the async 'aplan' method for use in synchronous contexts.
         """
         return asyncio.run(self.aplan(history, user_input))
 
-    async def aplan(self, history: List[Message], user_input: str) -> Union[FinalAnswer, Tuple[Thought, Action], ToolCallBatch]:
+    async def aplan(self, history: List[Message], user_input: str) -> Union[FinalAnswer, Tuple[Thought, Action]]:
         """
         Asynchronously generates the next plan for the agent by building the
         prompt and calling the async LLM method.
@@ -403,7 +403,7 @@ class ReActPlanner(AbstractPlanner):
             }
         return Message(role="assistant", content=json.dumps(payload, indent=4))
 
-    def _parse_json_response(self, response_text: str) -> Union[FinalAnswer, Tuple[Thought, Action], ToolCallBatch]:
+    def _parse_json_response(self, response_text: str) -> Union[FinalAnswer, Tuple[Thought, Action]]:
         """Parse the JSON response under the strict ReAct contract.
 
         Expects a single JSON object with a top-level 'thought' string and
@@ -550,7 +550,7 @@ class SimpleReActPlanner(AbstractPlanner):
         return local_builder.build_message_list(history, effective_input)
 
     def plan(self, history: List[Message],
-             user_input: str) -> Union[FinalAnswer, Tuple[Thought, Action], ToolCallBatch]:
+             user_input: str) -> Union[FinalAnswer, Tuple[Thought, Action]]:
 
         """
         Synchronously generates the next reasoning step by wrapping the async version.
@@ -558,7 +558,7 @@ class SimpleReActPlanner(AbstractPlanner):
         return asyncio.run(self.aplan(history, user_input))
 
     async def aplan(self, history: List[Message],
-                    user_input: str) -> Union[FinalAnswer, Tuple[Thought, Action], ToolCallBatch]:
+                    user_input: str) -> Union[FinalAnswer, Tuple[Thought, Action]]:
         """
         Asynchronously generates the next plan for the agent.
         """
@@ -605,7 +605,7 @@ class SimpleReActPlanner(AbstractPlanner):
         )
 
     def _parse_simplified_response(self,
-                                   response_text: str) -> Union[FinalAnswer, Tuple[Thought, Action], ToolCallBatch]:
+                                   response_text: str) -> Union[FinalAnswer, Tuple[Thought, Action]]:
         """Parse the simplified key-value response under the strict contract.
 
         Expects 'Thought:', 'Action:', 'tool_name:', and 'tool_input:' lines,

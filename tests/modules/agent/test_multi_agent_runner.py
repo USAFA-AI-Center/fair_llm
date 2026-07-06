@@ -353,3 +353,34 @@ class TestManagerRejectsMultiActionPlanner:
 
         # One immediate typed failure - no parse-retry burn, no re-prompt.
         assert manager.planner.aplan.await_count == 1
+
+    def test_batch_capable_planner_rejected_at_construction(self):
+        """A planner declaring emits_tool_call_batches=True is a wiring
+        mistake for the single-action manager loop; it must fail at
+        HierarchicalAgentRunner construction, not mid-run on the first
+        turn the model happens to batch."""
+        from unittest.mock import MagicMock
+
+        from fairlib.core.errors import ConfigurationError
+        from fairlib.modules.agent.multi_agent_runner import (
+            HierarchicalAgentRunner,
+        )
+
+        manager = MagicMock()
+        manager.planner.emits_tool_call_batches = True
+
+        with pytest.raises(ConfigurationError):
+            HierarchicalAgentRunner(manager_agent=manager, workers={})
+
+    def test_mock_planner_does_not_trip_construction_capability_check(self):
+        """A spec-less mock's auto-attribute is truthy but is not True; the
+        strict comparison keeps test doubles constructable."""
+        from unittest.mock import MagicMock
+
+        from fairlib.modules.agent.multi_agent_runner import (
+            HierarchicalAgentRunner,
+        )
+
+        manager = MagicMock()
+        runner = HierarchicalAgentRunner(manager_agent=manager, workers={})
+        assert runner.manager is manager

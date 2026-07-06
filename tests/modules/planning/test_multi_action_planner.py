@@ -167,3 +167,24 @@ def test_format_observation_prefix_matches_sanitation_marker():
     assert msg.role == "system"
     assert msg.content.startswith(_OBSERVATION_PREFIX)
     assert "[calc]" in msg.content
+
+
+def test_batch_capability_is_declared_not_inferred():
+    """Only batch-capable planners flip the AbstractPlanner capability flag;
+    single-action planners keep the interface default so consumers can route
+    on the declaration instead of isinstance-checking plan results."""
+    from fairlib.core.interfaces.planner import AbstractPlanner
+    from fairlib.modules.agent.multi_agent_runner import ManagerPlanner
+    from fairlib.modules.planning.multi_action_planner import (
+        MultiActionReActPlanner,
+    )
+    from fairlib.modules.planning.react_planner import (
+        ReActPlanner,
+        SimpleReActPlanner,
+    )
+
+    assert AbstractPlanner.emits_tool_call_batches is False
+    assert MultiActionReActPlanner.emits_tool_call_batches is True
+    assert ReActPlanner.emits_tool_call_batches is False
+    assert SimpleReActPlanner.emits_tool_call_batches is False
+    assert ManagerPlanner.emits_tool_call_batches is False
