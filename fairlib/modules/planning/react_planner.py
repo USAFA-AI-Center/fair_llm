@@ -30,6 +30,8 @@ from typing import Union, List, Optional, Tuple
 
 # --- Core Framework Imports ---
 from fairlib.core.errors import PlannerParseError
+from fairlib.core.interfaces.llm import AbstractChatModel
+from fairlib.core.interfaces.tools import AbstractToolRegistry
 from fairlib.core.message import (
     FINAL_ANSWER_TOOL,
     Message,
@@ -274,6 +276,17 @@ class ReActPlanner(BaseReActPlanner):
     You can customize the role_definition and examples without breaking parsing.
     """
 
+    def __init__(
+        self,
+        llm: AbstractChatModel,
+        tool_registry: AbstractToolRegistry,
+        prompt_builder: Optional[PromptBuilder] = None,
+    ):
+        # The registry stays required here (the base allows None for the
+        # manager): a ReAct planner without tools is a miswiring better
+        # caught at construction than as a tool-less prompt at runtime.
+        super().__init__(llm, tool_registry, prompt_builder)
+
     def _build_default_builder(self) -> PromptBuilder:
         return _create_default_json_builder()
 
@@ -386,6 +399,16 @@ class SimpleReActPlanner(BaseReActPlanner):
     instructions will be automatically merged to ensure parser compatibility.
     You can customize the role_definition and examples without breaking parsing.
     """
+
+    def __init__(
+        self,
+        llm: AbstractChatModel,
+        tool_registry: AbstractToolRegistry,
+        prompt_builder: Optional[PromptBuilder] = None,
+    ):
+        # Required for the same reason as ReActPlanner: catch a forgotten
+        # registry at construction, not as a tool-less prompt at runtime.
+        super().__init__(llm, tool_registry, prompt_builder)
 
     def _build_default_builder(self) -> PromptBuilder:
         return _create_default_simple_kv_builder()

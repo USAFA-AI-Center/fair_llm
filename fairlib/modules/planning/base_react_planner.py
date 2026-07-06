@@ -35,10 +35,12 @@ Prompt cache: the merged, catalog-attached builder is prepared once and
 reused across plan calls, keyed on the active builder object and the catalog
 fingerprint, so a 60-step run does not deep-copy the builder and re-render
 every tool's Pydantic schema per step. The cache invalidates when
-prompt_builder is re-assigned or when the catalog fingerprint changes (a
-tool added to or removed from the registry; a worker added to the manager).
-Mutating a user-supplied builder IN PLACE after wiring is not detected -
-re-assign prompt_builder to pick the change up. The date-context section
+prompt_builder or tool_registry is re-assigned or when the catalog
+fingerprint changes: a tool or worker added, removed, or replaced under the
+same name (entries are fingerprinted by name and object identity). Mutating
+a user-supplied builder - or a tool or worker object - IN PLACE after
+wiring is not detected - re-assign prompt_builder or the registry to pick
+the change up. The date-context section
 stays fresh: PromptBuilder renders it at build_message_list time, which the
 base calls per plan.
 
@@ -55,7 +57,7 @@ import json
 import logging
 from typing import List, Optional, Tuple, Union
 
-from fairlib.core.errors import PLANNER_RAW_OUTPUT_MAX, PlannerParseError
+from fairlib.core.errors import PlannerParseError
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.tools import AbstractToolRegistry
@@ -72,6 +74,11 @@ from fairlib.core.prompts import FormatInstruction, PromptBuilder, ToolInstructi
 logger = logging.getLogger(__name__)
 
 PlanStep = Union[FinalAnswer, Tuple[Thought, Action], ToolCallBatch]
+
+# Catalog fingerprint: sorted (entry name, entry object id) pairs.
+_CatalogFingerprint = Tuple[Tuple[str, int], ...]
+# Prompt-cache entry: ((builder id, catalog fingerprint), prepared builder).
+_PreparedCache = Tuple[Tuple[int, _CatalogFingerprint], PromptBuilder]
 
 
 class BaseReActPlanner(AbstractPlanner):
@@ -90,13 +97,14 @@ class BaseReActPlanner(AbstractPlanner):
         prompt_builder: Optional[PromptBuilder] = None,
     ):
         self.llm = llm
+        # Cache slot first: the tool_registry assignment below routes
+        # through the invalidating setter.
+        self._prepared_cache: Optional[_PreparedCache] = None
         self.tool_registry = tool_registry
         self._user_prompt_builder = prompt_builder
         self._default_builder = self._build_default_builder()
-        # (cache key, prepared builder) - see the module docstring.
-        self._prepared_cache: Optional[tuple] = None
 
-    # ------------------------------------------------------------------ hooks
+    # Hooks a subclass supplies.
 
     @abc.abstractmethod
     def _build_default_builder(self) -> PromptBuilder:
@@ -104,7 +112,13 @@ class BaseReActPlanner(AbstractPlanner):
 
     @abc.abstractmethod
     def _mandatory_instructions(self) -> List[FormatInstruction]:
-        """The format rules this planner's parser depends on."""
+        """The format rules this planner's parser depends on.
+
+        Must be constant for the planner's lifetime: the prepared prompt is
+        cached and this hook's output is not part of the cache key. A
+        planner that parameterizes the rules freezes the parameter at
+        construction (the multi-action per-turn ceiling does).
+        """
 
     @abc.abstractmethod
     def _parse_response(
@@ -132,23 +146,31 @@ class BaseReActPlanner(AbstractPlanner):
         if final_instruction is not None:
             builder.tool_instructions.append(final_instruction)
 
-    def _catalog_fingerprint(self) -> tuple:
+    def _catalog_fingerprint(self) -> _CatalogFingerprint:
         """A cheap value that changes when the attachable catalog changes.
 
-        For registry-backed planners the fingerprint is the sorted tool-name
-        tuple, so registering or removing a tool invalidates the prompt
-        cache. Replacing a tool under the SAME name with a different schema
-        is not detected - re-assign prompt_builder to force a rebuild.
+        For registry-backed planners the fingerprint pairs each tool name
+        with the tool instance's identity, so registering, removing, or
+        REPLACING a tool - same name, new object, as a composite-registry
+        shadow or an MCP refresh produces - invalidates the prompt cache.
+        Mutating a tool's attributes in place on the same object is not
+        detected - re-assign tool_registry (or prompt_builder) to force a
+        rebuild.
         """
         if self.tool_registry is None:
             return ()
-        return tuple(sorted(self.tool_registry.get_all_tools().keys()))
+        return tuple(
+            sorted(
+                (name, id(tool))
+                for name, tool in self.tool_registry.get_all_tools().items()
+            )
+        )
 
     def _effective_user_input(self, history: List[Message], user_input: str) -> str:
         """Transform the incoming user input before the build. Default: as-is."""
         return user_input
 
-    # --------------------------------------------------------------- builder
+    # Builder machinery and the prompt cache.
 
     @property
     def prompt_builder(self) -> PromptBuilder:
@@ -166,6 +188,21 @@ class BaseReActPlanner(AbstractPlanner):
     @prompt_builder.setter
     def prompt_builder(self, value: PromptBuilder):
         self._user_prompt_builder = value
+        self._prepared_cache = None
+
+    @property
+    def tool_registry(self) -> Optional[AbstractToolRegistry]:
+        """The attached tool registry, if any.
+
+        Assignment invalidates the prepared-prompt cache, mirroring the
+        prompt_builder setter, so swapping registries never serves a stale
+        catalog.
+        """
+        return self._tool_registry
+
+    @tool_registry.setter
+    def tool_registry(self, value: Optional[AbstractToolRegistry]):
+        self._tool_registry = value
         self._prepared_cache = None
 
     def _prepared_builder(self) -> PromptBuilder:
@@ -197,7 +234,7 @@ class BaseReActPlanner(AbstractPlanner):
         effective_input = self._effective_user_input(history, user_input)
         return self._prepared_builder().build_message_list(history, effective_input)
 
-    # ------------------------------------------------------------------ plan
+    # Plan entry points.
 
     def plan(self, history: List[Message], user_input: str) -> PlanStep:
         """Synchronous wrapper around aplan."""
@@ -214,11 +251,11 @@ class BaseReActPlanner(AbstractPlanner):
             raise PlannerParseError(
                 f"{type(self).__name__}: the model returned no usable text "
                 "content to parse.",
-                raw_output=repr(content)[:PLANNER_RAW_OUTPUT_MAX],
+                raw_output=repr(content),
             )
         return self._parse_response(content)
 
-    # -------------------------------------------------------------- helpers
+    # Shared helpers.
 
     def _is_final_answer_name(self, tool_name: str) -> bool:
         """THE sentinel-match policy: case-insensitive, whitespace-tolerant.

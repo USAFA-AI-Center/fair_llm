@@ -406,10 +406,8 @@ def load_multi_agent(path: str, llm: 'AbstractChatModel') -> 'HierarchicalAgentR
     Returns:
         A configured HierarchicalAgentRunner
     """
-    from fairlib.modules.agent.multi_agent_runner import (
-        HierarchicalAgentRunner,
-        ManagerPlanner,
-    )
+    from fairlib.modules.agent.multi_agent_runner import HierarchicalAgentRunner
+    from fairlib.modules.planning.manager_planner import ManagerPlanner
     from fairlib import (
         ToolRegistry,
         ToolExecutor,

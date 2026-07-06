@@ -25,7 +25,7 @@ import json
 import logging
 from typing import List, Optional, Tuple, Union
 
-from fairlib.core.errors import PLANNER_RAW_OUTPUT_MAX, PlannerParseError
+from fairlib.core.errors import PlannerParseError
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.tools import AbstractToolRegistry
 from fairlib.core.message import (
@@ -235,20 +235,13 @@ class MultiActionReActPlanner(BaseReActPlanner):
         ToolCallBatch; a single 'final_answer' action returns a FinalAnswer.
 
         Raises:
-            PlannerParseError: on a missing or non-string response, invalid
-                JSON, a missing thought or actions, an empty actions array,
-                more actions than max_actions_per_turn, a malformed action, or
-                'final_answer' mixed with other actions. The original text is
-                preserved on raw_output, except the oversized-turn case which
-                truncates it to 2000 characters (the payload itself is the
-                problem there, and events cap raw_output anyway).
+            PlannerParseError: on invalid JSON, a missing thought or actions,
+                an empty actions array, more actions than
+                max_actions_per_turn, a malformed action, or 'final_answer'
+                mixed with other actions. A missing or non-string completion
+                is rejected upstream by the base parse preamble. The original
+                text is preserved on raw_output (the error type caps it).
         """
-        if not isinstance(response_text, str):
-            raise PlannerParseError(
-                "MultiActionReActPlanner: the model returned no usable text "
-                "content to parse.",
-                raw_output=repr(response_text),
-            )
         try:
             from fairlib.utils.json_utils import safe_json_loads
 
@@ -286,7 +279,7 @@ class MultiActionReActPlanner(BaseReActPlanner):
                 "MultiActionReActPlanner: the turn requested "
                 f"{len(actions_data)} actions but max_actions_per_turn is "
                 f"{self._max_actions_per_turn}.",
-                raw_output=response_text[:PLANNER_RAW_OUTPUT_MAX],
+                raw_output=response_text,
             )
 
         parsed: List[Action] = []

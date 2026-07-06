@@ -66,7 +66,7 @@ class _EchoLLM:
 HISTORY = [Message(role="user", content="hello")]
 
 
-# ------------------------------------------------------------------- cache
+# The prepared-prompt cache and its invalidation triggers.
 
 
 def test_ten_step_run_prepares_the_builder_once(monkeypatch):
@@ -114,6 +114,30 @@ def test_cache_invalidates_on_registry_mutation():
     assert "tool_99" in after, "a newly registered tool must appear in the prompt"
 
 
+def test_cache_invalidates_on_tool_registry_assignment():
+    """Swapping the registry object invalidates even when the fingerprint
+    cannot see the change: same tool NAME, different description."""
+    planner = ReActPlanner(llm=None, tool_registry=_registry(2))
+    planner._prepare_and_build_messages(HISTORY, "go")
+
+    class _Replacement(AbstractTool):
+        name = "tool_00"
+        description = "A replacement description the fingerprint cannot see."
+        input_schema = _FieldyInput
+        output_schema = TextResult
+        side_effect = SideEffect.READ_ONLY
+
+        async def acall(self, tool_input) -> ToolOutput:
+            return TextResult(result="replaced")
+
+    replacement = ToolRegistry()
+    replacement.register_tool(_Replacement())
+    replacement.register_tool(_make_tool("tool_01"))
+    planner.tool_registry = replacement
+    prompt = planner._prepare_and_build_messages(HISTORY, "go")[0].content
+    assert "A replacement description the fingerprint cannot see." in prompt
+
+
 def test_cache_invalidates_on_prompt_builder_assignment():
     from fairlib.core.prompts import RoleDefinition
 
@@ -128,6 +152,26 @@ def test_cache_invalidates_on_prompt_builder_assignment():
     # The mandatory rules survive the swap - the parser contract cannot be
     # customized away.
     assert "RESPONSE FORMAT (MANDATORY JSON)" in prompt
+
+
+def test_manager_cache_invalidates_when_a_worker_is_replaced():
+    """Same name, new worker object: the identity-aware fingerprint must
+    rebuild the prompt so the manager advertises the NEW role_description
+    (pre-base code re-rendered the roster every plan call)."""
+
+    class _Worker:
+        def __init__(self, role_description):
+            self.role_description = role_description
+
+    planner = ManagerPlanner(
+        llm=None, workers={"Researcher": _Worker("Finds and cites sources.")}
+    )
+    before = planner._prepare_and_build_messages(HISTORY, "go")[0].content
+    assert "Finds and cites sources." in before
+
+    planner.workers["Researcher"] = _Worker("Crunches numbers offline.")
+    after = planner._prepare_and_build_messages(HISTORY, "go")[0].content
+    assert "Crunches numbers offline." in after
 
 
 def test_manager_cache_invalidates_when_a_worker_joins():
@@ -159,7 +203,7 @@ def test_prepared_builder_is_not_mutated_by_repeat_builds():
     assert again.count("- tool_00:") == 1
 
 
-# --------------------------------------------------------------- preamble
+# The parse preamble the base owns.
 
 
 @pytest.mark.parametrize(
@@ -179,7 +223,7 @@ def test_non_string_completion_raises_typed_error_for_every_planner(make_planner
         asyncio.run(planner.aplan(HISTORY, "go"))
 
 
-# ---------------------------------------------------------------- sentinel
+# The final_answer sentinel policy.
 
 
 def test_final_answer_sentinel_is_case_insensitive_everywhere():

@@ -69,17 +69,15 @@ class ToolCatalogEntry(ToolInstruction):
         self.input_schema = input_schema
         # Rendering walks the Pydantic schema's fields; the schema is a class
         # and the entry is immutable after construction, so the rendered
-        # string is computed once and reused. On a prepared builder that
-        # lives across plan calls this removes the per-turn schema
-        # introspection entirely.
-        self._rendered: str | None = None
+        # string is computed once, eagerly, right here. On a prepared builder
+        # that lives across plan calls this removes the per-turn schema
+        # introspection entirely, with no lazy branch to reason about.
+        self._rendered: str = (
+            f"- {self.name}: {self.description}\n"
+            f"{render_schema_fields(self.input_schema)}"
+        )
 
     def render(self) -> str:
-        if self._rendered is None:
-            self._rendered = (
-                f"- {self.name}: {self.description}\n"
-                f"{render_schema_fields(self.input_schema)}"
-            )
         return self._rendered
 
 

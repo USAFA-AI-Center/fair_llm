@@ -22,6 +22,7 @@ from fairlib.core.prompts import (
     FormatInstruction,
     PromptBuilder,
     RoleDefinition,
+    ToolInstruction,
 )
 from fairlib.modules.planning.base_react_planner import BaseReActPlanner
 
@@ -115,14 +116,24 @@ class ManagerPlanner(BaseReActPlanner):
     def _mandatory_instructions(self) -> List[FormatInstruction]:
         return _get_mandatory_manager_format_instructions()
 
-    def _attach_catalog(self, builder: PromptBuilder) -> None:
-        # The manager's catalog is its worker roster, not a tool registry,
-        # and its prompt advertises final_answer inline rather than as a
+    def _final_answer_instruction(self) -> Optional[ToolInstruction]:
+        # The manager prompt advertises final_answer inline, not as a
         # catalog entry.
+        return None
+
+    def _attach_catalog(self, builder: PromptBuilder) -> None:
+        # The base attaches the (absent) registry and the (declined)
+        # final_answer line; the manager's own catalog is its worker roster.
+        super()._attach_catalog(builder)
         builder.add_worker_dict(self.workers)
 
-    def _catalog_fingerprint(self) -> tuple:
-        return tuple(sorted(self.workers.keys()))
+    def _catalog_fingerprint(self) -> Tuple[Tuple[str, int], ...]:
+        # Pair each worker name with the instance's identity so replacing a
+        # worker under the same name invalidates the prompt cache; mutating
+        # a worker's role_description in place is not detected.
+        return tuple(
+            sorted((name, id(worker)) for name, worker in self.workers.items())
+        )
 
     def _parse_response(
         self, response_text: str
@@ -169,16 +180,20 @@ class ManagerPlanner(BaseReActPlanner):
             from fairlib.utils.json_utils import safe_json_loads
 
             # Manager prompts may include a Thought: prose prefix before
-            # the JSON object.
-            json_match = re.search(r'\{.*\}', response_text, re.DOTALL)
-            if not json_match:
+            # the JSON object. Extract first-'{' to last-'}' with find/rfind
+            # rather than a greedy DOTALL regex: on degenerate brace-heavy
+            # model output the unanchored regex backtracks quadratically and
+            # pins the event loop; this scan is linear.
+            start = response_text.find("{")
+            end = response_text.rfind("}")
+            if start == -1 or end < start:
                 raise PlannerParseError(
                     "No JSON object found in the response.",
                     raw_output=response_text,
                 )
 
-            action_json_str = json_match.group(0)
-            thought_text = response_text.split(action_json_str)[0].strip()
+            action_json_str = response_text[start : end + 1]
+            thought_text = response_text[:start].strip()
             thought_text = re.sub(r'\*?\s*Thought\s*\*?:\s*', '', thought_text, flags=re.IGNORECASE).strip()
 
             action_data = safe_json_loads(action_json_str)

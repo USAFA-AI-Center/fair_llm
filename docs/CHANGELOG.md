@@ -17,11 +17,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   preamble, and the stored-turn JSON skeleton. Prompt bytes are pinned unchanged by snapshot
   tests. The base also memoizes the prepared prompt: the builder is cloned and the tool
   catalog's Pydantic schemas rendered once per (builder, catalog) rather than on every step;
-  the cache invalidates on `prompt_builder` re-assignment, on tool registration/removal, and
-  on manager-worker changes. `ManagerPlanner` moved to
-  `fairlib.modules.planning.manager_planner` (its planner home); `from fairlib import
-  ManagerPlanner` and the old `fairlib.modules.agent.multi_agent_runner` import path both
-  keep working. New shared constants: `fairlib.core.message.FINAL_ANSWER_TOOL` and
+  the cache invalidates on `prompt_builder` or `tool_registry` re-assignment and on any
+  catalog change: a tool or worker added, removed, or replaced under the same name (catalog
+  entries are fingerprinted by name and object identity). Mutating a tool's or worker's
+  attributes in place is not detected - re-assign the registry or builder to force a rebuild.
+  `ManagerPlanner` moved to `fairlib.modules.planning.manager_planner` (its planner home);
+  `from fairlib import ManagerPlanner` keeps working, and the old
+  `fairlib.modules.agent.multi_agent_runner` import path is removed - import from the
+  package root or the new module. New shared constants: `fairlib.core.message.FINAL_ANSWER_TOOL` and
   `fairlib.core.errors.PLANNER_RAW_OUTPUT_MAX` (one truncation cap for parse-error
   raw_output; deep-nesting errors from `safe_json_loads` now carry up to 2000 chars,
   previously 500).

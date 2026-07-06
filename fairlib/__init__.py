@@ -456,7 +456,7 @@ if TYPE_CHECKING:
     from fairlib.modules.agent.multi_agent_runner import HierarchicalAgentRunner
     
     # Planners
-    from fairlib.modules.agent.multi_agent_runner import ManagerPlanner
+    from fairlib.modules.planning.manager_planner import ManagerPlanner
     from fairlib.modules.planning.react_planner import ReActPlanner, SimpleReActPlanner
     from fairlib.modules.planning.multi_action_planner import MultiActionReActPlanner
 
