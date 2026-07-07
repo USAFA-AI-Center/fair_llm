@@ -258,6 +258,26 @@ class DegradedResponseEvent(FairlibEvent):
 
 
 @dataclass(frozen=True)
+class BreakerStateChangeEvent(FairlibEvent):
+    """Payload for optional circuit-breaker observability.
+
+    SimpleAgent wires the agent event bus into MAL adapters via bind_event_bus
+    so subscribers receive transitions when breakers are enabled.
+
+    Attributes:
+        provider: Short adapter name (e.g. openai).
+        old_state: Previous BreakerState value string.
+        new_state: New BreakerState value string.
+        failure_count: Failures in the rolling window at transition time.
+    """
+
+    provider: str
+    old_state: str
+    new_state: str
+    failure_count: int
+
+
+@dataclass(frozen=True)
 class ToolCallPreEvent(FairlibEvent):
     """Payload fired immediately before a tool is dispatched.
 

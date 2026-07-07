@@ -218,6 +218,7 @@ def test_constructor_raises_on_mismatched_event_buses(mock_components):
     mock_components["tool_executor"] = _OtherBusExecutor()
     with pytest.raises(ConfigurationError):
         _build_agent(mock_components, events=AgentEventBus())
+    mock_components["llm"].bind_event_bus.assert_not_called()
 
 
 def test_repeat_signature_guard_fires_on_repeated_batch(mock_components):

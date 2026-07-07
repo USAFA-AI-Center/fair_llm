@@ -42,6 +42,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Kind.TIMEOUT`. Streams enforce a per-chunk liveness deadline (a stall between chunks
   raises `DegradedResponse(TIMEOUT)`; a healthy stream that keeps producing has no
   aggregate cap, and chunks are delivered as they arrive).
+- Per-provider circuit breaker for MAL async calls (#36): OpenAI, Anthropic, and Ollama
+  adapters fail fast while a provider is unhealthy. A rolling window counts
+  provider-health `DegradedResponse` kinds (connection, timeout, server error,
+  rate limit); after the threshold the breaker opens and raises
+  `DegradedResponse(CIRCUIT_OPEN)` until cooldown, then allows a single
+  half-open probe. Each `Resilience` instance owns its registry; configure via
+  the `breaker` settings block (defaults: 5 failures / 60s window / 30s cooldown).
 - Typed degraded-response signal (#35): adapters raise `DegradedResponse` (subclass of
   `AdapterError`) carrying a nested `Kind` classification and table-driven recovery policy
   (`retryable`, `should_compress`, `retry_after`). Build via `DegradedResponse.classify(exc)`
