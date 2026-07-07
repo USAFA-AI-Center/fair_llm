@@ -3,10 +3,12 @@
 Sync adapter paths are bounded by their transport's native deadline
 (OpenAI/Anthropic SDK timeout= kwarg, httpx/requests timeouts,
 transformers max_time), because a thread-side wrapper cannot cancel a
-running call. The Resilience class supplies the pieces that sit above
-the transport: timeout validation and asyncio.wait_for
-belt-and-suspenders on the async paths, with per-chunk liveness
-deadlines for streams.
+running call. The Resilience class supplies timeout validation and
+asyncio.wait_for belt-and-suspenders on ainvoke/astream only.
+
+The optional circuit breaker (OpenAI, Anthropic, Ollama adapters) fails
+fast while a provider is unhealthy. HuggingFace and the load balancer do
+not construct Resilience with breaker coverage for their sync-heavy paths.
 """
 
 from __future__ import annotations
@@ -18,38 +20,35 @@ from typing import AsyncIterator, Awaitable, Callable, Optional, Union
 
 from fairlib.core.errors import ConfigurationError, DegradedResponse
 from fairlib.core.message import Message
+from fairlib.modules.mal.circuit_breaker import (
+    CircuitBreakerRegistry,
+    build_breaker_registry,
+    counts_against_breaker,
+    maybe_record_breaker_failure,
+)
 
 
 class Resilience:
-    """Per-adapter wall-clock guard for external provider calls.
+    """Per-adapter wall-clock and availability guard for async provider calls.
 
     Each adapter constructs one instance with its provider name and the
-    caller-supplied timeout; the instance owns validation and the async
-    deadline mechanics, so adapter call sites need no per-call
-    provider/timeout plumbing:
-
-        self._resilience = Resilience(provider="openai", timeout=timeout)
-        ...
-        return await self._resilience.invoke_async(_call)
-
-    Timeouts are off by default (timeout=None). Pass a positive number
-    of seconds to opt in.
+    caller-supplied timeout; the instance owns validation, the async
+    deadline mechanics, and a dedicated circuit breaker registry.
     """
 
-    def __init__(self, provider: str, timeout: Optional[float] = None) -> None:
+    def __init__(
+        self,
+        provider: str,
+        timeout: Optional[float] = None,
+        breaker: Optional[CircuitBreakerRegistry] = None,
+    ) -> None:
         self.provider = provider
         self.timeout = self.normalize_timeout(timeout)
+        self._breaker_registry = breaker if breaker is not None else build_breaker_registry()
 
     @staticmethod
     def normalize_timeout(value: Union[int, float, str, None]) -> Optional[float]:
-        """Normalize a caller-supplied timeout to float seconds, or None.
-
-        None (the default) means no wall-clock bound. Numeric strings
-        are accepted so config-supplied values like "120" behave the
-        same through every adapter. Zero, negative, NaN, and
-        non-numeric values are rejected with a typed error instead of
-        silently disabling (or zeroing) the bound at call time.
-        """
+        """Normalize a caller-supplied timeout to float seconds, or None."""
         if value is None:
             return None
         try:
@@ -64,6 +63,9 @@ class Resilience:
             )
         return seconds
 
+    def _breaker_enabled(self) -> bool:
+        return getattr(self._breaker_registry, "enabled", False)
+
     def _timeout_or_classify(
         self,
         exc: TimeoutError,
@@ -71,16 +73,6 @@ class Resilience:
         elapsed: float,
         operation: str,
     ) -> DegradedResponse:
-        """Build the typed signal for a TimeoutError caught under wait_for.
-
-        On Python 3.11+ asyncio.TimeoutError IS the builtin
-        TimeoutError, so a TimeoutError raised by the wrapped call
-        itself is indistinguishable by type from the deadline firing.
-        Elapsed time tells them apart: if the budget was plausibly
-        consumed, report the wall-clock deadline; otherwise classify
-        the call's own error on its own terms so a 2s upstream failure
-        is not blamed on a 120s deadline.
-        """
         if elapsed >= self.timeout * 0.9:
             return DegradedResponse.for_kind(
                 DegradedResponse.Kind.TIMEOUT,
@@ -95,24 +87,26 @@ class Resilience:
         *,
         operation: str = "ainvoke",
     ) -> Message:
-        """Await fn() under an asyncio.wait_for wall-clock deadline.
+        """Await fn() under an asyncio.wait_for wall-clock deadline."""
+        async def _guarded() -> Message:
+            return await self._breaker_registry.acall(self.provider, fn)
 
-        The transport underneath usually carries its own native
-        timeout; this wrapper is the belt-and-suspenders bound for
-        async paths. A deadline hit raises DegradedResponse(TIMEOUT);
-        with timeout=None the call runs unbounded.
-        """
         if self.timeout is None:
-            return await fn()
+            return await _guarded()
         start = time.monotonic()
         try:
-            return await asyncio.wait_for(fn(), timeout=self.timeout)
+            return await asyncio.wait_for(_guarded(), timeout=self.timeout)
         except TimeoutError as exc:
-            raise self._timeout_or_classify(
+            elapsed = time.monotonic() - start
+            dr = self._timeout_or_classify(
                 exc,
-                elapsed=time.monotonic() - start,
+                elapsed=elapsed,
                 operation=operation,
-            ) from exc
+            )
+            if self._breaker_enabled() and counts_against_breaker(dr):
+                breaker = self._breaker_registry.get(self.provider)
+                maybe_record_breaker_failure(breaker, self.provider, dr)
+            raise dr from exc
 
     async def stream_async(
         self,
@@ -120,33 +114,45 @@ class Resilience:
         *,
         operation: str = "astream",
     ) -> AsyncIterator[Message]:
-        """Yield chunks from fn() with a per-chunk liveness deadline.
+        """Yield chunks from fn() with a per-chunk liveness deadline."""
+        breaker = None
+        if self._breaker_enabled():
+            breaker = self._breaker_registry.get(self.provider)
+            breaker.before_call(self.provider)
 
-        Each wait for the next chunk is bounded by the timeout; chunks
-        are yielded as they arrive. There is deliberately no aggregate
-        cap: a healthy generation that keeps producing may run longer
-        than one timeout period, and chunks already yielded are never
-        discarded. A stall between chunks raises
-        DegradedResponse(TIMEOUT); with timeout=None the stream runs
-        unbounded.
-        """
-        iterator = fn().__aiter__()
-        while True:
-            if self.timeout is None:
+        try:
+            iterator = fn().__aiter__()
+            while True:
                 try:
-                    chunk = await iterator.__anext__()
-                except StopAsyncIteration:
-                    return
-            else:
-                start = time.monotonic()
-                try:
-                    chunk = await asyncio.wait_for(iterator.__anext__(), timeout=self.timeout)
-                except StopAsyncIteration:
-                    return
-                except TimeoutError as exc:
-                    raise self._timeout_or_classify(
-                        exc,
-                        elapsed=time.monotonic() - start,
-                        operation=operation,
-                    ) from exc
-            yield chunk
+                    if self.timeout is None:
+                        try:
+                            chunk = await iterator.__anext__()
+                        except StopAsyncIteration:
+                            if breaker is not None:
+                                breaker.record_success(self.provider)
+                            return
+                    else:
+                        start = time.monotonic()
+                        try:
+                            chunk = await asyncio.wait_for(
+                                iterator.__anext__(), timeout=self.timeout
+                            )
+                        except StopAsyncIteration:
+                            if breaker is not None:
+                                breaker.record_success(self.provider)
+                            return
+                        except TimeoutError as exc:
+                            dr = self._timeout_or_classify(
+                                exc,
+                                elapsed=time.monotonic() - start,
+                                operation=operation,
+                            )
+                            raise dr from exc
+                except DegradedResponse as exc:
+                    if breaker is not None:
+                        maybe_record_breaker_failure(breaker, self.provider, exc)
+                    raise
+                yield chunk
+        finally:
+            if breaker is not None:
+                breaker.release_abandoned_probe()
