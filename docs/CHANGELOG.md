@@ -105,6 +105,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Planner prompts are data (#110 review follow-up): every text planner's default prompt
+  content (role definition, workflow instructions, worked examples) now ships as a JSON
+  file under `fairlib/modules/planning/prompts/` in the prompt-store format, loaded by
+  `_build_default_builder` via `load_shipped_builder`; snapshot tests pin the rendered
+  bytes unchanged. Only the parser-coupled MANDATORY format instructions remain in code,
+  as methods on each planner class next to the parser they serve. New
+  `fairlib.core.prompts.store` module owns the round-trip (`extract_prompts` /
+  `apply_prompts`, plus new file-level `load_builder` / `save_builder`);
+  `prompts/README.md` documents the format and the customize-by-copying workflow.
+- **Breaking** (#110 review follow-up): `extract_prompts` / `apply_prompts` moved from
+  `fairlib.utils.config_manager` to `fairlib.core.prompts.store` (also exported from
+  `fairlib.core.prompts`); the planners load prompt files and modules may import only
+  core. `config_manager` keeps the agent-level config surface and uses the core store
+  internally. Migration: import the two functions from `fairlib.core.prompts`.
+- **Breaking** (#110 review follow-up): `SimpleReActPlanner` moved to its own module,
+  `fairlib.modules.planning.simple_react_planner` (clean break - no re-export from
+  `react_planner`). `from fairlib import SimpleReActPlanner` keeps working. Migration
+  for direct module imports: `from fairlib.modules.planning.simple_react_planner
+  import SimpleReActPlanner`.
 - **Breaking** (#110): `safe_json_loads` / `sanitize_json_string` moved from
   `fairlib.utils.json_utils` to `fairlib.core.json_utils`; the old module is removed
   (clean break, no shim). The planners import it at module top since the shared planner

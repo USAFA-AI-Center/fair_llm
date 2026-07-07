@@ -6,6 +6,10 @@ it either delegates one sub-task to a named worker or emits the final answer.
 It lives here with the other text planners (it IS one - same shell, same
 typed parse contract); HierarchicalAgentRunner, the orchestrator that drives
 it, stays in fairlib.modules.agent.multi_agent_runner.
+
+The default prompt content lives in prompts/manager_planner.json (see
+prompts/README.md); only the parser-coupled mandatory format rules live here,
+next to the parser that depends on them.
 """
 
 import json
@@ -17,80 +21,14 @@ from fairlib.core.base_agent import BaseAgent
 from fairlib.core.errors import PlannerParseError
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import Action, FinalAnswer, Message, Thought
-from fairlib.core.prompts import (
-    Example,
-    FormatInstruction,
-    PromptBuilder,
-    RoleDefinition,
-    ToolInstruction,
+from fairlib.core.prompts import FormatInstruction, PromptBuilder, ToolInstruction
+from fairlib.modules.planning.base_react_planner import (
+    BaseReActPlanner,
+    load_shipped_builder,
 )
-from fairlib.modules.planning.base_react_planner import BaseReActPlanner
 from fairlib.core.json_utils import safe_json_loads
 
 logger = logging.getLogger(__name__)
-
-
-def _get_mandatory_manager_format_instructions() -> List[FormatInstruction]:
-    """
-    Returns the MANDATORY format instructions for the ManagerPlanner.
-
-    These instructions are required for the parser to correctly interpret LLM output.
-    They will be automatically prepended to any user-provided format instructions.
-    """
-    return [
-        FormatInstruction(
-            "# --- RESPONSE FORMAT (MANDATORY) ---\n"
-            "Your response MUST contain EXACTLY ONE 'Thought' and ONE 'Action' block.\n"
-            "The Action MUST be a single JSON object with 'tool_name' and 'tool_input'.\n\n"
-            "Thought: [Your reasoning about what to do next]\n"
-            "Action: {\"tool_name\": \"...\", \"tool_input\": ...}\n\n"
-            "To delegate a task to a worker:\n"
-            "Action: {\"tool_name\": \"delegate\", \"tool_input\": {\"worker_name\": \"WorkerName\", \"task\": \"The task description\"}}\n\n"
-            "To provide a final answer:\n"
-            "Action: {\"tool_name\": \"final_answer\", \"tool_input\": \"Your complete answer here\"}\n\n"
-            "==> CRITICAL: Your response MUST end immediately after your Action JSON. "
-            "Do NOT continue with more Thoughts or Actions. Do NOT simulate tool observations. "
-            "Output exactly ONE Thought and ONE Action, then STOP."
-        ),
-        FormatInstruction(
-            "# --- YOUR DECISION PROCESS ---\n"
-            "On every turn, you must follow these steps:\n"
-            "1. Look at the original 'User Request' to understand the overall goal.\n"
-            "2. Look at the MOST RECENT message in the history. It will be a 'Tool Observation' from a worker if you have delegated a task.\n"
-            "3. **Decide:** Based on the observation and the overall goal, what is the very next logical step?\n"
-            "   - If you need more information to meet the goal, delegate the next sub-task to the correct worker.\n"
-            "   - If the observation gives you all the information needed to complete the goal, use the 'final_answer' tool to provide the complete, synthesized answer.\n"
-            "4. Output your Thought and Action, then STOP. Wait for the next turn."
-        )
-    ]
-
-
-def _create_default_manager_prompt_builder() -> PromptBuilder:
-    """
-    Creates a robust, algorithm-driven prompt builder for the ManagerPlanner.
-
-    Note: The mandatory format instructions are NOT included here because the
-    planner base merges them on every build. This allows the default builder
-    to be customized without breaking the parser.
-    """
-    builder = PromptBuilder()
-    builder.role_definition = RoleDefinition(
-        "You are a manager agent. Your job is to analyze a user's request and delegate sub-tasks to your team of worker agents until the request is fully answered. You must follow the decision process and format rules perfectly."
-    )
-    builder.examples.append(
-        Example(
-            "User Request: Find the current price of gold and calculate how much 10 ounces would cost.\n\n"
-            "Thought: The user request has two parts. I must delegate the FIRST step. The 'Researcher' is best for finding prices.\n"
-            "Action: {\"tool_name\": \"delegate\", \"tool_input\": {\"worker_name\": \"Researcher\", \"task\": \"Find the current price of one ounce of gold.\"}}\n\n"
-            "Tool Observation: Result from Researcher: The current price of one ounce of gold is $2,300.\n\n"
-            "Thought: I have the price. I must delegate the NEXT step. The 'Analyst' is best for calculations.\n"
-            "Action: {\"tool_name\": \"delegate\", \"tool_input\": {\"worker_name\": \"Analyst\", \"task\": \"Calculate 2300 * 10.\"}}\n\n"
-            "Tool Observation: Result from Analyst: The result of '2300 * 10' is 23000.\n\n"
-            "Thought: I have all the pieces. I will synthesize the final answer.\n"
-            "Action: {\"tool_name\": \"final_answer\", \"tool_input\": \"Based on the current price of $2,300 per ounce, 10 ounces of gold would cost $23,000.\"}"
-        )
-    )
-    return builder
 
 
 class ManagerPlanner(BaseReActPlanner):
@@ -112,10 +50,43 @@ class ManagerPlanner(BaseReActPlanner):
         super().__init__(llm, tool_registry=None, prompt_builder=prompt_builder)
 
     def _build_default_builder(self) -> PromptBuilder:
-        return _create_default_manager_prompt_builder()
+        return load_shipped_builder("manager_planner.json")
 
     def _mandatory_instructions(self) -> List[FormatInstruction]:
-        return _get_mandatory_manager_format_instructions()
+        """The format rules _parse_json_response depends on.
+
+        Parser-coupled, so they live here in code rather than in the prompt
+        file: editing them without editing the parser breaks every turn.
+        The final_answer sentinel is advertised INLINE here (see
+        _final_answer_instruction, which declines the catalog line) - this
+        text is what keeps the manager loop able to terminate.
+        """
+        return [
+            FormatInstruction(
+                "# --- RESPONSE FORMAT (MANDATORY) ---\n"
+                "Your response MUST contain EXACTLY ONE 'Thought' and ONE 'Action' block.\n"
+                "The Action MUST be a single JSON object with 'tool_name' and 'tool_input'.\n\n"
+                "Thought: [Your reasoning about what to do next]\n"
+                "Action: {\"tool_name\": \"...\", \"tool_input\": ...}\n\n"
+                "To delegate a task to a worker:\n"
+                "Action: {\"tool_name\": \"delegate\", \"tool_input\": {\"worker_name\": \"WorkerName\", \"task\": \"The task description\"}}\n\n"
+                "To provide a final answer:\n"
+                "Action: {\"tool_name\": \"final_answer\", \"tool_input\": \"Your complete answer here\"}\n\n"
+                "==> CRITICAL: Your response MUST end immediately after your Action JSON. "
+                "Do NOT continue with more Thoughts or Actions. Do NOT simulate tool observations. "
+                "Output exactly ONE Thought and ONE Action, then STOP."
+            ),
+            FormatInstruction(
+                "# --- YOUR DECISION PROCESS ---\n"
+                "On every turn, you must follow these steps:\n"
+                "1. Look at the original 'User Request' to understand the overall goal.\n"
+                "2. Look at the MOST RECENT message in the history. It will be a 'Tool Observation' from a worker if you have delegated a task.\n"
+                "3. **Decide:** Based on the observation and the overall goal, what is the very next logical step?\n"
+                "   - If you need more information to meet the goal, delegate the next sub-task to the correct worker.\n"
+                "   - If the observation gives you all the information needed to complete the goal, use the 'final_answer' tool to provide the complete, synthesized answer.\n"
+                "4. Output your Thought and Action, then STOP. Wait for the next turn."
+            ),
+        ]
 
     def _final_answer_instruction(self) -> Optional[ToolInstruction]:
         # The manager prompt advertises final_answer inline, not as a

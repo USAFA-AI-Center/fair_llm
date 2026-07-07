@@ -5,7 +5,7 @@ import pytest
 
 from fairlib.core.errors import FairlibError, PlannerParseError
 from fairlib.core.message import FinalAnswer
-from fairlib.modules.planning.react_planner import SimpleReActPlanner
+from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
 
 
 class TestPlannerParseError:

@@ -20,6 +20,10 @@ provider-native tool-calling, so the demo runs on a local model. Normalizing a
 provider's native tool_calls into actions at the MAL boundary is a separate,
 future capability; the contract here already accepts N actions regardless of
 where they originate.
+
+The default prompt content lives in prompts/multi_action_planner.json (see
+prompts/README.md); only the parser-coupled mandatory format rules live here,
+next to the parser that depends on them.
 """
 import json
 import logging
@@ -37,103 +41,14 @@ from fairlib.core.message import (
     Thought,
     ToolCallBatch,
 )
-from fairlib.modules.planning.base_react_planner import BaseReActPlanner
-from fairlib.core.json_utils import safe_json_loads
-from fairlib.core.prompts import (
-    Example,
-    FormatInstruction,
-    PromptBuilder,
-    RoleDefinition,
-    ToolInstruction,
+from fairlib.modules.planning.base_react_planner import (
+    BaseReActPlanner,
+    load_shipped_builder,
 )
+from fairlib.core.json_utils import safe_json_loads
+from fairlib.core.prompts import FormatInstruction, PromptBuilder, ToolInstruction
 
 logger = logging.getLogger(__name__)
-
-
-def _get_mandatory_multi_action_format_instructions(
-    max_actions_per_turn: int,
-) -> List[FormatInstruction]:
-    """The format rules the parser depends on, merged into any custom builder.
-
-    The per-turn action ceiling is stated to the model here because the
-    parser and the agent dispatch boundary both reject an oversized turn;
-    a ceiling the prompt never mentions cannot be self-corrected.
-    """
-    return [
-        FormatInstruction(
-            "# --- RESPONSE FORMAT (MANDATORY JSON) ---\n"
-            "Your entire response MUST be a single, valid JSON object with exactly "
-            "two top-level keys: 'thought' and 'actions'.\n\n"
-            "1.  thought: a string explaining your reasoning for this turn.\n"
-            "2.  actions: a non-empty array. Each element is an object with "
-            "'tool_name' (string) and 'tool_input' (string).\n\n"
-            "Put SEVERAL actions in the array only when they are INDEPENDENT and "
-            "could run at the same time (for example, several lookups that do not "
-            "depend on each other's result). If one action's input depends on "
-            "another's result, emit just that one action this turn and wait for "
-            f"its Observation. Never issue more than {max_actions_per_turn} "
-            "actions in one turn; split larger work across turns. To finish, "
-            "emit a single action whose tool_name is 'final_answer' and whose "
-            "tool_input is the complete answer."
-        ),
-        FormatInstruction(
-            "# --- JSON RULES ---\n"
-            "- ALWAYS use double quotes for all keys and string values.\n"
-            "- Do NOT include any text or markdown (like ```json) outside the JSON object.\n"
-            "- 'final_answer' must be the only action in the array when you use it."
-        ),
-    ]
-
-
-def _create_default_multi_action_builder() -> PromptBuilder:
-    """A default prompt builder for the JSON multi-action contract.
-
-    The MANDATORY format instructions (which state the per-turn ceiling) are
-    NOT baked here: the planner base merges _get_mandatory_multi_action_
-    format_instructions() ahead of these on every build, for the default and
-    user builders alike.
-    """
-    builder = PromptBuilder()
-    # The independent-calls-together / dependent-calls-one-at-a-time batching
-    # rule is stated ONCE, in the mandatory format instructions; the role,
-    # workflow, and example below deliberately do not restate it.
-    builder.role_definition = RoleDefinition(
-        "You are a precise, reasoning agent. You solve a user's request by "
-        "reasoning, then acting with one or more tools per turn."
-    )
-    builder.format_instructions.append(
-        FormatInstruction(
-            "# --- REASONING WORKFLOW ---\n"
-            "1.  Analyze the user's request and the conversation history.\n"
-            "2.  Each tool's result returns as a 'system' message of the form "
-            "'Observation: [<tool_name>] <result>'. When you issue several "
-            "actions, you receive one observation per action, in the order you "
-            "listed them.\n"
-            "3.  When the observations fully answer the request, emit a single "
-            "'final_answer' action."
-        )
-    )
-    builder.examples.append(
-        Example(
-            'user: "What is the weather in Paris and the weather in Tokyo?"\n\n'
-            'assistant: {\n'
-            '    "thought": "I need the weather in two cities to answer.",\n'
-            '    "actions": [\n'
-            '        {"tool_name": "get_weather", "tool_input": "Paris"},\n'
-            '        {"tool_name": "get_weather", "tool_input": "Tokyo"}\n'
-            '    ]\n'
-            '}\n\n'
-            'system: Observation: [get_weather] Paris is 22C and sunny.\n'
-            'system: Observation: [get_weather] Tokyo is 18C and rainy.\n\n'
-            'assistant: {\n'
-            '    "thought": "I have both results and can answer.",\n'
-            '    "actions": [\n'
-            '        {"tool_name": "final_answer", "tool_input": "Paris is 22C and sunny; Tokyo is 18C and rainy."}\n'
-            '    ]\n'
-            '}'
-        )
-    )
-    return builder
 
 
 class MultiActionReActPlanner(BaseReActPlanner):
@@ -175,12 +90,41 @@ class MultiActionReActPlanner(BaseReActPlanner):
         super().__init__(llm, tool_registry, prompt_builder)
 
     def _build_default_builder(self) -> PromptBuilder:
-        return _create_default_multi_action_builder()
+        return load_shipped_builder("multi_action_planner.json")
 
     def _mandatory_instructions(self) -> List[FormatInstruction]:
-        return _get_mandatory_multi_action_format_instructions(
-            self._max_actions_per_turn
-        )
+        """The format rules _parse_multi_action_response depends on.
+
+        Parser-coupled, so they live here in code rather than in the prompt
+        file: the parser and the agent dispatch boundary both reject an
+        oversized turn, and a ceiling the prompt never mentions cannot be
+        self-corrected. The ceiling is frozen at construction because the
+        prepared prompt is cached and this hook is not part of the cache key.
+        """
+        return [
+            FormatInstruction(
+                "# --- RESPONSE FORMAT (MANDATORY JSON) ---\n"
+                "Your entire response MUST be a single, valid JSON object with exactly "
+                "two top-level keys: 'thought' and 'actions'.\n\n"
+                "1.  thought: a string explaining your reasoning for this turn.\n"
+                "2.  actions: a non-empty array. Each element is an object with "
+                "'tool_name' (string) and 'tool_input' (string).\n\n"
+                "Put SEVERAL actions in the array only when they are INDEPENDENT and "
+                "could run at the same time (for example, several lookups that do not "
+                "depend on each other's result). If one action's input depends on "
+                "another's result, emit just that one action this turn and wait for "
+                f"its Observation. Never issue more than {self._max_actions_per_turn} "
+                "actions in one turn; split larger work across turns. To finish, "
+                "emit a single action whose tool_name is 'final_answer' and whose "
+                "tool_input is the complete answer."
+            ),
+            FormatInstruction(
+                "# --- JSON RULES ---\n"
+                "- ALWAYS use double quotes for all keys and string values.\n"
+                "- Do NOT include any text or markdown (like ```json) outside the JSON object.\n"
+                "- 'final_answer' must be the only action in the array when you use it."
+            ),
+        ]
 
     def _final_answer_instruction(self) -> Optional[ToolInstruction]:
         return ToolInstruction(

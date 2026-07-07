@@ -32,8 +32,8 @@ if TYPE_CHECKING:
     from fairlib.core.interfaces.tools import AbstractToolRegistry
 
 from fairlib.core.errors import ConfigurationError
+from fairlib.core.prompts.store import apply_prompts, extract_prompts
 from fairlib import (
-    PromptBuilder,
     BaseAgent,
     AbstractChatModel,
     HierarchicalAgentRunner
@@ -52,107 +52,6 @@ def _get_tool_registry() -> Dict[str, type]:
         "SafeCalculatorTool": SafeCalculatorTool,
         # "WebSearchTool": WebSearchTool,
     }
-
-def extract_prompts(builder: 'PromptBuilder') -> Dict[str, Any]:
-    """
-    Extract prompts from a PromptBuilder into a serializable dict.
-
-    This is the canonical serialization of PromptBuilder state.
-    Maps exactly to the prompts section of config JSON.
-    """
-    # Handle role_definition - could be RoleDefinition object or string
-    role_def = builder.role_definition
-    if role_def is None:
-        role_definition_text = None
-    elif hasattr(role_def, 'text'):
-        role_definition_text = role_def.text
-    else:
-        # It's a plain string
-        role_definition_text = str(role_def)
-
-    # Handle tool_instructions - could be ToolInstruction objects or dicts
-    tool_instructions = []
-    for ti in builder.tool_instructions:
-        if hasattr(ti, 'name') and hasattr(ti, 'description'):
-            tool_instructions.append({"name": ti.name, "description": ti.description})
-        elif isinstance(ti, dict):
-            tool_instructions.append(ti)
-
-    # Handle worker_instructions
-    worker_instructions = []
-    for wi in builder.worker_instructions:
-        if hasattr(wi, 'name') and hasattr(wi, 'role_description'):
-            worker_instructions.append({"name": wi.name, "role_description": wi.role_description})
-        elif isinstance(wi, dict):
-            worker_instructions.append(wi)
-
-    # Handle format_instructions - could be FormatInstruction objects or strings
-    format_instructions = []
-    for fi in builder.format_instructions:
-        if hasattr(fi, 'text'):
-            format_instructions.append(fi.text)
-        else:
-            format_instructions.append(str(fi))
-
-    # Handle examples - could be Example objects or strings
-    examples = []
-    for ex in builder.examples:
-        if hasattr(ex, 'text'):
-            examples.append(ex.text)
-        else:
-            examples.append(str(ex))
-
-    return {
-        "role_definition": role_definition_text,
-        "tool_instructions": tool_instructions,
-        "worker_instructions": worker_instructions,
-        "format_instructions": format_instructions,
-        "examples": examples,
-    }
-
-
-def apply_prompts(prompts: Dict[str, Any], builder: 'PromptBuilder') -> 'PromptBuilder':
-    """
-    Apply prompts from a dict to a PromptBuilder.
-    
-    This is the canonical deserialization - restores saved prompts
-    back to a PromptBuilder instance.
-    """
-    from fairlib.core.prompts import (
-        RoleDefinition, ToolInstruction, WorkerInstruction,
-        FormatInstruction, Example
-    )
-    
-    # Role definition
-    if prompts.get("role_definition"):
-        builder.role_definition = RoleDefinition(prompts["role_definition"])
-    
-    # Tool instructions (clear and replace)
-    builder.tool_instructions.clear()
-    for ti in prompts.get("tool_instructions", []):
-        builder.tool_instructions.append(
-            ToolInstruction(ti["name"], ti["description"])
-        )
-    
-    # Worker instructions (clear and replace)
-    builder.worker_instructions.clear()
-    for wi in prompts.get("worker_instructions", []):
-        builder.worker_instructions.append(
-            WorkerInstruction(wi["name"], wi["role_description"])
-        )
-    
-    # Format instructions (clear and replace)
-    builder.format_instructions.clear()
-    for fi_text in prompts.get("format_instructions", []):
-        builder.format_instructions.append(FormatInstruction(fi_text))
-    
-    # Examples (clear and replace)
-    builder.examples.clear()
-    for ex_text in prompts.get("examples", []):
-        builder.examples.append(Example(ex_text))
-    
-    return builder
-
 
 def extract_config(agent: 'BaseAgent') -> Dict[str, Any]:
     """

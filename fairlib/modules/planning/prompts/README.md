@@ -1,0 +1,54 @@
+# Planner prompt files
+
+Each JSON file here is the default prompt content for one fairlib text
+planner, in the prompt-store format (`fairlib.core.prompts.store`):
+
+| File | Planner |
+|---|---|
+| `react_planner.json` | `ReActPlanner` (strict JSON, powerful models) |
+| `simple_react_planner.json` | `SimpleReActPlanner` (key-value, small/local models) |
+| `multi_action_planner.json` | `MultiActionReActPlanner` (JSON, N actions per turn) |
+| `manager_planner.json` | `ManagerPlanner` (delegation) |
+
+The keys map 1:1 to `PromptBuilder` fields:
+
+- `role_definition` - who the agent is, one string
+- `format_instructions` - list of instruction blocks (reasoning workflow, style)
+- `examples` - list of worked examples the model imitates
+- `tool_instructions` / `worker_instructions` - fixed catalog lines (usually
+  empty here; the live tool/worker catalog is rendered from the registry at
+  build time)
+- `fairlib_version` - provenance stamp of the release that generated the file;
+  ignored by the loader
+
+## What is deliberately NOT in these files
+
+Each planner's MANDATORY format instructions (the response-format contract its
+parser depends on) live in code, in the planner's `_mandatory_instructions`
+method, and are merged ahead of any builder content on every build - for these
+defaults and for your custom prompts alike. That split is the safety boundary:
+everything in these files can be rewritten freely without breaking parsing;
+the parser contract cannot be customized away.
+
+## Writing your own
+
+1. Copy a shipped file and edit the text (keep the JSON shape).
+2. Load it:
+
+```python
+from fairlib.core.prompts import load_builder
+
+planner.prompt_builder = load_builder("my_prompts.json")
+```
+
+Assigning through the property also invalidates the planner's prepared-prompt
+cache, so the change takes effect on the next plan call. To start from a
+running agent's current prompts instead, `save_builder(planner.prompt_builder,
+"my_prompts.json")`, edit, and load it back - or hot-reload a full agent
+config with `fairlib.utils.config_manager.load_prompts_into_agent`. The same
+schema is what `fair_prompt_optimizer` reads and writes, so optimized prompts
+flow back in through the identical path.
+
+Snapshot tests under `tests/modules/planning/snapshots/` pin the exact bytes
+these defaults render to; if you change a shipped file, those tests will show
+you the full prompt diff.

@@ -129,7 +129,7 @@ def test_react_planner_prompt_snapshot():
 
 
 def test_simple_react_planner_prompt_snapshot():
-    from fairlib.modules.planning.react_planner import SimpleReActPlanner
+    from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
 
     planner = SimpleReActPlanner(llm=None, tool_registry=_registry())
     messages = planner._prepare_and_build_messages(_history(), USER_INPUT)
@@ -140,7 +140,7 @@ def test_simple_react_planner_empty_input_snapshot():
     # SimpleReActPlanner synthesizes a continuation prompt when user_input is
     # empty and history is non-empty; the synthesized text is part of the
     # planner's prompt contract and is pinned here.
-    from fairlib.modules.planning.react_planner import SimpleReActPlanner
+    from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
 
     planner = SimpleReActPlanner(llm=None, tool_registry=_registry())
     messages = planner._prepare_and_build_messages(_history(), "")

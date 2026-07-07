@@ -38,6 +38,11 @@ _LAZY_LOAD_MAP = {
     # Builders
     "PromptBuilder": "fairlib.core.prompts.builders",
     "ManagerPromptBuilder": "fairlib.core.prompts.builders",
+    # Prompt store (serialization round-trip + prompt-file load/save)
+    "extract_prompts": "fairlib.core.prompts.store",
+    "apply_prompts": "fairlib.core.prompts.store",
+    "load_builder": "fairlib.core.prompts.store",
+    "save_builder": "fairlib.core.prompts.store",
     # Compatibility re-exports for relocated concerns
     "History": "fairlib.core.history",
     "AgentCapability": "fairlib.core.capabilities",
@@ -60,6 +65,10 @@ __all__ = [
     "render_schema_hint",
     "PromptBuilder",
     "ManagerPromptBuilder",
+    "extract_prompts",
+    "apply_prompts",
+    "load_builder",
+    "save_builder",
     "History",
     "AgentCapability",
 ]
@@ -100,5 +109,11 @@ if TYPE_CHECKING:
         render_schema_example,
         render_schema_fields,
         render_schema_hint,
+    )
+    from fairlib.core.prompts.store import (
+        apply_prompts,
+        extract_prompts,
+        load_builder,
+        save_builder,
     )
     from fairlib.core.history import History

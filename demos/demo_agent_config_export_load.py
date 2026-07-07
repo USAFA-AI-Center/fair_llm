@@ -7,8 +7,17 @@ to JSON and load it back as a fully functional agent. This enables:
 - Sharing configurations with teammates
 - Preparing agents for prompt optimization with fair_prompt_optimizer
 - Version controlling agent configurations
+
+It ends with the live prompt swap: save the running planner's prompts to a
+prompt-store file, edit the file, and hot-swap it back through the
+planner.prompt_builder setter - no agent reconstruction, mid-session. This is
+the same mechanism behind every load-new-prompts flow (optimized configs from
+fair_prompt_optimizer, A/B prompt variants, per-model overlays), and the same
+file format the shipped planner defaults use under
+fairlib/modules/planning/prompts/.
 """
 import asyncio
+import json
 import logging
 from pathlib import Path
 
@@ -25,12 +34,16 @@ from fairlib import (
     Example,
 )
 
-# Import utility fucntions from the config_manager
+# Import utility functions from the config_manager
 from fairlib.utils.config_manager import (
     save_agent_config,
     load_agent,
     load_agent_config,
 )
+
+# The prompt store: PromptBuilder content as a JSON file (see
+# fairlib/modules/planning/prompts/README.md for the format).
+from fairlib.core.prompts import load_builder, save_builder
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
@@ -168,11 +181,54 @@ async def main():
     print("=" * 60)
     
     config_dict = load_agent_config(str(config_path))
-    
-    print(f"\nMetadata:")
+
+    print("\nMetadata:")
     print(f"   Optimized: {config_dict['metadata']['optimized']}")
     print(f"   Exported at: {config_dict['metadata']['exported_at']}")
     print(f"   Source: {config_dict['metadata']['source']}")
+
+    await demonstrate_live_prompt_swap(loaded_agent)
+
+
+async def demonstrate_live_prompt_swap(agent: SimpleAgent):
+    """Save the live prompts to a file, edit the file, hot-swap it back.
+
+    The planner.prompt_builder SETTER is the supported surface for runtime
+    prompt changes: assignment replaces the content and invalidates the
+    planner's prepared-prompt cache, so the very next plan call renders from
+    the new prompts. The parser keeps working regardless - the mandatory
+    format rules are merged on every build and cannot be customized away.
+    """
+    print("\n" + "=" * 60)
+    print("  LIVE PROMPT SWAP (prompt store)")
+    print("=" * 60)
+
+    prompts_path = OUTPUT_DIR / "calculator_prompts.json"
+
+    # 1. Save the running planner's prompt content to a prompt-store file.
+    save_builder(agent.planner.prompt_builder, prompts_path)
+    print(f"\n📄 Prompts saved to: {prompts_path}")
+
+    # 2. Edit the file - the same edit a user makes by hand in an editor.
+    prompts = json.loads(prompts_path.read_text(encoding="utf-8"))
+    prompts["role_definition"] = (
+        "You are a terse calculator assistant. Use the calculator tool for "
+        "every computation and answer with the bare number only - no "
+        "sentences, no punctuation, just the numeric result."
+    )
+    prompts_path.write_text(
+        json.dumps(prompts, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
+    print("✏️  Edited role_definition in the file (terse persona).")
+
+    # 3. Hot-swap: assignment through the setter picks the file back up and
+    #    invalidates the prepared-prompt cache. Same agent, same memory, new
+    #    prompt on the next call.
+    agent.planner.prompt_builder = load_builder(prompts_path)
+    print("🔄 Swapped into the running agent via planner.prompt_builder = ...")
+
+    await test_agent(agent, "After live prompt swap (terse persona)")
+
 
 if __name__ == "__main__":
     asyncio.run(main())

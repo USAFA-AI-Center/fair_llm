@@ -22,7 +22,8 @@ from fairlib.core.prompts import PromptBuilder
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.planning.manager_planner import ManagerPlanner
 from fairlib.modules.planning.multi_action_planner import MultiActionReActPlanner
-from fairlib.modules.planning.react_planner import ReActPlanner, SimpleReActPlanner
+from fairlib.modules.planning.react_planner import ReActPlanner
+from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
 
 
 class _FieldyInput(BaseModel):

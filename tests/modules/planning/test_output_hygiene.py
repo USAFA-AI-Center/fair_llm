@@ -15,10 +15,8 @@ failure.
 import pytest
 
 from fairlib.core.errors import PlannerParseError
-from fairlib.modules.planning.react_planner import (
-    ReActPlanner,
-    SimpleReActPlanner,
-)
+from fairlib.modules.planning.react_planner import ReActPlanner
+from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
 
 
 MALFORMED_RESPONSES = [

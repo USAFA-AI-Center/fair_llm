@@ -176,10 +176,8 @@ def test_batch_capability_is_declared_not_inferred():
     from fairlib.modules.planning.multi_action_planner import (
         MultiActionReActPlanner,
     )
-    from fairlib.modules.planning.react_planner import (
-        ReActPlanner,
-        SimpleReActPlanner,
-    )
+    from fairlib.modules.planning.react_planner import ReActPlanner
+    from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
 
     assert AbstractPlanner.emits_tool_call_batches is False
     assert MultiActionReActPlanner.emits_tool_call_batches is True

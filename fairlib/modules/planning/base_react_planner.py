@@ -6,9 +6,16 @@ MultiActionReActPlanner, ManagerPlanner) drives the same loop: keep a default
 prompt builder, merge the mandatory format instructions its parser depends on,
 attach a catalog of callable things, build the message list, invoke the LLM,
 and parse the response or raise the typed error the agent retry path routes
-on. Before this base existed each planner carried its own copy of that shell,
-and the copies had already drifted; this class owns the shell once, and the
-planners supply only what genuinely differs, through the hooks below.
+on. This class owns that shell once; the planners supply only what genuinely
+differs, through the hooks below.
+
+The hooks are the template-method seam for PLANNER AUTHORS: a subclass
+overrides them, and only the base calls them. Application code consuming a
+planner never touches an underscore hook - its surface is the constructor,
+prompt_builder, tool_registry, invalidate_prompt_cache, and plan/aplan.
+Default prompt CONTENT is data, not code: each planner's
+_build_default_builder loads its file from prompts/ via load_shipped_builder
+(see prompts/README.md); only parser-coupled mandatory rules live in code.
 
 Hooks a subclass provides:
     _build_default_builder     the planner's default PromptBuilder content
@@ -56,6 +63,7 @@ import abc
 import asyncio
 import json
 import logging
+from importlib import resources
 from typing import List, Optional, Tuple, Union
 
 from fairlib.core.errors import ConfigurationError, PlannerParseError
@@ -71,8 +79,26 @@ from fairlib.core.message import (
     ToolCallBatch,
 )
 from fairlib.core.prompts import FormatInstruction, PromptBuilder, ToolInstruction
+from fairlib.core.prompts.store import apply_prompts
 
 logger = logging.getLogger(__name__)
+
+
+def load_shipped_builder(filename: str) -> PromptBuilder:
+    """Build a PromptBuilder from one of the shipped planner prompt files.
+
+    The default prompt content for every fairlib text planner lives as data
+    under fairlib/modules/planning/prompts/, one JSON file per planner in the
+    prompt-store format (fairlib.core.prompts.store), not as string literals
+    in Python. Each planner's _build_default_builder loads its file through
+    this function. To customize, copy a shipped file, edit the text, and load
+    it with fairlib.core.prompts.load_builder - see prompts/README.md.
+    """
+    text = (
+        resources.files(__package__).joinpath("prompts").joinpath(filename)
+        .read_text(encoding="utf-8")
+    )
+    return apply_prompts(json.loads(text), PromptBuilder())
 
 PlanStep = Union[FinalAnswer, Tuple[Thought, Action], ToolCallBatch]
 
@@ -137,13 +163,26 @@ class BaseReActPlanner(AbstractPlanner):
     ) -> Union[FinalAnswer, Tuple[Thought, Action], ToolCallBatch]:
         """Parse the LLM text under this planner's contract.
 
-        Annotated with the expanded union (not the PlanStep alias) so
+        Every arm of the union carries the turn's reasoning: the tuple pairs
+        a Thought with its Action, and ToolCallBatch holds one shared
+        Thought for its whole ordered action set (the model reasons once,
+        ReAct-style, then issues N independent calls). FinalAnswer ends the
+        loop. Annotated with the expanded union (not the PlanStep alias) so
         overrides may declare covariantly narrowed returns and conformance
         tooling can compare the member sets.
         """
 
     def _final_answer_instruction(self) -> Optional[ToolInstruction]:
-        """The catalog line advertising the final_answer sentinel, or None."""
+        """The catalog line advertising the final_answer sentinel, or None.
+
+        INVARIANT: every planner's prepared prompt must advertise the
+        final_answer sentinel SOMEWHERE - without it the model never emits
+        the sentinel and the agent loop runs to max_steps. None here is
+        legal only for a planner whose mandatory instructions advertise it
+        inline instead (ManagerPlanner does exactly that). The invariant is
+        pinned for every shipped planner by
+        tests/modules/planning/test_final_answer_advertised.py.
+        """
         return ToolInstruction(
             FINAL_ANSWER_TOOL,
             "Use this tool to provide the final answer when the task is complete.",
@@ -178,7 +217,16 @@ class BaseReActPlanner(AbstractPlanner):
         )
 
     def _effective_user_input(self, history: List[Message], user_input: str) -> str:
-        """Transform the incoming user input before the build. Default: as-is."""
+        """Transform the incoming user input before the build. Default: as-is.
+
+        The hook for planners whose prompt needs a synthesized input in some
+        turn shapes. Concretely: mid-session, SimpleAgent drives follow-up
+        steps with an EMPTY user_input (the real signal is the observation
+        already in history); SimpleReActPlanner overrides this to substitute
+        a continuation prompt ("review the original request, finish or take
+        the next step") because small models stall on an empty user turn.
+        Planners for strong models leave it as-is.
+        """
         return user_input
 
     # Builder machinery and the prompt cache.
@@ -199,6 +247,19 @@ class BaseReActPlanner(AbstractPlanner):
 
     @prompt_builder.setter
     def prompt_builder(self, value: PromptBuilder):
+        """Swap the planner's prompt content at runtime.
+
+        The supported surface for every load-new-prompts flow: assigning a
+        builder loaded from a prompt file (core.prompts.load_builder), an
+        optimized configuration coming back from fair_prompt_optimizer
+        (config_manager.load_prompts_into_agent drives this), an A/B prompt
+        variant mid-experiment, or a per-model overlay. Assignment
+        invalidates the prepared-prompt cache, so the next plan call
+        rebuilds from the new content - no reconstruction, same parser
+        (mandatory rules are merged on every build).
+        demos/demo_agent_config_export_load.py shows the full save / edit /
+        hot-swap loop.
+        """
         self._user_prompt_builder = value
         self._prepared_cache = None
 
@@ -258,6 +319,15 @@ class BaseReActPlanner(AbstractPlanner):
     def _prepared_builder(self) -> PromptBuilder:
         """The merged, catalog-attached builder, prepared once and cached.
 
+        Why the cache exists: preparation clones the source builder, merges
+        the mandatory instructions, and renders every catalog entry's
+        Pydantic schema to text. Uncached, that whole pipeline reruns on
+        EVERY plan call - per step, per agent - though its inputs almost
+        never change within a run; a 60-step session pays it 60 times for
+        one distinct prompt. Cached, it runs once per (builder, catalog)
+        pair, and _prepared_cache holds that pair as the key plus the
+        prepared result (see _cache_is_fresh for the identity rules).
+
         The prepared builder is only ever READ after preparation (its
         build_message_list renders from it without mutating), so reuse
         across plan calls is safe; anything that changes what it should
@@ -312,9 +382,7 @@ class BaseReActPlanner(AbstractPlanner):
 
         One documented behavior for every planner: a model emitting
         'Final_Answer' finishes cleanly instead of dispatching a tool that
-        does not exist. (Historically SimpleReActPlanner matched
-        case-insensitively while the others matched exactly; this base
-        standardizes on the forgiving behavior.)
+        does not exist.
         """
         return tool_name.strip().lower() == FINAL_ANSWER_TOOL
 

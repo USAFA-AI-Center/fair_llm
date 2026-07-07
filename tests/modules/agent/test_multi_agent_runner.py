@@ -90,7 +90,11 @@ def _patch_core_types(monkeypatch):
     monkeypatch.setattr(mp_mod, "FinalAnswer", _Final, raising=True)
 
 def _patch_prompt_builder(monkeypatch):
-    monkeypatch.setattr(mp_mod, "_create_default_manager_prompt_builder", lambda: _FakePromptBuilder(), raising=True)
+    # Default prompt content is a shipped data file now; stub the loader the
+    # planner's _build_default_builder goes through.
+    monkeypatch.setattr(
+        mp_mod, "load_shipped_builder", lambda filename: _FakePromptBuilder(), raising=True
+    )
 
 
 def test_parse_json_delegate_and_final_answer(monkeypatch):
