@@ -98,6 +98,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking** (#110): `safe_json_loads` / `sanitize_json_string` moved from
+  `fairlib.utils.json_utils` to `fairlib.core.json_utils`; the old module is removed
+  (clean break, no shim). The planners import it at module top since the shared planner
+  base, and the layer rule allows modules to import only core - JSON recovery underpins
+  the `PlannerParseError` contract, which is a core concern. Migration: import from
+  `fairlib.core.json_utils`.
 - **Breaking** (#110): mutating a planner's prompt builder IN PLACE after construction no
   longer takes effect on the next plan call - the prepared prompt is cached. Migration:
   re-assign the property (`planner.prompt_builder = builder`) after mutating; assignment

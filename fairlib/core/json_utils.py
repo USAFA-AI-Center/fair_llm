@@ -7,6 +7,9 @@ sequences.
 
 This module provides a sanitizer that fixes invalid backslash escapes before
 parsing, allowing the JSON structure to be recovered without losing content.
+
+Lives in core: the planners import it at module top and modules may import only
+core; JSON recovery is part of the PlannerParseError contract.
 """
 
 import json

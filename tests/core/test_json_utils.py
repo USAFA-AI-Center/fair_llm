@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from fairlib.utils.json_utils import sanitize_json_string, safe_json_loads
+from fairlib.core.json_utils import sanitize_json_string, safe_json_loads
 
 
 # TestSanitizeJsonString

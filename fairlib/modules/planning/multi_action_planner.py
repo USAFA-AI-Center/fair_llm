@@ -38,7 +38,7 @@ from fairlib.core.message import (
     ToolCallBatch,
 )
 from fairlib.modules.planning.base_react_planner import BaseReActPlanner
-from fairlib.utils.json_utils import safe_json_loads
+from fairlib.core.json_utils import safe_json_loads
 from fairlib.core.prompts import (
     Example,
     FormatInstruction,

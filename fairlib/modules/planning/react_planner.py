@@ -40,7 +40,7 @@ from fairlib.core.message import (
     FinalAnswer,
 )
 from fairlib.modules.planning.base_react_planner import BaseReActPlanner
-from fairlib.utils.json_utils import safe_json_loads
+from fairlib.core.json_utils import safe_json_loads
 
 # --- Prompt Engineering Imports ---
 from fairlib.core.prompts import (

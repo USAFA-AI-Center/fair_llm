@@ -25,7 +25,7 @@ from fairlib.core.prompts import (
     ToolInstruction,
 )
 from fairlib.modules.planning.base_react_planner import BaseReActPlanner
-from fairlib.utils.json_utils import safe_json_loads
+from fairlib.core.json_utils import safe_json_loads
 
 logger = logging.getLogger(__name__)
 
