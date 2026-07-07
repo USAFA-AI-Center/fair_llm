@@ -58,7 +58,7 @@ def build_calculator_agent(llm) -> SimpleAgent:
     Build a calculator agent with complete prompt configuration.
     """
     print("\n" + "=" * 60)
-    print("  BUILDING AGENT")
+    print("BUILDING AGENT")
     print("=" * 60)
     
     tool_registry = ToolRegistry()
@@ -119,7 +119,7 @@ async def test_agent(agent: SimpleAgent, label: str):
     """Run a quick test on the agent."""
     
     print(f"\n{'─' * 60}")
-    print(f"  Testing: {label}")
+    print(f"Testing: {label}")
     print('─' * 60)
     
     test_queries = [
@@ -128,18 +128,18 @@ async def test_agent(agent: SimpleAgent, label: str):
     ]
     
     for query in test_queries:
-        print(f"\n👤 Query: {query}")
+        print(f"\nQuery: {query}")
         try:
             agent.memory.clear()
             response = await agent.arun(query)
-            print(f"🤖 Response: {response}")
+            print(f"Response: {response}")
         except Exception as e:
-            print(f"❌ Error: {e}")
+            print(f"Error: {e}")
 
 
 async def main():
     print("=" * 70)
-    print("   FAIR-LLM: Agent Configuration Save/Load Demo")
+    print("FAIR-LLM: Agent Configuration Save/Load Demo")
     print("=" * 70)
     
     # Create output directory
@@ -147,7 +147,7 @@ async def main():
     config_path = OUTPUT_DIR / "calculator_agent.json"
     
     print("\n" + "=" * 60)
-    print("  INITIALIZING LLM")
+    print("INITIALIZING LLM")
     print("=" * 60)
     
     llm = HuggingFaceAdapter(MODEL_NAME)
@@ -156,36 +156,36 @@ async def main():
     await test_agent(original_agent, "Original Agent")
     
     print("\n" + "=" * 60)
-    print("  SAVING AGENT CONFIGURATION")
+    print("SAVING AGENT CONFIGURATION")
     print("=" * 60)
     
     config = save_agent_config(original_agent, str(config_path))
     
-    print(f"\n📄 Saved to: {config_path}")
-    print("\n📋 Configuration contents:")
-    print(f"   • Role: {config['role_definition'][:50]}...")
-    print(f"   • Tools: {config['agent']['tools']}")
-    print(f"   • Examples: {len(config['examples'])}")
-    print(f"   • Max steps: {config['agent']['max_steps']}")
-    print(f"   • Model: {config['model']['model_name']}")
+    print(f"\nSaved to: {config_path}")
+    print("\nConfiguration contents:")
+    print(f"• Role: {config['role_definition'][:50]}...")
+    print(f"• Tools: {config['agent']['tools']}")
+    print(f"• Examples: {len(config['examples'])}")
+    print(f"• Max steps: {config['agent']['max_steps']}")
+    print(f"• Model: {config['model']['model_name']}")
     
     print("\n" + "=" * 60)
-    print("  LOADING AGENT FROM CONFIGURATION")
+    print("LOADING AGENT FROM CONFIGURATION")
     print("=" * 60)
     
     loaded_agent = load_agent(str(config_path), llm)
     await test_agent(loaded_agent, "Loaded Agent")
     
     print("\n" + "=" * 60)
-    print("  INSPECTING CONFIGURATION")
+    print("INSPECTING CONFIGURATION")
     print("=" * 60)
     
     config_dict = load_agent_config(str(config_path))
 
     print("\nMetadata:")
-    print(f"   Optimized: {config_dict['metadata']['optimized']}")
-    print(f"   Exported at: {config_dict['metadata']['exported_at']}")
-    print(f"   Source: {config_dict['metadata']['source']}")
+    print(f"Optimized: {config_dict['metadata']['optimized']}")
+    print(f"Exported at: {config_dict['metadata']['exported_at']}")
+    print(f"Source: {config_dict['metadata']['source']}")
 
     await demonstrate_live_prompt_swap(loaded_agent)
 
@@ -200,14 +200,14 @@ async def demonstrate_live_prompt_swap(agent: SimpleAgent):
     format rules are merged on every build and cannot be customized away.
     """
     print("\n" + "=" * 60)
-    print("  LIVE PROMPT SWAP (prompt store)")
+    print("LIVE PROMPT SWAP (prompt store)")
     print("=" * 60)
 
     prompts_path = OUTPUT_DIR / "calculator_prompts.json"
 
     # 1. Save the running planner's prompt content to a prompt-store file.
     save_builder(agent.planner.prompt_builder, prompts_path)
-    print(f"\n📄 Prompts saved to: {prompts_path}")
+    print(f"\nPrompts saved to: {prompts_path}")
 
     # 2. Edit the file - the same edit a user makes by hand in an editor.
     prompts = json.loads(prompts_path.read_text(encoding="utf-8"))
@@ -219,13 +219,13 @@ async def demonstrate_live_prompt_swap(agent: SimpleAgent):
     prompts_path.write_text(
         json.dumps(prompts, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )
-    print("✏️  Edited role_definition in the file (terse persona).")
+    print("Edited role_definition in the file (terse persona).")
 
     # 3. Hot-swap: assignment through the setter picks the file back up and
     #    invalidates the prepared-prompt cache. Same agent, same memory, new
     #    prompt on the next call.
     agent.planner.prompt_builder = load_builder(prompts_path)
-    print("🔄 Swapped into the running agent via planner.prompt_builder = ...")
+    print("Swapped into the running agent via planner.prompt_builder = ...")
 
     await test_agent(agent, "After live prompt swap (terse persona)")
 

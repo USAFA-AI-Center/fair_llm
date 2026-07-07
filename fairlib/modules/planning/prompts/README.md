@@ -52,3 +52,8 @@ flow back in through the identical path.
 Snapshot tests under `tests/modules/planning/snapshots/` pin the exact bytes
 these defaults render to; if you change a shipped file, those tests will show
 you the full prompt diff.
+
+Forward-compatibility note: before v1.0.0, `format_instructions` entries may
+gain optional names (so single instructions can be overridden or targeted by
+per-model overlays). Files in today's shape - plain strings - will keep
+loading unchanged.
