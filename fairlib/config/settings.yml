@@ -136,11 +136,3 @@ tool_dispatch:
   # Upper bound on tool calls one planner turn may issue; an oversized turn
   # is rejected as a malformed plan before any call dispatches.
   max_actions_per_turn: 16
-
-# --- Circuit Breaker Configuration ---
-# Per-provider fail-fast on async MAL calls (ainvoke/astream only).
-breaker:
-  enabled: true
-  failure_threshold: 5
-  window_seconds: 60
-  cooldown_seconds: 30

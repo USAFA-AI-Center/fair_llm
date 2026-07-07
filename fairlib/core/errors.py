@@ -194,7 +194,6 @@ class DegradedResponse(AdapterError):
         RESOURCE_EXHAUSTED = "resource_exhausted"  # local capacity ran out (e.g. GPU OOM)
         BAD_REQUEST = "bad_request"        # malformed request the provider rejected (400)
         MALFORMED_RESPONSE = "malformed_response"  # provider replied with unusable content
-        CIRCUIT_OPEN = "circuit_open"      # fail-fast while the provider breaker is open
         UNKNOWN = "unknown"                # could not be classified
 
     # Per-kind recovery policy: (retryable, should_compress). Single source
@@ -216,7 +215,6 @@ class DegradedResponse(AdapterError):
         Kind.RESOURCE_EXHAUSTED: (False, True),
         Kind.BAD_REQUEST: (False, False),
         Kind.MALFORMED_RESPONSE: (False, False),
-        Kind.CIRCUIT_OPEN: (False, False),
         Kind.UNKNOWN: (False, False),
     }
 

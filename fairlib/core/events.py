@@ -258,27 +258,6 @@ class DegradedResponseEvent(FairlibEvent):
 
 
 @dataclass(frozen=True)
-class BreakerStateChangeEvent(FairlibEvent):
-    """Payload for optional circuit-breaker observability.
-
-    Nothing in the default adapter path emits this onto the event bus.
-    Supply on_state_change when constructing a CircuitBreakerRegistry
-    (or bridge the listener to your bus) to receive transitions.
-
-    Attributes:
-        provider: Short adapter name (e.g. "openai").
-        old_state: Previous BreakerState value string.
-        new_state: New BreakerState value string.
-        failure_count: Failures in the rolling window at transition time.
-    """
-
-    provider: str
-    old_state: str
-    new_state: str
-    failure_count: int
-
-
-@dataclass(frozen=True)
 class ToolCallPreEvent(FairlibEvent):
     """Payload fired immediately before a tool is dispatched.
 
