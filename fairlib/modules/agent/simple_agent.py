@@ -179,6 +179,7 @@ class SimpleAgent(BaseAgent):
         self._executor_owns_tool_events = (
             isinstance(exec_bus, AbstractEventBus) and exec_bus is self.events
         )
+        self.llm.bind_event_bus(self.events)
         self.repeat_signature_threshold = repeat_signature_threshold
         self.consecutive_error_threshold = consecutive_error_threshold
         if max_actions_per_turn is None:

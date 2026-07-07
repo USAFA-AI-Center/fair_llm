@@ -14,7 +14,11 @@ framework's Model Abstraction Layer (MAL).
 
 import abc
 import logging
-from typing import Any, AsyncGenerator, AsyncIterator, Dict, Generator, Iterator, List
+from typing import TYPE_CHECKING, Any, AsyncGenerator, AsyncIterator, Dict, Generator, Iterator, List
+
+if TYPE_CHECKING:
+    from fairlib.core.interfaces.event_bus import AbstractEventBus
+
 from ..message import Message
 
 logger = logging.getLogger(__name__)
@@ -206,7 +210,9 @@ class AbstractChatModel(abc.ABC):
 
         logger.warning(warning)
 
-        # The chat method can now be a simple wrapper around invoke.
+    def bind_event_bus(self, bus: "AbstractEventBus") -> None:
+        """Optional hook for MAL observability; adapters override when supported."""
+
     def chat(self, messages: List[Message], temperature: float = 0.7) -> str:
         """A simplified chat method for convenience, consistent with our demos."""
         response_message = self.invoke(messages, temperature=temperature)

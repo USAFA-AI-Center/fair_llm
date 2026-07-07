@@ -68,6 +68,9 @@ class _DeterministicLLM:
             content="Summary of dialog covering quadratic-minimum tutoring.",
         )
 
+    def bind_event_bus(self, bus):
+        pass
+
 
 class _ScriptedPlanner:
     """Planner double that yields FinalAnswers from a turn-indexed script.
