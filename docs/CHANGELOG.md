@@ -30,8 +30,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `fairlib.modules.agent.multi_agent_runner` import path is removed - import from the
   package root or the new module. New shared constants: `fairlib.core.message.FINAL_ANSWER_TOOL` and
   `fairlib.core.errors.PLANNER_RAW_OUTPUT_MAX` (one truncation cap for parse-error
-  raw_output; deep-nesting errors from `safe_json_loads` now carry up to 2000 chars,
-  previously 500).
+  raw_output, enforced in `PlannerParseError.__init__` for EVERY raise site: sites that
+  previously attached unlimited raw output now cap at 2000 chars, and deep-nesting errors
+  from `safe_json_loads` now carry up to 2000 chars, previously 500).
 
 - Multi-tool turns (#103): a turn can now issue several tool calls. The planner contract gains a
   `ToolCallBatch` arm (a shared `Thought` plus an ordered tuple of `Action`s) alongside the existing
@@ -105,6 +106,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Migration note for saved agent configs (#110): configs exported by fair-llm 0.3.6 and
+  earlier (including fair_prompt_optimizer outputs) baked each planner's mandatory format
+  instructions into the saved `prompts.format_instructions`. The base now merges the
+  mandatory rules on every build, so loading such a config renders the mandatory block
+  twice (token bloat, no parse breakage). Migration: delete the mandatory-format entries
+  from old configs' `format_instructions` before loading, or re-export the config from a
+  running agent on this version.
 - Planner prompts are data (#110 review follow-up): every text planner's default prompt
   content (role definition, workflow instructions, worked examples) now ships as a JSON
   file under `fairlib/modules/planning/prompts/` in the prompt-store format, loaded by
@@ -139,7 +147,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Final_Answer` finishes cleanly instead of dispatching a nonexistent tool. The
   multi-action default prompt was slimmed: the batching rule is stated once (in the
   mandatory format instructions, with the per-turn ceiling), and one two-tool example is
-  kept; models see a shorter system prompt with the same contract.
+  kept in slimmed form (its thought text no longer restates the independence rule - the
+  mandatory block is the single statement of it); models see a shorter system prompt with
+  the same contract.
 
 - **Breaking** (#103): an executor wired to a DIFFERENT event bus than its agent is rejected at
   `SimpleAgent` construction with `ConfigurationError`. Wiring that constructed at 0.3.6 (executor

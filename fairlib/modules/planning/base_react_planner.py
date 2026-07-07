@@ -45,9 +45,12 @@ every tool's Pydantic schema per step. The cache invalidates when
 prompt_builder or tool_registry is re-assigned or when the catalog
 snapshot changes: a tool or worker added, removed, or replaced under the
 same name (the snapshot holds the entry objects and compares by identity).
-Mutating a user-supplied builder - or a tool or worker object - IN PLACE
-after wiring is not detected; re-assign prompt_builder / the registry, or
-call invalidate_prompt_cache(), to pick the change up
+Mutating a builder returned by prompt_builder - default or user-supplied -
+or a tool or worker object IN PLACE after wiring is not detected; re-assign
+prompt_builder / the registry, or
+call invalidate_prompt_cache(), to pick the change up (exception: a
+ToolCatalogEntry renders its construction-time text - replace the entry,
+invalidation cannot refresh it)
 (config_manager.load_prompts_into_agent does the latter). The date-context
 section stays fresh: PromptBuilder renders it at build_message_list time,
 which the base calls per plan.
@@ -79,26 +82,35 @@ from fairlib.core.message import (
     ToolCallBatch,
 )
 from fairlib.core.prompts import FormatInstruction, PromptBuilder, ToolInstruction
-from fairlib.core.prompts.store import apply_prompts
+from fairlib.core.prompts.store import parse_prompts_text
 
 logger = logging.getLogger(__name__)
 
 
-def load_shipped_builder(filename: str) -> PromptBuilder:
-    """Build a PromptBuilder from one of the shipped planner prompt files.
+def load_shipped_builder(filename: str, package: str = __package__) -> PromptBuilder:
+    """Build a PromptBuilder from a prompt file shipped inside a package.
 
     The default prompt content for every fairlib text planner lives as data
     under fairlib/modules/planning/prompts/, one JSON file per planner in the
     prompt-store format (fairlib.core.prompts.store), not as string literals
     in Python. Each planner's _build_default_builder loads its file through
-    this function. To customize, copy a shipped file, edit the text, and load
-    it with fairlib.core.prompts.load_builder - see prompts/README.md.
+    this function. A downstream planner subclass reuses the same pattern for
+    its own package by passing package=__package__ and shipping a prompts/
+    directory of its own. To customize a shipped default without subclassing,
+    copy the file, edit the text, and load it with
+    fairlib.core.prompts.load_builder - see prompts/README.md.
+
+    Raises:
+        ConfigurationError: when the file is not valid JSON or its shape
+            does not match the store format (same contract as load_builder;
+            a corrupted install reports as a typed failure naming the file).
+        FileNotFoundError: when the package ships no such file.
     """
     text = (
-        resources.files(__package__).joinpath("prompts").joinpath(filename)
+        resources.files(package).joinpath("prompts").joinpath(filename)
         .read_text(encoding="utf-8")
     )
-    return apply_prompts(json.loads(text), PromptBuilder())
+    return parse_prompts_text(text, f"shipped prompt file {filename!r}")
 
 PlanStep = Union[FinalAnswer, Tuple[Thought, Action], ToolCallBatch]
 
@@ -290,7 +302,10 @@ class BaseReActPlanner(AbstractPlanner):
         a mutated prompt_builder (config_manager.load_prompts_into_agent
         calls this after hot-reloading prompts, and per-turn dynamic
         PromptItem updates need it too), or a tool or worker whose
-        attributes changed on the same object.
+        attributes changed on the same object. One carve-out: a
+        ToolCatalogEntry pre-renders its text at construction, so editing
+        one in place shows the old text even after invalidation - replace
+        the entry with a new one instead.
         """
         self._prepared_cache = None
 

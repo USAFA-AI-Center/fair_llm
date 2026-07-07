@@ -199,9 +199,15 @@ class SimpleReActPlanner(BaseReActPlanner):
                     raw_output=response_text,
                 ) from e
 
-        thought_text = thought_text.strip()
-        tool_name = tool_name.strip()
-        tool_input = tool_input.strip()
+        # The KV regex always yields strings, but the JSON fallback may carry
+        # non-string values (a numeric thought, a structured tool_input).
+        # Mirror ReActPlanner: coerce names and thoughts to text, pass a
+        # structured tool_input through untouched - a bare .strip() here
+        # would escape as an untyped AttributeError past the retry loop.
+        thought_text = str(thought_text).strip()
+        tool_name = str(tool_name).strip()
+        if isinstance(tool_input, str):
+            tool_input = tool_input.strip()
 
         if not tool_name:
             raise PlannerParseError(
@@ -214,5 +220,7 @@ class SimpleReActPlanner(BaseReActPlanner):
         thought = Thought(text=thought_text)
 
         if self._is_final_answer_name(tool_name):
-            return FinalAnswer(text=tool_input)
+            return FinalAnswer(
+                text=tool_input if isinstance(tool_input, str) else str(tool_input)
+            )
         return thought, Action(tool_name=tool_name, tool_input=tool_input)

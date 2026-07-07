@@ -146,15 +146,27 @@ def save_agent_config(agent: 'BaseAgent', path: str) -> Dict[str, Any]:
 def load_agent_config(path: str) -> Dict[str, Any]:
     """
     Load a configuration file and return the raw dictionary.
+
+    Raises:
+        ConfigurationError: when the file is not valid JSON. Config files
+            are hand-edited input, so a stray comma reports as a typed
+            failure naming the file - the same contract as the prompt
+            store's load_builder.
+        FileNotFoundError: when the file does not exist.
     """
     filepath = Path(path)
-    
+
     if not filepath.exists():
         raise FileNotFoundError(f"Config file not found: {filepath}")
-    
+
     with open(filepath, 'r') as f:
-        config = json.load(f)
-    
+        try:
+            config = json.load(f)
+        except json.JSONDecodeError as exc:
+            raise ConfigurationError(
+                f"Config file {filepath} is not valid JSON: {exc}"
+            ) from exc
+
     return config
 
 
