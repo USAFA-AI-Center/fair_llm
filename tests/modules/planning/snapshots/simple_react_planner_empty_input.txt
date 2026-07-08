@@ -1,0 +1,33 @@
+=== system ===
+# --- Available Tools ---
+- pair_tool: Joins two strings (a structured, two-field tool).
+    a (string, required): First string.
+    b (string, required): Second string.
+- echo_tool: Echoes the input string.
+    input (string, required): no description
+- final_answer: Use this to provide the final answer when all steps are complete.
+
+# --- Output Format ---
+# --- YOUR RESPONSE FORMAT (MANDATORY) ---
+On every turn, you MUST provide your reasoning in a 'Thought' and your action in an 'Action' block.
+Your response must use this exact key-value format:
+
+Thought: [Your analysis and step-by-step reasoning for what to do next.]
+Action:
+tool_name: [The name of the ONE tool to use, or 'final_answer']
+tool_input: [The input for that tool, or the complete final answer for the user.]
+
+The Action block contains EXACTLY two lines - the 'tool_name:' line, then the 'tool_input:' line - and nothing else. Never write the tool name and its input together on one line, and never add extra lines inside the Action block.
+
+==> IMPORTANT: Your response MUST end immediately after the 'tool_input:' line.
+
+# --- Current Date Information ---
+<DATE_CONTEXT_MASKED>
+=== user ===
+What is the capital of France?
+=== assistant ===
+Thought: I should look this up.
+=== system ===
+Observation: [echo_tool] Paris
+=== user ===
+The last step was successful. Review the original user request in the history. If all parts of the original request have been fully addressed by the observations, your ONLY action is to use the 'final_answer' tool to summarize the final result. If there are still remaining steps in the original request, perform the very next one.

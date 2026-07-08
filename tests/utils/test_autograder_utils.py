@@ -8,17 +8,12 @@ consistent, reliable grading results.
 
 import json
 import pytest
-import tempfile
-import os
-from pathlib import Path
-from unittest.mock import Mock, patch, MagicMock
-from typing import List, Dict
+from unittest.mock import Mock
+from typing import List
 
 # Import the modules to test
 from fairlib.core.errors import ConfigurationError
 from fairlib.utils.autograder_utils import (
-    setup_knowledge_base,
-    create_agent,
     format_report,
     FinalGrade,
     GradingCriterion,
@@ -376,9 +371,34 @@ class TestDeterminism:
         set_global_seed(None)
     
     def test_set_global_seed_with_torch(self):
-        """Test setting global seed with PyTorch available."""
-        # Skip this test for now as mocking torch is complex
-        pytest.skip("Torch test requires complex mocking setup")
+        """set_global_seed seeds torch and pins the cuDNN determinism flags.
+
+        Runs against the real torch (a hard dependency of this test
+        environment), not a mock: this is the reproducibility guarantee the
+        committee-of-agents autograders rely on. cuDNN flags are restored
+        afterwards so the test leaves no global state behind.
+        """
+        import torch
+
+        saved_deterministic = torch.backends.cudnn.deterministic
+        saved_benchmark = torch.backends.cudnn.benchmark
+        try:
+            set_global_seed(1234)
+            assert torch.initial_seed() == 1234
+            assert torch.backends.cudnn.deterministic is True
+            assert torch.backends.cudnn.benchmark is False
+            if torch.cuda.is_available():
+                assert torch.cuda.initial_seed() == 1234
+
+            # The property the autograder relies on: same seed, same draws.
+            set_global_seed(42)
+            first = torch.rand(4)
+            set_global_seed(42)
+            second = torch.rand(4)
+            assert torch.equal(first, second)
+        finally:
+            torch.backends.cudnn.deterministic = saved_deterministic
+            torch.backends.cudnn.benchmark = saved_benchmark
     
     def test_configure_llm_deterministic(self):
         """Test configuring LLM for deterministic behavior."""

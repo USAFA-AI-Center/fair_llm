@@ -7,6 +7,9 @@ sequences.
 
 This module provides a sanitizer that fixes invalid backslash escapes before
 parsing, allowing the JSON structure to be recovered without losing content.
+
+Lives in core: the planners import it at module top and modules may import only
+core; JSON recovery is part of the PlannerParseError contract.
 """
 
 import json
@@ -109,5 +112,5 @@ def safe_json_loads(text: str) -> Any:
     except RecursionError as exc:
         raise PlannerParseError(
             "JSON nesting too deep to parse safely.",
-            raw_output=text[:500],
+            raw_output=text,
         ) from exc

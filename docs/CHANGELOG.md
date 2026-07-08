@@ -9,6 +9,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Shared planner base (#110): the four text planners (`ReActPlanner`, `SimpleReActPlanner`,
+  `MultiActionReActPlanner`, `ManagerPlanner`) now subclass one `BaseTextPlanner`
+  (`fairlib.modules.planning.base_text_planner`) owning the previously-copied class shell:
+  builder property, mandatory-instruction merge (now uniform - the default builders no longer
+  bake the mandatory rules; the base merges them on every build), plan/aplan shim, parse
+  preamble, and the stored-turn JSON skeleton. At extraction time, prompt bytes for
+  `ReActPlanner`, `SimpleReActPlanner`, and `ManagerPlanner` were pinned unchanged by
+  snapshot tests, and the multi-action prompt was deliberately slimmed (the snapshots were
+  later re-pinned when shipped prompt content was removed - see the Breaking entry under
+  Changed). The base also
+  memoizes the prepared prompt: the builder is cloned and the tool catalog's Pydantic schemas
+  rendered once per (builder, catalog) rather than on every step; the cache invalidates on
+  `prompt_builder` or `tool_registry` re-assignment and on any catalog change: a tool or
+  worker added, removed, or replaced under the same name (the cache snapshots the entry
+  objects and compares by identity). Mutating a tool's or worker's attributes in place is not
+  detected - re-assign the registry or builder, or call the planner's
+  `invalidate_prompt_cache()`, to force a rebuild (`load_prompts_into_agent` hot-reloading
+  does this automatically).
+  `ManagerPlanner` moved to `fairlib.modules.planning.manager_planner` (its planner home);
+  `from fairlib import ManagerPlanner` keeps working, and the old
+  `fairlib.modules.agent.multi_agent_runner` import path is removed - import from the
+  package root or the new module. New shared constants: `fairlib.core.message.FINAL_ANSWER_TOOL` and
+  `fairlib.core.errors.PLANNER_RAW_OUTPUT_MAX` (one truncation cap for parse-error
+  raw_output, enforced in `PlannerParseError.__init__` for EVERY raise site: sites that
+  previously attached unlimited raw output now cap at 2000 chars, and deep-nesting errors
+  from `safe_json_loads` now carry up to 2000 chars, previously 500).
+
 - Multi-tool turns (#103): a turn can now issue several tool calls. The planner contract gains a
   `ToolCallBatch` arm (a shared `Thought` plus an ordered tuple of `Action`s) alongside the existing
   single `(Thought, Action)` and `FinalAnswer`; `SimpleAgent` normalizes every non-final turn into one
@@ -80,6 +107,93 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 
 ### Changed
+
+- Migration note for saved agent configs (#110): configs exported by fair-llm 0.3.6 and
+  earlier (including fair_prompt_optimizer outputs) baked each planner's mandatory format
+  instructions into the saved `prompts.format_instructions`. The base now merges the
+  mandatory rules on every build, so loading such a config renders the mandatory block
+  twice (token bloat, no parse breakage). Migration: delete the mandatory-format entries
+  from old configs' `format_instructions` before loading, or re-export the config from a
+  running agent on this version.
+- `BaseTextPlanner.render_system_prompt()` (#110 review follow-up): one call renders the
+  complete system prompt a planner sends - application content, merged mandatory format
+  instructions, and the tool or worker catalog - the transparency companion to the
+  content-vs-contract split below.
+- **Breaking** (#110 review follow-up): the shared planner base is `BaseTextPlanner` in
+  `fairlib.modules.planning.base_text_planner` (clean break - no shim at any earlier
+  name). The name scopes what the class owns: the machinery of getting structure out of
+  TEXT completions (mandatory-format merge, parser seam, prompt rendering and cache) -
+  the ReAct step vocabulary lives in `core.message` and the reason-act cycle in the
+  agent loop, and a future native tool-calling planner will share both without
+  subclassing this base. Concrete planner names are unchanged.
+- **Breaking** (#110 review follow-up): fairlib ships NO planner prompt content. A
+  planner contributes exactly two things to its prompt: the parser-coupled MANDATORY
+  format instructions (methods on each planner class, next to the parser they serve,
+  un-overridable) and the live tool or worker catalog rendered from the registry. Role
+  definitions, workflow guidance, and worked examples are application content, supplied
+  via the prompt_builder constructor parameter or property; the default builder is
+  empty. Prompt content couples to MODELS, not fairlib versions, so the framework does
+  not author it (curated per-model prompt packs are planned as a separate post-v1.0.0
+  repository). Validated live: capable models (qwen2.5:14b) run every planner on the
+  mandatory contract alone; small local models (llama3:8b) need the application to
+  supply a role and a worked example, which restores them (SimpleReActPlanner verified
+  green). The mandatory blocks gained three clarifying constraints in the same change
+  (Simple: the Action block is exactly two lines; ReAct: the response's first and last
+  characters are the JSON braces; Manager: delegate and final_answer are the only valid
+  verbs). Migration: construct planners with prompt_builder=<your PromptBuilder> (or
+  load_builder(<your file>)); an agent relying on the old shipped defaults can recover
+  them by pinning the previous version's JSON content into its own prompt file. New
+  `fairlib.core.prompts.store` module owns the serialization round-trip
+  (`extract_prompts` / `apply_prompts`, plus file-level `load_builder` /
+  `save_builder`); snapshot tests byte-pin each planner's full framework contribution
+  (mandatory rules + catalog).
+- **Breaking** (#110 review follow-up): `extract_prompts` / `apply_prompts` moved from
+  `fairlib.utils.config_manager` to `fairlib.core.prompts.store` (also exported from
+  `fairlib.core.prompts`); the planners load prompt files and modules may import only
+  core. The agent-level config surface stays behind, using the core store internally
+  (that module is itself renamed to `fairlib.modules.agent.factory` - see the entry
+  below). Migration: import the two functions from `fairlib.core.prompts`.
+- **Breaking** (#110 review follow-up): `apply_prompts` role semantics are now full
+  REPLACE. A prompts dict whose `role_definition` is missing, null, or an empty string
+  clears the builder's existing role instead of silently preserving it, so the same
+  content produces the same builder on a fresh `load_builder` and on the hot-reload and
+  factory paths (list sections already behaved this way). Migration: a partial agent
+  config that omitted `role_definition` while overriding other prompt sections
+  previously kept the planner's shipped default role; it now loads an agent with no
+  role definition - carry the full five-key prompts section (`extract_prompts` /
+  `save_agent_config` always write it).
+- **Breaking** (#110 review follow-up): `fairlib.utils.config_manager` is now
+  `fairlib.modules.agent.factory` (clean break - no shim at the old path). What remained
+  in it after the prompt round-trip moved to the core store is agent ASSEMBLY -
+  constructing planners, registries, executors, memory, and agents from a config file -
+  which is layer-3 orchestration work, not a utility, and "factory" names that job where
+  "config_manager" hid it. The move also legitimizes its imports of concrete module
+  classes at module top instead of hiding them function-locally from the layer check.
+  Pure code motion, no behavior change. Migration:
+  `from fairlib.modules.agent.factory import save_agent_config, load_agent, ...`.
+- **Breaking** (#110 review follow-up): `SimpleReActPlanner` moved to its own module,
+  `fairlib.modules.planning.simple_react_planner` (clean break - no re-export from
+  `react_planner`). `from fairlib import SimpleReActPlanner` keeps working. Migration
+  for direct module imports: `from fairlib.modules.planning.simple_react_planner
+  import SimpleReActPlanner`.
+- **Breaking** (#110): `safe_json_loads` / `sanitize_json_string` moved from
+  `fairlib.utils.json_utils` to `fairlib.core.json_utils`; the old module is removed
+  (clean break, no shim). The planners import it at module top since the shared planner
+  base, and the layer rule allows modules to import only core - JSON recovery underpins
+  the `PlannerParseError` contract, which is a core concern. Migration: import from
+  `fairlib.core.json_utils`.
+- **Breaking** (#110): mutating a planner's prompt builder IN PLACE after construction no
+  longer takes effect on the next plan call - the prepared prompt is cached. Migration:
+  re-assign the property (`planner.prompt_builder = builder`) after mutating; assignment
+  invalidates the cache. Registering tools or adding workers is detected automatically.
+- Planner behavior (#110): the `final_answer` sentinel now matches case-insensitively on
+  every planner (previously only `SimpleReActPlanner` did) - a model emitting
+  `Final_Answer` finishes cleanly instead of dispatching a nonexistent tool. The
+  multi-action default prompt was slimmed: the batching rule is stated once (in the
+  mandatory format instructions, with the per-turn ceiling), and one two-tool example is
+  kept in slimmed form (its thought text no longer restates the independence rule - the
+  mandatory block is the single statement of it); models see a shorter system prompt with
+  the same contract.
 
 - **Breaking** (#103): an executor wired to a DIFFERENT event bus than its agent is rejected at
   `SimpleAgent` construction with `ConfigurationError`. Wiring that constructed at 0.3.6 (executor

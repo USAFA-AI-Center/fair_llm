@@ -1,380 +1,106 @@
 # fairlib.modules.planning/react_planner.py
+"""The standard ReAct planner for powerful, JSON-compliant models.
+
+Implements the ReAct (Reason + Act) pattern with a strict-JSON output
+contract: the model answers every turn with a single JSON object carrying a
+'thought' string and an 'action' object. Best for high-end models that
+reliably adhere to complex formatting rules; smaller or local models are
+better served by SimpleReActPlanner (fairlib.modules.planning
+.simple_react_planner), which asks for a forgiving key-value format instead.
+
+fairlib ships no prompt content for this planner: applications supply role,
+examples, and workflow text through prompt_builder. Only the parser-coupled
+mandatory format rules live here,
+next to the parser that depends on them.
 """
-ReAct planner module.
-
-This module provides the brain for an agent: the logic for how it reasons and
-decides what to do next. It implements the ReAct (Reason + Act) design pattern
-for enabling language models to solve complex problems by thinking step-by-step
-and using tools.
-
-Two planners are provided to accommodate the wide range of language models
-available:
-
-1. ReActPlanner (for powerful models). Uses a prompt that requires the LLM to
-   output its decision as a structured JSON object. Best for high-end models
-   like GPT-4 or Claude Opus that reliably adhere to complex formatting rules.
-
-2. SimpleReActPlanner (for smaller or local models). Uses a simplified prompt
-   that asks the LLM for a basic key-value format instead of strict JSON. Best
-   for smaller open-source models that may struggle with generating perfect
-   JSON.
-
-Architectural note: this version uses the native chat message format (a list
-of Message objects) for interacting with LLMs, rather than compiling the
-entire context into a single system prompt string.
-"""
-import asyncio
 import json
-import re
 import logging
-from typing import Union, List, Tuple
+from typing import List, Optional, Tuple, Union
 
-# --- Core Framework Imports ---
-from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.errors import PlannerParseError
-from fairlib.core.interfaces.planner import AbstractPlanner
+from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.tools import AbstractToolRegistry
-from fairlib.core.message import Message, Thought, Action, FinalAnswer
-
-# --- Prompt Engineering Imports ---
-from fairlib.core.prompts import (
-    PromptBuilder,
-    RoleDefinition,
-    FormatInstruction,
-    ToolInstruction,
-    Example,
+from fairlib.core.json_utils import safe_json_loads
+from fairlib.core.message import (
+    FINAL_ANSWER_TOOL,
+    Action,
+    FinalAnswer,
+    Message,
+    Thought,
+)
+from fairlib.core.prompts import FormatInstruction, PromptBuilder
+from fairlib.modules.planning.base_text_planner import (
+    BaseTextPlanner,
 )
 
 logger = logging.getLogger(__name__)
 
 
-# --- Helper functions for mandatory format instructions ---
-
-def _get_mandatory_json_format_instructions() -> List[FormatInstruction]:
-    """
-    Returns the MANDATORY format instructions for the JSON-based ReActPlanner.
-
-    These instructions are tightly coupled with the _parse_json_response() parser
-    and MUST be included in every prompt, regardless of user customization.
-    """
-    return [
-        FormatInstruction(
-            "# --- RESPONSE FORMAT (MANDATORY JSON) ---\n"
-            "Your entire response MUST be a single, valid JSON object.\n"
-            "This JSON object MUST have exactly two top-level keys: 'thought' and 'action'.\n\n"
-            "1.  `thought`: A string explaining your reasoning for the current step.\n"
-            "2.  `action`: An object containing the tool you will use, with two keys:\n"
-            "    -   `tool_name`: The string name of the tool to use (e.g., 'safe_calculator' or 'final_answer').\n"
-            "    -   `tool_input`: The string input for that tool."
-        ),
-        FormatInstruction(
-            "# --- JSON RULES ---\n"
-            "- ALWAYS use double quotes for all keys and string values.\n"
-            "- Do NOT include any text or markdown formatting (like ```json) outside of the main JSON object."
-        ),
-        FormatInstruction(
-            "# --- ABSOLUTE RULE ---\n"
-            "Under NO circumstances should you ever respond with anything other than the JSON object described above. Your adherence to this format is non-negotiable."
-        )
-    ]
-
-
-def _get_mandatory_simple_kv_format_instructions() -> List[FormatInstruction]:
-    """
-    Returns the MANDATORY format instructions for the SimpleReActPlanner.
-
-    These instructions are tightly coupled with the _parse_simplified_response() parser
-    and MUST be included in every prompt, regardless of user customization.
-    """
-    return [
-        FormatInstruction(
-            "# --- YOUR RESPONSE FORMAT (MANDATORY) ---\n"
-            "On every turn, you MUST provide your reasoning in a 'Thought' and your action in an 'Action' block.\n"
-            "Your response must use this exact key-value format:\n\n"
-            "Thought: [Your analysis and step-by-step reasoning for what to do next.]\n"
-            "Action:\n"
-            "tool_name: [The name of the ONE tool to use, or 'final_answer']\n"
-            "tool_input: [The input for that tool, or the complete final answer for the user.]\n\n"
-            "==> IMPORTANT: Your response MUST end immediately after the 'tool_input:' line."
-        )
-    ]
-
-
-# --- Helper functions to create default prompt builders ---
-
-def _create_default_json_builder() -> PromptBuilder:
-    """
-    Creates a robust, high-quality prompt builder for powerful, JSON-based models.
-
-    This prompt is engineered for maximum consistency between the instructions
-    and the agent's real-world behavior, preventing common ReAct failures. It
-    explicitly tells the model that tool observations will arrive in 'system'
-    messages, aligning it with the SimpleAgent's implementation.
-    """
-    builder = PromptBuilder()
-
-    # --- 1. Define the Core Role and Goal ---
-    builder.role_definition = RoleDefinition(
-        "You are a precise, reasoning agent. Your purpose is to solve a user's request by breaking it down into a sequence of logical steps. At each step, you must reason about your goal and then act by selecting an appropriate tool."
-    )
-
-    # --- 2. Define the Strict JSON Output Structure ---
-    # This section provides an unambiguous schema for the model's response.
-    builder.format_instructions.extend([
-        FormatInstruction(
-            "# --- RESPONSE FORMAT (MANDATORY JSON) ---\n"
-            "Your entire response MUST be a single, valid JSON object.\n"
-            "This JSON object MUST have exactly two top-level keys: 'thought' and 'action'.\n\n"
-            "1.  `thought`: A string explaining your reasoning for the current step.\n"
-            "2.  `action`: An object containing the tool you will use, with two keys:\n"
-            "    -   `tool_name`: The string name of the tool to use (e.g., 'safe_calculator' or 'final_answer').\n"
-            "    -   `tool_input`: The string input for that tool."
-        ),
-        FormatInstruction(
-            "# --- JSON RULES ---\n"
-            "- ALWAYS use double quotes for all keys and string values.\n"
-            "- Do NOT include any text or markdown formatting (like ```json) outside of the main JSON object."
-        ),
-            FormatInstruction(
-        "# --- ABSOLUTE RULE ---\n"
-        "Under NO circumstances should you ever respond with anything other than the JSON object described above. Your adherence to this format is non-negotiable."
-    )
-    ])
-
-    # --- 3. Define the Explicit Reasoning Process ---
-    # This resolves the original contradiction by correctly explaining how observations are received.
-    builder.format_instructions.append(
-        FormatInstruction(
-            "# --- REASONING WORKFLOW ---\n"
-            "1.  Analyze the user's request and the conversation history.\n"
-            "2.  After using a tool, its result will appear as a 'system' message prefixed with 'Observation:'.\n"
-            "3.  You MUST carefully analyze this observation to plan your next step.\n"
-            "4.  If the observation provides the final answer, your ONLY next action is to use the 'final_answer' tool.\n"
-            "5.  NEVER respond conversationally. Your ONLY output is the JSON object with your thought and action."
-        )
-    )
-
-    # --- 4. Provide Clear, Consistent Examples ---
-    # These examples perfectly match the rules and agent behavior, creating a reliable pattern.
-    builder.examples.append(
-        Example(
-            '# --- Example 1: Simple, Single-Step Task ---\n'
-            'user: "What is (100 + 50) / 25?"\n\n'
-            'system: Observation: The result of \'(100 + 50) / 25\' is 6.0\n\n'
-            'assistant: {\n'
-            '    "thought": "I have received the result from the calculator, which is 6.0. This fully answers the user\'s request, so I can now provide the final answer.",\n'
-            '    "action": {\n'
-            '        "tool_name": "final_answer",\n'
-            '        "tool_input": "The result of (100 + 50) / 25 is 6.0."\n'
-            '    }\n'
-            '}'
-        )
-    )
-    builder.examples.append(
-        Example(
-            '# --- Example 2: Complex, Multi-Step Task ---\n'
-            'user: "What is the weather in Paris, and what is the derivative of x**3?"\n\n'
-            'system: Observation: The weather in Paris is 22°C and sunny.\n\n'
-            'assistant: {\n'
-            '    "thought": "I have successfully retrieved the weather in Paris. Now I need to address the second part of the request, which is to find the derivative of x**3. I will use the advanced_calculus_tool for this.",\n'
-            '    "action": {\n'
-            '        "tool_name": "advanced_calculus_tool",\n'
-            '        "tool_input": "derivative(x**3, x)"\n'
-            '    }\n'
-            '}'
-        )
-    )
-    return builder
-
-def _create_default_simple_kv_builder() -> PromptBuilder:
-    """
-    Creates a direct and robust prompt builder for smaller or less instruction-
-    compliant models.
-
-    This prompt is engineered for maximum clarity and consistency to prevent
-    common failure modes. It explicitly aligns the instructions and examples
-    with the agent's actual behavior (i.e., receiving tool results in a
-    'system' message).
-    """
-    builder = PromptBuilder()
-
-    # --- 1. Define the Core Role ---
-    # A simple, direct statement of the agent's purpose.
-    builder.role_definition = RoleDefinition(
-        "You are a helpful assistant that solves problems by reasoning and using tools in a step-by-step manner. You must strictly follow all formatting rules."
-    )
-
-    # --- 2. Define the Strict Output Format ---
-    # This section dictates the exact key-value structure the model must output.
-    # It is non-negotiable for the planner to parse the response correctly.
-    builder.format_instructions.append(
-        FormatInstruction(
-            "# --- YOUR RESPONSE FORMAT (MANDATORY) ---\n"
-            "On every turn, you MUST provide your reasoning in a 'Thought' and your action in an 'Action' block.\n"
-            "Your response must use this exact key-value format:\n\n"
-            "Thought: [Your analysis and step-by-step reasoning for what to do next.]\n"
-            "Action:\n"
-            "tool_name: [The name of the ONE tool to use, or 'final_answer']\n"
-            "tool_input: [The input for that tool, or the complete final answer for the user.]\n\n"
-            "==> IMPORTANT: Your response MUST end immediately after the 'tool_input:' line."
-        )
-    )
-
-    # --- 3. Define the Explicit Decision-Making Process ---
-    # This tells the model HOW to think. It resolves the fairlib.core.contradiction by
-    # correctly stating that observations come from a 'system' message.
-    builder.format_instructions.append(
-        FormatInstruction(
-            "# --- YOUR REASONING PROCESS ---\n"
-            "1.  First, look at the user's request to understand their ultimate goal.\n"
-            "2.  Next, look at the most recent 'system' message in the history. This is the 'Observation' from your last action.\n"
-            "3.  If this Observation contains the complete answer to the user's goal, your action MUST be to use the 'final_answer' tool.\n"
-            "4.  If the Observation is not enough, you MUST choose another tool to get closer to the solution."
-        )
-    )
-
-    # --- 4. Provide Clear, Consistent Examples ---
-    # These examples perfectly match the rules defined above, creating a
-    # consistent and easy-to-follow pattern for the model.
-
-    # A single-step example demonstrating the basic loop.
-    builder.examples.append(
-        Example(
-            "# --- Example 1: Single-Step Calculation ---\n"
-            "user: What is 50 multiplied by 3?\n"
-            "assistant: "
-            "Thought: The user wants to multiply 50 by 3. I will use the safe_calculator tool for this.\n"
-            "Action:\n"
-            "tool_name: safe_calculator\n"
-            "tool_input: 50 * 3\n"
-            "\n"
-            "system: Observation: The result of '50 * 3' is 150.\n"
-            "assistant: "
-            "Thought: I have the result from the calculator, which is 150. This fully answers the user's request, so I will use the final_answer tool.\n"
-            "Action:\n"
-            "tool_name: final_answer\n"
-            "tool_input: The result of 50 multiplied by 3 is 150."
-        )
-    )
-
-    # A multi-step example to demonstrate sequential tool use.
-    builder.examples.append(
-        Example(
-            "# --- Example 2: Multi-Step Calculation ---\n"
-            "user: What is the derivative of x**2, and then what is the integral of that result?\n"
-            "assistant: "
-            "Thought: The user has a two-part request. First, I need to find the derivative of x**2. I will use the advanced_calculus_tool for this first step.\n"
-            "Action:\n"
-            "tool_name: advanced_calculus_tool\n"
-            "tool_input: derivative(x**2, x)\n"
-            "\n"
-            "system: Observation: The derivative of x**2 with respect to x is: 2*x\n"
-            "assistant: "
-            "Thought: I have the result of the first step, which is 2*x. Now I need to perform the second step, which is to find the integral of 2*x. I will use the advanced_calculus_tool again.\n"
-            "Action:\n"
-            "tool_name: advanced_calculus_tool\n"
-            "tool_input: integral(2*x, x)\n"
-            "\n"
-            "system: Observation: The indefinite integral of 2*x with respect to x is: x**2\n"
-            "assistant: "
-            "Thought: I have the result of the second step. I have now completed all parts of the user's request. I can provide the final answer.\n"
-            "Action:\n"
-            "tool_name: final_answer\n"
-            "tool_input: The derivative of x**2 is 2*x. The integral of that result is x**2."
-        ))
-    
-    return builder
-
-class ReActPlanner(AbstractPlanner):
+class ReActPlanner(BaseTextPlanner):
     """
     The standard ReAct planner, designed for powerful, JSON-compliant models.
     It uses the native chat format to communicate with the LLM.
 
+    The class shell (builder property, mandatory-instruction merge, plan/
+    aplan shim, parse preamble, prompt cache) lives on BaseTextPlanner;
+    this class supplies the JSON prompt content and parser.
+
     Note: If you provide a custom prompt_builder, the mandatory JSON format
     instructions will be automatically merged to ensure parser compatibility.
-    You can customize the role_definition and examples without breaking parsing.
+    You can customize the role_definition and examples without breaking parsing
+    (after the first plan call, re-assign prompt_builder or call
+    invalidate_prompt_cache so the prepared-prompt cache picks the edit up).
     """
-    def __init__(self, llm: AbstractChatModel,
-                 tool_registry: AbstractToolRegistry,
-                 prompt_builder: PromptBuilder = None):
 
+    # Enforced by the base tool_registry setter: None is rejected at
+    # construction and on any later re-assignment - a ReAct planner without
+    # tools is a miswiring, not a configuration.
+    _registry_required = True
+
+    def __init__(
+        self,
+        llm: AbstractChatModel,
+        tool_registry: AbstractToolRegistry,
+        prompt_builder: Optional[PromptBuilder] = None,
+    ):
+        super().__init__(llm, tool_registry, prompt_builder)
+
+    def _mandatory_instructions(self) -> List[FormatInstruction]:
+        """The format rules _parse_json_response depends on.
+
+        Parser-coupled, so they live here in code rather than in the prompt
+        file: editing them without editing the parser breaks every turn.
+        The base merges them ahead of any builder content on every build,
+        for the default and user builders alike, so the parser contract
+        cannot be customized away.
         """
-        Initializes the ReActPlanner.
+        return [
+            FormatInstruction(
+                "# --- RESPONSE FORMAT (MANDATORY JSON) ---\n"
+                "Your entire response MUST be a single, valid JSON object.\n"
+                "This JSON object MUST have exactly two top-level keys: 'thought' and 'action'.\n\n"
+                "1.  `thought`: A string explaining your reasoning for the current step.\n"
+                "2.  `action`: An object containing the tool you will use, with two keys:\n"
+                "    -   `tool_name`: The string name of the tool to use (e.g., 'safe_calculator' or 'final_answer').\n"
+                "    -   `tool_input`: The string input for that tool."
+            ),
+            FormatInstruction(
+                "# --- JSON RULES ---\n"
+                "- ALWAYS use double quotes for all keys and string values.\n"
+                "- Do NOT include any text or markdown formatting (like ```json) outside of the main JSON object.\n"
+                "- The FIRST character of your response is '{' and the LAST character is '}'. "
+                "No introduction, no explanation, no 'Here is the JSON' - the JSON object is the entire response."
+            ),
+            FormatInstruction(
+                "# --- ABSOLUTE RULE ---\n"
+                "Under NO circumstances should you ever respond with anything other than the JSON object described above. Your adherence to this format is non-negotiable."
+            ),
+        ]
 
-        Args:
-            llm: The language model to use for planning.
-            tool_registry: Registry of available tools.
-            prompt_builder: Optional custom prompt builder. If provided, mandatory
-                           format instructions will be automatically merged.
-                           You can safely customize role_definition and examples.
-        """
-        self.llm = llm
-        self.tool_registry = tool_registry
-        # Store user's builder (or None) - we'll merge mandatory instructions at build time
-        self._user_prompt_builder = prompt_builder
-        self._default_builder = _create_default_json_builder()
-
-    @property
-    def prompt_builder(self) -> PromptBuilder:
-        """
-        Returns the prompt builder for customization.
-
-        This property ensures backward compatibility - users can access and modify
-        the prompt_builder after planner creation. Mandatory format instructions
-        will still be merged at build time.
-        """
-        if self._user_prompt_builder is not None:
-            return self._user_prompt_builder
-        return self._default_builder
-
-    @prompt_builder.setter
-    def prompt_builder(self, value: PromptBuilder):
-        """Allows setting a custom prompt builder after initialization."""
-        self._user_prompt_builder = value
-
-    def _prepare_and_build_messages(self, history: List[Message], user_input: str) -> List[Message]:
-        """
-        Prepares and builds the message list for the LLM.
-
-        IMPORTANT: Mandatory format instructions are always included to ensure
-        parser compatibility, regardless of whether a custom prompt_builder was provided.
-        """
-        # Start with the user's builder or the default
-        if self._user_prompt_builder is not None:
-            local_builder = self._user_prompt_builder.clone()
-            # ALWAYS inject mandatory format instructions at the beginning
-            # This ensures the parser can understand the LLM's response
-            mandatory_instructions = _get_mandatory_json_format_instructions()
-            local_builder.format_instructions = mandatory_instructions + local_builder.format_instructions
-        else:
-            local_builder = self._default_builder.clone()
-
-        local_builder.add_tool_registry(self.tool_registry)
-        local_builder.tool_instructions.append(
-            ToolInstruction("final_answer", "Use this tool to provide the final answer when the task is complete.")
-        )
-        return local_builder.build_message_list(history, user_input)
-
-    def plan(self, history: List[Message], user_input: str) -> Union[FinalAnswer, Tuple[Thought, Action]]:
-        """
-        Synchronously generates the next reasoning step. This is a wrapper
-        around the async 'aplan' method for use in synchronous contexts.
-        """
-        return asyncio.run(self.aplan(history, user_input))
-
-    async def aplan(self, history: List[Message], user_input: str) -> Union[FinalAnswer, Tuple[Thought, Action]]:
-        """
-        Asynchronously generates the next plan for the agent by building the
-        prompt and calling the async LLM method.
-        """
-        # 1. Prepare the messages using the shared helper method.
-        messages = self._prepare_and_build_messages(history, user_input)
-
-        # 2. Call the asynchronous LLM method.
-        response_message = await self.llm.ainvoke(messages)
-
-        # 3. Parse the response.
-        return self._parse_json_response(response_message.content)
+    def _parse_response(
+        self, response_text: str
+    ) -> Union[FinalAnswer, Tuple[Thought, Action]]:
+        return self._parse_json_response(response_text)
 
     def format_turn_for_memory(
         self, step: Union[Tuple[Thought, Action], FinalAnswer]
@@ -388,7 +114,7 @@ class ReActPlanner(AbstractPlanner):
             payload = {
                 "thought": "(final answer)",
                 "action": {
-                    "tool_name": "final_answer",
+                    "tool_name": FINAL_ANSWER_TOOL,
                     "tool_input": step.text,
                 },
             }
@@ -401,7 +127,7 @@ class ReActPlanner(AbstractPlanner):
                     "tool_input": action.tool_input,
                 },
             }
-        return Message(role="assistant", content=json.dumps(payload, indent=4))
+        return self._dump_turn(payload)
 
     def _parse_json_response(self, response_text: str) -> Union[FinalAnswer, Tuple[Thought, Action]]:
         """Parse the JSON response under the strict ReAct contract.
@@ -413,12 +139,12 @@ class ReActPlanner(AbstractPlanner):
         as an answer.
 
         Raises:
-            PlannerParseError: when the response is not valid JSON or is
-                missing required keys. The original response text is
-                preserved on the error's raw_output attribute.
+            PlannerParseError: when the response is not valid JSON, is not
+                a JSON object, or is missing required keys. The response
+                text rides on the error's raw_output attribute (capped at
+                PLANNER_RAW_OUTPUT_MAX by the error type).
         """
         try:
-            from fairlib.utils.json_utils import safe_json_loads
             response_data = safe_json_loads(response_text.strip())
             thought_text = response_data.get("thought")
             action_data = response_data.get("action")
@@ -440,7 +166,7 @@ class ReActPlanner(AbstractPlanner):
 
             thought = Thought(text=str(thought_text))
 
-            if tool_name == "final_answer":
+            if self._is_final_answer_name(str(tool_name)):
                 return FinalAnswer(text=str(tool_input))
 
             return thought, Action(tool_name=str(tool_name), tool_input=tool_input)
@@ -454,7 +180,11 @@ class ReActPlanner(AbstractPlanner):
                 raw_output=response_text,
             ) from e
 
-        except (KeyError, TypeError) as e:
+        except (KeyError, TypeError, AttributeError) as e:
+            # AttributeError covers valid-JSON-but-wrong-shape completions:
+            # a bare list, string, or null at the top level, or a string
+            # where the 'action' object should be - .get on a non-dict.
+            # Untyped, these escape the agent's PlannerParseError retry path.
             logger.warning("ReActPlanner: LLM response was missing required keys.")
             raise PlannerParseError(
                 "ReActPlanner: LLM response was valid JSON but missing "
@@ -463,211 +193,3 @@ class ReActPlanner(AbstractPlanner):
                 "and 'tool_input'.",
                 raw_output=response_text,
             ) from e
-
-
-class SimpleReActPlanner(AbstractPlanner):
-    """
-    A simplified ReAct planner for smaller models, using key-value format.
-
-    Note: If you provide a custom prompt_builder, the mandatory key-value format
-    instructions will be automatically merged to ensure parser compatibility.
-    You can customize the role_definition and examples without breaking parsing.
-    """
-    def __init__(self, llm: AbstractChatModel,
-                 tool_registry: AbstractToolRegistry,
-                 prompt_builder: PromptBuilder = None):
-
-        """
-        Initializes the SimpleReActPlanner.
-
-        Args:
-            llm: The language model to use for planning.
-            tool_registry: Registry of available tools.
-            prompt_builder: Optional custom prompt builder. If provided, mandatory
-                           format instructions will be automatically merged.
-                           You can safely customize role_definition and examples.
-        """
-        self.llm = llm
-        self.tool_registry = tool_registry
-        # Store user's builder (or None) - we'll merge mandatory instructions at build time
-        self._user_prompt_builder = prompt_builder
-        self._default_builder = _create_default_simple_kv_builder()
-
-    @property
-    def prompt_builder(self) -> PromptBuilder:
-        """
-        Returns the prompt builder for customization.
-
-        This property ensures backward compatibility - users can access and modify
-        the prompt_builder after planner creation. Mandatory format instructions
-        will still be merged at build time.
-        """
-        if self._user_prompt_builder is not None:
-            return self._user_prompt_builder
-        return self._default_builder
-
-    @prompt_builder.setter
-    def prompt_builder(self, value: PromptBuilder):
-        """Allows setting a custom prompt builder after initialization."""
-        self._user_prompt_builder = value
-
-    def _prepare_and_build_messages(self, history: List[Message],
-                                    user_input: str) -> List[Message]:
-        """
-        Prepares and builds the message list for the LLM.
-
-        IMPORTANT: Mandatory format instructions are always included to ensure
-        parser compatibility, regardless of whether a custom prompt_builder was provided.
-        """
-        # Start with the user's builder or the default
-        if self._user_prompt_builder is not None:
-            local_builder = self._user_prompt_builder.clone()
-            # ALWAYS inject mandatory format instructions at the beginning
-            # This ensures the parser can understand the LLM's response
-            mandatory_instructions = _get_mandatory_simple_kv_format_instructions()
-            local_builder.format_instructions = mandatory_instructions + local_builder.format_instructions
-        else:
-            local_builder = self._default_builder.clone()
-
-        local_builder.add_tool_registry(self.tool_registry)
-        local_builder.tool_instructions.append(
-            ToolInstruction("final_answer", "Use this to provide the final answer when all steps are complete.")
-        )
-        
-        effective_input = user_input
-
-        if not user_input and history:
-
-            # This prompt defaults to finishing but allows for multi-step tasks.
-            # It explicitly asks the LLM to check the original request for remaining steps.
-            effective_input = (
-                "The last step was successful. Review the original user request in the history. "
-                "If all parts of the original request have been fully addressed by the observations, "
-                "your ONLY action is to use the 'final_answer' tool to summarize the final result. "
-                "If there are still remaining steps in the original request, perform the very next one."
-            )
-        
-        return local_builder.build_message_list(history, effective_input)
-
-    def plan(self, history: List[Message],
-             user_input: str) -> Union[FinalAnswer, Tuple[Thought, Action]]:
-
-        """
-        Synchronously generates the next reasoning step by wrapping the async version.
-        """
-        return asyncio.run(self.aplan(history, user_input))
-
-    async def aplan(self, history: List[Message],
-                    user_input: str) -> Union[FinalAnswer, Tuple[Thought, Action]]:
-        """
-        Asynchronously generates the next plan for the agent.
-        """
-        # 1. Prepare messages using the shared helper.
-        messages = self._prepare_and_build_messages(history, user_input)
-
-        # 2. Call the async LLM method.
-        response_message = await self.llm.ainvoke(messages)
-
-        # 3. Parse the response.
-        return self._parse_simplified_response(response_message.content)
-
-    def format_turn_for_memory(
-        self, step: Union[Tuple[Thought, Action], FinalAnswer]
-    ) -> Message:
-        """Serialize a plan step as the KV shape this planner's parser accepts.
-
-        Matches the Example prompts in the default builder so the stored
-        history reinforces the exact format the model is expected to emit.
-        The final_answer case uses the same scaffolding as intermediate
-        tool calls - otherwise a raw-prose assistant message at the end
-        of the session would teach the model to drop the format on the
-        next turn.
-        """
-        if isinstance(step, FinalAnswer):
-            return Message(
-                role="assistant",
-                content=(
-                    f"Thought: (final answer)\n"
-                    f"Action:\n"
-                    f"tool_name: final_answer\n"
-                    f"tool_input: {step.text}"
-                ),
-            )
-        thought, action = step
-        return Message(
-            role="assistant",
-            content=(
-                f"Thought: {thought.text}\n"
-                f"Action:\n"
-                f"tool_name: {action.tool_name}\n"
-                f"tool_input: {action.tool_input}"
-            ),
-        )
-
-    def _parse_simplified_response(self,
-                                   response_text: str) -> Union[FinalAnswer, Tuple[Thought, Action]]:
-        """Parse the simplified key-value response under the strict contract.
-
-        Expects 'Thought:', 'Action:', 'tool_name:', and 'tool_input:' lines,
-        or a JSON object with 'thought' and 'action' keys as a secondary
-        accepted shape. Any deviation raises PlannerParseError so the agent
-        loop can re-prompt the model rather than silently treating malformed
-        output as an answer.
-
-        Raises:
-            PlannerParseError: when neither the key-value format nor the
-                JSON shape is parsable, or when a parsed action is missing
-                its tool_name. The original response text is preserved on
-                the error's raw_output attribute.
-        """
-        # Non-greedy tool_input so it stops at end-of-line and does not
-        # consume hallucinated continuations.
-        pattern = r"Thought:(.*?)(?=Action:|$).*?Action:\s*tool_name:\s*(.*?)\s*tool_input:\s*([^\n]*)"
-        match = re.search(pattern, response_text, re.DOTALL | re.IGNORECASE)
-
-        if match:
-            thought_text, tool_name, tool_input = match.groups()
-        else:
-            # Secondary accepted shape: JSON object.
-            try:
-                from fairlib.utils.json_utils import safe_json_loads
-                response_data = safe_json_loads(response_text.strip())
-                thought_text = response_data.get("thought")
-                action_data = response_data.get("action") or {}
-                tool_name = action_data.get("tool_name")
-                tool_input = action_data.get("tool_input")
-                if not all([thought_text, action_data, tool_name, tool_input is not None]):
-                    raise PlannerParseError(
-                        "JSON response is missing required keys.",
-                        raw_output=response_text,
-                    )
-            except (json.JSONDecodeError, KeyError, ValueError, AttributeError) as e:
-                logger.warning(
-                    "SimpleReActPlanner: response did not match KV or JSON shape."
-                )
-                raise PlannerParseError(
-                    "SimpleReActPlanner: LLM response did not match the "
-                    "required key-value format and was not parsable as "
-                    "JSON. The planner contract requires 'Thought:', "
-                    "'Action:', 'tool_name:', and 'tool_input:' lines, or "
-                    "a JSON object with 'thought' and 'action' keys.",
-                    raw_output=response_text,
-                ) from e
-
-        thought_text = thought_text.strip()
-        tool_name = tool_name.strip()
-        tool_input = tool_input.strip()
-
-        if not tool_name:
-            raise PlannerParseError(
-                "SimpleReActPlanner: parsed action block was missing a "
-                "tool_name. Every Action must specify a non-empty "
-                "'tool_name'.",
-                raw_output=response_text,
-            )
-
-        thought = Thought(text=thought_text)
-
-        if tool_name.lower() == "final_answer":
-            return FinalAnswer(text=tool_input)
-        return thought, Action(tool_name=tool_name, tool_input=tool_input)

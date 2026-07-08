@@ -1,6 +1,7 @@
 # tests/modules/agent/test_multi_agent_runner.py
 import pytest
 import fairlib.modules.agent.multi_agent_runner as mr_mod
+import fairlib.modules.planning.manager_planner as mp_mod
 
 class _Msg:
     def __init__(self, role: str, content: str, name: str | None = None):
@@ -72,25 +73,28 @@ class _Agent:
     def __init__(self, planner=None):
         self.planner = planner
         self.memory = _Memory()
+        # The manager's worker catalog renders this on every real build.
+        self.role_description = "A stub worker for tests."
 
     async def arun(self, task):
         return f"completed: {task}"
 
 
 def _patch_core_types(monkeypatch):
+    # The runner's dispatch loop and the planner's parser live in different
+    # modules since ManagerPlanner moved to
+    # fairlib.modules.planning.manager_planner; patch each module's view.
     monkeypatch.setattr(mr_mod, "Message", _Msg, raising=True)
-    monkeypatch.setattr(mr_mod, "Thought", _Thought, raising=True)
-    monkeypatch.setattr(mr_mod, "Action", _Action, raising=True)
     monkeypatch.setattr(mr_mod, "FinalAnswer", _Final, raising=True)
-
-def _patch_prompt_builder(monkeypatch):
-    monkeypatch.setattr(mr_mod, "_create_default_manager_prompt_builder", lambda: _FakePromptBuilder(), raising=True)
-
+    monkeypatch.setattr(mp_mod, "Message", _Msg, raising=True)
+    monkeypatch.setattr(mp_mod, "Thought", _Thought, raising=True)
+    monkeypatch.setattr(mp_mod, "Action", _Action, raising=True)
+    monkeypatch.setattr(mp_mod, "FinalAnswer", _Final, raising=True)
 
 def test_parse_json_delegate_and_final_answer(monkeypatch):
     _patch_core_types(monkeypatch)
 
-    mp = mr_mod.ManagerPlanner(llm=None, workers={}, prompt_builder=_FakePromptBuilder())
+    mp = mp_mod.ManagerPlanner(llm=None, workers={}, prompt_builder=_FakePromptBuilder())
 
     text_delegate = (
         "Thought: let's delegate.\n"
@@ -120,7 +124,7 @@ def test_parse_json_malformed_raises_planner_parse_error(monkeypatch):
     a parsable delegation block; the runner's retry loop handles re-prompt.
     """
     _patch_core_types(monkeypatch)
-    mp = mr_mod.ManagerPlanner(llm=None, workers={}, prompt_builder=_FakePromptBuilder())
+    mp = mp_mod.ManagerPlanner(llm=None, workers={}, prompt_builder=_FakePromptBuilder())
 
     raw_conversational = "I can help you with that question about calculus."
     with pytest.raises(mr_mod.PlannerParseError) as ei:
@@ -133,17 +137,28 @@ def test_parse_json_malformed_raises_planner_parse_error(monkeypatch):
     assert ei2.value.raw_output == raw_truncated
 
 
+def test_parse_json_degenerate_brace_flood_fails_fast(monkeypatch):
+    """A brace-heavy degenerate completion (local-model repetition collapse)
+    must be rejected in linear time. The old greedy DOTALL regex backtracked
+    quadratically here - a megabyte of '{' pinned the event loop for minutes;
+    on a regression this test hangs rather than passes."""
+    _patch_core_types(monkeypatch)
+    mp = mp_mod.ManagerPlanner(llm=None, workers={}, prompt_builder=_FakePromptBuilder())
+
+    with pytest.raises(mr_mod.PlannerParseError):
+        mp._parse_json_response("{" * 1_000_000)
+
+
 @pytest.mark.asyncio
 async def test_managerplanner_aplan_calls_llm_and_parses(monkeypatch):
     _patch_core_types(monkeypatch)
-    _patch_prompt_builder(monkeypatch)
 
     response = (
         "Thought: delegate step.\n"
         '{"tool_name":"delegate","tool_input":{"worker_name":"Analyst","task":"Compute 2+2"}}'
     )
     llm = _FakeLLM([response])
-    mp = mr_mod.ManagerPlanner(llm=llm, workers={"Analyst": _Agent()}, prompt_builder=None)
+    mp = mp_mod.ManagerPlanner(llm=llm, workers={"Analyst": _Agent()}, prompt_builder=None)
 
     history = [_Msg("system", "session start")]
     out = await mp.aplan(history, "What's 2+2?")
@@ -283,7 +298,7 @@ async def test_runner_max_steps_exhausted(monkeypatch):
 def test_parse_json_malformed_raises_on_thought_only(monkeypatch):
     """Thought: prose with no parsable JSON raises PlannerParseError."""
     _patch_core_types(monkeypatch)
-    mp = mr_mod.ManagerPlanner(llm=None, workers={}, prompt_builder=_FakePromptBuilder())
+    mp = mp_mod.ManagerPlanner(llm=None, workers={}, prompt_builder=_FakePromptBuilder())
 
     raw = "Thought: I need to think about the student's work on derivatives carefully."
     with pytest.raises(mr_mod.PlannerParseError) as ei:
@@ -299,7 +314,7 @@ def test_parse_json_malformed_raises_on_action_only(monkeypatch):
     not silently strip the broken JSON and surface the prose as an answer.
     """
     _patch_core_types(monkeypatch)
-    mp = mr_mod.ManagerPlanner(llm=None, workers={}, prompt_builder=_FakePromptBuilder())
+    mp = mp_mod.ManagerPlanner(llm=None, workers={}, prompt_builder=_FakePromptBuilder())
 
     raw = (
         "Thought: The student needs help with recursion.\n"
@@ -318,7 +333,7 @@ def test_parse_json_malformed_empty_after_strip(monkeypatch):
     violation rather than collapsing into a user-facing fallback.
     """
     _patch_core_types(monkeypatch)
-    mp = mr_mod.ManagerPlanner(llm=None, workers={}, prompt_builder=_FakePromptBuilder())
+    mp = mp_mod.ManagerPlanner(llm=None, workers={}, prompt_builder=_FakePromptBuilder())
 
     raw = 'Thought:\nAction: {"tool_name": "delegate"'
     with pytest.raises(mr_mod.PlannerParseError):

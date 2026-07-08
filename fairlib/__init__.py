@@ -144,9 +144,9 @@ _LAZY_LOAD_MAP = {
 
     # Planners
     "ReActPlanner": "fairlib.modules.planning.react_planner",
-    "SimpleReActPlanner": "fairlib.modules.planning.react_planner",
+    "SimpleReActPlanner": "fairlib.modules.planning.simple_react_planner",
     "MultiActionReActPlanner": "fairlib.modules.planning.multi_action_planner",
-    "ManagerPlanner": "fairlib.modules.agent.multi_agent_runner",
+    "ManagerPlanner": "fairlib.modules.planning.manager_planner",
 
     # Memory & RAG Components
     "WorkingMemory": "fairlib.modules.memory.base",
@@ -456,8 +456,9 @@ if TYPE_CHECKING:
     from fairlib.modules.agent.multi_agent_runner import HierarchicalAgentRunner
     
     # Planners
-    from fairlib.modules.agent.multi_agent_runner import ManagerPlanner
-    from fairlib.modules.planning.react_planner import ReActPlanner, SimpleReActPlanner
+    from fairlib.modules.planning.manager_planner import ManagerPlanner
+    from fairlib.modules.planning.react_planner import ReActPlanner
+    from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
     from fairlib.modules.planning.multi_action_planner import MultiActionReActPlanner
 
     # Memory & RAG Components

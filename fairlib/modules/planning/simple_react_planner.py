@@ -1,0 +1,227 @@
+# fairlib.modules.planning/simple_react_planner.py
+"""The simplified ReAct planner for smaller or local models.
+
+Same ReAct (Reason + Act) loop as ReActPlanner
+(fairlib.modules.planning.react_planner), but the output contract is a
+forgiving key-value format instead of strict JSON - the right choice for
+smaller open-source models that struggle to emit perfect JSON on every turn.
+
+fairlib ships no prompt content for this planner: applications supply role,
+examples, and workflow text through prompt_builder. Only the parser-coupled
+mandatory format rules live here,
+next to the parser that depends on them.
+"""
+import json
+import logging
+import re
+from typing import List, Optional, Tuple, Union
+
+from fairlib.core.errors import PlannerParseError
+from fairlib.core.interfaces.llm import AbstractChatModel
+from fairlib.core.interfaces.tools import AbstractToolRegistry
+from fairlib.core.json_utils import safe_json_loads
+from fairlib.core.message import (
+    FINAL_ANSWER_TOOL,
+    Action,
+    FinalAnswer,
+    Message,
+    Thought,
+)
+from fairlib.core.prompts import FormatInstruction, PromptBuilder, ToolInstruction
+from fairlib.modules.planning.base_text_planner import (
+    BaseTextPlanner,
+)
+
+logger = logging.getLogger(__name__)
+
+
+class SimpleReActPlanner(BaseTextPlanner):
+    """
+    A simplified ReAct planner for smaller models, using key-value format.
+
+    The class shell lives on BaseTextPlanner; this class supplies the
+    key-value prompt content, the parser, and the continuation prompt it
+    synthesizes when a mid-session turn arrives with empty user input.
+
+    Note: If you provide a custom prompt_builder, the mandatory key-value format
+    instructions will be automatically merged to ensure parser compatibility.
+    You can customize the role_definition and examples without breaking parsing
+    (after the first plan call, re-assign prompt_builder or call
+    invalidate_prompt_cache so the prepared-prompt cache picks the edit up).
+    """
+
+    # Same enforcement as ReActPlanner, via the base tool_registry setter.
+    _registry_required = True
+
+    def __init__(
+        self,
+        llm: AbstractChatModel,
+        tool_registry: AbstractToolRegistry,
+        prompt_builder: Optional[PromptBuilder] = None,
+    ):
+        super().__init__(llm, tool_registry, prompt_builder)
+
+    def _mandatory_instructions(self) -> List[FormatInstruction]:
+        """The format rules _parse_simplified_response depends on.
+
+        Parser-coupled, so they live here in code rather than in the prompt
+        file: editing them without editing the parser breaks every turn.
+        The base merges them ahead of any builder content on every build.
+        """
+        return [
+            FormatInstruction(
+                "# --- YOUR RESPONSE FORMAT (MANDATORY) ---\n"
+                "On every turn, you MUST provide your reasoning in a 'Thought' and your action in an 'Action' block.\n"
+                "Your response must use this exact key-value format:\n\n"
+                "Thought: [Your analysis and step-by-step reasoning for what to do next.]\n"
+                "Action:\n"
+                "tool_name: [The name of the ONE tool to use, or 'final_answer']\n"
+                "tool_input: [The input for that tool, or the complete final answer for the user.]\n\n"
+                "The Action block contains EXACTLY two lines - the 'tool_name:' line, "
+                "then the 'tool_input:' line - and nothing else. Never write the tool "
+                "name and its input together on one line, and never add extra lines "
+                "inside the Action block.\n\n"
+                "==> IMPORTANT: Your response MUST end immediately after the 'tool_input:' line."
+            )
+        ]
+
+    def _final_answer_instruction(self) -> Optional[ToolInstruction]:
+        return ToolInstruction(
+            FINAL_ANSWER_TOOL,
+            "Use this to provide the final answer when all steps are complete.",
+        )
+
+    def _resolve_user_input(self, history: List[Message], user_input: str) -> str:
+        if not user_input and history:
+            # This prompt defaults to finishing but allows for multi-step tasks.
+            # It explicitly asks the LLM to check the original request for remaining steps.
+            return (
+                "The last step was successful. Review the original user request in the history. "
+                "If all parts of the original request have been fully addressed by the observations, "
+                "your ONLY action is to use the 'final_answer' tool to summarize the final result. "
+                "If there are still remaining steps in the original request, perform the very next one."
+            )
+        return user_input
+
+    def _parse_response(
+        self, response_text: str
+    ) -> Union[FinalAnswer, Tuple[Thought, Action]]:
+        return self._parse_simplified_response(response_text)
+
+    def format_turn_for_memory(
+        self, step: Union[Tuple[Thought, Action], FinalAnswer]
+    ) -> Message:
+        """Serialize a plan step as the KV shape this planner's parser accepts.
+
+        Matches the Example prompts in the default builder so the stored
+        history reinforces the exact format the model is expected to emit.
+        The final_answer case uses the same scaffolding as intermediate
+        tool calls - otherwise a raw-prose assistant message at the end
+        of the session would teach the model to drop the format on the
+        next turn.
+        """
+        if isinstance(step, FinalAnswer):
+            return Message(
+                role="assistant",
+                content=(
+                    f"Thought: (final answer)\n"
+                    f"Action:\n"
+                    f"tool_name: {FINAL_ANSWER_TOOL}\n"
+                    f"tool_input: {step.text}"
+                ),
+            )
+        thought, action = step
+        return Message(
+            role="assistant",
+            content=(
+                f"Thought: {thought.text}\n"
+                f"Action:\n"
+                f"tool_name: {action.tool_name}\n"
+                f"tool_input: {action.tool_input}"
+            ),
+        )
+
+    def _parse_simplified_response(self,
+                                   response_text: str) -> Union[FinalAnswer, Tuple[Thought, Action]]:
+        """Parse the simplified key-value response under the strict contract.
+
+        Expects 'Thought:', 'Action:', 'tool_name:', and 'tool_input:' lines,
+        or a JSON object with 'thought' and 'action' keys as a secondary
+        accepted shape. Any deviation raises PlannerParseError so the agent
+        loop can re-prompt the model rather than silently treating malformed
+        output as an answer.
+
+        Raises:
+            PlannerParseError: when neither the key-value format nor the
+                JSON shape is parsable, or when a parsed action is missing
+                its tool_name. The response text rides on the error's
+                raw_output attribute (capped at PLANNER_RAW_OUTPUT_MAX by
+                the error type).
+        """
+        # Non-greedy tool_input so it stops at end-of-line and does not
+        # consume hallucinated continuations.
+        pattern = r"Thought:(.*?)(?=Action:|$).*?Action:\s*tool_name:\s*(.*?)\s*tool_input:\s*([^\n]*)"
+        try:
+            match = re.search(pattern, response_text, re.DOTALL | re.IGNORECASE)
+        except TypeError as exc:
+            # A non-string reached the parser directly (the base preamble
+            # guards the plan path, not direct callers). Typed, so the
+            # retry loop still routes it.
+            raise PlannerParseError(
+                "SimpleReActPlanner: the completion was not text.",
+                raw_output=repr(response_text),
+            ) from exc
+
+        if match:
+            thought_text, tool_name, tool_input = match.groups()
+        else:
+            # Secondary accepted shape: JSON object.
+            try:
+                response_data = safe_json_loads(response_text.strip())
+                thought_text = response_data.get("thought")
+                action_data = response_data.get("action") or {}
+                tool_name = action_data.get("tool_name")
+                tool_input = action_data.get("tool_input")
+                if not all([thought_text, action_data, tool_name, tool_input is not None]):
+                    raise PlannerParseError(
+                        "JSON response is missing required keys.",
+                        raw_output=response_text,
+                    )
+            except (json.JSONDecodeError, KeyError, ValueError, AttributeError) as e:
+                logger.warning(
+                    "SimpleReActPlanner: response did not match KV or JSON shape."
+                )
+                raise PlannerParseError(
+                    "SimpleReActPlanner: LLM response did not match the "
+                    "required key-value format and was not parsable as "
+                    "JSON. The planner contract requires 'Thought:', "
+                    "'Action:', 'tool_name:', and 'tool_input:' lines, or "
+                    "a JSON object with 'thought' and 'action' keys.",
+                    raw_output=response_text,
+                ) from e
+
+        # The KV regex always yields strings, but the JSON fallback may carry
+        # non-string values (a numeric thought, a structured tool_input).
+        # Mirror ReActPlanner: coerce names and thoughts to text, pass a
+        # structured tool_input through untouched - a bare .strip() here
+        # would escape as an untyped AttributeError past the retry loop.
+        thought_text = str(thought_text).strip()
+        tool_name = str(tool_name).strip()
+        if isinstance(tool_input, str):
+            tool_input = tool_input.strip()
+
+        if not tool_name:
+            raise PlannerParseError(
+                "SimpleReActPlanner: parsed action block was missing a "
+                "tool_name. Every Action must specify a non-empty "
+                "'tool_name'.",
+                raw_output=response_text,
+            )
+
+        thought = Thought(text=thought_text)
+
+        if self._is_final_answer_name(tool_name):
+            return FinalAnswer(
+                text=tool_input if isinstance(tool_input, str) else str(tool_input)
+            )
+        return thought, Action(tool_name=tool_name, tool_input=tool_input)

@@ -10,10 +10,10 @@ These tests verify:
 - Graceful disconnection
 """
 import pytest
-import asyncio
-from unittest.mock import MagicMock, AsyncMock, patch
+from unittest.mock import MagicMock, patch
 
 from fairlib import MCPServerConfig
+from fairlib.core.errors import MCPError
 
 
 class TestMCPServerConfig:
@@ -145,7 +145,7 @@ class TestMCPClientSSETransport:
     async def test_sse_connection_error_handling(self):
         """SSE connection should handle errors gracefully."""
         try:
-            from fairlib.modules.mcp.client.mcp_client import MCPClient, MCP_INSTALLED, SSE_AVAILABLE
+            from fairlib.modules.mcp.client.mcp_client import MCPClient, MCP_INSTALLED
             if not MCP_INSTALLED:
                 pytest.skip("MCP library not installed")
 
@@ -180,7 +180,7 @@ class TestMCPClientSSETransport:
             )
             client = MCPClient(config)
 
-            with pytest.raises((ConnectionError, ValueError)):
+            with pytest.raises(MCPError):
                 await client.connect()
 
         except ImportError:
@@ -206,7 +206,7 @@ class TestMCPClientStdioTransport:
             )
             client = MCPClient(config)
 
-            with pytest.raises((ConnectionError, ValueError)):
+            with pytest.raises(MCPError):
                 await client.connect()
 
         except ImportError:
@@ -265,7 +265,7 @@ class TestMCPToolAdapter:
                 }
             }
 
-            adapter = MCPToolAdapter(mock_client, tool_info, prefix="brave")
+            adapter = MCPToolAdapter(mock_client, tool_info, name_prefix="brave_")
 
             assert adapter.name == "brave_web_search"
             assert "Search the web" in adapter.description
@@ -287,7 +287,7 @@ class TestMCPToolRegistry:
                 pytest.skip("MCP library not installed")
 
             registry = MCPToolRegistry(tool_prefix="mcp")
-            assert registry._tool_prefix == "mcp"
+            assert registry._prefix == "mcp"
             assert len(registry.get_all_tools()) == 0
 
         except ImportError:

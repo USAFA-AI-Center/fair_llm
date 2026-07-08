@@ -1,6 +1,6 @@
-# fairlib/utils/config_manager.py
+# fairlib/modules/agent/factory.py
 """
-Unified configuration management.
+The agent factory: build agents from config files, and save them back.
 
 This module provides a clean API for saving and loading agent configurations.
 It shares a schema with fair_prompt_optimizer so optimized configs can be
@@ -22,22 +22,27 @@ import json
 import logging
 from pathlib import Path
 from datetime import datetime
-from typing import Dict, Any, TYPE_CHECKING
+from typing import Dict, Any
 
-if TYPE_CHECKING:
-    # Type-only, and the interface (core) not the concrete registry (modules):
-    # utils may import core but not modules, and the signature should advertise
-    # the contract anyway. The concrete ToolRegistry is imported function-locally
-    # at runtime inside _build_tool_registry.
-    from fairlib.core.interfaces.tools import AbstractToolRegistry
-
+from fairlib.core.base_agent import BaseAgent
 from fairlib.core.errors import ConfigurationError
-from fairlib import (
-    PromptBuilder,
-    BaseAgent,
-    AbstractChatModel,
-    HierarchicalAgentRunner
+from fairlib.core.interfaces.llm import AbstractChatModel
+from fairlib.core.interfaces.tools import AbstractToolRegistry
+from fairlib.core.prompts import PromptBuilder
+from fairlib.core.prompts.store import (
+    ROLE_DEFINITION_KEY,
+    apply_prompts,
+    extract_prompts,
 )
+from fairlib.modules.action.executor import ToolExecutor
+from fairlib.modules.action.tools.builtin_tools.safe_calculator import SafeCalculatorTool
+from fairlib.modules.action.tools.registry import ToolRegistry
+from fairlib.modules.agent.multi_agent_runner import HierarchicalAgentRunner
+from fairlib.modules.agent.simple_agent import SimpleAgent
+from fairlib.modules.memory.base import WorkingMemory
+from fairlib.modules.planning.manager_planner import ManagerPlanner
+from fairlib.modules.planning.react_planner import ReActPlanner
+from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
 
 logger = logging.getLogger(__name__)
 
@@ -45,114 +50,11 @@ def _get_tool_registry() -> Dict[str, type]:
     """
     Returns a mapping of tool class names to their classes.
     """
-    from fairlib.modules.action.tools.builtin_tools.safe_calculator import SafeCalculatorTool
     # from fairlib.modules.action.tools.builtin_tools.web_search import WebSearchTool
-    
     return {
         "SafeCalculatorTool": SafeCalculatorTool,
         # "WebSearchTool": WebSearchTool,
     }
-
-def extract_prompts(builder: 'PromptBuilder') -> Dict[str, Any]:
-    """
-    Extract prompts from a PromptBuilder into a serializable dict.
-
-    This is the canonical serialization of PromptBuilder state.
-    Maps exactly to the prompts section of config JSON.
-    """
-    # Handle role_definition - could be RoleDefinition object or string
-    role_def = builder.role_definition
-    if role_def is None:
-        role_definition_text = None
-    elif hasattr(role_def, 'text'):
-        role_definition_text = role_def.text
-    else:
-        # It's a plain string
-        role_definition_text = str(role_def)
-
-    # Handle tool_instructions - could be ToolInstruction objects or dicts
-    tool_instructions = []
-    for ti in builder.tool_instructions:
-        if hasattr(ti, 'name') and hasattr(ti, 'description'):
-            tool_instructions.append({"name": ti.name, "description": ti.description})
-        elif isinstance(ti, dict):
-            tool_instructions.append(ti)
-
-    # Handle worker_instructions
-    worker_instructions = []
-    for wi in builder.worker_instructions:
-        if hasattr(wi, 'name') and hasattr(wi, 'role_description'):
-            worker_instructions.append({"name": wi.name, "role_description": wi.role_description})
-        elif isinstance(wi, dict):
-            worker_instructions.append(wi)
-
-    # Handle format_instructions - could be FormatInstruction objects or strings
-    format_instructions = []
-    for fi in builder.format_instructions:
-        if hasattr(fi, 'text'):
-            format_instructions.append(fi.text)
-        else:
-            format_instructions.append(str(fi))
-
-    # Handle examples - could be Example objects or strings
-    examples = []
-    for ex in builder.examples:
-        if hasattr(ex, 'text'):
-            examples.append(ex.text)
-        else:
-            examples.append(str(ex))
-
-    return {
-        "role_definition": role_definition_text,
-        "tool_instructions": tool_instructions,
-        "worker_instructions": worker_instructions,
-        "format_instructions": format_instructions,
-        "examples": examples,
-    }
-
-
-def apply_prompts(prompts: Dict[str, Any], builder: 'PromptBuilder') -> 'PromptBuilder':
-    """
-    Apply prompts from a dict to a PromptBuilder.
-    
-    This is the canonical deserialization - restores saved prompts
-    back to a PromptBuilder instance.
-    """
-    from fairlib.core.prompts import (
-        RoleDefinition, ToolInstruction, WorkerInstruction,
-        FormatInstruction, Example
-    )
-    
-    # Role definition
-    if prompts.get("role_definition"):
-        builder.role_definition = RoleDefinition(prompts["role_definition"])
-    
-    # Tool instructions (clear and replace)
-    builder.tool_instructions.clear()
-    for ti in prompts.get("tool_instructions", []):
-        builder.tool_instructions.append(
-            ToolInstruction(ti["name"], ti["description"])
-        )
-    
-    # Worker instructions (clear and replace)
-    builder.worker_instructions.clear()
-    for wi in prompts.get("worker_instructions", []):
-        builder.worker_instructions.append(
-            WorkerInstruction(wi["name"], wi["role_description"])
-        )
-    
-    # Format instructions (clear and replace)
-    builder.format_instructions.clear()
-    for fi_text in prompts.get("format_instructions", []):
-        builder.format_instructions.append(FormatInstruction(fi_text))
-    
-    # Examples (clear and replace)
-    builder.examples.clear()
-    for ex_text in prompts.get("examples", []):
-        builder.examples.append(Example(ex_text))
-    
-    return builder
-
 
 def extract_config(agent: 'BaseAgent') -> Dict[str, Any]:
     """
@@ -209,7 +111,7 @@ def extract_config(agent: 'BaseAgent') -> Dict[str, Any]:
         "agent": agent_spec,
         "metadata": {
             "exported_at": datetime.now().isoformat(),
-            "source": "fairlib.utils.config_manager",
+            "source": "fairlib.modules.agent.factory",
         }
     }
     
@@ -247,26 +149,63 @@ def save_agent_config(agent: 'BaseAgent', path: str) -> Dict[str, Any]:
 def load_agent_config(path: str) -> Dict[str, Any]:
     """
     Load a configuration file and return the raw dictionary.
+
+    Raises:
+        ConfigurationError: when the file is not valid JSON. Config files
+            are hand-edited input, so a stray comma reports as a typed
+            failure naming the file - the same contract as the prompt
+            store's load_builder.
+        FileNotFoundError: when the file does not exist.
     """
     filepath = Path(path)
-    
+
     if not filepath.exists():
         raise FileNotFoundError(f"Config file not found: {filepath}")
-    
+
     with open(filepath, 'r') as f:
-        config = json.load(f)
-    
+        try:
+            config = json.load(f)
+        except json.JSONDecodeError as exc:
+            raise ConfigurationError(
+                f"Config file {filepath} is not valid JSON: {exc}"
+            ) from exc
+
     return config
 
 
-def _build_tool_registry(agent_spec: Dict[str, Any]) -> "AbstractToolRegistry":
+# Ceiling on config-supplied step counts. Every step is an LLM call, so an
+# oversized value in a hand-edited config is a cost and availability hazard,
+# not a tuning choice.
+_MAX_STEPS_CEILING = 1000
+
+
+def _validated_steps(value: Any, key: str, default: int) -> int:
+    """A config-supplied step count as a bounded positive int.
+
+    Config files are hand-edited input: a quoted number or an absurd value
+    reports as a typed ConfigurationError at load time, not a raw TypeError
+    from range() deep inside the agent loop.
+    """
+    if value is None:
+        return default
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ConfigurationError(
+            f"'{key}' must be an integer; got {value!r}."
+        )
+    if not 1 <= value <= _MAX_STEPS_CEILING:
+        raise ConfigurationError(
+            f"'{key}' must be between 1 and {_MAX_STEPS_CEILING}; got {value}."
+        )
+    return value
+
+
+def _build_tool_registry(agent_spec: Dict[str, Any]) -> AbstractToolRegistry:
     """Build a ToolRegistry from an agent spec's tools list.
 
     Skips unknown tool names, and skips a name repeated in the list (a duplicated entry in the
     config) with a warning, so a sloppy config does not hard-fail construction. The registry still
     rejects a genuine duplicate registration; this dedups the config-level list before it gets there.
     """
-    from fairlib.modules.action.tools.registry import ToolRegistry
     tool_registry = ToolRegistry()
     tool_classes = _get_tool_registry()
     seen = set()
@@ -297,13 +236,6 @@ def load_agent(path: str, llm: 'AbstractChatModel') -> 'BaseAgent':
     Returns:
         A fully configured SimpleAgent
     """
-    from fairlib import (
-        ToolExecutor,
-        WorkingMemory,
-        SimpleAgent,
-        SimpleReActPlanner,
-    )
-    
     config = load_agent_config(path)
     
     # Get sections
@@ -325,13 +257,13 @@ def load_agent(path: str, llm: 'AbstractChatModel') -> 'BaseAgent':
         planner=planner,
         tool_executor=ToolExecutor(tool_registry),
         memory=WorkingMemory(),
-        max_steps=agent_spec.get("max_steps", 10),
+        max_steps=_validated_steps(agent_spec.get("max_steps"), "max_steps", 10),
         stateless=agent_spec.get("stateless", False),
     )
     
     # Set role description for worker identification
-    if prompts.get("role_definition"):
-        agent.role_description = prompts["role_definition"]
+    if prompts.get(ROLE_DEFINITION_KEY):
+        agent.role_description = prompts[ROLE_DEFINITION_KEY]
     
     return agent
 
@@ -353,6 +285,12 @@ def load_prompts_into_agent(path: str, agent: 'BaseAgent'):
     
     if hasattr(agent, 'planner') and hasattr(agent.planner, 'prompt_builder'):
         apply_prompts(prompts, agent.planner.prompt_builder)
+        # apply_prompts mutates the builder IN PLACE, which the planner's
+        # prepared-prompt cache cannot see; without this the hot-reloaded
+        # prompts would never reach the model on an agent that has already
+        # planned once.
+        if hasattr(agent.planner, 'invalidate_prompt_cache'):
+            agent.planner.invalidate_prompt_cache()
         logger.info(f"Loaded prompts into agent from {path}")
     else:
         raise ConfigurationError("Agent does not have a planner with prompt_builder")
@@ -373,7 +311,7 @@ def extract_multi_agent_config(runner: 'HierarchicalAgentRunner') -> Dict[str, A
         "max_delegation_steps": runner.max_steps,
         "metadata": {
             "exported_at": datetime.now().isoformat(),
-            "source": "fairlib.utils.config_manager",
+            "source": "fairlib.modules.agent.factory",
         }
     }
     return config
@@ -406,18 +344,6 @@ def load_multi_agent(path: str, llm: 'AbstractChatModel') -> 'HierarchicalAgentR
     Returns:
         A configured HierarchicalAgentRunner
     """
-    from fairlib.modules.agent.multi_agent_runner import (
-        HierarchicalAgentRunner,
-        ManagerPlanner,
-    )
-    from fairlib import (
-        ToolRegistry,
-        ToolExecutor,
-        WorkingMemory,
-        SimpleAgent,
-    )
-    from fairlib.core.prompts import PromptBuilder
-    
     config = load_agent_config(path)
     
     if config.get("type") != "multi_agent":
@@ -447,17 +373,21 @@ def load_multi_agent(path: str, llm: 'AbstractChatModel') -> 'HierarchicalAgentR
         planner=manager_planner,
         tool_executor=ToolExecutor(ToolRegistry()),  # Manager doesn't use tools
         memory=WorkingMemory(),
-        max_steps=config.get("max_delegation_steps", 15),
+        max_steps=_validated_steps(
+            config.get("max_delegation_steps"), "max_delegation_steps", 15
+        ),
     )
     
-    if manager_prompts.get("role_definition"):
-        manager.role_description = manager_prompts["role_definition"]
+    if manager_prompts.get(ROLE_DEFINITION_KEY):
+        manager.role_description = manager_prompts[ROLE_DEFINITION_KEY]
     
     # --- Build Runner ---
     runner = HierarchicalAgentRunner(
         manager_agent=manager,
         workers=workers,
-        max_steps=config.get("max_delegation_steps", 15),
+        max_steps=_validated_steps(
+            config.get("max_delegation_steps"), "max_delegation_steps", 15
+        ),
     )
     
     return runner
@@ -469,13 +399,6 @@ def load_agent_from_config_dict(config: Dict[str, Any], llm: 'AbstractChatModel'
     
     Internal helper for load_multi_agent.
     """
-    from fairlib import (
-        ToolExecutor,
-        WorkingMemory,
-        SimpleAgent,
-        SimpleReActPlanner,
-    )
-    
     prompts = config.get("prompts", {})
     agent_spec = config.get("agent", {})
     
@@ -485,7 +408,6 @@ def load_agent_from_config_dict(config: Dict[str, Any], llm: 'AbstractChatModel'
     # Build planner - respect the saved planner_type
     planner_type = agent_spec.get("planner_type", "SimpleReActPlanner")
     if planner_type == "ReActPlanner":
-        from fairlib import ReActPlanner
         planner = ReActPlanner(llm, tool_registry)
     else:
         planner = SimpleReActPlanner(llm, tool_registry)
@@ -497,11 +419,11 @@ def load_agent_from_config_dict(config: Dict[str, Any], llm: 'AbstractChatModel'
         planner=planner,
         tool_executor=ToolExecutor(tool_registry),
         memory=WorkingMemory(),
-        max_steps=agent_spec.get("max_steps", 10),
+        max_steps=_validated_steps(agent_spec.get("max_steps"), "max_steps", 10),
         stateless=agent_spec.get("stateless", False),
     )
     
-    if prompts.get("role_definition"):
-        agent.role_description = prompts["role_definition"]
+    if prompts.get(ROLE_DEFINITION_KEY):
+        agent.role_description = prompts[ROLE_DEFINITION_KEY]
     
     return agent

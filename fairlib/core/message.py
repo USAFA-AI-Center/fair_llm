@@ -38,6 +38,12 @@ Role = Literal["user", "assistant", "system", "tool"]
 # definition - a drifted copy silently hides observations from summarization.
 OBSERVATION_PREFIX = "Observation: "
 
+# The sentinel tool name a planner emits to declare the task complete. Every
+# planner's parser routes on this one name; prompt text may show it to the
+# model in examples, but code comparisons use this constant (case-insensitive,
+# via the planner base) so the sentinel cannot drift per planner.
+FINAL_ANSWER_TOOL = "final_answer"
+
 @dataclass
 class Message:
     """

@@ -8,11 +8,11 @@ serialization, without knowing the concrete planner subclass.
 
 import json
 
-import pytest
 
-from fairlib.core.message import Action, FinalAnswer, Message, Thought
-from fairlib.modules.agent.multi_agent_runner import ManagerPlanner
-from fairlib.modules.planning.react_planner import ReActPlanner, SimpleReActPlanner
+from fairlib.core.message import Action, FinalAnswer, Thought
+from fairlib.modules.planning.manager_planner import ManagerPlanner
+from fairlib.modules.planning.react_planner import ReActPlanner
+from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
 
 
 def _make_simple_planner() -> SimpleReActPlanner:

@@ -13,18 +13,18 @@ The FAIR framework is built on four core principles that guide its architecture 
 
 ## **Key Features**
 
-  * **🤖 Advanced Agent Patterns**: Built-in support for the powerful **ReAct (Reason+Act)** cognitive cycle. Two planner variants are provided: `ReActPlanner` (JSON-based, for powerful models like GPT-4 and Claude) and `SimpleReActPlanner` (key-value format, for smaller or local models that may struggle with strict JSON).
-  * **🤝 Multi-Agent Collaboration**: Orchestrate teams of specialized agents with a hierarchical manager-worker architecture. The `HierarchicalAgentRunner` and `ManagerPlanner` allow a lead agent to delegate sub-tasks to workers, enabling the system to tackle complex, multi-faceted problems.
-  * **🧠 Retrieval-Augmented Generation (RAG)**: Easily ground agents in your own documents and data. The framework includes all necessary components for a robust RAG pipeline, including document loaders, text splitters, embedders (`SentenceTransformerEmbedder`), and two queryable vector store backends (`FaissVectorStore` and `ChromaDBVectorStore`) made available to the agent through the `KnowledgeBaseQueryTool`. FAISS is the recommended default backend.
-  * **🔌 Pluggable Model Support**: The **Model Abstraction Layer (MAL)** features concrete adapters for **OpenAI**, **Anthropic**, **HuggingFace Transformers**, **Ollama** (local models), and **LoadBalancerAdapter** (distributed vLLM inference clusters), allowing for unparalleled flexibility in model selection and deployment topology.
-  * **🧩 Modular & Extensible by Design**: Every core component (LLM, Memory, Tools, Planner) is defined by an `Abstract` base class in the `core/interfaces/` directory. This interface-driven design makes the framework easy to extend and customize.
-  * **✍️ Prompt Engineering System**: A first-class prompt engineering system lives in `core/prompts/`, providing composable building blocks: `PromptBuilder`, `RoleDefinition`, `FormatInstruction`, `Example`, `ToolInstruction`, `WorkerInstruction`, and more. Specialized subclasses including `StrictFormatInstruction` (optimized for smaller models), `DelegationExample`, and `ManagerPromptBuilder` give fine-grained control over manager-agent prompting.
-  * **🔗 MCP (Model Context Protocol) Integration**: A full `modules/mcp/` package provides first-class support for MCP tool servers. Agents can combine local FAIR tools with tools from any MCP-compatible server (stdio or SSE transport) using `MCPToolRegistry`, `CompositeToolRegistry`, and `create_mcp_enhanced_registry`. Configure MCP connections via `MCPServerConfig` in `settings.yml`.
-  * **🛡️ Secure by Design**: The framework includes foundational components for security, such as the `BasicSecurityManager` for input validation and explicit warnings and placeholders for sandboxed tool execution to mitigate risks.
-  * **📊 Reliable Structured Output**: Comes with patterns and demos (see `demo_structured_output.py`) for compelling LLMs to return clean, Pydantic-validated JSON, which is essential for reliable data extraction and tool integration.
-  * **💾 Agent Configuration Persistence**: Save and reload complete agent configurations — including prompt definitions, tool setup, and model settings — via utilities in `fairlib.utils.config_manager`. Enables reproducible agent setups, team sharing, and prompt optimization workflows.
+  * **Advanced Agent Patterns**: Built-in support for the powerful **ReAct (Reason+Act)** cognitive cycle. Two planner variants are provided: `ReActPlanner` (JSON-based, for powerful models like GPT-4 and Claude) and `SimpleReActPlanner` (key-value format, for smaller or local models that may struggle with strict JSON).
+  * **Multi-Agent Collaboration**: Orchestrate teams of specialized agents with a hierarchical manager-worker architecture. The `HierarchicalAgentRunner` and `ManagerPlanner` allow a lead agent to delegate sub-tasks to workers, enabling the system to tackle complex, multi-faceted problems.
+  * **Retrieval-Augmented Generation (RAG)**: Easily ground agents in your own documents and data. The framework includes all necessary components for a robust RAG pipeline, including document loaders, text splitters, embedders (`SentenceTransformerEmbedder`), and two queryable vector store backends (`FaissVectorStore` and `ChromaDBVectorStore`) made available to the agent through the `KnowledgeBaseQueryTool`. FAISS is the recommended default backend.
+  * **Pluggable Model Support**: The **Model Abstraction Layer (MAL)** features concrete adapters for **OpenAI**, **Anthropic**, **HuggingFace Transformers**, **Ollama** (local models), and **LoadBalancerAdapter** (distributed vLLM inference clusters), allowing for unparalleled flexibility in model selection and deployment topology.
+  * **Modular & Extensible by Design**: Every core component (LLM, Memory, Tools, Planner) is defined by an `Abstract` base class in the `core/interfaces/` directory. This interface-driven design makes the framework easy to extend and customize.
+  * **Prompt Engineering System**: A first-class prompt engineering system lives in `core/prompts/`, providing composable building blocks: `PromptBuilder`, `RoleDefinition`, `FormatInstruction`, `Example`, `ToolInstruction`, `WorkerInstruction`, and more. Specialized subclasses including `StrictFormatInstruction` (optimized for smaller models), `DelegationExample`, and `ManagerPromptBuilder` give fine-grained control over manager-agent prompting.
+  * **MCP (Model Context Protocol) Integration**: A full `modules/mcp/` package provides first-class support for MCP tool servers. Agents can combine local FAIR tools with tools from any MCP-compatible server (stdio or SSE transport) using `MCPToolRegistry`, `CompositeToolRegistry`, and `create_mcp_enhanced_registry`. Configure MCP connections via `MCPServerConfig` in `settings.yml`.
+  * **Secure by Design**: The framework includes foundational components for security, such as the `BasicSecurityManager` for input validation and explicit warnings and placeholders for sandboxed tool execution to mitigate risks.
+  * **Reliable Structured Output**: Comes with patterns and demos (see `demo_structured_output.py`) for compelling LLMs to return clean, Pydantic-validated JSON, which is essential for reliable data extraction and tool integration.
+  * **Agent Configuration Persistence**: Save and reload complete agent configurations — including prompt definitions, tool setup, and model settings — via utilities in `fairlib.modules.agent.factory`. Enables reproducible agent setups, team sharing, and prompt optimization workflows.
 
-## **🚀 Getting Started: Your First Agent (5-Minute Quickstart)**
+## Getting Started: Your First Agent (5-Minute Quickstart)
 
 Follow these steps to get your first agent running.
 
@@ -100,16 +100,16 @@ async def main():
         tool_executor=executor,
         memory=memory
     )
-    print("✅ Agent created. Ask a math question or type 'exit'.")
+    print(" Agent created. Ask a math question or type 'exit'.")
 
     # 7. Run the agent in a loop
     while True:
         try:
-            user_input = input("\n👤 You: ")
+            user_input = input("\n You: ")
             if user_input.lower() == "exit":
                 break
             response = await agent.arun(user_input)
-            print(f"🤖 Agent: {response}")
+            print(f" Agent: {response}")
         except KeyboardInterrupt:
             break
 
@@ -123,7 +123,7 @@ Run the agent from your terminal:
 python main.py
 ```
 
-## **📚 Learn with Demos**
+## Learn with Demos
 
 The `demos/` directory contains executable scripts that are the best way to learn the framework's capabilities.
 
@@ -137,11 +137,11 @@ The `demos/` directory contains executable scripts that are the best way to lear
   * `demo_committee_of_agents_*.py`: Practical examples of the multi-agent architecture applied to autograding essays and code.
   * `demo_web_search_plot_agent.py`: An agent that combines web search and graphing tools to answer data-driven questions.
 
-## **📚 Learn with Our Developer's Guide**
+## Learn with Our Developer's Guide
 
 Our comprehensive developer's guide, **"A Guide to the FAIR Agentic Framework"**, is written for developers of all skill levels—from newcomers to experienced AI engineers. Whether you're building your first chatbot with a tool or architecting a complex network of distributed agents, this guide will give you the principles and practical techniques you need. The guide is available in the `docs/` directory.
 
-## **🏛️ Framework Architecture**
+## Framework Architecture
 
 The FAIR Agentic Framework is organized into a modular architecture. Below is an overview of the most critical components:
 
@@ -154,8 +154,8 @@ The FAIR Agentic Framework is organized into a modular architecture. Below is an
       * `config.py` / `config_schemas.py`: Pydantic-validated configuration loading, including `MCPServerConfig` and `MCPSettings` schemas.
   * `modules/`: Contains the concrete implementations of the interfaces.
       * `mal/`: The **Model Abstraction Layer**, with adapters for `OpenAIAdapter`, `AnthropicAdapter`, `OllamaAdapter`, `HuggingFaceAdapter`, and `LoadBalancerAdapter` (distributed vLLM inference).
-      * `agent/`: Agent definitions (`SimpleAgent`) and multi-agent orchestrators (`HierarchicalAgentRunner`, `ManagerPlanner`).
-      * `planning/`: Reasoning engines — `ReActPlanner` (JSON-based, for powerful models) and `SimpleReActPlanner` (key-value format, for smaller/local models).
+      * `agent/`: Agent definitions (`SimpleAgent`), the multi-agent orchestrator (`HierarchicalAgentRunner`), and the agent factory (`factory` - build agents from config files, save them back).
+      * `planning/`: Reasoning engines — `ReActPlanner` (JSON-based, for powerful models), `SimpleReActPlanner` (key-value format, for smaller/local models), `MultiActionReActPlanner` (several tool calls per turn), and `ManagerPlanner` (delegation), all sharing `BaseTextPlanner`. Planners contribute only their mandatory format rules and the live tool/worker catalog to the prompt - all other content (role, examples) is supplied by your application.
       * `mcp/`: Full **Model Context Protocol** support — `MCPClient`, `MCPToolAdapter`, `MCPToolRegistry`, `MCPServer`, and `create_mcp_enhanced_registry`. Supports both `stdio` and `SSE` transports.
       * `action/`: The `ToolExecutor`, `ToolRegistry`, `CompositeToolRegistry` (merges multiple registries for hybrid local+MCP setups), and the tool library — built-in tools (`SafeCalculatorTool`, `WebSearcherTool`, `WeatherTool`, `GraphingTool`, `WebDataExtractor`) and domain tools (`KnowledgeBaseQueryTool`, `GradeEssayFromRubricTool`, `GradeCodeFromRubricTool`, `CodeExecutionTool`, `AdvancedCalculusTool`).
       * `memory/`: Short-term (`WorkingMemory`, `SummarizingMemory`) and long-term/RAG memory components (`FaissVectorStore` — import via `fairlib.modules.memory.vector_faiss`, `ChromaDBVectorStore`, `InMemoryVectorStore`, `SentenceTransformerEmbedder`, `SimpleRetriever`, `retriever_rerank`).
@@ -164,11 +164,11 @@ The FAIR Agentic Framework is organized into a modular architecture. Below is an
       * `learning/`: Model selection and learning utilities.
       * `security/`: Security components like the `BasicSecurityManager`.
   * `config/`: Centralized YAML configuration (`settings.yml`), including MCP server configuration.
-  * `utils/`: Utility code — `config_manager` (agent config save/load), `document_processor`, `autograder_utils`, `math_expression_parser`, `rag_prompts`, `chart_utils`, `WolframGPT`, and more.
+  * `utils/`: Utility code — `document_processor`, `autograder_utils`, `math_expression_parser`, `rag_prompts`, `chart_utils`, `WolframGPT`, and more.
   * `fairlib/__init__.py`: The central, user-facing API providing lazy-loaded access to all framework components.
   * `demos/`: A collection of scripts that serve as practical, executable examples of the framework's capabilities.
 
-## **📁 Folder Structure**
+## Folder Structure
 
 ```
 fair_llm/
@@ -211,6 +211,7 @@ fair_llm/
 │   │   │   │   └── registry.py
 │   │   │   └── executor.py
 │   │   ├── agent/
+│   │   │   ├── factory.py                 (save_agent_config, load_agent)
 │   │   │   ├── multi_agent_runner.py
 │   │   │   └── simple_agent.py
 │   │   ├── communication/
@@ -243,13 +244,16 @@ fair_llm/
 │   │   │   ├── echo_preprocessor.py
 │   │   │   └── text_parser.py
 │   │   ├── planning/
-│   │   │   └── react_planner.py           (ReActPlanner + SimpleReActPlanner)
+│   │   │   ├── base_text_planner.py         (shared planner shell + prompt cache)
+│   │   │   ├── manager_planner.py         (ManagerPlanner)
+│   │   │   ├── multi_action_planner.py    (MultiActionReActPlanner)
+│   │   │   ├── react_planner.py           (ReActPlanner)
+│   │   │   └── simple_react_planner.py    (SimpleReActPlanner)
 │   │   └── security/
 │   │       └── basic_security_manager.py
 │   ├── utils/
 │   │   ├── autograder_utils.py
 │   │   ├── chart_utils.py
-│   │   ├── config_manager.py              (save_agent_config, load_agent)
 │   │   ├── document_processor.py
 │   │   ├── math_expression_parser.py
 │   │   ├── nuextract.py
@@ -270,7 +274,7 @@ fair_llm/
 ├── requirements.txt
 └── uv.lock
 ```
-## 👥 Contributors
+## Contributors
 
 Developed by the USAFA AI Center team:
 - Ryan R (rrabinow@uccs.edu)
@@ -278,6 +282,6 @@ Developed by the USAFA AI Center team:
 - Eli G (elijah.g@ardentinc.com)
 - Chad M (Chad.Mello@afacademy.af.edu)
 
-## **🤝 Contributing**
+## Contributing
 
 Contributions are welcome! Please open an issue or submit a pull request with any enhancements, bug fixes, or new features.

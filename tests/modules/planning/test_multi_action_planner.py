@@ -128,11 +128,9 @@ def test_aplan_over_mock_llm_returns_batch():
 
 
 # Parser hardening (PR #109 review findings)
-
-def test_content_none_raises_planner_parse_error():
-    with pytest.raises(PlannerParseError):
-        _parser()._parse_response(None)
-
+# A None/non-string completion is rejected by the base parse preamble on the
+# plan path; that policy is covered for every planner in
+# tests/modules/planning/test_base_text_planner.py.
 
 def test_actions_exceeding_cap_raises_planner_parse_error():
     actions = ", ".join(
@@ -174,14 +172,12 @@ def test_batch_capability_is_declared_not_inferred():
     single-action planners keep the interface default so consumers can route
     on the declaration instead of isinstance-checking plan results."""
     from fairlib.core.interfaces.planner import AbstractPlanner
-    from fairlib.modules.agent.multi_agent_runner import ManagerPlanner
+    from fairlib.modules.planning.manager_planner import ManagerPlanner
     from fairlib.modules.planning.multi_action_planner import (
         MultiActionReActPlanner,
     )
-    from fairlib.modules.planning.react_planner import (
-        ReActPlanner,
-        SimpleReActPlanner,
-    )
+    from fairlib.modules.planning.react_planner import ReActPlanner
+    from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
 
     assert AbstractPlanner.emits_tool_call_batches is False
     assert MultiActionReActPlanner.emits_tool_call_batches is True
