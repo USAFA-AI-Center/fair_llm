@@ -45,7 +45,7 @@ Hooks a subclass provides:
                                registry plus the final_answer instruction;
                                ManagerPlanner overrides it to render its
                                worker catalog.
-    _effective_user_input      optional: transform the incoming user input
+    _resolve_user_input      optional: transform the incoming user input
                                before the build (SimpleReActPlanner
                                synthesizes a continuation prompt for an
                                empty input mid-session).
@@ -211,8 +211,8 @@ class BaseTextPlanner(AbstractPlanner):
             )
         )
 
-    def _effective_user_input(self, history: List[Message], user_input: str) -> str:
-        """Transform the incoming user input before the build. Default: as-is.
+    def _resolve_user_input(self, history: List[Message], user_input: str) -> str:
+        """Resolve the input the prompt is built with. Default: as-is.
 
         The hook for planners whose prompt needs a synthesized input in some
         turn shapes. Concretely: mid-session, SimpleAgent drives follow-up
@@ -355,8 +355,8 @@ class BaseTextPlanner(AbstractPlanner):
         self, history: List[Message], user_input: str
     ) -> List[Message]:
         """Build the LLM message list, always including the mandatory rules."""
-        effective_input = self._effective_user_input(history, user_input)
-        return self._prepared_builder().build_message_list(history, effective_input)
+        resolved_input = self._resolve_user_input(history, user_input)
+        return self._prepared_builder().build_message_list(history, resolved_input)
 
     def render_system_prompt(self) -> str:
         """The complete system prompt this planner sends the model, rendered.

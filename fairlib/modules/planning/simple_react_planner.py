@@ -92,7 +92,7 @@ class SimpleReActPlanner(BaseTextPlanner):
             "Use this to provide the final answer when all steps are complete.",
         )
 
-    def _effective_user_input(self, history: List[Message], user_input: str) -> str:
+    def _resolve_user_input(self, history: List[Message], user_input: str) -> str:
         if not user_input and history:
             # This prompt defaults to finishing but allows for multi-step tasks.
             # It explicitly asks the LLM to check the original request for remaining steps.
