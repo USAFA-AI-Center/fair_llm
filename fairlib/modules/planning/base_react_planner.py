@@ -369,6 +369,20 @@ class BaseReActPlanner(AbstractPlanner):
         effective_input = self._effective_user_input(history, user_input)
         return self._prepared_builder().build_message_list(history, effective_input)
 
+    def render_system_prompt(self) -> str:
+        """The complete system prompt this planner sends the model, rendered.
+
+        The transparency view of the code-vs-data prompt split: prompt files
+        hold only the freely editable content, so reading one does not show
+        the whole prompt - this does. It renders the prepared builder with
+        the mandatory format instructions merged and the tool or worker
+        catalog attached: everything the model sees except the conversation
+        (history and user input) appended at plan time. Read-only; uses the
+        same prepared-prompt cache as plan. The byte-pinned reference
+        renders live under tests/modules/planning/snapshots/.
+        """
+        return self._prepared_builder().build_system_prompt_string()
+
     # Plan entry points.
 
     def plan(self, history: List[Message], user_input: str) -> PlanStep:

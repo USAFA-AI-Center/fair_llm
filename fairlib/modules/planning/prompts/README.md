@@ -21,6 +21,11 @@ The keys map 1:1 to `PromptBuilder` fields:
 - `fairlib_version` - provenance stamp of the release that generated the file;
   ignored by the loader
 
+To see the COMPLETE prompt a planner sends - these files plus the mandatory
+format instructions plus the rendered tool or worker catalog - call
+`planner.render_system_prompt()`. The byte-pinned reference renders live
+under `tests/modules/planning/snapshots/`.
+
 ## What is deliberately NOT in these files
 
 Each planner's MANDATORY format instructions (the response-format contract its

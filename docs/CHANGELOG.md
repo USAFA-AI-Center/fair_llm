@@ -113,6 +113,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   twice (token bloat, no parse breakage). Migration: delete the mandatory-format entries
   from old configs' `format_instructions` before loading, or re-export the config from a
   running agent on this version.
+- `BaseReActPlanner.render_system_prompt()` (#110 review follow-up): one call renders the
+  complete system prompt a planner sends - prompt-file content, merged mandatory format
+  instructions, and the tool or worker catalog - the transparency companion to the
+  code-vs-data prompt split below.
 - Planner prompts are data (#110 review follow-up): every text planner's default prompt
   content (role definition, workflow instructions, worked examples) now ships as a JSON
   file under `fairlib/modules/planning/prompts/` in the prompt-store format, loaded by
