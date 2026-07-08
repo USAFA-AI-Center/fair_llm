@@ -9,6 +9,8 @@ the system-text observation shape the text planners' prompts teach.
 
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from fairlib.core.message import Message
 
 
@@ -59,6 +61,11 @@ def test_openai_unkeyed_tool_message_degrades_to_system():
 
 
 def _anthropic_adapter():
+    # The adapter guards its SDK import with try/except ImportError, so the
+    # Anthropic name (the patch target below) does not exist as a module
+    # attribute when the optional SDK is absent - as on CI. Skip these cases
+    # there, matching test_anthropic_adapter.py's module-level guard.
+    pytest.importorskip("anthropic", reason="anthropic SDK not installed")
     with patch("fairlib.modules.mal.anthropic_adapter.ANTHROPIC_INSTALLED", True), \
          patch("fairlib.modules.mal.anthropic_adapter.Anthropic") as sync_cls, \
          patch("fairlib.modules.mal.anthropic_adapter.AsyncAnthropic") as async_cls:
