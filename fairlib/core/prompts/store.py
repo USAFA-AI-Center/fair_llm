@@ -8,19 +8,18 @@ decodes JSON text into a fresh builder with typed errors naming the source;
 save_builder and load_builder are the file-level conveniences built on them.
 
 This is the serialization layer, not an authoring API - prompts are written
-in Python as PromptBuilder content. The same schema is the prompts section of
-the agent config JSON handled by fairlib.modules.agent.factory, and the format
-fair_prompt_optimizer reads and writes. The shipped planner defaults under
-fairlib/modules/planning/prompts/ are files in this format, so prompt content
-can move as data - exported, edited, optimized, loaded back - without
-touching Python.
+in Python as PromptBuilder content, and fairlib itself ships none. The same
+schema is the prompts section of the agent config JSON handled by
+fairlib.modules.agent.factory, and the format fair_prompt_optimizer reads and
+writes, so application prompt content can move as data - exported, edited,
+optimized, loaded back - without touching Python.
 
 Hand-edited files are the expected input, so every malformed shape reports as
 a typed ConfigurationError naming the problem - never a raw JSONDecodeError,
 KeyError, TypeError, or a silently corrupted builder.
 
-The module lives in core so the planners can load their shipped defaults
-through it: modules import core, never the reverse.
+The module lives in core: every layer that round-trips prompt content
+(planners, the agent factory) may import it, and core imports nothing back.
 """
 
 from __future__ import annotations

@@ -73,6 +73,8 @@ class _Agent:
     def __init__(self, planner=None):
         self.planner = planner
         self.memory = _Memory()
+        # The manager's worker catalog renders this on every real build.
+        self.role_description = "A stub worker for tests."
 
     async def arun(self, task):
         return f"completed: {task}"
@@ -88,14 +90,6 @@ def _patch_core_types(monkeypatch):
     monkeypatch.setattr(mp_mod, "Thought", _Thought, raising=True)
     monkeypatch.setattr(mp_mod, "Action", _Action, raising=True)
     monkeypatch.setattr(mp_mod, "FinalAnswer", _Final, raising=True)
-
-def _patch_prompt_builder(monkeypatch):
-    # Default prompt content is a shipped data file now; stub the loader the
-    # planner's _build_default_builder goes through.
-    monkeypatch.setattr(
-        mp_mod, "load_shipped_builder", lambda filename: _FakePromptBuilder(), raising=True
-    )
-
 
 def test_parse_json_delegate_and_final_answer(monkeypatch):
     _patch_core_types(monkeypatch)
@@ -158,7 +152,6 @@ def test_parse_json_degenerate_brace_flood_fails_fast(monkeypatch):
 @pytest.mark.asyncio
 async def test_managerplanner_aplan_calls_llm_and_parses(monkeypatch):
     _patch_core_types(monkeypatch)
-    _patch_prompt_builder(monkeypatch)
 
     response = (
         "Thought: delegate step.\n"

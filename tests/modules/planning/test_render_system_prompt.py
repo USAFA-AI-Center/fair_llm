@@ -1,9 +1,9 @@
 """render_system_prompt: the one-call transparency view of the full prompt.
 
-The prompt files hold only editable content; this method shows everything
-the model actually receives - file content, merged mandatory instructions,
-and the rendered catalog - so a reader never has to reassemble the prompt
-from code and data by hand.
+The builder holds only application content; this method shows everything
+the model actually receives - the app's content, the merged mandatory
+instructions, and the rendered catalog - so a reader never has to
+reassemble the prompt from code and content by hand.
 """
 
 from fairlib.core.interfaces.tools import (
@@ -33,16 +33,36 @@ class _Worker:
     role_description = "A worker that researches things."
 
 
-def test_render_contains_file_content_mandatory_rules_and_catalog():
+def test_render_contains_app_content_mandatory_rules_and_catalog():
+    from fairlib.core.prompts import PromptBuilder, RoleDefinition
+
+    registry = ToolRegistry()
+    registry.register_tool(_EchoTool())
+    builder = PromptBuilder()
+    builder.role_definition = RoleDefinition("An app-supplied test role.")
+    planner = ReActPlanner(llm=None, tool_registry=registry, prompt_builder=builder)
+
+    rendered = planner.render_system_prompt()
+
+    assert "An app-supplied test role." in rendered        # app content
+    assert "RESPONSE FORMAT (MANDATORY JSON)" in rendered  # code-side contract
+    assert "echo_tool" in rendered                         # rendered catalog
+
+
+def test_render_of_bare_planner_is_contract_and_catalog_only():
+    # fairlib ships no prompt content: a planner constructed without a
+    # builder renders ONLY its mandatory rules, the catalog, and the date
+    # context - no role, no examples, no workflow text.
     registry = ToolRegistry()
     registry.register_tool(_EchoTool())
     planner = ReActPlanner(llm=None, tool_registry=registry)
 
     rendered = planner.render_system_prompt()
 
-    assert "precise, reasoning agent" in rendered          # prompt-file content
-    assert "RESPONSE FORMAT (MANDATORY JSON)" in rendered  # code-side contract
-    assert "echo_tool" in rendered                         # rendered catalog
+    assert "RESPONSE FORMAT (MANDATORY JSON)" in rendered
+    assert "echo_tool" in rendered
+    assert "# --- Role and Goal ---" not in rendered
+    assert "# --- Example Workflows ---" not in rendered
 
 
 def test_render_matches_what_plan_sends():

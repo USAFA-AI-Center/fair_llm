@@ -1,9 +1,11 @@
 """Byte-exact prompt snapshots for the four text planners.
 
-The shared-base extraction (task 9.6) must not change a single byte of any
-planner's built prompt except the multi-action builder's deliberate pruning.
-These tests pin the full message list each planner builds for a fixed
-registry, history, and input against checked-in snapshot files.
+fairlib ships no prompt content, so what these snapshots pin IS the
+framework's entire contribution to the prompt: each planner's mandatory
+format instructions and the rendered tool or worker catalog (plus the
+user-builder merge path). These tests pin the full message list each
+planner builds for a fixed registry, history, and input against checked-in
+snapshot files.
 
 Regenerating a snapshot is a DELIBERATE act: run with the environment
 variable PLANNER_SNAPSHOT_WRITE=1 and commit the diff with an explanation.
@@ -160,9 +162,9 @@ def test_multi_action_planner_prompt_snapshot():
 
 
 def test_multi_action_prompt_states_batching_rule_once():
-    # Task 9.6 pruning invariants: the batching rule lives ONLY in the
-    # mandatory format instructions, the ceiling is advertised once, and the
-    # default builder carries exactly one (two-tool) example.
+    # The batching rule lives ONLY in the mandatory format instructions, the
+    # ceiling is advertised once, and fairlib contributes no examples - the
+    # prompt is contract and catalog, nothing else.
     from fairlib.modules.planning.multi_action_planner import (
         MultiActionReActPlanner,
     )
@@ -179,13 +181,8 @@ def test_multi_action_prompt_states_batching_rule_once():
         == 1
     ), "batching rule must be stated exactly once (in the mandatory rules)"
     assert system_prompt.count("Never issue more than 16") == 1
-    # The builder's renderer numbers example sections; exactly one remains.
-    assert "--- Example 1 ---" in system_prompt
-    assert "--- Example 2 ---" not in system_prompt, (
-        "the default builder keeps exactly one (two-tool) example"
-    )
-    assert '"tool_name": "get_weather"' in system_prompt, (
-        "the retained example must be the two-tool batch demonstration"
+    assert "--- Example" not in system_prompt, (
+        "fairlib ships no examples; any example in a bare prompt is a leak"
     )
 
 

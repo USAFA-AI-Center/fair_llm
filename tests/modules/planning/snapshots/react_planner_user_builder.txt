@@ -22,6 +22,7 @@ This JSON object MUST have exactly two top-level keys: 'thought' and 'action'.
 # --- JSON RULES ---
 - ALWAYS use double quotes for all keys and string values.
 - Do NOT include any text or markdown formatting (like ```json) outside of the main JSON object.
+- The FIRST character of your response is '{' and the LAST character is '}'. No introduction, no explanation, no 'Here is the JSON' - the JSON object is the entire response.
 # --- ABSOLUTE RULE ---
 Under NO circumstances should you ever respond with anything other than the JSON object described above. Your adherence to this format is non-negotiable.
 # --- CUSTOM HOUSE RULE ---

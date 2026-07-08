@@ -13,14 +13,19 @@ The hooks are the template-method seam for PLANNER AUTHORS: a subclass
 overrides them, and only the base calls them. Application code consuming a
 planner never touches an underscore hook - its surface is the constructor,
 prompt_builder, tool_registry, invalidate_prompt_cache, and plan/aplan.
-Default prompt CONTENT is data, not code: each planner's
-_build_default_builder loads its file from prompts/ via load_shipped_builder
-(see prompts/README.md); only parser-coupled mandatory rules live in code.
+
+fairlib ships NO prompt content. A planner contributes exactly two things to
+the prompt: its mandatory format instructions (the parser contract, in code,
+un-overridable) and the live tool or worker catalog (rendered from the
+registry). Everything else - role, workflow guidance, worked examples,
+worker descriptions - is application content, supplied through the
+prompt_builder constructor parameter or property. Capable models operate on
+the mandatory contract alone; small local models typically need the
+application to provide a role and one or two worked examples of the desired
+behavior (prompt content couples to MODELS, not to fairlib versions, which
+is why the framework does not author it).
 
 Hooks a subclass provides:
-    _build_default_builder     the planner's default PromptBuilder content
-                               (WITHOUT the mandatory instructions - the base
-                               merges those on every build).
     _mandatory_instructions    the format rules the parser depends on. An
                                instance method so a planner may parameterize
                                them (the multi-action planner states its
@@ -56,18 +61,16 @@ section stays fresh: PromptBuilder renders it at build_message_list time,
 which the base calls per plan.
 
 Stored-turn indent policy (documented once, here): the JSON turn serializers
-use json.dumps(indent=4) deliberately - stored turns mirror the
-pretty-printed few-shot examples so history keeps reinforcing the output
-format the parser expects. The whitespace token cost is the accepted price;
-changing it means changing the examples in the default builders with it.
+use json.dumps(indent=4) deliberately - stored turns render in the shape the
+parser expects, so history keeps reinforcing the response format (and stays
+consistent with the pretty-printed examples applications typically supply).
+The whitespace token cost is the accepted price.
 """
 
 import abc
 import asyncio
 import json
 import logging
-from importlib import resources
-from pathlib import PurePosixPath, PureWindowsPath
 from typing import List, Optional, Tuple, Union
 
 from fairlib.core.errors import ConfigurationError, PlannerParseError
@@ -83,48 +86,8 @@ from fairlib.core.message import (
     ToolCallBatch,
 )
 from fairlib.core.prompts import FormatInstruction, PromptBuilder, ToolInstruction
-from fairlib.core.prompts.store import parse_prompts_text
 
 logger = logging.getLogger(__name__)
-
-
-def load_shipped_builder(filename: str, package: str = __package__) -> PromptBuilder:
-    """Build a PromptBuilder from a prompt file shipped inside a package.
-
-    The default prompt content for every fairlib text planner lives as data
-    under fairlib/modules/planning/prompts/, one JSON file per planner in the
-    prompt-store format (fairlib.core.prompts.store), not as string literals
-    in Python. Each planner's _build_default_builder loads its file through
-    this function. A downstream planner subclass reuses the same pattern for
-    its own package by passing package=__package__ and shipping a prompts/
-    directory of its own. To customize a planner's prompts, construct a
-    PromptBuilder and pass it at construction - see prompts/README.md.
-
-    Raises:
-        ConfigurationError: when filename is not a bare filename (path
-            separators and traversal segments are rejected - joinpath would
-            happily resolve them outside the package), or when the file is
-            not valid JSON or its shape does not match the store format
-            (same contract as load_builder; a corrupted install reports as
-            a typed failure naming the file).
-        FileNotFoundError: when the package ships no such file.
-    """
-    if (
-        not filename
-        or filename in (".", "..")
-        or PurePosixPath(filename).name != filename
-        or PureWindowsPath(filename).name != filename
-    ):
-        raise ConfigurationError(
-            f"Shipped prompt filename {filename!r} must be a bare filename "
-            "inside the package's prompts/ directory; path separators and "
-            "traversal segments are not allowed."
-        )
-    text = (
-        resources.files(package).joinpath("prompts").joinpath(filename)
-        .read_text(encoding="utf-8")
-    )
-    return parse_prompts_text(text, f"shipped prompt file {filename!r}")
 
 PlanStep = Union[FinalAnswer, Tuple[Thought, Action], ToolCallBatch]
 
@@ -165,13 +128,12 @@ class BaseReActPlanner(AbstractPlanner):
         self._prepared_cache: Optional[_PreparedCache] = None
         self.tool_registry = tool_registry
         self._user_prompt_builder = prompt_builder
-        self._default_builder = self._build_default_builder()
+        # fairlib ships no prompt content: the default builder is EMPTY, and
+        # the prepared prompt is mandatory rules + catalog until the
+        # application supplies content through prompt_builder.
+        self._default_builder = PromptBuilder()
 
     # Hooks a subclass supplies.
-
-    @abc.abstractmethod
-    def _build_default_builder(self) -> PromptBuilder:
-        """The planner's default prompt content, WITHOUT mandatory rules."""
 
     @abc.abstractmethod
     def _mandatory_instructions(self) -> List[FormatInstruction]:
@@ -263,9 +225,8 @@ class BaseReActPlanner(AbstractPlanner):
 
         The read side of the customization surface. An implementor reads it
         to inspect the current content, passes it to save_builder to export
-        a prompt file as an editing scaffold (the prompts/README.md
-        workflow), or mutates it for programmatic tweaks such as appending
-        an Example at runtime.
+        a prompt file as an editing scaffold, or mutates it for programmatic
+        tweaks such as appending an Example at runtime.
 
         Mandatory format instructions are still merged at build time so the
         parser keeps working whatever the builder carries. After mutating a
@@ -393,8 +354,8 @@ class BaseReActPlanner(AbstractPlanner):
     def render_system_prompt(self) -> str:
         """The complete system prompt this planner sends the model, rendered.
 
-        The transparency view of the code-vs-data prompt split: prompt files
-        hold only the freely editable content, so reading one does not show
+        The transparency view of the content-vs-contract split: the builder
+        holds only the application's content, so reading it does not show
         the whole prompt - this does. It renders the prepared builder with
         the mandatory format instructions merged and the tool or worker
         catalog attached: everything the model sees except the conversation

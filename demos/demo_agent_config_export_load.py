@@ -22,8 +22,7 @@ reconstruction:
   edit the file, and hot-swap it back through the planner.prompt_builder
   setter. The same mechanism behind every load-new-prompts flow (optimized
   configs from fair_prompt_optimizer, A/B prompt variants, per-model
-  overlays), and the same file format the shipped planner defaults use
-  under fairlib/modules/planning/prompts/.
+  overlays).
 - Toolset swap: replace the whole registry through the planner.tool_registry
   setter, paired with a matching executor. The same move an application
   makes to gate toolsets per user or session phase, and the one an MCP
@@ -41,7 +40,7 @@ from fairlib import (
     ToolExecutor,
     WeatherTool,
     WorkingMemory,
-    SimpleReActPlanner,
+    ReActPlanner,
     SimpleAgent,
     RoleDefinition,
     FormatInstruction,
@@ -55,8 +54,7 @@ from fairlib.modules.agent.factory import (
     load_agent_config,
 )
 
-# The prompt store: PromptBuilder content as a JSON file (see
-# fairlib/modules/planning/prompts/README.md for the format).
+# The prompt store: PromptBuilder content as a JSON file.
 from fairlib.core.prompts import PromptBuilder, load_builder, save_builder
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
@@ -130,7 +128,7 @@ def build_calculator_agent(llm, prompt_builder: PromptBuilder) -> SimpleAgent:
     tool_registry = ToolRegistry()
     tool_registry.register_tool(SafeCalculatorTool())
 
-    planner = SimpleReActPlanner(llm, tool_registry, prompt_builder=prompt_builder)
+    planner = ReActPlanner(llm, tool_registry, prompt_builder=prompt_builder)
 
     agent = SimpleAgent(
         llm=llm,

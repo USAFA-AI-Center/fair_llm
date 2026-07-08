@@ -6,7 +6,6 @@ the problem, never a raw JSONDecodeError, KeyError, or AttributeError.
 """
 
 import json
-from importlib import resources
 
 import pytest
 
@@ -52,21 +51,24 @@ def test_save_and_load_builder_file_round_trip(tmp_path):
 
 
 def test_file_to_builder_to_file_round_trip(tmp_path):
-    # The other direction, starting AT the file: every shipped planner
-    # default, loaded into a builder and saved back out, reproduces the
+    # The other direction, starting AT the file: an externally authored
+    # prompt file, loaded into a builder and saved back out, reproduces the
     # file's content exactly. The fairlib_version stamp is provenance
     # metadata the loader ignores and extract does not emit, so it is the
     # one key excluded from the comparison.
-    prompts_dir = resources.files("fairlib.modules.planning").joinpath("prompts")
-    shipped = [entry for entry in prompts_dir.iterdir() if entry.name.endswith(".json")]
-    assert shipped, "no shipped planner prompt files found"
-    for entry in shipped:
-        text = entry.read_text(encoding="utf-8")
-        original = json.loads(text)
-        original.pop("fairlib_version", None)
-        out_path = tmp_path / entry.name
-        save_builder(parse_prompts_text(text, entry.name), out_path)
-        assert json.loads(out_path.read_text(encoding="utf-8")) == original, entry.name
+    text = json.dumps({
+        "fairlib_version": "9.9.9",
+        "role_definition": "An externally authored role.",
+        "tool_instructions": [{"name": "a_tool", "description": "Does a thing."}],
+        "worker_instructions": [{"name": "a_worker", "role_description": "Researches."}],
+        "format_instructions": ["Rule one.", "Rule two."],
+        "examples": ["user: hi\nassistant: hello"],
+    }, indent=2)
+    original = json.loads(text)
+    original.pop("fairlib_version")
+    out_path = tmp_path / "authored.json"
+    save_builder(parse_prompts_text(text, "authored.json"), out_path)
+    assert json.loads(out_path.read_text(encoding="utf-8")) == original
 
 
 def test_round_trip_renders_identical_prompt(tmp_path):
@@ -117,25 +119,6 @@ def test_apply_prompts_missing_worker_field_raises_typed():
     with pytest.raises(ConfigurationError) as excinfo:
         apply_prompts(prompts, PromptBuilder())
     assert "name" in str(excinfo.value)
-
-
-def test_load_shipped_builder_invalid_json_raises_typed(monkeypatch):
-    # The shipped-defaults path every planner hits at construction reports a
-    # corrupted prompt file as a typed ConfigurationError, mirroring
-    # load_builder's contract for user files.
-    import fairlib.modules.planning.base_react_planner as brp
-
-    class _BadFile:
-        def joinpath(self, *parts):
-            return self
-
-        def read_text(self, encoding="utf-8"):
-            return '{"role_definition": "x",}'
-
-    monkeypatch.setattr(brp.resources, "files", lambda pkg: _BadFile())
-    with pytest.raises(ConfigurationError) as excinfo:
-        brp.load_shipped_builder("react_planner.json")
-    assert "react_planner.json" in str(excinfo.value)
 
 
 def test_apply_prompts_null_sections_read_as_empty():

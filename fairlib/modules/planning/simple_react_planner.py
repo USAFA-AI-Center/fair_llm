@@ -6,8 +6,9 @@ Same ReAct (Reason + Act) loop as ReActPlanner
 forgiving key-value format instead of strict JSON - the right choice for
 smaller open-source models that struggle to emit perfect JSON on every turn.
 
-The default prompt content lives in prompts/simple_react_planner.json (see
-prompts/README.md); only the parser-coupled mandatory format rules live here,
+fairlib ships no prompt content for this planner: applications supply role,
+examples, and workflow text through prompt_builder. Only the parser-coupled
+mandatory format rules live here,
 next to the parser that depends on them.
 """
 import json
@@ -29,7 +30,6 @@ from fairlib.core.message import (
 from fairlib.core.prompts import FormatInstruction, PromptBuilder, ToolInstruction
 from fairlib.modules.planning.base_react_planner import (
     BaseReActPlanner,
-    load_shipped_builder,
 )
 
 logger = logging.getLogger(__name__)
@@ -61,8 +61,6 @@ class SimpleReActPlanner(BaseReActPlanner):
     ):
         super().__init__(llm, tool_registry, prompt_builder)
 
-    def _build_default_builder(self) -> PromptBuilder:
-        return load_shipped_builder("simple_react_planner.json")
 
     def _mandatory_instructions(self) -> List[FormatInstruction]:
         """The format rules _parse_simplified_response depends on.
@@ -80,6 +78,10 @@ class SimpleReActPlanner(BaseReActPlanner):
                 "Action:\n"
                 "tool_name: [The name of the ONE tool to use, or 'final_answer']\n"
                 "tool_input: [The input for that tool, or the complete final answer for the user.]\n\n"
+                "The Action block contains EXACTLY two lines - the 'tool_name:' line, "
+                "then the 'tool_input:' line - and nothing else. Never write the tool "
+                "name and its input together on one line, and never add extra lines "
+                "inside the Action block.\n\n"
                 "==> IMPORTANT: Your response MUST end immediately after the 'tool_input:' line."
             )
         ]

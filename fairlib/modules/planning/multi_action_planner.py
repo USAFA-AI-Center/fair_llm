@@ -21,8 +21,9 @@ provider's native tool_calls into actions at the MAL boundary is a separate,
 future capability; the contract here already accepts N actions regardless of
 where they originate.
 
-The default prompt content lives in prompts/multi_action_planner.json (see
-prompts/README.md); only the parser-coupled mandatory format rules live here,
+fairlib ships no prompt content for this planner: applications supply role,
+examples, and workflow text through prompt_builder. Only the parser-coupled
+mandatory format rules live here,
 next to the parser that depends on them.
 """
 import json
@@ -43,7 +44,6 @@ from fairlib.core.message import (
 )
 from fairlib.modules.planning.base_react_planner import (
     BaseReActPlanner,
-    load_shipped_builder,
 )
 from fairlib.core.json_utils import safe_json_loads
 from fairlib.core.prompts import FormatInstruction, PromptBuilder, ToolInstruction
@@ -89,8 +89,6 @@ class MultiActionReActPlanner(BaseReActPlanner):
         self._max_actions_per_turn = max(1, int(max_actions_per_turn))
         super().__init__(llm, tool_registry, prompt_builder)
 
-    def _build_default_builder(self) -> PromptBuilder:
-        return load_shipped_builder("multi_action_planner.json")
 
     def _mandatory_instructions(self) -> List[FormatInstruction]:
         """The format rules _parse_multi_action_response depends on.

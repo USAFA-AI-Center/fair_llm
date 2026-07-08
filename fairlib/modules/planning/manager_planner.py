@@ -7,8 +7,9 @@ It lives here with the other text planners (it IS one - same shell, same
 typed parse contract); HierarchicalAgentRunner, the orchestrator that drives
 it, stays in fairlib.modules.agent.multi_agent_runner.
 
-The default prompt content lives in prompts/manager_planner.json (see
-prompts/README.md); only the parser-coupled mandatory format rules live here,
+fairlib ships no prompt content for this planner: applications supply role,
+examples, and workflow text through prompt_builder. Only the parser-coupled
+mandatory format rules live here,
 next to the parser that depends on them.
 """
 
@@ -24,7 +25,6 @@ from fairlib.core.message import Action, FinalAnswer, Message, Thought
 from fairlib.core.prompts import FormatInstruction, PromptBuilder, ToolInstruction
 from fairlib.modules.planning.base_react_planner import (
     BaseReActPlanner,
-    load_shipped_builder,
 )
 from fairlib.core.json_utils import safe_json_loads
 
@@ -49,8 +49,6 @@ class ManagerPlanner(BaseReActPlanner):
         self.workers = workers
         super().__init__(llm, tool_registry=None, prompt_builder=prompt_builder)
 
-    def _build_default_builder(self) -> PromptBuilder:
-        return load_shipped_builder("manager_planner.json")
 
     def _mandatory_instructions(self) -> List[FormatInstruction]:
         """The format rules _parse_json_response depends on.
@@ -72,6 +70,9 @@ class ManagerPlanner(BaseReActPlanner):
                 "Action: {\"tool_name\": \"delegate\", \"tool_input\": {\"worker_name\": \"WorkerName\", \"task\": \"The task description\"}}\n\n"
                 "To provide a final answer:\n"
                 "Action: {\"tool_name\": \"final_answer\", \"tool_input\": \"Your complete answer here\"}\n\n"
+                "'delegate' and 'final_answer' are the ONLY two valid tool_name values. "
+                "You have no tools of your own and must never invent one; to get any "
+                "work done, delegate it to one of your workers by name.\n\n"
                 "==> CRITICAL: Your response MUST end immediately after your Action JSON. "
                 "Do NOT continue with more Thoughts or Actions. Do NOT simulate tool observations. "
                 "Output exactly ONE Thought and ONE Action, then STOP."

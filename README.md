@@ -155,7 +155,7 @@ The FAIR Agentic Framework is organized into a modular architecture. Below is an
   * `modules/`: Contains the concrete implementations of the interfaces.
       * `mal/`: The **Model Abstraction Layer**, with adapters for `OpenAIAdapter`, `AnthropicAdapter`, `OllamaAdapter`, `HuggingFaceAdapter`, and `LoadBalancerAdapter` (distributed vLLM inference).
       * `agent/`: Agent definitions (`SimpleAgent`), the multi-agent orchestrator (`HierarchicalAgentRunner`), and the agent factory (`factory` - build agents from config files, save them back).
-      * `planning/`: Reasoning engines — `ReActPlanner` (JSON-based, for powerful models), `SimpleReActPlanner` (key-value format, for smaller/local models), `MultiActionReActPlanner` (several tool calls per turn), and `ManagerPlanner` (delegation), all sharing `BaseReActPlanner`; default prompt content ships as data under `planning/prompts/`.
+      * `planning/`: Reasoning engines — `ReActPlanner` (JSON-based, for powerful models), `SimpleReActPlanner` (key-value format, for smaller/local models), `MultiActionReActPlanner` (several tool calls per turn), and `ManagerPlanner` (delegation), all sharing `BaseReActPlanner`. Planners contribute only their mandatory format rules and the live tool/worker catalog to the prompt - all other content (role, examples) is supplied by your application.
       * `mcp/`: Full **Model Context Protocol** support — `MCPClient`, `MCPToolAdapter`, `MCPToolRegistry`, `MCPServer`, and `create_mcp_enhanced_registry`. Supports both `stdio` and `SSE` transports.
       * `action/`: The `ToolExecutor`, `ToolRegistry`, `CompositeToolRegistry` (merges multiple registries for hybrid local+MCP setups), and the tool library — built-in tools (`SafeCalculatorTool`, `WebSearcherTool`, `WeatherTool`, `GraphingTool`, `WebDataExtractor`) and domain tools (`KnowledgeBaseQueryTool`, `GradeEssayFromRubricTool`, `GradeCodeFromRubricTool`, `CodeExecutionTool`, `AdvancedCalculusTool`).
       * `memory/`: Short-term (`WorkingMemory`, `SummarizingMemory`) and long-term/RAG memory components (`FaissVectorStore` — import via `fairlib.modules.memory.vector_faiss`, `ChromaDBVectorStore`, `InMemoryVectorStore`, `SentenceTransformerEmbedder`, `SimpleRetriever`, `retriever_rerank`).
@@ -247,7 +247,6 @@ fair_llm/
 │   │   │   ├── base_react_planner.py      (shared planner shell + prompt cache)
 │   │   │   ├── manager_planner.py         (ManagerPlanner)
 │   │   │   ├── multi_action_planner.py    (MultiActionReActPlanner)
-│   │   │   ├── prompts/                   (shipped default prompt files + README)
 │   │   │   ├── react_planner.py           (ReActPlanner)
 │   │   │   └── simple_react_planner.py    (SimpleReActPlanner)
 │   │   └── security/

@@ -114,18 +114,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   from old configs' `format_instructions` before loading, or re-export the config from a
   running agent on this version.
 - `BaseReActPlanner.render_system_prompt()` (#110 review follow-up): one call renders the
-  complete system prompt a planner sends - prompt-file content, merged mandatory format
+  complete system prompt a planner sends - application content, merged mandatory format
   instructions, and the tool or worker catalog - the transparency companion to the
-  code-vs-data prompt split below.
-- Planner prompts are data (#110 review follow-up): every text planner's default prompt
-  content (role definition, workflow instructions, worked examples) now ships as a JSON
-  file under `fairlib/modules/planning/prompts/` in the prompt-store format, loaded by
-  `_build_default_builder` via `load_shipped_builder`; snapshot tests pin the rendered
-  bytes unchanged. Only the parser-coupled MANDATORY format instructions remain in code,
-  as methods on each planner class next to the parser they serve. New
-  `fairlib.core.prompts.store` module owns the round-trip (`extract_prompts` /
-  `apply_prompts`, plus new file-level `load_builder` / `save_builder`);
-  `prompts/README.md` documents the format and the customize-by-copying workflow.
+  content-vs-contract split below.
+- **Breaking** (#110 review follow-up): fairlib ships NO planner prompt content. A
+  planner contributes exactly two things to its prompt: the parser-coupled MANDATORY
+  format instructions (methods on each planner class, next to the parser they serve,
+  un-overridable) and the live tool or worker catalog rendered from the registry. Role
+  definitions, workflow guidance, and worked examples are application content, supplied
+  via the prompt_builder constructor parameter or property; the default builder is
+  empty. Prompt content couples to MODELS, not fairlib versions, so the framework does
+  not author it (curated per-model prompt packs are planned as a separate post-v1.0.0
+  repository). Validated live: capable models (qwen2.5:14b) run every planner on the
+  mandatory contract alone; small local models (llama3:8b) need the application to
+  supply a role and a worked example, which restores them (SimpleReActPlanner verified
+  green). The mandatory blocks gained three clarifying constraints in the same change
+  (Simple: the Action block is exactly two lines; ReAct: the response's first and last
+  characters are the JSON braces; Manager: delegate and final_answer are the only valid
+  verbs). Migration: construct planners with prompt_builder=<your PromptBuilder> (or
+  load_builder(<your file>)); an agent relying on the old shipped defaults can recover
+  them by pinning the previous version's JSON content into its own prompt file. New
+  `fairlib.core.prompts.store` module owns the serialization round-trip
+  (`extract_prompts` / `apply_prompts`, plus file-level `load_builder` /
+  `save_builder`); snapshot tests byte-pin each planner's full framework contribution
+  (mandatory rules + catalog).
 - **Breaking** (#110 review follow-up): `extract_prompts` / `apply_prompts` moved from
   `fairlib.utils.config_manager` to `fairlib.core.prompts.store` (also exported from
   `fairlib.core.prompts`); the planners load prompt files and modules may import only

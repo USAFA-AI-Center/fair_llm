@@ -8,8 +8,9 @@ reliably adhere to complex formatting rules; smaller or local models are
 better served by SimpleReActPlanner (fairlib.modules.planning
 .simple_react_planner), which asks for a forgiving key-value format instead.
 
-The default prompt content lives in prompts/react_planner.json (see
-prompts/README.md); only the parser-coupled mandatory format rules live here,
+fairlib ships no prompt content for this planner: applications supply role,
+examples, and workflow text through prompt_builder. Only the parser-coupled
+mandatory format rules live here,
 next to the parser that depends on them.
 """
 import json
@@ -30,7 +31,6 @@ from fairlib.core.message import (
 from fairlib.core.prompts import FormatInstruction, PromptBuilder
 from fairlib.modules.planning.base_react_planner import (
     BaseReActPlanner,
-    load_shipped_builder,
 )
 
 logger = logging.getLogger(__name__)
@@ -65,8 +65,6 @@ class ReActPlanner(BaseReActPlanner):
     ):
         super().__init__(llm, tool_registry, prompt_builder)
 
-    def _build_default_builder(self) -> PromptBuilder:
-        return load_shipped_builder("react_planner.json")
 
     def _mandatory_instructions(self) -> List[FormatInstruction]:
         """The format rules _parse_json_response depends on.
@@ -90,7 +88,9 @@ class ReActPlanner(BaseReActPlanner):
             FormatInstruction(
                 "# --- JSON RULES ---\n"
                 "- ALWAYS use double quotes for all keys and string values.\n"
-                "- Do NOT include any text or markdown formatting (like ```json) outside of the main JSON object."
+                "- Do NOT include any text or markdown formatting (like ```json) outside of the main JSON object.\n"
+                "- The FIRST character of your response is '{' and the LAST character is '}'. "
+                "No introduction, no explanation, no 'Here is the JSON' - the JSON object is the entire response."
             ),
             FormatInstruction(
                 "# --- ABSOLUTE RULE ---\n"
