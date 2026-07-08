@@ -8,13 +8,32 @@ to JSON and load it back as a fully functional agent. This enables:
 - Preparing agents for prompt optimization with fair_prompt_optimizer
 - Version controlling agent configurations
 
-It ends with the live prompt swap: save the running planner's prompts to a
-prompt-store file, edit the file, and hot-swap it back through the
-planner.prompt_builder setter - no agent reconstruction, mid-session. This is
-the same mechanism behind every load-new-prompts flow (optimized configs from
-fair_prompt_optimizer, A/B prompt variants, per-model overlays), and the same
-file format the shipped planner defaults use under
-fairlib/modules/planning/prompts/.
+It opens with the two equivalent ways to create prompt content, proven
+identical at runtime:
+
+- Programmatically: construct a PromptBuilder in Python and set its fields.
+- From a file: load a prompt-store JSON file committed next to your
+  application (prompts/calculator_prompts.json here) with load_builder.
+
+Either way, the builder is handed to the planner at construction
+(SimpleReActPlanner(llm, registry, prompt_builder=...)) - the recommended
+shape for applications, with the file form preferred once prompts stop
+being throwaway: prompt text becomes data your team can read, diff, and
+optimize without touching Python.
+
+It ends with the two live-swap surfaces, both mid-session with no agent
+reconstruction:
+
+- Prompt swap: save the running planner's prompts to a prompt-store file,
+  edit the file, and hot-swap it back through the planner.prompt_builder
+  setter. The same mechanism behind every load-new-prompts flow (optimized
+  configs from fair_prompt_optimizer, A/B prompt variants, per-model
+  overlays), and the same file format the shipped planner defaults use
+  under fairlib/modules/planning/prompts/.
+- Toolset swap: replace the whole registry through the planner.tool_registry
+  setter, paired with a matching executor. The same move an application
+  makes to gate toolsets per user or session phase, and the one an MCP
+  re-discovery makes when it rebuilds the registry.
 """
 import asyncio
 import json
@@ -26,6 +45,7 @@ from fairlib import (
     ToolRegistry,
     SafeCalculatorTool,
     ToolExecutor,
+    WeatherTool,
     WorkingMemory,
     SimpleReActPlanner,
     SimpleAgent,
@@ -43,7 +63,7 @@ from fairlib.utils.config_manager import (
 
 # The prompt store: PromptBuilder content as a JSON file (see
 # fairlib/modules/planning/prompts/README.md for the format).
-from fairlib.core.prompts import load_builder, save_builder
+from fairlib.core.prompts import PromptBuilder, extract_prompts, load_builder, save_builder
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
@@ -51,29 +71,28 @@ logger = logging.getLogger(__name__)
 # --- Configuration ---
 MODEL_NAME = "dolphin3-qwen25-3b"
 OUTPUT_DIR = Path("outputs")
+# The file-form of the calculator prompts, committed next to the demo the
+# way an application commits its prompt files next to its code.
+PROMPTS_FILE = Path(__file__).parent / "prompts" / "calculator_prompts.json"
 
 
-def build_calculator_agent(llm) -> SimpleAgent:
+def build_calculator_prompts() -> PromptBuilder:
+    """Create the calculator prompt content programmatically.
+
+    Path one of two: a fresh PromptBuilder with every field set in Python.
+    PROMPTS_FILE is the identical content in its file form (generated from
+    this builder with save_builder); main() proves the two are equivalent.
     """
-    Build a calculator agent with complete prompt configuration.
-    """
-    print("\n" + "=" * 60)
-    print("BUILDING AGENT")
-    print("=" * 60)
-    
-    tool_registry = ToolRegistry()
-    tool_registry.register_tool(SafeCalculatorTool())
-    
-    planner = SimpleReActPlanner(llm, tool_registry)
-    
-    planner.prompt_builder.role_definition = RoleDefinition(
+    builder = PromptBuilder()
+
+    builder.role_definition = RoleDefinition(
         "You are a helpful calculator assistant. Your job is to solve "
         "mathematical problems accurately using the calculator tool. "
         "Always use the tool for calculations - never compute mentally. "
         "Provide clear, concise answers."
     )
-    
-    planner.prompt_builder.format_instructions.append(
+
+    builder.format_instructions.append(
         FormatInstruction(
             "When solving math problems:\n"
             "1. Identify the mathematical operation needed\n"
@@ -81,8 +100,8 @@ def build_calculator_agent(llm) -> SimpleAgent:
             "3. Report the exact numerical result"
         )
     )
-    
-    planner.prompt_builder.examples.append(
+
+    builder.examples.append(
         Example(
             "User: What is 15 plus 27?\n"
             "Thought: I need to add 15 and 27. I'll use the calculator.\n"
@@ -92,8 +111,8 @@ def build_calculator_agent(llm) -> SimpleAgent:
             "Action: {\"tool_name\": \"final_answer\", \"tool_input\": \"42\"}"
         )
     )
-    
-    planner.prompt_builder.examples.append(
+
+    builder.examples.append(
         Example(
             "User: Calculate 8 times 9\n"
             "Thought: I need to multiply 8 by 9.\n"
@@ -103,6 +122,26 @@ def build_calculator_agent(llm) -> SimpleAgent:
             "Action: {\"tool_name\": \"final_answer\", \"tool_input\": \"72\"}"
         )
     )
+
+    return builder
+
+
+def build_calculator_agent(llm, prompt_builder: PromptBuilder) -> SimpleAgent:
+    """
+    Build a calculator agent from prompt content created either way.
+
+    The builder is injected at planner construction - the recommended shape
+    for applications. The planner merges its mandatory format rules on top
+    at build time, so the parser contract holds whatever the builder says.
+    """
+    print("\n" + "=" * 60)
+    print("BUILDING AGENT")
+    print("=" * 60)
+
+    tool_registry = ToolRegistry()
+    tool_registry.register_tool(SafeCalculatorTool())
+
+    planner = SimpleReActPlanner(llm, tool_registry, prompt_builder=prompt_builder)
 
     agent = SimpleAgent(
         llm=llm,
@@ -152,7 +191,27 @@ async def main():
     
     llm = HuggingFaceAdapter(MODEL_NAME)
 
-    original_agent = build_calculator_agent(llm)
+    print("\n" + "=" * 60)
+    print("TWO WAYS TO CREATE PROMPT CONTENT")
+    print("=" * 60)
+
+    # Path 1: programmatically - a fresh PromptBuilder, fields set in Python.
+    builder_from_code = build_calculator_prompts()
+    print("\nPath 1: PromptBuilder constructed in Python.")
+
+    # Path 2: from a prompt-store file committed next to the application.
+    builder_from_file = load_builder(PROMPTS_FILE)
+    print(f"Path 2: load_builder({PROMPTS_FILE.name})")
+
+    # Same content either way - extract_prompts is the canonical
+    # serialization, so equality here is equality of everything the
+    # builder contributes to the prompt.
+    assert extract_prompts(builder_from_code) == extract_prompts(builder_from_file)
+    print("Equivalent: extract_prompts() matches field for field.")
+
+    # Build with the file-loaded builder: prompts stay data your team can
+    # read, diff, and optimize without touching Python.
+    original_agent = build_calculator_agent(llm, builder_from_file)
     await test_agent(original_agent, "Original Agent")
     
     print("\n" + "=" * 60)
@@ -188,6 +247,7 @@ async def main():
     print(f"Source: {config_dict['metadata']['source']}")
 
     await demonstrate_live_prompt_swap(loaded_agent)
+    await demonstrate_live_registry_swap(loaded_agent)
 
 
 async def demonstrate_live_prompt_swap(agent: SimpleAgent):
@@ -228,6 +288,45 @@ async def demonstrate_live_prompt_swap(agent: SimpleAgent):
     print("Swapped into the running agent via planner.prompt_builder = ...")
 
     await test_agent(agent, "After live prompt swap (terse persona)")
+
+
+async def demonstrate_live_registry_swap(agent: SimpleAgent):
+    """Swap the agent's whole toolset at runtime through tool_registry.
+
+    The planner.tool_registry SETTER is the surface for changing what the
+    agent can DO, mirroring the prompt_builder setter for what it SAYS:
+    assignment invalidates the prepared-prompt cache, so the very next plan
+    call renders the new tool catalog. An application uses this to gate
+    toolsets per user, per environment, or per session phase; an MCP
+    re-discovery makes the same move when it rebuilds the registry.
+
+    The catalog and dispatch must agree: the planner renders what the model
+    may call, the executor dispatches what actually runs. Swapping a
+    registry therefore pairs the planner assignment with an executor built
+    on the same registry object.
+    """
+    print("\n" + "=" * 60)
+    print("LIVE TOOLSET SWAP (tool_registry setter)")
+    print("=" * 60)
+
+    catalog_before = agent.planner.render_system_prompt()
+    print(f"\n'weather' in catalog before swap: {'weather' in catalog_before}")
+
+    registry_v2 = ToolRegistry()
+    registry_v2.register_tool(SafeCalculatorTool())
+    registry_v2.register_tool(WeatherTool())
+
+    agent.planner.tool_registry = registry_v2
+    agent.tool_executor = ToolExecutor(registry_v2)
+    print("Swapped in a calculator+weather registry via planner.tool_registry = ...")
+
+    catalog_after = agent.planner.render_system_prompt()
+    print(f"'weather' in catalog after swap:  {'weather' in catalog_after}")
+
+    agent.memory.clear()
+    response = await agent.arun("What is the weather in Denver?")
+    print("\nQuery: What is the weather in Denver?")
+    print(f"Response: {response}")
 
 
 if __name__ == "__main__":

@@ -32,7 +32,11 @@ if TYPE_CHECKING:
     from fairlib.core.interfaces.tools import AbstractToolRegistry
 
 from fairlib.core.errors import ConfigurationError
-from fairlib.core.prompts.store import apply_prompts, extract_prompts
+from fairlib.core.prompts.store import (
+    ROLE_DEFINITION_KEY,
+    apply_prompts,
+    extract_prompts,
+)
 from fairlib import (
     BaseAgent,
     AbstractChatModel,
@@ -241,8 +245,8 @@ def load_agent(path: str, llm: 'AbstractChatModel') -> 'BaseAgent':
     )
     
     # Set role description for worker identification
-    if prompts.get("role_definition"):
-        agent.role_description = prompts["role_definition"]
+    if prompts.get(ROLE_DEFINITION_KEY):
+        agent.role_description = prompts[ROLE_DEFINITION_KEY]
     
     return agent
 
@@ -365,8 +369,8 @@ def load_multi_agent(path: str, llm: 'AbstractChatModel') -> 'HierarchicalAgentR
         max_steps=config.get("max_delegation_steps", 15),
     )
     
-    if manager_prompts.get("role_definition"):
-        manager.role_description = manager_prompts["role_definition"]
+    if manager_prompts.get(ROLE_DEFINITION_KEY):
+        manager.role_description = manager_prompts[ROLE_DEFINITION_KEY]
     
     # --- Build Runner ---
     runner = HierarchicalAgentRunner(
@@ -416,7 +420,7 @@ def load_agent_from_config_dict(config: Dict[str, Any], llm: 'AbstractChatModel'
         stateless=agent_spec.get("stateless", False),
     )
     
-    if prompts.get("role_definition"):
-        agent.role_description = prompts["role_definition"]
+    if prompts.get(ROLE_DEFINITION_KEY):
+        agent.role_description = prompts[ROLE_DEFINITION_KEY]
     
     return agent

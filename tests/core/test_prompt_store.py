@@ -5,6 +5,9 @@ path: a user editing a prompt file by hand gets a ConfigurationError naming
 the problem, never a raw JSONDecodeError, KeyError, or AttributeError.
 """
 
+import json
+from importlib import resources
+
 import pytest
 
 from fairlib.core.errors import ConfigurationError
@@ -15,12 +18,21 @@ from fairlib.core.prompts import (
     load_builder,
     save_builder,
 )
-from fairlib.core.prompts.items import Example, FormatInstruction, RoleDefinition
+from fairlib.core.prompts.items import (
+    Example,
+    FormatInstruction,
+    RoleDefinition,
+    ToolInstruction,
+    WorkerInstruction,
+)
+from fairlib.core.prompts.store import parse_prompts_text
 
 
 def _sample_builder() -> PromptBuilder:
     builder = PromptBuilder()
     builder.role_definition = RoleDefinition("A test role.")
+    builder.tool_instructions.append(ToolInstruction("a_tool", "Does a thing."))
+    builder.worker_instructions.append(WorkerInstruction("a_worker", "Researches."))
     builder.format_instructions.append(FormatInstruction("Rule one."))
     builder.examples.append(Example("user: hi\nassistant: hello"))
     return builder
@@ -37,6 +49,40 @@ def test_save_and_load_builder_file_round_trip(tmp_path):
     saved = save_builder(_sample_builder(), path)
     loaded = load_builder(path)
     assert extract_prompts(loaded) == saved
+
+
+def test_file_to_builder_to_file_round_trip(tmp_path):
+    # The other direction, starting AT the file: every shipped planner
+    # default, loaded into a builder and saved back out, reproduces the
+    # file's content exactly. The fairlib_version stamp is provenance
+    # metadata the loader ignores and extract does not emit, so it is the
+    # one key excluded from the comparison.
+    prompts_dir = resources.files("fairlib.modules.planning").joinpath("prompts")
+    shipped = [entry for entry in prompts_dir.iterdir() if entry.name.endswith(".json")]
+    assert shipped, "no shipped planner prompt files found"
+    for entry in shipped:
+        text = entry.read_text(encoding="utf-8")
+        original = json.loads(text)
+        original.pop("fairlib_version", None)
+        out_path = tmp_path / entry.name
+        save_builder(parse_prompts_text(text, entry.name), out_path)
+        assert json.loads(out_path.read_text(encoding="utf-8")) == original, entry.name
+
+
+def test_round_trip_renders_identical_prompt(tmp_path):
+    # Field equality is necessary but the real contract is stronger: a
+    # round-tripped builder must RENDER the same system prompt. Everything
+    # before the date-context section (a fresh timestamp each render) must
+    # match byte for byte.
+    original = _sample_builder()
+    path = tmp_path / "prompts.json"
+    save_builder(original, path)
+    reloaded = load_builder(path)
+
+    marker = "# --- Current Date Information ---"
+    original_render = original.build_system_prompt_string().split(marker)[0]
+    reloaded_render = reloaded.build_system_prompt_string().split(marker)[0]
+    assert original_render == reloaded_render
 
 
 def test_unknown_keys_are_ignored():
@@ -127,6 +173,17 @@ def test_apply_prompts_failure_leaves_builder_untouched():
     with pytest.raises(ConfigurationError):
         apply_prompts(bad, builder)
     assert extract_prompts(builder) == before
+
+
+def test_apply_prompts_null_role_clears_existing_role():
+    # Replace semantics are path-independent: a file without a role must
+    # clear an existing role on in-place apply (the hot-reload path), not
+    # silently keep it - the fresh-builder load path already reads it as
+    # None, and the two must agree.
+    for prompts in ({}, {"role_definition": None}, {"role_definition": ""}):
+        builder = _sample_builder()
+        apply_prompts(prompts, builder)
+        assert builder.role_definition is None
 
 
 def test_extract_prompts_rejects_unserializable_entry():

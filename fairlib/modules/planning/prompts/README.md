@@ -55,6 +55,12 @@ from fairlib.core.prompts import load_builder
 planner.prompt_builder = load_builder("my_prompts.json")
 ```
 
+Or hand it to the planner at construction, the recommended shape for
+applications: `SimpleReActPlanner(llm, registry, prompt_builder=load_builder(
+"my_prompts.json"))`. `demos/demo_agent_config_export_load.py` opens with the
+two equivalent ways to create the content - programmatically in Python and
+from a committed file - and proves they load identically.
+
 Assigning through the property also invalidates the planner's prepared-prompt
 cache, so the change takes effect on the next plan call. To start from a
 running agent's current prompts instead, `save_builder(planner.prompt_builder,

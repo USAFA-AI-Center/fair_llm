@@ -16,9 +16,6 @@ file, editing the text, and loading it - no Python changes.
 Hand-edited files are the expected input, so every malformed shape reports as
 a typed ConfigurationError naming the problem - never a raw JSONDecodeError,
 KeyError, TypeError, or a silently corrupted builder.
-
-Lives in core: planners load their default prompts through this module, and
-modules may import only core.
 """
 
 from __future__ import annotations
@@ -36,6 +33,15 @@ from fairlib.core.prompts.items import (
     ToolInstruction,
     WorkerInstruction,
 )
+
+# The schema keys of the store format, one per PromptBuilder content field.
+# Named constants rather than scattered literals: config_manager reads the
+# same section out of agent config files by these names.
+ROLE_DEFINITION_KEY = "role_definition"
+TOOL_INSTRUCTIONS_KEY = "tool_instructions"
+WORKER_INSTRUCTIONS_KEY = "worker_instructions"
+FORMAT_INSTRUCTIONS_KEY = "format_instructions"
+EXAMPLES_KEY = "examples"
 
 
 def extract_prompts(builder: PromptBuilder) -> Dict[str, Any]:
@@ -59,8 +65,8 @@ def extract_prompts(builder: PromptBuilder) -> Dict[str, Any]:
             tool_instructions.append({"name": ti.name, "description": ti.description})
         else:
             raise ConfigurationError(
-                f"Cannot serialize tool_instructions entry {ti!r}: expected an "
-                "item with 'name' and 'description' attributes."
+                f"Cannot serialize {TOOL_INSTRUCTIONS_KEY} entry {ti!r}: expected "
+                "an item with 'name' and 'description' attributes."
             )
 
     worker_instructions = []
@@ -71,8 +77,8 @@ def extract_prompts(builder: PromptBuilder) -> Dict[str, Any]:
             )
         else:
             raise ConfigurationError(
-                f"Cannot serialize worker_instructions entry {wi!r}: expected an "
-                "item with 'name' and 'role_description' attributes."
+                f"Cannot serialize {WORKER_INSTRUCTIONS_KEY} entry {wi!r}: expected "
+                "an item with 'name' and 'role_description' attributes."
             )
 
     format_instructions = []
@@ -84,11 +90,11 @@ def extract_prompts(builder: PromptBuilder) -> Dict[str, Any]:
         examples.append(ex.text if hasattr(ex, "text") else str(ex))
 
     return {
-        "role_definition": role_definition_text,
-        "tool_instructions": tool_instructions,
-        "worker_instructions": worker_instructions,
-        "format_instructions": format_instructions,
-        "examples": examples,
+        ROLE_DEFINITION_KEY: role_definition_text,
+        TOOL_INSTRUCTIONS_KEY: tool_instructions,
+        WORKER_INSTRUCTIONS_KEY: worker_instructions,
+        FORMAT_INSTRUCTIONS_KEY: format_instructions,
+        EXAMPLES_KEY: examples,
     }
 
 
@@ -116,10 +122,13 @@ def _entry_str(value: Any, key: str) -> str:
 def apply_prompts(prompts: Dict[str, Any], builder: PromptBuilder) -> PromptBuilder:
     """Apply a prompt dict onto a PromptBuilder, replacing its content.
 
-    The canonical deserialization; the inverse of extract_prompts. List
-    fields are cleared and replaced; a missing or null key leaves that field
-    empty. Unknown keys (for example a version stamp) are ignored, so a
-    prompt file may carry provenance metadata alongside the content.
+    The canonical deserialization; the inverse of extract_prompts. Every
+    field is replaced: lists are cleared and refilled, and role_definition
+    is set to None when the key is missing, null, or an empty string - the
+    same file produces the same builder whether it lands on a fresh builder
+    (load_builder) or a live one (load_prompts_into_agent hot-reload).
+    Unknown keys (for example a version stamp) are ignored, so a prompt
+    file may carry provenance metadata alongside the content.
 
     Validation is two-phase: the whole dict is validated and every typed
     item constructed BEFORE the builder is touched, so a malformed input
@@ -143,45 +152,45 @@ def apply_prompts(prompts: Dict[str, Any], builder: PromptBuilder) -> PromptBuil
         )
 
     role: Union[RoleDefinition, None] = None
-    role_raw = prompts.get("role_definition")
+    role_raw = prompts.get(ROLE_DEFINITION_KEY)
     if role_raw is not None:
         if not isinstance(role_raw, str):
             raise ConfigurationError(
-                f"'role_definition' must be a string; got {type(role_raw).__name__}."
+                f"'{ROLE_DEFINITION_KEY}' must be a string; "
+                f"got {type(role_raw).__name__}."
             )
         if role_raw:
             role = RoleDefinition(role_raw)
 
     tool_items = []
-    for ti in _section_list(prompts, "tool_instructions"):
+    for ti in _section_list(prompts, TOOL_INSTRUCTIONS_KEY):
         if not isinstance(ti, dict) or "name" not in ti or "description" not in ti:
             raise ConfigurationError(
-                "Each tool_instructions entry must be an object with 'name' "
-                f"and 'description'; got {ti!r}."
+                f"Each {TOOL_INSTRUCTIONS_KEY} entry must be an object with "
+                f"'name' and 'description'; got {ti!r}."
             )
         tool_items.append(ToolInstruction(ti["name"], ti["description"]))
 
     worker_items = []
-    for wi in _section_list(prompts, "worker_instructions"):
+    for wi in _section_list(prompts, WORKER_INSTRUCTIONS_KEY):
         if not isinstance(wi, dict) or "name" not in wi or "role_description" not in wi:
             raise ConfigurationError(
-                "Each worker_instructions entry must be an object with 'name' "
-                f"and 'role_description'; got {wi!r}."
+                f"Each {WORKER_INSTRUCTIONS_KEY} entry must be an object with "
+                f"'name' and 'role_description'; got {wi!r}."
             )
         worker_items.append(WorkerInstruction(wi["name"], wi["role_description"]))
 
     format_items = [
-        FormatInstruction(_entry_str(fi, "format_instructions"))
-        for fi in _section_list(prompts, "format_instructions")
+        FormatInstruction(_entry_str(fi, FORMAT_INSTRUCTIONS_KEY))
+        for fi in _section_list(prompts, FORMAT_INSTRUCTIONS_KEY)
     ]
     example_items = [
-        Example(_entry_str(ex, "examples"))
-        for ex in _section_list(prompts, "examples")
+        Example(_entry_str(ex, EXAMPLES_KEY))
+        for ex in _section_list(prompts, EXAMPLES_KEY)
     ]
 
     # Everything validated - now mutate.
-    if role is not None:
-        builder.role_definition = role
+    builder.role_definition = role
     builder.tool_instructions.clear()
     builder.tool_instructions.extend(tool_items)
     builder.worker_instructions.clear()

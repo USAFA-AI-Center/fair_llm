@@ -245,7 +245,13 @@ class BaseReActPlanner(AbstractPlanner):
 
     @property
     def prompt_builder(self) -> PromptBuilder:
-        """The prompt builder, for customization.
+        """The planner's prompt content: the source builder, for customization.
+
+        The read side of the customization surface. An implementor reads it
+        to inspect the current content, passes it to save_builder to export
+        a prompt file as an editing scaffold (the prompts/README.md
+        workflow), or mutates it for programmatic tweaks such as appending
+        an Example at runtime.
 
         Mandatory format instructions are still merged at build time so the
         parser keeps working whatever the builder carries. After mutating a
@@ -305,7 +311,8 @@ class BaseReActPlanner(AbstractPlanner):
         attributes changed on the same object. One carve-out: a
         ToolCatalogEntry pre-renders its text at construction, so editing
         one in place shows the old text even after invalidation - replace
-        the entry with a new one instead.
+        the entry with a new one instead. Why the cache exists at all, and
+        why reuse is safe, is documented on _prepared_builder.
         """
         self._prepared_cache = None
 
