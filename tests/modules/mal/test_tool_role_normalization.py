@@ -1,0 +1,119 @@
+"""Task 9.7 (#111): per-adapter normalization of role="tool" observations.
+
+Every adapter must accept a role="tool" Message without raising. A KEYED
+result (tool_call_id present) maps to the provider's native shape where one
+exists (OpenAI tool message, Anthropic tool_result block); an UNKEYED result,
+or any tool message on a text-only backend (Ollama, HuggingFace), degrades to
+the system-text observation shape the text planners' prompts teach.
+"""
+
+from unittest.mock import MagicMock, patch
+
+from fairlib.core.message import Message
+
+
+def _history_with_tool(keyed: bool):
+    return [
+        Message(role="system", content="You are a test agent."),
+        Message(role="user", content="q"),
+        Message(role="assistant", content="calling"),
+        Message(
+            role="tool",
+            content="result text",
+            tool_call_id="call_1" if keyed else None,
+        ),
+    ]
+
+
+# --- OpenAI ------------------------------------------------------------------
+
+
+def _openai_adapter():
+    with patch("fairlib.modules.mal.openai_adapter.OPENAI_INSTALLED", True), \
+         patch("fairlib.modules.mal.openai_adapter.OpenAI") as sync_cls, \
+         patch("fairlib.modules.mal.openai_adapter.AsyncOpenAI") as async_cls:
+        sync_cls.return_value = MagicMock()
+        async_cls.return_value = MagicMock()
+        from fairlib.modules.mal.openai_adapter import OpenAIAdapter
+
+        return OpenAIAdapter(api_key="test-key", model_name="gpt-4o")
+
+
+def test_openai_keyed_tool_message_passes_natively():
+    prepared = _openai_adapter()._prepare_messages(_history_with_tool(keyed=True))
+    tool_msg = prepared[-1]
+    assert tool_msg["role"] == "tool"
+    assert tool_msg["tool_call_id"] == "call_1"
+    assert tool_msg["content"] == "result text"
+
+
+def test_openai_unkeyed_tool_message_degrades_to_system():
+    prepared = _openai_adapter()._prepare_messages(_history_with_tool(keyed=False))
+    tool_msg = prepared[-1]
+    assert tool_msg["role"] == "system"
+    assert tool_msg["content"] == "result text"
+    assert "tool_call_id" not in tool_msg
+
+
+# --- Anthropic -----------------------------------------------------------------
+
+
+def _anthropic_adapter():
+    with patch("fairlib.modules.mal.anthropic_adapter.ANTHROPIC_INSTALLED", True), \
+         patch("fairlib.modules.mal.anthropic_adapter.Anthropic") as sync_cls, \
+         patch("fairlib.modules.mal.anthropic_adapter.AsyncAnthropic") as async_cls:
+        sync_cls.return_value = MagicMock()
+        async_cls.return_value = MagicMock()
+        from fairlib.modules.mal.anthropic_adapter import AnthropicAdapter
+
+        return AnthropicAdapter(api_key="test-key", model_name="claude-3-opus-20240229")
+
+
+def test_anthropic_keyed_tool_message_becomes_tool_result_block():
+    system_prompt, messages = _anthropic_adapter()._prepare_messages(
+        _history_with_tool(keyed=True)
+    )
+    tool_msg = messages[-1]
+    assert tool_msg["role"] == "user"
+    block = tool_msg["content"][0]
+    assert block["type"] == "tool_result"
+    assert block["tool_use_id"] == "call_1"
+    assert block["content"] == "result text"
+    assert "result text" not in system_prompt
+
+
+def test_anthropic_unkeyed_tool_message_hoists_into_system():
+    system_prompt, messages = _anthropic_adapter()._prepare_messages(
+        _history_with_tool(keyed=False)
+    )
+    assert "result text" in system_prompt
+    assert all(m["role"] in ("user", "assistant") for m in messages)
+
+
+# --- Ollama ----------------------------------------------------------------------
+
+
+def test_ollama_tool_message_degrades_to_system():
+    from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
+
+    adapter = OllamaAdapter(model_name="test-model")
+    payload = adapter._prepare_payload(_history_with_tool(keyed=True), stream=False)
+    roles = [m["role"] for m in payload["messages"]]
+    assert "tool" not in roles
+    assert payload["messages"][-1] == {"role": "system", "content": "result text"}
+
+
+# --- HuggingFace -------------------------------------------------------------------
+
+
+def test_huggingface_tool_message_degrades_to_system():
+    from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
+
+    # _prepare_messages does not touch self; call it unbound to avoid loading
+    # a model in a unit test.
+    prepared = HuggingFaceAdapter._prepare_messages(None, _history_with_tool(keyed=True))
+    tool_msg = prepared[-1]
+    assert tool_msg["role"] == "system"
+    assert tool_msg["content"] == "result text"
+    # tool_call_id may ride along as an extra key only when set; the role is
+    # what chat templates key on.

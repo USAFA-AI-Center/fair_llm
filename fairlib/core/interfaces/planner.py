@@ -1,7 +1,8 @@
 import abc
-from typing import List, Union, Tuple
+from typing import List, Optional, Tuple, Union
 from fairlib.core.message import (
     Message,
+    OBSERVATION_MARKER_KEY,
     OBSERVATION_PREFIX,
     Thought,
     Action,
@@ -122,7 +123,9 @@ class AbstractPlanner(abc.ABC):
         """
         ...
 
-    def format_observation_for_memory(self, tool_name: str, observation: str) -> Message:
+    def format_observation_for_memory(
+        self, tool_name: str, observation: str, call_id: Optional[str] = None
+    ) -> Message:
         """Render one tool result into the memory format this planner expects.
 
         The agent calls this once per tool call, in original call order, so the
@@ -131,19 +134,37 @@ class AbstractPlanner(abc.ABC):
         current stored shape without overriding anything.
 
         Contract:
-            - The returned Message has role="system".
-            - Its content must begin with the framework observation marker
-              "Observation: " (trailing space included) - memory sanitation
-              keys orphaned-observation pairing on that exact prefix, so a
-              planner that moves it breaks summarization of long sessions.
+            - The returned Message carries the OBSERVATION_MARKER_KEY entry in
+              its metadata. Memory sanitation and the summarization tail
+              walk-back recognize observations STRUCTURALLY by that marker, so
+              an override that drops it hides its observations from
+              summarization in long sessions.
+            - The default shape is a role="system" message whose content
+              begins with the framework observation marker "Observation: "
+              (trailing space included) - the shape every text planner's
+              prompt teaches. The legacy prefix also remains a recognized key
+              for histories stored before the metadata marker existed.
               Planner-specific tagging goes after the marker.
+            - A planner targeting a native tool-calling provider may instead
+              return a role="tool" message keyed by call_id (stored in
+              Message.tool_call_id) with the raw result as content, provided
+              the metadata marker is present. The MAL adapters normalize
+              role="tool" per provider; see each adapter's _prepare_messages.
 
         Args:
             tool_name: The tool that produced the result.
             observation: The result text, including any appended guidance such
                 as a schema hint on a validation failure.
+            call_id: The provider call id from the Action that produced this
+                result, when the planner supplied one. The default shape
+                stores it on Message.tool_call_id and changes nothing else.
 
         Returns:
-            A single system-role Message ready to add to memory.
+            A single observation Message ready to add to memory.
         """
-        return Message(role="system", content=f"{OBSERVATION_PREFIX}{observation}")
+        return Message(
+            role="system",
+            content=f"{OBSERVATION_PREFIX}{observation}",
+            tool_call_id=call_id,
+            metadata={OBSERVATION_MARKER_KEY: True},
+        )

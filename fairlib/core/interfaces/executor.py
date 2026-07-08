@@ -45,6 +45,10 @@ class ToolCallResult:
             sequential barrier (MUTATING, EXTERNAL); an unknown tool is
             scheduled conservatively as MUTATING.
         error: The typed ToolInvocationError when succeeded is False, else None.
+        call_id: The provider call id copied from the Action that produced
+            this result, when the planner supplied one. None for text
+            planners; a native tool-calling planner uses it to key the
+            observation back to the provider's tool_call_id.
     """
 
     tool_name: str
@@ -52,6 +56,7 @@ class ToolCallResult:
     succeeded: bool
     side_effect: SideEffect
     error: Optional[ToolInvocationError] = None
+    call_id: Optional[str] = None
 
 
 class AbstractToolExecutor(ABC):

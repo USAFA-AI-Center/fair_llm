@@ -454,7 +454,11 @@ class HuggingFaceAdapter(AbstractChatModel):
         """
         prepared = []
         for msg in messages:
-            msg_dict = {"role": msg.role, "content": msg.content or ""}
+            # Native tool-result normalization: most chat templates reject an
+            # unknown "tool" role, and local models here are prompted by text
+            # planners - degrade a tool observation to the system-text shape.
+            role = "system" if msg.role == "tool" else msg.role
+            msg_dict = {"role": role, "content": msg.content or ""}
             if msg.name:
                 msg_dict["name"] = msg.name
             if msg.tool_calls:

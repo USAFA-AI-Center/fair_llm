@@ -38,6 +38,15 @@ Role = Literal["user", "assistant", "system", "tool"]
 # definition - a drifted copy silently hides observations from summarization.
 OBSERVATION_PREFIX = "Observation: "
 
+# Metadata key stamped on every observation Message by the planners'
+# format_observation_for_memory. Memory sanitation and the summarization
+# tail walk-back recognize observations STRUCTURALLY by this marker, so an
+# observation stays recognizable whatever role it carries (role="system"
+# text observations and role="tool" keyed observations alike). The legacy
+# role=system + OBSERVATION_PREFIX shape is still recognized for histories
+# stored before the marker existed.
+OBSERVATION_MARKER_KEY = "fairlib.observation"
+
 # The sentinel tool name a planner emits to declare the task complete. Every
 # planner's parser routes on this one name; prompt text may show it to the
 # model in examples, but code comparisons use this constant (case-insensitive,
@@ -176,6 +185,11 @@ class Action:
     # The input to be passed to the tool. This can be a simple string or a
     # more complex object (like a dictionary), depending on what the tool expects.
     tool_input: Any
+
+    # Optional provider call id. A native tool-calling planner carries the
+    # provider's tool_call_id here so the observation can round-trip as an
+    # id-keyed tool_result. Text planners leave it None and nothing changes.
+    call_id: Optional[str] = None
 
 @dataclass
 class Observation:

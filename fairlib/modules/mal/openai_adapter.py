@@ -84,6 +84,16 @@ class OpenAIAdapter(AbstractChatModel):
         """
         prepared_messages = []
         for msg in messages:
+            # Native tool-result normalization: OpenAI accepts role="tool"
+            # only when tool_call_id pairs it to a prior assistant tool_calls
+            # entry. A keyed observation passes through natively below; an
+            # UNKEYED role="tool" message would be rejected by the API, so it
+            # degrades to the system-text observation shape instead.
+            if msg.role == "tool" and not msg.tool_call_id:
+                prepared_messages.append(
+                    {"role": "system", "content": msg.content or ""}
+                )
+                continue
             msg_dict = {"role": msg.role, "content": msg.content or ""}
             # Add optional fields only if they are present in the source message
             if msg.name:

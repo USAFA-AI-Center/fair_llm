@@ -9,6 +9,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Keyed tool_result observations (#111): an optional provider call id threads through the
+  turn - `Action.call_id` (new, default None), `ToolCallResult.call_id` (new, default
+  None), and `format_observation_for_memory(tool_name, observation, call_id=None)` - so a
+  native tool-calling planner can key observations to a provider's `tool_call_id` without
+  touching the agent loop. Every observation Message now carries the
+  `OBSERVATION_MARKER_KEY` metadata entry, and memory sanitation plus the summarization
+  tail walk-back recognize observations STRUCTURALLY by that marker (the legacy
+  role=system + "Observation: " prefix remains a recognized key for stored histories), so
+  a role="tool" observation is a first-class citizen of long-session summarization. The
+  MAL normalizes role="tool" per provider: OpenAI passes a keyed tool message natively
+  and degrades an unkeyed one to system text; Anthropic renders a keyed result as a
+  user-turn `tool_result` content block and hoists an unkeyed one into the system prompt;
+  Ollama and HuggingFace always degrade to the system-text shape their text-planner
+  prompts teach. Text planners that never set a call id are unaffected (prompt bytes
+  pinned by the existing snapshots). **Breaking** for planner AUTHORS only: overrides of
+  `format_observation_for_memory` must accept the new optional `call_id` parameter and
+  should stamp the metadata marker (see the interface contract); no application-facing
+  surface changes.
+
 - Shared planner base (#110): the four text planners (`ReActPlanner`, `SimpleReActPlanner`,
   `MultiActionReActPlanner`, `ManagerPlanner`) now subclass one `BaseTextPlanner`
   (`fairlib.modules.planning.base_text_planner`) owning the previously-copied class shell:

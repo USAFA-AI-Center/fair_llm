@@ -47,7 +47,7 @@ def mock_components():
     # method; give it the real default shape so observations land in memory
     # as genuine Messages.
     components["planner"].format_observation_for_memory = MagicMock(
-        side_effect=lambda tool_name, observation: Message(
+        side_effect=lambda tool_name, observation, call_id=None: Message(
             role="system", content=f"Observation: {observation}"
         )
     )
