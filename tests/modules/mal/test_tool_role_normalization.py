@@ -106,7 +106,7 @@ def test_ollama_tool_message_degrades_to_system():
 # --- HuggingFace -------------------------------------------------------------------
 
 
-def test_huggingface_tool_message_degrades_to_system():
+def test_huggingface_tool_message_degrades_to_system_without_stray_id():
     from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
 
     # _prepare_messages does not touch self; call it unbound to avoid loading
@@ -115,5 +115,64 @@ def test_huggingface_tool_message_degrades_to_system():
     tool_msg = prepared[-1]
     assert tool_msg["role"] == "system"
     assert tool_msg["content"] == "result text"
-    # tool_call_id may ride along as an extra key only when set; the role is
-    # what chat templates key on.
+    # The degraded system message must NOT carry tool_call_id - a stray key is
+    # exactly the strict-v5-chat-template leak this adapter documents against.
+    assert "tool_call_id" not in tool_msg
+
+
+def _multi_tool_history():
+    """One turn that issued three tool calls, three keyed results back."""
+    return [
+        Message(role="system", content="You are a test agent."),
+        Message(role="user", content="q"),
+        Message(role="assistant", content="calling three"),
+        Message(role="tool", content="r1", tool_call_id="call_1"),
+        Message(role="tool", content="r2", tool_call_id="call_2"),
+        Message(role="tool", content="r3", tool_call_id="call_3"),
+    ]
+
+
+def test_anthropic_coalesces_multi_tool_batch_into_one_user_turn():
+    # Anthropic requires all tool_result blocks for a turn in ONE user
+    # message; consecutive user turns violate role alternation and the API
+    # rejects them. A run of keyed tool observations must coalesce.
+    _system, messages = _anthropic_adapter()._prepare_messages(_multi_tool_history())
+    # The trailing three tool results collapse into a single user turn.
+    assert messages[-1]["role"] == "user"
+    blocks = messages[-1]["content"]
+    assert [b["tool_use_id"] for b in blocks] == ["call_1", "call_2", "call_3"]
+    assert [b["content"] for b in blocks] == ["r1", "r2", "r3"]
+    # No consecutive user turns.
+    roles = [m["role"] for m in messages]
+    assert not any(
+        roles[i] == roles[i + 1] == "user" for i in range(len(roles) - 1)
+    )
+
+
+def test_openai_does_not_emit_tool_call_id_on_non_tool_roles():
+    # A stray tool_call_id on a system/user/assistant message is out-of-schema
+    # for OpenAI; the adapter emits it only on role="tool".
+    history = [
+        Message(role="system", content="obs", tool_call_id="call_x"),
+        Message(role="user", content="q"),
+    ]
+    prepared = _openai_adapter()._prepare_messages(history)
+    assert all("tool_call_id" not in m for m in prepared)
+
+
+def test_load_balancer_normalizes_tool_role():
+    from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
+
+    # _messages_to_api_format does not touch self for message conversion; call
+    # it unbound to avoid constructing a live balancer.
+    keyed = LoadBalancerAdapter._messages_to_api_format(
+        None, _history_with_tool(keyed=True)
+    )
+    assert keyed[-1]["role"] == "tool"
+    assert keyed[-1]["tool_call_id"] == "call_1"
+
+    unkeyed = LoadBalancerAdapter._messages_to_api_format(
+        None, _history_with_tool(keyed=False)
+    )
+    assert unkeyed[-1]["role"] == "system"
+    assert "tool_call_id" not in unkeyed[-1]

@@ -607,3 +607,23 @@ def test_batch_call_ids_reach_the_observation_formatter(mock_components):
     observation_calls = [c for c in calls if c.args and c.args[0] in ("read_a", "read_b")]
     assert observation_calls[0].kwargs.get("call_id") == "call_A"
     assert observation_calls[1].kwargs.get("call_id") is None
+
+
+def test_single_action_call_id_reaches_the_observation_formatter(mock_components):
+    """Task 9.7: the single-action (non-batch) dispatch prong threads the
+    Action's call_id to format_observation_for_memory, same as the batch prong."""
+    agent = _build_agent(mock_components)
+    mock_components["planner"].aplan = AsyncMock(
+        side_effect=[
+            (Thought(text="one keyed tool"), Action("solo", "x", call_id="call_solo")),
+            FinalAnswer(text="done"),
+        ]
+    )
+    mock_components["tool_executor"].aexecute = AsyncMock(return_value="solo-obs")
+    mock_components["tool_executor"].aexecute_batch = AsyncMock()
+
+    assert asyncio.run(agent.arun("go")) == "done"
+
+    calls = mock_components["planner"].format_observation_for_memory.call_args_list
+    solo = [c for c in calls if c.args and c.args[0] == "solo"]
+    assert solo and solo[0].kwargs.get("call_id") == "call_solo"

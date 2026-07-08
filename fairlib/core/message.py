@@ -188,7 +188,9 @@ class Action:
 
     # Optional provider call id. A native tool-calling planner carries the
     # provider's tool_call_id here so the observation can round-trip as an
-    # id-keyed tool_result. Text planners leave it None and nothing changes.
+    # id-keyed tool_result. It must be copied from the provider's own
+    # structured tool-call identifier, never parsed or derived from free-text
+    # model or tool content. Text planners leave it None and nothing changes.
     call_id: Optional[str] = None
 
 @dataclass

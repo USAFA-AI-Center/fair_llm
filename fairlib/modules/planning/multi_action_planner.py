@@ -170,10 +170,11 @@ class MultiActionReActPlanner(BaseTextPlanner):
         the legacy key), so dropping either would silently hide these
         messages from summarization in long sessions.
         """
+        # role="system" text shape; tool_call_id belongs only on role="tool"
+        # (see the base contract), so it is not carried here.
         return Message(
             role="system",
             content=f"{OBSERVATION_PREFIX}[{tool_name}] {observation}",
-            tool_call_id=call_id,
             metadata={OBSERVATION_MARKER_KEY: True},
         )
 

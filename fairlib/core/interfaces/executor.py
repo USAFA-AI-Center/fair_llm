@@ -135,6 +135,7 @@ class AbstractToolExecutor(ABC):
                         observation=observation,
                         succeeded=True,
                         side_effect=SideEffect.MUTATING,
+                        call_id=call.call_id,
                     )
                 )
             except ToolInvocationError as exc:
@@ -145,6 +146,7 @@ class AbstractToolExecutor(ABC):
                         succeeded=False,
                         side_effect=SideEffect.MUTATING,
                         error=exc,
+                        call_id=call.call_id,
                     )
                 )
             except Exception as exc:
@@ -160,6 +162,7 @@ class AbstractToolExecutor(ABC):
                         succeeded=False,
                         side_effect=SideEffect.MUTATING,
                         error=wrapped,
+                        call_id=call.call_id,
                     )
                 )
         return results

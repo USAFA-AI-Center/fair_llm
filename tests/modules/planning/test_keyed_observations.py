@@ -91,20 +91,24 @@ def test_default_observation_shape_unchanged_and_marked():
     assert msg.metadata[OBSERVATION_MARKER_KEY] is True
 
 
-def test_default_observation_carries_call_id():
+def test_default_observation_ignores_call_id_on_system_shape():
+    # The default shape is role="system" text; tool_call_id is valid only on
+    # a role="tool" message, so the default does NOT carry it (a native
+    # planner override that emits role="tool" does). call_id is accepted for
+    # signature uniformity across planners.
     msg = _MinimalPlanner().format_observation_for_memory(
         "echo_tool", "42", call_id="call_abc"
     )
-    assert msg.role == "system"  # the default shape stays text-planner shaped
-    assert msg.tool_call_id == "call_abc"
+    assert msg.role == "system"
+    assert msg.tool_call_id is None
     assert msg.metadata[OBSERVATION_MARKER_KEY] is True
 
 
-def test_multi_action_override_keeps_tag_and_marker():
+def test_multi_action_override_keeps_tag_and_marker_no_id_leak():
     planner = MultiActionReActPlanner(llm=None, tool_registry=_registry())
     msg = planner.format_observation_for_memory("echo_tool", "42", call_id="c1")
     assert msg.content == f"{OBSERVATION_PREFIX}[echo_tool] 42"
-    assert msg.tool_call_id == "c1"
+    assert msg.tool_call_id is None  # role="system" shape carries no call id
     assert msg.metadata[OBSERVATION_MARKER_KEY] is True
 
 
@@ -183,3 +187,47 @@ def test_summarization_walk_back_covers_keyed_observations():
     # Without the walk-back the boundary would land inside the observation
     # run (index 3); it must retreat to the assistant head (index 2).
     assert memory._verbatim_tail_start() == 2
+
+
+def test_sanitize_mixed_legacy_and_keyed_history():
+    # A session that upgrades mid-stream carries both shapes: legacy
+    # role=system+prefix observations and new keyed role="tool" ones. Both
+    # must be recognized so a paired run survives and an orphan is dropped.
+    legacy = Message(role="system", content=f"{OBSERVATION_PREFIX}legacy result")
+    mixed = [
+        Message(role="user", content="q"),
+        Message(role="assistant", content="calling tools"),
+        legacy,
+        _keyed_observation("keyed result", "c1"),
+    ]
+    assert _sanitize_history(mixed) == mixed
+
+    orphan_mix = [
+        Message(role="user", content="q"),
+        legacy,
+        _keyed_observation("stray keyed", "c2"),
+        Message(role="assistant", content="reply"),
+    ]
+    cleaned = _sanitize_history(orphan_mix)
+    assert all(not _is_observation(m) for m in cleaned)
+    assert len(cleaned) == 2
+
+
+def test_abc_default_batch_threads_call_id():
+    # The AbstractToolExecutor default aexecute_batch must copy call_id, like
+    # the concrete ToolExecutor - a custom executor that inherits the default
+    # otherwise silently drops the round-trip id.
+    import asyncio
+
+    from fairlib.core.interfaces.executor import AbstractToolExecutor
+
+    class _MinimalExecutor(AbstractToolExecutor):
+        async def aexecute(self, tool_name, tool_input):
+            return f"{tool_name}:{tool_input}"
+
+    results = asyncio.run(
+        _MinimalExecutor().aexecute_batch(
+            [Action("t", "x", call_id="call_1"), Action("t", "y")]
+        )
+    )
+    assert [r.call_id for r in results] == ["call_1", None]

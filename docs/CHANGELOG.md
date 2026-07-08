@@ -21,8 +21,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   MAL normalizes role="tool" per provider: OpenAI passes a keyed tool message natively
   and degrades an unkeyed one to system text; Anthropic renders a keyed result as a
   user-turn `tool_result` content block and hoists an unkeyed one into the system prompt;
-  Ollama and HuggingFace always degrade to the system-text shape their text-planner
-  prompts teach. Text planners that never set a call id are unaffected (prompt bytes
+  Ollama, HuggingFace, and the OpenAI-compatible LoadBalancerAdapter always degrade an
+  unkeyed tool result to the system-text shape their text-planner prompts teach. A
+  turn's several keyed results coalesce into one Anthropic user turn (multiple
+  tool_result blocks), and tool_call_id is emitted to a provider ONLY on an outgoing
+  role="tool" message - never stamped on the default role="system" observation nor left
+  on a degraded one. Text planners that never set a call id are unaffected (prompt bytes
   pinned by the existing snapshots). **Breaking** for planner AUTHORS only: overrides of
   `format_observation_for_memory` must accept the new optional `call_id` parameter and
   should stamp the metadata marker (see the interface contract); no application-facing

@@ -103,9 +103,11 @@ class OpenAIAdapter(AbstractChatModel):
             if msg.tool_calls:
                 msg_dict["tool_calls"] = msg.tool_calls
             
-            if msg.tool_call_id:
+            # tool_call_id is valid only on a role="tool" message; never
+            # emit it onto system/user/assistant (OpenAI rejects that shape).
+            if msg.role == "tool" and msg.tool_call_id:
                 msg_dict["tool_call_id"] = msg.tool_call_id
-                
+
             prepared_messages.append(msg_dict)
         return prepared_messages
 

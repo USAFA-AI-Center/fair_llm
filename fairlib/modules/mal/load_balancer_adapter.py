@@ -272,12 +272,16 @@ class LoadBalancerAdapter(AbstractChatModel):
         """
         api_messages = []
         for msg in messages:
-            api_msg = {
-                "role": msg.role,
-                "content": msg.content
-            }
-            # Include tool_call_id if present (for tool responses)
-            if msg.tool_call_id:
+            # Native tool-result normalization, mirroring the OpenAI adapter:
+            # this fronts an OpenAI-compatible endpoint (often a local vLLM
+            # instruct model). A keyed role="tool" result passes through; an
+            # UNKEYED one degrades to the system-text observation shape, and
+            # tool_call_id is emitted only on a role="tool" message.
+            if msg.role == "tool" and not msg.tool_call_id:
+                api_messages.append({"role": "system", "content": msg.content})
+                continue
+            api_msg = {"role": msg.role, "content": msg.content}
+            if msg.role == "tool" and msg.tool_call_id:
                 api_msg["tool_call_id"] = msg.tool_call_id
             if msg.name:
                 api_msg["name"] = msg.name

@@ -156,15 +156,22 @@ class AbstractPlanner(abc.ABC):
             observation: The result text, including any appended guidance such
                 as a schema hint on a validation failure.
             call_id: The provider call id from the Action that produced this
-                result, when the planner supplied one. The default shape
-                stores it on Message.tool_call_id and changes nothing else.
+                result, when the planner supplied one - copied from the
+                provider's own structured tool-call identifier (e.g.
+                Message.tool_calls[i]["id"] on the assistant turn), never
+                parsed or derived from free-text model or tool content. The
+                default role="system" shape does not use it; a native planner
+                override emits a role="tool" message keyed by it.
 
         Returns:
             A single observation Message ready to add to memory.
         """
+        # The default shape is role="system" text; tool_call_id is meaningful
+        # only on a role="tool" message, so the default does not carry it (a
+        # native planner's override does). call_id is accepted for a uniform
+        # call signature across planners; the default shape does not use it.
         return Message(
             role="system",
             content=f"{OBSERVATION_PREFIX}{observation}",
-            tool_call_id=call_id,
             metadata={OBSERVATION_MARKER_KEY: True},
         )

@@ -119,14 +119,24 @@ class TestPrepareMessages:
             role="assistant",
             content="calling tool",
             tool_calls=[{"id": "1", "function": {"name": "search", "arguments": "{}"}}],
-            tool_call_id="tc-1",
             name="search"
         )]
         result = adapter._prepare_messages(msgs)
         d = result[0]
         assert d["name"] == "search"
         assert d["tool_calls"] == [{"id": "1", "function": {"name": "search", "arguments": "{}"}}]
-        assert d["tool_call_id"] == "tc-1"
+
+    def test_tool_call_id_only_emitted_on_tool_role(self):
+        # tool_call_id is valid only on a role="tool" message. It must never
+        # ride along on another role (an out-of-schema shape the strict v5
+        # chat template rejects), and since this adapter degrades role="tool"
+        # to system text, tool_call_id is dropped there too.
+        adapter, _ = _make_adapter()
+        assistant = Message(role="assistant", content="x", tool_call_id="tc-1")
+        tool = Message(role="tool", content="r", tool_call_id="tc-2")
+        result = adapter._prepare_messages([assistant, tool])
+        assert "tool_call_id" not in result[0]
+        assert "tool_call_id" not in result[1]  # degraded to system
 
     def test_none_content_becomes_empty_string(self):
         adapter, _ = _make_adapter()
