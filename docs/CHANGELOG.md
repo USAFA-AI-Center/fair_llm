@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Typed tool registry and tool groups (#41): `ToolRegistry` gains type-keyed lookup - `get(Type)` returns the registered instance of a tool class, `try_get(Type)` returns it or None, and `get_by_name(name)` looks up by registered name - plus named tool groups (`register_group`, `get_group`). Lookups raise the typed `ToolLookupError` hierarchy (`ToolNotFoundError`, `AmbiguousToolError`) instead of returning None or raising `KeyError`. The untyped `get_tool` accessor is removed. **Breaking**: replace `get_tool(name)` with `get_by_name(name)`, and catch `ToolNotFoundError` where a missing tool was previously a `KeyError` or None.
+- Synthetic tool results for skipped or resultless calls (#39): when a tool call ends without a real observation - a batch result missing its observation, or a dispatch that returned nothing - the agent synthesizes a failure observation via `fairlib.core.tool_observations.synthetic_tool_observation` so the tool-call / tool-result pairing in history stays balanced (a resultless call reads as a failure, never a silent gap). `asyncio.CancelledError` is re-raised rather than swallowed on the dispatch path.
 - Keyed tool_result observations (#111): an optional provider call id threads through the
   turn - `Action.call_id` (new, default None), `ToolCallResult.call_id` (new, default
   None), and `format_observation_for_memory(tool_name, observation, call_id=None)` - so a
