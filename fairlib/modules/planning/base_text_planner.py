@@ -1,4 +1,4 @@
-# fairlib.modules.planning/base_react_planner.py
+# fairlib.modules.planning/base_text_planner.py
 """Shared shell for the text planners.
 
 Every text planner in fairlib (ReActPlanner, SimpleReActPlanner,
@@ -8,6 +8,13 @@ attach a catalog of callable things, build the message list, invoke the LLM,
 and parse the response or raise the typed error the agent retry path routes
 on. This class owns that shell once; the planners supply only what genuinely
 differs, through the hooks below.
+
+"Text" names the transport, and it is the axis that scopes this base: these
+planners obtain structure by PARSING TEXT COMPLETIONS under a mandatory
+format contract. A future native tool-calling planner (the provider returns
+structured calls; see the keyed tool_result work) will still be ReAct-shaped
+and produce the same PlanStep union, but it has no format contract to merge
+and no text to parse - it will not subclass this base.
 
 The hooks are the template-method seam for PLANNER AUTHORS: a subclass
 overrides them, and only the base calls them. Application code consuming a
@@ -102,7 +109,7 @@ _CatalogSnapshot = Tuple[Tuple[str, object], ...]
 _PreparedCache = Tuple[PromptBuilder, _CatalogSnapshot, PromptBuilder]
 
 
-class BaseReActPlanner(AbstractPlanner):
+class BaseTextPlanner(AbstractPlanner):
     """The shared class shell every fairlib text planner subclasses.
 
     Concrete planners keep their own parsers, prompts, and memory formats;

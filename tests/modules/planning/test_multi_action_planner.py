@@ -130,7 +130,7 @@ def test_aplan_over_mock_llm_returns_batch():
 # Parser hardening (PR #109 review findings)
 # A None/non-string completion is rejected by the base parse preamble on the
 # plan path; that policy is covered for every planner in
-# tests/modules/planning/test_base_react_planner.py.
+# tests/modules/planning/test_base_text_planner.py.
 
 def test_actions_exceeding_cap_raises_planner_parse_error():
     actions = ", ".join(

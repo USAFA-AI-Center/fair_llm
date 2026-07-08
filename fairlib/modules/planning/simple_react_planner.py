@@ -28,18 +28,18 @@ from fairlib.core.message import (
     Thought,
 )
 from fairlib.core.prompts import FormatInstruction, PromptBuilder, ToolInstruction
-from fairlib.modules.planning.base_react_planner import (
-    BaseReActPlanner,
+from fairlib.modules.planning.base_text_planner import (
+    BaseTextPlanner,
 )
 
 logger = logging.getLogger(__name__)
 
 
-class SimpleReActPlanner(BaseReActPlanner):
+class SimpleReActPlanner(BaseTextPlanner):
     """
     A simplified ReAct planner for smaller models, using key-value format.
 
-    The class shell lives on BaseReActPlanner; this class supplies the
+    The class shell lives on BaseTextPlanner; this class supplies the
     key-value prompt content, the parser, and the continuation prompt it
     synthesizes when a mid-session turn arrives with empty user input.
 

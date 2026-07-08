@@ -10,8 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Shared planner base (#110): the four text planners (`ReActPlanner`, `SimpleReActPlanner`,
-  `MultiActionReActPlanner`, `ManagerPlanner`) now subclass one `BaseReActPlanner`
-  (`fairlib.modules.planning.base_react_planner`) owning the previously-copied class shell:
+  `MultiActionReActPlanner`, `ManagerPlanner`) now subclass one `BaseTextPlanner`
+  (`fairlib.modules.planning.base_text_planner`) owning the previously-copied class shell:
   builder property, mandatory-instruction merge (now uniform - the default builders no longer
   bake the mandatory rules; the base merges them on every build), plan/aplan shim, parse
   preamble, and the stored-turn JSON skeleton. Prompt bytes for `ReActPlanner`,
@@ -113,10 +113,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   twice (token bloat, no parse breakage). Migration: delete the mandatory-format entries
   from old configs' `format_instructions` before loading, or re-export the config from a
   running agent on this version.
-- `BaseReActPlanner.render_system_prompt()` (#110 review follow-up): one call renders the
+- `BaseTextPlanner.render_system_prompt()` (#110 review follow-up): one call renders the
   complete system prompt a planner sends - application content, merged mandatory format
   instructions, and the tool or worker catalog - the transparency companion to the
   content-vs-contract split below.
+- **Breaking** (#110 review follow-up): the shared planner base is `BaseTextPlanner` in
+  `fairlib.modules.planning.base_text_planner` (clean break - no shim at any earlier
+  name). The name scopes what the class owns: the machinery of getting structure out of
+  TEXT completions (mandatory-format merge, parser seam, prompt rendering and cache) -
+  the ReAct step vocabulary lives in `core.message` and the reason-act cycle in the
+  agent loop, and a future native tool-calling planner will share both without
+  subclassing this base. Concrete planner names are unchanged.
 - **Breaking** (#110 review follow-up): fairlib ships NO planner prompt content. A
   planner contributes exactly two things to its prompt: the parser-coupled MANDATORY
   format instructions (methods on each planner class, next to the parser they serve,

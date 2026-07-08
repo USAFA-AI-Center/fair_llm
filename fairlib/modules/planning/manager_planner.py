@@ -23,20 +23,20 @@ from fairlib.core.errors import PlannerParseError
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import Action, FinalAnswer, Message, Thought
 from fairlib.core.prompts import FormatInstruction, PromptBuilder, ToolInstruction
-from fairlib.modules.planning.base_react_planner import (
-    BaseReActPlanner,
+from fairlib.modules.planning.base_text_planner import (
+    BaseTextPlanner,
 )
 from fairlib.core.json_utils import safe_json_loads
 
 logger = logging.getLogger(__name__)
 
 
-class ManagerPlanner(BaseReActPlanner):
+class ManagerPlanner(BaseTextPlanner):
     """
     A specialized planner for a manager agent that delegates tasks.
     This version uses robust JSON parsing and is truly asynchronous.
 
-    The class shell lives on BaseReActPlanner; this class supplies the
+    The class shell lives on BaseTextPlanner; this class supplies the
     delegation prompt, the worker catalog (instead of a tool registry),
     and the strict single-action parser. The planner automatically merges
     mandatory format instructions with any user-provided prompt_builder,

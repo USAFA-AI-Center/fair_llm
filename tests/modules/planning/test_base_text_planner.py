@@ -1,4 +1,4 @@
-"""Tests for BaseReActPlanner - the shared planner shell (task 9.6).
+"""Tests for BaseTextPlanner - the shared planner shell (task 9.6).
 
 Covers what the base owns: the prepared-prompt cache and its invalidation
 triggers, the per-turn cost drop the cache exists for, the parse preamble,

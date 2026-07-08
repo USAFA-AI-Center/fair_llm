@@ -42,8 +42,8 @@ from fairlib.core.message import (
     Thought,
     ToolCallBatch,
 )
-from fairlib.modules.planning.base_react_planner import (
-    BaseReActPlanner,
+from fairlib.modules.planning.base_text_planner import (
+    BaseTextPlanner,
 )
 from fairlib.core.json_utils import safe_json_loads
 from fairlib.core.prompts import FormatInstruction, PromptBuilder, ToolInstruction
@@ -51,7 +51,7 @@ from fairlib.core.prompts import FormatInstruction, PromptBuilder, ToolInstructi
 logger = logging.getLogger(__name__)
 
 
-class MultiActionReActPlanner(BaseReActPlanner):
+class MultiActionReActPlanner(BaseTextPlanner):
     """A ReAct planner that can issue several independent tool calls per turn.
 
     Returns a (Thought, Action) tuple for a single-call turn, a ToolCallBatch

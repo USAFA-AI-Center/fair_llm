@@ -1,6 +1,6 @@
 """Every shipped planner's prepared prompt advertises the final_answer sentinel.
 
-The invariant (documented on BaseReActPlanner._final_answer_instruction): a
+The invariant (documented on BaseTextPlanner._final_answer_instruction): a
 prompt that never mentions final_answer produces a model that never emits it,
 and the agent loop runs to max_steps instead of terminating. A planner may
 advertise the sentinel as a catalog line (the base default) or inline in its

@@ -29,20 +29,20 @@ from fairlib.core.message import (
     Thought,
 )
 from fairlib.core.prompts import FormatInstruction, PromptBuilder
-from fairlib.modules.planning.base_react_planner import (
-    BaseReActPlanner,
+from fairlib.modules.planning.base_text_planner import (
+    BaseTextPlanner,
 )
 
 logger = logging.getLogger(__name__)
 
 
-class ReActPlanner(BaseReActPlanner):
+class ReActPlanner(BaseTextPlanner):
     """
     The standard ReAct planner, designed for powerful, JSON-compliant models.
     It uses the native chat format to communicate with the LLM.
 
     The class shell (builder property, mandatory-instruction merge, plan/
-    aplan shim, parse preamble, prompt cache) lives on BaseReActPlanner;
+    aplan shim, parse preamble, prompt cache) lives on BaseTextPlanner;
     this class supplies the JSON prompt content and parser.
 
     Note: If you provide a custom prompt_builder, the mandatory JSON format
