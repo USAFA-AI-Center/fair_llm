@@ -191,9 +191,9 @@ async def main():
     
     print(f"\nSaved to: {config_path}")
     print("\nConfiguration contents:")
-    print(f"• Role: {config['role_definition'][:50]}...")
+    print(f"• Role: {config['prompts']['role_definition'][:50]}...")
     print(f"• Tools: {config['agent']['tools']}")
-    print(f"• Examples: {len(config['examples'])}")
+    print(f"• Examples: {len(config['prompts']['examples'])}")
     print(f"• Max steps: {config['agent']['max_steps']}")
     print(f"• Model: {config['model']['model_name']}")
     
@@ -211,7 +211,6 @@ async def main():
     config_dict = load_agent_config(str(config_path))
 
     print("\nMetadata:")
-    print(f"Optimized: {config_dict['metadata']['optimized']}")
     print(f"Exported at: {config_dict['metadata']['exported_at']}")
     print(f"Source: {config_dict['metadata']['source']}")
 

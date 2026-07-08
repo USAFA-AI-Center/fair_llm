@@ -173,7 +173,33 @@ def load_agent_config(path: str) -> Dict[str, Any]:
     return config
 
 
-def _build_tool_registry(agent_spec: Dict[str, Any]) -> "AbstractToolRegistry":
+# Ceiling on config-supplied step counts. Every step is an LLM call, so an
+# oversized value in a hand-edited config is a cost and availability hazard,
+# not a tuning choice.
+_MAX_STEPS_CEILING = 1000
+
+
+def _validated_steps(value: Any, key: str, default: int) -> int:
+    """A config-supplied step count as a bounded positive int.
+
+    Config files are hand-edited input: a quoted number or an absurd value
+    reports as a typed ConfigurationError at load time, not a raw TypeError
+    from range() deep inside the agent loop.
+    """
+    if value is None:
+        return default
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ConfigurationError(
+            f"'{key}' must be an integer; got {value!r}."
+        )
+    if not 1 <= value <= _MAX_STEPS_CEILING:
+        raise ConfigurationError(
+            f"'{key}' must be between 1 and {_MAX_STEPS_CEILING}; got {value}."
+        )
+    return value
+
+
+def _build_tool_registry(agent_spec: Dict[str, Any]) -> AbstractToolRegistry:
     """Build a ToolRegistry from an agent spec's tools list.
 
     Skips unknown tool names, and skips a name repeated in the list (a duplicated entry in the
@@ -231,7 +257,7 @@ def load_agent(path: str, llm: 'AbstractChatModel') -> 'BaseAgent':
         planner=planner,
         tool_executor=ToolExecutor(tool_registry),
         memory=WorkingMemory(),
-        max_steps=agent_spec.get("max_steps", 10),
+        max_steps=_validated_steps(agent_spec.get("max_steps"), "max_steps", 10),
         stateless=agent_spec.get("stateless", False),
     )
     
@@ -347,7 +373,9 @@ def load_multi_agent(path: str, llm: 'AbstractChatModel') -> 'HierarchicalAgentR
         planner=manager_planner,
         tool_executor=ToolExecutor(ToolRegistry()),  # Manager doesn't use tools
         memory=WorkingMemory(),
-        max_steps=config.get("max_delegation_steps", 15),
+        max_steps=_validated_steps(
+            config.get("max_delegation_steps"), "max_delegation_steps", 15
+        ),
     )
     
     if manager_prompts.get(ROLE_DEFINITION_KEY):
@@ -357,7 +385,9 @@ def load_multi_agent(path: str, llm: 'AbstractChatModel') -> 'HierarchicalAgentR
     runner = HierarchicalAgentRunner(
         manager_agent=manager,
         workers=workers,
-        max_steps=config.get("max_delegation_steps", 15),
+        max_steps=_validated_steps(
+            config.get("max_delegation_steps"), "max_delegation_steps", 15
+        ),
     )
     
     return runner
@@ -389,7 +419,7 @@ def load_agent_from_config_dict(config: Dict[str, Any], llm: 'AbstractChatModel'
         planner=planner,
         tool_executor=ToolExecutor(tool_registry),
         memory=WorkingMemory(),
-        max_steps=agent_spec.get("max_steps", 10),
+        max_steps=_validated_steps(agent_spec.get("max_steps"), "max_steps", 10),
         stateless=agent_spec.get("stateless", False),
     )
     

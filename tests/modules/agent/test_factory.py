@@ -1,13 +1,30 @@
-"""Tests for the agent factory's tool-registry builder.
+"""Tests for the agent factory.
 
 Guards the regression where the new duplicate-name guard on ToolRegistry.register_tool made a
 config that lists the same tool twice hard-fail agent construction. The builder dedups the
 config-level list with a warning instead, while the registry keeps rejecting genuine duplicates.
+
+Also pins the prompts REPLACE contract at the factory boundary: a config's prompts
+section replaces the planner's shipped default content wholesale, role_definition
+included - a partial config does not produce a hybrid of shipped and configured
+content on any of the three construction entry points.
 """
 
+import json
 import logging
 
-from fairlib.modules.agent.factory import _build_tool_registry
+from fairlib.modules.agent.factory import (
+    _build_tool_registry,
+    load_agent,
+    load_multi_agent,
+)
+
+
+class _FakeLLM:
+    """Constructor-compatible stand-in; never invoked by these tests."""
+
+    def bind_event_bus(self, bus) -> None:
+        pass
 
 
 def test_duplicate_tool_entry_is_deduped_not_fatal(caplog) -> None:
@@ -32,6 +49,66 @@ def test_known_tool_is_registered() -> None:
 
 def test_empty_spec_builds_empty_registry() -> None:
     assert _build_tool_registry({}).get_all_tools() == {}
+
+
+def test_load_agent_partial_config_replaces_not_merges(tmp_path) -> None:
+    """A prompts section that omits role_definition builds an agent with NO
+    role - not the planner's shipped default. Replace semantics, where they
+    actually bite: hand-written partial configs."""
+    config = tmp_path / "agent.json"
+    config.write_text(json.dumps({
+        "version": "1.0",
+        "type": "agent",
+        "prompts": {"examples": ["User: hi\nThought: greet the user"]},
+        "agent": {"tools": ["SafeCalculatorTool"], "max_steps": 3},
+    }))
+
+    agent = load_agent(str(config), _FakeLLM())
+
+    builder = agent.planner.prompt_builder
+    assert builder.role_definition is None
+    assert len(builder.examples) == 1  # the configured content did land
+
+
+def test_load_agent_full_config_applies_role(tmp_path) -> None:
+    config = tmp_path / "agent.json"
+    config.write_text(json.dumps({
+        "version": "1.0",
+        "type": "agent",
+        "prompts": {"role_definition": "Configured role."},
+        "agent": {"tools": [], "max_steps": 3},
+    }))
+
+    agent = load_agent(str(config), _FakeLLM())
+
+    assert agent.planner.prompt_builder.role_definition.text == "Configured role."
+    assert agent.role_description == "Configured role."
+
+
+def test_load_multi_agent_partial_worker_prompts_replace(tmp_path) -> None:
+    """The worker path (load_agent_from_config_dict) obeys the same replace
+    contract as load_agent: a role-less worker prompts section clears the
+    shipped default role."""
+    config = tmp_path / "team.json"
+    config.write_text(json.dumps({
+        "version": "1.0",
+        "type": "multi_agent",
+        "manager": {"prompts": {"role_definition": "Coordinates the team."}},
+        "workers": {
+            "Researcher": {
+                "prompts": {"format_instructions": ["Answer tersely."]},
+                "agent": {"tools": [], "max_steps": 3},
+            }
+        },
+        "max_delegation_steps": 5,
+    }))
+
+    runner = load_multi_agent(str(config), _FakeLLM())
+
+    worker_builder = runner.workers["Researcher"].planner.prompt_builder
+    assert worker_builder.role_definition is None
+    assert [fi.text for fi in worker_builder.format_instructions] == ["Answer tersely."]
+    assert runner.manager.role_description == "Coordinates the team."
 
 
 def test_load_prompts_into_agent_reaches_model_after_first_plan(tmp_path) -> None:
@@ -63,3 +140,39 @@ def test_load_prompts_into_agent_reaches_model_after_first_plan(tmp_path) -> Non
 
     prompt = planner._prepare_and_build_messages(history, "go")[0].content
     assert "Hot-reloaded optimizer role." in prompt
+
+
+def test_load_agent_rejects_non_int_max_steps(tmp_path) -> None:
+    """A quoted number in a hand-edited config is a typed ConfigurationError
+    at load time, not a raw TypeError from range() inside the agent loop."""
+    import pytest
+
+    from fairlib.core.errors import ConfigurationError
+
+    config = tmp_path / "agent.json"
+    config.write_text(json.dumps({
+        "version": "1.0",
+        "type": "agent",
+        "prompts": {},
+        "agent": {"tools": [], "max_steps": "10"},
+    }))
+
+    with pytest.raises(ConfigurationError):
+        load_agent(str(config), _FakeLLM())
+
+
+def test_load_agent_rejects_out_of_range_max_steps(tmp_path) -> None:
+    import pytest
+
+    from fairlib.core.errors import ConfigurationError
+
+    for bad in (0, -5, 999_999_999):
+        config = tmp_path / "agent.json"
+        config.write_text(json.dumps({
+            "version": "1.0",
+            "type": "agent",
+            "prompts": {},
+            "agent": {"tools": [], "max_steps": bad},
+        }))
+        with pytest.raises(ConfigurationError):
+            load_agent(str(config), _FakeLLM())

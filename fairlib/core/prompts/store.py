@@ -18,6 +18,9 @@ touching Python.
 Hand-edited files are the expected input, so every malformed shape reports as
 a typed ConfigurationError naming the problem - never a raw JSONDecodeError,
 KeyError, TypeError, or a silently corrupted builder.
+
+The module lives in core so the planners can load their shipped defaults
+through it: modules import core, never the reverse.
 """
 
 from __future__ import annotations

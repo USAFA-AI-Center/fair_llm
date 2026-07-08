@@ -24,7 +24,7 @@ The FAIR framework is built on four core principles that guide its architecture 
   * **Reliable Structured Output**: Comes with patterns and demos (see `demo_structured_output.py`) for compelling LLMs to return clean, Pydantic-validated JSON, which is essential for reliable data extraction and tool integration.
   * **Agent Configuration Persistence**: Save and reload complete agent configurations — including prompt definitions, tool setup, and model settings — via utilities in `fairlib.modules.agent.factory`. Enables reproducible agent setups, team sharing, and prompt optimization workflows.
 
-## ** Getting Started: Your First Agent (5-Minute Quickstart)**
+## Getting Started: Your First Agent (5-Minute Quickstart)
 
 Follow these steps to get your first agent running.
 
@@ -123,7 +123,7 @@ Run the agent from your terminal:
 python main.py
 ```
 
-## ** Learn with Demos**
+## Learn with Demos
 
 The `demos/` directory contains executable scripts that are the best way to learn the framework's capabilities.
 
@@ -137,11 +137,11 @@ The `demos/` directory contains executable scripts that are the best way to lear
   * `demo_committee_of_agents_*.py`: Practical examples of the multi-agent architecture applied to autograding essays and code.
   * `demo_web_search_plot_agent.py`: An agent that combines web search and graphing tools to answer data-driven questions.
 
-## ** Learn with Our Developer's Guide**
+## Learn with Our Developer's Guide
 
 Our comprehensive developer's guide, **"A Guide to the FAIR Agentic Framework"**, is written for developers of all skill levels—from newcomers to experienced AI engineers. Whether you're building your first chatbot with a tool or architecting a complex network of distributed agents, this guide will give you the principles and practical techniques you need. The guide is available in the `docs/` directory.
 
-## ** Framework Architecture**
+## Framework Architecture
 
 The FAIR Agentic Framework is organized into a modular architecture. Below is an overview of the most critical components:
 
@@ -168,7 +168,7 @@ The FAIR Agentic Framework is organized into a modular architecture. Below is an
   * `fairlib/__init__.py`: The central, user-facing API providing lazy-loaded access to all framework components.
   * `demos/`: A collection of scripts that serve as practical, executable examples of the framework's capabilities.
 
-## ** Folder Structure**
+## Folder Structure
 
 ```
 fair_llm/
@@ -275,7 +275,7 @@ fair_llm/
 ├── requirements.txt
 └── uv.lock
 ```
-##  Contributors
+## Contributors
 
 Developed by the USAFA AI Center team:
 - Ryan R (rrabinow@uccs.edu)
@@ -283,6 +283,6 @@ Developed by the USAFA AI Center team:
 - Eli G (elijah.g@ardentinc.com)
 - Chad M (Chad.Mello@afacademy.af.edu)
 
-## ** Contributing**
+## Contributing
 
 Contributions are welcome! Please open an issue or submit a pull request with any enhancements, bug fixes, or new features.

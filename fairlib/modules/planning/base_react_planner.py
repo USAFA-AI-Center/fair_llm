@@ -67,6 +67,7 @@ import asyncio
 import json
 import logging
 from importlib import resources
+from pathlib import PurePosixPath, PureWindowsPath
 from typing import List, Optional, Tuple, Union
 
 from fairlib.core.errors import ConfigurationError, PlannerParseError
@@ -100,11 +101,25 @@ def load_shipped_builder(filename: str, package: str = __package__) -> PromptBui
     PromptBuilder and pass it at construction - see prompts/README.md.
 
     Raises:
-        ConfigurationError: when the file is not valid JSON or its shape
-            does not match the store format (same contract as load_builder;
-            a corrupted install reports as a typed failure naming the file).
+        ConfigurationError: when filename is not a bare filename (path
+            separators and traversal segments are rejected - joinpath would
+            happily resolve them outside the package), or when the file is
+            not valid JSON or its shape does not match the store format
+            (same contract as load_builder; a corrupted install reports as
+            a typed failure naming the file).
         FileNotFoundError: when the package ships no such file.
     """
+    if (
+        not filename
+        or filename in (".", "..")
+        or PurePosixPath(filename).name != filename
+        or PureWindowsPath(filename).name != filename
+    ):
+        raise ConfigurationError(
+            f"Shipped prompt filename {filename!r} must be a bare filename "
+            "inside the package's prompts/ directory; path separators and "
+            "traversal segments are not allowed."
+        )
     text = (
         resources.files(package).joinpath("prompts").joinpath(filename)
         .read_text(encoding="utf-8")

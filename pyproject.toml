@@ -156,6 +156,7 @@ fairlib = [
     "config/*.yml",
     "config/*.yaml",
     "config/*.json",
+    "modules/planning/prompts/*.json",
     "modules/planning/prompts/*.md",
     "utils/*.py",
     "utils/**/*.py",

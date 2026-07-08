@@ -129,8 +129,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking** (#110 review follow-up): `extract_prompts` / `apply_prompts` moved from
   `fairlib.utils.config_manager` to `fairlib.core.prompts.store` (also exported from
   `fairlib.core.prompts`); the planners load prompt files and modules may import only
-  core. `config_manager` keeps the agent-level config surface and uses the core store
-  internally. Migration: import the two functions from `fairlib.core.prompts`.
+  core. The agent-level config surface stays behind, using the core store internally
+  (that module is itself renamed to `fairlib.modules.agent.factory` - see the entry
+  below). Migration: import the two functions from `fairlib.core.prompts`.
+- **Breaking** (#110 review follow-up): `apply_prompts` role semantics are now full
+  REPLACE. A prompts dict whose `role_definition` is missing, null, or an empty string
+  clears the builder's existing role instead of silently preserving it, so the same
+  content produces the same builder on a fresh `load_builder` and on the hot-reload and
+  factory paths (list sections already behaved this way). Migration: a partial agent
+  config that omitted `role_definition` while overriding other prompt sections
+  previously kept the planner's shipped default role; it now loads an agent with no
+  role definition - carry the full five-key prompts section (`extract_prompts` /
+  `save_agent_config` always write it).
 - **Breaking** (#110 review follow-up): `fairlib.utils.config_manager` is now
   `fairlib.modules.agent.factory` (clean break - no shim at the old path). What remained
   in it after the prompt round-trip moved to the core store is agent ASSEMBLY -

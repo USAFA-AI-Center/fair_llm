@@ -71,3 +71,17 @@ def test_prompt_files_contain_no_mandatory_heading_anywhere():
             assert "MANDATORY" not in fi, (
                 f"a mandatory-format block leaked into {filename}"
             )
+
+
+def test_load_shipped_builder_rejects_path_traversal() -> None:
+    """filename is a bare name inside the package's prompts dir; separators
+    and traversal segments must report as typed failures, never resolve
+    outside the package (joinpath would happily follow them)."""
+    import pytest
+
+    from fairlib.core.errors import ConfigurationError
+    from fairlib.modules.planning.base_react_planner import load_shipped_builder
+
+    for bad in ("/etc/passwd", "../../../etc/passwd", "a/b.json", "..", ""):
+        with pytest.raises(ConfigurationError):
+            load_shipped_builder(bad)
