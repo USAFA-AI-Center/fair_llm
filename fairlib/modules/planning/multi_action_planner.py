@@ -43,11 +43,11 @@ from fairlib.core.message import (
     Thought,
     ToolCallBatch,
 )
+from fairlib.core.prompts import FormatInstruction, PromptBuilder, ToolInstruction
 from fairlib.modules.planning.base_text_planner import (
     BaseTextPlanner,
 )
-from fairlib.core.json_utils import safe_json_loads
-from fairlib.core.prompts import FormatInstruction, PromptBuilder, ToolInstruction
+from fairlib.modules.planning.parse_helpers import load_json_with_degenerate_fallback
 
 logger = logging.getLogger(__name__)
 
@@ -75,6 +75,8 @@ class MultiActionReActPlanner(BaseTextPlanner):
         tool_registry: AbstractToolRegistry,
         prompt_builder: Optional[PromptBuilder] = None,
         max_actions_per_turn: Optional[int] = None,
+        sanitizer_enabled: Optional[bool] = None,
+        provider: Optional[str] = None,
     ):
         if max_actions_per_turn is None:
             # Fall back to the centralized config so the per-turn ceiling lives
@@ -88,7 +90,13 @@ class MultiActionReActPlanner(BaseTextPlanner):
         # states the ceiling to the model, so the limit the parser enforces
         # is one the model was actually told.
         self._max_actions_per_turn = max(1, int(max_actions_per_turn))
-        super().__init__(llm, tool_registry, prompt_builder)
+        super().__init__(
+            llm,
+            tool_registry,
+            prompt_builder,
+            sanitizer_enabled=sanitizer_enabled,
+            provider=provider,
+        )
 
     def _mandatory_instructions(self) -> List[FormatInstruction]:
         """The format rules _parse_multi_action_response depends on.
@@ -197,7 +205,12 @@ class MultiActionReActPlanner(BaseTextPlanner):
                 text is preserved on raw_output (the error type caps it).
         """
         try:
-            data = safe_json_loads(response_text.strip())
+            data = load_json_with_degenerate_fallback(
+                response_text,
+                sanitizer_enabled=getattr(self, "_sanitizer_enabled", False),
+                provider=getattr(self, "_provider", "mal"),
+                event_bus=getattr(self, "_event_bus", None),
+            )
         except (json.JSONDecodeError, AttributeError) as exc:
             # AttributeError: a non-string reached the parser directly (the
             # base preamble guards the plan path, not direct callers) -

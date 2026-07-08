@@ -99,6 +99,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `DegradedResponse(CIRCUIT_OPEN)` until cooldown, then allows a single
   half-open probe. Each `Resilience` instance owns its registry; configure via
   the `breaker` settings block (defaults: 5 failures / 60s window / 30s cooldown).
+- Opt-in degenerate-output recovery for planner JSON parse failures (#38): when
+  `sanitizer.enabled` is true, planners retry parsing on a trimmed copy of the raw
+  completion after adjacent exact self-duplication is removed, emit
+  `DegenerateOutputTrimmedEvent` for auditability, and leave legitimately parseable
+  output untouched. Disabled by default via the `sanitizer` settings block.
 - Typed degraded-response signal (#35): adapters raise `DegradedResponse` (subclass of
   `AdapterError`) carrying a nested `Kind` classification and table-driven recovery policy
   (`retryable`, `should_compress`, `retry_after`). Build via `DegradedResponse.classify(exc)`
