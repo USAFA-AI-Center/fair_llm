@@ -37,7 +37,16 @@ the parser contract cannot be customized away.
 
 ## Writing your own
 
-1. Copy a shipped file and edit the text (keep the JSON shape).
+1. Get a starting file and edit the text (keep the JSON shape). With a repo
+   checkout, copy a shipped file from this directory. With an installed
+   fairlib (pip), export the default from a constructed planner instead -
+   site-packages may be zipped or read-only:
+
+   ```python
+   from fairlib.core.prompts import save_builder
+
+   save_builder(planner.prompt_builder, "my_prompts.json")
+   ```
 2. Load it:
 
 ```python
