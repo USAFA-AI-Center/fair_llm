@@ -7,7 +7,7 @@ config-level list with a warning instead, while the registry keeps rejecting gen
 
 import logging
 
-from fairlib.utils.config_manager import _build_tool_registry
+from fairlib.modules.agent.config_manager import _build_tool_registry
 
 
 def test_duplicate_tool_entry_is_deduped_not_fatal(caplog) -> None:
@@ -44,7 +44,7 @@ def test_load_prompts_into_agent_reaches_model_after_first_plan(tmp_path) -> Non
     from fairlib.core.message import Message
     from fairlib.modules.action.tools.registry import ToolRegistry
     from fairlib.modules.planning.react_planner import ReActPlanner
-    from fairlib.utils.config_manager import load_prompts_into_agent
+    from fairlib.modules.agent.config_manager import load_prompts_into_agent
 
     class _Agent:
         def __init__(self, planner):

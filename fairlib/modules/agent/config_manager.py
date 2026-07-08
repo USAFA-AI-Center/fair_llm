@@ -1,4 +1,4 @@
-# fairlib/utils/config_manager.py
+# fairlib/modules/agent/config_manager.py
 """
 Unified configuration management.
 
@@ -22,26 +22,27 @@ import json
 import logging
 from pathlib import Path
 from datetime import datetime
-from typing import Dict, Any, TYPE_CHECKING
+from typing import Dict, Any
 
-if TYPE_CHECKING:
-    # Type-only, and the interface (core) not the concrete registry (modules):
-    # utils may import core but not modules, and the signature should advertise
-    # the contract anyway. The concrete ToolRegistry is imported function-locally
-    # at runtime inside _build_tool_registry.
-    from fairlib.core.interfaces.tools import AbstractToolRegistry
-
+from fairlib.core.base_agent import BaseAgent
 from fairlib.core.errors import ConfigurationError
+from fairlib.core.interfaces.llm import AbstractChatModel
+from fairlib.core.interfaces.tools import AbstractToolRegistry
+from fairlib.core.prompts import PromptBuilder
 from fairlib.core.prompts.store import (
     ROLE_DEFINITION_KEY,
     apply_prompts,
     extract_prompts,
 )
-from fairlib import (
-    BaseAgent,
-    AbstractChatModel,
-    HierarchicalAgentRunner
-)
+from fairlib.modules.action.executor import ToolExecutor
+from fairlib.modules.action.tools.builtin_tools.safe_calculator import SafeCalculatorTool
+from fairlib.modules.action.tools.registry import ToolRegistry
+from fairlib.modules.agent.multi_agent_runner import HierarchicalAgentRunner
+from fairlib.modules.agent.simple_agent import SimpleAgent
+from fairlib.modules.memory.base import WorkingMemory
+from fairlib.modules.planning.manager_planner import ManagerPlanner
+from fairlib.modules.planning.react_planner import ReActPlanner
+from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
 
 logger = logging.getLogger(__name__)
 
@@ -49,9 +50,7 @@ def _get_tool_registry() -> Dict[str, type]:
     """
     Returns a mapping of tool class names to their classes.
     """
-    from fairlib.modules.action.tools.builtin_tools.safe_calculator import SafeCalculatorTool
     # from fairlib.modules.action.tools.builtin_tools.web_search import WebSearchTool
-    
     return {
         "SafeCalculatorTool": SafeCalculatorTool,
         # "WebSearchTool": WebSearchTool,
@@ -112,7 +111,7 @@ def extract_config(agent: 'BaseAgent') -> Dict[str, Any]:
         "agent": agent_spec,
         "metadata": {
             "exported_at": datetime.now().isoformat(),
-            "source": "fairlib.utils.config_manager",
+            "source": "fairlib.modules.agent.config_manager",
         }
     }
     
@@ -181,7 +180,6 @@ def _build_tool_registry(agent_spec: Dict[str, Any]) -> "AbstractToolRegistry":
     config) with a warning, so a sloppy config does not hard-fail construction. The registry still
     rejects a genuine duplicate registration; this dedups the config-level list before it gets there.
     """
-    from fairlib.modules.action.tools.registry import ToolRegistry
     tool_registry = ToolRegistry()
     tool_classes = _get_tool_registry()
     seen = set()
@@ -212,13 +210,6 @@ def load_agent(path: str, llm: 'AbstractChatModel') -> 'BaseAgent':
     Returns:
         A fully configured SimpleAgent
     """
-    from fairlib import (
-        ToolExecutor,
-        WorkingMemory,
-        SimpleAgent,
-        SimpleReActPlanner,
-    )
-    
     config = load_agent_config(path)
     
     # Get sections
@@ -294,7 +285,7 @@ def extract_multi_agent_config(runner: 'HierarchicalAgentRunner') -> Dict[str, A
         "max_delegation_steps": runner.max_steps,
         "metadata": {
             "exported_at": datetime.now().isoformat(),
-            "source": "fairlib.utils.config_manager",
+            "source": "fairlib.modules.agent.config_manager",
         }
     }
     return config
@@ -327,16 +318,6 @@ def load_multi_agent(path: str, llm: 'AbstractChatModel') -> 'HierarchicalAgentR
     Returns:
         A configured HierarchicalAgentRunner
     """
-    from fairlib.modules.agent.multi_agent_runner import HierarchicalAgentRunner
-    from fairlib.modules.planning.manager_planner import ManagerPlanner
-    from fairlib import (
-        ToolRegistry,
-        ToolExecutor,
-        WorkingMemory,
-        SimpleAgent,
-    )
-    from fairlib.core.prompts import PromptBuilder
-    
     config = load_agent_config(path)
     
     if config.get("type") != "multi_agent":
@@ -388,13 +369,6 @@ def load_agent_from_config_dict(config: Dict[str, Any], llm: 'AbstractChatModel'
     
     Internal helper for load_multi_agent.
     """
-    from fairlib import (
-        ToolExecutor,
-        WorkingMemory,
-        SimpleAgent,
-        SimpleReActPlanner,
-    )
-    
     prompts = config.get("prompts", {})
     agent_spec = config.get("agent", {})
     
@@ -404,7 +378,6 @@ def load_agent_from_config_dict(config: Dict[str, Any], llm: 'AbstractChatModel'
     # Build planner - respect the saved planner_type
     planner_type = agent_spec.get("planner_type", "SimpleReActPlanner")
     if planner_type == "ReActPlanner":
-        from fairlib import ReActPlanner
         planner = ReActPlanner(llm, tool_registry)
     else:
         planner = SimpleReActPlanner(llm, tool_registry)

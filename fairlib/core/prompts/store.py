@@ -9,7 +9,7 @@ save_builder and load_builder are the file-level conveniences built on them.
 
 This is the serialization layer, not an authoring API - prompts are written
 in Python as PromptBuilder content. The same schema is the prompts section of
-the agent config JSON handled by fairlib.utils.config_manager, and the format
+the agent config JSON handled by fairlib.modules.agent.config_manager, and the format
 fair_prompt_optimizer reads and writes. The shipped planner defaults under
 fairlib/modules/planning/prompts/ are files in this format, so prompt content
 can move as data - exported, edited, optimized, loaded back - without

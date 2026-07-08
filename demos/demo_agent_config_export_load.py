@@ -49,7 +49,7 @@ from fairlib import (
 )
 
 # Import utility functions from the config_manager
-from fairlib.utils.config_manager import (
+from fairlib.modules.agent.config_manager import (
     save_agent_config,
     load_agent,
     load_agent_config,
