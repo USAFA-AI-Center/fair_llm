@@ -80,6 +80,7 @@ class _CallOutcome(NamedTuple):
     tool_name: str
     observation: str
     succeeded: bool
+    call_id: Optional[str] = None
 
 
 # Upper bound on the raw planner output carried on PlannerParseErrorEvent.
@@ -838,6 +839,7 @@ class SimpleAgent(BaseAgent):
                         tool_name=action.tool_name,
                         observation=observation_str,
                         succeeded=_tool_error is None,
+                        call_id=action.call_id,
                     )
                 )
             else:
@@ -950,7 +952,13 @@ class SimpleAgent(BaseAgent):
                         _CallOutcome(
                             tool_name=result.tool_name,
                             observation=observation_str,
+                            # succeeded is the value computed above: False when
+                            # the observation was synthesized for a missing
+                            # result, so a synthetic result never reads as a
+                            # success. call_id carries the provider id through
+                            # even that synthetic path.
                             succeeded=succeeded,
+                            call_id=result.call_id,
                         )
                     )
 
@@ -965,7 +973,9 @@ class SimpleAgent(BaseAgent):
                     logger.error(outcome.observation)
                 turn_messages.append(
                     self.planner.format_observation_for_memory(
-                        outcome.tool_name, outcome.observation
+                        outcome.tool_name,
+                        outcome.observation,
+                        call_id=outcome.call_id,
                     )
                 )
 

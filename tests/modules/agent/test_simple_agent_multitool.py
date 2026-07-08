@@ -54,7 +54,7 @@ def mock_components():
     # Mirror MultiActionReActPlanner's observation shape: the tool tag sits
     # after the "Observation: " marker the summarizer keys on.
     components["planner"].format_observation_for_memory = MagicMock(
-        side_effect=lambda tool_name, observation: Message(
+        side_effect=lambda tool_name, observation, call_id=None: Message(
             role="system", content=f"Observation: [{tool_name}] {observation}"
         )
     )
@@ -575,3 +575,55 @@ def test_fallback_batch_events_use_batch_index_and_pre_fires_before_dispatch(
         ("post", 0, "a"),
         ("post", 1, "b"),
     ], "pre must precede dispatch and step must be the batch index"
+
+
+def test_batch_call_ids_reach_the_observation_formatter(mock_components):
+    """Task 9.7: the call id a planner puts on an Action arrives at
+    format_observation_for_memory via the ToolCallResult, per call."""
+    agent = _build_agent(mock_components)
+    batch = ToolCallBatch(
+        thought=Thought(text="two keyed reads"),
+        actions=(
+            Action("read_a", "x", call_id="call_A"),
+            Action("read_b", "y"),
+        ),
+    )
+    mock_components["planner"].aplan = AsyncMock(
+        side_effect=[batch, FinalAnswer(text="done")]
+    )
+    import dataclasses
+
+    mock_components["tool_executor"].aexecute_batch = AsyncMock(
+        return_value=[
+            dataclasses.replace(_result("read_a"), call_id="call_A"),
+            _result("read_b"),
+        ]
+    )
+    mock_components["tool_executor"].aexecute = AsyncMock()
+
+    assert asyncio.run(agent.arun("go")) == "done"
+
+    calls = mock_components["planner"].format_observation_for_memory.call_args_list
+    observation_calls = [c for c in calls if c.args and c.args[0] in ("read_a", "read_b")]
+    assert observation_calls[0].kwargs.get("call_id") == "call_A"
+    assert observation_calls[1].kwargs.get("call_id") is None
+
+
+def test_single_action_call_id_reaches_the_observation_formatter(mock_components):
+    """Task 9.7: the single-action (non-batch) dispatch prong threads the
+    Action's call_id to format_observation_for_memory, same as the batch prong."""
+    agent = _build_agent(mock_components)
+    mock_components["planner"].aplan = AsyncMock(
+        side_effect=[
+            (Thought(text="one keyed tool"), Action("solo", "x", call_id="call_solo")),
+            FinalAnswer(text="done"),
+        ]
+    )
+    mock_components["tool_executor"].aexecute = AsyncMock(return_value="solo-obs")
+    mock_components["tool_executor"].aexecute_batch = AsyncMock()
+
+    assert asyncio.run(agent.arun("go")) == "done"
+
+    calls = mock_components["planner"].format_observation_for_memory.call_args_list
+    solo = [c for c in calls if c.args and c.args[0] == "solo"]
+    assert solo and solo[0].kwargs.get("call_id") == "call_solo"

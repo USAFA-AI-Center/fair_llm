@@ -7,7 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-07-08
+
 ### Added
+
+- Typed tool registry and tool groups (#41): `ToolRegistry` gains type-keyed lookup - `get(Type)` returns the registered instance of a tool class, `try_get(Type)` returns it or None, and `get_by_name(name)` looks up by registered name - plus named tool groups (`register_group`, `get_group`). Lookups raise the typed `ToolLookupError` hierarchy (`ToolNotFoundError`, `AmbiguousToolError`) instead of returning None or raising `KeyError`. The untyped `get_tool` accessor is removed. **Breaking**: replace `get_tool(name)` with `get_by_name(name)`, and catch `ToolNotFoundError` where a missing tool was previously a `KeyError` or None.
+- Synthetic tool results for skipped or resultless calls (#39): when a tool call ends without a real observation - a batch result missing its observation, or a dispatch that returned nothing - the agent synthesizes a failure observation via `fairlib.core.tool_observations.synthetic_tool_observation` so the tool-call / tool-result pairing in history stays balanced (a resultless call reads as a failure, never a silent gap). `asyncio.CancelledError` is re-raised rather than swallowed on the dispatch path.
+- Keyed tool_result observations (#111): an optional provider call id threads through the
+  turn - `Action.call_id` (new, default None), `ToolCallResult.call_id` (new, default
+  None), and `format_observation_for_memory(tool_name, observation, call_id=None)` - so a
+  native tool-calling planner can key observations to a provider's `tool_call_id` without
+  touching the agent loop. Every observation Message now carries the
+  `OBSERVATION_MARKER_KEY` metadata entry, and memory sanitation plus the summarization
+  tail walk-back recognize observations STRUCTURALLY by that marker (the legacy
+  role=system + "Observation: " prefix remains a recognized key for stored histories), so
+  a role="tool" observation is a first-class citizen of long-session summarization. The
+  MAL normalizes role="tool" per provider: OpenAI passes a keyed tool message natively
+  and degrades an unkeyed one to system text; Anthropic renders a keyed result as a
+  user-turn `tool_result` content block and hoists an unkeyed one into the system prompt;
+  Ollama, HuggingFace, and the OpenAI-compatible LoadBalancerAdapter always degrade an
+  unkeyed tool result to the system-text shape their text-planner prompts teach. A
+  turn's several keyed results coalesce into one Anthropic user turn (multiple
+  tool_result blocks), and tool_call_id is emitted to a provider ONLY on an outgoing
+  role="tool" message - never stamped on the default role="system" observation nor left
+  on a degraded one. Text planners that never set a call id are unaffected (prompt bytes
+  pinned by the existing snapshots). **Breaking** for planner AUTHORS only: overrides of
+  `format_observation_for_memory` must accept the new optional `call_id` parameter and
+  should stamp the metadata marker (see the interface contract); no application-facing
+  surface changes.
 
 - Shared planner base (#110): the four text planners (`ReActPlanner`, `SimpleReActPlanner`,
   `MultiActionReActPlanner`, `ManagerPlanner`) now subclass one `BaseTextPlanner`

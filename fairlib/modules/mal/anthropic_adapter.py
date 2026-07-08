@@ -96,12 +96,48 @@ class AnthropicAdapter(AbstractChatModel):
         for msg in messages:
             if msg.role == "system":
                 system_parts.append(msg.content)
+            elif msg.role == "tool" and not msg.tool_call_id:
+                # Native tool-result normalization: Anthropic has no "tool"
+                # role, and an unkeyed result cannot form a tool_result
+                # block - degrade it into the hoisted system prompt, the
+                # same place a text observation lives.
+                system_parts.append(msg.content or "")
             else:
                 non_system.append(msg)
         system_prompt = "\n\n".join(system_parts)
 
-        # Convert the remaining Message objects to the required dictionary format.
-        anthropic_messages = [{"role": msg.role, "content": msg.content or ""} for msg in non_system]
+        # Convert the remaining Message objects to the required dictionary
+        # format. Keyed tool results become Anthropic's native shape: one
+        # user turn whose content is a tool_result block per result. A turn
+        # that issued N tool calls commits N observation messages in a row,
+        # and Anthropic requires all their tool_result blocks in a SINGLE
+        # user turn (consecutive user turns violate role alternation), so a
+        # contiguous run of role="tool" messages coalesces into one entry.
+        anthropic_messages: List[Dict[str, Any]] = []
+        tool_result_run: List[Dict[str, Any]] = []
+
+        def _flush_tool_run() -> None:
+            if tool_result_run:
+                anthropic_messages.append(
+                    {"role": "user", "content": list(tool_result_run)}
+                )
+                tool_result_run.clear()
+
+        for msg in non_system:
+            if msg.role == "tool":
+                tool_result_run.append(
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": msg.tool_call_id,
+                        "content": msg.content or "",
+                    }
+                )
+            else:
+                _flush_tool_run()
+                anthropic_messages.append(
+                    {"role": msg.role, "content": msg.content or ""}
+                )
+        _flush_tool_run()
         return system_prompt, anthropic_messages
 
     async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:

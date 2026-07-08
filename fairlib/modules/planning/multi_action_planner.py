@@ -38,6 +38,7 @@ from fairlib.core.message import (
     Action,
     FinalAnswer,
     Message,
+    OBSERVATION_MARKER_KEY,
     OBSERVATION_PREFIX,
     Thought,
     ToolCallBatch,
@@ -166,16 +167,23 @@ class MultiActionReActPlanner(BaseTextPlanner):
             }
         return self._dump_turn(payload)
 
-    def format_observation_for_memory(self, tool_name: str, observation: str) -> Message:
+    def format_observation_for_memory(
+        self, tool_name: str, observation: str, call_id: Optional[str] = None
+    ) -> Message:
         """Tag each observation with its tool so N results pair to N calls.
 
-        The tag sits AFTER the "Observation: " marker: memory sanitation keys
-        orphaned-observation pairing on that exact prefix, so moving it would
-        silently hide these messages from summarization in long sessions.
+        The tag sits AFTER the "Observation: " marker, and the metadata
+        marker rides along: memory sanitation and the summarization tail
+        walk-back recognize observations by the marker (with the prefix as
+        the legacy key), so dropping either would silently hide these
+        messages from summarization in long sessions.
         """
+        # role="system" text shape; tool_call_id belongs only on role="tool"
+        # (see the base contract), so it is not carried here.
         return Message(
             role="system",
             content=f"{OBSERVATION_PREFIX}[{tool_name}] {observation}",
+            metadata={OBSERVATION_MARKER_KEY: True},
         )
 
     def _parse_response(

@@ -454,12 +454,19 @@ class HuggingFaceAdapter(AbstractChatModel):
         """
         prepared = []
         for msg in messages:
-            msg_dict = {"role": msg.role, "content": msg.content or ""}
+            # Native tool-result normalization: most chat templates reject an
+            # unknown "tool" role, and local models here are prompted by text
+            # planners - degrade a tool observation to the system-text shape.
+            role = "system" if msg.role == "tool" else msg.role
+            msg_dict = {"role": role, "content": msg.content or ""}
             if msg.name:
                 msg_dict["name"] = msg.name
             if msg.tool_calls:
                 msg_dict["tool_calls"] = msg.tool_calls
-            if msg.tool_call_id:
+            # Only a message still carrying role="tool" may keep tool_call_id;
+            # a degraded tool observation must not leak a stray key into the
+            # strict v5 chat template (see this method's v5 note above).
+            if role == "tool" and msg.tool_call_id:
                 msg_dict["tool_call_id"] = msg.tool_call_id
             prepared.append(msg_dict)
         return prepared

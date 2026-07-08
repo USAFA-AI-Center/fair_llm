@@ -78,8 +78,17 @@ class OllamaAdapter(AbstractChatModel):
     def _prepare_payload(self, messages: List[Message], stream: bool, **kwargs: Any) -> Dict[str, Any]:
         """Helper to create the JSON payload for the Ollama API."""
         # The Ollama API expects a list of dictionaries, not our Message objects.
-        # We assume our Message objects have a to_dict() method or similar serialization.
-        dict_messages = [{"role": msg.role, "content": msg.content} for msg in messages]
+        # Native tool-result normalization: local chat models are prompted by
+        # text planners, so a role="tool" observation degrades to the
+        # system-text shape those prompts teach (template support for a tool
+        # role is model-dependent and unkeyed results have no pairing).
+        dict_messages = [
+            {
+                "role": "system" if msg.role == "tool" else msg.role,
+                "content": msg.content,
+            }
+            for msg in messages
+        ]
         
         return {
             "model": self.model_name,

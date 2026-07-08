@@ -276,6 +276,7 @@ class ToolExecutor(AbstractToolExecutor):
                 observation=observation,
                 succeeded=True,
                 side_effect=side_effect,
+                call_id=action.call_id,
             )
         except ToolInvocationError as exc:
             return ToolCallResult(
@@ -284,6 +285,7 @@ class ToolExecutor(AbstractToolExecutor):
                 succeeded=False,
                 side_effect=side_effect,
                 error=exc,
+                call_id=action.call_id,
             )
         except Exception as exc:
             wrapped = ToolInvocationError.wrap(action.tool_name, exc)
@@ -293,6 +295,7 @@ class ToolExecutor(AbstractToolExecutor):
                 succeeded=False,
                 side_effect=side_effect,
                 error=wrapped,
+                call_id=action.call_id,
             )
 
     def _scheduling_side_effect(self, action: Action) -> SideEffect:

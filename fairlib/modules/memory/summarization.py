@@ -23,7 +23,7 @@ from fairlib.core.events import MemorySummarizedEvent, SummarizationReason
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractMemory
-from fairlib.core.message import Message, OBSERVATION_PREFIX
+from fairlib.core.message import Message, OBSERVATION_MARKER_KEY, OBSERVATION_PREFIX
 
 _logger = logging.getLogger(__name__)
 
@@ -34,6 +34,20 @@ _PINNING_WARNING_FRACTION = 0.8
 # on it can never drift. The trailing space is part of the marker: a system
 # message such as "Observation:nospace" is not a framework observation.
 _OBSERVATION_PREFIX = OBSERVATION_PREFIX
+
+
+def _is_observation(msg: Message) -> bool:
+    """Whether msg is a tool observation, whatever shape it was stored in.
+
+    Structural recognition first: every observation built by
+    format_observation_for_memory carries the OBSERVATION_MARKER_KEY metadata
+    entry, whatever role it uses (role="system" text shapes and role="tool"
+    keyed shapes alike). The legacy role=system + "Observation: " prefix
+    check stays as the key for histories stored before the marker existed.
+    """
+    if msg.metadata.get(OBSERVATION_MARKER_KEY):
+        return True
+    return msg.role == "system" and msg.content.startswith(_OBSERVATION_PREFIX)
 
 
 def _sanitize_history(messages: List[Message]) -> List[Message]:
@@ -49,11 +63,7 @@ def _sanitize_history(messages: List[Message]) -> List[Message]:
     cleaned: List[Message] = []
     prev_kept_observation = False
     for msg in messages:
-        is_observation = (
-            msg.role == "system"
-            and msg.content.startswith(_OBSERVATION_PREFIX)
-        )
-        if is_observation:
+        if _is_observation(msg):
             follows_assistant = bool(cleaned) and cleaned[-1].role == "assistant"
             if not (follows_assistant or prev_kept_observation):
                 # Orphaned observation - no preceding assistant tool-call
@@ -159,11 +169,7 @@ class SummarizingMemory(AbstractMemory):
         messages_to_keep_at_end > 0.
         """
         start = len(self.history) - self.messages_to_keep_at_end
-        while (
-            start > 1
-            and self.history[start].role == "system"
-            and self.history[start].content.startswith(_OBSERVATION_PREFIX)
-        ):
+        while start > 1 and _is_observation(self.history[start]):
             start -= 1
         return start
 

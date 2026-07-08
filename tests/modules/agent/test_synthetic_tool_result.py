@@ -109,7 +109,7 @@ async def test_agent_applies_synthetic_when_aexecute_returns_none(agent_componen
         return_value=Message(role="assistant", content="turn")
     )
     agent_components["planner"].format_observation_for_memory = MagicMock(
-        side_effect=lambda tool_name, observation: Message(
+        side_effect=lambda tool_name, observation, call_id=None: Message(
             role="tool", content=observation
         )
     )
@@ -156,7 +156,7 @@ async def test_agent_batch_applies_synthetic_when_observation_is_none(
         return_value=Message(role="assistant", content="turn")
     )
     agent_components["planner"].format_observation_for_memory = MagicMock(
-        side_effect=lambda tool_name, observation: Message(
+        side_effect=lambda tool_name, observation, call_id=None: Message(
             role="tool", content=observation
         )
     )
