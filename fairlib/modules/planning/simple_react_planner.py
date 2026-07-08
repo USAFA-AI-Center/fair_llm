@@ -61,7 +61,6 @@ class SimpleReActPlanner(BaseTextPlanner):
     ):
         super().__init__(llm, tool_registry, prompt_builder)
 
-
     def _mandatory_instructions(self) -> List[FormatInstruction]:
         """The format rules _parse_simplified_response depends on.
 

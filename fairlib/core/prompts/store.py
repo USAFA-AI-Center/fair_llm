@@ -210,10 +210,9 @@ def apply_prompts(prompts: Dict[str, Any], builder: PromptBuilder) -> PromptBuil
 def parse_prompts_text(text: str, source: str) -> PromptBuilder:
     """Decode prompt-store JSON text into a fresh PromptBuilder.
 
-    The single decode-and-apply path behind every prompt-file loader (user
-    files via load_builder, shipped planner defaults via the planning
-    package's load_shipped_builder), so all of them fail identically.
-    source names the origin in error messages.
+    The single decode-and-apply path behind every prompt-file loader, so
+    all of them fail identically. source names the origin in error
+    messages.
 
     Raises:
         ConfigurationError: when the text is not valid JSON or its shape

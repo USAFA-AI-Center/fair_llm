@@ -49,7 +49,6 @@ class ManagerPlanner(BaseTextPlanner):
         self.workers = workers
         super().__init__(llm, tool_registry=None, prompt_builder=prompt_builder)
 
-
     def _mandatory_instructions(self) -> List[FormatInstruction]:
         """The format rules _parse_json_response depends on.
 

@@ -244,7 +244,7 @@ fair_llm/
 │   │   │   ├── echo_preprocessor.py
 │   │   │   └── text_parser.py
 │   │   ├── planning/
-│   │   │   ├── base_text_planner.py      (shared planner shell + prompt cache)
+│   │   │   ├── base_text_planner.py         (shared planner shell + prompt cache)
 │   │   │   ├── manager_planner.py         (ManagerPlanner)
 │   │   │   ├── multi_action_planner.py    (MultiActionReActPlanner)
 │   │   │   ├── react_planner.py           (ReActPlanner)

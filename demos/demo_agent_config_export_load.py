@@ -10,7 +10,7 @@ to JSON and load it back as a fully functional agent. This enables:
 
 Prompt content is written in Python: build_calculator_prompts constructs a
 PromptBuilder and sets its fields, and the builder is handed to the planner
-at construction (SimpleReActPlanner(llm, registry, prompt_builder=...)) -
+at construction (ReActPlanner(llm, registry, prompt_builder=...)) -
 the recommended shape for applications. The prompt-store JSON format
 appears where serialization earns its place: exporting configs, and the
 save -> edit -> hot-swap loop below.
@@ -92,22 +92,22 @@ def build_calculator_prompts() -> PromptBuilder:
     builder.examples.append(
         Example(
             "User: What is 15 plus 27?\n"
-            "Thought: I need to add 15 and 27. I'll use the calculator.\n"
-            "Action: {\"tool_name\": \"safe_calculator\", \"tool_input\": \"15 + 27\"}\n"
+            "{\"thought\": \"I need to add 15 and 27 with the calculator.\", "
+            "\"action\": {\"tool_name\": \"safe_calculator\", \"tool_input\": \"15 + 27\"}}\n"
             "Observation: 42\n"
-            "Thought: The calculator returned 42.\n"
-            "Action: {\"tool_name\": \"final_answer\", \"tool_input\": \"42\"}"
+            "{\"thought\": \"The calculator returned 42, so I can answer.\", "
+            "\"action\": {\"tool_name\": \"final_answer\", \"tool_input\": \"42\"}}"
         )
     )
 
     builder.examples.append(
         Example(
             "User: Calculate 8 times 9\n"
-            "Thought: I need to multiply 8 by 9.\n"
-            "Action: {\"tool_name\": \"safe_calculator\", \"tool_input\": \"8 * 9\"}\n"
+            "{\"thought\": \"I need to multiply 8 by 9.\", "
+            "\"action\": {\"tool_name\": \"safe_calculator\", \"tool_input\": \"8 * 9\"}}\n"
             "Observation: 72\n"
-            "Thought: The result is 72.\n"
-            "Action: {\"tool_name\": \"final_answer\", \"tool_input\": \"72\"}"
+            "{\"thought\": \"The result is 72, so I can answer.\", "
+            "\"action\": {\"tool_name\": \"final_answer\", \"tool_input\": \"72\"}}"
         )
     )
 

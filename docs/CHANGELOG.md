@@ -14,9 +14,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`fairlib.modules.planning.base_text_planner`) owning the previously-copied class shell:
   builder property, mandatory-instruction merge (now uniform - the default builders no longer
   bake the mandatory rules; the base merges them on every build), plan/aplan shim, parse
-  preamble, and the stored-turn JSON skeleton. Prompt bytes for `ReActPlanner`,
-  `SimpleReActPlanner`, and `ManagerPlanner` are pinned unchanged by snapshot tests; the
-  multi-action prompt was deliberately slimmed (see the Changed entry below). The base also
+  preamble, and the stored-turn JSON skeleton. At extraction time, prompt bytes for
+  `ReActPlanner`, `SimpleReActPlanner`, and `ManagerPlanner` were pinned unchanged by
+  snapshot tests, and the multi-action prompt was deliberately slimmed (the snapshots were
+  later re-pinned when shipped prompt content was removed - see the Breaking entry under
+  Changed). The base also
   memoizes the prepared prompt: the builder is cloned and the tool catalog's Pydantic schemas
   rendered once per (builder, catalog) rather than on every step; the cache invalidates on
   `prompt_builder` or `tool_registry` re-assignment and on any catalog change: a tool or

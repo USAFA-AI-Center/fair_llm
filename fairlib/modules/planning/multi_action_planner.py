@@ -89,7 +89,6 @@ class MultiActionReActPlanner(BaseTextPlanner):
         self._max_actions_per_turn = max(1, int(max_actions_per_turn))
         super().__init__(llm, tool_registry, prompt_builder)
 
-
     def _mandatory_instructions(self) -> List[FormatInstruction]:
         """The format rules _parse_multi_action_response depends on.
 
