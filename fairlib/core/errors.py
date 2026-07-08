@@ -28,6 +28,9 @@ Hierarchy:
         ValidatorError          - the consumer-supplied validator itself
                                   raised; the original cause is preserved
                                   via __cause__
+        ActionVerificationError - the consumer-supplied action verifier
+                                  raised; the original cause is preserved
+                                  via __cause__
         EventBusError           - the event bus API was misused (non-event
                                   type passed to subscribe, non-event value
                                   passed to emit)
@@ -61,6 +64,7 @@ __all__ = [
     "InvalidAgentInputError",
     "ValidatorRejectedError",
     "ValidatorError",
+    "ActionVerificationError",
     "EventBusError",
     "ConfigurationError",
     "DocumentProcessingError",
@@ -630,6 +634,24 @@ class ValidatorError(FairlibError):
     def __init__(self, message: str, *, attempt: int) -> None:
         super().__init__(message)
         self.attempt = attempt
+
+
+class ActionVerificationError(FairlibError):
+    """Raised when the consumer-supplied action verifier itself raises.
+
+    The original exception is preserved on __cause__. Aborts the agent run
+    without further steps: a verifier that raises is a consumer bug, not a
+    signal to self-correct.
+
+    Attributes:
+        step: Agent loop step when the verifier raised.
+        tool_name: Tool whose observation was being verified.
+    """
+
+    def __init__(self, message: str, *, step: int, tool_name: str) -> None:
+        super().__init__(message)
+        self.step = step
+        self.tool_name = tool_name
 
 
 class EventBusError(FairlibError):

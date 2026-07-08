@@ -32,6 +32,7 @@ from typing import List, NamedTuple, Optional, Tuple, Union
 
 from fairlib.core.base_agent import BaseAgent
 from fairlib.core.errors import (
+    ActionVerificationError,
     ConfigurationError,
     DegradedResponse,
     FairlibError,
@@ -45,6 +46,7 @@ from fairlib.core.errors import (
 from fairlib.core.tool_observations import synthetic_tool_observation
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
+    ActionVerificationEvent,
     AgentStepEvent,
     DegradedResponseEvent,
     GuardType,
@@ -59,6 +61,13 @@ from fairlib.core.events import (
 )
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.executor import AbstractToolExecutor, ToolCallResult
+from fairlib.core.interfaces.action_verifier import (
+    AbstractActionVerifier,
+    ActionVerifier,
+    CallableActionVerifier,
+    VerificationContext,
+    VerificationResult,
+)
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.interfaces.planner import AbstractPlanner
@@ -80,6 +89,7 @@ class _CallOutcome(NamedTuple):
     tool_name: str
     observation: str
     succeeded: bool
+    tool_input: object
     call_id: Optional[str] = None
 
 
@@ -89,6 +99,7 @@ class _CallOutcome(NamedTuple):
 # fans out to subscribers bounds both payload size and exposure. The full
 # output remains on the raised PlannerParseError for in-process handling.
 _RAW_OUTPUT_EVENT_MAX = 500
+_VERIFICATION_FEEDBACK_EVENT_MAX = 500
 
 
 class SimpleAgent(BaseAgent):
@@ -112,6 +123,7 @@ class SimpleAgent(BaseAgent):
         repeat_signature_threshold: int = 3,
         consecutive_error_threshold: int = 3,
         max_actions_per_turn: Optional[int] = None,
+        action_verifier: Optional[Union[AbstractActionVerifier, ActionVerifier]] = None,
     ):
         """
         Initializes the SimpleAgent.
@@ -196,6 +208,7 @@ class SimpleAgent(BaseAgent):
 
             max_actions_per_turn = settings.tool_dispatch.max_actions_per_turn
         self._max_actions_per_turn = max(1, int(max_actions_per_turn))
+        self._action_verifier = self._coerce_action_verifier(action_verifier)
         self._checkpoints = []
 
     def _normalize_user_input(
@@ -264,6 +277,7 @@ class SimpleAgent(BaseAgent):
         user_input: Union[str, Message],
         *,
         validator: Optional[Validator] = None,
+        action_verifier: Optional[Union[AbstractActionVerifier, ActionVerifier]] = None,
         max_retries: int = 2,
         similarity_threshold: float = 0.95,
     ) -> str:
@@ -348,6 +362,9 @@ class SimpleAgent(BaseAgent):
             self.memory.clear()
 
         user_msg, current_request = self._normalize_user_input(user_input)
+        active_verifier = self._coerce_action_verifier(action_verifier)
+        if active_verifier is None:
+            active_verifier = self._action_verifier
 
         # Fast path: no validator, byte-identical to v0.3.2 arun().
         if validator is None:
@@ -355,6 +372,7 @@ class SimpleAgent(BaseAgent):
                 initial_turn_messages=[user_msg],
                 initial_request=current_request,
                 commit_final_answer=True,
+                action_verifier=active_verifier,
             )
             return response
 
@@ -375,6 +393,7 @@ class SimpleAgent(BaseAgent):
             initial_turn_messages=[],
             initial_request=current_request,
             commit_final_answer=False,
+            action_verifier=active_verifier,
         )
 
         verdict = await self._safe_validate(validator, response, attempt=1)
@@ -425,6 +444,70 @@ class SimpleAgent(BaseAgent):
             last_feedback=last_feedback,
             attempt_count=total_attempts,
         )
+
+    @staticmethod
+    def _coerce_action_verifier(
+        verifier: Optional[Union[AbstractActionVerifier, ActionVerifier]],
+    ) -> Optional[AbstractActionVerifier]:
+        if verifier is None:
+            return None
+        if isinstance(verifier, AbstractActionVerifier):
+            return verifier
+        return CallableActionVerifier(verifier)
+
+    async def _safe_action_verify(
+        self,
+        verifier: AbstractActionVerifier,
+        context: VerificationContext,
+        *,
+        step: int,
+    ) -> VerificationResult:
+        try:
+            return await verifier.averify(context)
+        except FairlibError:
+            raise
+        except Exception as exc:
+            raise ActionVerificationError(
+                f"Action verifier raised on step {step} for tool "
+                f"'{context.tool_name}': {exc!r}.",
+                step=step,
+                tool_name=context.tool_name,
+            ) from exc
+
+    async def _maybe_verify_observation(
+        self,
+        *,
+        action_verifier: Optional[AbstractActionVerifier],
+        step: int,
+        outcome: _CallOutcome,
+    ) -> str:
+        observation = outcome.observation
+        if action_verifier is None or not outcome.succeeded:
+            return observation
+
+        context = VerificationContext(
+            step=step,
+            tool_name=outcome.tool_name,
+            tool_input=outcome.tool_input,
+            observation=observation,
+            succeeded=True,
+        )
+        result = await self._safe_action_verify(
+            action_verifier, context, step=step
+        )
+        self.events.emit(
+            ActionVerificationEvent(
+                step=step,
+                tool_name=outcome.tool_name,
+                passed=result.passed,
+                feedback=result.feedback[:_VERIFICATION_FEEDBACK_EVENT_MAX],
+            )
+        )
+        if not result.passed:
+            observation = (
+                f"{observation}\n\nVerification failed: {result.feedback}"
+            )
+        return observation
 
     async def _safe_validate(
         self, validator: Validator, response: str, *, attempt: int
@@ -543,6 +626,7 @@ class SimpleAgent(BaseAgent):
         initial_turn_messages: List[Message],
         initial_request: str,
         commit_final_answer: bool,
+        action_verifier: Optional[AbstractActionVerifier] = None,
     ) -> Tuple[str, Optional[Message]]:
         """Core ReAct loop. Used by both arun() entry paths internally.
 
@@ -839,6 +923,7 @@ class SimpleAgent(BaseAgent):
                         tool_name=action.tool_name,
                         observation=observation_str,
                         succeeded=_tool_error is None,
+                        tool_input=action.tool_input,
                         call_id=action.call_id,
                     )
                 )
@@ -958,6 +1043,7 @@ class SimpleAgent(BaseAgent):
                             # success. call_id carries the provider id through
                             # even that synthetic path.
                             succeeded=succeeded,
+                            tool_input=actions[idx].tool_input,
                             call_id=result.call_id,
                         )
                     )
@@ -967,14 +1053,19 @@ class SimpleAgent(BaseAgent):
             # is safe to summarize/resume. The planner owns the format: the
             # planner that defines the prompt defines how results read back.
             for outcome in outcomes:
-                if outcome.succeeded:
-                    logger.info(f"Observation: {outcome.observation}")
+                observation = await self._maybe_verify_observation(
+                    action_verifier=action_verifier,
+                    step=step,
+                    outcome=outcome,
+                )
+                if outcome.succeeded and "Verification failed:" not in observation:
+                    logger.info(f"Observation: {observation}")
                 else:
-                    logger.error(outcome.observation)
+                    logger.error(observation)
                 turn_messages.append(
                     self.planner.format_observation_for_memory(
                         outcome.tool_name,
-                        outcome.observation,
+                        observation,
                         call_id=outcome.call_id,
                     )
                 )
