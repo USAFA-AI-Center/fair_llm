@@ -51,7 +51,7 @@ prompt_builder / the registry, or
 call invalidate_prompt_cache(), to pick the change up (exception: a
 ToolCatalogEntry renders its construction-time text - replace the entry,
 invalidation cannot refresh it)
-(config_manager.load_prompts_into_agent does the latter). The date-context
+(the agent factory's load_prompts_into_agent does the latter). The date-context
 section stays fresh: PromptBuilder renders it at build_message_list time,
 which the base calls per plan.
 
@@ -269,7 +269,7 @@ class BaseReActPlanner(AbstractPlanner):
         The supported surface for every load-new-prompts flow: assigning a
         builder loaded from a prompt file (core.prompts.load_builder), an
         optimized configuration coming back from fair_prompt_optimizer
-        (config_manager.load_prompts_into_agent drives this), an A/B prompt
+        (the agent factory's load_prompts_into_agent drives this), an A/B prompt
         variant mid-experiment, or a per-model overlay. Assignment
         invalidates the prepared-prompt cache, so the next plan call
         rebuilds from the new content - no reconstruction, same parser
@@ -304,7 +304,7 @@ class BaseReActPlanner(AbstractPlanner):
         """Force the next plan call to rebuild the prepared prompt.
 
         The supported hook for pushing IN-PLACE edits through to the model:
-        a mutated prompt_builder (config_manager.load_prompts_into_agent
+        a mutated prompt_builder (the agent factory's load_prompts_into_agent
         calls this after hot-reloading prompts, and per-turn dynamic
         PromptItem updates need it too), or a tool or worker whose
         attributes changed on the same object. One carve-out: a

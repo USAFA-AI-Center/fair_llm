@@ -9,7 +9,7 @@ hand it to the planner at construction (`SimpleReActPlanner(llm, registry,
 prompt_builder=builder)`). The JSON format is the SERIALIZATION layer: it is
 how these shipped defaults live as readable data instead of string literals
 in planner classes, how agent configs export and load
-(`fairlib.modules.agent.config_manager`), and how optimized prompts flow back from
+(`fairlib.modules.agent.factory`), and how optimized prompts flow back from
 `fair_prompt_optimizer`. The files table:
 
 | File | Planner |
@@ -77,7 +77,7 @@ format when prompt content needs to move as data rather than code:
   cache, so the change takes effect on the next plan call - mid-session
   hot-swap, no reconstruction.
 - Full agent configs (prompts included) export and hot-reload through
-  `fairlib.modules.agent.config_manager`; the same schema is what
+  `fairlib.modules.agent.factory`; the same schema is what
   `fair_prompt_optimizer` reads and writes, so optimized prompts flow back
   in through the identical path.
 

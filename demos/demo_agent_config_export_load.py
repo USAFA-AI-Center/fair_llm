@@ -48,8 +48,8 @@ from fairlib import (
     Example,
 )
 
-# Import utility functions from the config_manager
-from fairlib.modules.agent.config_manager import (
+# The agent factory: build agents from config files, save them back
+from fairlib.modules.agent.factory import (
     save_agent_config,
     load_agent,
     load_agent_config,

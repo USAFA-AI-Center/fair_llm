@@ -131,14 +131,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `fairlib.core.prompts`); the planners load prompt files and modules may import only
   core. `config_manager` keeps the agent-level config surface and uses the core store
   internally. Migration: import the two functions from `fairlib.core.prompts`.
-- **Breaking** (#110 review follow-up): `config_manager` moved from `fairlib.utils` to
-  `fairlib.modules.agent` (clean break - no shim at the old path). What remained in it
-  after the prompt round-trip moved to the core store is agent ASSEMBLY - constructing
-  planners, registries, executors, memory, and agents from a config file - which is
-  layer-3 orchestration work, not a utility; the move also legitimizes its imports of
-  concrete module classes at module top instead of hiding them function-locally from
-  the layer check. Pure code motion, no behavior change. Migration:
-  `from fairlib.modules.agent.config_manager import save_agent_config, load_agent, ...`.
+- **Breaking** (#110 review follow-up): `fairlib.utils.config_manager` is now
+  `fairlib.modules.agent.factory` (clean break - no shim at the old path). What remained
+  in it after the prompt round-trip moved to the core store is agent ASSEMBLY -
+  constructing planners, registries, executors, memory, and agents from a config file -
+  which is layer-3 orchestration work, not a utility, and "factory" names that job where
+  "config_manager" hid it. The move also legitimizes its imports of concrete module
+  classes at module top instead of hiding them function-locally from the layer check.
+  Pure code motion, no behavior change. Migration:
+  `from fairlib.modules.agent.factory import save_agent_config, load_agent, ...`.
 - **Breaking** (#110 review follow-up): `SimpleReActPlanner` moved to its own module,
   `fairlib.modules.planning.simple_react_planner` (clean break - no re-export from
   `react_planner`). `from fairlib import SimpleReActPlanner` keeps working. Migration

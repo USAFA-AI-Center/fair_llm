@@ -9,7 +9,7 @@ save_builder and load_builder are the file-level conveniences built on them.
 
 This is the serialization layer, not an authoring API - prompts are written
 in Python as PromptBuilder content. The same schema is the prompts section of
-the agent config JSON handled by fairlib.modules.agent.config_manager, and the format
+the agent config JSON handled by fairlib.modules.agent.factory, and the format
 fair_prompt_optimizer reads and writes. The shipped planner defaults under
 fairlib/modules/planning/prompts/ are files in this format, so prompt content
 can move as data - exported, edited, optimized, loaded back - without
@@ -37,7 +37,7 @@ from fairlib.core.prompts.items import (
 )
 
 # The schema keys of the store format, one per PromptBuilder content field.
-# Named constants rather than scattered literals: config_manager reads the
+# Named constants rather than scattered literals: the agent factory reads the
 # same section out of agent config files by these names.
 ROLE_DEFINITION_KEY = "role_definition"
 TOOL_INSTRUCTIONS_KEY = "tool_instructions"
@@ -138,7 +138,7 @@ def apply_prompts(prompts: Dict[str, Any], builder: PromptBuilder) -> PromptBuil
     live builder after its first plan call, re-assign the planner's
     prompt_builder property or call invalidate_prompt_cache() afterwards -
     the prepared-prompt cache cannot see in-place changes
-    (config_manager.load_prompts_into_agent does this automatically).
+    (the agent factory's load_prompts_into_agent does this automatically).
 
     Raises:
         ConfigurationError: when the content is not a JSON object, a section

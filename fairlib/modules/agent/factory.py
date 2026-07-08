@@ -1,6 +1,6 @@
-# fairlib/modules/agent/config_manager.py
+# fairlib/modules/agent/factory.py
 """
-Unified configuration management.
+The agent factory: build agents from config files, and save them back.
 
 This module provides a clean API for saving and loading agent configurations.
 It shares a schema with fair_prompt_optimizer so optimized configs can be
@@ -111,7 +111,7 @@ def extract_config(agent: 'BaseAgent') -> Dict[str, Any]:
         "agent": agent_spec,
         "metadata": {
             "exported_at": datetime.now().isoformat(),
-            "source": "fairlib.modules.agent.config_manager",
+            "source": "fairlib.modules.agent.factory",
         }
     }
     
@@ -285,7 +285,7 @@ def extract_multi_agent_config(runner: 'HierarchicalAgentRunner') -> Dict[str, A
         "max_delegation_steps": runner.max_steps,
         "metadata": {
             "exported_at": datetime.now().isoformat(),
-            "source": "fairlib.modules.agent.config_manager",
+            "source": "fairlib.modules.agent.factory",
         }
     }
     return config

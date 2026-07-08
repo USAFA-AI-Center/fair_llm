@@ -22,7 +22,7 @@ The FAIR framework is built on four core principles that guide its architecture 
   * **MCP (Model Context Protocol) Integration**: A full `modules/mcp/` package provides first-class support for MCP tool servers. Agents can combine local FAIR tools with tools from any MCP-compatible server (stdio or SSE transport) using `MCPToolRegistry`, `CompositeToolRegistry`, and `create_mcp_enhanced_registry`. Configure MCP connections via `MCPServerConfig` in `settings.yml`.
   * **Secure by Design**: The framework includes foundational components for security, such as the `BasicSecurityManager` for input validation and explicit warnings and placeholders for sandboxed tool execution to mitigate risks.
   * **Reliable Structured Output**: Comes with patterns and demos (see `demo_structured_output.py`) for compelling LLMs to return clean, Pydantic-validated JSON, which is essential for reliable data extraction and tool integration.
-  * **Agent Configuration Persistence**: Save and reload complete agent configurations — including prompt definitions, tool setup, and model settings — via utilities in `fairlib.modules.agent.config_manager`. Enables reproducible agent setups, team sharing, and prompt optimization workflows.
+  * **Agent Configuration Persistence**: Save and reload complete agent configurations — including prompt definitions, tool setup, and model settings — via utilities in `fairlib.modules.agent.factory`. Enables reproducible agent setups, team sharing, and prompt optimization workflows.
 
 ## ** Getting Started: Your First Agent (5-Minute Quickstart)**
 
@@ -154,7 +154,7 @@ The FAIR Agentic Framework is organized into a modular architecture. Below is an
       * `config.py` / `config_schemas.py`: Pydantic-validated configuration loading, including `MCPServerConfig` and `MCPSettings` schemas.
   * `modules/`: Contains the concrete implementations of the interfaces.
       * `mal/`: The **Model Abstraction Layer**, with adapters for `OpenAIAdapter`, `AnthropicAdapter`, `OllamaAdapter`, `HuggingFaceAdapter`, and `LoadBalancerAdapter` (distributed vLLM inference).
-      * `agent/`: Agent definitions (`SimpleAgent`) and the multi-agent orchestrator (`HierarchicalAgentRunner`).
+      * `agent/`: Agent definitions (`SimpleAgent`), the multi-agent orchestrator (`HierarchicalAgentRunner`), and the agent factory (`factory` - build agents from config files, save them back).
       * `planning/`: Reasoning engines — `ReActPlanner` (JSON-based, for powerful models), `SimpleReActPlanner` (key-value format, for smaller/local models), `MultiActionReActPlanner` (several tool calls per turn), and `ManagerPlanner` (delegation), all sharing `BaseReActPlanner`; default prompt content ships as data under `planning/prompts/`.
       * `mcp/`: Full **Model Context Protocol** support — `MCPClient`, `MCPToolAdapter`, `MCPToolRegistry`, `MCPServer`, and `create_mcp_enhanced_registry`. Supports both `stdio` and `SSE` transports.
       * `action/`: The `ToolExecutor`, `ToolRegistry`, `CompositeToolRegistry` (merges multiple registries for hybrid local+MCP setups), and the tool library — built-in tools (`SafeCalculatorTool`, `WebSearcherTool`, `WeatherTool`, `GraphingTool`, `WebDataExtractor`) and domain tools (`KnowledgeBaseQueryTool`, `GradeEssayFromRubricTool`, `GradeCodeFromRubricTool`, `CodeExecutionTool`, `AdvancedCalculusTool`).
@@ -164,7 +164,7 @@ The FAIR Agentic Framework is organized into a modular architecture. Below is an
       * `learning/`: Model selection and learning utilities.
       * `security/`: Security components like the `BasicSecurityManager`.
   * `config/`: Centralized YAML configuration (`settings.yml`), including MCP server configuration.
-  * `utils/`: Utility code — `config_manager` (agent config save/load), `document_processor`, `autograder_utils`, `math_expression_parser`, `rag_prompts`, `chart_utils`, `WolframGPT`, and more.
+  * `utils/`: Utility code — `document_processor`, `autograder_utils`, `math_expression_parser`, `rag_prompts`, `chart_utils`, `WolframGPT`, and more.
   * `fairlib/__init__.py`: The central, user-facing API providing lazy-loaded access to all framework components.
   * `demos/`: A collection of scripts that serve as practical, executable examples of the framework's capabilities.
 
@@ -211,6 +211,7 @@ fair_llm/
 │   │   │   │   └── registry.py
 │   │   │   └── executor.py
 │   │   ├── agent/
+│   │   │   ├── factory.py                 (save_agent_config, load_agent)
 │   │   │   ├── multi_agent_runner.py
 │   │   │   └── simple_agent.py
 │   │   ├── communication/
@@ -254,7 +255,6 @@ fair_llm/
 │   ├── utils/
 │   │   ├── autograder_utils.py
 │   │   ├── chart_utils.py
-│   │   ├── config_manager.py              (save_agent_config, load_agent)
 │   │   ├── document_processor.py
 │   │   ├── math_expression_parser.py
 │   │   ├── nuextract.py
