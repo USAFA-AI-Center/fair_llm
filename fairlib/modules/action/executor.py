@@ -29,6 +29,7 @@ from fairlib.core.interfaces.tools import (
 )
 from fairlib.core.message import Action
 from fairlib.core.prompts.schema_render import render_schema_hint
+from fairlib.core.tool_observations import synthetic_tool_observation
 
 
 class ToolExecutor(AbstractToolExecutor):
@@ -187,7 +188,16 @@ class ToolExecutor(AbstractToolExecutor):
                 tool_name=tool_name,
             )
 
-        return result.render()
+        rendered = result.render()
+        if rendered is None:
+            raise ToolInvocationError(
+                synthetic_tool_observation(
+                    tool_name, "tool returned no rendered output"
+                ),
+                tool_name=tool_name,
+                raw_output=type(result).__name__,
+            )
+        return rendered
 
     async def aexecute_batch(self, calls: Sequence[Action]) -> List[ToolCallResult]:
         """Schedule a turn's tool calls by side-effect class, preserving order.

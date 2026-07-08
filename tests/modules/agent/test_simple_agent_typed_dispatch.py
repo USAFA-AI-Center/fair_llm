@@ -133,7 +133,8 @@ def test_tool_invocation_error_surfaces_tool_name_in_observation(mock_components
         if isinstance(call.args[0], Message)
     ]
     assert any(
-        "calculator" in c and "Error" in c for c in added_contents
+        "calculator" in c and "Error" in c
+        for c in added_contents
     ), f"Expected typed observation referencing 'calculator'; got {added_contents}"
 
 
