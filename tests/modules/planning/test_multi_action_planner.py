@@ -18,11 +18,14 @@ from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.planning.multi_action_planner import MultiActionReActPlanner
 
 
-def _parser(max_actions_per_turn: int = 16):
+def _parser(max_actions_per_turn: int = 16, *, sanitizer_enabled: bool = False):
     # Bypass __init__: _parse_response needs no llm or registry, only the
     # per-turn ceiling normally resolved from config.
     planner = MultiActionReActPlanner.__new__(MultiActionReActPlanner)
     planner._max_actions_per_turn = max_actions_per_turn
+    planner._sanitizer_enabled = sanitizer_enabled
+    planner._provider = "mal"
+    planner._event_bus = None
     return planner
 
 

@@ -146,3 +146,11 @@ breaker:
   failure_threshold: 5
   window_seconds: 60
   cooldown_seconds: 30
+
+# --- Degenerate Output Sanitizer Configuration ---
+# Parse-failure fallback for adjacent exact self-duplication in planner JSON.
+# Disabled by default - opt in deliberately; enabling recovers some weak-model
+# loops but changes parse-error semantics (trimmed text may parse where raw
+# would have raised PlannerParseError).
+sanitizer:
+  enabled: false
