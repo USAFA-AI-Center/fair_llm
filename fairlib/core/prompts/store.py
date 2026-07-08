@@ -7,11 +7,13 @@ extract_prompts and apply_prompts are the round-trip pair; parse_prompts_text
 decodes JSON text into a fresh builder with typed errors naming the source;
 save_builder and load_builder are the file-level conveniences built on them.
 
-The same schema is the prompts section of the agent config JSON handled by
-fairlib.utils.config_manager, and the format fair_prompt_optimizer reads and
-writes. The shipped planner defaults under fairlib/modules/planning/prompts/
-are files in this format, so a user customizes a planner by copying a shipped
-file, editing the text, and loading it - no Python changes.
+This is the serialization layer, not an authoring API - prompts are written
+in Python as PromptBuilder content. The same schema is the prompts section of
+the agent config JSON handled by fairlib.utils.config_manager, and the format
+fair_prompt_optimizer reads and writes. The shipped planner defaults under
+fairlib/modules/planning/prompts/ are files in this format, so prompt content
+can move as data - exported, edited, optimized, loaded back - without
+touching Python.
 
 Hand-edited files are the expected input, so every malformed shape reports as
 a typed ConfigurationError naming the problem - never a raw JSONDecodeError,
@@ -247,8 +249,8 @@ def load_builder(path: Union[str, Path]) -> PromptBuilder:
 def save_builder(builder: PromptBuilder, path: Union[str, Path]) -> Dict[str, Any]:
     """Write a PromptBuilder's content to a prompt file; returns the dict.
 
-    The starting point for customization: save a shipped default, edit the
-    text, load it back with load_builder.
+    The export side of the round trip: the file a team edits, shares, or
+    feeds to fair_prompt_optimizer, brought back with load_builder.
     """
     prompts = extract_prompts(builder)
     Path(path).write_text(

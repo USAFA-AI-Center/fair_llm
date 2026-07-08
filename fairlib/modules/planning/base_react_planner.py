@@ -96,9 +96,8 @@ def load_shipped_builder(filename: str, package: str = __package__) -> PromptBui
     in Python. Each planner's _build_default_builder loads its file through
     this function. A downstream planner subclass reuses the same pattern for
     its own package by passing package=__package__ and shipping a prompts/
-    directory of its own. To customize a shipped default without subclassing,
-    copy the file, edit the text, and load it with
-    fairlib.core.prompts.load_builder - see prompts/README.md.
+    directory of its own. To customize a planner's prompts, construct a
+    PromptBuilder and pass it at construction - see prompts/README.md.
 
     Raises:
         ConfigurationError: when the file is not valid JSON or its shape

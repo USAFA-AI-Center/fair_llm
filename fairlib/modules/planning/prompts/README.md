@@ -1,7 +1,16 @@
 # Planner prompt files
 
 Each JSON file here is the default prompt content for one fairlib text
-planner, in the prompt-store format (`fairlib.core.prompts.store`):
+planner, in the prompt-store format (`fairlib.core.prompts.store`).
+
+A scoping note before the details: you do not author prompts in this format.
+Prompts are written in Python - construct a `PromptBuilder`, set its fields,
+hand it to the planner at construction (`SimpleReActPlanner(llm, registry,
+prompt_builder=builder)`). The JSON format is the SERIALIZATION layer: it is
+how these shipped defaults live as readable data instead of string literals
+in planner classes, how agent configs export and load
+(`fairlib.utils.config_manager`), and how optimized prompts flow back from
+`fair_prompt_optimizer`. The files table:
 
 | File | Planner |
 |---|---|
@@ -35,39 +44,42 @@ defaults and for your custom prompts alike. That split is the safety boundary:
 everything in these files can be rewritten freely without breaking parsing;
 the parser contract cannot be customized away.
 
-## Writing your own
+## Customizing a planner's prompts
 
-1. Get a starting file and edit the text (keep the JSON shape). With a repo
-   checkout, copy a shipped file from this directory. With an installed
-   fairlib (pip), export the default from a constructed planner instead -
-   site-packages may be zipped or read-only:
-
-   ```python
-   from fairlib.core.prompts import save_builder
-
-   save_builder(planner.prompt_builder, "my_prompts.json")
-   ```
-2. Load it:
+Write the content in Python and inject it at construction:
 
 ```python
-from fairlib.core.prompts import load_builder
+from fairlib.core.prompts import PromptBuilder
+from fairlib.core.prompts.items import Example, FormatInstruction, RoleDefinition
 
-planner.prompt_builder = load_builder("my_prompts.json")
+builder = PromptBuilder()
+builder.role_definition = RoleDefinition("You are ...")
+builder.format_instructions.append(FormatInstruction("When solving ..."))
+builder.examples.append(Example("User: ...\nThought: ..."))
+
+planner = SimpleReActPlanner(llm, registry, prompt_builder=builder)
 ```
 
-Or hand it to the planner at construction, the recommended shape for
-applications: `SimpleReActPlanner(llm, registry, prompt_builder=load_builder(
-"my_prompts.json"))`. `demos/demo_agent_config_export_load.py` opens with the
-two equivalent ways to create the content - programmatically in Python and
-from a committed file - and proves they load identically.
+That is the whole authoring story. `demos/demo_agent_config_export_load.py`
+builds a working agent this way.
 
-Assigning through the property also invalidates the planner's prepared-prompt
-cache, so the change takes effect on the next plan call. To start from a
-running agent's current prompts instead, `save_builder(planner.prompt_builder,
-"my_prompts.json")`, edit, and load it back - or hot-reload a full agent
-config with `fairlib.utils.config_manager.load_prompts_into_agent`. The same
-schema is what `fair_prompt_optimizer` reads and writes, so optimized prompts
-flow back in through the identical path.
+## When the files come in
+
+The prompt-store functions round-trip a `PromptBuilder` through the JSON
+format when prompt content needs to move as data rather than code:
+
+- Export a running planner's content to edit or share:
+  `save_builder(planner.prompt_builder, "my_prompts.json")` (also the way to
+  get a starting file on a pip install, where site-packages may be zipped or
+  read-only; with a repo checkout, copying a shipped file works too).
+- Bring a file back: `planner.prompt_builder = load_builder("my_prompts.json")`.
+  Assignment through the property invalidates the planner's prepared-prompt
+  cache, so the change takes effect on the next plan call - mid-session
+  hot-swap, no reconstruction.
+- Full agent configs (prompts included) export and hot-reload through
+  `fairlib.utils.config_manager`; the same schema is what
+  `fair_prompt_optimizer` reads and writes, so optimized prompts flow back
+  in through the identical path.
 
 Snapshot tests under `tests/modules/planning/snapshots/` pin the exact bytes
 these defaults render to; if you change a shipped file, those tests will show

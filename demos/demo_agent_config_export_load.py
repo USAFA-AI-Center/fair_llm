@@ -8,18 +8,12 @@ to JSON and load it back as a fully functional agent. This enables:
 - Preparing agents for prompt optimization with fair_prompt_optimizer
 - Version controlling agent configurations
 
-It opens with the two equivalent ways to create prompt content, proven
-identical at runtime:
-
-- Programmatically: construct a PromptBuilder in Python and set its fields.
-- From a file: load a prompt-store JSON file committed next to your
-  application (prompts/calculator_prompts.json here) with load_builder.
-
-Either way, the builder is handed to the planner at construction
-(SimpleReActPlanner(llm, registry, prompt_builder=...)) - the recommended
-shape for applications, with the file form preferred once prompts stop
-being throwaway: prompt text becomes data your team can read, diff, and
-optimize without touching Python.
+Prompt content is written in Python: build_calculator_prompts constructs a
+PromptBuilder and sets its fields, and the builder is handed to the planner
+at construction (SimpleReActPlanner(llm, registry, prompt_builder=...)) -
+the recommended shape for applications. The prompt-store JSON format
+appears where serialization earns its place: exporting configs, and the
+save -> edit -> hot-swap loop below.
 
 It ends with the two live-swap surfaces, both mid-session with no agent
 reconstruction:
@@ -63,7 +57,7 @@ from fairlib.utils.config_manager import (
 
 # The prompt store: PromptBuilder content as a JSON file (see
 # fairlib/modules/planning/prompts/README.md for the format).
-from fairlib.core.prompts import PromptBuilder, extract_prompts, load_builder, save_builder
+from fairlib.core.prompts import PromptBuilder, load_builder, save_builder
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
@@ -71,17 +65,13 @@ logger = logging.getLogger(__name__)
 # --- Configuration ---
 MODEL_NAME = "dolphin3-qwen25-3b"
 OUTPUT_DIR = Path("outputs")
-# The file-form of the calculator prompts, committed next to the demo the
-# way an application commits its prompt files next to its code.
-PROMPTS_FILE = Path(__file__).parent / "prompts" / "calculator_prompts.json"
 
 
 def build_calculator_prompts() -> PromptBuilder:
-    """Create the calculator prompt content programmatically.
-
-    Path one of two: a fresh PromptBuilder with every field set in Python.
-    PROMPTS_FILE is the identical content in its file form (generated from
-    this builder with save_builder); main() proves the two are equivalent.
+    """Create the calculator prompt content: a fresh PromptBuilder, every
+    field set in Python. This is the builder the planner is constructed
+    with; the planner merges its mandatory format rules on top at build
+    time, so the parser contract holds whatever this content says.
     """
     builder = PromptBuilder()
 
@@ -128,11 +118,10 @@ def build_calculator_prompts() -> PromptBuilder:
 
 def build_calculator_agent(llm, prompt_builder: PromptBuilder) -> SimpleAgent:
     """
-    Build a calculator agent from prompt content created either way.
+    Build a calculator agent around the given prompt content.
 
     The builder is injected at planner construction - the recommended shape
-    for applications. The planner merges its mandatory format rules on top
-    at build time, so the parser contract holds whatever the builder says.
+    for applications.
     """
     print("\n" + "=" * 60)
     print("BUILDING AGENT")
@@ -191,27 +180,7 @@ async def main():
     
     llm = HuggingFaceAdapter(MODEL_NAME)
 
-    print("\n" + "=" * 60)
-    print("TWO WAYS TO CREATE PROMPT CONTENT")
-    print("=" * 60)
-
-    # Path 1: programmatically - a fresh PromptBuilder, fields set in Python.
-    builder_from_code = build_calculator_prompts()
-    print("\nPath 1: PromptBuilder constructed in Python.")
-
-    # Path 2: from a prompt-store file committed next to the application.
-    builder_from_file = load_builder(PROMPTS_FILE)
-    print(f"Path 2: load_builder({PROMPTS_FILE.name})")
-
-    # Same content either way - extract_prompts is the canonical
-    # serialization, so equality here is equality of everything the
-    # builder contributes to the prompt.
-    assert extract_prompts(builder_from_code) == extract_prompts(builder_from_file)
-    print("Equivalent: extract_prompts() matches field for field.")
-
-    # Build with the file-loaded builder: prompts stay data your team can
-    # read, diff, and optimize without touching Python.
-    original_agent = build_calculator_agent(llm, builder_from_file)
+    original_agent = build_calculator_agent(llm, build_calculator_prompts())
     await test_agent(original_agent, "Original Agent")
     
     print("\n" + "=" * 60)
