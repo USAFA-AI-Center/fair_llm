@@ -28,6 +28,9 @@ __all__ = [
     "AgentStepEvent",
     "FairlibEvent",
     "GuardType",
+    "LifecycleHookAction",
+    "LifecycleHookEvent",
+    "LifecycleHookPoint",
     "LoopGuardTrippedEvent",
     "MemorySummarizedEvent",
     "DegenerateOutputTrimmedEvent",
@@ -60,6 +63,22 @@ class SummarizationReason(str, Enum):
 
     MAX_HISTORY_LENGTH_EXCEEDED = "max_history_length_exceeded"
     ADAPTER_FAILURE_FALLBACK = "adapter_failure_fallback"
+
+
+class LifecycleHookPoint(str, Enum):
+    """Which lifecycle transition a hook ran on."""
+
+    PRE_MODEL = "pre_model"
+    PRE_TOOL = "pre_tool"
+    POST_TOOL = "post_tool"
+
+
+class LifecycleHookAction(str, Enum):
+    """What a lifecycle hook decided to do."""
+
+    PROCEED = "proceed"
+    MODIFY = "modify"
+    VETO = "veto"
 
 
 @dataclass(frozen=True)
@@ -182,6 +201,25 @@ class ActionVerificationEvent(FairlibEvent):
     passed: bool
     feedback: str
     call_id: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class LifecycleHookEvent(FairlibEvent):
+    """Payload fired after a lifecycle hook runs.
+
+    Attributes:
+        step: Agent loop step when the hook ran.
+        hook_point: Which lifecycle transition was intercepted.
+        action: Whether the hook proceeded, modified, or vetoed.
+        reason: Optional human-readable explanation from the hook.
+        tool_name: Tool involved when hook_point is pre_tool or post_tool.
+    """
+
+    step: int
+    hook_point: LifecycleHookPoint
+    action: LifecycleHookAction
+    reason: str = ""
+    tool_name: str = ""
 
 
 @dataclass(frozen=True)
