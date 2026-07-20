@@ -16,14 +16,14 @@ stateless construction transform with no state or polymorphism to earn a
 class.
 """
 
-import logging
-from typing import Optional, Sequence
+from typing import Any, Optional, Sequence
 
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractMemory
+from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.prompts import PromptBuilder
 from fairlib.modules.action.executor import ToolExecutor
@@ -32,7 +32,9 @@ from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.planning.multi_action_planner import MultiActionReActPlanner
 
-logger = logging.getLogger(__name__)
+# Components the helper constructs itself; forwarding one via agent_kwargs
+# would otherwise surface as a raw TypeError from an internal frame.
+_HELPER_OWNED_KWARGS = ("llm", "planner", "tool_executor", "memory")
 
 
 def build_worker_manager(
@@ -42,9 +44,10 @@ def build_worker_manager(
     memory: Optional[AbstractMemory] = None,
     prompt_builder: Optional[PromptBuilder] = None,
     events: Optional[AbstractEventBus] = None,
+    security_manager: Optional[AbstractSecurityManager] = None,
     max_steps: int = 10,
     max_actions_per_turn: Optional[int] = None,
-    **agent_kwargs,
+    **agent_kwargs: Any,
 ) -> SimpleAgent:
     """Build a fan-out manager as a plain SimpleAgent over worker tools.
 
@@ -62,6 +65,12 @@ def build_worker_manager(
     holds. Pass events to plug in an existing bus; otherwise a fresh
     AgentEventBus is created.
 
+    The planner and executor are deliberately not injectable: a fan-out
+    manager requires a batch-capable planner, and an override parameter
+    would invite wiring one that silently never fans out. For a different
+    planner, construct SimpleAgent directly - the constructor's bus
+    consistency check protects the executor wiring either way.
+
     Args:
         llm: The manager's model.
         worker_tools: The tools the manager delegates through, typically
@@ -72,6 +81,9 @@ def build_worker_manager(
             (role, examples, workflow). fairlib ships no prompt content;
             the planner merges its mandatory format instructions either way.
         events: An event bus shared by the manager and its executor.
+        security_manager: Optional security component forwarded to the
+            executor, which then screens every delegation's validated
+            input before dispatch.
         max_steps: The manager's step ceiling.
         max_actions_per_turn: Per-turn delegation ceiling, applied to both
             the planner's parser and the agent's dispatch boundary. None
@@ -82,6 +94,14 @@ def build_worker_manager(
     Returns:
         A SimpleAgent wired for concurrent worker fan-out.
     """
+    owned = [key for key in _HELPER_OWNED_KWARGS if key in agent_kwargs]
+    if owned:
+        raise ConfigurationError(
+            f"build_worker_manager constructs {', '.join(owned)} itself and "
+            f"cannot accept {'it' if len(owned) == 1 else 'them'} via "
+            f"agent_kwargs; to supply custom components, construct "
+            f"SimpleAgent directly."
+        )
     tools = list(worker_tools)
     if not tools:
         raise ConfigurationError(
@@ -98,7 +118,7 @@ def build_worker_manager(
         prompt_builder,
         max_actions_per_turn=max_actions_per_turn,
     )
-    executor = ToolExecutor(registry, events=bus)
+    executor = ToolExecutor(registry, security_manager, events=bus)
     manager_memory = memory if memory is not None else WorkingMemory()
     return SimpleAgent(
         llm=llm,

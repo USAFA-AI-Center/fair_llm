@@ -22,10 +22,18 @@ What it shows:
     ToolExecutor over a registry of worker tools, one shared event bus.
   - Workers are ordinary stateless SimpleAgents with their own planners
     and tools - the same agents you would build standalone.
-  - The shared bus carries ToolBatchScheduledEvent and per-delegation
-    ToolCallPostEvent, so the fan-out decision is observable.
-  - Subclassing WorkerAgentTool (here, to time delegations) is the
-    extension point for instrumentation.
+  - All instrumentation rides the shared event bus: the scheduler's
+    grouping decision (ToolBatchScheduledEvent) and per-delegation timing
+    and concurrency (ToolCallPreEvent/ToolCallPostEvent). No subclassing
+    is needed to observe the system.
+
+A note on the concurrency you will see: both workers share one locally
+loaded model, so the two delegations' generate calls run in separate
+threads against the same weights. The delegations are genuinely dispatched
+and awaited concurrently; how much wall-clock that saves depends on the
+backend (GPU scheduling, model size). The demo reports measured numbers
+and only claims real overlap when the combined worker time exceeds the
+total wall-clock.
 
 Requirements: a local HuggingFace model (transformers; a GPU is
 recommended). The first run downloads the weights. Set FAIR_LLM_DEMO_MODEL
@@ -41,8 +49,10 @@ Run:
 import asyncio
 import os
 import time
+from typing import List
 
 from fairlib import (
+    AbstractChatModel,
     AgentEventBus,
     HuggingFaceAdapter,
     ReActPlanner,
@@ -54,7 +64,11 @@ from fairlib import (
     WorkingMemory,
     build_worker_manager,
 )
-from fairlib.core.events import ToolBatchScheduledEvent, ToolCallPostEvent
+from fairlib.core.events import (
+    ToolBatchScheduledEvent,
+    ToolCallPostEvent,
+    ToolCallPreEvent,
+)
 from fairlib.core.interfaces.tools import (
     AbstractTool,
     SideEffect,
@@ -62,6 +76,7 @@ from fairlib.core.interfaces.tools import (
     TextResult,
     ToolOutput,
 )
+from fairlib.core.message import OBSERVATION_PREFIX
 
 MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "Qwen/Qwen2.5-7B-Instruct")
 
@@ -73,7 +88,12 @@ _FACTS = {
     "brazil": "The capital of Brazil is Brasilia; its population is about 203 million.",
 }
 
-# Shared tracker proving the two delegations were in flight together.
+# Bus-fed instrumentation: delegation start times, finished durations, and
+# how many delegations were in flight at once. ToolCallPreEvent fires as
+# each call starts and ToolCallPostEvent as it completes, so the manager's
+# shared bus observes the whole fan-out without touching the tools.
+_starts: dict = {}
+_durations: List[float] = []
 _in_flight = {"now": 0, "max": 0}
 
 
@@ -91,43 +111,24 @@ class _CountryFactsTool(AbstractTool):
         return TextResult(result=_FACTS.get(key, "No facts on record for that country."))
 
 
-class _TrackedWorkerTool(WorkerAgentTool):
-    """WorkerAgentTool with in-flight tracking around each delegation.
-
-    Subclassing the adapter is the intended instrumentation point: acall
-    brackets the delegation, and everything else (schema, side effect,
-    executor integration) is inherited.
-    """
-
-    async def acall(self, tool_input) -> ToolOutput:
-        _in_flight["now"] += 1
-        _in_flight["max"] = max(_in_flight["max"], _in_flight["now"])
-        started = time.perf_counter()
-        try:
-            return await super().acall(tool_input)
-        finally:
-            _in_flight["now"] -= 1
-            print(f"  [worker] {self.name} finished in {time.perf_counter() - started:.1f}s")
-
-
-def create_worker(llm, tools, role_description: str) -> SimpleAgent:
+def create_worker(llm: AbstractChatModel, tools: List[AbstractTool]) -> SimpleAgent:
     """Build an ordinary stateless worker agent around its own tools.
 
     This is the same construction a standalone agent uses; nothing about a
-    worker is manager-specific until WorkerAgentTool wraps it.
+    worker is manager-specific until WorkerAgentTool wraps it. The manager
+    model learns what each worker is for from the WorkerAgentTool
+    description in its rendered tool catalog.
     """
     registry = ToolRegistry()
     for tool in tools:
         registry.register_tool(tool)
-    worker = SimpleAgent(
+    return SimpleAgent(
         llm,
         ReActPlanner(llm, registry),
         ToolExecutor(registry),
         WorkingMemory(),
         stateless=True,
     )
-    worker.role_description = role_description
-    return worker
 
 
 def _on_schedule(event: ToolBatchScheduledEvent) -> None:
@@ -137,8 +138,21 @@ def _on_schedule(event: ToolBatchScheduledEvent) -> None:
         print(f"  group {i}: {how:11} [{group.side_effect.value}] {', '.join(group.tool_names)}")
 
 
+def _on_pre(event: ToolCallPreEvent) -> None:
+    _in_flight["now"] += 1
+    _in_flight["max"] = max(_in_flight["max"], _in_flight["now"])
+    _starts[(event.step, event.tool_name)] = time.perf_counter()
+
+
 def _on_post(event: ToolCallPostEvent) -> None:
-    print(f"  [done] {event.tool_name} -> {event.observation[:100]} (ok={event.succeeded})")
+    _in_flight["now"] -= 1
+    started = _starts.pop((event.step, event.tool_name), None)
+    duration = time.perf_counter() - started if started is not None else 0.0
+    _durations.append(duration)
+    print(
+        f"  [done] {event.tool_name} in {duration:.1f}s -> "
+        f"{event.observation[:100]} (ok={event.succeeded})"
+    )
 
 
 async def main() -> None:
@@ -146,22 +160,14 @@ async def main() -> None:
     llm = HuggingFaceAdapter(MODEL_NAME, max_new_tokens=512)
 
     # Two real specialist agents; the whole team shares one loaded model.
-    researcher = create_worker(
-        llm,
-        [_CountryFactsTool()],
-        "A research agent that looks up country facts.",
-    )
-    analyst = create_worker(
-        llm,
-        [SafeCalculatorTool()],
-        "An analyst agent that performs arithmetic with a safe calculator.",
-    )
+    researcher = create_worker(llm, [_CountryFactsTool()])
+    analyst = create_worker(llm, [SafeCalculatorTool()])
 
     # Wrap each worker as a typed tool. READ_ONLY is the author's assertion
     # that the worker mutates nothing, which is what allows delegations to
     # overlap; the conservative default is EXTERNAL (a sequential barrier).
     worker_tools = [
-        _TrackedWorkerTool(
+        WorkerAgentTool(
             researcher,
             name="researcher",
             description=(
@@ -170,7 +176,7 @@ async def main() -> None:
             ),
             side_effect=SideEffect.READ_ONLY,
         ),
-        _TrackedWorkerTool(
+        WorkerAgentTool(
             analyst,
             name="analyst",
             description=(
@@ -183,6 +189,7 @@ async def main() -> None:
 
     bus = AgentEventBus()
     bus.subscribe(ToolBatchScheduledEvent, _on_schedule)
+    bus.subscribe(ToolCallPreEvent, _on_pre)
     bus.subscribe(ToolCallPostEvent, _on_post)
 
     # The manager is a plain SimpleAgent over the worker tools; the model
@@ -201,14 +208,26 @@ async def main() -> None:
     answer = await manager.arun(question)
     elapsed = time.perf_counter() - started
 
+    worker_total = sum(_durations)
     print(f"\nFinal answer: {answer}")
-    print(f"\nWall-clock: {elapsed:.1f}s. Peak concurrent delegations: {_in_flight['max']}.")
-    if _in_flight["max"] >= 2:
+    print(
+        f"\nWall-clock: {elapsed:.1f}s total. Combined worker time: "
+        f"{worker_total:.1f}s. Peak concurrent delegations: {_in_flight['max']}."
+    )
+    if _in_flight["max"] >= 2 and worker_total > elapsed:
         print(
-            "The manager issued both delegations in one turn and the two "
-            "READ_ONLY workers ran concurrently - the fan-out turn cost about "
-            "one worker's latency instead of two. The manager is a plain "
-            "SimpleAgent; the batch loop did all the work."
+            "The manager issued both delegations in one turn and they "
+            "genuinely overlapped: the workers' combined time exceeds the "
+            "whole run's wall-clock. The manager is a plain SimpleAgent - "
+            "the batch loop did all the work."
+        )
+    elif _in_flight["max"] >= 2:
+        print(
+            "The manager issued both delegations in one turn and they were "
+            "dispatched concurrently, but compute largely serialized on the "
+            "shared local model this run. With an I/O-bound backend or "
+            "per-worker models, the same wiring converts the overlap into "
+            "wall-clock savings."
         )
     else:
         print(
@@ -219,7 +238,7 @@ async def main() -> None:
 
     print("\nManager memory (one observation per delegation, in call order):")
     for message in manager.memory.get_history():
-        if message.content.startswith("Observation: "):
+        if message.content.startswith(OBSERVATION_PREFIX):
             print(f"  {message.content[:160]}")
 
 

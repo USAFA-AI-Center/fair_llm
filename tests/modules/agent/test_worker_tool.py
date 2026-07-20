@@ -3,13 +3,18 @@
 
 Covers the adapter contract in isolation: the wrapped worker's final answer
 becomes a TextResult, the conservative EXTERNAL default and per-worker
-override, construction-time validation (worker type, side-effect type,
-subtask field on a custom schema), and the executor boundary: a bare
-planner string normalizes into WorkerSubtaskInput, and a raising worker
-becomes a failed ToolCallResult instead of aborting dispatch.
+override, construction-time validation (worker type, side-effect type, and
+the input-schema invariants the delegation depends on: BaseModel subclass,
+subtask required and str, extra fields defaulted), the stateless and
+dropped-fields warnings, the _compose_task extension point, same-worker
+serialization, delegation-cycle detection, the str return contract, and
+the executor boundary: a bare planner string normalizes into
+WorkerSubtaskInput, and a raising worker becomes a failed ToolCallResult
+instead of aborting dispatch.
 """
 
 import asyncio
+import logging
 
 import pytest
 from pydantic import BaseModel, Field
@@ -75,6 +80,14 @@ def test_non_side_effect_rejected_at_construction():
         _tool(side_effect="read_only")
 
 
+def test_non_basemodel_schema_rejected_with_typed_error():
+    class _Plain:
+        subtask = "not a pydantic model"
+
+    with pytest.raises(ConfigurationError):
+        _tool(input_schema=_Plain)
+
+
 def test_custom_schema_without_subtask_field_rejected():
     class _NoSubtask(BaseModel):
         task: str
@@ -83,18 +96,184 @@ def test_custom_schema_without_subtask_field_rejected():
         _tool(input_schema=_NoSubtask)
 
 
-def test_custom_schema_with_subtask_and_context_fields_accepted():
+def test_non_str_subtask_annotation_rejected():
+    class _IntSubtask(BaseModel):
+        subtask: int
+
+    with pytest.raises(ConfigurationError):
+        _tool(input_schema=_IntSubtask)
+
+
+def test_defaulted_subtask_rejected():
+    class _DefaultedSubtask(BaseModel):
+        subtask: str = "do something"
+
+    with pytest.raises(ConfigurationError):
+        _tool(input_schema=_DefaultedSubtask)
+
+
+def test_extra_required_field_rejected():
+    # A second required field silently breaks the executor's bare-string
+    # normalization at every call; the adapter rejects it at wrap time.
+    class _TwoRequired(WorkerSubtaskInput):
+        audience: str
+
+    with pytest.raises(ConfigurationError):
+        _tool(input_schema=_TwoRequired)
+
+
+def test_extra_defaulted_field_accepted_with_dropped_fields_warning(caplog):
     class _WithContext(WorkerSubtaskInput):
         audience: str = Field(default="general")
 
-    tool = _tool(input_schema=_WithContext)
+    with caplog.at_level(logging.WARNING):
+        tool = _tool(input_schema=_WithContext)
 
+    # The catalog advertises audience to the model but the default
+    # _compose_task drops it - the trap is called out at construction.
+    assert any("_compose_task" in record.message for record in caplog.records)
     result = asyncio.run(
         tool.acall(_WithContext(subtask="summarize", audience="cadets"))
     )
-    # The default acall forwards the subtask field; extra context fields are
-    # for subclasses that override acall.
     assert result.render() == "echo:summarize"
+
+
+def test_compose_task_override_folds_context_fields_without_warning(caplog):
+    class _WithContext(WorkerSubtaskInput):
+        audience: str = Field(default="general")
+
+    class _ComposingTool(WorkerAgentTool):
+        def _compose_task(self, tool_input):
+            return f"{tool_input.subtask} for {tool_input.audience}"
+
+    with caplog.at_level(logging.WARNING):
+        tool = _ComposingTool(
+            _EchoWorker(),
+            name="composer",
+            description="Composes context into the task.",
+            input_schema=_WithContext,
+        )
+
+    assert not any("_compose_task" in r.message for r in caplog.records)
+    result = asyncio.run(
+        tool.acall(_WithContext(subtask="summarize", audience="cadets"))
+    )
+    assert result.render() == "echo:summarize for cadets"
+
+
+def test_stateful_worker_warns_at_construction(caplog):
+    class _StatefulWorker(_EchoWorker):
+        stateless = False
+
+    with caplog.at_level(logging.WARNING):
+        _tool(_StatefulWorker())
+
+    assert any("stateless" in record.message for record in caplog.records)
+
+
+def test_stateless_worker_does_not_warn(caplog):
+    class _StatelessWorker(_EchoWorker):
+        stateless = True
+
+    with caplog.at_level(logging.WARNING):
+        _tool(_StatelessWorker())
+
+    assert not any("stateless" in record.message for record in caplog.records)
+
+
+def test_same_worker_delegations_serialize():
+    # One worker instance means one memory and one loop: concurrent
+    # delegations to the same tool must not overlap, even though distinct
+    # tools in the same batch do.
+    overlap = {"now": 0, "max": 0}
+
+    class _SlowWorker(BaseAgent):
+        async def arun(self, user_input):
+            overlap["now"] += 1
+            overlap["max"] = max(overlap["max"], overlap["now"])
+            try:
+                await asyncio.sleep(0.02)
+                return f"done:{user_input}"
+            finally:
+                overlap["now"] -= 1
+
+    tool = _tool(_SlowWorker(), side_effect=SideEffect.READ_ONLY)
+
+    async def _run():
+        return await asyncio.gather(
+            tool.acall(WorkerSubtaskInput(subtask="a")),
+            tool.acall(WorkerSubtaskInput(subtask="b")),
+        )
+
+    results = asyncio.run(_run())
+
+    assert [r.render() for r in results] == ["done:a", "done:b"]
+    assert overlap["max"] == 1, "same-worker delegations must serialize"
+
+
+def test_delegation_cycle_raises_typed_error():
+    # A worker whose delegation chain reaches its own tool again is a
+    # cycle: each level would get a fresh step budget, so no existing
+    # ceiling terminates it. The adapter fails it with a typed error.
+    holder = {}
+
+    class _CyclingWorker(BaseAgent):
+        async def arun(self, user_input):
+            result = await holder["tool"].acall(
+                WorkerSubtaskInput(subtask="again")
+            )
+            return result.render()
+
+    tool = _tool(_CyclingWorker(), name="ouroboros")
+    holder["tool"] = tool
+
+    with pytest.raises(ToolInvocationError, match="cycle"):
+        asyncio.run(tool.acall(WorkerSubtaskInput(subtask="start")))
+
+
+def test_sibling_delegations_are_not_flagged_as_cycles():
+    # The chain is per delegation path: two sequential delegations to the
+    # same tool from the same caller context are ordinary reuse.
+    worker = _EchoWorker()
+    tool = _tool(worker)
+
+    async def _run():
+        first = await tool.acall(WorkerSubtaskInput(subtask="one"))
+        second = await tool.acall(WorkerSubtaskInput(subtask="two"))
+        return first, second
+
+    first, second = asyncio.run(_run())
+
+    assert first.render() == "echo:one"
+    assert second.render() == "echo:two"
+
+
+def test_non_str_worker_return_raises_contract_error():
+    class _NoneWorker(BaseAgent):
+        async def arun(self, user_input):
+            return None
+
+    tool = _tool(_NoneWorker(), name="broken")
+
+    with pytest.raises(ToolInvocationError, match="contract"):
+        asyncio.run(tool.acall(WorkerSubtaskInput(subtask="x")))
+
+
+def test_non_str_return_surfaces_as_failed_result_through_executor():
+    class _NoneWorker(BaseAgent):
+        async def arun(self, user_input):
+            return None
+
+    registry = ToolRegistry()
+    registry.register_tool(_tool(_NoneWorker(), name="broken"))
+    executor = ToolExecutor(registry)
+
+    results = asyncio.run(executor.aexecute_batch([Action("broken", "task")]))
+
+    assert not results[0].succeeded
+    # The observation names the worker contract, not an output-schema
+    # symptom, so the manager model is coached about the real cause.
+    assert "contract" in results[0].observation
 
 
 def test_bare_string_input_normalizes_through_real_executor():

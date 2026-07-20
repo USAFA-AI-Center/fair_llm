@@ -20,10 +20,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   observation commits per delegation in call order, per-delegation tool events fire,
   and the per-turn ceiling and loop guards apply - all inherited from the batch loop
   with no new dispatch code. A manager built this way is itself a `BaseAgent`, so it
-  wraps as a worker of an outer manager. `HierarchicalAgentRunner` remains the
-  sequential single-delegation runner, now documented as such. Design record:
-  ADR-0006. New exports: `WorkerAgentTool`, `WorkerSubtaskInput`,
-  `build_worker_manager`; demo: `demos/demo_worker_fanout.py`.
+  wraps as a worker of an outer manager. The adapter guards the two hazards of
+  agents-as-tools: delegations to the same worker instance serialize on a
+  per-instance lock (a worker agent is one memory and one loop, not reentrant), and
+  a delegation chain reaching the same worker tool twice - a cycle with a fresh step
+  budget per level - fails with a typed `ToolInvocationError`. Construction
+  validates the input-schema contract (`subtask` required and str, extra fields
+  defaulted) with typed errors, warns on a stateful (`stateless=False`) worker, and
+  custom schemas fold extra fields into the task text via the `_compose_task` hook.
+  `HierarchicalAgentRunner` remains the sequential single-delegation runner, now
+  documented as such. Design record: ADR-0006. New exports: `WorkerAgentTool`,
+  `WorkerSubtaskInput`, `build_worker_manager`; demo: `demos/demo_worker_fanout.py`
+  (real local model end to end).
 
 ## [0.5.0] - 2026-07-08
 
