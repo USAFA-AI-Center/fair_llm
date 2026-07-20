@@ -1,35 +1,53 @@
+# demo_action_verifier.py
+
 """
-Demo of post-action verification in the SimpleAgent ReAct loop.
+Post-action verification in the SimpleAgent ReAct loop (issue #73).
 
-Issue #73 closes the gather -> act -> verify -> repeat gap: after a tool
-dispatches successfully, an optional action verifier can run deterministic
-checks (rules, linters, tests, tool probes) and feed structured feedback
-back into the loop as an augmented observation.
+After a tool dispatches successfully, an optional action verifier runs
+deterministic checks (rules, linters, tests, tool probes) and feeds
+structured feedback back into the loop as an augmented observation.
+Failed checks emit ActionVerificationEvent and append
+"Verification failed: ..." to the observation committed to memory.
 
-This demo is model-free. A mock planner and executor stand in for the LLM
-and tools so you can watch verification reject a non-numeric observation,
-append corrective feedback to memory, and let the next planner step recover.
+This demo uses a real local model and a real calculator tool - the same
+wiring a cadet would copy into an application. The verifier requires
+every successful calculator observation to include at least one digit;
+watch the event bus print pass/fail as the agent works.
+
+Requirements: a local HuggingFace model (transformers; a GPU is
+recommended). The first run may download weights. Set FAIR_LLM_DEMO_MODEL
+to override the default.
+
+Run:
+    python demos/demo_action_verifier.py
 """
 
 import asyncio
-from unittest.mock import AsyncMock, MagicMock
+import os
 
 from fairlib import (
     ActionVerificationEvent,
-    FinalAnswer,
-    Message,
+    HuggingFaceAdapter,
+    RoleDefinition,
+    SafeCalculatorTool,
     SimpleAgent,
-    Thought,
+    SimpleReActPlanner,
+    ToolExecutor,
+    ToolRegistry,
     VerificationContext,
     VerificationResult,
+    WorkingMemory,
 )
-from fairlib.core.interfaces.executor import AbstractToolExecutor
-from fairlib.core.interfaces.llm import AbstractChatModel
-from fairlib.core.interfaces.planner import AbstractPlanner
-from fairlib.core.message import Action
+
+MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "Qwen/Qwen2.5-7B-Instruct")
 
 
 async def require_numeric_observation(ctx: VerificationContext) -> VerificationResult:
+    """House rule: successful tool output must include at least one digit.
+
+    Real deployments typically close over expected values, schema checks, or
+    secondary tool probes. The framework only sees VerificationResult.
+    """
     if any(ch.isdigit() for ch in ctx.observation):
         return VerificationResult.approve()
     return VerificationResult.reject(
@@ -43,53 +61,33 @@ def _on_verification(event: ActionVerificationEvent) -> None:
 
 
 async def main() -> None:
-    memory = MagicMock()
-    memory.aget_history = AsyncMock(return_value=[])
-    committed: list[str] = []
+    print(f"Loading local model {MODEL_NAME!r}...")
+    llm = HuggingFaceAdapter(MODEL_NAME)
 
-    def record_message(msg: Message) -> None:
-        committed.append(msg.content)
+    tool_registry = ToolRegistry()
+    tool_registry.register_tool(SafeCalculatorTool())
 
-    memory.add_message = MagicMock(side_effect=record_message)
-
-    planner = MagicMock(spec=AbstractPlanner)
-    executor = MagicMock(spec=AbstractToolExecutor)
-    executor.event_bus = None
-
-    thought = Thought(text="Use the calculator.")
-    action = Action(tool_name="calc", tool_input={"expr": "1+1"})
-    planner.aplan = AsyncMock(
-        side_effect=[
-            (thought, action),
-            FinalAnswer(text="The answer is ready."),
-        ]
+    planner = SimpleReActPlanner(llm, tool_registry)
+    planner.prompt_builder.role_definition = RoleDefinition(
+        "You are an expert mathematical calculator. Use the calculator tool "
+        "for any arithmetic. Reason step-by-step and keep final answers short."
     )
-    planner.format_turn_for_memory = MagicMock(
-        return_value=Message(role="assistant", content="assistant turn")
-    )
-    planner.format_observation_for_memory = MagicMock(
-        side_effect=lambda tool_name, observation, call_id=None: Message(
-            role="tool", content=observation
-        )
-    )
-    executor.aexecute = AsyncMock(return_value="words without digits")
 
     agent = SimpleAgent(
-        llm=MagicMock(spec=AbstractChatModel),
+        llm=llm,
         planner=planner,
-        tool_executor=executor,
-        memory=memory,
+        tool_executor=ToolExecutor(tool_registry),
+        memory=WorkingMemory(max_size=30),
+        max_steps=6,
         action_verifier=require_numeric_observation,
     )
     agent.events.subscribe(ActionVerificationEvent, _on_verification)
 
-    print("Running gather -> act -> verify demo...")
-    answer = await agent.arun("What is 1+1?")
-    print(f"Final answer: {answer!r}")
-    print("Committed observations:")
-    for line in committed:
-        if "Verification failed" in line or "words without digits" in line:
-            print(f"  - {line}")
+    question = "What is 13 * 17?"
+    print(f"You: {question}")
+    print("Running gather -> act -> verify...")
+    answer = await agent.arun(question)
+    print(f"Agent: {answer}")
     print("Post-action verification demo complete.")
 
 
