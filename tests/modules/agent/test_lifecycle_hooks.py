@@ -9,8 +9,10 @@ from fairlib.core.events import (
     LifecycleHookAction,
     LifecycleHookEvent,
     LifecycleHookPoint,
+    ToolCallPostEvent,
+    ToolCallPreEvent,
 )
-from fairlib.core.interfaces.executor import AbstractToolExecutor
+from fairlib.core.interfaces.executor import AbstractToolExecutor, ToolCallResult
 from fairlib.core.interfaces.lifecycle_hooks import (
     AbstractLifecycleHooks,
     CallableLifecycleHooks,
@@ -21,7 +23,8 @@ from fairlib.core.interfaces.lifecycle_hooks import (
 )
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.planner import AbstractPlanner
-from fairlib.core.message import Action, FinalAnswer, Message, Thought
+from fairlib.core.interfaces.tools import SideEffect
+from fairlib.core.message import Action, FinalAnswer, Message, Thought, ToolCallBatch
 from fairlib.modules.agent.simple_agent import SimpleAgent
 
 
@@ -216,6 +219,221 @@ async def test_lifecycle_hook_error_aborts_run(agent_components):
     with pytest.raises(LifecycleHookError) as excinfo:
         await agent.arun("compute")
     assert excinfo.value.hook_point == LifecycleHookPoint.PRE_TOOL.value
+
+
+@pytest.mark.asyncio
+async def test_lifecycle_hook_error_emits_event_before_abort(agent_components):
+    async def broken(_ctx: PreToolHookContext) -> HookResult:
+        raise RuntimeError("hook bug")
+
+    bus = AgentEventBus()
+    events: List[LifecycleHookEvent] = []
+    bus.subscribe(LifecycleHookEvent, events.append)
+    hooks = CallableLifecycleHooks(pre_tool=broken)
+    agent = _build_agent(agent_components, events=bus, lifecycle_hooks=hooks)
+    thought = Thought(text="compute")
+    action = Action(tool_name="calc", tool_input={"expr": "1+1"})
+    agent_components["planner"].aplan = AsyncMock(return_value=(thought, action))
+    agent_components["planner"].format_turn_for_memory = MagicMock(
+        return_value=Message(role="assistant", content="turn")
+    )
+    agent_components["tool_executor"].aexecute = AsyncMock(return_value="result 2")
+
+    with pytest.raises(LifecycleHookError):
+        await agent.arun("compute")
+    veto_events = [
+        e
+        for e in events
+        if e.hook_point == LifecycleHookPoint.PRE_TOOL
+        and e.action == LifecycleHookAction.VETO
+    ]
+    assert len(veto_events) == 1
+    assert "hook bug" in veto_events[0].reason
+
+
+@pytest.mark.asyncio
+async def test_malformed_hook_result_reason_becomes_lifecycle_hook_error(
+    agent_components,
+):
+    async def bad_reason(_ctx: PreToolHookContext) -> HookResult:
+        return HookResult(proceed=False, reason=None)  # type: ignore[arg-type]
+
+    hooks = CallableLifecycleHooks(pre_tool=bad_reason)
+    agent = _build_agent(agent_components, lifecycle_hooks=hooks)
+    thought = Thought(text="compute")
+    action = Action(tool_name="calc", tool_input={"expr": "1+1"})
+    agent_components["planner"].aplan = AsyncMock(return_value=(thought, action))
+    agent_components["planner"].format_turn_for_memory = MagicMock(
+        return_value=Message(role="assistant", content="turn")
+    )
+    agent_components["tool_executor"].aexecute = AsyncMock(return_value="result 2")
+
+    with pytest.raises(LifecycleHookError) as excinfo:
+        await agent.arun("compute")
+    assert "non-str reason" in str(excinfo.value)
+
+
+@pytest.mark.asyncio
+async def test_pre_model_veto_skips_planner(agent_components):
+    async def block(_ctx: PreModelHookContext) -> HookResult:
+        return HookResult.veto("policy blocked")
+
+    hooks = CallableLifecycleHooks(pre_model=block)
+    agent = _build_agent(agent_components, lifecycle_hooks=hooks)
+    events: List[LifecycleHookEvent] = []
+    agent.events.subscribe(LifecycleHookEvent, events.append)
+    agent_components["planner"].aplan = AsyncMock(
+        return_value=FinalAnswer(text="should not run")
+    )
+    agent_components["planner"].format_turn_for_memory = MagicMock(
+        return_value=Message(role="assistant", content="turn")
+    )
+
+    result = await agent.arun("compute")
+    assert result == "policy blocked"
+    agent_components["planner"].aplan.assert_not_awaited()
+    assert any(
+        e.hook_point == LifecycleHookPoint.PRE_MODEL
+        and e.action == LifecycleHookAction.VETO
+        for e in events
+    )
+
+
+@pytest.mark.asyncio
+async def test_post_tool_veto_marks_outcome_failed(agent_components):
+    async def reject(_ctx: PostToolHookContext) -> HookResult:
+        return HookResult.veto("post-tool policy")
+
+    hooks = CallableLifecycleHooks(post_tool=reject)
+    agent = _build_agent(agent_components, lifecycle_hooks=hooks)
+    thought = Thought(text="compute")
+    action = Action(tool_name="calc", tool_input={"expr": "2+2"})
+    agent_components["planner"].aplan = AsyncMock(
+        side_effect=[(thought, action), FinalAnswer(text="done")]
+    )
+    agent_components["planner"].format_turn_for_memory = MagicMock(
+        return_value=Message(role="assistant", content="turn")
+    )
+    agent_components["planner"].format_observation_for_memory = MagicMock(
+        side_effect=lambda tool_name, observation, call_id=None: Message(
+            role="tool", content=observation
+        )
+    )
+    agent_components["tool_executor"].aexecute = AsyncMock(return_value="result 4")
+
+    await agent.arun("compute")
+    memory_contents = [
+        call.args[0].content
+        for call in agent_components["memory"].add_message.call_args_list
+        if isinstance(call.args[0], Message) and call.args[0].role == "tool"
+    ]
+    assert any("post-tool policy" in content for content in memory_contents)
+
+
+@pytest.mark.asyncio
+async def test_batch_partial_veto_dispatches_survivors_only(agent_components):
+    async def block_dangerous(ctx: PreToolHookContext) -> HookResult:
+        if ctx.tool_name == "dangerous_tool":
+            return HookResult.veto("blocked")
+        return HookResult.proceed_default()
+
+    hooks = CallableLifecycleHooks(pre_tool=block_dangerous)
+    agent = _build_agent(agent_components, lifecycle_hooks=hooks)
+    batch = ToolCallBatch(
+        thought=Thought(text="two tools"),
+        actions=(
+            Action(tool_name="dangerous_tool", tool_input="x"),
+            Action(tool_name="safe_tool", tool_input="y"),
+        ),
+    )
+    agent_components["planner"].aplan = AsyncMock(
+        side_effect=[batch, FinalAnswer(text="done")]
+    )
+    agent_components["tool_executor"].aexecute_batch = AsyncMock(
+        return_value=[
+            ToolCallResult(
+                tool_name="safe_tool",
+                observation="obs-safe",
+                succeeded=True,
+                side_effect=SideEffect.READ_ONLY,
+            )
+        ]
+    )
+
+    await agent.arun("go")
+    agent_components["tool_executor"].aexecute_batch.assert_awaited_once()
+    passed = agent_components["tool_executor"].aexecute_batch.await_args.args[0]
+    assert len(passed) == 1
+    assert passed[0].tool_name == "safe_tool"
+
+
+@pytest.mark.asyncio
+async def test_batch_all_veto_skips_executor(agent_components):
+    async def always_veto(_ctx: PreToolHookContext) -> HookResult:
+        return HookResult.veto("nope")
+
+    hooks = CallableLifecycleHooks(pre_tool=always_veto)
+    agent = _build_agent(agent_components, lifecycle_hooks=hooks)
+    batch = ToolCallBatch(
+        thought=Thought(text="two tools"),
+        actions=(
+            Action(tool_name="a", tool_input="x"),
+            Action(tool_name="b", tool_input="y"),
+        ),
+    )
+    agent_components["planner"].aplan = AsyncMock(
+        side_effect=[batch, FinalAnswer(text="done")]
+    )
+    agent_components["tool_executor"].aexecute_batch = AsyncMock()
+
+    await agent.arun("go")
+    agent_components["tool_executor"].aexecute_batch.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_batch_veto_emits_tool_events_when_executor_owns_bus(
+    agent_components,
+):
+    async def block_first(ctx: PreToolHookContext) -> HookResult:
+        if ctx.tool_name == "blocked":
+            return HookResult.veto("policy")
+        return HookResult.proceed_default()
+
+    bus = AgentEventBus()
+    pre_events: List[ToolCallPreEvent] = []
+    post_events: List[ToolCallPostEvent] = []
+    bus.subscribe(ToolCallPreEvent, pre_events.append)
+    bus.subscribe(ToolCallPostEvent, post_events.append)
+    agent_components["tool_executor"].event_bus = bus
+
+    hooks = CallableLifecycleHooks(pre_tool=block_first)
+    agent = _build_agent(agent_components, events=bus, lifecycle_hooks=hooks)
+    batch = ToolCallBatch(
+        thought=Thought(text="two tools"),
+        actions=(
+            Action(tool_name="blocked", tool_input="x"),
+            Action(tool_name="safe", tool_input="y"),
+        ),
+    )
+    agent_components["planner"].aplan = AsyncMock(
+        side_effect=[batch, FinalAnswer(text="done")]
+    )
+    agent_components["tool_executor"].aexecute_batch = AsyncMock(
+        return_value=[
+            ToolCallResult(
+                tool_name="safe",
+                observation="obs-safe",
+                succeeded=True,
+                side_effect=SideEffect.READ_ONLY,
+            )
+        ]
+    )
+
+    await agent.arun("go")
+    assert any(e.tool_name == "blocked" for e in pre_events)
+    blocked_posts = [e for e in post_events if e.tool_name == "blocked"]
+    assert len(blocked_posts) == 1
+    assert blocked_posts[0].succeeded is False
 
 
 @pytest.mark.asyncio

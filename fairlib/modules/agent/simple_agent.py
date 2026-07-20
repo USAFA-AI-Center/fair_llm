@@ -564,6 +564,9 @@ class SimpleAgent(BaseAgent):
                     step=step,
                     hook_point=hook_point.value,
                 )
+            self._validate_hook_result_fields(
+                result, step=step, hook_point=hook_point
+            )
             return result
         except FairlibError:
             raise
@@ -574,6 +577,70 @@ class SimpleAgent(BaseAgent):
                 step=step,
                 hook_point=hook_point.value,
             ) from exc
+
+    @staticmethod
+    def _validate_hook_result_fields(
+        result: HookResult, *, step: int, hook_point: LifecycleHookPoint
+    ) -> None:
+        if not isinstance(result.reason, str):
+            raise LifecycleHookError(
+                f"Lifecycle hook returned non-str reason "
+                f"({type(result.reason).__name__}) on step {step} at "
+                f"{hook_point.value}.",
+                step=step,
+                hook_point=hook_point.value,
+            )
+        if result.override_request is not None and not isinstance(
+            result.override_request, str
+        ):
+            raise LifecycleHookError(
+                f"Lifecycle hook returned non-str override_request on step "
+                f"{step} at {hook_point.value}.",
+                step=step,
+                hook_point=hook_point.value,
+            )
+        if result.override_observation is not None and not isinstance(
+            result.override_observation, str
+        ):
+            raise LifecycleHookError(
+                f"Lifecycle hook returned non-str override_observation on "
+                f"step {step} at {hook_point.value}.",
+                step=step,
+                hook_point=hook_point.value,
+            )
+
+    async def _invoke_lifecycle_hook(
+        self,
+        *,
+        lifecycle_hooks: AbstractLifecycleHooks,
+        hook_point: LifecycleHookPoint,
+        context: PreModelHookContext | PreToolHookContext | PostToolHookContext,
+        step: int,
+        tool_name: str = "",
+    ) -> HookResult:
+        try:
+            result = await self._safe_lifecycle_hook(
+                lifecycle_hooks,
+                hook_point,
+                context,
+                step=step,
+                tool_name=tool_name,
+            )
+        except Exception as exc:
+            self._emit_lifecycle_hook_event(
+                step=step,
+                hook_point=hook_point,
+                result=HookResult.veto(str(exc)),
+                tool_name=tool_name,
+            )
+            raise
+        self._emit_lifecycle_hook_event(
+            step=step,
+            hook_point=hook_point,
+            result=result,
+            tool_name=tool_name,
+        )
+        return result
 
     async def _run_pre_model_hook(
         self,
@@ -590,16 +657,11 @@ class SimpleAgent(BaseAgent):
             history=tuple(history),
             current_request=current_request,
         )
-        result = await self._safe_lifecycle_hook(
-            lifecycle_hooks,
-            LifecycleHookPoint.PRE_MODEL,
-            context,
-            step=step,
-        )
-        self._emit_lifecycle_hook_event(
-            step=step,
+        result = await self._invoke_lifecycle_hook(
+            lifecycle_hooks=lifecycle_hooks,
             hook_point=LifecycleHookPoint.PRE_MODEL,
-            result=result,
+            context=context,
+            step=step,
         )
         if not result.proceed:
             blocked = result.reason or "Blocked by lifecycle hook"
@@ -623,17 +685,11 @@ class SimpleAgent(BaseAgent):
             tool_input=copy.deepcopy(action.tool_input),
             call_id=action.call_id,
         )
-        result = await self._safe_lifecycle_hook(
-            lifecycle_hooks,
-            LifecycleHookPoint.PRE_TOOL,
-            context,
-            step=step,
-            tool_name=action.tool_name,
-        )
-        self._emit_lifecycle_hook_event(
-            step=step,
+        result = await self._invoke_lifecycle_hook(
+            lifecycle_hooks=lifecycle_hooks,
             hook_point=LifecycleHookPoint.PRE_TOOL,
-            result=result,
+            context=context,
+            step=step,
             tool_name=action.tool_name,
         )
         if not result.proceed:
@@ -664,17 +720,11 @@ class SimpleAgent(BaseAgent):
             succeeded=outcome.succeeded,
             call_id=outcome.call_id,
         )
-        result = await self._safe_lifecycle_hook(
-            lifecycle_hooks,
-            LifecycleHookPoint.POST_TOOL,
-            context,
-            step=step,
-            tool_name=outcome.tool_name,
-        )
-        self._emit_lifecycle_hook_event(
-            step=step,
+        result = await self._invoke_lifecycle_hook(
+            lifecycle_hooks=lifecycle_hooks,
             hook_point=LifecycleHookPoint.POST_TOOL,
-            result=result,
+            context=context,
+            step=step,
             tool_name=outcome.tool_name,
         )
         if not result.proceed:
@@ -1321,8 +1371,8 @@ class SimpleAgent(BaseAgent):
                     resolved_actions[idx] for idx in dispatch_indices
                 ]
 
-                if not self._executor_owns_tool_events:
-                    for idx, act in enumerate(resolved_actions):
+                for idx, act in enumerate(resolved_actions):
+                    if idx in veto_by_index:
                         self.events.emit(
                             ToolCallPreEvent(
                                 step=idx,
@@ -1330,17 +1380,24 @@ class SimpleAgent(BaseAgent):
                                 tool_input=copy.deepcopy(act.tool_input),
                             )
                         )
-                        if idx in veto_by_index:
-                            self.events.emit(
-                                ToolCallPostEvent(
-                                    step=idx,
-                                    tool_name=act.tool_name,
-                                    tool_input=copy.deepcopy(act.tool_input),
-                                    succeeded=False,
-                                    observation=veto_by_index[idx],
-                                    error=None,
-                                )
+                        self.events.emit(
+                            ToolCallPostEvent(
+                                step=idx,
+                                tool_name=act.tool_name,
+                                tool_input=copy.deepcopy(act.tool_input),
+                                succeeded=False,
+                                observation=veto_by_index[idx],
+                                error=None,
                             )
+                        )
+                    elif not self._executor_owns_tool_events:
+                        self.events.emit(
+                            ToolCallPreEvent(
+                                step=idx,
+                                tool_name=act.tool_name,
+                                tool_input=copy.deepcopy(act.tool_input),
+                            )
+                        )
 
                 dispatch_failure: Optional[Exception] = None
                 results: List[ToolCallResult] = []

@@ -130,7 +130,7 @@ def save_agent_config(agent: 'BaseAgent', path: str) -> Dict[str, Any]:
 
     Callable ctor-only knobs (e.g. SimpleAgent.action_verifier,
     SimpleAgent.lifecycle_hooks, and other non-serializable callables) are not
-    non-serializable callables) are not written to the config and will be
+    written to the config and will be
     absent after load_agent() - same as other pre-existing ctor-only
     settings.
     
