@@ -1,15 +1,39 @@
-"""Lifecycle hook interface for intercepting, modifying, or blocking agent actions."""
+"""Lifecycle hook interface for intercepting, modifying, or blocking agent actions.
+
+Lifecycle hooks run before the optional action verifier on each transition.
+Use hooks for policy intercept/modify/veto (block a tool, rewrite planner
+input, relabel an observation). Use the action verifier for deterministic
+post-dispatch checks on real tool output (schema probes, linters, expected
+values). Hooks see the observation before verification; a post-tool hook
+veto or modify is what the verifier and memory receive.
+
+Trust boundary: override_observation from a post-tool hook is committed
+to memory without the executor's input-validation path. Only install hooks
+from trusted code; tool inputs rewritten by pre-tool hooks still pass
+through the executor's normalize/validate pipeline on dispatch.
+"""
 
 from __future__ import annotations
 
 import abc
+import json
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Optional, Tuple
 
 from fairlib.core.message import Message
 
-LifecycleHook = Callable[["HookContext"], Awaitable["HookResult"]]
+_HOOK_AUDIT_VALUE_MAX = 500
 
+
+def serialize_hook_audit_value(value: Any, *, max_len: int = _HOOK_AUDIT_VALUE_MAX) -> str:
+    """Serialize a hook before/after value for audit events, truncated."""
+    if isinstance(value, str):
+        return value[:max_len]
+    try:
+        serialized = json.dumps(value, default=str)
+    except (TypeError, ValueError):
+        serialized = repr(value)
+    return serialized[:max_len]
 
 @dataclass(frozen=True)
 class PreModelHookContext:
@@ -74,6 +98,11 @@ class HookResult:
 
     @classmethod
     def modify_observation(cls, observation: str, *, reason: str = "") -> "HookResult":
+        """Replace the observation committed to memory.
+
+        Trust boundary: this value bypasses the executor input-validation
+        path. Only use from trusted hook implementations.
+        """
         return cls(proceed=True, override_observation=observation, reason=reason)
 
 
@@ -81,7 +110,12 @@ HookContext = PreModelHookContext | PreToolHookContext | PostToolHookContext
 
 
 class AbstractLifecycleHooks(abc.ABC):
-    """Intercept, modify, or veto agent lifecycle transitions."""
+    """Intercept, modify, or veto agent lifecycle transitions.
+
+    Hooks run before the optional action verifier. Use hooks for policy
+    decisions; use SimpleAgent action_verifier for deterministic
+    checks on dispatched tool output.
+    """
 
     async def pre_model(self, context: PreModelHookContext) -> HookResult:
         return HookResult.proceed_default()

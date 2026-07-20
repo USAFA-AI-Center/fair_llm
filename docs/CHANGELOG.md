@@ -12,9 +12,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Lifecycle hooks in `SimpleAgent` (#74): optional `lifecycle_hooks` at
   pre-model, pre-tool, and post-tool points where registered hooks may
   observe, modify, or veto actions. Distinct from the event bus
-  (observability-only). New surface: `AbstractLifecycleHooks`,
-  `CallableLifecycleHooks`, `HookResult`, hook context types,
-  `LifecycleHookEvent`, `LifecycleHookError`. Demo:
+  (observability-only). Hooks run before the optional `action_verifier`;
+  use hooks for policy intercept/modify/veto and the verifier for
+  deterministic post-dispatch checks on real tool output. New surface:
+  `AbstractLifecycleHooks`, `CallableLifecycleHooks`, `HookResult`, hook
+  context types, `LifecycleHookEvent`, `LifecycleHookError`. Demo:
   `demos/demo_lifecycle_hooks.py`.
 - Post-action verification in `SimpleAgent` (#73): optional `action_verifier`
   runs after successful tool dispatch, emits `ActionVerificationEvent`, and

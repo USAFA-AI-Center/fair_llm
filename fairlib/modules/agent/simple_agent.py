@@ -28,7 +28,7 @@ import asyncio
 import copy
 import difflib
 import logging
-from typing import List, NamedTuple, Optional, Tuple, Union
+from typing import Any, List, NamedTuple, Optional, Tuple, Union
 
 from fairlib.core.base_agent import BaseAgent
 from fairlib.core.errors import (
@@ -76,6 +76,7 @@ from fairlib.core.interfaces.lifecycle_hooks import (
     PostToolHookContext,
     PreModelHookContext,
     PreToolHookContext,
+    serialize_hook_audit_value,
 )
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.executor import AbstractToolExecutor, ToolCallResult
@@ -185,11 +186,17 @@ class SimpleAgent(BaseAgent):
                 or an async callable(VerificationContext) ->
                 VerificationResult. Rejected checks append structured
                 feedback to the observation and emit
-                ActionVerificationEvent. None (the default) disables
+                ActionVerificationEvent. Runs after lifecycle post-tool
+                hooks on the final observation. Use the verifier for
+                deterministic post-dispatch checks on real tool output;
+                use lifecycle_hooks for policy intercept/modify/veto
+                before dispatch. None (the default) disables
                 verification unless overridden per call on arun().
             lifecycle_hooks: Optional intercept/modify/veto hooks at
                 pre-model, pre-tool, and post-tool lifecycle points.
-                Distinct from the event bus (observability-only). None
+                Distinct from the event bus (observability-only). Hooks
+                run before the action_verifier and may block or rewrite
+                planner input, tool input, or observations. None
                 (the default) disables hooks unless overridden per call
                 on arun().
         """
@@ -509,16 +516,60 @@ class SimpleAgent(BaseAgent):
         return CallableActionVerifier(verifier)
 
     @staticmethod
-    def _lifecycle_hook_action(result: HookResult) -> LifecycleHookAction:
+    def _truncate_hook_text(text: str) -> str:
+        return text[:_VERIFICATION_FEEDBACK_EVENT_MAX]
+
+    @staticmethod
+    def _serialize_hook_audit_value(value: Any) -> str:
+        return serialize_hook_audit_value(value, max_len=_VERIFICATION_FEEDBACK_EVENT_MAX)
+
+    @staticmethod
+    def _lifecycle_hook_action(
+        hook_point: LifecycleHookPoint, result: HookResult
+    ) -> LifecycleHookAction:
         if not result.proceed:
             return LifecycleHookAction.VETO
         if (
-            result.override_request is not None
-            or result.override_tool_input is not None
-            or result.override_observation is not None
+            hook_point is LifecycleHookPoint.PRE_MODEL
+            and result.override_request is not None
+        ):
+            return LifecycleHookAction.MODIFY
+        if (
+            hook_point is LifecycleHookPoint.PRE_TOOL
+            and result.override_tool_input is not None
+        ):
+            return LifecycleHookAction.MODIFY
+        if (
+            hook_point is LifecycleHookPoint.POST_TOOL
+            and result.override_observation is not None
         ):
             return LifecycleHookAction.MODIFY
         return LifecycleHookAction.PROCEED
+
+    @staticmethod
+    def _hook_modified_audit_value(
+        hook_point: LifecycleHookPoint, result: HookResult
+    ) -> str:
+        if (
+            hook_point is LifecycleHookPoint.PRE_MODEL
+            and result.override_request is not None
+        ):
+            return SimpleAgent._serialize_hook_audit_value(result.override_request)
+        if (
+            hook_point is LifecycleHookPoint.PRE_TOOL
+            and result.override_tool_input is not None
+        ):
+            return SimpleAgent._serialize_hook_audit_value(
+                result.override_tool_input
+            )
+        if (
+            hook_point is LifecycleHookPoint.POST_TOOL
+            and result.override_observation is not None
+        ):
+            return SimpleAgent._serialize_hook_audit_value(
+                result.override_observation
+            )
+        return ""
 
     def _emit_lifecycle_hook_event(
         self,
@@ -527,14 +578,20 @@ class SimpleAgent(BaseAgent):
         hook_point: LifecycleHookPoint,
         result: HookResult,
         tool_name: str = "",
+        call_id: Optional[str] = None,
+        original_value: str = "",
+        modified_value: str = "",
     ) -> None:
         self.events.emit(
             LifecycleHookEvent(
                 step=step,
                 hook_point=hook_point,
-                action=self._lifecycle_hook_action(result),
-                reason=result.reason[:_VERIFICATION_FEEDBACK_EVENT_MAX],
+                action=self._lifecycle_hook_action(hook_point, result),
+                reason=self._truncate_hook_text(result.reason),
                 tool_name=tool_name,
+                call_id=call_id,
+                original_value=original_value,
+                modified_value=modified_value,
             )
         )
 
@@ -617,6 +674,8 @@ class SimpleAgent(BaseAgent):
         context: PreModelHookContext | PreToolHookContext | PostToolHookContext,
         step: int,
         tool_name: str = "",
+        call_id: Optional[str] = None,
+        original_value: str = "",
     ) -> HookResult:
         try:
             result = await self._safe_lifecycle_hook(
@@ -632,13 +691,19 @@ class SimpleAgent(BaseAgent):
                 hook_point=hook_point,
                 result=HookResult.veto(str(exc)),
                 tool_name=tool_name,
+                call_id=call_id,
+                original_value=original_value,
             )
             raise
+        modified_value = self._hook_modified_audit_value(hook_point, result)
         self._emit_lifecycle_hook_event(
             step=step,
             hook_point=hook_point,
             result=result,
             tool_name=tool_name,
+            call_id=call_id,
+            original_value=original_value,
+            modified_value=modified_value,
         )
         return result
 
@@ -662,9 +727,12 @@ class SimpleAgent(BaseAgent):
             hook_point=LifecycleHookPoint.PRE_MODEL,
             context=context,
             step=step,
+            original_value=self._serialize_hook_audit_value(current_request),
         )
         if not result.proceed:
-            blocked = result.reason or "Blocked by lifecycle hook"
+            blocked = self._truncate_hook_text(
+                result.reason or "Blocked by lifecycle hook"
+            )
             return current_request, FinalAnswer(text=blocked)
         if result.override_request is not None:
             return result.override_request, None
@@ -685,20 +753,25 @@ class SimpleAgent(BaseAgent):
             tool_input=copy.deepcopy(action.tool_input),
             call_id=action.call_id,
         )
+        original_value = self._serialize_hook_audit_value(action.tool_input)
         result = await self._invoke_lifecycle_hook(
             lifecycle_hooks=lifecycle_hooks,
             hook_point=LifecycleHookPoint.PRE_TOOL,
             context=context,
             step=step,
             tool_name=action.tool_name,
+            call_id=action.call_id,
+            original_value=original_value,
         )
         if not result.proceed:
-            reason = result.reason or "blocked by lifecycle hook"
+            reason = self._truncate_hook_text(
+                result.reason or "blocked by lifecycle hook"
+            )
             return action, synthetic_tool_observation(action.tool_name, reason)
         if result.override_tool_input is not None:
             return Action(
                 tool_name=action.tool_name,
-                tool_input=result.override_tool_input,
+                tool_input=copy.deepcopy(result.override_tool_input),
                 call_id=action.call_id,
             ), None
         return action, None
@@ -720,15 +793,20 @@ class SimpleAgent(BaseAgent):
             succeeded=outcome.succeeded,
             call_id=outcome.call_id,
         )
+        original_value = self._serialize_hook_audit_value(outcome.observation)
         result = await self._invoke_lifecycle_hook(
             lifecycle_hooks=lifecycle_hooks,
             hook_point=LifecycleHookPoint.POST_TOOL,
             context=context,
             step=step,
             tool_name=outcome.tool_name,
+            call_id=outcome.call_id,
+            original_value=original_value,
         )
         if not result.proceed:
-            reason = result.reason or "blocked by lifecycle hook"
+            reason = self._truncate_hook_text(
+                result.reason or "blocked by lifecycle hook"
+            )
             observation = synthetic_tool_observation(outcome.tool_name, reason)
             return _CallOutcome(
                 tool_name=outcome.tool_name,
@@ -1236,23 +1314,6 @@ class SimpleAgent(BaseAgent):
                     action=actions[0],
                 )
                 if veto_observation is not None:
-                    self.events.emit(
-                        ToolCallPreEvent(
-                            step=step,
-                            tool_name=action.tool_name,
-                            tool_input=copy.deepcopy(action.tool_input),
-                        )
-                    )
-                    self.events.emit(
-                        ToolCallPostEvent(
-                            step=step,
-                            tool_name=action.tool_name,
-                            tool_input=copy.deepcopy(action.tool_input),
-                            succeeded=False,
-                            observation=veto_observation,
-                            error=None,
-                        )
-                    )
                     outcomes.append(
                         _CallOutcome(
                             tool_name=action.tool_name,
@@ -1372,25 +1433,7 @@ class SimpleAgent(BaseAgent):
                 ]
 
                 for idx, act in enumerate(resolved_actions):
-                    if idx in veto_by_index:
-                        self.events.emit(
-                            ToolCallPreEvent(
-                                step=idx,
-                                tool_name=act.tool_name,
-                                tool_input=copy.deepcopy(act.tool_input),
-                            )
-                        )
-                        self.events.emit(
-                            ToolCallPostEvent(
-                                step=idx,
-                                tool_name=act.tool_name,
-                                tool_input=copy.deepcopy(act.tool_input),
-                                succeeded=False,
-                                observation=veto_by_index[idx],
-                                error=None,
-                            )
-                        )
-                    elif not self._executor_owns_tool_events:
+                    if idx not in veto_by_index and not self._executor_owns_tool_events:
                         self.events.emit(
                             ToolCallPreEvent(
                                 step=idx,
@@ -1515,12 +1558,14 @@ class SimpleAgent(BaseAgent):
             # verification_failed tracks post-dispatch rejects so loop guards
             # and unverified-completion tallies treat them like tool failures.
             verification_failed_flags: List[bool] = []
+            adjusted_outcomes: List[_CallOutcome] = []
             for outcome in outcomes:
                 outcome = await self._apply_post_tool_hook(
                     lifecycle_hooks=lifecycle_hooks,
                     step=step,
                     outcome=outcome,
                 )
+                adjusted_outcomes.append(outcome)
                 observation, verification_failed = await self._maybe_verify_observation(
                     action_verifier=action_verifier,
                     step=step,
@@ -1542,10 +1587,10 @@ class SimpleAgent(BaseAgent):
             # Tally each call for the unverified-completion check. A tool
             # dispatch that succeeded but failed verification does not count
             # as a verified success.
-            _tool_attempts += len(outcomes)
+            _tool_attempts += len(adjusted_outcomes)
             _tool_successes += sum(
                 1
-                for o, vf in zip(outcomes, verification_failed_flags)
+                for o, vf in zip(adjusted_outcomes, verification_failed_flags)
                 if o.succeeded and not vf
             )
 
@@ -1557,7 +1602,7 @@ class SimpleAgent(BaseAgent):
             # call. Edge-triggered; one fire per crossing.
             turn_failed = any(
                 (not o.succeeded) or vf
-                for o, vf in zip(outcomes, verification_failed_flags)
+                for o, vf in zip(adjusted_outcomes, verification_failed_flags)
             )
             if not turn_failed:
                 _consecutive_tool_errors = 0

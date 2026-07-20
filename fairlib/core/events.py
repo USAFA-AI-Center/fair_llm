@@ -213,6 +213,11 @@ class LifecycleHookEvent(FairlibEvent):
         action: Whether the hook proceeded, modified, or vetoed.
         reason: Optional human-readable explanation from the hook.
         tool_name: Tool involved when hook_point is pre_tool or post_tool.
+        call_id: Provider call id when the hook ran on a tool transition.
+        original_value: Pre-hook value (request, tool_input, or observation),
+            truncated for audit storage.
+        modified_value: Post-hook replacement when action is MODIFY,
+            truncated for audit storage.
     """
 
     step: int
@@ -220,6 +225,9 @@ class LifecycleHookEvent(FairlibEvent):
     action: LifecycleHookAction
     reason: str = ""
     tool_name: str = ""
+    call_id: Optional[str] = None
+    original_value: str = ""
+    modified_value: str = ""
 
 
 @dataclass(frozen=True)
