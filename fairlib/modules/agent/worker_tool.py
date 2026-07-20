@@ -1,0 +1,278 @@
+# fairlib.modules.agent/worker_tool.py
+"""
+Workers as tools: the adapter that makes a worker agent a typed tool.
+
+WorkerAgentTool wraps any BaseAgent as an AbstractTool, so delegating a
+subtask to a worker is an ordinary typed tool call. Register worker tools
+with a manager built by fairlib.modules.agent.worker_manager.
+build_worker_manager and a turn delegating to several independent workers
+is an ordinary ToolCallBatch, with the batch loop's scheduling,
+observations, events, and guards applying to delegation unchanged.
+
+Two hazards of agents-as-tools are handled here rather than left to the
+caller. First, a worker agent instance is not reentrant (its memory is
+shared mutable state), so each adapter serializes delegations to its own
+worker with a per-instance lock; distinct workers still run concurrently.
+Second, a delegation chain that reaches the same worker tool again (a
+manager wired as its own worker, directly or through another manager) is a
+cycle with a fresh step budget per level and would recurse unboundedly;
+the adapter tracks the active delegation chain in a context variable and
+fails a cycle with a typed error instead.
+
+HierarchicalAgentRunner remains the sequential single-delegation runner;
+this adapter is the composition path for concurrent fan-out. Decisions
+(schema shape, side-effect classification, delegation memory format,
+recursion) are recorded in ADR-0006.
+"""
+
+import asyncio
+import logging
+from contextvars import ContextVar
+from typing import FrozenSet, Type
+
+from pydantic import BaseModel, Field
+
+from fairlib.core.base_agent import BaseAgent
+from fairlib.core.errors import ConfigurationError, ToolInvocationError
+from fairlib.core.interfaces.tools import (
+    AbstractTool,
+    SideEffect,
+    TextResult,
+    ToolOutput,
+)
+
+logger = logging.getLogger(__name__)
+
+# The set of WorkerAgentTool instances (by id) currently on the delegation
+# chain of the running task. A context variable rather than an instance
+# flag because the batch executor dispatches each call in its own task:
+# task creation copies the caller's context, so the chain propagates down
+# through nested managers, while sibling delegations in one batch start
+# from the same parent chain and do not see each other.
+_DELEGATION_CHAIN: ContextVar[FrozenSet[int]] = ContextVar(
+    "worker_delegation_chain", default=frozenset()
+)
+
+
+class WorkerSubtaskInput(BaseModel):
+    """The default input schema for a worker delegation.
+
+    One required field: the subtask the manager delegates. A single-field
+    schema means the executor's input normalization accepts the planner's
+    bare tool_input string and wraps it into this model, so a text planner
+    can delegate without emitting structured input. Authors who need extra
+    context fields subclass this model, keep subtask required and str, give
+    every extra field a default (a second required field would break the
+    bare-string path, so construction rejects it), and override
+    WorkerAgentTool._compose_task to fold the extras into the task text.
+    """
+
+    subtask: str = Field(
+        description="The complete, self-contained subtask for this worker."
+    )
+
+
+class WorkerAgentTool(AbstractTool):
+    """Adapts any BaseAgent into a typed tool a manager can call.
+
+    The adapter is the whole workers-as-tools trick: once a worker is a
+    tool, the SimpleAgent batch loop is the fan-out engine and no second
+    dispatch implementation exists to drift. The tool's output is the
+    worker's final answer, rendered verbatim via TextResult.
+
+    Each worker declares its own SideEffect. The default is EXTERNAL, the
+    conservative classification for an agent that reaches outward (its own
+    LLM calls, possibly its own tools): an EXTERNAL delegation runs as a
+    sequential barrier. Declaring a worker READ_ONLY is the author's
+    assertion that the worker neither mutates shared state nor needs
+    barrier ordering, and is what lets several delegations in one turn run
+    concurrently. Concurrency is across workers, not within one: a worker
+    agent instance is not reentrant (one memory, one loop), so delegations
+    to the same adapter serialize on a per-instance lock even when the
+    turn's other delegations overlap.
+
+    Workers should be stateless: a stateful worker plans every delegation
+    against the accumulated history of the previous ones. Construction
+    logs a warning when the wrapped agent exposes stateless=False.
+
+    acall deliberately does not catch worker failures: the executor
+    boundary converts any raise, typed or not, into a failed
+    ToolCallResult, so a failing worker becomes a failure observation for
+    the manager and never aborts sibling delegations. The two raises acall
+    adds are its own contract checks: a delegation cycle, and a worker
+    whose arun violates the str return contract.
+    """
+
+    output_schema = TextResult
+
+    def __init__(
+        self,
+        worker: BaseAgent,
+        *,
+        name: str,
+        description: str,
+        side_effect: SideEffect = SideEffect.EXTERNAL,
+        input_schema: Type[BaseModel] = WorkerSubtaskInput,
+    ):
+        """Wrap a worker agent as a tool.
+
+        Args:
+            worker: The agent to delegate to. Any BaseAgent works; a
+                stateless SimpleAgent is the usual worker, and a manager
+                built by build_worker_manager works too (recursion is
+                composition, see ADR-0006; wire it stateless).
+            name: The tool name the manager's planner dispatches on. Must
+                be unique within the manager's registry.
+            description: What this worker is for, presented to the manager
+                model in the rendered tool catalog.
+            side_effect: The delegation's dispatch classification. Defaults
+                to the conservative EXTERNAL (sequential barrier); declare
+                READ_ONLY to allow concurrent fan-out.
+            input_schema: The Pydantic input model. Defaults to
+                WorkerSubtaskInput. A replacement must keep subtask as a
+                required str field and give every extra field a default,
+                so the executor's bare-string normalization keeps working;
+                construction rejects anything else. Extra fields reach the
+                worker only through a _compose_task override.
+        """
+        if not isinstance(worker, BaseAgent):
+            raise ConfigurationError(
+                f"WorkerAgentTool requires a BaseAgent worker; got "
+                f"{type(worker).__name__}."
+            )
+        if not isinstance(side_effect, SideEffect):
+            raise ConfigurationError(
+                f"WorkerAgentTool side_effect must be a SideEffect member; "
+                f"got {side_effect!r}."
+            )
+        self._validate_input_schema(input_schema)
+        # A stateful worker plans delegation N against the history of the
+        # previous N-1 delegations. The old runner path forced workers
+        # stateless; an adapter must not mutate a caller-owned agent, so
+        # the guard here is a loud warning instead.
+        if getattr(worker, "stateless", None) is False:
+            logger.warning(
+                "Worker tool '%s' wraps an agent with stateless=False: each "
+                "delegation will see the history of the previous ones. "
+                "Construct the worker with stateless=True unless the "
+                "accumulation is deliberate.",
+                name,
+            )
+        self.worker = worker
+        self.name = name
+        self.description = description
+        self.side_effect = side_effect
+        self.input_schema = input_schema
+        # Serializes delegations to this worker: one agent instance means
+        # one memory and one loop, which two concurrent aruns would
+        # corrupt. Distinct worker tools do not share the lock.
+        self._delegation_lock = asyncio.Lock()
+
+    def _validate_input_schema(self, input_schema: Type[BaseModel]) -> None:
+        """Reject a schema that breaks the delegation contract, at wrap time.
+
+        The contract acall and the executor's bare-string normalization
+        depend on is stronger than subtask merely existing: subtask must be
+        a required str, and it must be the only required field, or a text
+        planner's bare-string delegation fails on every call at runtime.
+        Checking the real invariant here keeps the failure at construction.
+        """
+        if not (isinstance(input_schema, type) and issubclass(input_schema, BaseModel)):
+            raise ConfigurationError(
+                f"WorkerAgentTool input_schema must be a pydantic BaseModel "
+                f"subclass; got {input_schema!r}."
+            )
+        field = input_schema.model_fields.get("subtask")
+        if field is None:
+            raise ConfigurationError(
+                f"WorkerAgentTool input_schema {input_schema.__name__} must "
+                f"define a 'subtask' field; it is what the delegation "
+                f"forwards to the worker."
+            )
+        if field.annotation is not str:
+            raise ConfigurationError(
+                f"WorkerAgentTool input_schema {input_schema.__name__} must "
+                f"annotate 'subtask' as str; got {field.annotation!r}."
+            )
+        if not field.is_required():
+            raise ConfigurationError(
+                f"WorkerAgentTool input_schema {input_schema.__name__} must "
+                f"keep 'subtask' required; a defaulted subtask breaks the "
+                f"executor's bare-string input normalization."
+            )
+        extra_required = [
+            field_name
+            for field_name, extra in input_schema.model_fields.items()
+            if field_name != "subtask" and extra.is_required()
+        ]
+        if extra_required:
+            raise ConfigurationError(
+                f"WorkerAgentTool input_schema {input_schema.__name__} adds "
+                f"required field(s) {', '.join(extra_required)}; extra "
+                f"fields must have defaults, or a text planner's bare-string "
+                f"delegation fails on every call."
+            )
+        extra_fields = [f for f in input_schema.model_fields if f != "subtask"]
+        if extra_fields and type(self)._compose_task is WorkerAgentTool._compose_task:
+            # The rendered tool catalog advertises every schema field to
+            # the manager model; without a _compose_task override the model
+            # fills fields the delegation then silently drops.
+            logger.warning(
+                "Worker tool input schema %s declares extra field(s) %s but "
+                "_compose_task is not overridden: the model will be shown "
+                "and may fill those fields, and the delegation will discard "
+                "them. Override _compose_task to fold them into the task.",
+                input_schema.__name__,
+                ", ".join(extra_fields),
+            )
+
+    def _compose_task(self, tool_input: BaseModel) -> str:
+        """The task text handed to the worker for this delegation.
+
+        The extension point for custom input schemas: a subclass folds its
+        extra context fields into the returned string here, and inherits
+        the delegation mechanics (lock, cycle check, contract checks)
+        unchanged. The default forwards the subtask field verbatim.
+        """
+        return tool_input.subtask
+
+    async def acall(self, tool_input: BaseModel) -> ToolOutput:
+        """Run the wrapped worker on the delegated subtask.
+
+        The executor hands in a validated instance of input_schema; the
+        worker's final answer string becomes the manager's observation.
+        """
+        chain = _DELEGATION_CHAIN.get()
+        if id(self) in chain:
+            raise ToolInvocationError(
+                f"Delegation cycle: worker tool '{self.name}' was reached "
+                f"again by its own delegation chain. A manager must not be "
+                f"wired as its own worker, directly or through another "
+                f"manager.",
+                tool_name=self.name,
+            )
+        token = _DELEGATION_CHAIN.set(chain | {id(self)})
+        try:
+            async with self._delegation_lock:
+                subtask = self._compose_task(tool_input)
+                # Truncated: the subtask can carry arbitrary user or
+                # retrieved content, which belongs on the audited event
+                # channel (ToolCallPreEvent carries the full input), not
+                # unbounded in application logs.
+                logger.info(
+                    "Delegating to worker tool '%s': %.200s",
+                    self.name,
+                    subtask,
+                )
+                answer = await self.worker.arun(subtask)
+                if not isinstance(answer, str):
+                    raise ToolInvocationError(
+                        f"Worker '{self.name}' returned "
+                        f"{type(answer).__name__} from arun; the BaseAgent "
+                        f"contract requires a str final answer.",
+                        tool_name=self.name,
+                        raw_output=repr(answer)[:200],
+                    )
+                return TextResult(result=answer)
+        finally:
+            _DELEGATION_CHAIN.reset(token)
