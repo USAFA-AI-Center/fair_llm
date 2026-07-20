@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Parallel worker fan-out via workers-as-tools (#112): `WorkerAgentTool` adapts any
+  `BaseAgent` into a typed tool (Pydantic `WorkerSubtaskInput` in, the worker's final
+  answer out as `TextResult`, per-worker `SideEffect` declared at wrap time with a
+  conservative `EXTERNAL` default), and `build_worker_manager` wires a fan-out manager
+  as a plain `SimpleAgent` (`MultiActionReActPlanner` plus `ToolExecutor` over a
+  registry of worker tools, one shared event bus). A turn delegating to several
+  independent workers is an ordinary `ToolCallBatch`: workers declared `READ_ONLY` run
+  concurrently, `MUTATING`/`EXTERNAL` delegations run as sequential barriers, one
+  observation commits per delegation in call order, per-delegation tool events fire,
+  and the per-turn ceiling and loop guards apply - all inherited from the batch loop
+  with no new dispatch code. A manager built this way is itself a `BaseAgent`, so it
+  wraps as a worker of an outer manager. `HierarchicalAgentRunner` remains the
+  sequential single-delegation runner, now documented as such. Design record:
+  ADR-0006. New exports: `WorkerAgentTool`, `WorkerSubtaskInput`,
+  `build_worker_manager`; demo: `demos/demo_worker_fanout.py`.
+
 ## [0.5.0] - 2026-07-08
 
 ### Added

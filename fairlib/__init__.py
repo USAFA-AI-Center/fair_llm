@@ -141,6 +141,9 @@ _LAZY_LOAD_MAP = {
     "BaseAgent": "fairlib.core.base_agent",
     "SimpleAgent": "fairlib.modules.agent.simple_agent",
     "HierarchicalAgentRunner": "fairlib.modules.agent.multi_agent_runner",
+    "WorkerAgentTool": "fairlib.modules.agent.worker_tool",
+    "WorkerSubtaskInput": "fairlib.modules.agent.worker_tool",
+    "build_worker_manager": "fairlib.modules.agent.worker_manager",
 
     # Planners
     "ReActPlanner": "fairlib.modules.planning.react_planner",
@@ -321,6 +324,9 @@ __all__ = [
     "BaseAgent",
     "SimpleAgent",
     "HierarchicalAgentRunner",
+    "WorkerAgentTool",
+    "WorkerSubtaskInput",
+    "build_worker_manager",
 
     # Planners
     "ReActPlanner",
@@ -454,6 +460,8 @@ if TYPE_CHECKING:
     from fairlib.core.base_agent import BaseAgent
     from fairlib.modules.agent.simple_agent import SimpleAgent
     from fairlib.modules.agent.multi_agent_runner import HierarchicalAgentRunner
+    from fairlib.modules.agent.worker_tool import WorkerAgentTool, WorkerSubtaskInput
+    from fairlib.modules.agent.worker_manager import build_worker_manager
     
     # Planners
     from fairlib.modules.planning.manager_planner import ManagerPlanner

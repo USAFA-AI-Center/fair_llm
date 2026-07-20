@@ -20,6 +20,14 @@ tasks down and routing results back up. The manager's brain, ManagerPlanner,
 is a text planner and lives with the other planners, in
 fairlib.modules.planning.manager_planner (import it from there or from the
 fairlib package root).
+
+HierarchicalAgentRunner is the sequential single-delegation runner: each
+manager turn delegates to exactly one worker, and workers never run
+concurrently. For concurrent multi-worker fan-out, build the manager with
+fairlib.modules.agent.worker_manager.build_worker_manager instead, which wires
+workers as tools under the SimpleAgent batch loop (see ADR-0006). Whether
+this runner is later deprecated in favor of that path is an open ADR
+question, not decided here.
 """
 
 import logging
