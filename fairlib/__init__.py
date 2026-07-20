@@ -94,6 +94,7 @@ from fairlib.core.interfaces.event_bus import AbstractEventBus, SubscriptionHand
 _LAZY_LOAD_MAP = {
     # Action verification
     "AbstractActionVerifier": "fairlib.core.interfaces.action_verifier",
+    "ActionVerifier": "fairlib.core.interfaces.action_verifier",
     "VerificationContext": "fairlib.core.interfaces.action_verifier",
     "VerificationResult": "fairlib.core.interfaces.action_verifier",
     "CallableActionVerifier": "fairlib.core.interfaces.action_verifier",
@@ -280,6 +281,7 @@ __all__ = [
     "Validator",
     "Verdict",
     "AbstractActionVerifier",
+    "ActionVerifier",
     "VerificationContext",
     "VerificationResult",
     "CallableActionVerifier",
@@ -467,6 +469,7 @@ if TYPE_CHECKING:
     )
     from fairlib.core.interfaces.action_verifier import (
         AbstractActionVerifier,
+        ActionVerifier,
         CallableActionVerifier,
         VerificationContext,
         VerificationResult,

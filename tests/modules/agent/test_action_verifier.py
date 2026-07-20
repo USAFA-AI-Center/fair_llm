@@ -5,7 +5,13 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from fairlib.core.errors import ActionVerificationError
-from fairlib.core.events import ActionVerificationEvent
+from fairlib.core.event_bus import AgentEventBus
+from fairlib.core.events import (
+    ActionVerificationEvent,
+    GuardType,
+    LoopGuardTrippedEvent,
+    UnverifiedCompletionEvent,
+)
 from fairlib.core.interfaces.action_verifier import (
     AbstractActionVerifier,
     CallableActionVerifier,
@@ -218,9 +224,12 @@ async def test_action_verifier_error_aborts_run(agent_components):
     async def broken(_ctx: VerificationContext) -> VerificationResult:
         raise RuntimeError("verifier bug")
 
-    agent = _build_agent(agent_components, action_verifier=broken)
+    bus = AgentEventBus()
+    events: List[ActionVerificationEvent] = []
+    bus.subscribe(ActionVerificationEvent, events.append)
+    agent = _build_agent(agent_components, events=bus, action_verifier=broken)
     thought = Thought(text="compute")
-    action = Action(tool_name="calc", tool_input={"expr": "1+1"})
+    action = Action(tool_name="calc", tool_input={"expr": "1+1"}, call_id="c1")
     agent_components["planner"].aplan = AsyncMock(return_value=(thought, action))
     agent_components["planner"].format_turn_for_memory = MagicMock(
         return_value=Message(role="assistant", content="turn")
@@ -231,6 +240,9 @@ async def test_action_verifier_error_aborts_run(agent_components):
         await agent.arun("compute")
     assert excinfo.value.tool_name == "calc"
     assert excinfo.value.step == 0
+    assert len(events) == 1
+    assert events[0].passed is False
+    assert events[0].call_id == "c1"
 
 
 @pytest.mark.asyncio
@@ -288,3 +300,184 @@ def test_stub_action_verifier_satisfies_abstract_contract():
     )
     assert isinstance(verifier, AbstractActionVerifier)
     assert result.passed is True
+
+
+@pytest.mark.asyncio
+async def test_persistent_verification_rejection_trips_consecutive_error_guard(
+    agent_components,
+):
+    """Always-rejecting verifier must fold into turn_failed / loop guards."""
+
+    async def always_reject(_ctx: VerificationContext) -> VerificationResult:
+        return VerificationResult.reject("nope")
+
+    bus = AgentEventBus()
+    guard_events: List[LoopGuardTrippedEvent] = []
+    unverified: List[UnverifiedCompletionEvent] = []
+    bus.subscribe(LoopGuardTrippedEvent, guard_events.append)
+    bus.subscribe(UnverifiedCompletionEvent, unverified.append)
+
+    agent = _build_agent(
+        agent_components,
+        events=bus,
+        action_verifier=always_reject,
+        consecutive_error_threshold=2,
+        repeat_signature_threshold=0,
+        max_steps=5,
+    )
+    counter = {"n": 0}
+
+    async def _plan(*_a, **_k):
+        counter["n"] += 1
+        if counter["n"] > 3:
+            return FinalAnswer(text="giving up")
+        return (
+            Thought(text="retry"),
+            Action(tool_name="calc", tool_input={"expr": f"1+{counter['n']}"}),
+        )
+
+    agent_components["planner"].aplan = AsyncMock(side_effect=_plan)
+    agent_components["planner"].format_turn_for_memory = MagicMock(
+        return_value=Message(role="assistant", content="turn")
+    )
+    agent_components["planner"].format_observation_for_memory = MagicMock(
+        side_effect=lambda tool_name, observation, call_id=None: Message(
+            role="tool", content=observation
+        )
+    )
+    agent_components["tool_executor"].aexecute = AsyncMock(return_value="result 2")
+
+    result = await agent.arun("compute")
+    assert result == "giving up"
+    assert any(
+        e.guard_type == GuardType.CONSECUTIVE_ERROR for e in guard_events
+    ), "persistent verification rejection must trip consecutive-error guard"
+    assert len(unverified) == 1
+    assert unverified[0].tool_attempts >= 2
+    assert unverified[0].tool_failures == unverified[0].tool_attempts
+
+
+@pytest.mark.asyncio
+async def test_malformed_verifier_return_becomes_action_verification_error(
+    agent_components,
+):
+    async def return_true(_ctx: VerificationContext):
+        return True
+
+    bus = AgentEventBus()
+    events: List[ActionVerificationEvent] = []
+    bus.subscribe(ActionVerificationEvent, events.append)
+    agent = _build_agent(agent_components, events=bus, action_verifier=return_true)
+    thought = Thought(text="compute")
+    action = Action(tool_name="calc", tool_input={"expr": "1+1"})
+    agent_components["planner"].aplan = AsyncMock(return_value=(thought, action))
+    agent_components["planner"].format_turn_for_memory = MagicMock(
+        return_value=Message(role="assistant", content="turn")
+    )
+    agent_components["tool_executor"].aexecute = AsyncMock(return_value="result 2")
+
+    with pytest.raises(ActionVerificationError) as excinfo:
+        await agent.arun("compute")
+    assert "VerificationResult" in str(excinfo.value)
+    assert len(events) == 1
+    assert events[0].passed is False
+
+
+@pytest.mark.asyncio
+async def test_non_str_feedback_becomes_action_verification_error(agent_components):
+    async def bad_feedback(_ctx: VerificationContext):
+        return VerificationResult(passed=False, feedback=None)  # type: ignore[arg-type]
+
+    bus = AgentEventBus()
+    events: List[ActionVerificationEvent] = []
+    bus.subscribe(ActionVerificationEvent, events.append)
+    agent = _build_agent(agent_components, events=bus, action_verifier=bad_feedback)
+    thought = Thought(text="compute")
+    action = Action(tool_name="calc", tool_input={"expr": "1+1"})
+    agent_components["planner"].aplan = AsyncMock(return_value=(thought, action))
+    agent_components["planner"].format_turn_for_memory = MagicMock(
+        return_value=Message(role="assistant", content="turn")
+    )
+    agent_components["tool_executor"].aexecute = AsyncMock(return_value="result 2")
+
+    with pytest.raises(ActionVerificationError) as excinfo:
+        await agent.arun("compute")
+    assert "non-str feedback" in str(excinfo.value)
+    assert len(events) == 1
+    assert events[0].passed is False
+
+
+@pytest.mark.asyncio
+async def test_verification_event_carries_call_id(agent_components):
+    async def always_pass(_ctx: VerificationContext) -> VerificationResult:
+        return VerificationResult.approve()
+
+    agent = _build_agent(agent_components, action_verifier=always_pass)
+    events: List[ActionVerificationEvent] = []
+    agent.events.subscribe(ActionVerificationEvent, events.append)
+
+    thought = Thought(text="compute")
+    action = Action(tool_name="calc", tool_input={"expr": "2+2"}, call_id="call-xyz")
+    agent_components["planner"].aplan = AsyncMock(
+        side_effect=[(thought, action), FinalAnswer(text="done")]
+    )
+    agent_components["planner"].format_turn_for_memory = MagicMock(
+        return_value=Message(role="assistant", content="turn")
+    )
+    agent_components["planner"].format_observation_for_memory = MagicMock(
+        side_effect=lambda tool_name, observation, call_id=None: Message(
+            role="tool", content=observation
+        )
+    )
+    agent_components["tool_executor"].aexecute = AsyncMock(return_value="result 4")
+
+    await agent.arun("compute")
+    assert len(events) == 1
+    assert events[0].call_id == "call-xyz"
+    assert events[0].passed is True
+
+
+@pytest.mark.asyncio
+async def test_no_verifier_observation_path_matches_baseline(agent_components):
+    """Without a verifier, observation committed to memory is unchanged."""
+    observation = "result 42"
+    thought = Thought(text="compute")
+    action = Action(tool_name="calc", tool_input={"expr": "40+2"})
+
+    def _wire_planner_and_tool():
+        agent_components["planner"].aplan = AsyncMock(
+            side_effect=[(thought, action), FinalAnswer(text="done")]
+        )
+        agent_components["planner"].format_turn_for_memory = MagicMock(
+            return_value=Message(role="assistant", content="turn")
+        )
+        agent_components["planner"].format_observation_for_memory = MagicMock(
+            side_effect=lambda tool_name, observation, call_id=None: Message(
+                role="tool", content=observation
+            )
+        )
+        agent_components["tool_executor"].aexecute = AsyncMock(return_value=observation)
+        agent_components["memory"].add_message = MagicMock()
+
+    _wire_planner_and_tool()
+    baseline = _build_agent(agent_components)
+    await baseline.arun("compute")
+    baseline_obs = [
+        call.args[0].content
+        for call in agent_components["memory"].add_message.call_args_list
+        if isinstance(call.args[0], Message) and call.args[0].role == "tool"
+    ]
+
+    _wire_planner_and_tool()
+    events: List[ActionVerificationEvent] = []
+    no_verifier = _build_agent(agent_components, action_verifier=None)
+    no_verifier.events.subscribe(ActionVerificationEvent, events.append)
+    await no_verifier.arun("compute")
+    no_verifier_obs = [
+        call.args[0].content
+        for call in agent_components["memory"].add_message.call_args_list
+        if isinstance(call.args[0], Message) and call.args[0].role == "tool"
+    ]
+
+    assert baseline_obs == no_verifier_obs == [observation]
+    assert events == []

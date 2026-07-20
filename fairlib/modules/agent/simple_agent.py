@@ -59,8 +59,6 @@ from fairlib.core.events import (
     Validator,
     Verdict,
 )
-from fairlib.core.interfaces.event_bus import AbstractEventBus
-from fairlib.core.interfaces.executor import AbstractToolExecutor, ToolCallResult
 from fairlib.core.interfaces.action_verifier import (
     AbstractActionVerifier,
     ActionVerifier,
@@ -68,6 +66,8 @@ from fairlib.core.interfaces.action_verifier import (
     VerificationContext,
     VerificationResult,
 )
+from fairlib.core.interfaces.event_bus import AbstractEventBus
+from fairlib.core.interfaces.executor import AbstractToolExecutor, ToolCallResult
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.interfaces.planner import AbstractPlanner
@@ -368,8 +368,12 @@ class SimpleAgent(BaseAgent):
             ValidatorError: when the consumer-supplied validator itself
                 raises. Original exception preserved on __cause__.
             ActionVerificationError: when the consumer-supplied action
-                verifier itself raises. Original exception preserved on
-                __cause__. Aborts the run without further steps.
+                verifier itself raises a non-FairlibError exception, or
+                returns a malformed VerificationResult. Original
+                exception preserved on __cause__ when wrapping. A
+                verifier that raises a FairlibError subtype propagates
+                unwrapped (same carve-out as ValidatorError /
+                _safe_validate). Aborts the run without further steps.
 
         Returns:
             The agent's final answer as a string. Never returns a
@@ -480,8 +484,33 @@ class SimpleAgent(BaseAgent):
         *,
         step: int,
     ) -> VerificationResult:
+        """Invoke the action verifier and wrap consumer bugs.
+
+        A verifier that raises a FairlibError (e.g. a nested adapter
+        call that failed) propagates uncaught - the framework's typed-
+        error contract takes precedence. Any other exception, or a
+        return that is not a VerificationResult with str feedback, is
+        treated as a consumer bug and wrapped in ActionVerificationError.
+        """
         try:
-            return await verifier.averify(context)
+            result = await verifier.averify(context)
+            if not isinstance(result, VerificationResult):
+                raise ActionVerificationError(
+                    f"Action verifier returned {type(result).__name__} on "
+                    f"step {step} for tool '{context.tool_name}'; "
+                    f"expected VerificationResult.",
+                    step=step,
+                    tool_name=context.tool_name,
+                )
+            if not isinstance(result.feedback, str):
+                raise ActionVerificationError(
+                    f"Action verifier returned non-str feedback "
+                    f"({type(result.feedback).__name__}) on step {step} "
+                    f"for tool '{context.tool_name}'.",
+                    step=step,
+                    tool_name=context.tool_name,
+                )
+            return result
         except FairlibError:
             raise
         except Exception as exc:
@@ -502,6 +531,11 @@ class SimpleAgent(BaseAgent):
         """Return (observation, verification_failed).
 
         verification_failed is True only when a verifier ran and rejected.
+
+        Events may emit for a call whose turn later aborts before memory
+        commit (e.g. batch dispatch failure after a prior outcome was
+        verified); subscribers should treat emission as per-call audit,
+        not as a guarantee that the turn was committed.
         """
         observation = outcome.observation
         if action_verifier is None or not outcome.succeeded:
@@ -513,21 +547,38 @@ class SimpleAgent(BaseAgent):
             tool_input=copy.deepcopy(outcome.tool_input),
             observation=observation,
             succeeded=True,
+            call_id=outcome.call_id,
         )
-        result = await self._safe_action_verify(
-            action_verifier, context, step=step
-        )
+        try:
+            result = await self._safe_action_verify(
+                action_verifier, context, step=step
+            )
+        except Exception as exc:
+            # Emit before raising so a trace can distinguish "verifier
+            # rejected" from "verifier raised and killed the run."
+            self.events.emit(
+                ActionVerificationEvent(
+                    step=step,
+                    tool_name=outcome.tool_name,
+                    passed=False,
+                    feedback=str(exc)[:_VERIFICATION_FEEDBACK_EVENT_MAX],
+                    call_id=outcome.call_id,
+                )
+            )
+            raise
+        feedback = result.feedback[:_VERIFICATION_FEEDBACK_EVENT_MAX]
         self.events.emit(
             ActionVerificationEvent(
                 step=step,
                 tool_name=outcome.tool_name,
                 passed=result.passed,
-                feedback=result.feedback[:_VERIFICATION_FEEDBACK_EVENT_MAX],
+                feedback=feedback,
+                call_id=outcome.call_id,
             )
         )
         if not result.passed:
             observation = (
-                f"{observation}\n\nVerification failed: {result.feedback}"
+                f"{observation}\n\nVerification failed: {feedback}"
             )
             return observation, True
         return observation, False
@@ -1075,12 +1126,16 @@ class SimpleAgent(BaseAgent):
             # call/observation pairing in history stays balanced and the turn
             # is safe to summarize/resume. The planner owns the format: the
             # planner that defines the prompt defines how results read back.
+            # verification_failed tracks post-dispatch rejects so loop guards
+            # and unverified-completion tallies treat them like tool failures.
+            verification_failed_flags: List[bool] = []
             for outcome in outcomes:
                 observation, verification_failed = await self._maybe_verify_observation(
                     action_verifier=action_verifier,
                     step=step,
                     outcome=outcome,
                 )
+                verification_failed_flags.append(verification_failed)
                 if outcome.succeeded and not verification_failed:
                     logger.info(f"Observation: {observation}")
                 else:
@@ -1093,16 +1148,26 @@ class SimpleAgent(BaseAgent):
                     )
                 )
 
-            # Tally each call for the unverified-completion check.
+            # Tally each call for the unverified-completion check. A tool
+            # dispatch that succeeded but failed verification does not count
+            # as a verified success.
             _tool_attempts += len(outcomes)
-            _tool_successes += sum(1 for o in outcomes if o.succeeded)
+            _tool_successes += sum(
+                1
+                for o, vf in zip(outcomes, verification_failed_flags)
+                if o.succeeded and not vf
+            )
 
-            # Consecutive-error guard: a turn with ANY failed call counts as
-            # one error crossing; a fully clean turn resets. For a one-action
-            # turn this is exactly the old per-call rule, and for a batch it
-            # closes the blind spot where one trivial success per turn hid a
-            # persistently failing call. Edge-triggered; one fire per crossing.
-            turn_failed = any(not o.succeeded for o in outcomes)
+            # Consecutive-error guard: a turn with ANY failed call or
+            # verification rejection counts as one error crossing; a fully
+            # clean turn resets. For a one-action turn this is exactly the
+            # old per-call rule, and for a batch it closes the blind spot
+            # where one trivial success per turn hid a persistently failing
+            # call. Edge-triggered; one fire per crossing.
+            turn_failed = any(
+                (not o.succeeded) or vf
+                for o, vf in zip(outcomes, verification_failed_flags)
+            )
             if not turn_failed:
                 _consecutive_tool_errors = 0
                 _consecutive_error_tripped = False

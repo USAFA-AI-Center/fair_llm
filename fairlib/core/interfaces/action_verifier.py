@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import abc
 from dataclasses import dataclass
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, Optional
 
 ActionVerifier = Callable[["VerificationContext"], Awaitable["VerificationResult"]]
 
@@ -18,6 +18,7 @@ class VerificationContext:
     tool_input: Any
     observation: str
     succeeded: bool
+    call_id: Optional[str] = None
 
 
 @dataclass(frozen=True)

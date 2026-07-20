@@ -173,12 +173,15 @@ class ActionVerificationEvent(FairlibEvent):
         tool_name: Tool whose observation was verified.
         passed: True when the verifier approved the observation.
         feedback: Verifier feedback when passed is False (truncated).
+        call_id: Provider/tool call id for the verified outcome, when
+            known. Distinguishes duplicate tool names in a batch turn.
     """
 
     step: int
     tool_name: str
     passed: bool
     feedback: str
+    call_id: Optional[str] = None
 
 
 @dataclass(frozen=True)
