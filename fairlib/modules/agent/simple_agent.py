@@ -32,6 +32,7 @@ from typing import List, NamedTuple, Optional, Tuple, Union
 
 from fairlib.core.base_agent import BaseAgent
 from fairlib.core.errors import (
+    ActionVerificationError,
     ConfigurationError,
     DegradedResponse,
     FairlibError,
@@ -45,6 +46,7 @@ from fairlib.core.errors import (
 from fairlib.core.tool_observations import synthetic_tool_observation
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
+    ActionVerificationEvent,
     AgentStepEvent,
     DegradedResponseEvent,
     GuardType,
@@ -56,6 +58,13 @@ from fairlib.core.events import (
     UnverifiedCompletionEvent,
     Validator,
     Verdict,
+)
+from fairlib.core.interfaces.action_verifier import (
+    AbstractActionVerifier,
+    ActionVerifier,
+    CallableActionVerifier,
+    VerificationContext,
+    VerificationResult,
 )
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.executor import AbstractToolExecutor, ToolCallResult
@@ -80,6 +89,7 @@ class _CallOutcome(NamedTuple):
     tool_name: str
     observation: str
     succeeded: bool
+    tool_input: object
     call_id: Optional[str] = None
 
 
@@ -89,6 +99,7 @@ class _CallOutcome(NamedTuple):
 # fans out to subscribers bounds both payload size and exposure. The full
 # output remains on the raised PlannerParseError for in-process handling.
 _RAW_OUTPUT_EVENT_MAX = 500
+_VERIFICATION_FEEDBACK_EVENT_MAX = 500
 
 
 class SimpleAgent(BaseAgent):
@@ -112,6 +123,7 @@ class SimpleAgent(BaseAgent):
         repeat_signature_threshold: int = 3,
         consecutive_error_threshold: int = 3,
         max_actions_per_turn: Optional[int] = None,
+        action_verifier: Optional[Union[AbstractActionVerifier, ActionVerifier]] = None,
     ):
         """
         Initializes the SimpleAgent.
@@ -155,6 +167,14 @@ class SimpleAgent(BaseAgent):
                 ToolCallBatch producer, not only the planners this repo
                 ships; an oversized turn raises PlannerParseError on the
                 corrective re-prompt path.
+            action_verifier: Optional post-action check run after each
+                successful tool dispatch, before the observation is
+                committed to memory. Accepts an AbstractActionVerifier
+                or an async callable(VerificationContext) ->
+                VerificationResult. Rejected checks append structured
+                feedback to the observation and emit
+                ActionVerificationEvent. None (the default) disables
+                verification unless overridden per call on arun().
         """
         self.llm = llm
         self.planner = planner
@@ -196,6 +216,7 @@ class SimpleAgent(BaseAgent):
 
             max_actions_per_turn = settings.tool_dispatch.max_actions_per_turn
         self._max_actions_per_turn = max(1, int(max_actions_per_turn))
+        self._action_verifier = self._coerce_action_verifier(action_verifier)
         self._checkpoints = []
 
     def _normalize_user_input(
@@ -264,6 +285,7 @@ class SimpleAgent(BaseAgent):
         user_input: Union[str, Message],
         *,
         validator: Optional[Validator] = None,
+        action_verifier: Optional[Union[AbstractActionVerifier, ActionVerifier]] = None,
         max_retries: int = 2,
         similarity_threshold: float = 0.95,
     ) -> str:
@@ -298,6 +320,13 @@ class SimpleAgent(BaseAgent):
                 consumer bug and surfaces as ValidatorError. Default
                 None preserves the v0.3.2 arun() contract - no
                 validation, no retries.
+            action_verifier: Optional post-action check for this call.
+                Same type as the constructor argument. When None (the
+                default), falls back to the verifier configured on the
+                constructor - it does NOT disable a ctor-configured
+                verifier. To skip verification for one call when a
+                ctor verifier is set, pass an always-approve callable
+                (e.g. lambda ctx: VerificationResult.approve()).
             max_retries: When validator is set, how many corrective
                 retries to attempt after the first rejection.
                 max_retries=0 means a single attempt with no retry on
@@ -338,6 +367,13 @@ class SimpleAgent(BaseAgent):
                 attempt_count.
             ValidatorError: when the consumer-supplied validator itself
                 raises. Original exception preserved on __cause__.
+            ActionVerificationError: when the consumer-supplied action
+                verifier itself raises a non-FairlibError exception, or
+                returns a malformed VerificationResult. Original
+                exception preserved on __cause__ when wrapping. A
+                verifier that raises a FairlibError subtype propagates
+                unwrapped (same carve-out as ValidatorError /
+                _safe_validate). Aborts the run without further steps.
 
         Returns:
             The agent's final answer as a string. Never returns a
@@ -348,6 +384,9 @@ class SimpleAgent(BaseAgent):
             self.memory.clear()
 
         user_msg, current_request = self._normalize_user_input(user_input)
+        active_verifier = self._coerce_action_verifier(action_verifier)
+        if active_verifier is None:
+            active_verifier = self._action_verifier
 
         # Fast path: no validator, byte-identical to v0.3.2 arun().
         if validator is None:
@@ -355,6 +394,7 @@ class SimpleAgent(BaseAgent):
                 initial_turn_messages=[user_msg],
                 initial_request=current_request,
                 commit_final_answer=True,
+                action_verifier=active_verifier,
             )
             return response
 
@@ -375,6 +415,7 @@ class SimpleAgent(BaseAgent):
             initial_turn_messages=[],
             initial_request=current_request,
             commit_final_answer=False,
+            action_verifier=active_verifier,
         )
 
         verdict = await self._safe_validate(validator, response, attempt=1)
@@ -425,6 +466,122 @@ class SimpleAgent(BaseAgent):
             last_feedback=last_feedback,
             attempt_count=total_attempts,
         )
+
+    @staticmethod
+    def _coerce_action_verifier(
+        verifier: Optional[Union[AbstractActionVerifier, ActionVerifier]],
+    ) -> Optional[AbstractActionVerifier]:
+        if verifier is None:
+            return None
+        if isinstance(verifier, AbstractActionVerifier):
+            return verifier
+        return CallableActionVerifier(verifier)
+
+    async def _safe_action_verify(
+        self,
+        verifier: AbstractActionVerifier,
+        context: VerificationContext,
+        *,
+        step: int,
+    ) -> VerificationResult:
+        """Invoke the action verifier and wrap consumer bugs.
+
+        A verifier that raises a FairlibError (e.g. a nested adapter
+        call that failed) propagates uncaught - the framework's typed-
+        error contract takes precedence. Any other exception, or a
+        return that is not a VerificationResult with str feedback, is
+        treated as a consumer bug and wrapped in ActionVerificationError.
+        """
+        try:
+            result = await verifier.averify(context)
+            if not isinstance(result, VerificationResult):
+                raise ActionVerificationError(
+                    f"Action verifier returned {type(result).__name__} on "
+                    f"step {step} for tool '{context.tool_name}'; "
+                    f"expected VerificationResult.",
+                    step=step,
+                    tool_name=context.tool_name,
+                )
+            if not isinstance(result.feedback, str):
+                raise ActionVerificationError(
+                    f"Action verifier returned non-str feedback "
+                    f"({type(result.feedback).__name__}) on step {step} "
+                    f"for tool '{context.tool_name}'.",
+                    step=step,
+                    tool_name=context.tool_name,
+                )
+            return result
+        except FairlibError:
+            raise
+        except Exception as exc:
+            raise ActionVerificationError(
+                f"Action verifier raised on step {step} for tool "
+                f"'{context.tool_name}': {exc!r}.",
+                step=step,
+                tool_name=context.tool_name,
+            ) from exc
+
+    async def _maybe_verify_observation(
+        self,
+        *,
+        action_verifier: Optional[AbstractActionVerifier],
+        step: int,
+        outcome: _CallOutcome,
+    ) -> Tuple[str, bool]:
+        """Return (observation, verification_failed).
+
+        verification_failed is True only when a verifier ran and rejected.
+
+        Events may emit for a call whose turn later aborts before memory
+        commit (e.g. batch dispatch failure after a prior outcome was
+        verified); subscribers should treat emission as per-call audit,
+        not as a guarantee that the turn was committed.
+        """
+        observation = outcome.observation
+        if action_verifier is None or not outcome.succeeded:
+            return observation, False
+
+        context = VerificationContext(
+            step=step,
+            tool_name=outcome.tool_name,
+            tool_input=copy.deepcopy(outcome.tool_input),
+            observation=observation,
+            succeeded=True,
+            call_id=outcome.call_id,
+        )
+        try:
+            result = await self._safe_action_verify(
+                action_verifier, context, step=step
+            )
+        except Exception as exc:
+            # Emit before raising so a trace can distinguish "verifier
+            # rejected" from "verifier raised and killed the run."
+            self.events.emit(
+                ActionVerificationEvent(
+                    step=step,
+                    tool_name=outcome.tool_name,
+                    passed=False,
+                    feedback=str(exc)[:_VERIFICATION_FEEDBACK_EVENT_MAX],
+                    call_id=outcome.call_id,
+                )
+            )
+            raise
+        feedback = result.feedback[:_VERIFICATION_FEEDBACK_EVENT_MAX]
+        self.events.emit(
+            ActionVerificationEvent(
+                step=step,
+                tool_name=outcome.tool_name,
+                passed=result.passed,
+                feedback=feedback,
+                call_id=outcome.call_id,
+            )
+        )
+        if not result.passed:
+            observation = (
+                f"{observation}\n\nVerification failed: {feedback}"
+            )
+            return observation, True
+        return observation, False
 
     async def _safe_validate(
         self, validator: Validator, response: str, *, attempt: int
@@ -543,6 +700,7 @@ class SimpleAgent(BaseAgent):
         initial_turn_messages: List[Message],
         initial_request: str,
         commit_final_answer: bool,
+        action_verifier: Optional[AbstractActionVerifier] = None,
     ) -> Tuple[str, Optional[Message]]:
         """Core ReAct loop. Used by both arun() entry paths internally.
 
@@ -839,6 +997,7 @@ class SimpleAgent(BaseAgent):
                         tool_name=action.tool_name,
                         observation=observation_str,
                         succeeded=_tool_error is None,
+                        tool_input=action.tool_input,
                         call_id=action.call_id,
                     )
                 )
@@ -958,6 +1117,7 @@ class SimpleAgent(BaseAgent):
                             # success. call_id carries the provider id through
                             # even that synthetic path.
                             succeeded=succeeded,
+                            tool_input=actions[idx].tool_input,
                             call_id=result.call_id,
                         )
                     )
@@ -966,29 +1126,48 @@ class SimpleAgent(BaseAgent):
             # call/observation pairing in history stays balanced and the turn
             # is safe to summarize/resume. The planner owns the format: the
             # planner that defines the prompt defines how results read back.
+            # verification_failed tracks post-dispatch rejects so loop guards
+            # and unverified-completion tallies treat them like tool failures.
+            verification_failed_flags: List[bool] = []
             for outcome in outcomes:
-                if outcome.succeeded:
-                    logger.info(f"Observation: {outcome.observation}")
+                observation, verification_failed = await self._maybe_verify_observation(
+                    action_verifier=action_verifier,
+                    step=step,
+                    outcome=outcome,
+                )
+                verification_failed_flags.append(verification_failed)
+                if outcome.succeeded and not verification_failed:
+                    logger.info(f"Observation: {observation}")
                 else:
-                    logger.error(outcome.observation)
+                    logger.error(observation)
                 turn_messages.append(
                     self.planner.format_observation_for_memory(
                         outcome.tool_name,
-                        outcome.observation,
+                        observation,
                         call_id=outcome.call_id,
                     )
                 )
 
-            # Tally each call for the unverified-completion check.
+            # Tally each call for the unverified-completion check. A tool
+            # dispatch that succeeded but failed verification does not count
+            # as a verified success.
             _tool_attempts += len(outcomes)
-            _tool_successes += sum(1 for o in outcomes if o.succeeded)
+            _tool_successes += sum(
+                1
+                for o, vf in zip(outcomes, verification_failed_flags)
+                if o.succeeded and not vf
+            )
 
-            # Consecutive-error guard: a turn with ANY failed call counts as
-            # one error crossing; a fully clean turn resets. For a one-action
-            # turn this is exactly the old per-call rule, and for a batch it
-            # closes the blind spot where one trivial success per turn hid a
-            # persistently failing call. Edge-triggered; one fire per crossing.
-            turn_failed = any(not o.succeeded for o in outcomes)
+            # Consecutive-error guard: a turn with ANY failed call or
+            # verification rejection counts as one error crossing; a fully
+            # clean turn resets. For a one-action turn this is exactly the
+            # old per-call rule, and for a batch it closes the blind spot
+            # where one trivial success per turn hid a persistently failing
+            # call. Edge-triggered; one fire per crossing.
+            turn_failed = any(
+                (not o.succeeded) or vf
+                for o, vf in zip(outcomes, verification_failed_flags)
+            )
             if not turn_failed:
                 _consecutive_tool_errors = 0
                 _consecutive_error_tripped = False

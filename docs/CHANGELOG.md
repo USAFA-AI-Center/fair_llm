@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Post-action verification in `SimpleAgent` (#73): optional `action_verifier`
+  runs after successful tool dispatch, emits `ActionVerificationEvent`, and
+  appends structured verification feedback to observations when a check fails.
+  New surface: `AbstractActionVerifier`, `VerificationContext`,
+  `VerificationResult`, `CallableActionVerifier`, `ActionVerificationError`.
+  Demo: `demos/demo_action_verifier.py`.
 - Parallel worker fan-out via workers-as-tools (#112): `WorkerAgentTool` adapts any
   `BaseAgent` into a typed tool (Pydantic `WorkerSubtaskInput` in, the worker's final
   answer out as `TextResult`, per-worker `SideEffect` declared at wrap time with a

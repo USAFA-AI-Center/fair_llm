@@ -56,6 +56,7 @@ from fairlib.core.errors import (
     InvalidAgentInputError,
     ValidatorRejectedError,
     ValidatorError,
+    ActionVerificationError,
     EventBusError,
     ConfigurationError,
     DocumentProcessingError,
@@ -65,6 +66,7 @@ from fairlib.core.errors import (
     ToolGroupNotFoundError,
 )
 from fairlib.core.events import (
+    ActionVerificationEvent,
     AgentStepEvent,
     DegradedResponseEvent,
     FairlibEvent,
@@ -90,6 +92,13 @@ from fairlib.core.interfaces.event_bus import AbstractEventBus, SubscriptionHand
 # they are defined. The '__getattr__' function below uses this map to import
 # components on-demand the first time they are accessed.
 _LAZY_LOAD_MAP = {
+    # Action verification
+    "AbstractActionVerifier": "fairlib.core.interfaces.action_verifier",
+    "ActionVerifier": "fairlib.core.interfaces.action_verifier",
+    "VerificationContext": "fairlib.core.interfaces.action_verifier",
+    "VerificationResult": "fairlib.core.interfaces.action_verifier",
+    "CallableActionVerifier": "fairlib.core.interfaces.action_verifier",
+
     # Core Data Types (less common or more specialized)
     "FinalGrade": "fairlib.core.types",
     "GradingCriterion": "fairlib.core.types",
@@ -246,6 +255,7 @@ __all__ = [
     "InvalidAgentInputError",
     "ValidatorRejectedError",
     "ValidatorError",
+    "ActionVerificationError",
     "EventBusError",
     "ConfigurationError",
     "DocumentProcessingError",
@@ -253,6 +263,7 @@ __all__ = [
     "ToolNotFoundError",
     "AmbiguousToolError",
     "ToolGroupNotFoundError",
+    "ActionVerificationEvent",
     "AgentStepEvent",
     "FairlibEvent",
     "GuardType",
@@ -269,6 +280,11 @@ __all__ = [
     "UnverifiedCompletionEvent",
     "Validator",
     "Verdict",
+    "AbstractActionVerifier",
+    "ActionVerifier",
+    "VerificationContext",
+    "VerificationResult",
+    "CallableActionVerifier",
     "AbstractEventBus",
     "AgentEventBus",
     "SubscriptionHandle",
@@ -450,6 +466,13 @@ if TYPE_CHECKING:
         AbstractTraceEventRecord,
         AbstractTraceRecorder,
         AbstractTraceStepRecord,
+    )
+    from fairlib.core.interfaces.action_verifier import (
+        AbstractActionVerifier,
+        ActionVerifier,
+        CallableActionVerifier,
+        VerificationContext,
+        VerificationResult,
     )
     from fairlib.core.interfaces.response_pool import (
         AbstractResponsePool,

@@ -214,3 +214,18 @@ def test_agent_checkpoint_satisfies_abstract_contract(tmp_path: Path):
     assert isinstance(loaded, AbstractCheckpoint)
     assert loaded.history_length == 2
     assert loaded.metadata["tag"] == "x"
+
+
+def test_stub_action_verifier_satisfies_platform_contract():
+    from fairlib.core.interfaces.action_verifier import (
+        AbstractActionVerifier,
+        VerificationContext,
+        VerificationResult,
+    )
+
+    class _StubVerifier(AbstractActionVerifier):
+        async def averify(self, context: VerificationContext) -> VerificationResult:
+            return VerificationResult.approve()
+
+    verifier = _StubVerifier()
+    assert isinstance(verifier, AbstractActionVerifier)

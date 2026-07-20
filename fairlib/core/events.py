@@ -24,6 +24,7 @@ from fairlib.core.interfaces.tools import SideEffect
 from fairlib.core.message import Message
 
 __all__ = [
+    "ActionVerificationEvent",
     "AgentStepEvent",
     "FairlibEvent",
     "GuardType",
@@ -161,6 +162,26 @@ class ResponseRepeatEvent(FairlibEvent):
     similarity: float
     threshold: float
     attempt: int
+
+
+@dataclass(frozen=True)
+class ActionVerificationEvent(FairlibEvent):
+    """Payload fired after a post-action verification check runs.
+
+    Attributes:
+        step: Agent loop step when verification ran.
+        tool_name: Tool whose observation was verified.
+        passed: True when the verifier approved the observation.
+        feedback: Verifier feedback when passed is False (truncated).
+        call_id: Provider/tool call id for the verified outcome, when
+            known. Distinguishes duplicate tool names in a batch turn.
+    """
+
+    step: int
+    tool_name: str
+    passed: bool
+    feedback: str
+    call_id: Optional[str] = None
 
 
 @dataclass(frozen=True)
