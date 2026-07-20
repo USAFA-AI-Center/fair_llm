@@ -214,6 +214,8 @@ class LifecycleHookEvent(FairlibEvent):
         reason: Optional human-readable explanation from the hook.
         tool_name: Tool involved when hook_point is pre_tool or post_tool.
         call_id: Provider call id when the hook ran on a tool transition.
+        batch_index: Index of the call within a multi-action turn batch.
+            None for pre-model hooks; 0 for single-action turns.
         original_value: Pre-hook value (request, tool_input, or observation),
             truncated for audit storage.
         modified_value: Post-hook replacement when action is MODIFY,
@@ -226,6 +228,7 @@ class LifecycleHookEvent(FairlibEvent):
     reason: str = ""
     tool_name: str = ""
     call_id: Optional[str] = None
+    batch_index: Optional[int] = None
     original_value: str = ""
     modified_value: str = ""
 

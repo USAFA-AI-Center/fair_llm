@@ -103,6 +103,8 @@ class _CallOutcome(NamedTuple):
     succeeded: bool
     tool_input: object
     call_id: Optional[str] = None
+    dispatched: bool = True
+    batch_index: Optional[int] = None
 
 
 # Upper bound on the raw planner output carried on PlannerParseErrorEvent.
@@ -581,6 +583,7 @@ class SimpleAgent(BaseAgent):
         call_id: Optional[str] = None,
         original_value: str = "",
         modified_value: str = "",
+        batch_index: Optional[int] = None,
     ) -> None:
         self.events.emit(
             LifecycleHookEvent(
@@ -590,6 +593,7 @@ class SimpleAgent(BaseAgent):
                 reason=self._truncate_hook_text(result.reason),
                 tool_name=tool_name,
                 call_id=call_id,
+                batch_index=batch_index,
                 original_value=original_value,
                 modified_value=modified_value,
             )
@@ -676,6 +680,7 @@ class SimpleAgent(BaseAgent):
         tool_name: str = "",
         call_id: Optional[str] = None,
         original_value: str = "",
+        batch_index: Optional[int] = None,
     ) -> HookResult:
         try:
             result = await self._safe_lifecycle_hook(
@@ -693,6 +698,7 @@ class SimpleAgent(BaseAgent):
                 tool_name=tool_name,
                 call_id=call_id,
                 original_value=original_value,
+                batch_index=batch_index,
             )
             raise
         modified_value = self._hook_modified_audit_value(hook_point, result)
@@ -704,6 +710,7 @@ class SimpleAgent(BaseAgent):
             call_id=call_id,
             original_value=original_value,
             modified_value=modified_value,
+            batch_index=batch_index,
         )
         return result
 
@@ -734,7 +741,7 @@ class SimpleAgent(BaseAgent):
                 result.reason or "Blocked by lifecycle hook"
             )
             return current_request, FinalAnswer(text=blocked)
-        if result.override_request is not None:
+        if result.override_request is not None and current_request:
             return result.override_request, None
         return current_request, None
 
@@ -744,6 +751,7 @@ class SimpleAgent(BaseAgent):
         lifecycle_hooks: Optional[AbstractLifecycleHooks],
         step: int,
         action: Action,
+        batch_index: Optional[int] = None,
     ) -> Tuple[Action, Optional[str]]:
         if lifecycle_hooks is None:
             return action, None
@@ -762,6 +770,7 @@ class SimpleAgent(BaseAgent):
             tool_name=action.tool_name,
             call_id=action.call_id,
             original_value=original_value,
+            batch_index=batch_index,
         )
         if not result.proceed:
             reason = self._truncate_hook_text(
@@ -782,6 +791,7 @@ class SimpleAgent(BaseAgent):
         lifecycle_hooks: Optional[AbstractLifecycleHooks],
         step: int,
         outcome: _CallOutcome,
+        batch_index: Optional[int] = None,
     ) -> _CallOutcome:
         if lifecycle_hooks is None:
             return outcome
@@ -792,6 +802,7 @@ class SimpleAgent(BaseAgent):
             observation=outcome.observation,
             succeeded=outcome.succeeded,
             call_id=outcome.call_id,
+            dispatched=outcome.dispatched,
         )
         original_value = self._serialize_hook_audit_value(outcome.observation)
         result = await self._invoke_lifecycle_hook(
@@ -802,6 +813,7 @@ class SimpleAgent(BaseAgent):
             tool_name=outcome.tool_name,
             call_id=outcome.call_id,
             original_value=original_value,
+            batch_index=batch_index,
         )
         if not result.proceed:
             reason = self._truncate_hook_text(
@@ -814,6 +826,8 @@ class SimpleAgent(BaseAgent):
                 succeeded=False,
                 tool_input=outcome.tool_input,
                 call_id=outcome.call_id,
+                dispatched=outcome.dispatched,
+                batch_index=outcome.batch_index,
             )
         if result.override_observation is not None:
             return _CallOutcome(
@@ -822,6 +836,8 @@ class SimpleAgent(BaseAgent):
                 succeeded=outcome.succeeded,
                 tool_input=outcome.tool_input,
                 call_id=outcome.call_id,
+                dispatched=outcome.dispatched,
+                batch_index=outcome.batch_index,
             )
         return outcome
 
@@ -1312,6 +1328,7 @@ class SimpleAgent(BaseAgent):
                     lifecycle_hooks=lifecycle_hooks,
                     step=step,
                     action=actions[0],
+                    batch_index=0,
                 )
                 if veto_observation is not None:
                     outcomes.append(
@@ -1321,6 +1338,8 @@ class SimpleAgent(BaseAgent):
                             succeeded=False,
                             tool_input=action.tool_input,
                             call_id=action.call_id,
+                            dispatched=False,
+                            batch_index=0,
                         )
                     )
                 else:
@@ -1392,6 +1411,7 @@ class SimpleAgent(BaseAgent):
                             succeeded=_tool_error is None,
                             tool_input=action.tool_input,
                             call_id=action.call_id,
+                            batch_index=0,
                         )
                     )
             else:
@@ -1413,11 +1433,12 @@ class SimpleAgent(BaseAgent):
                 # Observation: marker and any tool tag).
                 veto_by_index: dict[int, str] = {}
                 resolved_actions: List[Action] = []
-                for act in actions:
+                for idx, act in enumerate(actions):
                     resolved_action, veto_observation = await self._run_pre_tool_hook(
                         lifecycle_hooks=lifecycle_hooks,
                         step=step,
                         action=act,
+                        batch_index=idx,
                     )
                     resolved_actions.append(resolved_action)
                     if veto_observation is not None:
@@ -1445,9 +1466,14 @@ class SimpleAgent(BaseAgent):
                 dispatch_failure: Optional[Exception] = None
                 results: List[ToolCallResult] = []
                 if dispatch_actions:
+                    batch_kwargs: dict[str, object] = {}
+                    if veto_by_index:
+                        batch_kwargs["batch_step_indices"] = dispatch_indices
+                        batch_kwargs["original_batch_size"] = len(resolved_actions)
                     try:
                         results = await self.tool_executor.aexecute_batch(
-                            dispatch_actions
+                            dispatch_actions,
+                            **batch_kwargs,
                         )
                     except Exception as exc:
                         dispatch_failure = exc
@@ -1505,6 +1531,8 @@ class SimpleAgent(BaseAgent):
                                 succeeded=False,
                                 tool_input=act.tool_input,
                                 call_id=act.call_id,
+                                dispatched=False,
+                                batch_index=idx,
                             )
                         )
                         continue
@@ -1548,6 +1576,7 @@ class SimpleAgent(BaseAgent):
                             succeeded=succeeded,
                             tool_input=act.tool_input,
                             call_id=result.call_id,
+                            batch_index=idx,
                         )
                     )
 
@@ -1564,6 +1593,7 @@ class SimpleAgent(BaseAgent):
                     lifecycle_hooks=lifecycle_hooks,
                     step=step,
                     outcome=outcome,
+                    batch_index=outcome.batch_index,
                 )
                 adjusted_outcomes.append(outcome)
                 observation, verification_failed = await self._maybe_verify_observation(

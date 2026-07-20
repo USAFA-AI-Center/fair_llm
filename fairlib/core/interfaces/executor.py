@@ -109,12 +109,24 @@ class AbstractToolExecutor(ABC):
         """
         ...
 
-    async def aexecute_batch(self, calls: Sequence[Action]) -> List[ToolCallResult]:
+    async def aexecute_batch(
+        self,
+        calls: Sequence[Action],
+        *,
+        batch_step_indices: Optional[Sequence[int]] = None,
+        original_batch_size: Optional[int] = None,
+    ) -> List[ToolCallResult]:
         """Execute a batch of tool calls, returning results in original order.
 
         The returned list is aligned 1:1 with calls: results[i] is the outcome
         of calls[i], success or failure. A call that fails becomes a result with
         succeeded False carrying the typed error; it never aborts another call.
+
+        batch_step_indices, when provided, must match len(calls) and supplies
+        the step field for ToolCallPre/Post events (the call's original index
+        within the turn's batch). original_batch_size overrides the
+        ToolBatchScheduledEvent batch_size when some calls were vetoed before
+        dispatch.
 
         This default runs every call sequentially through aexecute, in input
         order. It is correct for any implementer (a failure is captured, order

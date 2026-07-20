@@ -31,13 +31,21 @@ def serialize_hook_audit_value(value: Any, *, max_len: int = _HOOK_AUDIT_VALUE_M
         return value[:max_len]
     try:
         serialized = json.dumps(value, default=str)
-    except (TypeError, ValueError):
-        serialized = repr(value)
+    except Exception:
+        try:
+            serialized = repr(value)
+        except Exception:
+            serialized = f"<unserializable {type(value).__name__}>"
     return serialized[:max_len]
 
 @dataclass(frozen=True)
 class PreModelHookContext:
-    """Inputs for a pre-model (before planner) lifecycle hook."""
+    """Inputs for a pre-model (before planner) lifecycle hook.
+
+    On continuation steps after the first, current_request is the empty
+    string so the planner can inject its wrap-up prompt. override_request
+    from a hook is honored only when current_request is non-empty.
+    """
 
     step: int
     history: Tuple[Message, ...]
@@ -56,7 +64,13 @@ class PreToolHookContext:
 
 @dataclass(frozen=True)
 class PostToolHookContext:
-    """Inputs for a post-tool lifecycle hook."""
+    """Inputs for a post-tool lifecycle hook.
+
+    Attributes:
+        dispatched: False when the tool never ran (pre-tool veto). In that
+            case succeeded is False and observation is synthetic; do not
+            treat that as a runtime dispatch failure.
+    """
 
     step: int
     tool_name: str
@@ -64,6 +78,7 @@ class PostToolHookContext:
     observation: str
     succeeded: bool
     call_id: Optional[str] = None
+    dispatched: bool = True
 
 
 @dataclass(frozen=True)
@@ -90,6 +105,12 @@ class HookResult:
 
     @classmethod
     def modify_request(cls, request: str, *, reason: str = "") -> "HookResult":
+        """Replace the planner request for this step only.
+
+        Honored only on the initial user-request step when current_request
+        is non-empty. Continuation steps use an empty current_request so
+        the planner can inject its wrap-up prompt.
+        """
         return cls(proceed=True, override_request=request, reason=reason)
 
     @classmethod

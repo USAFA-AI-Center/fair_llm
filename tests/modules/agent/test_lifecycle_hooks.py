@@ -24,6 +24,7 @@ from fairlib.core.interfaces.lifecycle_hooks import (
     PostToolHookContext,
     PreModelHookContext,
     PreToolHookContext,
+    serialize_hook_audit_value,
 )
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.planner import AbstractPlanner
@@ -695,6 +696,206 @@ async def test_no_hooks_observation_path_matches_baseline(agent_components):
 
     assert baseline_obs == no_hooks_obs == [observation]
     assert events == []
+
+
+class _BadRepr:
+    def __repr__(self) -> str:
+        raise RuntimeError("repr failed")
+
+
+def test_serialize_hook_audit_value_survives_bad_repr():
+    result = serialize_hook_audit_value(_BadRepr())
+    assert result == "<unserializable _BadRepr>"
+
+
+@pytest.mark.asyncio
+async def test_pre_tool_hook_survives_bad_repr_tool_input(agent_components):
+    async def noop(_ctx: PreToolHookContext) -> HookResult:
+        return HookResult.proceed_default()
+
+    hooks = CallableLifecycleHooks(pre_tool=noop)
+    agent = _build_agent(agent_components, lifecycle_hooks=hooks)
+    thought = Thought(text="compute")
+    action = Action(tool_name="calc", tool_input=object())
+    agent_components["planner"].aplan = AsyncMock(
+        side_effect=[(thought, action), FinalAnswer(text="done")]
+    )
+    agent_components["planner"].format_turn_for_memory = MagicMock(
+        return_value=Message(role="assistant", content="turn")
+    )
+    agent_components["planner"].format_observation_for_memory = MagicMock(
+        side_effect=lambda tool_name, observation, call_id=None: Message(
+            role="tool", content=observation
+        )
+    )
+    agent_components["tool_executor"].aexecute = AsyncMock(return_value="result 2")
+
+    await agent.arun("compute")
+    agent_components["tool_executor"].aexecute.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_batch_partial_veto_preserves_original_step_indices(agent_components):
+    from fairlib.modules.action.executor import ToolExecutor
+    from fairlib.modules.action.tools.registry import ToolRegistry
+    from fairlib.modules.action.tools.builtin_tools.safe_calculator import (
+        SafeCalculatorTool,
+    )
+
+    async def block_first(ctx: PreToolHookContext) -> HookResult:
+        if ctx.tool_name == "blocked":
+            return HookResult.veto("policy")
+        return HookResult.proceed_default()
+
+    bus = AgentEventBus()
+    pre_events: List[ToolCallPreEvent] = []
+    bus.subscribe(ToolCallPreEvent, pre_events.append)
+
+    registry = ToolRegistry()
+    registry.register_tool(SafeCalculatorTool())
+    executor = ToolExecutor(registry, events=bus)
+    agent_components["tool_executor"] = executor
+
+    hooks = CallableLifecycleHooks(pre_tool=block_first)
+    agent = _build_agent(
+        agent_components,
+        events=bus,
+        lifecycle_hooks=hooks,
+    )
+    batch = ToolCallBatch(
+        thought=Thought(text="two tools"),
+        actions=(
+            Action(tool_name="blocked", tool_input={"expression": "1+1"}),
+            Action(
+                tool_name="safe_calculator",
+                tool_input={"expression": "2+2"},
+            ),
+        ),
+    )
+    agent_components["planner"].aplan = AsyncMock(
+        side_effect=[batch, FinalAnswer(text="done")]
+    )
+    agent_components["planner"].format_turn_for_memory = MagicMock(
+        return_value=Message(role="assistant", content="turn")
+    )
+    agent_components["planner"].format_observation_for_memory = MagicMock(
+        side_effect=lambda tool_name, observation, call_id=None: Message(
+            role="tool", content=observation
+        )
+    )
+
+    await agent.arun("go")
+    safe_pres = [e for e in pre_events if e.tool_name == "safe_calculator"]
+    assert len(safe_pres) == 1
+    assert safe_pres[0].step == 1
+
+
+@pytest.mark.asyncio
+async def test_batch_partial_veto_hook_events_carry_batch_index(agent_components):
+    async def block_first(ctx: PreToolHookContext) -> HookResult:
+        if ctx.tool_name == "blocked":
+            return HookResult.veto("policy")
+        return HookResult.proceed_default()
+
+    bus = AgentEventBus()
+    hook_events: List[LifecycleHookEvent] = []
+    bus.subscribe(LifecycleHookEvent, hook_events.append)
+    hooks = CallableLifecycleHooks(pre_tool=block_first)
+    agent = _build_agent(agent_components, events=bus, lifecycle_hooks=hooks)
+    batch = ToolCallBatch(
+        thought=Thought(text="two tools"),
+        actions=(
+            Action(tool_name="blocked", tool_input="x"),
+            Action(tool_name="safe", tool_input="y"),
+        ),
+    )
+    agent_components["planner"].aplan = AsyncMock(
+        side_effect=[batch, FinalAnswer(text="done")]
+    )
+    agent_components["planner"].format_turn_for_memory = MagicMock(
+        return_value=Message(role="assistant", content="turn")
+    )
+    agent_components["planner"].format_observation_for_memory = MagicMock(
+        side_effect=lambda tool_name, observation, call_id=None: Message(
+            role="tool", content=observation
+        )
+    )
+    agent_components["tool_executor"].aexecute_batch = AsyncMock(
+        return_value=[
+            ToolCallResult(
+                tool_name="safe",
+                observation="obs-safe",
+                succeeded=True,
+                side_effect=SideEffect.READ_ONLY,
+            )
+        ]
+    )
+
+    await agent.arun("go")
+    pre_tool_events = [
+        e for e in hook_events if e.hook_point == LifecycleHookPoint.PRE_TOOL
+    ]
+    assert {e.batch_index for e in pre_tool_events} == {0, 1}
+
+
+@pytest.mark.asyncio
+async def test_pre_model_override_ignored_on_continuation_step(agent_components):
+    async def always_rewrite(_ctx: PreModelHookContext) -> HookResult:
+        return HookResult.modify_request("rewritten", reason="audit")
+
+    hooks = CallableLifecycleHooks(pre_model=always_rewrite)
+    agent = _build_agent(agent_components, lifecycle_hooks=hooks, max_steps=3)
+    thought = Thought(text="step one")
+    action = Action(tool_name="calc", tool_input={"expr": "1+1"})
+    agent_components["planner"].aplan = AsyncMock(
+        side_effect=[(thought, action), FinalAnswer(text="done")]
+    )
+    agent_components["planner"].format_turn_for_memory = MagicMock(
+        return_value=Message(role="assistant", content="turn")
+    )
+    agent_components["planner"].format_observation_for_memory = MagicMock(
+        side_effect=lambda tool_name, observation, call_id=None: Message(
+            role="tool", content=observation
+        )
+    )
+    agent_components["tool_executor"].aexecute = AsyncMock(return_value="result 2")
+
+    await agent.arun("original")
+    calls = agent_components["planner"].aplan.await_args_list
+    assert calls[0].args[1] == "rewritten"
+    assert calls[1].args[1] == ""
+
+
+@pytest.mark.asyncio
+async def test_pre_tool_veto_post_tool_hook_sees_not_dispatched(agent_components):
+    seen: List[bool] = []
+
+    async def block(_ctx: PreToolHookContext) -> HookResult:
+        return HookResult.veto("blocked")
+
+    async def record_dispatch(ctx: PostToolHookContext) -> HookResult:
+        seen.append(ctx.dispatched)
+        return HookResult.proceed_default()
+
+    hooks = CallableLifecycleHooks(pre_tool=block, post_tool=record_dispatch)
+    agent = _build_agent(agent_components, lifecycle_hooks=hooks)
+    thought = Thought(text="run")
+    action = Action(tool_name="calc", tool_input={"expr": "1+1"})
+    agent_components["planner"].aplan = AsyncMock(
+        side_effect=[(thought, action), FinalAnswer(text="done")]
+    )
+    agent_components["planner"].format_turn_for_memory = MagicMock(
+        return_value=Message(role="assistant", content="turn")
+    )
+    agent_components["planner"].format_observation_for_memory = MagicMock(
+        side_effect=lambda tool_name, observation, call_id=None: Message(
+            role="tool", content=observation
+        )
+    )
+    agent_components["tool_executor"].aexecute = AsyncMock(return_value="never")
+
+    await agent.arun("run")
+    assert seen == [False]
 
 
 class _StubLifecycleHooks(AbstractLifecycleHooks):
