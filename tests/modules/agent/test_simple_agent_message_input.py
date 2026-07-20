@@ -10,32 +10,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from fairlib.core.interfaces.executor import AbstractToolExecutor
-from fairlib.core.interfaces.llm import AbstractChatModel
-from fairlib.core.interfaces.memory import AbstractMemory
-from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.errors import InvalidAgentInputError
 from fairlib.core.message import FinalAnswer, Message
-from fairlib.modules.agent.simple_agent import SimpleAgent
-
-
-@pytest.fixture
-def mock_components():
-    return {
-        "planner": MagicMock(spec=AbstractPlanner),
-        "tool_executor": MagicMock(spec=AbstractToolExecutor),
-        "memory": MagicMock(spec=AbstractMemory),
-        "llm": MagicMock(spec=AbstractChatModel),
-    }
-
-
-def _build_agent(comps):
-    return SimpleAgent(
-        llm=comps["llm"],
-        planner=comps["planner"],
-        tool_executor=comps["tool_executor"],
-        memory=comps["memory"],
-    )
 
 
 def _set_planner_final(comps, text="OK"):
@@ -46,8 +22,10 @@ def _set_planner_final(comps, text="OK"):
     )
 
 
-def test_arun_accepts_message_and_preserves_importance_and_metadata(mock_components):
-    agent = _build_agent(mock_components)
+def test_arun_accepts_message_and_preserves_importance_and_metadata(
+    mock_components, build_agent
+):
+    agent = build_agent(mock_components)
     _set_planner_final(mock_components)
 
     pinned_msg = Message(
@@ -68,8 +46,8 @@ def test_arun_accepts_message_and_preserves_importance_and_metadata(mock_compone
     assert user_msgs[0].metadata == {"answer_seen": True, "turn_index": 5}
 
 
-def test_arun_extracts_content_for_planner_current_request(mock_components):
-    agent = _build_agent(mock_components)
+def test_arun_extracts_content_for_planner_current_request(mock_components, build_agent):
+    agent = build_agent(mock_components)
     captured = {}
 
     async def fake_aplan(history, current_request):
@@ -95,8 +73,8 @@ def test_arun_extracts_content_for_planner_current_request(mock_components):
     assert captured["current_request"] == "What is the derivative?"
 
 
-def test_arun_string_input_remains_supported(mock_components):
-    agent = _build_agent(mock_components)
+def test_arun_string_input_remains_supported(mock_components, build_agent):
+    agent = build_agent(mock_components)
     _set_planner_final(mock_components)
 
     result = asyncio.run(agent.arun("plain string input"))
@@ -111,8 +89,8 @@ def test_arun_string_input_remains_supported(mock_components):
     assert added.metadata == {}
 
 
-def test_arun_message_with_normal_importance_passes_through(mock_components):
-    agent = _build_agent(mock_components)
+def test_arun_message_with_normal_importance_passes_through(mock_components, build_agent):
+    agent = build_agent(mock_components)
     _set_planner_final(mock_components)
 
     msg = Message(role="user", content="hi", metadata={"trace_id": "abc"})
@@ -124,8 +102,8 @@ def test_arun_message_with_normal_importance_passes_through(mock_components):
     assert user_msgs[0].metadata == {"trace_id": "abc"}
 
 
-def test_arun_rejects_non_user_role_message(mock_components):
-    agent = _build_agent(mock_components)
+def test_arun_rejects_non_user_role_message(mock_components, build_agent):
+    agent = build_agent(mock_components)
     _set_planner_final(mock_components)
 
     bad = Message(role="assistant", content="i am not a user turn")

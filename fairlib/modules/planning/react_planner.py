@@ -15,7 +15,7 @@ next to the parser that depends on them.
 """
 import json
 import logging
-from typing import List, Optional, Tuple, Union
+from typing import List, Optional, Union
 
 from fairlib.core.errors import PlannerParseError
 from fairlib.core.interfaces.llm import AbstractChatModel
@@ -26,6 +26,7 @@ from fairlib.core.message import (
     FinalAnswer,
     Message,
     Thought,
+    ToolCallBatch,
 )
 from fairlib.core.prompts import FormatInstruction, PromptBuilder
 from fairlib.modules.planning.base_text_planner import (
@@ -107,16 +108,20 @@ class ReActPlanner(BaseTextPlanner):
 
     def _parse_response(
         self, response_text: str
-    ) -> Union[FinalAnswer, Tuple[Thought, Action]]:
+    ) -> Union[FinalAnswer, ToolCallBatch]:
         return self._parse_json_response(response_text)
 
     def format_turn_for_memory(
-        self, step: Union[Tuple[Thought, Action], FinalAnswer]
+        self, step: Union[ToolCallBatch, FinalAnswer]
     ) -> Message:
         """Serialize a plan step as the JSON shape this planner's parser accepts.
 
         Mirrors the Example prompts in the default builder so the stored
-        history reinforces the format the model is expected to emit.
+        history reinforces the format the model is expected to emit. A
+        batch here is always a batch of one (this planner parses exactly
+        one action per turn), and it serializes to the same single-"action"
+        payload the tuple shape produced before task 9.9 - stored memory
+        bytes are unchanged across the contract flip.
         """
         if isinstance(step, FinalAnswer):
             payload = {
@@ -127,9 +132,9 @@ class ReActPlanner(BaseTextPlanner):
                 },
             }
         else:
-            thought, action = step
+            action = step.actions[0]
             payload = {
-                "thought": thought.text,
+                "thought": step.thought.text,
                 "action": {
                     "tool_name": action.tool_name,
                     "tool_input": action.tool_input,
@@ -137,7 +142,7 @@ class ReActPlanner(BaseTextPlanner):
             }
         return self._dump_turn(payload)
 
-    def _parse_json_response(self, response_text: str) -> Union[FinalAnswer, Tuple[Thought, Action]]:
+    def _parse_json_response(self, response_text: str) -> Union[FinalAnswer, ToolCallBatch]:
         """Parse the JSON response under the strict ReAct contract.
 
         Expects a single JSON object with a top-level 'thought' string and
@@ -182,7 +187,10 @@ class ReActPlanner(BaseTextPlanner):
             if self._is_final_answer_name(str(tool_name)):
                 return FinalAnswer(text=str(tool_input))
 
-            return thought, Action(tool_name=str(tool_name), tool_input=tool_input)
+            return ToolCallBatch(
+                thought=thought,
+                actions=(Action(tool_name=str(tool_name), tool_input=tool_input),),
+            )
 
         except json.JSONDecodeError as e:
             logger.warning("ReActPlanner: LLM response was not valid JSON.")

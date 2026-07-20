@@ -143,7 +143,18 @@ def format_report(grade_json_str: str, filename: str) -> str:
         if "error" in raw_data:
             return f"GRADE REPORT FOR: {filename}\n\n[ERROR]\n{raw_data['error']}"
 
-        data: FinalGrade = FinalGrade.model_validate_json(grade_json_str)
+        # The rubric aligner tools return GradeResult, which nests the
+        # FinalGrade under a single "grade" key. A manager that echoes the
+        # tool observation verbatim hands us that shape, so unwrap it
+        # before validating against FinalGrade.
+        if (
+            isinstance(raw_data, dict)
+            and set(raw_data) == {"grade"}
+            and isinstance(raw_data["grade"], dict)
+        ):
+            raw_data = raw_data["grade"]
+
+        data: FinalGrade = FinalGrade.model_validate(raw_data)
 
         report_lines = [f"GRADE REPORT FOR: {filename}\n", "=" * 40]
 
@@ -178,6 +189,16 @@ def format_report(grade_json_str: str, filename: str) -> str:
             f"GRADE REPORT FOR: {filename}\n\n[ERROR]\n"
             f"Could not parse the final AI evaluation. Details: {e}\n\n"
             f"Raw Output:\n{grade_json_str}"
+        )
+    except RecursionError:
+        # A pathologically nested payload (deep bracket text echoed by the
+        # model) must degrade to a report error like any other bad output,
+        # not escape as a bare RecursionError. The raw payload is withheld:
+        # re-rendering something that deep helps nobody.
+        logger.error(f"Grade JSON for {filename} is nested too deeply to parse.")
+        return (
+            f"GRADE REPORT FOR: {filename}\n\n[ERROR]\n"
+            f"The AI evaluation was nested too deeply to parse safely."
         )
 
 

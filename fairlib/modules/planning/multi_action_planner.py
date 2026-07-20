@@ -10,10 +10,9 @@ batch path in SimpleAgent load-bearing.
 
 The contract is JSON: one object with a 'thought' string and an 'actions' array,
 each element an object with 'tool_name' and 'tool_input'. A turn with one element
-returns the plain (Thought, Action) tuple, so single-tool turns take the agent
-loop's one-call path unchanged; a turn with several elements returns a
-ToolCallBatch. The final answer is a single action whose tool_name is
-'final_answer'.
+returns a ToolCallBatch like any other - a single-action turn is a batch of
+one, and every turn takes the agent loop's one dispatch path. The final
+answer is a single action whose tool_name is 'final_answer'.
 
 This is a text planner - it emits actions from one completion and needs no
 provider-native tool-calling, so the demo runs on a local model. Normalizing a
@@ -28,7 +27,7 @@ next to the parser that depends on them.
 """
 import json
 import logging
-from typing import List, Optional, Tuple, Union
+from typing import List, Optional, Union
 
 from fairlib.core.errors import PlannerParseError
 from fairlib.core.interfaces.llm import AbstractChatModel
@@ -55,15 +54,11 @@ logger = logging.getLogger(__name__)
 class MultiActionReActPlanner(BaseTextPlanner):
     """A ReAct planner that can issue several independent tool calls per turn.
 
-    Returns a (Thought, Action) tuple for a single-call turn, a ToolCallBatch
-    for a multi-call turn, and a FinalAnswer when the model emits the
+    Returns a ToolCallBatch for every tool-calling turn (a single-call turn
+    is a batch of one) and a FinalAnswer when the model emits the
     'final_answer' action. If a custom prompt_builder is provided, the mandatory
     JSON format instructions are merged so the parser stays compatible.
     """
-
-    # Capability declaration on the AbstractPlanner contract: consumers that
-    # only support single-action planners route on this at construction.
-    emits_tool_call_batches: bool = True
 
     # Enforced by the base tool_registry setter: None is rejected at
     # construction and on any later re-assignment.
@@ -139,7 +134,7 @@ class MultiActionReActPlanner(BaseTextPlanner):
         )
 
     def format_turn_for_memory(
-        self, step: Union[Tuple[Thought, Action], ToolCallBatch, FinalAnswer]
+        self, step: Union[ToolCallBatch, FinalAnswer]
     ) -> Message:
         """Serialize a step as the JSON shape this planner's parser round-trips."""
         if isinstance(step, FinalAnswer):
@@ -149,20 +144,12 @@ class MultiActionReActPlanner(BaseTextPlanner):
                     {"tool_name": FINAL_ANSWER_TOOL, "tool_input": step.text}
                 ],
             }
-        elif isinstance(step, ToolCallBatch):
+        else:
             payload = {
                 "thought": step.thought.text,
                 "actions": [
                     {"tool_name": a.tool_name, "tool_input": a.tool_input}
                     for a in step.actions
-                ],
-            }
-        else:
-            thought, action = step
-            payload = {
-                "thought": thought.text,
-                "actions": [
-                    {"tool_name": action.tool_name, "tool_input": action.tool_input}
                 ],
             }
         return self._dump_turn(payload)
@@ -188,13 +175,13 @@ class MultiActionReActPlanner(BaseTextPlanner):
 
     def _parse_response(
         self, response_text: str
-    ) -> Union[FinalAnswer, Tuple[Thought, Action], ToolCallBatch]:
+    ) -> Union[FinalAnswer, ToolCallBatch]:
         """Parse the JSON multi-action response under the strict contract.
 
         Expects a single JSON object with a 'thought' string and a non-empty
-        'actions' array, each element carrying 'tool_name' and 'tool_input'. One
-        element returns a (Thought, Action) tuple; several return a
-        ToolCallBatch; a single 'final_answer' action returns a FinalAnswer.
+        'actions' array, each element carrying 'tool_name' and 'tool_input'.
+        Every tool-calling turn returns a ToolCallBatch (one element is a
+        batch of one); a single 'final_answer' action returns a FinalAnswer.
 
         Raises:
             PlannerParseError: on invalid JSON, a missing thought or actions,
@@ -290,6 +277,4 @@ class MultiActionReActPlanner(BaseTextPlanner):
                 )
             return FinalAnswer(text=str(final_answers[0].tool_input))
 
-        if len(parsed) == 1:
-            return thought, parsed[0]
         return ToolCallBatch(thought=thought, actions=tuple(parsed))

@@ -3,18 +3,15 @@
 from __future__ import annotations
 
 import copy
-from typing import Dict, List, Optional
+from typing import List, Optional
 
-from fairlib.core.base_agent import BaseAgent
 from fairlib.core.interfaces.tools import AbstractToolRegistry
 from fairlib.core.message import Message
 from fairlib.core.prompts.items import (
     DateContextMixin,
-    DelegationExample,
     Example,
     FormatInstruction,
     RoleDefinition,
-    StrictFormatInstruction,
     ToolCatalogEntry,
     ToolInstruction,
     WorkerInstruction,
@@ -54,11 +51,6 @@ class PromptBuilder:
         """Render the available-tools section from the configured tool entries."""
         return "\n".join(item.render() for item in self.tool_instructions)
 
-    def add_worker_dict(self, workers: Dict[str, BaseAgent]):
-        """Helper to populate worker instructions from a dictionary."""
-        for name, worker in workers.items():
-            self.worker_instructions.append(WorkerInstruction(name, worker.role_description))
-
     def build_system_prompt_string(self) -> str:
         """
         Builds the static system prompt string from all configured items.
@@ -87,7 +79,9 @@ class PromptBuilder:
 
         return "\n\n".join(prompt_parts)
 
-    def build_message_list(self, history: List[Message], user_input: str) -> List[Message]:
+    def build_message_list(
+        self, history: List[Message], user_input: Optional[str]
+    ) -> List[Message]:
         """
         Constructs the final list of messages to be sent to the LLM using the
         native chat format.
@@ -100,6 +94,10 @@ class PromptBuilder:
 
         messages.extend(history)
 
+        # Falsy check, deliberately NOT an is-None check: None (the loop's
+        # continuation signal) and a legacy empty string both mean "no user
+        # message this turn", which keeps prompt bytes identical across the
+        # task 9.9 Optional[str] migration.
         if user_input:
             message = Message(role="user", content=user_input)
             if message not in history:
@@ -108,152 +106,4 @@ class PromptBuilder:
         return messages
 
 
-class ManagerPromptBuilder(PromptBuilder):
-    """
-    Specialized PromptBuilder for manager agents with strict formatting.
-
-    This builder is optimized for smaller models (3B-7B) that need very
-    explicit formatting guidance. It includes:
-    - Strict JSON format rules (no code fences, no nesting)
-    - Single-turn examples (not multi-turn)
-    - Explicit DO/DON'T instructions
-    - Clear listing of valid actions
-
-    Usage:
-        builder = ManagerPromptBuilder(strict_mode=True)
-        builder.set_role("You are a research team manager...")
-        builder.set_workflow(["Researcher", "DataExtractor", "Summarizer"])
-        builder.add_delegation_examples([...])
-    """
-
-    def __init__(self, strict_mode: bool = True):
-        """
-        Initialize the manager prompt builder.
-
-        Args:
-            strict_mode: If True, adds strict formatting rules for smaller models.
-        """
-        super().__init__()
-        self.strict_mode = strict_mode
-        self.workflow: List[str] = []
-
-    def set_role(self, role_text: str):
-        """Set the manager's role definition."""
-        self.role_definition = RoleDefinition(role_text)
-        return self
-
-    def set_workflow(self, worker_order: List[str]):
-        """
-        Set the expected workflow order for workers.
-
-        Args:
-            worker_order: List of worker names in execution order.
-                          e.g., ["Researcher", "DataExtractor", "Summarizer"]
-        """
-        self.workflow = worker_order
-        return self
-
-    def add_strict_format_rules(self):
-        """Add strict formatting rules optimized for smaller models."""
-        self.format_instructions.extend(
-            [
-                StrictFormatInstruction.json_output_rules(),
-                StrictFormatInstruction.correct_format_example(),
-            ]
-        )
-
-        if self.workflow:
-            self.format_instructions.append(StrictFormatInstruction.delegation_rules(self.workflow))
-        return self
-
-    def add_workflow_guidance(self):
-        """Add guidance about the expected workflow."""
-        if self.workflow:
-            workflow_str = " → ".join(self.workflow) + " → final_answer"
-            self.format_instructions.append(
-                FormatInstruction(
-                    f"WORKFLOW ORDER:\n"
-                    f"Always follow this order: {workflow_str}\n"
-                    f"Complete each step before moving to the next."
-                )
-            )
-        return self
-
-    def add_delegation_example(
-        self, context: str, thought: str, worker_name: str, task: str
-    ):
-        """Add a single-turn delegation example."""
-        self.examples.append(
-            DelegationExample(
-                context=context,
-                thought=thought,
-                worker_name=worker_name,
-                task=task,
-            )
-        )
-        return self
-
-    def add_final_answer_example(self, observation: str, thought: str, answer: str):
-        """Add an example showing how to provide the final answer."""
-        self.examples.append(
-            DelegationExample.final_answer_example(
-                observation=observation,
-                thought=thought,
-                answer=answer,
-            )
-        )
-        return self
-
-    def add_workflow_examples(self, user_request: str, workflow_steps: List[Dict[str, str]]):
-        """
-        Add examples for each step of a workflow.
-
-        Args:
-            user_request: The initial user request
-            workflow_steps: List of dicts with keys:
-                - thought: The reasoning
-                - worker: Worker name (or None for final_answer)
-                - task: The task or answer
-                - observation: (optional) The observation that triggered this step
-        """
-        for i, step in enumerate(workflow_steps):
-            if i == 0:
-                context = f"User Request: {user_request}"
-            else:
-                context = f"Tool Observation: {step.get('observation', 'Result received.')}"
-
-            if step.get("worker"):
-                self.examples.append(
-                    DelegationExample(
-                        context=context,
-                        thought=step["thought"],
-                        worker_name=step["worker"],
-                        task=step["task"],
-                    )
-                )
-            else:
-                self.examples.append(
-                    DelegationExample(
-                        context=context,
-                        thought=step["thought"],
-                        worker_name="",
-                        task=step["task"],
-                        is_final_answer=True,
-                    )
-                )
-        return self
-
-    def build_system_prompt_string(self) -> str:
-        """Build the prompt, adding strict rules if enabled."""
-        if self.strict_mode:
-            has_strict_rules = any(
-                isinstance(f, StrictFormatInstruction) for f in self.format_instructions
-            )
-            if not has_strict_rules:
-                self.add_strict_format_rules()
-                self.add_workflow_guidance()
-
-        return super().build_system_prompt_string()
-
-
-__all__ = ["PromptBuilder", "ManagerPromptBuilder"]
+__all__ = ["PromptBuilder"]

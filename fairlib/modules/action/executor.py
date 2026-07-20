@@ -199,7 +199,9 @@ class ToolExecutor(AbstractToolExecutor):
             )
         return rendered
 
-    async def aexecute_batch(self, calls: Sequence[Action]) -> List[ToolCallResult]:
+    async def aexecute_batch(
+        self, calls: Sequence[Action], *, step: Optional[int] = None
+    ) -> List[ToolCallResult]:
         """Schedule a turn's tool calls by side-effect class, preserving order.
 
         Contiguous READ_ONLY calls form a parallel group (bounded by
@@ -210,6 +212,10 @@ class ToolExecutor(AbstractToolExecutor):
         and a failed call is a ToolCallResult with succeeded False - it never
         aborts a sibling. With parallel_read_only False every call is a barrier,
         which yields identical ordered results, just sequentially.
+
+        The step keyword is the agent loop step the batch belongs to; it is
+        stamped on every event this dispatch emits. None means a direct
+        drive outside any agent loop, and events carry step None verbatim.
         """
         calls = list(calls)
         if not calls:
@@ -217,7 +223,7 @@ class ToolExecutor(AbstractToolExecutor):
 
         side_effects = [self._scheduling_side_effect(call) for call in calls]
         groups = self._group_calls(side_effects)
-        self._emit_batch_scheduled(calls, side_effects, groups)
+        self._emit_batch_scheduled(calls, side_effects, groups, step)
 
         results: List[Optional[ToolCallResult]] = [None] * len(calls)
         semaphore = asyncio.Semaphore(self._max_parallel_tools)
@@ -225,7 +231,9 @@ class ToolExecutor(AbstractToolExecutor):
             if parallel and len(indices) > 1:
                 gathered = await asyncio.gather(
                     *(
-                        self._dispatch_indexed(calls[i], side_effects[i], i, semaphore)
+                        self._dispatch_indexed(
+                            calls[i], side_effects[i], i, semaphore, step
+                        )
                         for i in indices
                     )
                 )
@@ -234,7 +242,7 @@ class ToolExecutor(AbstractToolExecutor):
             else:
                 for i in indices:
                     results[i] = await self._dispatch_indexed(
-                        calls[i], side_effects[i], i, None
+                        calls[i], side_effects[i], i, None, step
                     )
         # Every index is assigned exactly once above; the filter is a type guard.
         return [result for result in results if result is not None]
@@ -245,20 +253,21 @@ class ToolExecutor(AbstractToolExecutor):
         side_effect: SideEffect,
         index: int,
         semaphore: Optional[asyncio.Semaphore],
+        step: Optional[int],
     ) -> ToolCallResult:
         """Run one batch member with its events, gated by the group semaphore.
 
-        The ToolCallPreEvent/ToolCallPostEvent step field carries the call's
-        original batch index here (its position in the turn), the batch analogue
-        of the agent step the single-call loop uses.
+        Events carry the caller's agent loop step and the call's original
+        batch index as call_index, so a call is addressable to its step and
+        its position in the turn at the same time.
         """
-        self._emit_tool_pre(action, index)
+        self._emit_tool_pre(action, index, step)
         if semaphore is not None:
             async with semaphore:
                 result = await self._arun_one(action, side_effect)
         else:
             result = await self._arun_one(action, side_effect)
-        self._emit_tool_post(action, index, result)
+        self._emit_tool_post(action, index, result, step)
         return result
 
     async def _arun_one(self, action: Action, side_effect: SideEffect) -> ToolCallResult:
@@ -347,6 +356,7 @@ class ToolExecutor(AbstractToolExecutor):
         calls: List[Action],
         side_effects: List[SideEffect],
         groups: List[Tuple[bool, List[int]]],
+        step: Optional[int],
     ) -> None:
         """Emit one ToolBatchScheduledEvent describing the grouping, if a bus is set."""
         if self._events is None:
@@ -364,10 +374,13 @@ class ToolExecutor(AbstractToolExecutor):
                 batch_size=len(calls),
                 max_parallel_tools=self._max_parallel_tools,
                 groups=scheduled,
+                step=step,
             )
         )
 
-    def _emit_tool_pre(self, action: Action, index: int) -> None:
+    def _emit_tool_pre(
+        self, action: Action, index: int, step: Optional[int]
+    ) -> None:
         """Emit a ToolCallPreEvent for one batch member, if a bus is set."""
         if self._events is None:
             return
@@ -376,23 +389,31 @@ class ToolExecutor(AbstractToolExecutor):
         # and a subscriber must not reach back into the value being dispatched.
         self._events.emit(
             ToolCallPreEvent(
-                step=index,
+                step=step,
                 tool_name=action.tool_name,
                 tool_input=copy.deepcopy(action.tool_input),
+                call_index=index,
             )
         )
 
-    def _emit_tool_post(self, action: Action, index: int, result: ToolCallResult) -> None:
+    def _emit_tool_post(
+        self,
+        action: Action,
+        index: int,
+        result: ToolCallResult,
+        step: Optional[int],
+    ) -> None:
         """Emit a ToolCallPostEvent for one batch member, if a bus is set."""
         if self._events is None:
             return
         self._events.emit(
             ToolCallPostEvent(
-                step=index,
+                step=step,
                 tool_name=action.tool_name,
                 tool_input=copy.deepcopy(action.tool_input),
                 succeeded=result.succeeded,
                 observation=result.observation,
+                call_index=index,
                 error=result.error,
             )
         )
@@ -486,7 +507,11 @@ class ToolExecutor(AbstractToolExecutor):
         if not stripped.startswith("{"):
             return None
         try:
-            parsed = json.loads(stripped)
+            # strict=False tolerates literal control characters (raw newlines,
+            # tabs) inside string values. Local models routinely emit those
+            # when a delegation payload inlines source code or other
+            # multi-line text; everything else about the parse stays strict.
+            parsed = json.loads(stripped, strict=False)
         except json.JSONDecodeError:
             return None
         return parsed if isinstance(parsed, dict) else None

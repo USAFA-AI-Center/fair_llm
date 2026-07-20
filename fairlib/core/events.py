@@ -25,6 +25,8 @@ from fairlib.core.message import Message
 
 __all__ = [
     "AgentStepEvent",
+    "BreakerStateChangeEvent",
+    "DegradedResponseEvent",
     "FairlibEvent",
     "GuardType",
     "LoopGuardTrippedEvent",
@@ -304,10 +306,9 @@ class ToolCallPreEvent(FairlibEvent):
     even when the tool raises; the post event carries the failure.
 
     Attributes:
-        step: The agent step at which this tool call originated. Batch
-            dispatch (aexecute_batch) reuses this field for the call's
-            original index within the turn's batch, so it locates the call
-            in either the single-call loop or the in-turn batch.
+        step: The agent loop step this tool call belongs to, on every
+            emission - single-call and batch dispatch alike. None means
+            the executor was driven directly, outside any agent loop.
         tool_name: The tool's registered name in the executor.
         tool_input: The input the planner produced for this call. The
             field type is intentionally permissive: planners may emit
@@ -317,11 +318,17 @@ class ToolCallPreEvent(FairlibEvent):
             event a defensive deep copy, so a subscriber that mutates a
             mutable input in place cannot change the input the tool is
             actually dispatched with, nor the loop-guard signature.
+        call_index: The call's position within its turn's batch, in
+            original call order. Emitters must stamp it explicitly;
+            together (step, call_index) addresses a call uniquely within
+            a run, which (step, tool_name) cannot when a turn calls the
+            same tool twice.
     """
 
-    step: int
+    step: Optional[int]
     tool_name: str
     tool_input: object
+    call_index: int
 
 
 @dataclass(frozen=True)
@@ -345,9 +352,9 @@ class ToolCallPostEvent(FairlibEvent):
     ever existed, and the turn raises instead of committing to memory.
 
     Attributes:
-        step: The agent step at which this tool call originated. Batch
-            dispatch reuses this field for the call's original index within
-            the turn's batch, matching the paired ToolCallPreEvent.
+        step: The agent loop step this tool call belongs to, matching the
+            paired ToolCallPreEvent. None means a direct executor drive
+            outside any agent loop.
         tool_name: The tool's registered name. On wrapped failures
             this is the name the executor reported, identical to the
             paired ToolCallPreEvent.tool_name.
@@ -356,15 +363,18 @@ class ToolCallPostEvent(FairlibEvent):
         observation: The result text the memory commit wraps into the
             Observation: ... message for the next planner step (or the
             dispatch failure text on the batch-abort path above).
+        call_index: The call's position within its turn's batch, matching
+            the paired ToolCallPreEvent.call_index.
         error: The typed ToolInvocationError when succeeded=False,
             None on success and on the batch-abort path above.
     """
 
-    step: int
+    step: Optional[int]
     tool_name: str
     tool_input: object
     succeeded: bool
     observation: str
+    call_index: int
     error: Optional[FairlibError] = None
 
 
@@ -396,15 +406,23 @@ class ToolBatchScheduledEvent(FairlibEvent):
     any of them run. Per-call execution still rides the ToolCallPreEvent and
     ToolCallPostEvent pair, so a failed or degraded member is observed there.
 
+    Emitted only by bus-bearing executors: the payload is the executor's
+    own scheduling decision, so the agent's fallback emission path covers
+    the per-call ToolCallPreEvent/ToolCallPostEvent pair but never
+    fabricates a schedule.
+
     Attributes:
         batch_size: The number of tool calls in the batch.
         max_parallel_tools: The concurrency ceiling applied to parallel groups.
         groups: The scheduling groups, in execution (original call) order.
+        step: The agent loop step that dispatched the batch, or None for
+            a direct executor drive outside any agent loop.
     """
 
     batch_size: int
     max_parallel_tools: int
     groups: tuple[ScheduledGroup, ...]
+    step: Optional[int] = None
 
 
 @dataclass(frozen=True)

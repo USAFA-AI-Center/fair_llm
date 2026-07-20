@@ -6,9 +6,7 @@ import pytest
 
 from fairlib import ToolCallPostEvent
 from fairlib.core.errors import ToolInvocationError
-from fairlib.core.interfaces.executor import AbstractToolExecutor, ToolCallResult
-from fairlib.core.interfaces.llm import AbstractChatModel
-from fairlib.core.interfaces.planner import AbstractPlanner
+from fairlib.core.interfaces.executor import ToolCallResult
 from fairlib.core.interfaces.tools import (
     AbstractTool,
     SideEffect,
@@ -20,7 +18,6 @@ from fairlib.core.message import Action, FinalAnswer, Message, Thought, ToolCall
 from fairlib.core.tool_observations import synthetic_tool_observation
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
-from fairlib.modules.agent.simple_agent import SimpleAgent
 
 
 def test_synthetic_observation_format():
@@ -71,49 +68,31 @@ def test_executor_batch_none_render_marks_failure():
     assert results[0].succeeded is False
 
 
-@pytest.fixture
-def agent_components():
-    memory = MagicMock()
-    memory.aget_history = AsyncMock(return_value=[])
-    memory.add_message = MagicMock()
-    return {
-        "planner": MagicMock(spec=AbstractPlanner),
-        "tool_executor": MagicMock(spec=AbstractToolExecutor),
-        "memory": memory,
-        "llm": MagicMock(spec=AbstractChatModel),
-    }
-
-
-def _build_agent(comps, **kwargs):
-    return SimpleAgent(
-        llm=comps["llm"],
-        planner=comps["planner"],
-        tool_executor=comps["tool_executor"],
-        memory=comps["memory"],
-        **kwargs,
-    )
-
-
 @pytest.mark.asyncio
-async def test_agent_applies_synthetic_when_aexecute_returns_none(agent_components):
-    agent = _build_agent(agent_components)
+async def test_agent_applies_synthetic_when_aexecute_returns_none(
+    mock_components, build_agent
+):
+    agent = build_agent(mock_components)
     post_events: List[ToolCallPostEvent] = []
     agent.events.subscribe(ToolCallPostEvent, post_events.append)
 
     thought = Thought(text="Use the tool.")
     action = Action(tool_name="calc", tool_input={"x": 1})
-    agent_components["planner"].aplan = AsyncMock(
-        side_effect=[(thought, action), FinalAnswer(text="Done.")]
+    mock_components["planner"].aplan = AsyncMock(
+        side_effect=[
+            ToolCallBatch(thought=thought, actions=(action,)),
+            FinalAnswer(text="Done."),
+        ]
     )
-    agent_components["planner"].format_turn_for_memory = MagicMock(
+    mock_components["planner"].format_turn_for_memory = MagicMock(
         return_value=Message(role="assistant", content="turn")
     )
-    agent_components["planner"].format_observation_for_memory = MagicMock(
+    mock_components["planner"].format_observation_for_memory = MagicMock(
         side_effect=lambda tool_name, observation, call_id=None: Message(
             role="tool", content=observation
         )
     )
-    agent_components["tool_executor"].aexecute = AsyncMock(return_value=None)
+    mock_components["tool_executor"].aexecute = AsyncMock(return_value=None)
 
     result = await agent.arun("compute")
     assert result == "Done."
@@ -127,7 +106,7 @@ async def test_agent_applies_synthetic_when_aexecute_returns_none(agent_componen
 
     memory_calls = [
         call.args[0].content
-        for call in agent_components["memory"].add_message.call_args_list
+        for call in mock_components["memory"].add_message.call_args_list
         if isinstance(call.args[0], Message)
     ]
     assert any("synthetic result" in c.lower() for c in memory_calls)
@@ -135,10 +114,10 @@ async def test_agent_applies_synthetic_when_aexecute_returns_none(agent_componen
 
 @pytest.mark.asyncio
 async def test_agent_batch_applies_synthetic_when_observation_is_none(
-    agent_components,
+    mock_components, build_agent
 ):
-    agent_components["tool_executor"].event_bus = None
-    agent = _build_agent(agent_components)
+    mock_components["tool_executor"].event_bus = None
+    agent = build_agent(mock_components)
     post_events: List[ToolCallPostEvent] = []
     agent.events.subscribe(ToolCallPostEvent, post_events.append)
 
@@ -149,13 +128,13 @@ async def test_agent_batch_applies_synthetic_when_observation_is_none(
             Action(tool_name="calc_b", tool_input={"x": 2}),
         ),
     )
-    agent_components["planner"].aplan = AsyncMock(
+    mock_components["planner"].aplan = AsyncMock(
         side_effect=[batch, FinalAnswer(text="Done.")]
     )
-    agent_components["planner"].format_turn_for_memory = MagicMock(
+    mock_components["planner"].format_turn_for_memory = MagicMock(
         return_value=Message(role="assistant", content="turn")
     )
-    agent_components["planner"].format_observation_for_memory = MagicMock(
+    mock_components["planner"].format_observation_for_memory = MagicMock(
         side_effect=lambda tool_name, observation, call_id=None: Message(
             role="tool", content=observation
         )
@@ -172,7 +151,7 @@ async def test_agent_batch_applies_synthetic_when_observation_is_none(
         succeeded=True,
         side_effect=SideEffect.READ_ONLY,
     )
-    agent_components["tool_executor"].aexecute_batch = AsyncMock(
+    mock_components["tool_executor"].aexecute_batch = AsyncMock(
         return_value=[broken_result, ok_result]
     )
 

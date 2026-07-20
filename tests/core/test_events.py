@@ -300,3 +300,60 @@ class TestResponseRepeatEventPublicAPI:
         from fairlib import ResponseRepeatEvent as Exported
 
         assert Exported is ResponseRepeatEvent
+
+
+class TestToolCallEventStepAndCallIndex:
+    """Task 9.9: step is the agent loop step on every emission (None on a
+    direct executor drive) and call_index is the position within the turn's
+    batch. call_index is required so no emitter can silently omit it.
+    """
+
+    def test_pre_event_requires_call_index(self):
+        from fairlib.core.events import ToolCallPreEvent
+
+        with pytest.raises(TypeError):
+            ToolCallPreEvent(step=0, tool_name="t", tool_input="x")
+
+    def test_post_event_requires_call_index(self):
+        from fairlib.core.events import ToolCallPostEvent
+
+        with pytest.raises(TypeError):
+            ToolCallPostEvent(
+                step=0,
+                tool_name="t",
+                tool_input="x",
+                succeeded=True,
+                observation="obs",
+            )
+
+    def test_step_accepts_none_for_direct_drives(self):
+        from fairlib.core.events import ToolCallPostEvent, ToolCallPreEvent
+
+        pre = ToolCallPreEvent(
+            step=None, tool_name="t", tool_input="x", call_index=2
+        )
+        post = ToolCallPostEvent(
+            step=None,
+            tool_name="t",
+            tool_input="x",
+            succeeded=True,
+            observation="obs",
+            call_index=2,
+        )
+        assert pre.step is None and pre.call_index == 2
+        assert post.step is None and post.call_index == 2
+        assert post.error is None
+
+    def test_batch_scheduled_event_step_defaults_to_none(self):
+        event = ToolBatchScheduledEvent(
+            batch_size=1,
+            max_parallel_tools=8,
+            groups=(
+                ScheduledGroup(
+                    side_effect=SideEffect.READ_ONLY,
+                    parallel=False,
+                    tool_names=("t",),
+                ),
+            ),
+        )
+        assert event.step is None

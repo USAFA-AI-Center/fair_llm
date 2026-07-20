@@ -44,7 +44,25 @@ class TestPlannerParseError:
         )
         result = planner._parse_simplified_response(text)
         assert not isinstance(result, FinalAnswer)
-        thought, action = result
+        thought, action = result.thought, result.actions[0]
         assert "calculator" in thought.text.lower()
         assert action.tool_name == "safe_calculator"
         assert action.tool_input == "2+2"
+
+
+def test_parse_json_degenerate_brace_flood_fails_fast():
+    """A brace-heavy degenerate completion (local-model repetition collapse)
+    must be rejected in linear time. The old greedy DOTALL regex backtracked
+    quadratically here - a megabyte of '{' pinned the event loop for minutes;
+    on a regression this test hangs rather than passes. Re-homed from the
+    retired ManagerPlanner suite onto ReActPlanner, whose JSON parse rides
+    the same load_json_with_degenerate_fallback path.
+    """
+    from fairlib.modules.planning.react_planner import ReActPlanner
+
+    planner = ReActPlanner.__new__(ReActPlanner)
+    planner._sanitizer_enabled = False
+    planner._provider = "mal"
+    planner._event_bus = None
+    with pytest.raises(PlannerParseError):
+        planner._parse_json_response("{" * 1_000_000)

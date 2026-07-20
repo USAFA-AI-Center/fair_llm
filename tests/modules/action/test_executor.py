@@ -102,6 +102,16 @@ def test_no_security_manager_runs_normally() -> None:
     assert asyncio.run(ex.aexecute("pair", {"a": "1", "b": "2"})) == "1|2"
 
 
+def test_string_json_with_literal_newlines_normalizes() -> None:
+    # Local models routinely emit raw newlines inside JSON string values when a
+    # delegation payload inlines source code. Strict JSON rejects those control
+    # characters; the normalizer must parse them leniently so the call reaches
+    # the schema instead of dying on the control-character rule.
+    ex = _executor(_PairTool())
+    raw = '{"a": "line1\nline2", "b": "y"}'  # literal newline inside a value
+    assert asyncio.run(ex.aexecute("pair", raw)) == "line1\nline2|y"
+
+
 def test_schema_mismatch_raises_tool_input_validation_error() -> None:
     # A multi-required schema has no single text target to rescue a bad dict, so
     # a missing required field is a hard schema mismatch, rejected before dispatch.

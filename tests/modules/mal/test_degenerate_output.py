@@ -121,9 +121,8 @@ def test_duplicate_json_recovers_when_sanitizer_enabled():
     result = _planner_parser(sanitizer_enabled=True, event_bus=bus)._parse_response(
         action + action
     )
-    thought, parsed_action = result
-    assert thought.text == "doing it"
-    assert parsed_action.tool_name == "shell"
+    assert result.thought.text == "doing it"
+    assert result.actions[0].tool_name == "shell"
     assert len(events) == 1
     assert events[0].provider == "ollama"
     assert events[0].original_text == action + action
@@ -151,7 +150,7 @@ def test_planner_constructor_wires_provider_from_llm():
         '[{"tool_name": "shell", "tool_input": "echo hi"}]}'
     )
     result = planner._parse_response(action + action)
-    assert result[1].tool_name == "shell"
+    assert result.actions[0].tool_name == "shell"
     assert len(events) == 1
     assert events[0].provider == "ollama"
 

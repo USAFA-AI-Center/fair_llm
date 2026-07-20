@@ -27,17 +27,13 @@ _LAZY_LOAD_MAP = {
     "WorkerInstruction": "fairlib.core.prompts.items",
     "FormatInstruction": "fairlib.core.prompts.items",
     "Example": "fairlib.core.prompts.items",
-    "StrictFormatInstruction": "fairlib.core.prompts.items",
     "DateContextMixin": "fairlib.core.prompts.items",
-    "DelegationExample": "fairlib.core.prompts.items",
-    "EnhancedWorkerInstruction": "fairlib.core.prompts.items",
     # Schema-to-text rendering (shared by the catalog and the tool executor)
     "render_schema_fields": "fairlib.core.prompts.schema_render",
     "render_schema_example": "fairlib.core.prompts.schema_render",
     "render_schema_hint": "fairlib.core.prompts.schema_render",
     # Builders
     "PromptBuilder": "fairlib.core.prompts.builders",
-    "ManagerPromptBuilder": "fairlib.core.prompts.builders",
     # Prompt store (serialization round-trip + prompt-file load/save)
     "extract_prompts": "fairlib.core.prompts.store",
     "apply_prompts": "fairlib.core.prompts.store",
@@ -56,15 +52,11 @@ __all__ = [
     "WorkerInstruction",
     "FormatInstruction",
     "Example",
-    "StrictFormatInstruction",
     "DateContextMixin",
-    "DelegationExample",
-    "EnhancedWorkerInstruction",
     "render_schema_fields",
     "render_schema_example",
     "render_schema_hint",
     "PromptBuilder",
-    "ManagerPromptBuilder",
     "extract_prompts",
     "apply_prompts",
     "load_builder",
@@ -91,16 +83,13 @@ def __dir__() -> list[str]:
 
 if TYPE_CHECKING:
     from fairlib.core.capabilities import AgentCapability
-    from fairlib.core.prompts.builders import ManagerPromptBuilder, PromptBuilder
+    from fairlib.core.prompts.builders import PromptBuilder
     from fairlib.core.prompts.items import (
         DateContextMixin,
-        DelegationExample,
-        EnhancedWorkerInstruction,
         Example,
         FormatInstruction,
         PromptItem,
         RoleDefinition,
-        StrictFormatInstruction,
         ToolCatalogEntry,
         ToolInstruction,
         WorkerInstruction,

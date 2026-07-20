@@ -37,10 +37,10 @@ from fairlib.core.prompts.store import (
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.builtin_tools.safe_calculator import SafeCalculatorTool
 from fairlib.modules.action.tools.registry import ToolRegistry
-from fairlib.modules.agent.multi_agent_runner import HierarchicalAgentRunner
 from fairlib.modules.agent.simple_agent import SimpleAgent
+from fairlib.modules.agent.worker_manager import build_worker_manager
+from fairlib.modules.agent.worker_tool import WorkerAgentTool
 from fairlib.modules.memory.base import WorkingMemory
-from fairlib.modules.planning.manager_planner import ManagerPlanner
 from fairlib.modules.planning.react_planner import ReActPlanner
 from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
 from fairlib.modules.planning.parse_helpers import provider_from_llm
@@ -299,19 +299,28 @@ def load_prompts_into_agent(path: str, agent: 'BaseAgent'):
         raise ConfigurationError("Agent does not have a planner with prompt_builder")
 
 
-def extract_multi_agent_config(runner: 'HierarchicalAgentRunner') -> Dict[str, Any]:
+def extract_multi_agent_config(manager: 'SimpleAgent') -> Dict[str, Any]:
+    """Extract complete configuration from a fan-out manager.
+
+    The manager is a plain SimpleAgent whose tools are WorkerAgentTool
+    wrappers (the shape build_worker_manager returns); each wrapped worker
+    is recovered from its tool and serialized under the tool's name. The
+    config schema is unchanged from the retired HierarchicalAgentRunner
+    era ("type": "multi_agent", workers dict, manager dict,
+    max_delegation_steps), so saved files remain loadable across the 9.9
+    migration.
     """
-    Extract complete configuration from a HierarchicalAgentRunner.
-    """
+    workers = {}
+    if hasattr(manager.planner, 'tool_registry'):
+        for name, tool in manager.planner.tool_registry.get_all_tools().items():
+            if isinstance(tool, WorkerAgentTool):
+                workers[name] = extract_config(tool.worker)
     config = {
         "version": "1.0",
         "type": "multi_agent",
-        "manager": extract_config(runner.manager),
-        "workers": {
-            name: extract_config(worker)
-            for name, worker in runner.workers.items()
-        },
-        "max_delegation_steps": runner.max_steps,
+        "manager": extract_config(manager),
+        "workers": workers,
+        "max_delegation_steps": manager.max_steps,
         "metadata": {
             "exported_at": datetime.now().isoformat(),
             "source": "fairlib.modules.agent.factory",
@@ -320,80 +329,87 @@ def extract_multi_agent_config(runner: 'HierarchicalAgentRunner') -> Dict[str, A
     return config
 
 
-def save_multi_agent_config(runner: 'HierarchicalAgentRunner', path: str) -> Dict[str, Any]:
+def save_multi_agent_config(manager: 'SimpleAgent', path: str) -> Dict[str, Any]:
     """
-    Save a HierarchicalAgentRunner's complete configuration.
+    Save a fan-out manager's complete configuration.
     """
-    config = extract_multi_agent_config(runner)
-    
+    config = extract_multi_agent_config(manager)
+
     filepath = Path(path)
     filepath.parent.mkdir(parents=True, exist_ok=True)
-    
+
     with open(filepath, 'w') as f:
         json.dump(config, f, indent=2)
-    
+
     logger.info(f"Saved multi-agent configuration to {filepath}")
     return config
 
 
-def load_multi_agent(path: str, llm: 'AbstractChatModel') -> 'HierarchicalAgentRunner':
-    """
-    Load a multi-agent configuration and return a HierarchicalAgentRunner.
-    
+def load_multi_agent(path: str, llm: 'AbstractChatModel') -> 'SimpleAgent':
+    """Load a multi-agent configuration and return a fan-out manager.
+
+    Same config schema as before task 9.9; the returned orchestrator is
+    now a plain SimpleAgent built by build_worker_manager - each config
+    worker becomes a stateless SimpleAgent wrapped as a WorkerAgentTool
+    (its role description doubles as the tool description the manager
+    model reads in the rendered catalog), and delegation rides the
+    ordinary batch loop. Callers that treated the old runner as
+    arun(str) -> str are unaffected.
+
     Args:
         path: Path to config JSON
         llm: Default LLM to use (can be overridden per-agent in config)
-        
+
     Returns:
-        A configured HierarchicalAgentRunner
+        A SimpleAgent wired for worker fan-out
     """
     config = load_agent_config(path)
-    
+
     if config.get("type") != "multi_agent":
         raise ConfigurationError(f"Expected multi_agent config, got: {config.get('type')}")
-    
+
     # --- Build Workers ---
-    workers = {}
+    worker_tools = []
     for worker_name, worker_config in config.get("workers", {}).items():
         # Each worker is a SimpleAgent
         worker = load_agent_from_config_dict(worker_config, llm)
         worker.stateless = True  # Workers are always stateless
-        workers[worker_name] = worker
-    
+        worker_tools.append(
+            WorkerAgentTool(
+                worker,
+                name=worker_name,
+                description=worker.role_description,
+                # Conservative default: a config-loaded worker's tools are
+                # arbitrary, so every delegation runs as a sequential
+                # barrier unless a caller re-wraps with READ_ONLY.
+            )
+        )
+    if not worker_tools:
+        raise ConfigurationError(
+            f"Multi-agent config {path} defines no workers."
+        )
+
     # --- Build Manager ---
     manager_config = config.get("manager", {})
     manager_prompts = manager_config.get("prompts", {})
-    
+
     # Build manager's prompt builder
     prompt_builder = PromptBuilder()
     apply_prompts(manager_prompts, prompt_builder)
-    
-    # Manager planner uses ManagerPlanner, not SimpleReActPlanner
-    manager_planner = ManagerPlanner(llm, workers, prompt_builder)
-    
-    manager = SimpleAgent(
-        llm=llm,
-        planner=manager_planner,
-        tool_executor=ToolExecutor(ToolRegistry()),  # Manager doesn't use tools
-        memory=WorkingMemory(),
+
+    manager = build_worker_manager(
+        llm,
+        worker_tools,
+        prompt_builder=prompt_builder,
         max_steps=_validated_steps(
             config.get("max_delegation_steps"), "max_delegation_steps", 15
         ),
     )
-    
+
     if manager_prompts.get(ROLE_DEFINITION_KEY):
         manager.role_description = manager_prompts[ROLE_DEFINITION_KEY]
-    
-    # --- Build Runner ---
-    runner = HierarchicalAgentRunner(
-        manager_agent=manager,
-        workers=workers,
-        max_steps=_validated_steps(
-            config.get("max_delegation_steps"), "max_delegation_steps", 15
-        ),
-    )
-    
-    return runner
+
+    return manager
 
 
 def load_agent_from_config_dict(config: Dict[str, Any], llm: 'AbstractChatModel') -> 'BaseAgent':
@@ -407,14 +423,31 @@ def load_agent_from_config_dict(config: Dict[str, Any], llm: 'AbstractChatModel'
     
     # Build tool registry
     tool_registry = _build_tool_registry(agent_spec)
-    
-    # Build planner - respect the saved planner_type
+
+    # Build planner - respect the saved planner_type. An unknown value is a
+    # typed failure, not a silent SimpleReActPlanner: stale configs written
+    # against retired planners (the pre-9.9 ManagerPlanner) must fail
+    # loudly instead of changing semantics under the caller.
     planner_type = agent_spec.get("planner_type", "SimpleReActPlanner")
     if planner_type == "ReActPlanner":
         planner = ReActPlanner(llm, tool_registry, provider=provider_from_llm(llm))
-    else:
+    elif planner_type == "MultiActionReActPlanner":
+        from fairlib.modules.planning.multi_action_planner import (
+            MultiActionReActPlanner,
+        )
+
+        planner = MultiActionReActPlanner(
+            llm, tool_registry, provider=provider_from_llm(llm)
+        )
+    elif planner_type == "SimpleReActPlanner":
         planner = SimpleReActPlanner(
             llm, tool_registry, provider=provider_from_llm(llm)
+        )
+    else:
+        raise ConfigurationError(
+            f"Unknown planner_type {planner_type!r} in agent config; "
+            f"supported values are ReActPlanner, SimpleReActPlanner, and "
+            f"MultiActionReActPlanner."
         )
     apply_prompts(prompts, planner.prompt_builder)
     

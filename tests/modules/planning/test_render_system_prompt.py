@@ -13,7 +13,6 @@ from fairlib.core.interfaces.tools import (
     TextResult,
     ToolOutput,
 )
-from fairlib.modules.planning.manager_planner import ManagerPlanner
 from fairlib.modules.planning.react_planner import ReActPlanner
 from fairlib.modules.action.tools.registry import ToolRegistry
 
@@ -77,10 +76,3 @@ def test_render_matches_what_plan_sends():
     # before it must match exactly.
     marker = "# --- Current Date Information ---"
     assert rendered.split(marker)[0] == system_msg.content.split(marker)[0]
-
-
-def test_render_covers_worker_catalog_for_manager():
-    planner = ManagerPlanner(llm=None, workers={"Researcher": _Worker()})
-    rendered = planner.render_system_prompt()
-    assert "Researcher" in rendered
-    assert "RESPONSE FORMAT (MANDATORY)" in rendered

@@ -19,10 +19,10 @@ cycle with a fresh step budget per level and would recurse unboundedly;
 the adapter tracks the active delegation chain in a context variable and
 fails a cycle with a typed error instead.
 
-HierarchicalAgentRunner remains the sequential single-delegation runner;
-this adapter is the composition path for concurrent fan-out. Decisions
-(schema shape, side-effect classification, delegation memory format,
-recursion) are recorded in ADR-0006.
+Workers-as-tools is the framework's multi-agent path (the sequential
+HierarchicalAgentRunner was retired by ADR-0007). Decisions on the adapter
+itself (schema shape, side-effect classification, delegation memory
+format, recursion) are recorded in ADR-0006.
 """
 
 import asyncio

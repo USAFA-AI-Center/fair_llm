@@ -1,11 +1,9 @@
 import abc
-from typing import List, Optional, Tuple, Union
+from typing import List, Optional, Union
 from fairlib.core.message import (
     Message,
     OBSERVATION_MARKER_KEY,
     OBSERVATION_PREFIX,
-    Thought,
-    Action,
     FinalAnswer,
     ToolCallBatch,
 )
@@ -26,42 +24,33 @@ class AbstractPlanner(abc.ABC):
     valid plan step.
     """
 
-    # Capability declaration: True when this planner's plan()/aplan() can
-    # return a ToolCallBatch. Consumers that only support single-action
-    # planners (e.g. the hierarchical manager loop) route on this flag at
-    # construction, so a wiring mistake fails before any turn runs; such a
-    # consumer may keep a runtime rejection as the backstop for planners
-    # that emit a batch without declaring the capability. Capabilities are
-    # declared, not inferred, per the workspace design principles.
-    # Single-action planners keep the default and may also keep their
-    # narrower plan/aplan return annotations (return-type narrowing in a
-    # subclass is Liskov-safe).
-    emits_tool_call_batches: bool = False
-
     @abc.abstractmethod
     def plan(
-        self, messages: List[Message], **kwargs
-    ) -> Union[Tuple[Thought, Action], ToolCallBatch, FinalAnswer]:
+        self, messages: List[Message], user_input: Optional[str] = None, **kwargs
+    ) -> Union[ToolCallBatch, FinalAnswer]:
         """
         Synchronously determines the next step for the agent.
 
         Args:
             messages: A list of Message objects representing the full
                       conversation history.
+            user_input: The user's message for this turn, or None for a
+                      continuation turn - a mid-run step driven by an
+                      observation already in history. None is the one
+                      continuation signal; an empty string is never used.
             **kwargs: Placeholder for additional implementation-specific arguments.
 
         Returns:
-            A FinalAnswer if the task is complete, a (Thought, Action) tuple for
-            a single tool call, or a ToolCallBatch when the turn issues several
-            tool calls under one Thought. A planner that only ever issues one
-            call per turn returns just the tuple or FinalAnswer.
+            A FinalAnswer if the task is complete, or a ToolCallBatch carrying
+            the turn's ordered tool calls under one Thought. A single-action
+            turn is a batch of one; there is no separate single-call shape.
         """
         ...
 
     @abc.abstractmethod
     async def aplan(
-        self, messages: List[Message], **kwargs
-    ) -> Union[Tuple[Thought, Action], ToolCallBatch, FinalAnswer]:
+        self, messages: List[Message], user_input: Optional[str] = None, **kwargs
+    ) -> Union[ToolCallBatch, FinalAnswer]:
         """
         Asynchronously determines the next step for the agent.
 
@@ -71,19 +60,22 @@ class AbstractPlanner(abc.ABC):
         Args:
             messages: A list of Message objects representing the full
                       conversation history.
+            user_input: The user's message for this turn, or None for a
+                      continuation turn - a mid-run step driven by an
+                      observation already in history. None is the one
+                      continuation signal; an empty string is never used.
             **kwargs: Placeholder for additional implementation-specific arguments.
 
         Returns:
-            A FinalAnswer if the task is complete, a (Thought, Action) tuple for
-            a single tool call, or a ToolCallBatch when the turn issues several
-            tool calls under one Thought. A planner that only ever issues one
-            call per turn returns just the tuple or FinalAnswer.
+            A FinalAnswer if the task is complete, or a ToolCallBatch carrying
+            the turn's ordered tool calls under one Thought. A single-action
+            turn is a batch of one; there is no separate single-call shape.
         """
         ...
 
     @abc.abstractmethod
     def format_turn_for_memory(
-        self, step: Union[Tuple[Thought, Action], ToolCallBatch, FinalAnswer]
+        self, step: Union[ToolCallBatch, FinalAnswer]
     ) -> Message:
         """Render a plan step into the memory format this planner's parser
         can round-trip.
@@ -93,15 +85,12 @@ class AbstractPlanner(abc.ABC):
         own memory serialization, so agents never need to know which
         concrete planner is in use.
 
-        Round-trip invariant: this method never receives a step SHAPE
-        this planner cannot produce. A planner whose plan()/aplan() never
-        returns a ToolCallBatch (emits_tool_call_batches is False) is
-        never handed one, so single-action planners may keep their
-        narrower step signatures; only batch-capable planners must
-        accept the ToolCallBatch arm. One caveat: the validator retry
-        path may hand this method a framework-constructed FinalAnswer
-        that did not round-trip through this planner's parser, so the
-        FinalAnswer arm must not assume its text came from plan().
+        Round-trip invariant: this method receives exactly the shapes
+        plan()/aplan() produce - a ToolCallBatch or a FinalAnswer. One
+        caveat: the validator retry path may hand this method a
+        framework-constructed FinalAnswer that did not round-trip through
+        this planner's parser, so the FinalAnswer arm must not assume its
+        text came from plan().
 
         Contract:
             - The returned Message must have role="assistant".
@@ -113,10 +102,11 @@ class AbstractPlanner(abc.ABC):
               to the agent's caller.
 
         Args:
-            step: Exactly what aplan() returned - a (Thought, Action) tuple, a
-                ToolCallBatch, or a FinalAnswer. A planner that can return a
-                ToolCallBatch must serialize all of its actions in the one
-                assistant message so the turn round-trips through its parser.
+            step: Exactly what aplan() returned - a ToolCallBatch or a
+                FinalAnswer. The planner serializes all of a batch's actions
+                in the one assistant message so the turn round-trips through
+                its parser; a batch of one serializes exactly as the
+                planner's single-call format always did.
 
         Returns:
             A single assistant-role Message ready to add to memory.

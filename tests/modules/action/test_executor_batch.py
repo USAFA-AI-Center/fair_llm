@@ -17,6 +17,7 @@ from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
     ToolBatchScheduledEvent,
     ToolCallPostEvent,
+    ToolCallPreEvent,
 )
 from fairlib.core.interfaces.executor import AbstractToolExecutor, ToolCallResult
 from fairlib.core.interfaces.tools import (
@@ -319,13 +320,44 @@ async def test_events_emitted():
     assert groups[1].side_effect == SideEffect.MUTATING
     assert groups[1].tool_names == ("m",)
 
-    # One post per call, with the original index as step and the right outcome.
+    # One post per call: the original index rides call_index, and a direct
+    # drive outside any agent loop carries step None on every event.
     assert len(posts) == 3
     by_name = {p.tool_name: p for p in posts}
     assert by_name["r0"].succeeded and by_name["r1"].succeeded
     assert not by_name["m"].succeeded
     assert isinstance(by_name["m"].error, ToolInvocationError)
-    assert {p.step for p in posts} == {0, 1, 2}
+    assert {p.call_index for p in posts} == {0, 1, 2}
+    assert all(p.step is None for p in posts)
+    assert scheduled[0].step is None
+
+
+@pytest.mark.asyncio
+async def test_events_carry_agent_step_when_passed():
+    # The agent loop hands its step through the keyword; every event of the
+    # dispatch stamps it, and call_index still carries the batch position.
+    tracker = _Tracker()
+    bus = AgentEventBus()
+    scheduled: List[ToolBatchScheduledEvent] = []
+    pres: List[ToolCallPreEvent] = []
+    posts: List[ToolCallPostEvent] = []
+    bus.subscribe(ToolBatchScheduledEvent, scheduled.append)
+    bus.subscribe(ToolCallPreEvent, pres.append)
+    bus.subscribe(ToolCallPostEvent, posts.append)
+
+    tools = [
+        _InstrumentedTool("r0", SideEffect.READ_ONLY, tracker),
+        _InstrumentedTool("r1", SideEffect.READ_ONLY, tracker),
+    ]
+    ex = _executor(*tools, tracker=tracker, events=bus)
+
+    await ex.aexecute_batch(_calls("r0", "r1"), step=7)
+
+    assert scheduled[0].step == 7
+    assert [e.step for e in pres] == [7, 7]
+    assert [e.step for e in posts] == [7, 7]
+    assert sorted(e.call_index for e in pres) == [0, 1]
+    assert sorted(e.call_index for e in posts) == [0, 1]
 
 
 class _MinimalExecutor(AbstractToolExecutor):

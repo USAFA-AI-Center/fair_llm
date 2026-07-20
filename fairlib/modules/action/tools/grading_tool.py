@@ -24,6 +24,7 @@ from fairlib import AbstractTool, FinalGrade
 from fairlib.core.errors import ToolInvocationError
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.tools import SideEffect, ToolOutput
+from fairlib.core.message import Message
 
 logger = logging.getLogger(__name__)
 
@@ -112,7 +113,7 @@ Your JSON Output:
                     schema=json.dumps(FinalGrade.model_json_schema(), indent=2),
                     **input_data
                 )
-                response_text = self.llm.chat([{"role": "system", "content": prompt}])
+                response_text = self.llm.chat([Message(role="system", content=prompt)])
 
                 # LLMs occasionally wrap their JSON output in markdown backticks.
                 # This line robustly removes them if they exist.
@@ -195,7 +196,7 @@ Your JSON Output:
                     schema=json.dumps(FinalGrade.model_json_schema(), indent=2),
                     **input_data
                 )
-                response_text = self.llm.chat([{"role": "system", "content": prompt}])
+                response_text = self.llm.chat([Message(role="system", content=prompt)])
                 if response_text.strip().startswith("```json"):
                     response_text = response_text.strip()[7:-3]
                 validated_grade = FinalGrade.model_validate_json(response_text)

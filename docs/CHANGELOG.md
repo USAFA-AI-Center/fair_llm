@@ -7,7 +7,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking
+
+- Batch-only planner contract + unified dispatch (#113, the task 9.5 D0 reversal; ADR-0007).
+  One breaking cleanup in the pre-1.0 window; migrate once:
+  - **Planner authors:** `plan`/`aplan` now return `Union[FinalAnswer, ToolCallBatch]` - the
+    `Tuple[Thought, Action]` arm is gone and a single-action turn is a batch of one
+    (`ToolCallBatch(thought=..., actions=(action,))`). Stored memory formats are
+    byte-identical (each planner's batch-of-one serialization reproduces its old tuple
+    bytes; snapshot-verified). `AbstractPlanner` also formalizes
+    `user_input: Optional[str] = None`: `None` is the continuation signal for a mid-run
+    follow-up step; the empty-string sentinel is retired, and `SimpleAgent` now rejects
+    empty user input with `InvalidAgentInputError`. The vacuous `emits_tool_call_batches`
+    capability flag is deleted.
+  - **Event subscribers:** `ToolCallPreEvent`/`ToolCallPostEvent.step` now carries the
+    agent loop step on EVERY emission (`Optional[int]`; `None` = direct executor drive)
+    and the new required `call_index` field carries the call's position within the turn's
+    batch. Keys of the form `(step, tool_name)` must become `(step, call_index)` - a turn
+    calling the same tool twice used to collide. `ToolBatchScheduledEvent` gains
+    `step: Optional[int] = None`, joins the traced event set, and now fires on every
+    tool-calling turn (previously only multi-action turns); it remains executor-only -
+    the agent's fallback emission covers Pre/Post pairs and never fabricates a schedule.
+    Traces recorded before this change bucket batch calls under index-shaped steps;
+    cross-version trace comparison shifts accordingly.
+  - **Custom executor authors:** `aexecute_batch` grows a keyword-only
+    `step: Optional[int] = None` parameter - add it to your override or the first agent
+    dispatch raises `TypeError`. `SimpleAgent` now routes EVERY turn through
+    `aexecute_batch`; an executor that raises per-call (previously tolerated on
+    single-action turns) now aborts the run - return failed `ToolCallResult`s instead.
+    The single-call `aexecute` remains the silent, event-free public primitive.
+  - **Hierarchical runner retired:** `HierarchicalAgentRunner` and `ManagerPlanner` are
+    removed in favor of the workers-as-tools path (`WorkerAgentTool` +
+    `build_worker_manager`, task 9.8) - concurrent fan-out, per-delegation events, one
+    agent loop. `load_multi_agent` keeps its name and the `"type": "multi_agent"` config
+    schema but returns a fan-out `SimpleAgent` (duck-compatible `arun(str) -> str`);
+    `extract_multi_agent_config` recovers workers from the manager's registry. An
+    unknown `planner_type` in a config now raises `ConfigurationError` instead of
+    silently loading `SimpleReActPlanner`. The ManagerPlanner-era prompt scaffolding
+    (`ManagerPromptBuilder`, `DelegationExample`, `StrictFormatInstruction`,
+    `EnhancedWorkerInstruction`, `PromptBuilder.add_worker_dict`) is deleted.
+
 ### Added
+
+- `SideEffect`, `OBSERVATION_PREFIX`, and `OBSERVATION_MARKER_KEY` are now top-level
+  `fairlib` exports (public-contract surfaces consumers previously deep-imported).
+- `tests/modules/agent/conftest.py`: one shared `mock_components`/`build_agent` fixture
+  set replaces six near-identical per-file copies (9.5 review finding F6).
 
 - Parallel worker fan-out via workers-as-tools (#112): `WorkerAgentTool` adapts any
   `BaseAgent` into a typed tool (Pydantic `WorkerSubtaskInput` in, the worker's final
@@ -32,6 +77,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   documented as such. Design record: ADR-0006. New exports: `WorkerAgentTool`,
   `WorkerSubtaskInput`, `build_worker_manager`; demo: `demos/demo_worker_fanout.py`
   (real local model end to end).
+
+### Fixed
+
+- `ToolExecutor` input normalization parses string `tool_input` with JSON
+  `strict=False`: literal control characters inside string values (raw newlines,
+  the routine local-model artifact when a delegation payload inlines source code)
+  now reach the tool's schema instead of failing validation on the
+  control-character rule. Everything else about the parse stays strict.
+- `GradeEssayFromRubricTool`/`GradeCodeFromRubricTool` pass `Message` objects to
+  `AbstractChatModel.chat` instead of raw role/content dicts; the raw dicts
+  crashed the adapter's context-window estimate with an `AttributeError`.
+- `format_report` in `fairlib.utils.autograder_utils` unwraps a
+  GradeResult-shaped `{"grade": {...}}` payload before validating against
+  `FinalGrade`, and converts pathologically nested payloads into a report error
+  instead of escaping with a bare `RecursionError`.
 
 ## [0.5.0] - 2026-07-08
 

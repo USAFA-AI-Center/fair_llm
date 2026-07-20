@@ -43,7 +43,17 @@ from typing import TYPE_CHECKING
 # imported directly at startup for immediate availability.
 from fairlib.core.config import settings
 from fairlib.core.types import Document
-from fairlib.core.message import Message, Thought, Action, Observation, FinalAnswer, ToolCallBatch
+from fairlib.core.message import (
+    Message,
+    Thought,
+    Action,
+    Observation,
+    FinalAnswer,
+    ToolCallBatch,
+    OBSERVATION_MARKER_KEY,
+    OBSERVATION_PREFIX,
+)
+from fairlib.core.interfaces.tools import SideEffect
 from fairlib.core.errors import (
     FairlibError,
     PlannerParseError,
@@ -140,7 +150,6 @@ _LAZY_LOAD_MAP = {
     # Agent Primitives & Orchestrators
     "BaseAgent": "fairlib.core.base_agent",
     "SimpleAgent": "fairlib.modules.agent.simple_agent",
-    "HierarchicalAgentRunner": "fairlib.modules.agent.multi_agent_runner",
     "WorkerAgentTool": "fairlib.modules.agent.worker_tool",
     "WorkerSubtaskInput": "fairlib.modules.agent.worker_tool",
     "build_worker_manager": "fairlib.modules.agent.worker_manager",
@@ -149,7 +158,6 @@ _LAZY_LOAD_MAP = {
     "ReActPlanner": "fairlib.modules.planning.react_planner",
     "SimpleReActPlanner": "fairlib.modules.planning.simple_react_planner",
     "MultiActionReActPlanner": "fairlib.modules.planning.multi_action_planner",
-    "ManagerPlanner": "fairlib.modules.planning.manager_planner",
 
     # Memory & RAG Components
     "WorkingMemory": "fairlib.modules.memory.base",
@@ -235,6 +243,9 @@ __all__ = [
     "Observation",
     "FinalAnswer",
     "ToolCallBatch",
+    "OBSERVATION_MARKER_KEY",
+    "OBSERVATION_PREFIX",
+    "SideEffect",
     "FairlibError",
     "PlannerParseError",
     "AdapterError",
@@ -323,7 +334,6 @@ __all__ = [
     # Agent Primitives & Orchestrators
     "BaseAgent",
     "SimpleAgent",
-    "HierarchicalAgentRunner",
     "WorkerAgentTool",
     "WorkerSubtaskInput",
     "build_worker_manager",
@@ -332,7 +342,6 @@ __all__ = [
     "ReActPlanner",
     "SimpleReActPlanner",
     "MultiActionReActPlanner",
-    "ManagerPlanner",
 
     # Memory & RAG Components
     "WorkingMemory",
@@ -459,12 +468,10 @@ if TYPE_CHECKING:
     # Agent Primitives & Orchestrators
     from fairlib.core.base_agent import BaseAgent
     from fairlib.modules.agent.simple_agent import SimpleAgent
-    from fairlib.modules.agent.multi_agent_runner import HierarchicalAgentRunner
     from fairlib.modules.agent.worker_tool import WorkerAgentTool, WorkerSubtaskInput
     from fairlib.modules.agent.worker_manager import build_worker_manager
     
     # Planners
-    from fairlib.modules.planning.manager_planner import ManagerPlanner
     from fairlib.modules.planning.react_planner import ReActPlanner
     from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
     from fairlib.modules.planning.multi_action_planner import MultiActionReActPlanner

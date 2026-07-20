@@ -14,7 +14,7 @@ next to the parser that depends on them.
 import json
 import logging
 import re
-from typing import List, Optional, Tuple, Union
+from typing import List, Optional, Union
 
 from fairlib.core.errors import PlannerParseError
 from fairlib.core.interfaces.llm import AbstractChatModel
@@ -25,6 +25,7 @@ from fairlib.core.message import (
     FinalAnswer,
     Message,
     Thought,
+    ToolCallBatch,
 )
 from fairlib.core.prompts import FormatInstruction, PromptBuilder, ToolInstruction
 from fairlib.modules.planning.base_text_planner import (
@@ -100,8 +101,13 @@ class SimpleReActPlanner(BaseTextPlanner):
             "Use this to provide the final answer when all steps are complete.",
         )
 
-    def _resolve_user_input(self, history: List[Message], user_input: str) -> str:
-        if not user_input and history:
+    def _resolve_user_input(
+        self, history: List[Message], user_input: Optional[str]
+    ) -> Optional[str]:
+        # None is the loop's continuation signal; an explicit string, even
+        # one the caller left oddly short, is a real user message and passes
+        # through untouched.
+        if user_input is None and history:
             # This prompt defaults to finishing but allows for multi-step tasks.
             # It explicitly asks the LLM to check the original request for remaining steps.
             return (
@@ -114,11 +120,11 @@ class SimpleReActPlanner(BaseTextPlanner):
 
     def _parse_response(
         self, response_text: str
-    ) -> Union[FinalAnswer, Tuple[Thought, Action]]:
+    ) -> Union[FinalAnswer, ToolCallBatch]:
         return self._parse_simplified_response(response_text)
 
     def format_turn_for_memory(
-        self, step: Union[Tuple[Thought, Action], FinalAnswer]
+        self, step: Union[ToolCallBatch, FinalAnswer]
     ) -> Message:
         """Serialize a plan step as the KV shape this planner's parser accepts.
 
@@ -127,7 +133,10 @@ class SimpleReActPlanner(BaseTextPlanner):
         The final_answer case uses the same scaffolding as intermediate
         tool calls - otherwise a raw-prose assistant message at the end
         of the session would teach the model to drop the format on the
-        next turn.
+        next turn. A batch here is always a batch of one (this planner
+        parses exactly one action per turn) and serializes to the same KV
+        block the tuple shape produced before task 9.9 - stored memory
+        bytes are unchanged across the contract flip.
         """
         if isinstance(step, FinalAnswer):
             return Message(
@@ -139,11 +148,11 @@ class SimpleReActPlanner(BaseTextPlanner):
                     f"tool_input: {step.text}"
                 ),
             )
-        thought, action = step
+        action = step.actions[0]
         return Message(
             role="assistant",
             content=(
-                f"Thought: {thought.text}\n"
+                f"Thought: {step.thought.text}\n"
                 f"Action:\n"
                 f"tool_name: {action.tool_name}\n"
                 f"tool_input: {action.tool_input}"
@@ -151,7 +160,7 @@ class SimpleReActPlanner(BaseTextPlanner):
         )
 
     def _parse_simplified_response(self,
-                                   response_text: str) -> Union[FinalAnswer, Tuple[Thought, Action]]:
+                                   response_text: str) -> Union[FinalAnswer, ToolCallBatch]:
         """Parse the simplified key-value response under the strict contract.
 
         Expects 'Thought:', 'Action:', 'tool_name:', and 'tool_input:' lines,
@@ -238,4 +247,7 @@ class SimpleReActPlanner(BaseTextPlanner):
             return FinalAnswer(
                 text=tool_input if isinstance(tool_input, str) else str(tool_input)
             )
-        return thought, Action(tool_name=tool_name, tool_input=tool_input)
+        return ToolCallBatch(
+            thought=thought,
+            actions=(Action(tool_name=tool_name, tool_input=tool_input),),
+        )

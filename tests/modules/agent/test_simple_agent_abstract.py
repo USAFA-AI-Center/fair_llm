@@ -8,13 +8,13 @@ format.
 """
 
 import inspect
-from typing import Any, AsyncIterator, Dict, Iterator, List, Tuple, Union
+from typing import Any, Dict, List, Tuple, Union
 
 import pytest
 
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.planner import AbstractPlanner
-from fairlib.core.message import Action, FinalAnswer, Message, Thought
+from fairlib.core.message import Action, FinalAnswer, Message, Thought, ToolCallBatch
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.agent.simple_agent import SimpleAgent
@@ -50,7 +50,7 @@ class _FakePlanner(AbstractPlanner):
         self.format_calls.append(step)
         if isinstance(step, FinalAnswer):
             return Message(role="assistant", content=f"[fake-final]{step.text}")
-        thought, action = step
+        thought, action = step.thought, step.actions[0]
         return Message(
             role="assistant",
             content=f"[fake-step]{thought.text}|{action.tool_name}|{action.tool_input}",
@@ -134,7 +134,10 @@ class TestSimpleAgentWorksWithArbitraryAbstractPlanner:
 
         planner = _FakePlanner(
             [
-                (Thought(text="think"), Action(tool_name="echo", tool_input="payload")),
+                ToolCallBatch(
+                    thought=Thought(text="think"),
+                    actions=(Action(tool_name="echo", tool_input="payload"),),
+                ),
                 FinalAnswer(text="done"),
             ]
         )

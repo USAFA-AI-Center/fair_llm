@@ -109,12 +109,19 @@ class AbstractToolExecutor(ABC):
         """
         ...
 
-    async def aexecute_batch(self, calls: Sequence[Action]) -> List[ToolCallResult]:
+    async def aexecute_batch(
+        self, calls: Sequence[Action], *, step: Optional[int] = None
+    ) -> List[ToolCallResult]:
         """Execute a batch of tool calls, returning results in original order.
 
         The returned list is aligned 1:1 with calls: results[i] is the outcome
         of calls[i], success or failure. A call that fails becomes a result with
         succeeded False carrying the typed error; it never aborts another call.
+
+        The step keyword is the agent loop step this batch belongs to; an
+        emitting executor stamps it on every event of the dispatch. None
+        means a direct drive outside any agent loop. This default emits
+        nothing, so it accepts and ignores the value.
 
         This default runs every call sequentially through aexecute, in input
         order. It is correct for any implementer (a failure is captured, order

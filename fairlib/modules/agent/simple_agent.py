@@ -24,11 +24,11 @@ needs to change." Rejected responses are never committed to memory;
 validator feedback is ephemeral retry context, not session state.
 """
 
-import asyncio
 import copy
+import dataclasses
 import difflib
 import logging
-from typing import List, NamedTuple, Optional, Tuple, Union
+from typing import List, Optional, Tuple, Union
 
 from fairlib.core.base_agent import BaseAgent
 from fairlib.core.errors import (
@@ -66,21 +66,6 @@ from fairlib.core.message import Action, FinalAnswer, Message, Thought, ToolCall
 from fairlib.core.capabilities import AgentCapability
 
 logger = logging.getLogger(__name__)
-
-
-class _CallOutcome(NamedTuple):
-    """One dispatched call's outcome, normalized across the two dispatch prongs.
-
-    The single-call prong (aexecute) and the batch prong (aexecute_batch)
-    surface failures differently - a raised typed error versus a ToolCallResult
-    with succeeded False. Both prongs convert to this shape so the observation
-    build, loop guards, tallies, and memory commit are written exactly once.
-    """
-
-    tool_name: str
-    observation: str
-    succeeded: bool
-    call_id: Optional[str] = None
 
 
 # Upper bound on the raw planner output carried on PlannerParseErrorEvent.
@@ -205,7 +190,11 @@ class SimpleAgent(BaseAgent):
 
         Same role contract for both the no-validator and validator paths
         of arun(): only Messages with role="user" are accepted at the
-        public entry point.
+        public entry point. Empty or whitespace-only input is rejected:
+        None is the continuation signal on the planner contract (the loop
+        passes it on follow-up steps), and an empty user turn would build
+        a prompt with neither a user message nor the continuation nudge -
+        a silent degradation, so it fails loudly here instead.
         """
         if isinstance(user_input, Message):
             if user_input.role != "user":
@@ -214,18 +203,29 @@ class SimpleAgent(BaseAgent):
                     f"{user_input.role!r}; the user-turn entry point "
                     f"requires role='user'."
                 )
-            return user_input, user_input.content
+            content = user_input.content
+            if not isinstance(content, str) or not content.strip():
+                raise InvalidAgentInputError(
+                    "SimpleAgent received a user Message with empty "
+                    "content; a user turn requires non-empty text."
+                )
+            return user_input, content
+        if not isinstance(user_input, str) or not user_input.strip():
+            raise InvalidAgentInputError(
+                "SimpleAgent received empty user input; a user turn "
+                "requires non-empty text."
+            )
         return Message(role="user", content=user_input), user_input
 
     def _normalize_step(
         self, plan_result: object
     ) -> Tuple[Thought, Tuple[Action, ...]]:
-        """Normalize any non-final plan step to (thought, actions).
+        """Normalize a non-final plan step to (thought, actions).
 
-        A bare (Thought, Action) tuple becomes a one-action turn and a
-        ToolCallBatch passes its actions through, so the loop runs one body
-        for both shapes. Anything else is a malformed plan and raises the
-        typed error the retry path routes on.
+        The planner contract is batch-only: every tool-calling turn is a
+        ToolCallBatch (a single-action turn is a batch of one). Anything
+        else is a malformed plan and raises the typed error the retry path
+        routes on.
         """
         if isinstance(plan_result, ToolCallBatch):
             actions = plan_result.actions
@@ -243,21 +243,17 @@ class SimpleAgent(BaseAgent):
                     raw_output=", ".join(a.tool_name for a in actions),
                 )
             return plan_result.thought, actions
-        try:
-            thought, action = plan_result
-        except (ValueError, TypeError) as exc:
-            logger.error(
-                "Planner returned a value that is neither a FinalAnswer, a "
-                "(Thought, Action) tuple, nor a ToolCallBatch: %r",
-                plan_result,
-            )
-            raise PlannerParseError(
-                "Planner returned a malformed plan_result. The planner "
-                "contract requires a FinalAnswer, a (Thought, Action) tuple, "
-                "or a ToolCallBatch.",
-                raw_output=repr(plan_result),
-            ) from exc
-        return thought, (action,)
+        logger.error(
+            "Planner returned a value that is neither a FinalAnswer nor a "
+            "ToolCallBatch: %r",
+            plan_result,
+        )
+        raise PlannerParseError(
+            "Planner returned a malformed plan_result. The planner contract "
+            "requires a FinalAnswer or a ToolCallBatch (a single-action "
+            "turn is a batch of one).",
+            raw_output=repr(plan_result),
+        )
 
     async def arun(
         self,
@@ -324,15 +320,13 @@ class SimpleAgent(BaseAgent):
                 retries - those bypass the planner.
             AdapterError: when the LLM provider itself fails (timeout,
                 quota, malformed response) on any attempt.
-            ToolInvocationError: when a tool's use() or ause() method
-                fails during the first ReAct cycle. Not raised from
-                validator retries - those do not invoke tools.
             MaxStepsExceeded: when the first ReAct cycle reaches
                 max_steps without the planner producing a FinalAnswer.
             ConfigurationError: when the wired tool executor breaks the
-                batch contract during a multi-action turn - it returned a
-                result list not aligned 1:1 with the actions, or raised
-                an untyped error from aexecute_batch.
+                batch contract - it returned a result list not aligned
+                1:1 with the turn's actions, or raised from
+                aexecute_batch (a tool's own failure never raises here;
+                it becomes a failure observation on the typed result).
             ValidatorRejectedError: when every attempt under validator=
                 was rejected. Carries last_response, last_feedback,
                 attempt_count.
@@ -713,23 +707,17 @@ class SimpleAgent(BaseAgent):
                 return final_answer_text, final_msg
 
             # Every non-final step runs one body: the thought plus ordered
-            # actions tuple normalized above, dispatch, then build
+            # actions tuple normalized above, batch dispatch, then build
             # observations, update guards, and commit exactly once. A
-            # one-action turn keeps the plain aexecute path; only a turn
-            # with several actions takes the batch scheduler.
+            # single-action turn is a batch of one; there is no separate
+            # single-call dispatch path.
             thought, actions = normalized_step
             logger.info(f"Thought: {thought.text}")
-            if len(actions) == 1:
-                logger.info(
-                    f"Action: Using tool '{actions[0].tool_name}' "
-                    f"with input '{actions[0].tool_input}'"
-                )
-            else:
-                logger.info(
-                    "Action: batch of %d tool calls [%s]",
-                    len(actions),
-                    ", ".join(a.tool_name for a in actions),
-                )
+            logger.info(
+                "Action: %d tool call(s) [%s]",
+                len(actions),
+                ", ".join(a.tool_name for a in actions),
+            )
 
             # Repeat-signature guard: detect when the planner asks for the
             # same turn signature step after step. The signature is the
@@ -764,203 +752,135 @@ class SimpleAgent(BaseAgent):
 
             # Memory format is owned by the planner - the agent hands the
             # ORIGINAL plan_result back to be serialized, so each planner
-            # round-trips its native shape (tuple stays tuple, batch stays
-            # batch) through its own parser.
+            # round-trips its native batch shape through its own parser.
             turn_messages.append(
                 self.planner.format_turn_for_memory(plan_result)
             )
 
-            outcomes: List[_CallOutcome] = []
-            if len(actions) == 1:
-                action = actions[0]
-                # Hand the event a deep copy of the input. frozen=True blocks
-                # rebinding the event's field but not in-place mutation of a
-                # mutable input; without the copy a ToolCallPreEvent
-                # subscriber could mutate the dict the very next line
-                # dispatches to the tool.
-                self.events.emit(
-                    ToolCallPreEvent(
-                        step=step,
-                        tool_name=action.tool_name,
-                        tool_input=copy.deepcopy(action.tool_input),
+            # Side-effect-aware batch dispatch, the one dispatch path. The
+            # executor schedules read-only calls in parallel and
+            # mutating/external ones as barriers, never raises per call, and
+            # returns one result per action in original order (failure
+            # observations, schema hint included, are rendered by
+            # ToolInvocationError.render_observation at the executor
+            # boundary). When the executor was wired with this agent's bus
+            # it emits the per-call ToolCallPreEvent and ToolCallPostEvent
+            # (plus ToolBatchScheduledEvent) at actual call time and
+            # emitting here too would double-count; when it has no bus, the
+            # agent emits the per-call pairs itself under the same payload
+            # contract the executor follows: step carries the agent loop
+            # step and call_index the call's position within the turn's
+            # batch (see core/events.py), pre fires before dispatch, post
+            # carries the same result text the memory commit wraps (the
+            # planner then prepends its Observation: marker and any tool
+            # tag).
+            if not self._executor_owns_tool_events:
+                for idx, act in enumerate(actions):
+                    # Deep copy per event, matching the executor's own
+                    # emission: a subscriber that mutates the pre payload in
+                    # place must not corrupt the paired post event's audit
+                    # record, nor reach the live input the dispatch below
+                    # uses.
+                    self.events.emit(
+                        ToolCallPreEvent(
+                            step=step,
+                            tool_name=act.tool_name,
+                            tool_input=copy.deepcopy(act.tool_input),
+                            call_index=idx,
+                        )
                     )
+            dispatch_failure: Optional[Exception] = None
+            results: List[ToolCallResult] = []
+            try:
+                # An asyncio.CancelledError raised during dispatch is a
+                # BaseException and passes this except untouched, so task
+                # cancellation is never swallowed into a failed turn.
+                results = await self.tool_executor.aexecute_batch(
+                    actions, step=step
                 )
-                _tool_error: Optional[ToolInvocationError] = None
-                observation_output: Optional[str] = None
-                try:
-                    observation_output = await self.tool_executor.aexecute(
-                        action.tool_name, action.tool_input
-                    )
-                except asyncio.CancelledError:
-                    # BaseException sibling; re-raise so task cancel is never swallowed.
-                    raise
-                except ToolInvocationError as exc:
-                    # Executor already typed the failure. render_observation
-                    # is the single owner of the failure format (schema hint
-                    # included for a validation rejection), so the stored
-                    # text matches what any batch path produces for the same
-                    # error.
-                    observation_output = exc.render_observation()
-                    _tool_error = exc
-                except Exception as exc:
-                    # Executor raised an untyped error. Wrap it so the
-                    # tool-failure channel is uniform regardless of which
-                    # executor implementation is plugged in.
-                    wrapped = ToolInvocationError.wrap(action.tool_name, exc)
-                    observation_output = wrapped.render_observation()
-                    _tool_error = wrapped
-
-                if observation_output is None:
-                    _tool_error = _tool_error or ToolInvocationError(
-                        synthetic_tool_observation(
-                            action.tool_name,
-                            "dispatch ended without a tool result",
-                        ),
-                        tool_name=action.tool_name,
-                    )
-                    observation_output = _tool_error.render_observation()
-
-                observation_str = observation_output
-                self.events.emit(
-                    ToolCallPostEvent(
-                        step=step,
-                        tool_name=action.tool_name,
-                        # Deep copy for the same reason as the pre event: a
-                        # subscriber must not be able to reach back into the
-                        # live action input through the event payload.
-                        tool_input=copy.deepcopy(action.tool_input),
-                        succeeded=_tool_error is None,
-                        observation=observation_str,
-                        error=_tool_error,
-                    )
+            except Exception as exc:
+                # The batch contract says a call's failure becomes a
+                # failed result, never an exception - so anything raised
+                # here is a broken executor, not a failed tool.
+                dispatch_failure = exc
+            if dispatch_failure is None and len(results) != len(actions):
+                # The 1:1 alignment is the batch contract every consumer
+                # below relies on: balanced call/observation pairing in
+                # history, event pairing, and guard tallies. A short or
+                # long result list is a broken executor - fail loudly
+                # rather than silently committing an unbalanced turn.
+                dispatch_failure = ConfigurationError(
+                    f"Tool executor returned {len(results)} results for "
+                    f"{len(actions)} actions; aexecute_batch must return "
+                    "exactly one result per action, in order."
                 )
-                outcomes.append(
-                    _CallOutcome(
-                        tool_name=action.tool_name,
-                        observation=observation_str,
-                        succeeded=_tool_error is None,
-                        call_id=action.call_id,
-                    )
-                )
-            else:
-                # Side-effect-aware batch dispatch. The executor schedules
-                # read-only calls in parallel and mutating/external ones as
-                # barriers, never raises per call, and returns one result per
-                # action in original order (failure observations, schema hint
-                # included, are rendered by ToolInvocationError.
-                # render_observation at the executor boundary). When the
-                # executor was wired with this agent's bus it emits the
-                # per-call ToolCallPreEvent and ToolCallPostEvent (plus
-                # ToolBatchScheduledEvent) at actual call time and emitting
-                # here too would double-count; when it has no bus, the agent
-                # emits the per-call pairs itself under the same payload
-                # contract the executor follows: step carries the call's
-                # index within the turn's batch (see core/events.py), pre
-                # fires before dispatch, post carries the same result text
-                # the memory commit wraps (the planner then prepends its
-                # Observation: marker and any tool tag).
+            if dispatch_failure is not None:
+                # The turn is aborting, but the fallback pre events above
+                # already announced every call: close each pair with a
+                # failed post so the documented one-post-per-pre pairing
+                # holds for subscribers even on a broken executor.
                 if not self._executor_owns_tool_events:
-                    for idx, act in enumerate(actions):
-                        # Deep copy per event, matching the single prong and
-                        # the executor's own emission: a subscriber that
-                        # mutates the pre payload in place must not corrupt
-                        # the paired post event's audit record, nor reach the
-                        # live input the dispatch below uses.
-                        self.events.emit(
-                            ToolCallPreEvent(
-                                step=idx,
-                                tool_name=act.tool_name,
-                                tool_input=copy.deepcopy(act.tool_input),
-                            )
-                        )
-                dispatch_failure: Optional[Exception] = None
-                results: List[ToolCallResult] = []
-                try:
-                    results = await self.tool_executor.aexecute_batch(actions)
-                except Exception as exc:
-                    # The batch contract says a call's failure becomes a
-                    # failed result, never an exception - so anything raised
-                    # here is a broken executor, not a failed tool.
-                    dispatch_failure = exc
-                if dispatch_failure is None and len(results) != len(actions):
-                    # The 1:1 alignment is the batch contract every consumer
-                    # below relies on: balanced call/observation pairing in
-                    # history, event pairing, and guard tallies. A short or
-                    # long result list is a broken executor - fail loudly
-                    # rather than silently committing an unbalanced turn.
-                    dispatch_failure = ConfigurationError(
-                        f"Tool executor returned {len(results)} results for "
-                        f"{len(actions)} actions; aexecute_batch must return "
-                        "exactly one result per action, in order."
+                    failure_text = (
+                        "Batch dispatch failed before results were "
+                        f"returned: {dispatch_failure}"
                     )
-                if dispatch_failure is not None:
-                    # The turn is aborting, but the fallback pre events above
-                    # already announced every call: close each pair with a
-                    # failed post so the documented one-post-per-pre pairing
-                    # holds for subscribers even on a broken executor.
-                    if not self._executor_owns_tool_events:
-                        failure_text = (
-                            "Batch dispatch failed before results were "
-                            f"returned: {dispatch_failure}"
-                        )
-                        for idx, act in enumerate(actions):
-                            self.events.emit(
-                                ToolCallPostEvent(
-                                    step=idx,
-                                    tool_name=act.tool_name,
-                                    tool_input=copy.deepcopy(act.tool_input),
-                                    succeeded=False,
-                                    observation=failure_text,
-                                    error=None,
-                                )
-                            )
-                    if isinstance(dispatch_failure, FairlibError):
-                        raise dispatch_failure
-                    raise ConfigurationError(
-                        "Tool executor raised an untyped error during batch "
-                        f"dispatch: {dispatch_failure}"
-                    ) from dispatch_failure
-                for idx, result in enumerate(results):
-                    if result.observation is None:
-                        error = result.error or ToolInvocationError(
-                            synthetic_tool_observation(
-                                result.tool_name,
-                                "batch result missing observation",
-                            ),
-                            tool_name=result.tool_name,
-                        )
-                        observation_str = error.render_observation()
-                        succeeded = False
-                    else:
-                        observation_str = str(result.observation)
-                        succeeded = result.succeeded
-                        error = result.error
-                    if not self._executor_owns_tool_events:
+                    for idx, act in enumerate(actions):
                         self.events.emit(
                             ToolCallPostEvent(
-                                step=idx,
-                                tool_name=result.tool_name,
-                                tool_input=copy.deepcopy(
-                                    actions[idx].tool_input
-                                ),
-                                succeeded=succeeded,
-                                observation=observation_str,
-                                error=error,
+                                step=step,
+                                tool_name=act.tool_name,
+                                tool_input=copy.deepcopy(act.tool_input),
+                                succeeded=False,
+                                observation=failure_text,
+                                call_index=idx,
+                                error=None,
                             )
                         )
-                    outcomes.append(
-                        _CallOutcome(
+                if isinstance(dispatch_failure, FairlibError):
+                    raise dispatch_failure
+                raise ConfigurationError(
+                    "Tool executor raised an untyped error during batch "
+                    f"dispatch: {dispatch_failure}"
+                ) from dispatch_failure
+            # Normalize each result before commit: a missing observation
+            # becomes a synthesized failure (a resultless call never reads
+            # as a success), and the outcome list downstream is plain
+            # ToolCallResult.
+            outcomes: List[ToolCallResult] = []
+            for idx, result in enumerate(results):
+                if result.observation is None:
+                    error = result.error or ToolInvocationError(
+                        synthetic_tool_observation(
+                            result.tool_name,
+                            "batch result missing observation",
+                        ),
+                        tool_name=result.tool_name,
+                    )
+                    result = dataclasses.replace(
+                        result,
+                        observation=error.render_observation(),
+                        succeeded=False,
+                        error=error,
+                    )
+                elif not isinstance(result.observation, str):
+                    result = dataclasses.replace(
+                        result, observation=str(result.observation)
+                    )
+                if not self._executor_owns_tool_events:
+                    self.events.emit(
+                        ToolCallPostEvent(
+                            step=step,
                             tool_name=result.tool_name,
-                            observation=observation_str,
-                            # succeeded is the value computed above: False when
-                            # the observation was synthesized for a missing
-                            # result, so a synthetic result never reads as a
-                            # success. call_id carries the provider id through
-                            # even that synthetic path.
-                            succeeded=succeeded,
-                            call_id=result.call_id,
+                            tool_input=copy.deepcopy(
+                                actions[idx].tool_input
+                            ),
+                            succeeded=result.succeeded,
+                            observation=result.observation,
+                            call_index=idx,
+                            error=result.error,
                         )
                     )
+                outcomes.append(result)
 
             # One Observation per outcome, in original call order, so the
             # call/observation pairing in history stays balanced and the turn
@@ -1015,7 +935,11 @@ class SimpleAgent(BaseAgent):
             turn_messages = []
 
             # Clear the user request after the first turn.
-            current_request = ""
+            # None is the continuation signal on the planner contract: the
+            # real driver of a follow-up step is the observation already in
+            # history, and a planner may synthesize a continuation nudge
+            # when it sees None.
+            current_request = None
 
         # Loop ended without a FinalAnswer. Raise so the caller can
         # route on cause and inspect partial_history if desired.
