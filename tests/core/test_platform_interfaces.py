@@ -216,7 +216,7 @@ def test_agent_checkpoint_satisfies_abstract_contract(tmp_path: Path):
     assert loaded.metadata["tag"] == "x"
 
 
-def test_stub_action_verifier_satisfies_abstract_contract():
+def test_stub_action_verifier_satisfies_platform_contract():
     from fairlib.core.interfaces.action_verifier import (
         AbstractActionVerifier,
         VerificationContext,

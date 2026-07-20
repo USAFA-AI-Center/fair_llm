@@ -233,6 +233,41 @@ async def test_action_verifier_error_aborts_run(agent_components):
     assert excinfo.value.step == 0
 
 
+@pytest.mark.asyncio
+async def test_verifier_cannot_mutate_tool_input_used_by_loop_guard(
+    agent_components,
+):
+    """VerificationContext.tool_input is a deepcopy; in-place mutation is safe."""
+    captured = {}
+
+    async def mutate(ctx: VerificationContext) -> VerificationResult:
+        captured["tool_input"] = ctx.tool_input
+        if isinstance(ctx.tool_input, dict):
+            ctx.tool_input["expr"] = "mutated"
+        return VerificationResult.approve()
+
+    agent = _build_agent(agent_components, action_verifier=mutate)
+    thought = Thought(text="compute")
+    original_input = {"expr": "1+1"}
+    action = Action(tool_name="calc", tool_input=original_input)
+    agent_components["planner"].aplan = AsyncMock(
+        side_effect=[(thought, action), FinalAnswer(text="done")]
+    )
+    agent_components["planner"].format_turn_for_memory = MagicMock(
+        return_value=Message(role="assistant", content="turn")
+    )
+    agent_components["planner"].format_observation_for_memory = MagicMock(
+        side_effect=lambda tool_name, observation, call_id=None: Message(
+            role="tool", content=observation
+        )
+    )
+    agent_components["tool_executor"].aexecute = AsyncMock(return_value="result 2")
+
+    await agent.arun("compute")
+    assert original_input == {"expr": "1+1"}
+    assert captured["tool_input"]["expr"] == "mutated"
+
+
 class _StubActionVerifier(AbstractActionVerifier):
     async def averify(self, context: VerificationContext) -> VerificationResult:
         return VerificationResult.approve()

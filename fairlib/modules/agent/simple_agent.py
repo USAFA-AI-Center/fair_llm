@@ -167,6 +167,14 @@ class SimpleAgent(BaseAgent):
                 ToolCallBatch producer, not only the planners this repo
                 ships; an oversized turn raises PlannerParseError on the
                 corrective re-prompt path.
+            action_verifier: Optional post-action check run after each
+                successful tool dispatch, before the observation is
+                committed to memory. Accepts an AbstractActionVerifier
+                or an async callable(VerificationContext) ->
+                VerificationResult. Rejected checks append structured
+                feedback to the observation and emit
+                ActionVerificationEvent. None (the default) disables
+                verification unless overridden per call on arun().
         """
         self.llm = llm
         self.planner = planner
@@ -312,6 +320,13 @@ class SimpleAgent(BaseAgent):
                 consumer bug and surfaces as ValidatorError. Default
                 None preserves the v0.3.2 arun() contract - no
                 validation, no retries.
+            action_verifier: Optional post-action check for this call.
+                Same type as the constructor argument. When None (the
+                default), falls back to the verifier configured on the
+                constructor - it does NOT disable a ctor-configured
+                verifier. To skip verification for one call when a
+                ctor verifier is set, pass an always-approve callable
+                (e.g. lambda ctx: VerificationResult.approve()).
             max_retries: When validator is set, how many corrective
                 retries to attempt after the first rejection.
                 max_retries=0 means a single attempt with no retry on
@@ -352,6 +367,9 @@ class SimpleAgent(BaseAgent):
                 attempt_count.
             ValidatorError: when the consumer-supplied validator itself
                 raises. Original exception preserved on __cause__.
+            ActionVerificationError: when the consumer-supplied action
+                verifier itself raises. Original exception preserved on
+                __cause__. Aborts the run without further steps.
 
         Returns:
             The agent's final answer as a string. Never returns a
@@ -480,15 +498,19 @@ class SimpleAgent(BaseAgent):
         action_verifier: Optional[AbstractActionVerifier],
         step: int,
         outcome: _CallOutcome,
-    ) -> str:
+    ) -> Tuple[str, bool]:
+        """Return (observation, verification_failed).
+
+        verification_failed is True only when a verifier ran and rejected.
+        """
         observation = outcome.observation
         if action_verifier is None or not outcome.succeeded:
-            return observation
+            return observation, False
 
         context = VerificationContext(
             step=step,
             tool_name=outcome.tool_name,
-            tool_input=outcome.tool_input,
+            tool_input=copy.deepcopy(outcome.tool_input),
             observation=observation,
             succeeded=True,
         )
@@ -507,7 +529,8 @@ class SimpleAgent(BaseAgent):
             observation = (
                 f"{observation}\n\nVerification failed: {result.feedback}"
             )
-        return observation
+            return observation, True
+        return observation, False
 
     async def _safe_validate(
         self, validator: Validator, response: str, *, attempt: int
@@ -1053,12 +1076,12 @@ class SimpleAgent(BaseAgent):
             # is safe to summarize/resume. The planner owns the format: the
             # planner that defines the prompt defines how results read back.
             for outcome in outcomes:
-                observation = await self._maybe_verify_observation(
+                observation, verification_failed = await self._maybe_verify_observation(
                     action_verifier=action_verifier,
                     step=step,
                     outcome=outcome,
                 )
-                if outcome.succeeded and "Verification failed:" not in observation:
+                if outcome.succeeded and not verification_failed:
                     logger.info(f"Observation: {observation}")
                 else:
                     logger.error(observation)
