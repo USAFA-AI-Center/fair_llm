@@ -481,3 +481,46 @@ async def test_no_verifier_observation_path_matches_baseline(agent_components):
 
     assert baseline_obs == no_verifier_obs == [observation]
     assert events == []
+
+
+@pytest.mark.asyncio
+async def test_verification_feedback_truncated_in_observation(agent_components):
+    """Observation feedback is capped at 500 chars, same as the event."""
+    long_feedback = "x" * 600
+    truncated = long_feedback[:500]
+
+    async def reject_long(_ctx: VerificationContext) -> VerificationResult:
+        return VerificationResult.reject(long_feedback)
+
+    agent = _build_agent(agent_components, action_verifier=reject_long)
+    events: List[ActionVerificationEvent] = []
+    agent.events.subscribe(ActionVerificationEvent, events.append)
+
+    thought = Thought(text="compute")
+    action = Action(tool_name="calc", tool_input={"expr": "1+1"})
+    agent_components["planner"].aplan = AsyncMock(
+        side_effect=[(thought, action), FinalAnswer(text="done")]
+    )
+    agent_components["planner"].format_turn_for_memory = MagicMock(
+        return_value=Message(role="assistant", content="turn")
+    )
+    agent_components["planner"].format_observation_for_memory = MagicMock(
+        side_effect=lambda tool_name, observation, call_id=None: Message(
+            role="tool", content=observation
+        )
+    )
+    agent_components["tool_executor"].aexecute = AsyncMock(return_value="result 2")
+
+    await agent.arun("compute")
+    assert len(events) == 1
+    assert events[0].feedback == truncated
+    assert len(events[0].feedback) == 500
+
+    memory_contents = [
+        call.args[0].content
+        for call in agent_components["memory"].add_message.call_args_list
+        if isinstance(call.args[0], Message) and call.args[0].role == "tool"
+    ]
+    assert len(memory_contents) == 1
+    assert memory_contents[0].endswith(f"Verification failed: {truncated}")
+    assert long_feedback not in memory_contents[0]
