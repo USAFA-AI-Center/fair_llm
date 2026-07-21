@@ -165,6 +165,17 @@ class TestExecutorEventBusProperty:
         )
         assert executor.event_bus is None
 
+    def test_bind_event_bus_adopts_bus(self):
+        from fairlib.core.event_bus import AgentEventBus
+
+        bus = AgentEventBus()
+        executor = ToolExecutor(
+            ToolRegistry(), parallel_read_only=True, max_parallel_tools=2
+        )
+        assert executor.event_bus is None
+        executor.bind_event_bus(bus)
+        assert executor.event_bus is bus
+
 
 def test_abc_default_batch_wraps_untyped_exceptions():
     """The batch contract holds on the ABC default: an implementer's aexecute

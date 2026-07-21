@@ -22,7 +22,6 @@ planner that returns FinalAnswers from a script. No real LLM provider,
 no real planner.
 """
 
-import asyncio
 
 import pytest
 
@@ -30,12 +29,8 @@ from fairlib import (
     AgentEventBus,
     MemorySummarizedEvent,
     ResponseRepeatEvent,
-    ValidatorRejectedError,
     Verdict,
 )
-from fairlib.core.interfaces.executor import AbstractToolExecutor
-from fairlib.core.interfaces.llm import AbstractChatModel
-from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.message import FinalAnswer, Message
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.memory.summarization import SummarizingMemory
@@ -110,6 +105,12 @@ class _NoopExecutor:
 
     def execute(self, tool_name, tool_input):  # pragma: no cover
         return ""
+
+    def bind_event_bus(self, bus):
+        # No-op, matching the AbstractToolExecutor default. The agent binds
+        # its bus into every collaborator it owns; a non-emitting executor
+        # accepts and ignores it.
+        pass
 
 
 @pytest.mark.asyncio

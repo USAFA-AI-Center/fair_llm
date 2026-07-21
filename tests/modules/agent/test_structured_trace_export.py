@@ -1,14 +1,47 @@
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from pydantic import BaseModel
 
 from fairlib.core.base_agent import BaseAgent
 from fairlib.core.event_bus import AgentEventBus
-from fairlib.core.interfaces.executor import AbstractToolExecutor
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.planner import AbstractPlanner
+from fairlib.core.interfaces.tools import (
+    AbstractTool,
+    SideEffect,
+    TextResult,
+    ToolOutput,
+)
 from fairlib.core.message import Action, FinalAnswer, Message, Thought, ToolCallBatch
+from fairlib.modules.action.executor import ToolExecutor
+from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.agent.simple_agent import SimpleAgent
+
+
+def _fixed_output_tool(tool_name, schema, output):
+    class _Tool(AbstractTool):
+        name = tool_name
+        description = "A read-only tool with a fixed output."
+        input_schema = schema
+        output_schema = TextResult
+        side_effect = SideEffect.READ_ONLY
+
+        async def acall(self, tool_input) -> ToolOutput:
+            return TextResult(result=output)
+
+    return _Tool()
+
+
+def _real_executor(*tools):
+    registry = ToolRegistry()
+    for tool in tools:
+        registry.register_tool(tool)
+    return ToolExecutor(registry)
+
+
+class _QueryInput(BaseModel):
+    q: str
 
 
 class _ListMemory:
@@ -31,7 +64,12 @@ class _ListMemory:
 @pytest.mark.asyncio
 async def test_arun_with_trace_returns_append_only_event_trace():
     planner = MagicMock(spec=AbstractPlanner)
-    tool_executor = MagicMock(spec=AbstractToolExecutor)
+    # A real executor wired only to the agent: the executor owns tool-event
+    # emission, so the trace observes ToolCallPre/PostEvent from a genuine
+    # dispatch rather than a mock that emits nothing.
+    tool_executor = _real_executor(
+        _fixed_output_tool("lookup", _QueryInput, "observation")
+    )
     llm = MagicMock(spec=AbstractChatModel)
     memory = _ListMemory()
 
@@ -50,18 +88,10 @@ async def test_arun_with_trace_returns_append_only_event_trace():
     planner.format_turn_for_memory = MagicMock(
         side_effect=lambda item: Message(role="assistant", content=getattr(item, "text", repr(item)))
     )
-    from fairlib.core.interfaces.executor import ToolCallResult
-    from fairlib.core.interfaces.tools import SideEffect
-
-    tool_executor.aexecute_batch = AsyncMock(
-        return_value=[
-            ToolCallResult(
-                tool_name="lookup",
-                observation="observation",
-                succeeded=True,
-                side_effect=SideEffect.READ_ONLY,
-            )
-        ]
+    planner.format_observation_for_memory = MagicMock(
+        side_effect=lambda tool_name, observation, call_id=None: Message(
+            role="system", content=f"Observation: [{tool_name}] {observation}"
+        )
     )
 
     agent = SimpleAgent(llm, planner, tool_executor, memory, max_steps=3)
@@ -88,12 +118,14 @@ async def test_batch_turn_tool_events_bucket_under_the_agent_step():
     """Task 9.9: a batch turn's tool events carry the agent loop step, so
     TraceRecorder buckets them under that step instead of scattering them
     across step-index buckets, and call_index addresses the position."""
-    from fairlib.core.interfaces.executor import ToolCallResult
-    from fairlib.core.interfaces.tools import SideEffect
+    from fairlib.core.interfaces.tools import StringInput
     from fairlib.core.message import ToolCallBatch
 
     planner = MagicMock(spec=AbstractPlanner)
-    tool_executor = MagicMock(spec=AbstractToolExecutor)
+    tool_executor = _real_executor(
+        _fixed_output_tool("a", StringInput, "obs-a"),
+        _fixed_output_tool("b", StringInput, "obs-b"),
+    )
     llm = MagicMock(spec=AbstractChatModel)
     memory = _ListMemory()
 
@@ -120,18 +152,6 @@ async def test_batch_turn_tool_events_bucket_under_the_agent_step():
         side_effect=lambda tool_name, observation, call_id=None: Message(
             role="system", content=f"Observation: [{tool_name}] {observation}"
         )
-    )
-
-    def _result(name):
-        return ToolCallResult(
-            tool_name=name,
-            observation=f"obs-{name}",
-            succeeded=True,
-            side_effect=SideEffect.READ_ONLY,
-        )
-
-    tool_executor.aexecute_batch = AsyncMock(
-        return_value=[_result("a"), _result("b")]
     )
 
     agent = SimpleAgent(llm, planner, tool_executor, memory, max_steps=3)

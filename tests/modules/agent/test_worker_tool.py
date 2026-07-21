@@ -276,6 +276,36 @@ def test_non_str_return_surfaces_as_failed_result_through_executor():
     assert "contract" in results[0].observation
 
 
+@pytest.mark.parametrize("answer", ["", "   \n\t "])
+def test_empty_worker_answer_raises_contract_error(answer):
+    class _EmptyWorker(BaseAgent):
+        async def arun(self, user_input):
+            return answer
+
+    tool = _tool(_EmptyWorker(), name="editor")
+
+    with pytest.raises(ToolInvocationError, match="empty final answer"):
+        asyncio.run(tool.acall(WorkerSubtaskInput(subtask="x")))
+
+
+def test_empty_worker_answer_surfaces_as_failed_result_through_executor():
+    class _EmptyWorker(BaseAgent):
+        async def arun(self, user_input):
+            return "   "
+
+    registry = ToolRegistry()
+    registry.register_tool(_tool(_EmptyWorker(), name="editor"))
+    executor = ToolExecutor(registry)
+
+    results = asyncio.run(executor.aexecute_batch([Action("editor", "task")]))
+
+    assert not results[0].succeeded
+    # A blank delegation becomes a named failure observation, never an
+    # empty one the manager would reason against.
+    assert results[0].observation.strip() != ""
+    assert "empty final answer" in results[0].observation
+
+
 def test_bare_string_input_normalizes_through_real_executor():
     worker = _EchoWorker()
     registry = ToolRegistry()

@@ -2,7 +2,7 @@
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import List, Optional, Sequence
+from typing import List, NamedTuple, Optional, Sequence
 
 from fairlib.core.errors import ToolInvocationError
 from fairlib.core.interfaces.event_bus import AbstractEventBus
@@ -59,6 +59,25 @@ class ToolCallResult:
     call_id: Optional[str] = None
 
 
+class _CallOutcome(NamedTuple):
+    """One call's outcome in the shape the agent's post-dispatch phase consumes.
+
+    Batch dispatch returns ToolCallResult per call; a lifecycle-hook veto
+    synthesizes an outcome for a call that never dispatched. Both convert to
+    this shape (carrying the action's tool_input for hook and verifier
+    contexts) so the hook, verification, observation build, loop guards,
+    tallies, and memory commit are written exactly once.
+    """
+
+    tool_name: str
+    observation: str
+    succeeded: bool
+    tool_input: object
+    call_id: Optional[str] = None
+    dispatched: bool = True
+    batch_index: Optional[int] = None
+
+
 class AbstractToolExecutor(ABC):
     """
     An abstract interface for a class that is responsible for executing tools.
@@ -66,25 +85,46 @@ class AbstractToolExecutor(ABC):
     This decouples the agent's decision-making logic from the actual
     implementation of how a tool is run, allowing for different execution
     strategies (e.g., local, sandboxed, remote).
+
+    Observability is opt-in per executor, the same policy the planner and
+    the chat model follow for bind_event_bus. aexecute is the only abstract
+    method; event_bus and bind_event_bus default to reporting no bus and
+    doing nothing, so a minimal executor that implements only aexecute is
+    valid but stays SILENT on the agent's event bus - it emits no
+    ToolCallPreEvent, ToolCallPostEvent, or ToolBatchScheduledEvent even
+    when the agent has live subscribers. An executor that wants batch turns
+    observable overrides event_bus and bind_event_bus (as the shipped
+    ToolExecutor does) so the agent can bind its bus in and the executor
+    emits per-call and per-batch events. The agent does not emit tool
+    events on the executor's behalf.
     """
 
     @property
     def event_bus(self) -> Optional[AbstractEventBus]:
         """The event bus this executor emits tool events on, or None.
 
-        Read-only. An agent that owns an event bus checks this at construction
-        so per-call tool events from batch dispatch cannot silently land on a
-        bus no subscriber sees. The default is None: an executor that does not
-        emit events reports having no bus.
+        Read-only. The agent owns event-bus wiring: at construction it reads
+        this to decide whether to bind its own bus in (event_bus is None) or
+        to reject a mismatch (event_bus is a different bus). The default is
+        None: an executor that does not emit events reports having no bus.
 
         Contract: returning a bus here is a commitment that this executor
         emits ToolCallPreEvent and ToolCallPostEvent on it for every call it
-        dispatches through aexecute_batch. An agent seeing its own bus here
-        suppresses its fallback emission, so an executor that reports a bus
-        but does not emit makes batch turns silent - if an implementation
-        does not emit, it must leave this property at the None default.
+        dispatches through aexecute_batch. An executor that overrides
+        bind_event_bus to store the agent's bus must return that bus here
+        afterward, so the agent's post-bind re-read confirms adoption.
         """
         return None
+
+    def bind_event_bus(self, bus: "AbstractEventBus") -> None:
+        """Adopt the agent's event bus so batch dispatch emits on it.
+
+        Default is a no-op: an executor that emits no events satisfies the
+        contract without a bus. The agent calls this only when this executor
+        reported no bus of its own (event_bus is None); an executor that
+        wants batch turns observable overrides both this and event_bus so
+        that after the bind event_bus returns the agent's bus.
+        """
 
     @abstractmethod
     async def aexecute(self, tool_name: str, tool_input: object) -> str:

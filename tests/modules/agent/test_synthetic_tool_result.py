@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from fairlib import ToolCallPostEvent
+from fairlib import ToolCallPostEvent, ToolCallPreEvent
 from fairlib.core.errors import ToolInvocationError
 from fairlib.core.interfaces.executor import ToolCallResult
 from fairlib.core.interfaces.tools import (
@@ -151,18 +151,51 @@ async def test_agent_batch_applies_synthetic_when_observation_is_none(
         succeeded=True,
         side_effect=SideEffect.READ_ONLY,
     )
+
+    async def _emitting_batch(calls, *, step=None, call_indices=None, **_kw):
+        results = [broken_result, ok_result]
+        # The executor owns tool-event emission; emulate it on the agent's bus
+        # so the batch turn is observable, then let the agent guard normalize
+        # the broken result on the committed record.
+        for i, call in enumerate(calls):
+            agent.events.emit(
+                ToolCallPreEvent(
+                    step=step,
+                    tool_name=call.tool_name,
+                    tool_input=call.tool_input,
+                    call_index=i,
+                )
+            )
+        for i, (call, res) in enumerate(zip(calls, results)):
+            agent.events.emit(
+                ToolCallPostEvent(
+                    step=step,
+                    tool_name=res.tool_name,
+                    tool_input=call.tool_input,
+                    succeeded=res.succeeded,
+                    observation=res.observation,
+                    call_index=i,
+                    error=res.error,
+                )
+            )
+        return results
+
     mock_components["tool_executor"].aexecute_batch = AsyncMock(
-        return_value=[broken_result, ok_result]
+        side_effect=_emitting_batch
     )
 
     result = await agent.arun("compute")
     assert result == "Done."
 
-    assert post_events
-    none_obs_events = [e for e in post_events if e.tool_name == "calc"]
-    assert len(none_obs_events) == 1
-    observation = none_obs_events[0].observation
-    assert isinstance(observation, str)
-    assert observation.startswith("Error in tool")
-    assert "synthetic result" in observation.lower()
-    assert none_obs_events[0].succeeded is False
+    # The executor emitted a post for every call (emission moved to the
+    # executor); the agent's guard turns the None observation into a synthetic
+    # failure on the committed record, which is the observable contract now.
+    assert [e.tool_name for e in post_events] == ["calc", "calc_b"]
+    committed = [
+        call.args[0].content
+        for call in mock_components["memory"].add_message.call_args_list
+        if isinstance(call.args[0], Message) and call.args[0].role == "tool"
+    ]
+    calc_obs = committed[0]
+    assert calc_obs.startswith("Error in tool")
+    assert "synthetic result" in calc_obs.lower()

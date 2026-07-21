@@ -907,3 +907,59 @@ class _StubLifecycleHooks(AbstractLifecycleHooks):
 def test_stub_lifecycle_hooks_satisfies_abstract_contract():
     hooks = _StubLifecycleHooks()
     assert isinstance(hooks, AbstractLifecycleHooks)
+
+
+def test_callable_hooks_registered_points_reports_only_supplied_points():
+    hooks = CallableLifecycleHooks(post_tool=lambda ctx: HookResult.proceed_default())
+    assert hooks.registered_points() == frozenset({LifecycleHookPoint.POST_TOOL})
+
+
+def test_abstract_hooks_default_detects_only_overridden_points():
+    class _OnlyPostTool(AbstractLifecycleHooks):
+        async def post_tool(self, context: PostToolHookContext) -> HookResult:
+            return HookResult.proceed_default()
+
+    assert _OnlyPostTool().registered_points() == frozenset(
+        {LifecycleHookPoint.POST_TOOL}
+    )
+
+
+@pytest.mark.asyncio
+async def test_unregistered_points_emit_no_lifecycle_event(agent_components):
+    # A post-tool-only hooks object must not fire spurious PRE_MODEL or
+    # PRE_TOOL PROCEED events per step; only the registered point emits.
+    async def relabel(ctx: PostToolHookContext) -> HookResult:
+        return HookResult.modify_observation(
+            f"[audited] {ctx.observation}", reason="audit"
+        )
+
+    hooks = CallableLifecycleHooks(post_tool=relabel)
+    agent = _build_agent(agent_components, lifecycle_hooks=hooks)
+
+    events: List[LifecycleHookEvent] = []
+    agent.events.subscribe(LifecycleHookEvent, events.append)
+
+    thought = Thought(text="compute")
+    action = Action(tool_name="calc", tool_input={"expr": "2+2"})
+    agent_components["planner"].aplan = AsyncMock(
+        side_effect=[
+            ToolCallBatch(thought=thought, actions=(action,)),
+            FinalAnswer(text="done"),
+        ]
+    )
+    agent_components["planner"].format_turn_for_memory = MagicMock(
+        return_value=Message(role="assistant", content="turn")
+    )
+    agent_components["planner"].format_observation_for_memory = MagicMock(
+        side_effect=lambda tool_name, observation, call_id=None: Message(
+            role="tool", content=observation
+        )
+    )
+    agent_components["tool_executor"].aexecute = AsyncMock(return_value="result 4")
+
+    await agent.arun("compute")
+
+    emitted_points = {e.hook_point for e in events}
+    assert emitted_points == {LifecycleHookPoint.POST_TOOL}
+    assert LifecycleHookPoint.PRE_MODEL not in emitted_points
+    assert LifecycleHookPoint.PRE_TOOL not in emitted_points

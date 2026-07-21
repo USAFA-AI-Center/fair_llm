@@ -73,14 +73,18 @@ class MultiActionReActPlanner(BaseTextPlanner):
         sanitizer_enabled: Optional[bool] = None,
         provider: Optional[str] = None,
     ):
-        if max_actions_per_turn is None:
-            # Fall back to the centralized config so the per-turn ceiling lives
-            # in the Pydantic schema, not in ad-hoc call sites. Imported lazily
-            # so the planner stays constructable without loading settings when
-            # the knob is passed explicitly.
-            from fairlib.core.config import settings
+        # Fall back to the centralized config so the per-turn ceiling lives
+        # in the Pydantic schema, not in ad-hoc call sites. The ceiling is
+        # int()'d downstream, so required=True turns a missing value into a
+        # typed ConfigurationError rather than a raw conversion TypeError.
+        from fairlib.core.config import resolve_setting
 
-            max_actions_per_turn = settings.tool_dispatch.max_actions_per_turn
+        max_actions_per_turn = resolve_setting(
+            max_actions_per_turn,
+            "tool_dispatch",
+            "max_actions_per_turn",
+            required=True,
+        )
         # Resolved before the base constructor runs: _mandatory_instructions
         # states the ceiling to the model, so the limit the parser enforces
         # is one the model was actually told.

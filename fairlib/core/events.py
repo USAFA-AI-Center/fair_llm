@@ -476,10 +476,12 @@ class ToolBatchScheduledEvent(FairlibEvent):
     any of them run. Per-call execution still rides the ToolCallPreEvent and
     ToolCallPostEvent pair, so a failed or degraded member is observed there.
 
-    Emitted only by bus-bearing executors: the payload is the executor's
-    own scheduling decision, so the agent's fallback emission path covers
-    the per-call ToolCallPreEvent/ToolCallPostEvent pair but never
-    fabricates a schedule.
+    Emitted only by a bus-bearing executor: the payload is the executor's
+    own scheduling decision. An agent binds its bus into the executor at
+    construction, so an agent-driven batch turn through a bus-bearing
+    executor (the shipped ToolExecutor) carries this schedule event; a
+    minimal executor that emits no events (see AbstractToolExecutor) stays
+    silent and never fires it.
 
     Attributes:
         batch_size: The number of tool calls in the batch.

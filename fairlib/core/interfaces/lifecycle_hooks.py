@@ -18,8 +18,15 @@ from __future__ import annotations
 import abc
 import json
 from dataclasses import dataclass
-from typing import Any, Awaitable, Callable, Optional, Tuple
+from operator import attrgetter
+from typing import Any, Awaitable, Callable, Dict, Optional, Tuple
 
+from fairlib.core.errors import FairlibError, LifecycleHookError
+from fairlib.core.events import (
+    LifecycleHookAction,
+    LifecycleHookEvent,
+    LifecycleHookPoint,
+)
 from fairlib.core.message import Message
 
 _HOOK_AUDIT_VALUE_MAX = 500
@@ -37,6 +44,43 @@ def serialize_hook_audit_value(value: Any, *, max_len: int = _HOOK_AUDIT_VALUE_M
         except Exception:
             serialized = f"<unserializable {type(value).__name__}>"
     return serialized[:max_len]
+
+
+def _validate_hook_result_fields(
+    result: "HookResult", *, step: int, hook_point: LifecycleHookPoint
+) -> None:
+    """Reject malformed HookResult fields with a typed error.
+
+    Stateless field validation shared by every point, so it is a module
+    function, not a method - it has no agent state to close over.
+    """
+    if not isinstance(result.reason, str):
+        raise LifecycleHookError(
+            f"Lifecycle hook returned non-str reason "
+            f"({type(result.reason).__name__}) on step {step} at "
+            f"{hook_point.value}.",
+            step=step,
+            hook_point=hook_point.value,
+        )
+    if result.override_request is not None and not isinstance(
+        result.override_request, str
+    ):
+        raise LifecycleHookError(
+            f"Lifecycle hook returned non-str override_request on step "
+            f"{step} at {hook_point.value}.",
+            step=step,
+            hook_point=hook_point.value,
+        )
+    if result.override_observation is not None and not isinstance(
+        result.override_observation, str
+    ):
+        raise LifecycleHookError(
+            f"Lifecycle hook returned non-str override_observation on "
+            f"step {step} at {hook_point.value}.",
+            step=step,
+            hook_point=hook_point.value,
+        )
+
 
 @dataclass(frozen=True)
 class PreModelHookContext:
@@ -132,6 +176,213 @@ class HookResult:
 HookContext = PreModelHookContext | PreToolHookContext | PostToolHookContext
 
 
+@dataclass(frozen=True)
+class LifecycleHookPointSpec:
+    """Self-describing definition of one lifecycle hook point.
+
+    A point is data, not a branch. It names its enum value, the
+    AbstractLifecycleHooks coroutine that services it, the context type
+    the agent builds for it, and the HookResult override field it reads.
+    Both the MODIFY classification and the audit-value extraction derive
+    from that single override accessor, so the three if/elif chains that
+    used to live on SimpleAgent collapse into three data rows.
+
+    Instances are immutable module singletons - identity and behavior
+    travel together - so this is a frozen dataclass of pure accessors,
+    not free functions. Adding a fourth point is one new instance plus
+    its context dataclass, one ABC coroutine with a proceed default, and
+    one guarded agent call site; no runner, classifier, or extractor
+    edit.
+    """
+
+    point: LifecycleHookPoint
+    method_name: str
+    context_type: type
+    override_getter: Callable[["HookResult"], Any]
+
+    def invoke(
+        self, hooks: "AbstractLifecycleHooks", context: "HookContext"
+    ) -> Awaitable["HookResult"]:
+        # getattr yields the bound, subclass-overridden coroutine, so
+        # dispatch stays polymorphic - the interface is the API.
+        return getattr(hooks, self.method_name)(context)
+
+    def override(self, result: "HookResult") -> Any:
+        return self.override_getter(result)
+
+    def classify(self, result: "HookResult") -> LifecycleHookAction:
+        if not result.proceed:
+            return LifecycleHookAction.VETO
+        if self.override(result) is not None:
+            return LifecycleHookAction.MODIFY
+        return LifecycleHookAction.PROCEED
+
+    def modified_audit_value(self, result: "HookResult", *, max_len: int) -> str:
+        value = self.override(result)
+        if value is None:
+            return ""
+        return serialize_hook_audit_value(value, max_len=max_len)
+
+
+PRE_MODEL_SPEC = LifecycleHookPointSpec(
+    point=LifecycleHookPoint.PRE_MODEL,
+    method_name="pre_model",
+    context_type=PreModelHookContext,
+    override_getter=attrgetter("override_request"),
+)
+PRE_TOOL_SPEC = LifecycleHookPointSpec(
+    point=LifecycleHookPoint.PRE_TOOL,
+    method_name="pre_tool",
+    context_type=PreToolHookContext,
+    override_getter=attrgetter("override_tool_input"),
+)
+POST_TOOL_SPEC = LifecycleHookPointSpec(
+    point=LifecycleHookPoint.POST_TOOL,
+    method_name="post_tool",
+    context_type=PostToolHookContext,
+    override_getter=attrgetter("override_observation"),
+)
+
+LIFECYCLE_HOOK_POINT_SPECS: Tuple[LifecycleHookPointSpec, ...] = (
+    PRE_MODEL_SPEC,
+    PRE_TOOL_SPEC,
+    POST_TOOL_SPEC,
+)
+HOOK_POINT_SPEC_BY_POINT: Dict[LifecycleHookPoint, LifecycleHookPointSpec] = {
+    s.point: s for s in LIFECYCLE_HOOK_POINT_SPECS
+}
+
+
+class LifecycleHookRunner:
+    """Runs one registered hook point end to end.
+
+    Invoke the hook, wrap a consumer bug as LifecycleHookError, classify
+    the outcome, and emit exactly one LifecycleHookEvent - including the
+    veto event on a raise, emitted before the exception propagates.
+
+    Holds the event sink and the audit-truncation budget (state plus
+    behavior), so it is a class, not a free function. It owns everything
+    a fourth point would share; the agent keeps only the point-specific
+    step of applying a HookResult to loop state.
+    """
+
+    def __init__(
+        self,
+        *,
+        emit: Callable[["LifecycleHookEvent"], None],
+        audit_max_len: int = _HOOK_AUDIT_VALUE_MAX,
+    ) -> None:
+        self._emit = emit
+        self._audit_max_len = audit_max_len
+
+    async def run(
+        self,
+        hooks: "AbstractLifecycleHooks",
+        spec: LifecycleHookPointSpec,
+        context: "HookContext",
+        *,
+        step: int,
+        original_source: Any = None,
+        tool_name: str = "",
+        call_id: Optional[str] = None,
+        batch_index: Optional[int] = None,
+    ) -> "HookResult":
+        original_value = serialize_hook_audit_value(
+            original_source, max_len=self._audit_max_len
+        )
+        try:
+            result = await self._invoke(hooks, spec, context, step=step)
+        except Exception as exc:
+            self._emit_event(
+                spec,
+                HookResult.veto(str(exc)),
+                step=step,
+                tool_name=tool_name,
+                call_id=call_id,
+                original_value=original_value,
+                modified_value="",
+                batch_index=batch_index,
+            )
+            raise
+        self._emit_event(
+            spec,
+            result,
+            step=step,
+            tool_name=tool_name,
+            call_id=call_id,
+            original_value=original_value,
+            modified_value=spec.modified_audit_value(
+                result, max_len=self._audit_max_len
+            ),
+            batch_index=batch_index,
+        )
+        return result
+
+    async def _invoke(
+        self,
+        hooks: "AbstractLifecycleHooks",
+        spec: LifecycleHookPointSpec,
+        context: "HookContext",
+        *,
+        step: int,
+    ) -> "HookResult":
+        try:
+            if not isinstance(context, spec.context_type):
+                # Was an assert in _safe_lifecycle_hook; a typed raise
+                # instead so it survives python -O (typed-errors rule).
+                raise LifecycleHookError(
+                    f"Lifecycle hook context {type(context).__name__} does "
+                    f"not match {spec.point.value}.",
+                    step=step,
+                    hook_point=spec.point.value,
+                )
+            result = await spec.invoke(hooks, context)
+            if not isinstance(result, HookResult):
+                raise LifecycleHookError(
+                    f"Lifecycle hook returned {type(result).__name__} on "
+                    f"step {step} at {spec.point.value}; expected HookResult.",
+                    step=step,
+                    hook_point=spec.point.value,
+                )
+            _validate_hook_result_fields(result, step=step, hook_point=spec.point)
+            return result
+        except FairlibError:
+            raise
+        except Exception as exc:
+            raise LifecycleHookError(
+                f"Lifecycle hook raised on step {step} at "
+                f"{spec.point.value}: {exc!r}.",
+                step=step,
+                hook_point=spec.point.value,
+            ) from exc
+
+    def _emit_event(
+        self,
+        spec: LifecycleHookPointSpec,
+        result: "HookResult",
+        *,
+        step: int,
+        tool_name: str,
+        call_id: Optional[str],
+        original_value: str,
+        modified_value: str,
+        batch_index: Optional[int],
+    ) -> None:
+        self._emit(
+            LifecycleHookEvent(
+                step=step,
+                hook_point=spec.point,
+                action=spec.classify(result),
+                reason=result.reason[: self._audit_max_len],
+                tool_name=tool_name,
+                call_id=call_id,
+                batch_index=batch_index,
+                original_value=original_value,
+                modified_value=modified_value,
+            )
+        )
+
+
 class AbstractLifecycleHooks(abc.ABC):
     """Intercept, modify, or veto agent lifecycle transitions.
 
@@ -148,6 +399,26 @@ class AbstractLifecycleHooks(abc.ABC):
 
     async def post_tool(self, context: PostToolHookContext) -> HookResult:
         return HookResult.proceed_default()
+
+    def registered_points(self) -> "frozenset[LifecycleHookPoint]":
+        """Points this hooks object actually services.
+
+        The agent builds a context, invokes, and emits a
+        LifecycleHookEvent only for a registered point; an unregistered
+        point is skipped entirely - no context, no event, no dead
+        invocation. Default: every point whose coroutine this subclass
+        overrides away from the AbstractLifecycleHooks no-op. A subclass
+        that services points through dynamic dispatch (it defines all
+        coroutines and decides at runtime, like CallableLifecycleHooks)
+        must override this to declare real coverage, because to the
+        default every method looks overridden.
+        """
+        return frozenset(
+            spec.point
+            for spec in LIFECYCLE_HOOK_POINT_SPECS
+            if getattr(type(self), spec.method_name)
+            is not getattr(AbstractLifecycleHooks, spec.method_name)
+        )
 
 
 class CallableLifecycleHooks(AbstractLifecycleHooks):
@@ -184,3 +455,13 @@ class CallableLifecycleHooks(AbstractLifecycleHooks):
         if self._post_tool is None:
             return HookResult.proceed_default()
         return await self._post_tool(context)
+
+    def registered_points(self) -> "frozenset[LifecycleHookPoint]":
+        points: set[LifecycleHookPoint] = set()
+        if self._pre_model is not None:
+            points.add(LifecycleHookPoint.PRE_MODEL)
+        if self._pre_tool is not None:
+            points.add(LifecycleHookPoint.PRE_TOOL)
+        if self._post_tool is not None:
+            points.add(LifecycleHookPoint.POST_TOOL)
+        return frozenset(points)

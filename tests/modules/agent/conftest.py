@@ -16,18 +16,58 @@ behavior override the stub explicitly.
 """
 
 import asyncio
-
-import pytest
+import copy
 from unittest.mock import AsyncMock, MagicMock
 
+import pytest
+
 from fairlib.core.errors import ToolInvocationError
+from fairlib.core.events import ToolCallPostEvent, ToolCallPreEvent
 from fairlib.core.interfaces.executor import AbstractToolExecutor, ToolCallResult
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.tools import SideEffect
 from fairlib.core.message import Message
+from fairlib.core.tool_observations import synthetic_tool_observation
 from fairlib.modules.agent.simple_agent import SimpleAgent
+
+
+def emit_batch_tool_events(executor_mock, calls, results, *, step, call_indices):
+    """Emit the per-call pre/post pair a real executor emits, if a bus is bound.
+
+    The executor owns tool-event emission (the agent binds its bus into the
+    executor at construction). A spec'd executor mock must emulate that to keep
+    the loop's tool-event contract observable in tests, the same way the batch
+    bridge already emulates the executor's result-wrapping. The bound bus is
+    captured by the bind_event_bus side effect wired in _make_components.
+    """
+    bus = getattr(executor_mock, "_bound_event_bus", None)
+    if bus is None:
+        return
+    for i, call in enumerate(calls):
+        index = call_indices[i] if call_indices is not None else i
+        bus.emit(
+            ToolCallPreEvent(
+                step=step,
+                tool_name=call.tool_name,
+                tool_input=copy.deepcopy(call.tool_input),
+                call_index=index,
+            )
+        )
+    for i, (call, result) in enumerate(zip(calls, results)):
+        index = call_indices[i] if call_indices is not None else i
+        bus.emit(
+            ToolCallPostEvent(
+                step=step,
+                tool_name=result.tool_name,
+                tool_input=copy.deepcopy(call.tool_input),
+                succeeded=result.succeeded,
+                observation=result.observation,
+                call_index=index,
+                error=result.error,
+            )
+        )
 
 
 def make_list_memory():
@@ -69,7 +109,7 @@ def _bridge_aexecute_to_batch(executor_mock):
     keyword arguments so contract widenings do not break the bridge.
     """
 
-    async def _fallback(calls, **_kwargs):
+    async def _fallback(calls, *, step=None, call_indices=None, **_kwargs):
         results = []
         for call in calls:
             try:
@@ -95,6 +135,29 @@ def _bridge_aexecute_to_batch(executor_mock):
                     )
                 )
                 continue
+            if observation is None:
+                # The real executor never surfaces a None observation - a tool
+                # that renders None becomes a synthetic failed result at the
+                # executor boundary. Mirror that so a mock stubbing aexecute to
+                # None emits and commits the same synthetic failure a real
+                # executor would, not a raw None.
+                err = ToolInvocationError(
+                    synthetic_tool_observation(
+                        call.tool_name, "batch result missing observation"
+                    ),
+                    tool_name=call.tool_name,
+                )
+                results.append(
+                    ToolCallResult(
+                        tool_name=call.tool_name,
+                        observation=err.render_observation(),
+                        succeeded=False,
+                        side_effect=SideEffect.READ_ONLY,
+                        error=err,
+                        call_id=call.call_id,
+                    )
+                )
+                continue
             results.append(
                 ToolCallResult(
                     tool_name=call.tool_name,
@@ -104,6 +167,11 @@ def _bridge_aexecute_to_batch(executor_mock):
                     call_id=call.call_id,
                 )
             )
+        # The executor owns tool-event emission now; emulate it so tests that
+        # assert the pre/post pairing keep observing the real contract.
+        emit_batch_tool_events(
+            executor_mock, calls, results, step=step, call_indices=call_indices
+        )
         return results
 
     return _fallback
@@ -132,6 +200,16 @@ def _make_components(memory):
         return_value=Message(role="assistant", content="turn")
     )
     executor = components["tool_executor"]
+    # Capture the bus the agent binds in at construction so the batch bridge
+    # can emit tool events the way the real executor does (emission moved from
+    # the agent to the executor). A spec'd mock's event_bus stays a child mock,
+    # so the agent treats it as busless and binds its own bus in here.
+    executor._bound_event_bus = None
+
+    def _capture_bus(bus):
+        executor._bound_event_bus = bus
+
+    executor.bind_event_bus = MagicMock(side_effect=_capture_bus)
     executor.aexecute_batch = AsyncMock(
         side_effect=_bridge_aexecute_to_batch(executor)
     )

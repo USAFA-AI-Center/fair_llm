@@ -240,7 +240,11 @@ class WorkerAgentTool(AbstractTool):
         """Run the wrapped worker on the delegated subtask.
 
         The executor hands in a validated instance of input_schema; the
-        worker's final answer string becomes the manager's observation.
+        worker's final answer string becomes the manager's observation. The
+        answer must be a non-empty str: a non-str or an empty/whitespace-only
+        answer violates the BaseAgent str return contract and raises
+        ToolInvocationError so the delegation surfaces as a named failure
+        rather than a blank observation the manager would reason against.
         """
         chain = _DELEGATION_CHAIN.get()
         if id(self) in chain:
@@ -270,6 +274,14 @@ class WorkerAgentTool(AbstractTool):
                         f"Worker '{self.name}' returned "
                         f"{type(answer).__name__} from arun; the BaseAgent "
                         f"contract requires a str final answer.",
+                        tool_name=self.name,
+                        raw_output=repr(answer)[:200],
+                    )
+                if not answer.strip():
+                    raise ToolInvocationError(
+                        f"Worker '{self.name}' returned an empty final answer; "
+                        f"a delegation must yield a non-empty result for the "
+                        f"manager to observe.",
                         tool_name=self.name,
                         raw_output=repr(answer)[:200],
                     )

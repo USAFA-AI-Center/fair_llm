@@ -87,18 +87,24 @@ class ToolExecutor(AbstractToolExecutor):
         self.tool_registry = tool_registry
         self.security_manager = security_manager
         self._events = events
-        if parallel_read_only is None or max_parallel_tools is None:
-            # Fall back to the centralized config so the scheduling policy lives
-            # in the Pydantic schema, not in ad-hoc call sites. Imported lazily so
-            # the executor stays constructable (and unit-testable) without loading
-            # settings when both knobs are passed explicitly.
-            from fairlib.core.config import settings
+        # Fall back to the centralized config so the scheduling policy lives
+        # in the Pydantic schema, not in ad-hoc call sites. Both knobs are
+        # int()/bool()'d below, so required=True turns a missing value into a
+        # typed ConfigurationError rather than a raw conversion TypeError.
+        from fairlib.core.config import resolve_setting
 
-            dispatch = settings.tool_dispatch
-            if parallel_read_only is None:
-                parallel_read_only = dispatch.parallel_read_only
-            if max_parallel_tools is None:
-                max_parallel_tools = dispatch.max_parallel_tools
+        parallel_read_only = resolve_setting(
+            parallel_read_only,
+            "tool_dispatch",
+            "parallel_read_only",
+            required=True,
+        )
+        max_parallel_tools = resolve_setting(
+            max_parallel_tools,
+            "tool_dispatch",
+            "max_parallel_tools",
+            required=True,
+        )
         self._parallel_read_only = bool(parallel_read_only)
         self._max_parallel_tools = max(1, int(max_parallel_tools))
 
@@ -108,9 +114,20 @@ class ToolExecutor(AbstractToolExecutor):
 
         Read-only view of the events constructor argument, exposed so an agent
         holding its own bus can verify at construction that tool events from
-        the batch path will land where its subscribers listen.
+        the batch path will land where its subscribers listen. After
+        bind_event_bus it returns the agent's bus.
         """
         return self._events
+
+    def bind_event_bus(self, bus: AbstractEventBus) -> None:
+        """Adopt the agent's event bus so batch dispatch emits on it.
+
+        The agent calls this at construction when this executor was built
+        without a bus, so the single wiring path is the agent binding its bus
+        into every collaborator it owns. The emission code already gates on
+        self._events being None, so this is the one mutation seam.
+        """
+        self._events = bus
 
     async def aexecute(self, tool_name: str, tool_input: object) -> str:
         """
