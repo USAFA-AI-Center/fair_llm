@@ -517,7 +517,7 @@ class ToolInvocationError(FairlibError):
         kind = cls.Kind.UNKNOWN
         if isinstance(exc, (TimeoutError, asyncio.TimeoutError)):
             kind = cls.Kind.TIMEOUT
-        elif isinstance(exc, (ConnectionError, OSError)):
+        elif isinstance(exc, ConnectionError):
             kind = cls.Kind.CONNECTION
         elif isinstance(exc, NetworkEgressDeniedError):
             kind = cls.Kind.EGRESS_DENIED

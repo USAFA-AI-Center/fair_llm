@@ -349,6 +349,18 @@ class ToolExecutor(AbstractToolExecutor):
             return
         egress = getattr(tool, "network_egress", None)
         if not egress:
+            requires_declared = getattr(
+                self.security_manager, "requires_declared_egress", None
+            )
+            if callable(requires_declared) and requires_declared():
+                raise ToolInvocationError(
+                    f"Tool '{tool.name}' has side effect {side_effect.value} but "
+                    "declares no network_egress targets while egress policy is "
+                    "restrictive.",
+                    tool_name=tool.name,
+                    kind=ToolInvocationError.Kind.EGRESS_DENIED,
+                    retryable=False,
+                )
             return
         for host, port in egress:
             try:

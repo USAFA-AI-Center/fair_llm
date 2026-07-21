@@ -88,6 +88,10 @@ class BasicSecurityManager(AbstractSecurityManager):
                 port=port,
             )
 
+    def requires_declared_egress(self) -> bool:
+        """When an allowlist is configured, EXTERNAL tools must declare targets."""
+        return self._allowed_egress is not None
+
     def sandbox_code_execution(self, code: str, language: str = "python") -> Any:
         """
         Executes code using Python's built-in exec.

@@ -34,6 +34,12 @@ def test_wrap_preserves_existing_tool_invocation_error() -> None:
     assert wrapped is original
 
 
+def test_classify_file_not_found_not_retryable() -> None:
+    err = ToolInvocationError.classify(FileNotFoundError("missing"), tool_name="probe")
+    assert err.kind is ToolInvocationError.Kind.UNKNOWN
+    assert err.retryable is False
+
+
 def test_asyncio_timeout_classified() -> None:
     err = ToolInvocationError.classify(asyncio.TimeoutError(), tool_name="probe")
     assert err.kind is ToolInvocationError.Kind.TIMEOUT

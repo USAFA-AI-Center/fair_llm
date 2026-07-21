@@ -102,3 +102,24 @@ def test_egress_not_checked_without_declaration() -> None:
     registry.register_tool(_PlainExternal())
     ex = ToolExecutor(registry, security_manager=_NoEgressManager())
     assert asyncio.run(ex.aexecute("plain", {"host": "x"})) == "ok"
+
+
+def test_undeclared_external_denied_when_allowlist_configured() -> None:
+    registry = ToolRegistry()
+
+    class _PlainExternal(AbstractTool):
+        name = "plain"
+        description = "external without egress declaration"
+        input_schema = _HostInput
+        output_schema = TextResult
+        side_effect = SideEffect.EXTERNAL
+
+        async def acall(self, tool_input: _HostInput) -> ToolOutput:
+            return TextResult(result="ok")
+
+    registry.register_tool(_PlainExternal())
+    mgr = BasicSecurityManager(allowed_egress=[("plc.local", 502)])
+    ex = ToolExecutor(registry, security_manager=mgr)
+    with pytest.raises(ToolInvocationError) as ei:
+        asyncio.run(ex.aexecute("plain", {"host": "x"}))
+    assert ei.value.kind is ToolInvocationError.Kind.EGRESS_DENIED

@@ -83,3 +83,7 @@ class AbstractSecurityManager(abc.ABC):
         are unchanged until they opt into an allowlist policy.
         """
         return
+
+    def requires_declared_egress(self) -> bool:
+        """True when EXTERNAL tools must declare network_egress before dispatch."""
+        return False
