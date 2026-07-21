@@ -388,17 +388,26 @@ class BaseTextPlanner(AbstractPlanner):
     # Plan entry points.
 
     def plan(
-        self, history: List[Message], user_input: Optional[str] = None
+        self, messages: List[Message], user_input: Optional[str] = None, **kwargs
     ) -> PlanStep:
-        """Synchronous wrapper around aplan."""
-        return asyncio.run(self.aplan(history, user_input))
+        """Synchronous wrapper around aplan.
+
+        The parameter is named messages to match the AbstractPlanner
+        contract (it is the full conversation history the planner reads).
+        """
+        return asyncio.run(self.aplan(messages, user_input, **kwargs))
 
     async def aplan(
-        self, history: List[Message], user_input: Optional[str] = None
+        self, messages: List[Message], user_input: Optional[str] = None, **kwargs
     ) -> PlanStep:
-        """Build the prompt, invoke the LLM, and parse the response."""
-        messages = self._prepare_and_build_messages(history, user_input)
-        response_message = await self.llm.ainvoke(messages)
+        """Build the prompt, invoke the LLM, and parse the response.
+
+        messages is the full conversation history (named to match the
+        AbstractPlanner contract). kwargs is accepted for interface
+        conformance and ignored by the text-planner family.
+        """
+        prepared = self._prepare_and_build_messages(messages, user_input)
+        response_message = await self.llm.ainvoke(prepared)
         content = response_message.content
         # Parse preamble, owned here so every planner rejects a missing or
         # non-string completion identically, before its parser runs.

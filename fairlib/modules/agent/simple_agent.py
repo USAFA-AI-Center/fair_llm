@@ -124,6 +124,10 @@ class SimpleAgent(BaseAgent):
     configured to be stateful (for conversations) or stateless (for
     single-task execution as a worker).
     """
+    # ======================================================================
+    # Construction
+    # ======================================================================
+
     def __init__(
         self,
         llm: AbstractChatModel,
@@ -231,11 +235,16 @@ class SimpleAgent(BaseAgent):
             isinstance(exec_bus, AbstractEventBus) and exec_bus is self.events
         )
         self.llm.bind_event_bus(self.events)
-        if hasattr(self.planner, "bind_event_bus"):
-            # TODO:: should this be a method of the abstract planner class? 
-            self.planner.bind_event_bus(self.events)
+        # bind_event_bus is on the AbstractPlanner contract (default no-op),
+        # so the agent binds unconditionally without a hasattr probe.
+        self.planner.bind_event_bus(self.events)
 
-        # TODO:: are these two varaibles now OBE? it seems witht he verifier etc. these are not needed
+        # Loop-safety thresholds. These are framework-owned and always-on:
+        # they protect every agent, including the majority that configure no
+        # action_verifier. The verifier checks domain correctness of one
+        # observation; these detect loop pathologies (repetition, a run of
+        # failures) across turns. They compose - a verification rejection
+        # counts toward the consecutive-error tally - rather than substitute.
         self.repeat_signature_threshold = repeat_signature_threshold
         self.consecutive_error_threshold = consecutive_error_threshold
         if max_actions_per_turn is None:
@@ -252,77 +261,9 @@ class SimpleAgent(BaseAgent):
         self._lifecycle_hooks = lifecycle_hooks
         self._checkpoints = []
 
-    def _normalize_user_input(
-        self, user_input: Union[str, Message]
-    ) -> Tuple[Message, str]:
-        """Normalize the public user_input to (Message, current_request).
-
-        Same role contract for both the no-validator and validator paths
-        of arun(): only Messages with role="user" are accepted at the
-        public entry point. Empty or whitespace-only input is rejected:
-        None is the continuation signal on the planner contract (the loop
-        passes it on follow-up steps), and an empty user turn would build
-        a prompt with neither a user message nor the continuation nudge -
-        a silent degradation, so it fails loudly here instead.
-        """
-        if isinstance(user_input, Message):
-            if user_input.role != "user":
-                raise InvalidAgentInputError(
-                    f"SimpleAgent received a Message with role="
-                    f"{user_input.role!r}; the user-turn entry point "
-                    f"requires role='user'."
-                )
-            content = user_input.content
-            if not isinstance(content, str) or not content.strip():
-                raise InvalidAgentInputError(
-                    "SimpleAgent received a user Message with empty "
-                    "content; a user turn requires non-empty text."
-                )
-            return user_input, content
-        if not isinstance(user_input, str) or not user_input.strip():
-            raise InvalidAgentInputError(
-                "SimpleAgent received empty user input; a user turn "
-                "requires non-empty text."
-            )
-        return Message(role="user", content=user_input), user_input
-
-    def _normalize_step(
-        self, plan_result: object
-    ) -> Tuple[Thought, Tuple[Action, ...]]:
-        """Normalize a non-final plan step to (thought, actions).
-
-        The planner contract is batch-only: every tool-calling turn is a
-        ToolCallBatch (a single-action turn is a batch of one). Anything
-        else is a malformed plan and raises the typed error the retry path
-        routes on.
-        """
-        if isinstance(plan_result, ToolCallBatch):
-            actions = plan_result.actions
-            # Enforced at the dispatch boundary so the per-turn ceiling
-            # covers every ToolCallBatch producer, not just the planners
-            # this repo ships; the shipped multi-action planner also
-            # rejects an oversized turn at parse time with model-facing
-            # wording.
-            if len(actions) > self._max_actions_per_turn:
-                raise PlannerParseError(
-                    f"Turn issued {len(actions)} tool calls; the configured "
-                    f"ceiling is tool_dispatch.max_actions_per_turn="
-                    f"{self._max_actions_per_turn}. Issue at most "
-                    f"{self._max_actions_per_turn} calls in one turn.",
-                    raw_output=", ".join(a.tool_name for a in actions),
-                )
-            return plan_result.thought, actions
-        logger.error(
-            "Planner returned a value that is neither a FinalAnswer nor a "
-            "ToolCallBatch: %r",
-            plan_result,
-        )
-        raise PlannerParseError(
-            "Planner returned a malformed plan_result. The planner contract "
-            "requires a FinalAnswer or a ToolCallBatch (a single-action "
-            "turn is a batch of one).",
-            raw_output=repr(plan_result),
-        )
+    # ======================================================================
+    # Public API - the single entry point
+    # ======================================================================
 
     async def arun(
         self,
@@ -524,561 +465,9 @@ class SimpleAgent(BaseAgent):
             attempt_count=total_attempts,
         )
 
-    @staticmethod
-    def _coerce_action_verifier(
-        verifier: Optional[Union[AbstractActionVerifier, ActionVerifier]],
-    ) -> Optional[AbstractActionVerifier]:
-        if verifier is None:
-            return None
-        if isinstance(verifier, AbstractActionVerifier):
-            return verifier
-        return CallableActionVerifier(verifier)
-
-    @staticmethod
-    def _truncate_hook_text(text: str) -> str:
-        return text[:_VERIFICATION_FEEDBACK_EVENT_MAX]
-
-    @staticmethod
-    def _serialize_hook_audit_value(value: Any) -> str:
-        return serialize_hook_audit_value(value, max_len=_VERIFICATION_FEEDBACK_EVENT_MAX)
-
-    @staticmethod
-    def _lifecycle_hook_action(
-        hook_point: LifecycleHookPoint, result: HookResult
-    ) -> LifecycleHookAction:
-        if not result.proceed:
-            return LifecycleHookAction.VETO
-        if (
-            hook_point is LifecycleHookPoint.PRE_MODEL
-            and result.override_request is not None
-        ):
-            return LifecycleHookAction.MODIFY
-        if (
-            hook_point is LifecycleHookPoint.PRE_TOOL
-            and result.override_tool_input is not None
-        ):
-            return LifecycleHookAction.MODIFY
-        if (
-            hook_point is LifecycleHookPoint.POST_TOOL
-            and result.override_observation is not None
-        ):
-            return LifecycleHookAction.MODIFY
-        return LifecycleHookAction.PROCEED
-
-    @staticmethod
-    def _hook_modified_audit_value(
-        hook_point: LifecycleHookPoint, result: HookResult
-    ) -> str:
-        if (
-            hook_point is LifecycleHookPoint.PRE_MODEL
-            and result.override_request is not None
-        ):
-            return SimpleAgent._serialize_hook_audit_value(result.override_request)
-        if (
-            hook_point is LifecycleHookPoint.PRE_TOOL
-            and result.override_tool_input is not None
-        ):
-            return SimpleAgent._serialize_hook_audit_value(
-                result.override_tool_input
-            )
-        if (
-            hook_point is LifecycleHookPoint.POST_TOOL
-            and result.override_observation is not None
-        ):
-            return SimpleAgent._serialize_hook_audit_value(
-                result.override_observation
-            )
-        return ""
-
-    def _emit_lifecycle_hook_event(
-        self,
-        *,
-        step: int,
-        hook_point: LifecycleHookPoint,
-        result: HookResult,
-        tool_name: str = "",
-        call_id: Optional[str] = None,
-        original_value: str = "",
-        modified_value: str = "",
-        batch_index: Optional[int] = None,
-    ) -> None:
-        self.events.emit(
-            LifecycleHookEvent(
-                step=step,
-                hook_point=hook_point,
-                action=self._lifecycle_hook_action(hook_point, result),
-                reason=self._truncate_hook_text(result.reason),
-                tool_name=tool_name,
-                call_id=call_id,
-                batch_index=batch_index,
-                original_value=original_value,
-                modified_value=modified_value,
-            )
-        )
-
-    async def _safe_lifecycle_hook(
-        self,
-        hooks: AbstractLifecycleHooks,
-        hook_point: LifecycleHookPoint,
-        context: PreModelHookContext | PreToolHookContext | PostToolHookContext,
-        *,
-        step: int,
-        tool_name: str = "",
-    ) -> HookResult:
-        try:
-            if hook_point is LifecycleHookPoint.PRE_MODEL:
-                assert isinstance(context, PreModelHookContext)
-                result = await hooks.pre_model(context)
-            elif hook_point is LifecycleHookPoint.PRE_TOOL:
-                assert isinstance(context, PreToolHookContext)
-                result = await hooks.pre_tool(context)
-            else:
-                assert isinstance(context, PostToolHookContext)
-                result = await hooks.post_tool(context)
-            if not isinstance(result, HookResult):
-                raise LifecycleHookError(
-                    f"Lifecycle hook returned {type(result).__name__} on "
-                    f"step {step} at {hook_point.value}; expected HookResult.",
-                    step=step,
-                    hook_point=hook_point.value,
-                )
-            self._validate_hook_result_fields(
-                result, step=step, hook_point=hook_point
-            )
-            return result
-        except FairlibError:
-            raise
-        except Exception as exc:
-            raise LifecycleHookError(
-                f"Lifecycle hook raised on step {step} at "
-                f"{hook_point.value}: {exc!r}.",
-                step=step,
-                hook_point=hook_point.value,
-            ) from exc
-
-    @staticmethod
-    def _validate_hook_result_fields(
-        result: HookResult, *, step: int, hook_point: LifecycleHookPoint
-    ) -> None:
-        if not isinstance(result.reason, str):
-            raise LifecycleHookError(
-                f"Lifecycle hook returned non-str reason "
-                f"({type(result.reason).__name__}) on step {step} at "
-                f"{hook_point.value}.",
-                step=step,
-                hook_point=hook_point.value,
-            )
-        if result.override_request is not None and not isinstance(
-            result.override_request, str
-        ):
-            raise LifecycleHookError(
-                f"Lifecycle hook returned non-str override_request on step "
-                f"{step} at {hook_point.value}.",
-                step=step,
-                hook_point=hook_point.value,
-            )
-        if result.override_observation is not None and not isinstance(
-            result.override_observation, str
-        ):
-            raise LifecycleHookError(
-                f"Lifecycle hook returned non-str override_observation on "
-                f"step {step} at {hook_point.value}.",
-                step=step,
-                hook_point=hook_point.value,
-            )
-
-    async def _invoke_lifecycle_hook(
-        self,
-        *,
-        lifecycle_hooks: AbstractLifecycleHooks,
-        hook_point: LifecycleHookPoint,
-        context: PreModelHookContext | PreToolHookContext | PostToolHookContext,
-        step: int,
-        tool_name: str = "",
-        call_id: Optional[str] = None,
-        original_value: str = "",
-        batch_index: Optional[int] = None,
-    ) -> HookResult:
-        try:
-            result = await self._safe_lifecycle_hook(
-                lifecycle_hooks,
-                hook_point,
-                context,
-                step=step,
-                tool_name=tool_name,
-            )
-        except Exception as exc:
-            self._emit_lifecycle_hook_event(
-                step=step,
-                hook_point=hook_point,
-                result=HookResult.veto(str(exc)),
-                tool_name=tool_name,
-                call_id=call_id,
-                original_value=original_value,
-                batch_index=batch_index,
-            )
-            raise
-        modified_value = self._hook_modified_audit_value(hook_point, result)
-        self._emit_lifecycle_hook_event(
-            step=step,
-            hook_point=hook_point,
-            result=result,
-            tool_name=tool_name,
-            call_id=call_id,
-            original_value=original_value,
-            modified_value=modified_value,
-            batch_index=batch_index,
-        )
-        return result
-
-    async def _run_pre_model_hook(
-        self,
-        *,
-        lifecycle_hooks: Optional[AbstractLifecycleHooks],
-        step: int,
-        history: List[Message],
-        current_request: Optional[str],
-    ) -> Tuple[Optional[str], Optional[FinalAnswer]]:
-        if lifecycle_hooks is None:
-            return current_request, None
-        context = PreModelHookContext(
-            step=step,
-            history=tuple(history),
-            current_request=current_request,
-        )
-        result = await self._invoke_lifecycle_hook(
-            lifecycle_hooks=lifecycle_hooks,
-            hook_point=LifecycleHookPoint.PRE_MODEL,
-            context=context,
-            step=step,
-            original_value=self._serialize_hook_audit_value(current_request),
-        )
-        if not result.proceed:
-            blocked = self._truncate_hook_text(
-                result.reason or "Blocked by lifecycle hook"
-            )
-            return current_request, FinalAnswer(text=blocked)
-        # override_request is honored only on a step that carries a real
-        # user request. current_request is None on continuation steps (the
-        # batch-only contract's continuation signal, which the planner needs
-        # verbatim to synthesize its wrap-up prompt), so a hook rewriting
-        # requests uniformly cannot clobber the mid-run sentinel.
-        if result.override_request is not None and current_request:
-            return result.override_request, None
-        return current_request, None
-
-    async def _run_pre_tool_hook(
-        self,
-        *,
-        lifecycle_hooks: Optional[AbstractLifecycleHooks],
-        step: int,
-        action: Action,
-        batch_index: Optional[int] = None,
-    ) -> Tuple[Action, Optional[str]]:
-        if lifecycle_hooks is None:
-            return action, None
-        context = PreToolHookContext(
-            step=step,
-            tool_name=action.tool_name,
-            tool_input=copy.deepcopy(action.tool_input),
-            call_id=action.call_id,
-        )
-        original_value = self._serialize_hook_audit_value(action.tool_input)
-        result = await self._invoke_lifecycle_hook(
-            lifecycle_hooks=lifecycle_hooks,
-            hook_point=LifecycleHookPoint.PRE_TOOL,
-            context=context,
-            step=step,
-            tool_name=action.tool_name,
-            call_id=action.call_id,
-            original_value=original_value,
-            batch_index=batch_index,
-        )
-        if not result.proceed:
-            reason = self._truncate_hook_text(
-                result.reason or "blocked by lifecycle hook"
-            )
-            return action, synthetic_tool_observation(action.tool_name, reason)
-        if result.override_tool_input is not None:
-            return Action(
-                tool_name=action.tool_name,
-                tool_input=copy.deepcopy(result.override_tool_input),
-                call_id=action.call_id,
-            ), None
-        return action, None
-
-    async def _apply_post_tool_hook(
-        self,
-        *,
-        lifecycle_hooks: Optional[AbstractLifecycleHooks],
-        step: int,
-        outcome: _CallOutcome,
-        batch_index: Optional[int] = None,
-    ) -> _CallOutcome:
-        if lifecycle_hooks is None:
-            return outcome
-        context = PostToolHookContext(
-            step=step,
-            tool_name=outcome.tool_name,
-            tool_input=copy.deepcopy(outcome.tool_input),
-            observation=outcome.observation,
-            succeeded=outcome.succeeded,
-            call_id=outcome.call_id,
-            dispatched=outcome.dispatched,
-        )
-        original_value = self._serialize_hook_audit_value(outcome.observation)
-        result = await self._invoke_lifecycle_hook(
-            lifecycle_hooks=lifecycle_hooks,
-            hook_point=LifecycleHookPoint.POST_TOOL,
-            context=context,
-            step=step,
-            tool_name=outcome.tool_name,
-            call_id=outcome.call_id,
-            original_value=original_value,
-            batch_index=batch_index,
-        )
-        if not result.proceed:
-            reason = self._truncate_hook_text(
-                result.reason or "blocked by lifecycle hook"
-            )
-            observation = synthetic_tool_observation(outcome.tool_name, reason)
-            return _CallOutcome(
-                tool_name=outcome.tool_name,
-                observation=observation,
-                succeeded=False,
-                tool_input=outcome.tool_input,
-                call_id=outcome.call_id,
-                dispatched=outcome.dispatched,
-                batch_index=outcome.batch_index,
-            )
-        if result.override_observation is not None:
-            return _CallOutcome(
-                tool_name=outcome.tool_name,
-                observation=result.override_observation,
-                succeeded=outcome.succeeded,
-                tool_input=outcome.tool_input,
-                call_id=outcome.call_id,
-                dispatched=outcome.dispatched,
-                batch_index=outcome.batch_index,
-            )
-        return outcome
-
-    async def _safe_action_verify(
-        self,
-        verifier: AbstractActionVerifier,
-        context: VerificationContext,
-        *,
-        step: int,
-    ) -> VerificationResult:
-        """Invoke the action verifier and wrap consumer bugs.
-
-        A verifier that raises a FairlibError (e.g. a nested adapter
-        call that failed) propagates uncaught - the framework's typed-
-        error contract takes precedence. Any other exception, or a
-        return that is not a VerificationResult with str feedback, is
-        treated as a consumer bug and wrapped in ActionVerificationError.
-        """
-        try:
-            result = await verifier.averify(context)
-            if not isinstance(result, VerificationResult):
-                raise ActionVerificationError(
-                    f"Action verifier returned {type(result).__name__} on "
-                    f"step {step} for tool '{context.tool_name}'; "
-                    f"expected VerificationResult.",
-                    step=step,
-                    tool_name=context.tool_name,
-                )
-            if not isinstance(result.feedback, str):
-                raise ActionVerificationError(
-                    f"Action verifier returned non-str feedback "
-                    f"({type(result.feedback).__name__}) on step {step} "
-                    f"for tool '{context.tool_name}'.",
-                    step=step,
-                    tool_name=context.tool_name,
-                )
-            return result
-        except FairlibError:
-            raise
-        except Exception as exc:
-            raise ActionVerificationError(
-                f"Action verifier raised on step {step} for tool "
-                f"'{context.tool_name}': {exc!r}.",
-                step=step,
-                tool_name=context.tool_name,
-            ) from exc
-
-    async def _maybe_verify_observation(
-        self,
-        *,
-        action_verifier: Optional[AbstractActionVerifier],
-        step: int,
-        outcome: _CallOutcome,
-    ) -> Tuple[str, bool]:
-        """Return (observation, verification_failed).
-
-        verification_failed is True only when a verifier ran and rejected.
-
-        Events may emit for a call whose turn later aborts before memory
-        commit (e.g. batch dispatch failure after a prior outcome was
-        verified); subscribers should treat emission as per-call audit,
-        not as a guarantee that the turn was committed.
-        """
-        observation = outcome.observation
-        if action_verifier is None or not outcome.succeeded:
-            return observation, False
-
-        context = VerificationContext(
-            step=step,
-            tool_name=outcome.tool_name,
-            tool_input=copy.deepcopy(outcome.tool_input),
-            observation=observation,
-            succeeded=True,
-            call_id=outcome.call_id,
-        )
-        try:
-            result = await self._safe_action_verify(
-                action_verifier, context, step=step
-            )
-        except Exception as exc:
-            # Emit before raising so a trace can distinguish "verifier
-            # rejected" from "verifier raised and killed the run."
-            self.events.emit(
-                ActionVerificationEvent(
-                    step=step,
-                    tool_name=outcome.tool_name,
-                    passed=False,
-                    feedback=str(exc)[:_VERIFICATION_FEEDBACK_EVENT_MAX],
-                    call_id=outcome.call_id,
-                )
-            )
-            raise
-        feedback = result.feedback[:_VERIFICATION_FEEDBACK_EVENT_MAX]
-        self.events.emit(
-            ActionVerificationEvent(
-                step=step,
-                tool_name=outcome.tool_name,
-                passed=result.passed,
-                feedback=feedback,
-                call_id=outcome.call_id,
-            )
-        )
-        if not result.passed:
-            observation = (
-                f"{observation}\n\nVerification failed: {feedback}"
-            )
-            return observation, True
-        return observation, False
-
-    async def _safe_validate(
-        self, validator: Validator, response: str, *, attempt: int
-    ) -> Verdict:
-        """Invoke the validator and wrap non-FairlibError exceptions in
-        ValidatorError.
-
-        A validator that raises a FairlibError (e.g., a nested adapter
-        call that failed) propagates uncaught - the framework's typed-
-        error contract takes precedence over the validator's "I errored"
-        signal. Any other exception is treated as a consumer bug and
-        wrapped in ValidatorError, which aborts the retry loop.
-        """
-        try:
-            return await validator(response)
-        except FairlibError:
-            raise
-        except Exception as exc:
-            raise ValidatorError(
-                f"Validator raised on attempt {attempt}: {exc!r}.",
-                attempt=attempt,
-            ) from exc
-
-    async def _retry_via_direct_llm(
-        self, *, previous_response: str, feedback: str
-    ) -> str:
-        """Direct LLM rewrite of a rejected final answer.
-
-        Assembles a message list of [role system, *history, rejected
-        assistant turn, feedback user turn] and calls llm.ainvoke. The
-        planner is bypassed; tools do not re-run. The rejected response
-        is shown ephemerally - passed to this call but never committed
-        to memory. The framing tells the LLM that the reasoning and
-        tool observations earlier in history are correct and only the
-        wrap-up should change.
-        """
-        history = await self.memory.aget_history()
-        system_msg = Message(
-            role="system",
-            content=self.role_description,
-        )
-        rejected_turn = Message(
-            role="assistant",
-            content=previous_response,
-        )
-        feedback_msg = Message(
-            role="user",
-            content=(
-                f"Your previous response was rejected. Reason: {feedback}\n\n"
-                "Keep the work and reasoning above intact - they are correct. "
-                "Only the way you presented your answer to the user needs to "
-                "change. Address the user directly and apply the rejection "
-                "reason above."
-            ),
-        )
-        try:
-            response_msg = await self.llm.ainvoke(
-                [system_msg, *history, rejected_turn, feedback_msg]
-            )
-        except DegradedResponse as exc:
-            # Same contract as the planner path: every degraded LLM call
-            # is emitted as an event before the typed error propagates.
-            self._emit_degraded_response(exc)
-            raise
-        return response_msg.content
-
-    def _emit_degraded_response(self, exc: DegradedResponse) -> None:
-        """Emit a DegradedResponseEvent for a degraded LLM call.
-
-        Observability only, not control flow: the caller re-raises the
-        exception right after. Emitting here (the agent owns the bus)
-        keeps adapters bus-free while ensuring no degradation is silent.
-        """
-        self.events.emit(
-            DegradedResponseEvent(
-                kind=exc.kind.value,
-                provider=exc.provider,
-                retryable=exc.retryable,
-                should_compress=exc.should_compress,
-                retry_after=exc.retry_after,
-                status_code=exc.status_code,
-                message=str(exc),
-            )
-        )
-
-    def _maybe_emit_response_repeat(
-        self,
-        *,
-        previous: str,
-        current: str,
-        attempt: int,
-        threshold: float,
-    ) -> None:
-        """Emit a ResponseRepeatEvent on the agent's bus when consecutive
-        validator-retry responses cross the similarity threshold.
-
-        Detection-only: the event fires; the framework does not abort. The
-        bus handles subscriber-exception isolation on its own.
-        """
-        similarity = difflib.SequenceMatcher(None, previous, current).ratio()
-        if similarity < threshold:
-            return
-
-        event = ResponseRepeatEvent(
-            previous=previous,
-            current=current,
-            similarity=similarity,
-            threshold=threshold,
-            attempt=attempt,
-        )
-        self.events.emit(event)
+    # ======================================================================
+    # The ReAct loop - what arun drives
+    # ======================================================================
 
     async def _arun_loop(
         self,
@@ -1116,8 +505,10 @@ class SimpleAgent(BaseAgent):
 
         # Loop-guard state. Detection only - these never break the loop;
         # max_steps remains the hard ceiling. Thresholds <= 0 disable.
-        # TODO:: here again i see a simplification to be made with the event bus, and verifier code now
-        _last_action_signature: Optional[Tuple[str, object]] = None
+        # The signature keys on the whole turn's batch, so it is a tuple of
+        # (tool_name, tool_input) pairs (a single-action turn is a batch of
+        # one pair), not a single pair.
+        _last_action_signature: Optional[Tuple[Tuple[str, object], ...]] = None
         _repeat_signature_count = 0
         _consecutive_tool_errors = 0
         _repeat_signature_tripped = False
@@ -1471,6 +862,7 @@ class SimpleAgent(BaseAgent):
             # post-tool hook and verifier contexts see what was dispatched.
             dispatch_result_by_index = dict(zip(dispatch_indices, results))
             outcomes: List[_CallOutcome] = []
+            # TODO:: its seems that the verifier code is muddying the simple agent. would better design be to spli these into class methods and store in another file?
             for idx, act in enumerate(resolved_actions):
                 if idx in veto_by_index:
                     outcomes.append(
@@ -1622,3 +1014,651 @@ class SimpleAgent(BaseAgent):
         )
         logger.warning(str(exc))
         raise exc
+
+    # ======================================================================
+    # Input and plan-shape normalization
+    # ======================================================================
+
+    def _normalize_user_input(
+        self, user_input: Union[str, Message]
+    ) -> Tuple[Message, str]:
+        """Normalize the public user_input to (Message, current_request).
+
+        Same role contract for both the no-validator and validator paths
+        of arun(): only Messages with role="user" are accepted at the
+        public entry point. Empty or whitespace-only input is rejected:
+        None is the continuation signal on the planner contract (the loop
+        passes it on follow-up steps), and an empty user turn would build
+        a prompt with neither a user message nor the continuation nudge -
+        a silent degradation, so it fails loudly here instead.
+        """
+        if isinstance(user_input, Message):
+            if user_input.role != "user":
+                raise InvalidAgentInputError(
+                    f"SimpleAgent received a Message with role="
+                    f"{user_input.role!r}; the user-turn entry point "
+                    f"requires role='user'."
+                )
+            content = user_input.content
+            if not isinstance(content, str) or not content.strip():
+                raise InvalidAgentInputError(
+                    "SimpleAgent received a user Message with empty "
+                    "content; a user turn requires non-empty text."
+                )
+            return user_input, content
+        if not isinstance(user_input, str) or not user_input.strip():
+            raise InvalidAgentInputError(
+                "SimpleAgent received empty user input; a user turn "
+                "requires non-empty text."
+            )
+        return Message(role="user", content=user_input), user_input
+
+    def _normalize_step(
+        self, plan_result: object
+    ) -> Tuple[Thought, Tuple[Action, ...]]:
+        """Normalize a non-final plan step to (thought, actions).
+
+        The planner contract is batch-only: every tool-calling turn is a
+        ToolCallBatch (a single-action turn is a batch of one). Anything
+        else is a malformed plan and raises the typed error the retry path
+        routes on.
+        """
+        if isinstance(plan_result, ToolCallBatch):
+            actions = plan_result.actions
+            # Enforced at the dispatch boundary so the per-turn ceiling
+            # covers every ToolCallBatch producer, not just the planners
+            # this repo ships; the shipped multi-action planner also
+            # rejects an oversized turn at parse time with model-facing
+            # wording.
+            if len(actions) > self._max_actions_per_turn:
+                raise PlannerParseError(
+                    f"Turn issued {len(actions)} tool calls; the configured "
+                    f"ceiling is tool_dispatch.max_actions_per_turn="
+                    f"{self._max_actions_per_turn}. Issue at most "
+                    f"{self._max_actions_per_turn} calls in one turn.",
+                    raw_output=", ".join(a.tool_name for a in actions),
+                )
+            return plan_result.thought, actions
+        logger.error(
+            "Planner returned a value that is neither a FinalAnswer nor a "
+            "ToolCallBatch: %r",
+            plan_result,
+        )
+        raise PlannerParseError(
+            "Planner returned a malformed plan_result. The planner contract "
+            "requires a FinalAnswer or a ToolCallBatch (a single-action "
+            "turn is a batch of one).",
+            raw_output=repr(plan_result),
+        )
+
+    # ======================================================================
+    # Lifecycle hooks - the three interception points and their machinery
+    # ======================================================================
+
+    async def _run_pre_model_hook(
+        self,
+        *,
+        lifecycle_hooks: Optional[AbstractLifecycleHooks],
+        step: int,
+        history: List[Message],
+        current_request: Optional[str],
+    ) -> Tuple[Optional[str], Optional[FinalAnswer]]:
+        if lifecycle_hooks is None:
+            return current_request, None
+        context = PreModelHookContext(
+            step=step,
+            history=tuple(history),
+            current_request=current_request,
+        )
+        result = await self._invoke_lifecycle_hook(
+            lifecycle_hooks=lifecycle_hooks,
+            hook_point=LifecycleHookPoint.PRE_MODEL,
+            context=context,
+            step=step,
+            original_value=self._serialize_hook_audit_value(current_request),
+        )
+        if not result.proceed:
+            blocked = self._truncate_hook_text(
+                result.reason or "Blocked by lifecycle hook"
+            )
+            return current_request, FinalAnswer(text=blocked)
+        # override_request is honored only on a step that carries a real
+        # user request. current_request is None on continuation steps (the
+        # batch-only contract's continuation signal, which the planner needs
+        # verbatim to synthesize its wrap-up prompt), so a hook rewriting
+        # requests uniformly cannot clobber the mid-run sentinel.
+        if result.override_request is not None and current_request:
+            return result.override_request, None
+        return current_request, None
+
+    async def _run_pre_tool_hook(
+        self,
+        *,
+        lifecycle_hooks: Optional[AbstractLifecycleHooks],
+        step: int,
+        action: Action,
+        batch_index: Optional[int] = None,
+    ) -> Tuple[Action, Optional[str]]:
+        if lifecycle_hooks is None:
+            return action, None
+        context = PreToolHookContext(
+            step=step,
+            tool_name=action.tool_name,
+            tool_input=copy.deepcopy(action.tool_input),
+            call_id=action.call_id,
+        )
+        original_value = self._serialize_hook_audit_value(action.tool_input)
+        result = await self._invoke_lifecycle_hook(
+            lifecycle_hooks=lifecycle_hooks,
+            hook_point=LifecycleHookPoint.PRE_TOOL,
+            context=context,
+            step=step,
+            tool_name=action.tool_name,
+            call_id=action.call_id,
+            original_value=original_value,
+            batch_index=batch_index,
+        )
+        if not result.proceed:
+            reason = self._truncate_hook_text(
+                result.reason or "blocked by lifecycle hook"
+            )
+            return action, synthetic_tool_observation(action.tool_name, reason)
+        if result.override_tool_input is not None:
+            return Action(
+                tool_name=action.tool_name,
+                tool_input=copy.deepcopy(result.override_tool_input),
+                call_id=action.call_id,
+            ), None
+        return action, None
+
+    async def _apply_post_tool_hook(
+        self,
+        *,
+        lifecycle_hooks: Optional[AbstractLifecycleHooks],
+        step: int,
+        outcome: _CallOutcome,
+        batch_index: Optional[int] = None,
+    ) -> _CallOutcome:
+        if lifecycle_hooks is None:
+            return outcome
+        context = PostToolHookContext(
+            step=step,
+            tool_name=outcome.tool_name,
+            tool_input=copy.deepcopy(outcome.tool_input),
+            observation=outcome.observation,
+            succeeded=outcome.succeeded,
+            call_id=outcome.call_id,
+            dispatched=outcome.dispatched,
+        )
+        original_value = self._serialize_hook_audit_value(outcome.observation)
+        result = await self._invoke_lifecycle_hook(
+            lifecycle_hooks=lifecycle_hooks,
+            hook_point=LifecycleHookPoint.POST_TOOL,
+            context=context,
+            step=step,
+            tool_name=outcome.tool_name,
+            call_id=outcome.call_id,
+            original_value=original_value,
+            batch_index=batch_index,
+        )
+        if not result.proceed:
+            reason = self._truncate_hook_text(
+                result.reason or "blocked by lifecycle hook"
+            )
+            observation = synthetic_tool_observation(outcome.tool_name, reason)
+            return _CallOutcome(
+                tool_name=outcome.tool_name,
+                observation=observation,
+                succeeded=False,
+                tool_input=outcome.tool_input,
+                call_id=outcome.call_id,
+                dispatched=outcome.dispatched,
+                batch_index=outcome.batch_index,
+            )
+        if result.override_observation is not None:
+            return _CallOutcome(
+                tool_name=outcome.tool_name,
+                observation=result.override_observation,
+                succeeded=outcome.succeeded,
+                tool_input=outcome.tool_input,
+                call_id=outcome.call_id,
+                dispatched=outcome.dispatched,
+                batch_index=outcome.batch_index,
+            )
+        return outcome
+
+    async def _invoke_lifecycle_hook(
+        self,
+        *,
+        lifecycle_hooks: AbstractLifecycleHooks,
+        hook_point: LifecycleHookPoint,
+        context: PreModelHookContext | PreToolHookContext | PostToolHookContext,
+        step: int,
+        tool_name: str = "",
+        call_id: Optional[str] = None,
+        original_value: str = "",
+        batch_index: Optional[int] = None,
+    ) -> HookResult:
+        try:
+            result = await self._safe_lifecycle_hook(
+                lifecycle_hooks,
+                hook_point,
+                context,
+                step=step,
+                tool_name=tool_name,
+            )
+        except Exception as exc:
+            self._emit_lifecycle_hook_event(
+                step=step,
+                hook_point=hook_point,
+                result=HookResult.veto(str(exc)),
+                tool_name=tool_name,
+                call_id=call_id,
+                original_value=original_value,
+                batch_index=batch_index,
+            )
+            raise
+        modified_value = self._hook_modified_audit_value(hook_point, result)
+        self._emit_lifecycle_hook_event(
+            step=step,
+            hook_point=hook_point,
+            result=result,
+            tool_name=tool_name,
+            call_id=call_id,
+            original_value=original_value,
+            modified_value=modified_value,
+            batch_index=batch_index,
+        )
+        return result
+
+    async def _safe_lifecycle_hook(
+        self,
+        hooks: AbstractLifecycleHooks,
+        hook_point: LifecycleHookPoint,
+        context: PreModelHookContext | PreToolHookContext | PostToolHookContext,
+        *,
+        step: int,
+        tool_name: str = "",
+    ) -> HookResult:
+        try:
+            if hook_point is LifecycleHookPoint.PRE_MODEL:
+                assert isinstance(context, PreModelHookContext)
+                result = await hooks.pre_model(context)
+            elif hook_point is LifecycleHookPoint.PRE_TOOL:
+                assert isinstance(context, PreToolHookContext)
+                result = await hooks.pre_tool(context)
+            else:
+                assert isinstance(context, PostToolHookContext)
+                result = await hooks.post_tool(context)
+            if not isinstance(result, HookResult):
+                raise LifecycleHookError(
+                    f"Lifecycle hook returned {type(result).__name__} on "
+                    f"step {step} at {hook_point.value}; expected HookResult.",
+                    step=step,
+                    hook_point=hook_point.value,
+                )
+            self._validate_hook_result_fields(
+                result, step=step, hook_point=hook_point
+            )
+            return result
+        except FairlibError:
+            raise
+        except Exception as exc:
+            raise LifecycleHookError(
+                f"Lifecycle hook raised on step {step} at "
+                f"{hook_point.value}: {exc!r}.",
+                step=step,
+                hook_point=hook_point.value,
+            ) from exc
+
+    @staticmethod
+    def _validate_hook_result_fields(
+        result: HookResult, *, step: int, hook_point: LifecycleHookPoint
+    ) -> None:
+        if not isinstance(result.reason, str):
+            raise LifecycleHookError(
+                f"Lifecycle hook returned non-str reason "
+                f"({type(result.reason).__name__}) on step {step} at "
+                f"{hook_point.value}.",
+                step=step,
+                hook_point=hook_point.value,
+            )
+        if result.override_request is not None and not isinstance(
+            result.override_request, str
+        ):
+            raise LifecycleHookError(
+                f"Lifecycle hook returned non-str override_request on step "
+                f"{step} at {hook_point.value}.",
+                step=step,
+                hook_point=hook_point.value,
+            )
+        if result.override_observation is not None and not isinstance(
+            result.override_observation, str
+        ):
+            raise LifecycleHookError(
+                f"Lifecycle hook returned non-str override_observation on "
+                f"step {step} at {hook_point.value}.",
+                step=step,
+                hook_point=hook_point.value,
+            )
+
+    def _emit_lifecycle_hook_event(
+        self,
+        *,
+        step: int,
+        hook_point: LifecycleHookPoint,
+        result: HookResult,
+        tool_name: str = "",
+        call_id: Optional[str] = None,
+        original_value: str = "",
+        modified_value: str = "",
+        batch_index: Optional[int] = None,
+    ) -> None:
+        self.events.emit(
+            LifecycleHookEvent(
+                step=step,
+                hook_point=hook_point,
+                action=self._lifecycle_hook_action(hook_point, result),
+                reason=self._truncate_hook_text(result.reason),
+                tool_name=tool_name,
+                call_id=call_id,
+                batch_index=batch_index,
+                original_value=original_value,
+                modified_value=modified_value,
+            )
+        )
+
+    @staticmethod
+    def _lifecycle_hook_action(
+        hook_point: LifecycleHookPoint, result: HookResult
+    ) -> LifecycleHookAction:
+        if not result.proceed:
+            return LifecycleHookAction.VETO
+        if (
+            hook_point is LifecycleHookPoint.PRE_MODEL
+            and result.override_request is not None
+        ):
+            return LifecycleHookAction.MODIFY
+        if (
+            hook_point is LifecycleHookPoint.PRE_TOOL
+            and result.override_tool_input is not None
+        ):
+            return LifecycleHookAction.MODIFY
+        if (
+            hook_point is LifecycleHookPoint.POST_TOOL
+            and result.override_observation is not None
+        ):
+            return LifecycleHookAction.MODIFY
+        return LifecycleHookAction.PROCEED
+
+    @staticmethod
+    def _hook_modified_audit_value(
+        hook_point: LifecycleHookPoint, result: HookResult
+    ) -> str:
+        if (
+            hook_point is LifecycleHookPoint.PRE_MODEL
+            and result.override_request is not None
+        ):
+            return SimpleAgent._serialize_hook_audit_value(result.override_request)
+        if (
+            hook_point is LifecycleHookPoint.PRE_TOOL
+            and result.override_tool_input is not None
+        ):
+            return SimpleAgent._serialize_hook_audit_value(
+                result.override_tool_input
+            )
+        if (
+            hook_point is LifecycleHookPoint.POST_TOOL
+            and result.override_observation is not None
+        ):
+            return SimpleAgent._serialize_hook_audit_value(
+                result.override_observation
+            )
+        return ""
+
+    @staticmethod
+    def _serialize_hook_audit_value(value: Any) -> str:
+        return serialize_hook_audit_value(value, max_len=_VERIFICATION_FEEDBACK_EVENT_MAX)
+
+    @staticmethod
+    def _truncate_hook_text(text: str) -> str:
+        return text[:_VERIFICATION_FEEDBACK_EVENT_MAX]
+
+    # ======================================================================
+    # Action verification - per-observation correctness checks
+    # ======================================================================
+
+    @staticmethod
+    def _coerce_action_verifier(
+        verifier: Optional[Union[AbstractActionVerifier, ActionVerifier]],
+    ) -> Optional[AbstractActionVerifier]:
+        if verifier is None:
+            return None
+        if isinstance(verifier, AbstractActionVerifier):
+            return verifier
+        return CallableActionVerifier(verifier)
+
+    async def _maybe_verify_observation(
+        self,
+        *,
+        action_verifier: Optional[AbstractActionVerifier],
+        step: int,
+        outcome: _CallOutcome,
+    ) -> Tuple[str, bool]:
+        """Return (observation, verification_failed).
+
+        verification_failed is True only when a verifier ran and rejected.
+
+        Events may emit for a call whose turn later aborts before memory
+        commit (e.g. batch dispatch failure after a prior outcome was
+        verified); subscribers should treat emission as per-call audit,
+        not as a guarantee that the turn was committed.
+        """
+        observation = outcome.observation
+        if action_verifier is None or not outcome.succeeded:
+            return observation, False
+
+        context = VerificationContext(
+            step=step,
+            tool_name=outcome.tool_name,
+            tool_input=copy.deepcopy(outcome.tool_input),
+            observation=observation,
+            succeeded=True,
+            call_id=outcome.call_id,
+        )
+        try:
+            result = await self._safe_action_verify(
+                action_verifier, context, step=step
+            )
+        except Exception as exc:
+            # Emit before raising so a trace can distinguish "verifier
+            # rejected" from "verifier raised and killed the run."
+            self.events.emit(
+                ActionVerificationEvent(
+                    step=step,
+                    tool_name=outcome.tool_name,
+                    passed=False,
+                    feedback=str(exc)[:_VERIFICATION_FEEDBACK_EVENT_MAX],
+                    call_id=outcome.call_id,
+                )
+            )
+            raise
+        feedback = result.feedback[:_VERIFICATION_FEEDBACK_EVENT_MAX]
+        self.events.emit(
+            ActionVerificationEvent(
+                step=step,
+                tool_name=outcome.tool_name,
+                passed=result.passed,
+                feedback=feedback,
+                call_id=outcome.call_id,
+            )
+        )
+        if not result.passed:
+            observation = (
+                f"{observation}\n\nVerification failed: {feedback}"
+            )
+            return observation, True
+        return observation, False
+
+    async def _safe_action_verify(
+        self,
+        verifier: AbstractActionVerifier,
+        context: VerificationContext,
+        *,
+        step: int,
+    ) -> VerificationResult:
+        """Invoke the action verifier and wrap consumer bugs.
+
+        A verifier that raises a FairlibError (e.g. a nested adapter
+        call that failed) propagates uncaught - the framework's typed-
+        error contract takes precedence. Any other exception, or a
+        return that is not a VerificationResult with str feedback, is
+        treated as a consumer bug and wrapped in ActionVerificationError.
+        """
+        try:
+            result = await verifier.averify(context)
+            if not isinstance(result, VerificationResult):
+                raise ActionVerificationError(
+                    f"Action verifier returned {type(result).__name__} on "
+                    f"step {step} for tool '{context.tool_name}'; "
+                    f"expected VerificationResult.",
+                    step=step,
+                    tool_name=context.tool_name,
+                )
+            if not isinstance(result.feedback, str):
+                raise ActionVerificationError(
+                    f"Action verifier returned non-str feedback "
+                    f"({type(result.feedback).__name__}) on step {step} "
+                    f"for tool '{context.tool_name}'.",
+                    step=step,
+                    tool_name=context.tool_name,
+                )
+            return result
+        except FairlibError:
+            raise
+        except Exception as exc:
+            raise ActionVerificationError(
+                f"Action verifier raised on step {step} for tool "
+                f"'{context.tool_name}': {exc!r}.",
+                step=step,
+                tool_name=context.tool_name,
+            ) from exc
+
+    # ======================================================================
+    # Final-answer validation and corrective retry
+    # ======================================================================
+
+    async def _safe_validate(
+        self, validator: Validator, response: str, *, attempt: int
+    ) -> Verdict:
+        """Invoke the validator and wrap non-FairlibError exceptions in
+        ValidatorError.
+
+        A validator that raises a FairlibError (e.g., a nested adapter
+        call that failed) propagates uncaught - the framework's typed-
+        error contract takes precedence over the validator's "I errored"
+        signal. Any other exception is treated as a consumer bug and
+        wrapped in ValidatorError, which aborts the retry loop.
+        """
+        try:
+            return await validator(response)
+        except FairlibError:
+            raise
+        except Exception as exc:
+            raise ValidatorError(
+                f"Validator raised on attempt {attempt}: {exc!r}.",
+                attempt=attempt,
+            ) from exc
+
+    async def _retry_via_direct_llm(
+        self, *, previous_response: str, feedback: str
+    ) -> str:
+        """Direct LLM rewrite of a rejected final answer.
+
+        Assembles a message list of [role system, *history, rejected
+        assistant turn, feedback user turn] and calls llm.ainvoke. The
+        planner is bypassed; tools do not re-run. The rejected response
+        is shown ephemerally - passed to this call but never committed
+        to memory. The framing tells the LLM that the reasoning and
+        tool observations earlier in history are correct and only the
+        wrap-up should change.
+        """
+        history = await self.memory.aget_history()
+        system_msg = Message(
+            role="system",
+            content=self.role_description,
+        )
+        rejected_turn = Message(
+            role="assistant",
+            content=previous_response,
+        )
+        feedback_msg = Message(
+            role="user",
+            content=(
+                f"Your previous response was rejected. Reason: {feedback}\n\n"
+                "Keep the work and reasoning above intact - they are correct. "
+                "Only the way you presented your answer to the user needs to "
+                "change. Address the user directly and apply the rejection "
+                "reason above."
+            ),
+        )
+        try:
+            response_msg = await self.llm.ainvoke(
+                [system_msg, *history, rejected_turn, feedback_msg]
+            )
+        except DegradedResponse as exc:
+            # Same contract as the planner path: every degraded LLM call
+            # is emitted as an event before the typed error propagates.
+            self._emit_degraded_response(exc)
+            raise
+        return response_msg.content
+
+    # ======================================================================
+    # Event emission helpers
+    # ======================================================================
+
+    def _emit_degraded_response(self, exc: DegradedResponse) -> None:
+        """Emit a DegradedResponseEvent for a degraded LLM call.
+
+        Observability only, not control flow: the caller re-raises the
+        exception right after. Emitting here (the agent owns the bus)
+        keeps adapters bus-free while ensuring no degradation is silent.
+        """
+        self.events.emit(
+            DegradedResponseEvent(
+                kind=exc.kind.value,
+                provider=exc.provider,
+                retryable=exc.retryable,
+                should_compress=exc.should_compress,
+                retry_after=exc.retry_after,
+                status_code=exc.status_code,
+                message=str(exc),
+            )
+        )
+
+    def _maybe_emit_response_repeat(
+        self,
+        *,
+        previous: str,
+        current: str,
+        attempt: int,
+        threshold: float,
+    ) -> None:
+        """Emit a ResponseRepeatEvent on the agent's bus when consecutive
+        validator-retry responses cross the similarity threshold.
+
+        Detection-only: the event fires; the framework does not abort. The
+        bus handles subscriber-exception isolation on its own.
+        """
+        similarity = difflib.SequenceMatcher(None, previous, current).ratio()
+        if similarity < threshold:
+            return
+
+        event = ResponseRepeatEvent(
+            previous=previous,
+            current=current,
+            similarity=similarity,
+            threshold=threshold,
+            attempt=attempt,
+        )
+        self.events.emit(event)

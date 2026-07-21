@@ -1,5 +1,5 @@
 import abc
-from typing import List, Optional, Union
+from typing import TYPE_CHECKING, List, Optional, Union
 from fairlib.core.message import (
     Message,
     OBSERVATION_MARKER_KEY,
@@ -7,6 +7,9 @@ from fairlib.core.message import (
     FinalAnswer,
     ToolCallBatch,
 )
+
+if TYPE_CHECKING:
+    from fairlib.core.interfaces.event_bus import AbstractEventBus
 
 
 class AbstractPlanner(abc.ABC):
@@ -72,6 +75,15 @@ class AbstractPlanner(abc.ABC):
             turn is a batch of one; there is no separate single-call shape.
         """
         ...
+
+    def bind_event_bus(self, bus: "AbstractEventBus") -> None:
+        """Optional hook to observe the planner on a shared event bus.
+
+        Concrete planners that emit events (e.g. parse-error events)
+        override this to capture the bus. The default is a no-op so a
+        planner without event support still satisfies the contract, and
+        the agent can bind unconditionally without a hasattr probe.
+        """
 
     @abc.abstractmethod
     def format_turn_for_memory(

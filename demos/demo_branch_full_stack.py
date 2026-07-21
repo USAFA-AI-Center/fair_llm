@@ -169,8 +169,7 @@ def _banner(title: str) -> None:
 
 def _check(label: str, ok: bool) -> None:
     print(f"  [{'PASS' if ok else 'FAIL'}] {label}")
-    if not ok:
-        raise AssertionError(label)
+    assert ok, label
 
 
 # ---------------------------------------------------------------------------

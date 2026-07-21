@@ -82,6 +82,11 @@ class _ScriptedPlanner:
     def __init__(self):
         self._call = 0
 
+    def bind_event_bus(self, bus):
+        # No-op, matching the AbstractPlanner default. The agent now binds
+        # the bus on every planner unconditionally (no hasattr probe).
+        pass
+
     async def aplan(self, history, current_request):
         self._call += 1
         # Each planner.aplan call produces a distinct response string. Under
