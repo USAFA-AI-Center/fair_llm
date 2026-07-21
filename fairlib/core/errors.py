@@ -511,8 +511,6 @@ class ToolInvocationError(FairlibError):
         """Turn a raw exception into a typed ToolInvocationError with policy fields."""
         import asyncio
 
-        from fairlib.core.errors import NetworkEgressDeniedError
-
         if isinstance(exc, cls):
             return exc
 
