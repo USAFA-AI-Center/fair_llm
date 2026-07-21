@@ -28,7 +28,7 @@ import asyncio
 import copy
 import difflib
 import logging
-from typing import List, NamedTuple, Optional, Tuple, Union
+from typing import Any, List, NamedTuple, Optional, Tuple, Union
 
 from fairlib.core.base_agent import BaseAgent
 from fairlib.core.errors import (
@@ -37,6 +37,7 @@ from fairlib.core.errors import (
     DegradedResponse,
     FairlibError,
     InvalidAgentInputError,
+    LifecycleHookError,
     MaxStepsExceeded,
     PlannerParseError,
     ToolInvocationError,
@@ -50,6 +51,9 @@ from fairlib.core.events import (
     AgentStepEvent,
     DegradedResponseEvent,
     GuardType,
+    LifecycleHookAction,
+    LifecycleHookEvent,
+    LifecycleHookPoint,
     LoopGuardTrippedEvent,
     PlannerParseErrorEvent,
     ResponseRepeatEvent,
@@ -65,6 +69,14 @@ from fairlib.core.interfaces.action_verifier import (
     CallableActionVerifier,
     VerificationContext,
     VerificationResult,
+)
+from fairlib.core.interfaces.lifecycle_hooks import (
+    AbstractLifecycleHooks,
+    HookResult,
+    PostToolHookContext,
+    PreModelHookContext,
+    PreToolHookContext,
+    serialize_hook_audit_value,
 )
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.executor import AbstractToolExecutor, ToolCallResult
@@ -91,6 +103,8 @@ class _CallOutcome(NamedTuple):
     succeeded: bool
     tool_input: object
     call_id: Optional[str] = None
+    dispatched: bool = True
+    batch_index: Optional[int] = None
 
 
 # Upper bound on the raw planner output carried on PlannerParseErrorEvent.
@@ -124,6 +138,7 @@ class SimpleAgent(BaseAgent):
         consecutive_error_threshold: int = 3,
         max_actions_per_turn: Optional[int] = None,
         action_verifier: Optional[Union[AbstractActionVerifier, ActionVerifier]] = None,
+        lifecycle_hooks: Optional[AbstractLifecycleHooks] = None,
     ):
         """
         Initializes the SimpleAgent.
@@ -173,8 +188,19 @@ class SimpleAgent(BaseAgent):
                 or an async callable(VerificationContext) ->
                 VerificationResult. Rejected checks append structured
                 feedback to the observation and emit
-                ActionVerificationEvent. None (the default) disables
+                ActionVerificationEvent. Runs after lifecycle post-tool
+                hooks on the final observation. Use the verifier for
+                deterministic post-dispatch checks on real tool output;
+                use lifecycle_hooks for policy intercept/modify/veto
+                before dispatch. None (the default) disables
                 verification unless overridden per call on arun().
+            lifecycle_hooks: Optional intercept/modify/veto hooks at
+                pre-model, pre-tool, and post-tool lifecycle points.
+                Distinct from the event bus (observability-only). Hooks
+                run before the action_verifier and may block or rewrite
+                planner input, tool input, or observations. None
+                (the default) disables hooks unless overridden per call
+                on arun().
         """
         self.llm = llm
         self.planner = planner
@@ -217,6 +243,7 @@ class SimpleAgent(BaseAgent):
             max_actions_per_turn = settings.tool_dispatch.max_actions_per_turn
         self._max_actions_per_turn = max(1, int(max_actions_per_turn))
         self._action_verifier = self._coerce_action_verifier(action_verifier)
+        self._lifecycle_hooks = lifecycle_hooks
         self._checkpoints = []
 
     def _normalize_user_input(
@@ -286,6 +313,7 @@ class SimpleAgent(BaseAgent):
         *,
         validator: Optional[Validator] = None,
         action_verifier: Optional[Union[AbstractActionVerifier, ActionVerifier]] = None,
+        lifecycle_hooks: Optional[AbstractLifecycleHooks] = None,
         max_retries: int = 2,
         similarity_threshold: float = 0.95,
     ) -> str:
@@ -327,6 +355,9 @@ class SimpleAgent(BaseAgent):
                 verifier. To skip verification for one call when a
                 ctor verifier is set, pass an always-approve callable
                 (e.g. lambda ctx: VerificationResult.approve()).
+            lifecycle_hooks: Optional lifecycle interceptors for this call.
+                Same type as the constructor argument. When None (the
+                default), falls back to hooks configured on the constructor.
             max_retries: When validator is set, how many corrective
                 retries to attempt after the first rejection.
                 max_retries=0 means a single attempt with no retry on
@@ -374,6 +405,10 @@ class SimpleAgent(BaseAgent):
                 verifier that raises a FairlibError subtype propagates
                 unwrapped (same carve-out as ValidatorError /
                 _safe_validate). Aborts the run without further steps.
+            LifecycleHookError: when the consumer-supplied lifecycle hook
+                itself raises a non-FairlibError exception, or returns a
+                malformed HookResult. A hook that raises a FairlibError
+                subtype propagates unwrapped.
 
         Returns:
             The agent's final answer as a string. Never returns a
@@ -387,6 +422,9 @@ class SimpleAgent(BaseAgent):
         active_verifier = self._coerce_action_verifier(action_verifier)
         if active_verifier is None:
             active_verifier = self._action_verifier
+        active_hooks = lifecycle_hooks
+        if active_hooks is None:
+            active_hooks = self._lifecycle_hooks
 
         # Fast path: no validator, byte-identical to v0.3.2 arun().
         if validator is None:
@@ -395,6 +433,7 @@ class SimpleAgent(BaseAgent):
                 initial_request=current_request,
                 commit_final_answer=True,
                 action_verifier=active_verifier,
+                lifecycle_hooks=active_hooks,
             )
             return response
 
@@ -416,6 +455,7 @@ class SimpleAgent(BaseAgent):
             initial_request=current_request,
             commit_final_answer=False,
             action_verifier=active_verifier,
+            lifecycle_hooks=active_hooks,
         )
 
         verdict = await self._safe_validate(validator, response, attempt=1)
@@ -476,6 +516,330 @@ class SimpleAgent(BaseAgent):
         if isinstance(verifier, AbstractActionVerifier):
             return verifier
         return CallableActionVerifier(verifier)
+
+    @staticmethod
+    def _truncate_hook_text(text: str) -> str:
+        return text[:_VERIFICATION_FEEDBACK_EVENT_MAX]
+
+    @staticmethod
+    def _serialize_hook_audit_value(value: Any) -> str:
+        return serialize_hook_audit_value(value, max_len=_VERIFICATION_FEEDBACK_EVENT_MAX)
+
+    @staticmethod
+    def _lifecycle_hook_action(
+        hook_point: LifecycleHookPoint, result: HookResult
+    ) -> LifecycleHookAction:
+        if not result.proceed:
+            return LifecycleHookAction.VETO
+        if (
+            hook_point is LifecycleHookPoint.PRE_MODEL
+            and result.override_request is not None
+        ):
+            return LifecycleHookAction.MODIFY
+        if (
+            hook_point is LifecycleHookPoint.PRE_TOOL
+            and result.override_tool_input is not None
+        ):
+            return LifecycleHookAction.MODIFY
+        if (
+            hook_point is LifecycleHookPoint.POST_TOOL
+            and result.override_observation is not None
+        ):
+            return LifecycleHookAction.MODIFY
+        return LifecycleHookAction.PROCEED
+
+    @staticmethod
+    def _hook_modified_audit_value(
+        hook_point: LifecycleHookPoint, result: HookResult
+    ) -> str:
+        if (
+            hook_point is LifecycleHookPoint.PRE_MODEL
+            and result.override_request is not None
+        ):
+            return SimpleAgent._serialize_hook_audit_value(result.override_request)
+        if (
+            hook_point is LifecycleHookPoint.PRE_TOOL
+            and result.override_tool_input is not None
+        ):
+            return SimpleAgent._serialize_hook_audit_value(
+                result.override_tool_input
+            )
+        if (
+            hook_point is LifecycleHookPoint.POST_TOOL
+            and result.override_observation is not None
+        ):
+            return SimpleAgent._serialize_hook_audit_value(
+                result.override_observation
+            )
+        return ""
+
+    def _emit_lifecycle_hook_event(
+        self,
+        *,
+        step: int,
+        hook_point: LifecycleHookPoint,
+        result: HookResult,
+        tool_name: str = "",
+        call_id: Optional[str] = None,
+        original_value: str = "",
+        modified_value: str = "",
+        batch_index: Optional[int] = None,
+    ) -> None:
+        self.events.emit(
+            LifecycleHookEvent(
+                step=step,
+                hook_point=hook_point,
+                action=self._lifecycle_hook_action(hook_point, result),
+                reason=self._truncate_hook_text(result.reason),
+                tool_name=tool_name,
+                call_id=call_id,
+                batch_index=batch_index,
+                original_value=original_value,
+                modified_value=modified_value,
+            )
+        )
+
+    async def _safe_lifecycle_hook(
+        self,
+        hooks: AbstractLifecycleHooks,
+        hook_point: LifecycleHookPoint,
+        context: PreModelHookContext | PreToolHookContext | PostToolHookContext,
+        *,
+        step: int,
+        tool_name: str = "",
+    ) -> HookResult:
+        try:
+            if hook_point is LifecycleHookPoint.PRE_MODEL:
+                assert isinstance(context, PreModelHookContext)
+                result = await hooks.pre_model(context)
+            elif hook_point is LifecycleHookPoint.PRE_TOOL:
+                assert isinstance(context, PreToolHookContext)
+                result = await hooks.pre_tool(context)
+            else:
+                assert isinstance(context, PostToolHookContext)
+                result = await hooks.post_tool(context)
+            if not isinstance(result, HookResult):
+                raise LifecycleHookError(
+                    f"Lifecycle hook returned {type(result).__name__} on "
+                    f"step {step} at {hook_point.value}; expected HookResult.",
+                    step=step,
+                    hook_point=hook_point.value,
+                )
+            self._validate_hook_result_fields(
+                result, step=step, hook_point=hook_point
+            )
+            return result
+        except FairlibError:
+            raise
+        except Exception as exc:
+            raise LifecycleHookError(
+                f"Lifecycle hook raised on step {step} at "
+                f"{hook_point.value}: {exc!r}.",
+                step=step,
+                hook_point=hook_point.value,
+            ) from exc
+
+    @staticmethod
+    def _validate_hook_result_fields(
+        result: HookResult, *, step: int, hook_point: LifecycleHookPoint
+    ) -> None:
+        if not isinstance(result.reason, str):
+            raise LifecycleHookError(
+                f"Lifecycle hook returned non-str reason "
+                f"({type(result.reason).__name__}) on step {step} at "
+                f"{hook_point.value}.",
+                step=step,
+                hook_point=hook_point.value,
+            )
+        if result.override_request is not None and not isinstance(
+            result.override_request, str
+        ):
+            raise LifecycleHookError(
+                f"Lifecycle hook returned non-str override_request on step "
+                f"{step} at {hook_point.value}.",
+                step=step,
+                hook_point=hook_point.value,
+            )
+        if result.override_observation is not None and not isinstance(
+            result.override_observation, str
+        ):
+            raise LifecycleHookError(
+                f"Lifecycle hook returned non-str override_observation on "
+                f"step {step} at {hook_point.value}.",
+                step=step,
+                hook_point=hook_point.value,
+            )
+
+    async def _invoke_lifecycle_hook(
+        self,
+        *,
+        lifecycle_hooks: AbstractLifecycleHooks,
+        hook_point: LifecycleHookPoint,
+        context: PreModelHookContext | PreToolHookContext | PostToolHookContext,
+        step: int,
+        tool_name: str = "",
+        call_id: Optional[str] = None,
+        original_value: str = "",
+        batch_index: Optional[int] = None,
+    ) -> HookResult:
+        try:
+            result = await self._safe_lifecycle_hook(
+                lifecycle_hooks,
+                hook_point,
+                context,
+                step=step,
+                tool_name=tool_name,
+            )
+        except Exception as exc:
+            self._emit_lifecycle_hook_event(
+                step=step,
+                hook_point=hook_point,
+                result=HookResult.veto(str(exc)),
+                tool_name=tool_name,
+                call_id=call_id,
+                original_value=original_value,
+                batch_index=batch_index,
+            )
+            raise
+        modified_value = self._hook_modified_audit_value(hook_point, result)
+        self._emit_lifecycle_hook_event(
+            step=step,
+            hook_point=hook_point,
+            result=result,
+            tool_name=tool_name,
+            call_id=call_id,
+            original_value=original_value,
+            modified_value=modified_value,
+            batch_index=batch_index,
+        )
+        return result
+
+    async def _run_pre_model_hook(
+        self,
+        *,
+        lifecycle_hooks: Optional[AbstractLifecycleHooks],
+        step: int,
+        history: List[Message],
+        current_request: str,
+    ) -> Tuple[str, Optional[FinalAnswer]]:
+        if lifecycle_hooks is None:
+            return current_request, None
+        context = PreModelHookContext(
+            step=step,
+            history=tuple(history),
+            current_request=current_request,
+        )
+        result = await self._invoke_lifecycle_hook(
+            lifecycle_hooks=lifecycle_hooks,
+            hook_point=LifecycleHookPoint.PRE_MODEL,
+            context=context,
+            step=step,
+            original_value=self._serialize_hook_audit_value(current_request),
+        )
+        if not result.proceed:
+            blocked = self._truncate_hook_text(
+                result.reason or "Blocked by lifecycle hook"
+            )
+            return current_request, FinalAnswer(text=blocked)
+        if result.override_request is not None and current_request:
+            return result.override_request, None
+        return current_request, None
+
+    async def _run_pre_tool_hook(
+        self,
+        *,
+        lifecycle_hooks: Optional[AbstractLifecycleHooks],
+        step: int,
+        action: Action,
+        batch_index: Optional[int] = None,
+    ) -> Tuple[Action, Optional[str]]:
+        if lifecycle_hooks is None:
+            return action, None
+        context = PreToolHookContext(
+            step=step,
+            tool_name=action.tool_name,
+            tool_input=copy.deepcopy(action.tool_input),
+            call_id=action.call_id,
+        )
+        original_value = self._serialize_hook_audit_value(action.tool_input)
+        result = await self._invoke_lifecycle_hook(
+            lifecycle_hooks=lifecycle_hooks,
+            hook_point=LifecycleHookPoint.PRE_TOOL,
+            context=context,
+            step=step,
+            tool_name=action.tool_name,
+            call_id=action.call_id,
+            original_value=original_value,
+            batch_index=batch_index,
+        )
+        if not result.proceed:
+            reason = self._truncate_hook_text(
+                result.reason or "blocked by lifecycle hook"
+            )
+            return action, synthetic_tool_observation(action.tool_name, reason)
+        if result.override_tool_input is not None:
+            return Action(
+                tool_name=action.tool_name,
+                tool_input=copy.deepcopy(result.override_tool_input),
+                call_id=action.call_id,
+            ), None
+        return action, None
+
+    async def _apply_post_tool_hook(
+        self,
+        *,
+        lifecycle_hooks: Optional[AbstractLifecycleHooks],
+        step: int,
+        outcome: _CallOutcome,
+        batch_index: Optional[int] = None,
+    ) -> _CallOutcome:
+        if lifecycle_hooks is None:
+            return outcome
+        context = PostToolHookContext(
+            step=step,
+            tool_name=outcome.tool_name,
+            tool_input=copy.deepcopy(outcome.tool_input),
+            observation=outcome.observation,
+            succeeded=outcome.succeeded,
+            call_id=outcome.call_id,
+            dispatched=outcome.dispatched,
+        )
+        original_value = self._serialize_hook_audit_value(outcome.observation)
+        result = await self._invoke_lifecycle_hook(
+            lifecycle_hooks=lifecycle_hooks,
+            hook_point=LifecycleHookPoint.POST_TOOL,
+            context=context,
+            step=step,
+            tool_name=outcome.tool_name,
+            call_id=outcome.call_id,
+            original_value=original_value,
+            batch_index=batch_index,
+        )
+        if not result.proceed:
+            reason = self._truncate_hook_text(
+                result.reason or "blocked by lifecycle hook"
+            )
+            observation = synthetic_tool_observation(outcome.tool_name, reason)
+            return _CallOutcome(
+                tool_name=outcome.tool_name,
+                observation=observation,
+                succeeded=False,
+                tool_input=outcome.tool_input,
+                call_id=outcome.call_id,
+                dispatched=outcome.dispatched,
+                batch_index=outcome.batch_index,
+            )
+        if result.override_observation is not None:
+            return _CallOutcome(
+                tool_name=outcome.tool_name,
+                observation=result.override_observation,
+                succeeded=outcome.succeeded,
+                tool_input=outcome.tool_input,
+                call_id=outcome.call_id,
+                dispatched=outcome.dispatched,
+                batch_index=outcome.batch_index,
+            )
+        return outcome
 
     async def _safe_action_verify(
         self,
@@ -701,6 +1065,7 @@ class SimpleAgent(BaseAgent):
         initial_request: str,
         commit_final_answer: bool,
         action_verifier: Optional[AbstractActionVerifier] = None,
+        lifecycle_hooks: Optional[AbstractLifecycleHooks] = None,
     ) -> Tuple[str, Optional[Message]]:
         """Core ReAct loop. Used by both arun() entry paths internally.
 
@@ -752,6 +1117,35 @@ class SimpleAgent(BaseAgent):
                     history_length=len(history),
                 )
             )
+
+            current_request, blocked_answer = await self._run_pre_model_hook(
+                lifecycle_hooks=lifecycle_hooks,
+                step=step,
+                history=history,
+                current_request=current_request,
+            )
+            if blocked_answer is not None:
+                final_answer_text = blocked_answer.text
+                logger.info(f"Thought: {final_answer_text}")
+                logger.info("Action: Final Answer (lifecycle hook veto)")
+                if _tool_attempts > 0 and _tool_successes == 0:
+                    self.events.emit(
+                        UnverifiedCompletionEvent(
+                            tool_attempts=_tool_attempts,
+                            tool_failures=_tool_attempts,
+                            step=step,
+                            output=final_answer_text,
+                        )
+                    )
+                final_msg = self.planner.format_turn_for_memory(blocked_answer)
+                if commit_final_answer:
+                    turn_messages.append(final_msg)
+                    for msg in turn_messages:
+                        self.memory.add_message(msg)
+                    return final_answer_text, None
+                for msg in turn_messages:
+                    self.memory.add_message(msg)
+                return final_answer_text, final_msg
 
             # Parse errors are recoverable once via re-prompt; adapter
             # errors are not, and propagate immediately. After two
@@ -930,77 +1324,96 @@ class SimpleAgent(BaseAgent):
 
             outcomes: List[_CallOutcome] = []
             if len(actions) == 1:
-                action = actions[0]
-                # Hand the event a deep copy of the input. frozen=True blocks
-                # rebinding the event's field but not in-place mutation of a
-                # mutable input; without the copy a ToolCallPreEvent
-                # subscriber could mutate the dict the very next line
-                # dispatches to the tool.
-                self.events.emit(
-                    ToolCallPreEvent(
-                        step=step,
-                        tool_name=action.tool_name,
-                        tool_input=copy.deepcopy(action.tool_input),
-                    )
+                action, veto_observation = await self._run_pre_tool_hook(
+                    lifecycle_hooks=lifecycle_hooks,
+                    step=step,
+                    action=actions[0],
+                    batch_index=0,
                 )
-                _tool_error: Optional[ToolInvocationError] = None
-                observation_output: Optional[str] = None
-                try:
-                    observation_output = await self.tool_executor.aexecute(
-                        action.tool_name, action.tool_input
+                if veto_observation is not None:
+                    outcomes.append(
+                        _CallOutcome(
+                            tool_name=action.tool_name,
+                            observation=veto_observation,
+                            succeeded=False,
+                            tool_input=action.tool_input,
+                            call_id=action.call_id,
+                            dispatched=False,
+                            batch_index=0,
+                        )
                     )
-                except asyncio.CancelledError:
-                    # BaseException sibling; re-raise so task cancel is never swallowed.
-                    raise
-                except ToolInvocationError as exc:
-                    # Executor already typed the failure. render_observation
-                    # is the single owner of the failure format (schema hint
-                    # included for a validation rejection), so the stored
-                    # text matches what any batch path produces for the same
-                    # error.
-                    observation_output = exc.render_observation()
-                    _tool_error = exc
-                except Exception as exc:
-                    # Executor raised an untyped error. Wrap it so the
-                    # tool-failure channel is uniform regardless of which
-                    # executor implementation is plugged in.
-                    wrapped = ToolInvocationError.wrap(action.tool_name, exc)
-                    observation_output = wrapped.render_observation()
-                    _tool_error = wrapped
+                else:
+                    # Hand the event a deep copy of the input. frozen=True blocks
+                    # rebinding the event's field but not in-place mutation of a
+                    # mutable input; without the copy a ToolCallPreEvent
+                    # subscriber could mutate the dict the very next line
+                    # dispatches to the tool.
+                    self.events.emit(
+                        ToolCallPreEvent(
+                            step=step,
+                            tool_name=action.tool_name,
+                            tool_input=copy.deepcopy(action.tool_input),
+                        )
+                    )
+                    _tool_error: Optional[ToolInvocationError] = None
+                    observation_output: Optional[str] = None
+                    try:
+                        observation_output = await self.tool_executor.aexecute(
+                            action.tool_name, action.tool_input
+                        )
+                    except asyncio.CancelledError:
+                        # BaseException sibling; re-raise so task cancel is never swallowed.
+                        raise
+                    except ToolInvocationError as exc:
+                        # Executor already typed the failure. render_observation
+                        # is the single owner of the failure format (schema hint
+                        # included for a validation rejection), so the stored
+                        # text matches what any batch path produces for the same
+                        # error.
+                        observation_output = exc.render_observation()
+                        _tool_error = exc
+                    except Exception as exc:
+                        # Executor raised an untyped error. Wrap it so the
+                        # tool-failure channel is uniform regardless of which
+                        # executor implementation is plugged in.
+                        wrapped = ToolInvocationError.wrap(action.tool_name, exc)
+                        observation_output = wrapped.render_observation()
+                        _tool_error = wrapped
 
-                if observation_output is None:
-                    _tool_error = _tool_error or ToolInvocationError(
-                        synthetic_tool_observation(
-                            action.tool_name,
-                            "dispatch ended without a tool result",
-                        ),
-                        tool_name=action.tool_name,
-                    )
-                    observation_output = _tool_error.render_observation()
+                    if observation_output is None:
+                        _tool_error = _tool_error or ToolInvocationError(
+                            synthetic_tool_observation(
+                                action.tool_name,
+                                "dispatch ended without a tool result",
+                            ),
+                            tool_name=action.tool_name,
+                        )
+                        observation_output = _tool_error.render_observation()
 
-                observation_str = observation_output
-                self.events.emit(
-                    ToolCallPostEvent(
-                        step=step,
-                        tool_name=action.tool_name,
-                        # Deep copy for the same reason as the pre event: a
-                        # subscriber must not be able to reach back into the
-                        # live action input through the event payload.
-                        tool_input=copy.deepcopy(action.tool_input),
-                        succeeded=_tool_error is None,
-                        observation=observation_str,
-                        error=_tool_error,
+                    observation_str = observation_output
+                    self.events.emit(
+                        ToolCallPostEvent(
+                            step=step,
+                            tool_name=action.tool_name,
+                            # Deep copy for the same reason as the pre event: a
+                            # subscriber must not be able to reach back into the
+                            # live action input through the event payload.
+                            tool_input=copy.deepcopy(action.tool_input),
+                            succeeded=_tool_error is None,
+                            observation=observation_str,
+                            error=_tool_error,
+                        )
                     )
-                )
-                outcomes.append(
-                    _CallOutcome(
-                        tool_name=action.tool_name,
-                        observation=observation_str,
-                        succeeded=_tool_error is None,
-                        tool_input=action.tool_input,
-                        call_id=action.call_id,
+                    outcomes.append(
+                        _CallOutcome(
+                            tool_name=action.tool_name,
+                            observation=observation_str,
+                            succeeded=_tool_error is None,
+                            tool_input=action.tool_input,
+                            call_id=action.call_id,
+                            batch_index=0,
+                        )
                     )
-                )
             else:
                 # Side-effect-aware batch dispatch. The executor schedules
                 # read-only calls in parallel and mutating/external ones as
@@ -1018,13 +1431,30 @@ class SimpleAgent(BaseAgent):
                 # fires before dispatch, post carries the same result text
                 # the memory commit wraps (the planner then prepends its
                 # Observation: marker and any tool tag).
-                if not self._executor_owns_tool_events:
-                    for idx, act in enumerate(actions):
-                        # Deep copy per event, matching the single prong and
-                        # the executor's own emission: a subscriber that
-                        # mutates the pre payload in place must not corrupt
-                        # the paired post event's audit record, nor reach the
-                        # live input the dispatch below uses.
+                veto_by_index: dict[int, str] = {}
+                resolved_actions: List[Action] = []
+                for idx, act in enumerate(actions):
+                    resolved_action, veto_observation = await self._run_pre_tool_hook(
+                        lifecycle_hooks=lifecycle_hooks,
+                        step=step,
+                        action=act,
+                        batch_index=idx,
+                    )
+                    resolved_actions.append(resolved_action)
+                    if veto_observation is not None:
+                        veto_by_index[len(resolved_actions) - 1] = veto_observation
+
+                dispatch_indices = [
+                    idx
+                    for idx in range(len(resolved_actions))
+                    if idx not in veto_by_index
+                ]
+                dispatch_actions = [
+                    resolved_actions[idx] for idx in dispatch_indices
+                ]
+
+                for idx, act in enumerate(resolved_actions):
+                    if idx not in veto_by_index and not self._executor_owns_tool_events:
                         self.events.emit(
                             ToolCallPreEvent(
                                 step=idx,
@@ -1032,16 +1462,24 @@ class SimpleAgent(BaseAgent):
                                 tool_input=copy.deepcopy(act.tool_input),
                             )
                         )
+
                 dispatch_failure: Optional[Exception] = None
                 results: List[ToolCallResult] = []
-                try:
-                    results = await self.tool_executor.aexecute_batch(actions)
-                except Exception as exc:
-                    # The batch contract says a call's failure becomes a
-                    # failed result, never an exception - so anything raised
-                    # here is a broken executor, not a failed tool.
-                    dispatch_failure = exc
-                if dispatch_failure is None and len(results) != len(actions):
+                if dispatch_actions:
+                    batch_kwargs: dict[str, object] = {}
+                    if veto_by_index:
+                        batch_kwargs["batch_step_indices"] = dispatch_indices
+                        batch_kwargs["original_batch_size"] = len(resolved_actions)
+                    try:
+                        results = await self.tool_executor.aexecute_batch(
+                            dispatch_actions,
+                            **batch_kwargs,
+                        )
+                    except Exception as exc:
+                        dispatch_failure = exc
+                if dispatch_failure is None and dispatch_actions and len(
+                    results
+                ) != len(dispatch_actions):
                     # The 1:1 alignment is the batch contract every consumer
                     # below relies on: balanced call/observation pairing in
                     # history, event pairing, and guard tallies. A short or
@@ -1049,7 +1487,7 @@ class SimpleAgent(BaseAgent):
                     # rather than silently committing an unbalanced turn.
                     dispatch_failure = ConfigurationError(
                         f"Tool executor returned {len(results)} results for "
-                        f"{len(actions)} actions; aexecute_batch must return "
+                        f"{len(dispatch_actions)} actions; aexecute_batch must return "
                         "exactly one result per action, in order."
                     )
                 if dispatch_failure is not None:
@@ -1062,7 +1500,9 @@ class SimpleAgent(BaseAgent):
                             "Batch dispatch failed before results were "
                             f"returned: {dispatch_failure}"
                         )
-                        for idx, act in enumerate(actions):
+                        for idx, act in enumerate(resolved_actions):
+                            if idx in veto_by_index:
+                                continue
                             self.events.emit(
                                 ToolCallPostEvent(
                                     step=idx,
@@ -1079,7 +1519,24 @@ class SimpleAgent(BaseAgent):
                         "Tool executor raised an untyped error during batch "
                         f"dispatch: {dispatch_failure}"
                     ) from dispatch_failure
-                for idx, result in enumerate(results):
+                dispatch_result_by_index: dict[int, ToolCallResult] = {}
+                for dispatch_idx, result_idx in enumerate(dispatch_indices):
+                    dispatch_result_by_index[result_idx] = results[dispatch_idx]
+                for idx, act in enumerate(resolved_actions):
+                    if idx in veto_by_index:
+                        outcomes.append(
+                            _CallOutcome(
+                                tool_name=act.tool_name,
+                                observation=veto_by_index[idx],
+                                succeeded=False,
+                                tool_input=act.tool_input,
+                                call_id=act.call_id,
+                                dispatched=False,
+                                batch_index=idx,
+                            )
+                        )
+                        continue
+                    result = dispatch_result_by_index[idx]
                     if result.observation is None:
                         error = result.error or ToolInvocationError(
                             synthetic_tool_observation(
@@ -1100,7 +1557,7 @@ class SimpleAgent(BaseAgent):
                                 step=idx,
                                 tool_name=result.tool_name,
                                 tool_input=copy.deepcopy(
-                                    actions[idx].tool_input
+                                    act.tool_input
                                 ),
                                 succeeded=succeeded,
                                 observation=observation_str,
@@ -1117,8 +1574,9 @@ class SimpleAgent(BaseAgent):
                             # success. call_id carries the provider id through
                             # even that synthetic path.
                             succeeded=succeeded,
-                            tool_input=actions[idx].tool_input,
+                            tool_input=act.tool_input,
                             call_id=result.call_id,
+                            batch_index=idx,
                         )
                     )
 
@@ -1129,7 +1587,15 @@ class SimpleAgent(BaseAgent):
             # verification_failed tracks post-dispatch rejects so loop guards
             # and unverified-completion tallies treat them like tool failures.
             verification_failed_flags: List[bool] = []
+            adjusted_outcomes: List[_CallOutcome] = []
             for outcome in outcomes:
+                outcome = await self._apply_post_tool_hook(
+                    lifecycle_hooks=lifecycle_hooks,
+                    step=step,
+                    outcome=outcome,
+                    batch_index=outcome.batch_index,
+                )
+                adjusted_outcomes.append(outcome)
                 observation, verification_failed = await self._maybe_verify_observation(
                     action_verifier=action_verifier,
                     step=step,
@@ -1151,10 +1617,10 @@ class SimpleAgent(BaseAgent):
             # Tally each call for the unverified-completion check. A tool
             # dispatch that succeeded but failed verification does not count
             # as a verified success.
-            _tool_attempts += len(outcomes)
+            _tool_attempts += len(adjusted_outcomes)
             _tool_successes += sum(
                 1
-                for o, vf in zip(outcomes, verification_failed_flags)
+                for o, vf in zip(adjusted_outcomes, verification_failed_flags)
                 if o.succeeded and not vf
             )
 
@@ -1166,7 +1632,7 @@ class SimpleAgent(BaseAgent):
             # call. Edge-triggered; one fire per crossing.
             turn_failed = any(
                 (not o.succeeded) or vf
-                for o, vf in zip(outcomes, verification_failed_flags)
+                for o, vf in zip(adjusted_outcomes, verification_failed_flags)
             )
             if not turn_failed:
                 _consecutive_tool_errors = 0

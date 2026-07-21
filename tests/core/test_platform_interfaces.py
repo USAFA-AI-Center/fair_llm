@@ -229,3 +229,18 @@ def test_stub_action_verifier_satisfies_platform_contract():
 
     verifier = _StubVerifier()
     assert isinstance(verifier, AbstractActionVerifier)
+
+
+def test_stub_lifecycle_hooks_satisfies_platform_contract():
+    from fairlib.core.interfaces.lifecycle_hooks import (
+        AbstractLifecycleHooks,
+        HookResult,
+        PreToolHookContext,
+    )
+
+    class _StubHooks(AbstractLifecycleHooks):
+        async def pre_tool(self, context: PreToolHookContext) -> HookResult:
+            return HookResult.proceed_default()
+
+    hooks = _StubHooks()
+    assert isinstance(hooks, AbstractLifecycleHooks)

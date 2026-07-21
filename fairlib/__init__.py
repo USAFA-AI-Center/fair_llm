@@ -57,6 +57,7 @@ from fairlib.core.errors import (
     ValidatorRejectedError,
     ValidatorError,
     ActionVerificationError,
+    LifecycleHookError,
     EventBusError,
     ConfigurationError,
     DocumentProcessingError,
@@ -71,6 +72,9 @@ from fairlib.core.events import (
     DegradedResponseEvent,
     FairlibEvent,
     GuardType,
+    LifecycleHookAction,
+    LifecycleHookEvent,
+    LifecycleHookPoint,
     LoopGuardTrippedEvent,
     MemorySummarizedEvent,
     PlannerParseErrorEvent,
@@ -98,6 +102,14 @@ _LAZY_LOAD_MAP = {
     "VerificationContext": "fairlib.core.interfaces.action_verifier",
     "VerificationResult": "fairlib.core.interfaces.action_verifier",
     "CallableActionVerifier": "fairlib.core.interfaces.action_verifier",
+
+    # Lifecycle hooks
+    "AbstractLifecycleHooks": "fairlib.core.interfaces.lifecycle_hooks",
+    "CallableLifecycleHooks": "fairlib.core.interfaces.lifecycle_hooks",
+    "HookResult": "fairlib.core.interfaces.lifecycle_hooks",
+    "PreModelHookContext": "fairlib.core.interfaces.lifecycle_hooks",
+    "PreToolHookContext": "fairlib.core.interfaces.lifecycle_hooks",
+    "PostToolHookContext": "fairlib.core.interfaces.lifecycle_hooks",
 
     # Core Data Types (less common or more specialized)
     "FinalGrade": "fairlib.core.types",
@@ -256,6 +268,7 @@ __all__ = [
     "ValidatorRejectedError",
     "ValidatorError",
     "ActionVerificationError",
+    "LifecycleHookError",
     "EventBusError",
     "ConfigurationError",
     "DocumentProcessingError",
@@ -267,6 +280,9 @@ __all__ = [
     "AgentStepEvent",
     "FairlibEvent",
     "GuardType",
+    "LifecycleHookAction",
+    "LifecycleHookEvent",
+    "LifecycleHookPoint",
     "LoopGuardTrippedEvent",
     "MemorySummarizedEvent",
     "DegradedResponseEvent",
@@ -285,6 +301,12 @@ __all__ = [
     "VerificationContext",
     "VerificationResult",
     "CallableActionVerifier",
+    "AbstractLifecycleHooks",
+    "CallableLifecycleHooks",
+    "HookResult",
+    "PreModelHookContext",
+    "PreToolHookContext",
+    "PostToolHookContext",
     "AbstractEventBus",
     "AgentEventBus",
     "SubscriptionHandle",
@@ -473,6 +495,14 @@ if TYPE_CHECKING:
         CallableActionVerifier,
         VerificationContext,
         VerificationResult,
+    )
+    from fairlib.core.interfaces.lifecycle_hooks import (
+        AbstractLifecycleHooks,
+        CallableLifecycleHooks,
+        HookResult,
+        PostToolHookContext,
+        PreModelHookContext,
+        PreToolHookContext,
     )
     from fairlib.core.interfaces.response_pool import (
         AbstractResponsePool,
