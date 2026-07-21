@@ -232,7 +232,10 @@ class SimpleAgent(BaseAgent):
         )
         self.llm.bind_event_bus(self.events)
         if hasattr(self.planner, "bind_event_bus"):
+            # TODO:: should this be a method of the abstract planner class? 
             self.planner.bind_event_bus(self.events)
+
+        # TODO:: are these two varaibles now OBE? it seems witht he verifier etc. these are not needed
         self.repeat_signature_threshold = repeat_signature_threshold
         self.consecutive_error_threshold = consecutive_error_threshold
         if max_actions_per_turn is None:
@@ -243,6 +246,7 @@ class SimpleAgent(BaseAgent):
             from fairlib.core.config import settings
 
             max_actions_per_turn = settings.tool_dispatch.max_actions_per_turn
+
         self._max_actions_per_turn = max(1, int(max_actions_per_turn))
         self._action_verifier = self._coerce_action_verifier(action_verifier)
         self._lifecycle_hooks = lifecycle_hooks
@@ -429,6 +433,7 @@ class SimpleAgent(BaseAgent):
         if self.stateless:
             self.memory.clear()
 
+        # TODO:: do we need to run the active_verifier conditionals on each call to arun()?
         user_msg, current_request = self._normalize_user_input(user_input)
         active_verifier = self._coerce_action_verifier(action_verifier)
         if active_verifier is None:
@@ -438,6 +443,7 @@ class SimpleAgent(BaseAgent):
             active_hooks = self._lifecycle_hooks
 
         # Fast path: no validator, byte-identical to v0.3.2 arun().
+        # TODO:: can we simplify this validator call now? trigger on failures from events or from verifier code? seems the line between verifier and validator is now blurred. 
         if validator is None:
             response, _ = await self._arun_loop(
                 initial_turn_messages=[user_msg],
@@ -1110,6 +1116,7 @@ class SimpleAgent(BaseAgent):
 
         # Loop-guard state. Detection only - these never break the loop;
         # max_steps remains the hard ceiling. Thresholds <= 0 disable.
+        # TODO:: here again i see a simplification to be made with the event bus, and verifier code now
         _last_action_signature: Optional[Tuple[str, object]] = None
         _repeat_signature_count = 0
         _consecutive_tool_errors = 0
@@ -1118,6 +1125,7 @@ class SimpleAgent(BaseAgent):
         # Run-level tallies for the unverified-completion check: an agent that
         # tries tools, never succeeds, and then declares a final answer is
         # asserting a result no tool produced.
+        # TODO:: again simplification here
         _tool_attempts = 0
         _tool_successes = 0
 
@@ -1316,6 +1324,7 @@ class SimpleAgent(BaseAgent):
             ):
                 _repeat_signature_tripped = True
                 self.events.emit(
+                    # TODO:: here can we hand this off to the verifier? I think we can simplify a LOT of the code in this class
                     LoopGuardTrippedEvent(
                         guard_type=GuardType.REPEAT_SIGNATURE,
                         count=_repeat_signature_count,
