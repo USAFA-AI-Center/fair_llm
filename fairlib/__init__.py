@@ -66,6 +66,8 @@ from fairlib.core.errors import (
     InvalidAgentInputError,
     ValidatorRejectedError,
     ValidatorError,
+    ActionVerificationError,
+    LifecycleHookError,
     EventBusError,
     ConfigurationError,
     DocumentProcessingError,
@@ -75,10 +77,14 @@ from fairlib.core.errors import (
     ToolGroupNotFoundError,
 )
 from fairlib.core.events import (
+    ActionVerificationEvent,
     AgentStepEvent,
     DegradedResponseEvent,
     FairlibEvent,
     GuardType,
+    LifecycleHookAction,
+    LifecycleHookEvent,
+    LifecycleHookPoint,
     LoopGuardTrippedEvent,
     MemorySummarizedEvent,
     PlannerParseErrorEvent,
@@ -100,6 +106,21 @@ from fairlib.core.interfaces.event_bus import AbstractEventBus, SubscriptionHand
 # they are defined. The '__getattr__' function below uses this map to import
 # components on-demand the first time they are accessed.
 _LAZY_LOAD_MAP = {
+    # Action verification
+    "AbstractActionVerifier": "fairlib.core.interfaces.action_verifier",
+    "ActionVerifier": "fairlib.core.interfaces.action_verifier",
+    "VerificationContext": "fairlib.core.interfaces.action_verifier",
+    "VerificationResult": "fairlib.core.interfaces.action_verifier",
+    "CallableActionVerifier": "fairlib.core.interfaces.action_verifier",
+
+    # Lifecycle hooks
+    "AbstractLifecycleHooks": "fairlib.core.interfaces.lifecycle_hooks",
+    "CallableLifecycleHooks": "fairlib.core.interfaces.lifecycle_hooks",
+    "HookResult": "fairlib.core.interfaces.lifecycle_hooks",
+    "PreModelHookContext": "fairlib.core.interfaces.lifecycle_hooks",
+    "PreToolHookContext": "fairlib.core.interfaces.lifecycle_hooks",
+    "PostToolHookContext": "fairlib.core.interfaces.lifecycle_hooks",
+
     # Core Data Types (less common or more specialized)
     "FinalGrade": "fairlib.core.types",
     "GradingCriterion": "fairlib.core.types",
@@ -257,6 +278,8 @@ __all__ = [
     "InvalidAgentInputError",
     "ValidatorRejectedError",
     "ValidatorError",
+    "ActionVerificationError",
+    "LifecycleHookError",
     "EventBusError",
     "ConfigurationError",
     "DocumentProcessingError",
@@ -264,9 +287,13 @@ __all__ = [
     "ToolNotFoundError",
     "AmbiguousToolError",
     "ToolGroupNotFoundError",
+    "ActionVerificationEvent",
     "AgentStepEvent",
     "FairlibEvent",
     "GuardType",
+    "LifecycleHookAction",
+    "LifecycleHookEvent",
+    "LifecycleHookPoint",
     "LoopGuardTrippedEvent",
     "MemorySummarizedEvent",
     "DegradedResponseEvent",
@@ -280,6 +307,17 @@ __all__ = [
     "UnverifiedCompletionEvent",
     "Validator",
     "Verdict",
+    "AbstractActionVerifier",
+    "ActionVerifier",
+    "VerificationContext",
+    "VerificationResult",
+    "CallableActionVerifier",
+    "AbstractLifecycleHooks",
+    "CallableLifecycleHooks",
+    "HookResult",
+    "PreModelHookContext",
+    "PreToolHookContext",
+    "PostToolHookContext",
     "AbstractEventBus",
     "AgentEventBus",
     "SubscriptionHandle",
@@ -459,6 +497,21 @@ if TYPE_CHECKING:
         AbstractTraceEventRecord,
         AbstractTraceRecorder,
         AbstractTraceStepRecord,
+    )
+    from fairlib.core.interfaces.action_verifier import (
+        AbstractActionVerifier,
+        ActionVerifier,
+        CallableActionVerifier,
+        VerificationContext,
+        VerificationResult,
+    )
+    from fairlib.core.interfaces.lifecycle_hooks import (
+        AbstractLifecycleHooks,
+        CallableLifecycleHooks,
+        HookResult,
+        PostToolHookContext,
+        PreModelHookContext,
+        PreToolHookContext,
     )
     from fairlib.core.interfaces.response_pool import (
         AbstractResponsePool,

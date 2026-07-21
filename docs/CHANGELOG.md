@@ -30,9 +30,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     the agent's fallback emission covers Pre/Post pairs and never fabricates a schedule.
     Traces recorded before this change bucket batch calls under index-shaped steps;
     cross-version trace comparison shifts accordingly.
-  - **Custom executor authors:** `aexecute_batch` grows a keyword-only
-    `step: Optional[int] = None` parameter - add it to your override or the first agent
-    dispatch raises `TypeError`. `SimpleAgent` now routes EVERY turn through
+  - **Custom executor authors:** `aexecute_batch` grows keyword-only parameters:
+    `step: Optional[int] = None` (the agent loop step for event stamping) plus the
+    `batch_step_indices`/`original_batch_size` pair from the lifecycle-hook work (#74)
+    that preserves original turn indices when a pre-tool veto filters the batch - add
+    them to your override or the first agent dispatch raises `TypeError`. `SimpleAgent` now routes EVERY turn through
     `aexecute_batch`; an executor that raises per-call (previously tolerated on
     single-action turns) now aborts the run - return failed `ToolCallResult`s instead.
     The single-call `aexecute` remains the silent, event-free public primitive.
@@ -53,7 +55,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `fairlib` exports (public-contract surfaces consumers previously deep-imported).
 - `tests/modules/agent/conftest.py`: one shared `mock_components`/`build_agent` fixture
   set replaces six near-identical per-file copies (9.5 review finding F6).
-
+- Lifecycle hooks in `SimpleAgent` (#74): optional `lifecycle_hooks` at
+  pre-model, pre-tool, and post-tool points where registered hooks may
+  observe, modify, or veto actions. Distinct from the event bus
+  (observability-only). Hooks run before the optional `action_verifier`;
+  use hooks for policy intercept/modify/veto and the verifier for
+  deterministic post-dispatch checks on real tool output. New surface:
+  `AbstractLifecycleHooks`, `CallableLifecycleHooks`, `HookResult`, hook
+  context types, `LifecycleHookEvent`, `LifecycleHookError`. Demo:
+  `demos/demo_lifecycle_hooks.py`.
+- Post-action verification in `SimpleAgent` (#73): optional `action_verifier`
+  runs after successful tool dispatch, emits `ActionVerificationEvent`, and
+  appends structured verification feedback to observations when a check fails.
+  New surface: `AbstractActionVerifier`, `VerificationContext`,
+  `VerificationResult`, `CallableActionVerifier`, `ActionVerificationError`.
+  Demo: `demos/demo_action_verifier.py`.
 - Parallel worker fan-out via workers-as-tools (#112): `WorkerAgentTool` adapts any
   `BaseAgent` into a typed tool (Pydantic `WorkerSubtaskInput` in, the worker's final
   answer out as `TextResult`, per-worker `SideEffect` declared at wrap time with a

@@ -127,6 +127,12 @@ def save_agent_config(agent: 'BaseAgent', path: str) -> Dict[str, Any]:
     1. Loaded back into fairlib with load_agent()
     2. Used by fair_prompt_optimizer for optimization
     3. Manually edited and reloaded
+
+    Callable ctor-only knobs (e.g. SimpleAgent.action_verifier,
+    SimpleAgent.lifecycle_hooks, and other non-serializable callables) are not
+    written to the config and will be
+    absent after load_agent() - same as other pre-existing ctor-only
+    settings.
     
     Args:
         agent: A configured FAIR-LLM agent
@@ -229,6 +235,10 @@ def load_agent(path: str, llm: 'AbstractChatModel') -> 'BaseAgent':
     This handles configs from:
     1. save_agent_config() - standard fairlib configs
     2. fair_prompt_optimizer - optimized configs with provenance
+
+    Callable ctor-only knobs such as action_verifier are not restored from
+    JSON; wire them on the returned agent (or via SimpleAgent(...)) after
+    load if needed.
     
     Args:
         path: Path to config JSON

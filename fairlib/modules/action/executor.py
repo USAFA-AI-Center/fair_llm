@@ -8,6 +8,7 @@ from typing import List, Optional, Sequence, Tuple
 from pydantic import BaseModel, ValidationError
 
 from fairlib.core.errors import (
+    ConfigurationError,
     ToolInputValidationError,
     ToolInvocationError,
     ToolNotFoundError,
@@ -200,7 +201,12 @@ class ToolExecutor(AbstractToolExecutor):
         return rendered
 
     async def aexecute_batch(
-        self, calls: Sequence[Action], *, step: Optional[int] = None
+        self,
+        calls: Sequence[Action],
+        *,
+        step: Optional[int] = None,
+        call_indices: Optional[Sequence[int]] = None,
+        original_batch_size: Optional[int] = None,
     ) -> List[ToolCallResult]:
         """Schedule a turn's tool calls by side-effect class, preserving order.
 
@@ -216,14 +222,33 @@ class ToolExecutor(AbstractToolExecutor):
         The step keyword is the agent loop step the batch belongs to; it is
         stamped on every event this dispatch emits. None means a direct
         drive outside any agent loop, and events carry step None verbatim.
+
+        call_indices, when provided, must match len(calls) and supplies each
+        call's original index within the turn's batch for the events'
+        call_index field - the caller passes it when a lifecycle-hook veto
+        filtered the batch, so surviving calls keep their original turn
+        positions. original_batch_size likewise reports the turn's true size
+        on the ToolBatchScheduledEvent.
         """
         calls = list(calls)
         if not calls:
             return []
+        if call_indices is not None and len(call_indices) != len(calls):
+            raise ConfigurationError(
+                "call_indices must match the number of calls when provided."
+            )
+        event_indices = (
+            list(call_indices)
+            if call_indices is not None
+            else list(range(len(calls)))
+        )
 
         side_effects = [self._scheduling_side_effect(call) for call in calls]
         groups = self._group_calls(side_effects)
-        self._emit_batch_scheduled(calls, side_effects, groups, step)
+        self._emit_batch_scheduled(
+            calls, side_effects, groups, step,
+            original_batch_size=original_batch_size,
+        )
 
         results: List[Optional[ToolCallResult]] = [None] * len(calls)
         semaphore = asyncio.Semaphore(self._max_parallel_tools)
@@ -232,7 +257,8 @@ class ToolExecutor(AbstractToolExecutor):
                 gathered = await asyncio.gather(
                     *(
                         self._dispatch_indexed(
-                            calls[i], side_effects[i], i, semaphore, step
+                            calls[i], side_effects[i], event_indices[i],
+                            semaphore, step,
                         )
                         for i in indices
                     )
@@ -242,7 +268,8 @@ class ToolExecutor(AbstractToolExecutor):
             else:
                 for i in indices:
                     results[i] = await self._dispatch_indexed(
-                        calls[i], side_effects[i], i, None, step
+                        calls[i], side_effects[i], event_indices[i],
+                        None, step,
                     )
         # Every index is assigned exactly once above; the filter is a type guard.
         return [result for result in results if result is not None]
@@ -251,7 +278,7 @@ class ToolExecutor(AbstractToolExecutor):
         self,
         action: Action,
         side_effect: SideEffect,
-        index: int,
+        call_index: int,
         semaphore: Optional[asyncio.Semaphore],
         step: Optional[int],
     ) -> ToolCallResult:
@@ -259,15 +286,17 @@ class ToolExecutor(AbstractToolExecutor):
 
         Events carry the caller's agent loop step and the call's original
         batch index as call_index, so a call is addressable to its step and
-        its position in the turn at the same time.
+        its position in the turn at the same time. When the caller supplied
+        call_indices (a veto-filtered batch), call_index is the original
+        turn position rather than the position in this dispatch list.
         """
-        self._emit_tool_pre(action, index, step)
+        self._emit_tool_pre(action, call_index, step)
         if semaphore is not None:
             async with semaphore:
                 result = await self._arun_one(action, side_effect)
         else:
             result = await self._arun_one(action, side_effect)
-        self._emit_tool_post(action, index, result, step)
+        self._emit_tool_post(action, call_index, result, step)
         return result
 
     async def _arun_one(self, action: Action, side_effect: SideEffect) -> ToolCallResult:
@@ -357,6 +386,8 @@ class ToolExecutor(AbstractToolExecutor):
         side_effects: List[SideEffect],
         groups: List[Tuple[bool, List[int]]],
         step: Optional[int],
+        *,
+        original_batch_size: Optional[int] = None,
     ) -> None:
         """Emit one ToolBatchScheduledEvent describing the grouping, if a bus is set."""
         if self._events is None:
@@ -371,7 +402,9 @@ class ToolExecutor(AbstractToolExecutor):
         )
         self._events.emit(
             ToolBatchScheduledEvent(
-                batch_size=len(calls),
+                batch_size=original_batch_size
+                if original_batch_size is not None
+                else len(calls),
                 max_parallel_tools=self._max_parallel_tools,
                 groups=scheduled,
                 step=step,

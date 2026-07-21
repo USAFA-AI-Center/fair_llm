@@ -24,11 +24,15 @@ from fairlib.core.interfaces.tools import SideEffect
 from fairlib.core.message import Message
 
 __all__ = [
+    "ActionVerificationEvent",
     "AgentStepEvent",
     "BreakerStateChangeEvent",
     "DegradedResponseEvent",
     "FairlibEvent",
     "GuardType",
+    "LifecycleHookAction",
+    "LifecycleHookEvent",
+    "LifecycleHookPoint",
     "LoopGuardTrippedEvent",
     "MemorySummarizedEvent",
     "DegenerateOutputTrimmedEvent",
@@ -61,6 +65,22 @@ class SummarizationReason(str, Enum):
 
     MAX_HISTORY_LENGTH_EXCEEDED = "max_history_length_exceeded"
     ADAPTER_FAILURE_FALLBACK = "adapter_failure_fallback"
+
+
+class LifecycleHookPoint(str, Enum):
+    """Which lifecycle transition a hook ran on."""
+
+    PRE_MODEL = "pre_model"
+    PRE_TOOL = "pre_tool"
+    POST_TOOL = "post_tool"
+
+
+class LifecycleHookAction(str, Enum):
+    """What a lifecycle hook decided to do."""
+
+    PROCEED = "proceed"
+    MODIFY = "modify"
+    VETO = "veto"
 
 
 @dataclass(frozen=True)
@@ -163,6 +183,56 @@ class ResponseRepeatEvent(FairlibEvent):
     similarity: float
     threshold: float
     attempt: int
+
+
+@dataclass(frozen=True)
+class ActionVerificationEvent(FairlibEvent):
+    """Payload fired after a post-action verification check runs.
+
+    Attributes:
+        step: Agent loop step when verification ran.
+        tool_name: Tool whose observation was verified.
+        passed: True when the verifier approved the observation.
+        feedback: Verifier feedback when passed is False (truncated).
+        call_id: Provider/tool call id for the verified outcome, when
+            known. Distinguishes duplicate tool names in a batch turn.
+    """
+
+    step: int
+    tool_name: str
+    passed: bool
+    feedback: str
+    call_id: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class LifecycleHookEvent(FairlibEvent):
+    """Payload fired after a lifecycle hook runs.
+
+    Attributes:
+        step: Agent loop step when the hook ran.
+        hook_point: Which lifecycle transition was intercepted.
+        action: Whether the hook proceeded, modified, or vetoed.
+        reason: Optional human-readable explanation from the hook.
+        tool_name: Tool involved when hook_point is pre_tool or post_tool.
+        call_id: Provider call id when the hook ran on a tool transition.
+        batch_index: Index of the call within a multi-action turn batch.
+            None for pre-model hooks; 0 for single-action turns.
+        original_value: Pre-hook value (request, tool_input, or observation),
+            truncated for audit storage.
+        modified_value: Post-hook replacement when action is MODIFY,
+            truncated for audit storage.
+    """
+
+    step: int
+    hook_point: LifecycleHookPoint
+    action: LifecycleHookAction
+    reason: str = ""
+    tool_name: str = ""
+    call_id: Optional[str] = None
+    batch_index: Optional[int] = None
+    original_value: str = ""
+    modified_value: str = ""
 
 
 @dataclass(frozen=True)

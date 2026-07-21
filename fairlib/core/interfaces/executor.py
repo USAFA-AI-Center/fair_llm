@@ -110,7 +110,12 @@ class AbstractToolExecutor(ABC):
         ...
 
     async def aexecute_batch(
-        self, calls: Sequence[Action], *, step: Optional[int] = None
+        self,
+        calls: Sequence[Action],
+        *,
+        step: Optional[int] = None,
+        call_indices: Optional[Sequence[int]] = None,
+        original_batch_size: Optional[int] = None,
     ) -> List[ToolCallResult]:
         """Execute a batch of tool calls, returning results in original order.
 
@@ -122,6 +127,14 @@ class AbstractToolExecutor(ABC):
         emitting executor stamps it on every event of the dispatch. None
         means a direct drive outside any agent loop. This default emits
         nothing, so it accepts and ignores the value.
+
+        call_indices, when provided, must match len(calls) and supplies each
+        call's original index within the turn's batch for the call_index
+        field on ToolCallPre/Post events - pass it when the caller filtered
+        the batch before dispatch (a lifecycle-hook veto), so surviving calls
+        keep their original positions. original_batch_size likewise overrides
+        the ToolBatchScheduledEvent batch_size to the turn's true size when
+        some calls were vetoed before dispatch.
 
         This default runs every call sequentially through aexecute, in input
         order. It is correct for any implementer (a failure is captured, order
