@@ -52,6 +52,7 @@ from fairlib.core.errors import (
     MCPError,
     ToolInvocationError,
     ToolInputValidationError,
+    NetworkEgressDeniedError,
     MaxStepsExceeded,
     InvalidAgentInputError,
     ValidatorRejectedError,
@@ -142,6 +143,10 @@ _LAZY_LOAD_MAP = {
     "AbstractPlanner": "fairlib.core.interfaces.planner",
     "AbstractTool": "fairlib.core.interfaces.tools",
     "AbstractToolRegistry": "fairlib.core.interfaces.tools",
+    "SideEffect": "fairlib.core.interfaces.tools",
+    "ToolOutput": "fairlib.core.interfaces.tools",
+    "TextResult": "fairlib.core.interfaces.tools",
+    "StringInput": "fairlib.core.interfaces.tools",
     "AbstractMemory": "fairlib.core.interfaces.memory",
     "AbstractVectorStore": "fairlib.core.interfaces.memory",
     "AbstractRetriever": "fairlib.core.interfaces.memory",
@@ -263,6 +268,7 @@ __all__ = [
     "MCPError",
     "ToolInvocationError",
     "ToolInputValidationError",
+    "NetworkEgressDeniedError",
     "MaxStepsExceeded",
     "InvalidAgentInputError",
     "ValidatorRejectedError",
@@ -342,6 +348,10 @@ __all__ = [
     "AbstractPlanner",
     "AbstractTool",
     "AbstractToolRegistry",
+    "SideEffect",
+    "ToolOutput",
+    "TextResult",
+    "StringInput",
     "AbstractMemory",
     "AbstractVectorStore",
     "AbstractRetriever",
@@ -470,7 +480,14 @@ if TYPE_CHECKING:
     # Core Interfaces
     from fairlib.core.interfaces.llm import AbstractChatModel
     from fairlib.core.interfaces.planner import AbstractPlanner
-    from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry
+    from fairlib.core.interfaces.tools import (
+        AbstractTool,
+        AbstractToolRegistry,
+        SideEffect,
+        StringInput,
+        TextResult,
+        ToolOutput,
+    )
     from fairlib.core.interfaces.memory import (
         AbstractMemory, AbstractVectorStore, AbstractRetriever
     )

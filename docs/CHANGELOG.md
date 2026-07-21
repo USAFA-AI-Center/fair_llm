@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Capstone ICS exploitation friction fixes (templates #2–#10):
+  - Top-level `fairlib` exports: `SideEffect`, `ToolOutput`, `TextResult`, `StringInput`.
+  - `FAIR_LLM_SETTINGS` env var and `load_settings(path=)` for consumer-owned YAML.
+  - Optional install extras: `fair-llm[local]`, `[huggingface]`, `[rag]`, `[all]` — default core install is slim (API/Ollama path).
+  - `ToolInvocationError.Kind`, `classify()`, `retryable`, and `retry_after` for tool failure recovery policy.
+  - `SideEffect.EXTERNAL_READ` for idempotent network reads (parallel-safe, never cached).
+  - `AbstractSecurityManager.validate_network_egress` and `BasicSecurityManager` allowlist.
+  - `AbstractTool.invoke()` for unit tests matching executor typed-error contract.
+  - `SimpleAgent.max_parse_retries` (default 2).
+  - Docs: PyPI `fair-llm` vs `import fairlib`; [Ollama + SimpleReActPlanner](docs/ollama_simple_react.md).
 - Lifecycle hooks in `SimpleAgent` (#74): optional `lifecycle_hooks` at
   pre-model, pre-tool, and post-tool points where registered hooks may
   observe, modify, or veto actions. Distinct from the event bus
@@ -47,6 +57,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   documented as such. Design record: ADR-0006. New exports: `WorkerAgentTool`,
   `WorkerSubtaskInput`, `build_worker_manager`; demo: `demos/demo_worker_fanout.py`
   (real local model end to end).
+
+### Changed
+
+- **Breaking (install):** `pip install fair-llm` no longer pulls torch/chromadb by default. Use `fair-llm[all]` for the previous full dependency set.
 
 ## [0.5.0] - 2026-07-08
 

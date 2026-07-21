@@ -35,6 +35,8 @@ Follow these steps to get your first agent running.
 
 ### 2\. Installation
 
+**Package name vs import name:** install with `pip install fair-llm` (hyphen). Import in Python as `import fairlib`. The unrelated PyPI package `fairlib` (0.1.0) is not this framework — pin `fair-llm==0.5.0` (or your target version) in `constraints.txt` to avoid the footgun.
+
 Clone the repository and install the required dependencies. It is highly recommended to use a virtual environment.
 
 ```bash
@@ -43,15 +45,49 @@ cd fair_llm
 pip install -e .
 ```
 
-A `requirements.txt` is provided in the repository root. Core dependencies include: `openai`, `anthropic`, `pydantic`, `pyyaml`, `sentence-transformers`, `faiss-cpu` (or `faiss-gpu`), `chromadb`, `torch`, `transformers`, `httpx`, `sympy`, `python-docx`, `pypdf`.
+For a **slim API-only install** (OpenAI, Anthropic, Ollama adapters without local torch/RAG):
+
+```bash
+pip install -e .
+```
+
+For **local HuggingFace models** (torch, transformers):
+
+```bash
+pip install -e ".[local]"
+```
+
+For **RAG** (chromadb, sentence-transformers, faiss):
+
+```bash
+pip install -e ".[rag]"
+```
+
+For the **full stack** (matches pre-0.6 default install weight):
+
+```bash
+pip install -e ".[all]"
+```
+
+Point the framework at your own config instead of the packaged `settings.yml`:
+
+```bash
+export FAIR_LLM_SETTINGS=/path/to/your/settings.yml
+```
+
+Or construct adapters with explicit kwargs and skip the `fairlib.settings` singleton.
+
+A `requirements.txt` is provided in the repository root for development installs with the full dependency set.
 
 ### 3\. Configuration
 
 The framework uses a centralized YAML configuration file for API keys and model settings.
 
-1.  Navigate to `fairlib/config/`.
-2.  Open `settings.yml` and add your API keys (e.g., for OpenAI or Anthropic).
+1.  Either edit the packaged file at `fairlib/config/settings.yml`, **or** set `FAIR_LLM_SETTINGS` to a consumer-owned YAML path, **or** pass explicit kwargs when constructing adapters.
+2.  Add your API keys (e.g., for OpenAI or Anthropic).
 3.  Review the model definitions and other settings (RAG paths, cache, security, MCP) to suit your environment.
+
+For local Ollama models with `SimpleReActPlanner`, see [docs/ollama_simple_react.md](docs/ollama_simple_react.md).
 
 ### 4\. Run Your First Agent
 

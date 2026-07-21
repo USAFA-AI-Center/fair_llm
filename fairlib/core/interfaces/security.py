@@ -74,3 +74,12 @@ class AbstractSecurityManager(abc.ABC):
             True if the input is valid and safe, False otherwise.
         """
         ...
+
+    def validate_network_egress(self, host: str, port: int) -> None:
+        """Validate that outbound access to host:port is permitted.
+
+        Raises NetworkEgressDeniedError when the egress is not allowed.
+        The default implementation permits all egress so existing consumers
+        are unchanged until they opt into an allowlist policy.
+        """
+        return

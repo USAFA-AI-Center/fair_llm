@@ -12,11 +12,11 @@ strings themselves and never hand-format error strings.
 
 from abc import ABC, abstractmethod
 from enum import Enum
-from typing import Dict, List, Optional, Type, TypeVar, cast
+from typing import Dict, List, Optional, Sequence, Tuple, Type, TypeVar, cast
 
 from pydantic import BaseModel
 
-from fairlib.core.errors import AmbiguousToolError, ToolNotFoundError
+from fairlib.core.errors import AmbiguousToolError, ToolInvocationError, ToolNotFoundError
 
 
 class SideEffect(str, Enum):
@@ -25,19 +25,23 @@ class SideEffect(str, Enum):
     A tool declares exactly one value: the most restrictive that applies. The
     value is the dispatch-safety summary, not an enumeration of everything the
     tool touches (which resources it reaches is the domain of
-    required_capability). READ_ONLY is the privileged class - it is the only
-    one safe to run in parallel and to cache. MUTATING and EXTERNAL are both
+    required_capability). READ_ONLY and EXTERNAL_READ are safe to run in
+    parallel; only READ_ONLY may be cached. MUTATING and EXTERNAL are both
     run sequentially and never cached; they differ only in whether the effect
     lands on local state or on a remote/non-deterministic service, which
     informs capability and security reasoning rather than dispatch.
+    EXTERNAL_READ reaches the network like EXTERNAL but is idempotent, so
+    independent reads may run concurrently when policy allows.
 
     The rule for picking a value: if the tool mutates local state at all it is
-    MUTATING; otherwise if it only reaches outward (network, an LLM, an
-    external service) it is EXTERNAL; otherwise it is READ_ONLY.
+    MUTATING; otherwise if it reaches outward and is idempotent read-only it
+    is EXTERNAL_READ; otherwise if it only reaches outward (network, an LLM,
+    an external service) it is EXTERNAL; otherwise it is READ_ONLY.
     """
     READ_ONLY = "read_only"
     MUTATING = "mutating"
     EXTERNAL = "external"
+    EXTERNAL_READ = "external_read"
 
 
 class ToolOutput(BaseModel):
@@ -93,6 +97,7 @@ class AbstractTool(ABC):
     output_schema: Type[ToolOutput]
     side_effect: SideEffect
     required_capability: Optional[str] = None
+    network_egress: Optional[Sequence[Tuple[str, int]]] = None
 
     @abstractmethod
     async def acall(self, tool_input: BaseModel) -> ToolOutput:
@@ -110,8 +115,26 @@ class AbstractTool(ABC):
             ToolInvocationError: when the tool cannot complete. Tools raise the
                 typed error rather than returning a formatted error string, so
                 the failure travels on the typed channel the agent loop reads.
+
+        Note:
+            The executor wraps untyped exceptions into ToolInvocationError on
+            the agent path. Direct acall() calls in unit tests see raw
+            exceptions; prefer invoke() when tests need the same typed contract.
         """
         ...
+
+    async def invoke(self, tool_input: BaseModel) -> ToolOutput:
+        """Run acall with the executor's typed-error contract.
+
+        Re-raises ToolInvocationError unchanged and wraps any other exception
+        via ToolInvocationError.wrap, matching the agent/executor dispatch path.
+        """
+        try:
+            return await self.acall(tool_input)
+        except ToolInvocationError:
+            raise
+        except Exception as exc:
+            raise ToolInvocationError.wrap(self.name, exc) from exc
 
 
 _T = TypeVar("_T", bound=AbstractTool)

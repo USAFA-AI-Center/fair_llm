@@ -4,8 +4,9 @@ This module provides a basic implementation of the AbstractSecurityManager.
 """
 import logging
 import re
-from typing import Any, List, Optional, Pattern
+from typing import Any, List, Optional, Pattern, Sequence, Tuple
 
+from fairlib.core.errors import NetworkEgressDeniedError
 from fairlib.core.interfaces.security import AbstractSecurityManager
 
 logger = logging.getLogger(__name__)
@@ -27,15 +28,25 @@ class BasicSecurityManager(AbstractSecurityManager):
 
     It also includes a non-secure placeholder for code execution.
     """
-    def __init__(self, patterns: Optional[List[Pattern]] = None):
+    def __init__(
+        self,
+        patterns: Optional[List[Pattern]] = None,
+        *,
+        allowed_egress: Optional[Sequence[Tuple[str, int]]] = None,
+    ):
         """
         Initializes the BasicSecurityManager.
 
         Args:
             patterns: An optional list of compiled regular expression patterns
                       to screen for. If None, uses the default list.
+            allowed_egress: Optional allowlist of (host, port) tuples tools may
+                      reach. When None, all egress is permitted.
         """
         self.validation_patterns = patterns or DEFAULT_PROMPT_INJECTION_PATTERNS
+        self._allowed_egress = (
+            None if allowed_egress is None else frozenset(allowed_egress)
+        )
         logger.info("BasicSecurityManager initialized.")
 
     def validate_input(self, input_data: Any, schema: Optional[dict] = None) -> bool:
@@ -65,6 +76,17 @@ class BasicSecurityManager(AbstractSecurityManager):
         
         # If no patterns are matched, the input is considered valid.
         return True
+
+    def validate_network_egress(self, host: str, port: int) -> None:
+        """Reject egress targets not on the configured allowlist."""
+        if self._allowed_egress is None:
+            return
+        if (host, port) not in self._allowed_egress:
+            raise NetworkEgressDeniedError(
+                f"Network egress to {host}:{port} is not allowed.",
+                host=host,
+                port=port,
+            )
 
     def sandbox_code_execution(self, code: str, language: str = "python") -> Any:
         """

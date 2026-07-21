@@ -63,6 +63,7 @@ __all__ = [
     "MCPError",
     "ToolInvocationError",
     "ToolInputValidationError",
+    "NetworkEgressDeniedError",
     "MaxStepsExceeded",
     "InvalidAgentInputError",
     "ValidatorRejectedError",
@@ -445,6 +446,19 @@ class MCPError(FairlibError):
     """
 
 
+class NetworkEgressDeniedError(FairlibError):
+    """Raised when a tool's declared network egress is not permitted.
+
+    The security manager rejected outbound access to a host/port the tool
+    declared via network_egress before dispatch ran.
+    """
+
+    def __init__(self, message: str, *, host: str, port: int) -> None:
+        super().__init__(message)
+        self.host = host
+        self.port = port
+
+
 class ToolInvocationError(FairlibError):
     """Raised when a tool's acall() method fails, or the executor cannot
     dispatch to it (missing tool, input that does not match the schema).
@@ -457,7 +471,21 @@ class ToolInvocationError(FairlibError):
             observation it hands back to the planner.
         raw_output: The original exception text or partial output, for
             debugging.
+        kind: Classification of the failure for recovery policy.
+        retryable: True when resending the same call unchanged may succeed.
+        retry_after: Suggested back-off in seconds before retrying, when known.
     """
+
+    class Kind(str, Enum):
+        """What kind of tool failure occurred."""
+
+        TIMEOUT = "timeout"
+        CONNECTION = "connection"
+        VALIDATION = "validation"
+        EGRESS_DENIED = "egress_denied"
+        UNKNOWN = "unknown"
+
+    _RETRYABLE_KINDS = frozenset({Kind.TIMEOUT, Kind.CONNECTION})
 
     def __init__(
         self,
@@ -465,10 +493,47 @@ class ToolInvocationError(FairlibError):
         *,
         tool_name: str,
         raw_output: Optional[str] = None,
+        kind: Optional["ToolInvocationError.Kind"] = None,
+        retryable: Optional[bool] = None,
+        retry_after: Optional[float] = None,
     ) -> None:
         super().__init__(message)
         self.tool_name = tool_name
         self.raw_output = raw_output
+        self.kind = kind or self.Kind.UNKNOWN
+        if retryable is None:
+            retryable = self.kind in self._RETRYABLE_KINDS
+        self.retryable = retryable
+        self.retry_after = retry_after
+
+    @classmethod
+    def classify(cls, exc: Exception, *, tool_name: str) -> "ToolInvocationError":
+        """Turn a raw exception into a typed ToolInvocationError with policy fields."""
+        import asyncio
+
+        from fairlib.core.errors import NetworkEgressDeniedError
+
+        if isinstance(exc, cls):
+            return exc
+
+        kind = cls.Kind.UNKNOWN
+        if isinstance(exc, (TimeoutError, asyncio.TimeoutError)):
+            kind = cls.Kind.TIMEOUT
+        elif isinstance(exc, (ConnectionError, OSError)):
+            kind = cls.Kind.CONNECTION
+        elif isinstance(exc, NetworkEgressDeniedError):
+            kind = cls.Kind.EGRESS_DENIED
+        elif exc.__class__.__name__ == "ToolInputValidationError":
+            kind = cls.Kind.VALIDATION
+
+        retryable = kind in cls._RETRYABLE_KINDS
+        return cls(
+            f"Tool '{tool_name}' raised: {exc}",
+            tool_name=tool_name,
+            raw_output=str(exc),
+            kind=kind,
+            retryable=retryable,
+        )
 
     @classmethod
     def wrap(cls, tool_name: str, exc: Exception) -> "ToolInvocationError":
@@ -478,11 +543,9 @@ class ToolInvocationError(FairlibError):
         applies (executor per-call path, batch default, agent loop), so the
         failure message format cannot drift between them.
         """
-        return cls(
-            f"Tool '{tool_name}' raised: {exc}",
-            tool_name=tool_name,
-            raw_output=str(exc),
-        )
+        if isinstance(exc, cls):
+            return exc
+        return cls.classify(exc, tool_name=tool_name)
 
     def render_observation(self) -> str:
         """Render this failure as the observation string the model sees.
@@ -520,8 +583,18 @@ class ToolInputValidationError(ToolInvocationError):
         tool_name: str,
         raw_output: Optional[str] = None,
         schema_hint: Optional[str] = None,
+        kind: Optional[ToolInvocationError.Kind] = None,
+        retryable: Optional[bool] = None,
+        retry_after: Optional[float] = None,
     ) -> None:
-        super().__init__(message, tool_name=tool_name, raw_output=raw_output)
+        super().__init__(
+            message,
+            tool_name=tool_name,
+            raw_output=raw_output,
+            kind=kind or ToolInvocationError.Kind.VALIDATION,
+            retryable=False if retryable is None else retryable,
+            retry_after=retry_after,
+        )
         self.schema_hint = schema_hint
 
     def render_observation(self) -> str:

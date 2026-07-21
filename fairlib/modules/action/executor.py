@@ -9,6 +9,7 @@ from pydantic import BaseModel, ValidationError
 
 from fairlib.core.errors import (
     ConfigurationError,
+    NetworkEgressDeniedError,
     ToolInputValidationError,
     ToolInvocationError,
     ToolNotFoundError,
@@ -50,8 +51,9 @@ class ToolExecutor(AbstractToolExecutor):
 
     A turn's batch of tool calls is dispatched through aexecute_batch, which reads
     each tool's declared side-effect class to schedule the batch: contiguous
-    READ_ONLY calls run concurrently (bounded by max_parallel_tools), while
-    MUTATING and EXTERNAL calls run as sequential barriers. Results come back in
+    READ_ONLY and EXTERNAL_READ calls run concurrently (bounded by
+    max_parallel_tools), while MUTATING and EXTERNAL calls run as sequential
+    barriers. Results come back in
     the original call order regardless of how they were scheduled, and a failed
     call is a typed result rather than an exception across the batch boundary.
     """
@@ -164,6 +166,8 @@ class ToolExecutor(AbstractToolExecutor):
                 tool_name=tool_name,
             )
 
+        self._check_network_egress(tool)
+
         try:
             result = await tool.acall(model)
         except ToolInvocationError:
@@ -171,13 +175,7 @@ class ToolExecutor(AbstractToolExecutor):
             # so its tool_name and raw_output survive.
             raise
         except Exception as exc:
-            # Any other exception from inside the tool becomes a typed failure
-            # carrying the tool name, so the loop never sees a bare exception.
-            raise ToolInvocationError(
-                f"Tool '{tool_name}' raised during execution: {exc}",
-                tool_name=tool_name,
-                raw_output=str(exc),
-            ) from exc
+            raise ToolInvocationError.wrap(tool_name, exc) from exc
 
         if not isinstance(result, ToolOutput):
             # A tool that returns something other than its declared output
@@ -209,8 +207,9 @@ class ToolExecutor(AbstractToolExecutor):
     ) -> List[ToolCallResult]:
         """Schedule a turn's tool calls by side-effect class, preserving order.
 
-        Contiguous READ_ONLY calls form a parallel group (bounded by
-        max_parallel_tools); each MUTATING or EXTERNAL call is a sequential
+        Contiguous READ_ONLY or EXTERNAL_READ calls form a parallel group
+        (bounded by max_parallel_tools); each MUTATING or EXTERNAL call is a
+        sequential
         barrier that runs alone. Groups run strictly in input order, so a
         barrier observes everything before it and is observed by everything
         after it. The returned list is aligned 1:1 with calls in original order,
@@ -336,15 +335,42 @@ class ToolExecutor(AbstractToolExecutor):
             return SideEffect.MUTATING
         return getattr(tool, "side_effect", SideEffect.MUTATING)
 
+    _PARALLEL_SAFE = frozenset({SideEffect.READ_ONLY, SideEffect.EXTERNAL_READ})
+
+    def _is_parallel_safe(self, side_effect: SideEffect) -> bool:
+        return side_effect in self._PARALLEL_SAFE
+
+    def _check_network_egress(self, tool: AbstractTool) -> None:
+        """Enforce declared egress against the security manager when wired."""
+        if self.security_manager is None:
+            return
+        side_effect = getattr(tool, "side_effect", SideEffect.MUTATING)
+        if side_effect not in (SideEffect.EXTERNAL, SideEffect.EXTERNAL_READ):
+            return
+        egress = getattr(tool, "network_egress", None)
+        if not egress:
+            return
+        for host, port in egress:
+            try:
+                self.security_manager.validate_network_egress(host, port)
+            except NetworkEgressDeniedError as exc:
+                raise ToolInvocationError(
+                    str(exc),
+                    tool_name=tool.name,
+                    raw_output=str(exc),
+                    kind=ToolInvocationError.Kind.EGRESS_DENIED,
+                    retryable=False,
+                ) from exc
+
     def _group_calls(
         self, side_effects: List[SideEffect]
     ) -> List[Tuple[bool, List[int]]]:
         """Partition call indices into ordered scheduling groups.
 
-        Each group is (parallel, indices). A maximal contiguous run of READ_ONLY
-        calls is one parallel group; every other call is its own sequential
-        barrier. With parallel_read_only disabled, every call is a singleton
-        barrier, so the batch runs fully sequentially.
+        Each group is (parallel, indices). A maximal contiguous run of
+        READ_ONLY or EXTERNAL_READ calls is one parallel group; every other
+        call is its own sequential barrier. With parallel_read_only disabled,
+        every call is a singleton barrier, so the batch runs fully sequentially.
         """
         n = len(side_effects)
         if not self._parallel_read_only:
@@ -352,9 +378,9 @@ class ToolExecutor(AbstractToolExecutor):
         groups: List[Tuple[bool, List[int]]] = []
         i = 0
         while i < n:
-            if side_effects[i] == SideEffect.READ_ONLY:
+            if self._is_parallel_safe(side_effects[i]):
                 j = i
-                while j < n and side_effects[j] == SideEffect.READ_ONLY:
+                while j < n and self._is_parallel_safe(side_effects[j]):
                     j += 1
                 groups.append((True, list(range(i, j))))
                 i = j
@@ -419,6 +445,7 @@ class ToolExecutor(AbstractToolExecutor):
                 succeeded=result.succeeded,
                 observation=result.observation,
                 error=result.error,
+                retryable=result.error.retryable if result.error is not None else None,
             )
         )
 

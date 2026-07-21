@@ -428,6 +428,8 @@ class ToolCallPostEvent(FairlibEvent):
             dispatch failure text on the batch-abort path above).
         error: The typed ToolInvocationError when succeeded=False,
             None on success and on the batch-abort path above.
+        retryable: When error is set, mirrors error.retryable for subscribers
+            that route recovery without re-reading the exception object.
     """
 
     step: int
@@ -436,15 +438,16 @@ class ToolCallPostEvent(FairlibEvent):
     succeeded: bool
     observation: str
     error: Optional[FairlibError] = None
+    retryable: Optional[bool] = None
 
 
 @dataclass(frozen=True)
 class ScheduledGroup:
     """One scheduling group within a tool batch.
 
-    A group is either a parallel run of contiguous READ_ONLY calls or a single
-    sequential barrier (a MUTATING or EXTERNAL call, or a lone READ_ONLY call
-    when parallelism is disabled).
+    A group is either a parallel run of contiguous READ_ONLY / EXTERNAL_READ
+    calls or a single sequential barrier (a MUTATING or EXTERNAL call, or a lone
+    parallel-safe call when parallelism is disabled).
 
     Attributes:
         side_effect: The side-effect class that placed these calls together.

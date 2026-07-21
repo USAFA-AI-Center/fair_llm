@@ -1,0 +1,31 @@
+# Ollama models and SimpleReActPlanner
+
+`SimpleReActPlanner` uses a simplified key-value response format intended for smaller local models that struggle with strict JSON. The agent loop allows a limited number of consecutive `PlannerParseError` failures before propagating the error to the caller (default: 2, configurable via `SimpleAgent(max_parse_retries=...)`).
+
+## Known-good models (informal matrix)
+
+| Model | Typical outcome with SimpleReActPlanner |
+|-------|----------------------------------------|
+| `llama3.2` (3B) | Usually completes turns; occasional malformed KV fields (e.g. stuffing `host=...` into a single field) |
+| `llama3.2:1b` | Often fails after 2 parse retries on chat-path runs |
+| `deepseek-r1:7b` | Generally usable when Ollama serves the model reliably |
+
+## Recommendations
+
+1. Prefer **3B+** models for interactive agent chat with `SimpleReActPlanner`.
+2. Use **`ReActPlanner` (JSON)** with cloud models (GPT-4, Claude) when format compliance is critical.
+3. Increase `max_parse_retries` on `SimpleAgent` if you accept longer re-prompt loops on tiny models.
+4. Tool-only smoke tests (`tool.acall` / `tool.invoke` / executor path) do not exercise planner compliance — validate chat separately.
+
+## Example
+
+```python
+from fairlib import OllamaAdapter, SimpleAgent, SimpleReActPlanner
+
+agent = SimpleAgent(
+    llm=OllamaAdapter(model_name="llama3.2"),
+    planner=SimpleReActPlanner(...),
+    max_parse_retries=3,
+    ...
+)
+```

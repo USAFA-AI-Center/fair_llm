@@ -1,0 +1,104 @@
+"""EXTERNAL_READ grouping and network egress enforcement (capstone #8, #9)."""
+
+import asyncio
+from typing import Optional
+
+import pytest
+from pydantic import BaseModel
+
+from fairlib.core.errors import ToolInvocationError
+from fairlib.core.interfaces.security import AbstractSecurityManager
+from fairlib.core.interfaces.tools import AbstractTool, SideEffect, TextResult, ToolOutput
+from fairlib.core.message import Action
+from fairlib.modules.action.executor import ToolExecutor
+from fairlib.modules.action.tools.registry import ToolRegistry
+from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+
+
+class _HostInput(BaseModel):
+    host: str
+
+
+class _ExternalReadTool(AbstractTool):
+    description = "external read probe"
+    input_schema = _HostInput
+    output_schema = TextResult
+    side_effect = SideEffect.EXTERNAL_READ
+    network_egress = (("plc.local", 502),)
+
+    async def acall(self, tool_input: _HostInput) -> ToolOutput:
+        return TextResult(result=tool_input.host)
+
+
+class _ExternalReadA(_ExternalReadTool):
+    name = "read_a"
+
+
+class _ExternalReadB(_ExternalReadTool):
+    name = "read_b"
+
+
+def test_external_read_calls_group_in_parallel() -> None:
+    registry = ToolRegistry()
+    registry.register_tool(_ExternalReadA())
+    registry.register_tool(_ExternalReadB())
+    ex = ToolExecutor(registry, parallel_read_only=True, max_parallel_tools=4)
+    calls = [
+        Action(tool_name="read_a", tool_input={"host": "ok"}),
+        Action(tool_name="read_b", tool_input={"host": "ok"}),
+    ]
+    results = asyncio.run(ex.aexecute_batch(calls))
+    assert len(results) == 2
+    assert all(r.succeeded for r in results)
+    assert all(r.side_effect is SideEffect.EXTERNAL_READ for r in results)
+
+
+def test_egress_denied_when_not_allowlisted() -> None:
+    registry = ToolRegistry()
+    registry.register_tool(_ExternalReadA())
+    mgr = BasicSecurityManager(allowed_egress=[("other.host", 80)])
+    ex = ToolExecutor(registry, security_manager=mgr)
+    with pytest.raises(ToolInvocationError) as ei:
+        asyncio.run(ex.aexecute("read_a", {"host": "x"}))
+    assert ei.value.kind is ToolInvocationError.Kind.EGRESS_DENIED
+    assert ei.value.retryable is False
+
+
+def test_egress_allowed_when_on_allowlist() -> None:
+    registry = ToolRegistry()
+    registry.register_tool(_ExternalReadA())
+    mgr = BasicSecurityManager(allowed_egress=[("plc.local", 502)])
+    ex = ToolExecutor(registry, security_manager=mgr)
+    assert asyncio.run(ex.aexecute("read_a", {"host": "ok"})) == "ok"
+
+
+class _NoEgressManager(AbstractSecurityManager):
+    def validate_input(self, input_data, schema: Optional[dict] = None) -> bool:
+        return True
+
+    def sandbox_code_execution(self, code: str, language: str = "python"):
+        raise NotImplementedError
+
+    async def asandbox_code_execution(self, code: str, language: str = "python"):
+        raise NotImplementedError
+
+    def validate_network_egress(self, host: str, port: int) -> None:
+        raise AssertionError("should not be called without declared egress")
+
+
+def test_egress_not_checked_without_declaration() -> None:
+    registry = ToolRegistry()
+
+    class _PlainExternal(AbstractTool):
+        name = "plain"
+        description = "external"
+        input_schema = _HostInput
+        output_schema = TextResult
+        side_effect = SideEffect.EXTERNAL
+
+        async def acall(self, tool_input: _HostInput) -> ToolOutput:
+            return TextResult(result="ok")
+
+    registry.register_tool(_PlainExternal())
+    ex = ToolExecutor(registry, security_manager=_NoEgressManager())
+    assert asyncio.run(ex.aexecute("plain", {"host": "x"})) == "ok"

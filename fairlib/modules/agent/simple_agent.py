@@ -137,6 +137,7 @@ class SimpleAgent(BaseAgent):
         repeat_signature_threshold: int = 3,
         consecutive_error_threshold: int = 3,
         max_actions_per_turn: Optional[int] = None,
+        max_parse_retries: int = 2,
         action_verifier: Optional[Union[AbstractActionVerifier, ActionVerifier]] = None,
         lifecycle_hooks: Optional[AbstractLifecycleHooks] = None,
     ):
@@ -182,6 +183,8 @@ class SimpleAgent(BaseAgent):
                 ToolCallBatch producer, not only the planners this repo
                 ships; an oversized turn raises PlannerParseError on the
                 corrective re-prompt path.
+            max_parse_retries: How many consecutive PlannerParseError failures
+                the loop will re-prompt before propagating the error. Default 2.
             action_verifier: Optional post-action check run after each
                 successful tool dispatch, before the observation is
                 committed to memory. Accepts an AbstractActionVerifier
@@ -242,6 +245,7 @@ class SimpleAgent(BaseAgent):
 
             max_actions_per_turn = settings.tool_dispatch.max_actions_per_turn
         self._max_actions_per_turn = max(1, int(max_actions_per_turn))
+        self._max_parse_retries = max(1, int(max_parse_retries))
         self._action_verifier = self._coerce_action_verifier(action_verifier)
         self._lifecycle_hooks = lifecycle_hooks
         self._checkpoints = []
@@ -1180,7 +1184,9 @@ class SimpleAgent(BaseAgent):
                 # will_retry on the budget alone would promise a replan
                 # the loop cannot honor, so the event also checks that a
                 # step remains.
-                retry_budget_remaining = _consecutive_parse_failures < 2
+                retry_budget_remaining = (
+                    _consecutive_parse_failures < self._max_parse_retries
+                )
                 will_retry = retry_budget_remaining and step < self.max_steps - 1
                 raw_output = getattr(exc, "raw_output", None)
                 if raw_output is not None and len(raw_output) > _RAW_OUTPUT_EVENT_MAX:
