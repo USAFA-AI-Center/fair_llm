@@ -165,8 +165,8 @@ class MultiActionReActPlanner(BaseTextPlanner):
 
         The tag sits AFTER the "Observation: " marker, and the metadata
         marker rides along: memory sanitation and the summarization tail
-        walk-back recognize observations by the marker (with the prefix as
-        the legacy key), so dropping either would silently hide these
+        walk-back recognize observations by the marker (or by the bare
+        prefix), so dropping either would silently hide these
         messages from summarization in long sessions.
         """
         # role="system" text shape; tool_call_id belongs only on role="tool"

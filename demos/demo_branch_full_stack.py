@@ -29,9 +29,8 @@ item exactly, printing the observed value so a reader sees the trace:
   Act 5  Workers-as-tools      - that BOTH workers were delegated, and each
                                  delegation observation is non-empty and
                                  carries the expected computed value (the
-                                 data check the old version skipped, which is
-                                 exactly the empty-observation bug's blind
-                                 spot).
+                                 data check that catches a silently blank
+                                 delegation observation).
 
 Deterministic data (tool observations, event fields, scheduling, memory
 commits) is asserted EXACTLY. The only model-produced text is each agent's
@@ -427,8 +426,7 @@ async def act4_guard_trips(llm) -> None:
 # Act 5 - workers-as-tools. Trace that BOTH workers were delegated and that
 # EVERY delegation is a valid framework outcome - a real worker answer on
 # success, or the TYPED empty-answer failure otherwise - but NEVER a silent
-# blank observation. That last guarantee is the empty-answer fix and the
-# exact data check the old version skipped.
+# blank observation.
 #
 # A note on stochasticity: the worker MODELS decide their own final answers,
 # and the manager MODEL composes each delegation subtask, so a worker may

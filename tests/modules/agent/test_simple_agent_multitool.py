@@ -3,8 +3,8 @@
 Covers the multi-tool loop branch:
   - A ToolCallBatch turn dispatches through tool_executor.aexecute_batch (not
     aexecute) and commits one Observation per result, in original call order.
-  - A single-action turn rides aexecute_batch as a batch of one (the
-    separate single-call dispatch prong is removed).
+  - A single-action turn rides aexecute_batch as a batch of one; there is
+    no separate single-call dispatch prong.
   - The repeat-signature guard keys on the whole batch.
   - The consecutive-error guard counts a turn with ANY failed call as one
     error crossing, and resets only on a fully clean turn.
@@ -120,8 +120,8 @@ def test_batch_dispatches_via_aexecute_batch_in_order(mock_components, build_age
 
 
 def test_single_action_turn_routes_through_aexecute_batch(mock_components, build_agent):
-    """The single-call dispatch prong is gone - a one-action turn
-    is a batch of one and rides aexecute_batch like every other turn."""
+    """A one-action turn is a batch of one and rides aexecute_batch like
+    every other turn - there is no separate single-call dispatch prong."""
     agent = build_agent(mock_components)
     mock_components["planner"].aplan = AsyncMock(
         side_effect=[
@@ -205,6 +205,9 @@ def test_non_emitting_executor_is_accepted_and_stays_silent(mock_components):
     class _NonEmittingExecutor(AbstractToolExecutor):
         async def aexecute(self, tool_name, tool_input):
             return "obs"
+
+        async def aexecute_batch(self, calls, **kwargs):
+            return [_result(c.tool_name) for c in calls]
 
     agent = SimpleAgent(
         llm=mock_components["llm"],

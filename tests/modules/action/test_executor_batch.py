@@ -360,30 +360,46 @@ async def test_events_carry_agent_step_when_passed():
     assert sorted(e.call_index for e in posts) == [0, 1]
 
 
-class _MinimalExecutor(AbstractToolExecutor):
-    """Implements only aexecute, to exercise the ABC's default aexecute_batch."""
+def test_aexecute_batch_is_abstract():
+    """The agent loop dispatches every turn through aexecute_batch, so the
+    ABC requires it: a subclass implementing only aexecute is incomplete
+    and fails at construction, not at first batch turn."""
 
-    def __init__(self) -> None:
-        self.seen: List[str] = []
+    class _SingleCallOnly(AbstractToolExecutor):
+        async def aexecute(self, tool_name: str, tool_input: object) -> str:
+            return f"{tool_name}:{tool_input}"
 
-    async def aexecute(self, tool_name: str, tool_input: object) -> str:
-        self.seen.append(tool_name)
-        if tool_name == "bad":
-            raise ToolInvocationError("nope", tool_name=tool_name)
-        return f"{tool_name}:{tool_input}"
+    with pytest.raises(TypeError):
+        _SingleCallOnly()
+
+
+class _UntypedRaisingTool(_InstrumentedTool):
+    """A tool that raises a bare built-in instead of the typed error."""
+
+    async def acall(self, tool_input: StringInput) -> ToolOutput:
+        self._tracker.enter()
+        try:
+            raise KeyError("untyped boom")
+        finally:
+            self._tracker.exit(self.name)
 
 
 @pytest.mark.asyncio
-async def test_abc_default_is_sequential_and_ordered():
-    ex = _MinimalExecutor()
+async def test_untyped_tool_raise_becomes_failed_result():
+    """A tool raising a bare built-in is wrapped into a failed
+    ToolCallResult carrying a typed ToolInvocationError - a call's failure
+    never crosses the batch boundary as an exception."""
+    tracker = _Tracker()
+    tools = [
+        _InstrumentedTool("ok", SideEffect.READ_ONLY, tracker),
+        _UntypedRaisingTool("bad", SideEffect.READ_ONLY, tracker),
+    ]
+    ex = _executor(*tools, tracker=tracker)
 
-    results = await ex.aexecute_batch(_calls("a", "bad", "c"))
+    results = await ex.aexecute_batch(_calls("ok", "bad"))
 
-    assert ex.seen == ["a", "bad", "c"]  # sequential, in order
-    assert [r.tool_name for r in results] == ["a", "bad", "c"]
-    assert results[0].succeeded and results[2].succeeded
+    assert [r.tool_name for r in results] == ["ok", "bad"]
+    assert results[0].succeeded
     assert not results[1].succeeded
     assert isinstance(results[1].error, ToolInvocationError)
-    # The default cannot see side effects through aexecute, so labels conservatively.
-    assert all(r.side_effect == SideEffect.MUTATING for r in results)
     assert isinstance(results[0], ToolCallResult)

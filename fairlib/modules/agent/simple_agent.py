@@ -28,7 +28,7 @@ import copy
 import dataclasses
 import difflib
 import logging
-from typing import List, Optional, Tuple, Union
+from typing import List, NamedTuple, Optional, Tuple, Union
 
 from fairlib.core.base_agent import BaseAgent
 from fairlib.core.errors import (
@@ -78,7 +78,6 @@ from fairlib.core.interfaces.lifecycle_hooks import (
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.executor import (
     AbstractToolExecutor,
-    _CallOutcome,
     ToolCallResult,
 )
 from fairlib.core.interfaces.llm import AbstractChatModel
@@ -97,6 +96,26 @@ logger = logging.getLogger(__name__)
 # output remains on the raised PlannerParseError for in-process handling.
 _RAW_OUTPUT_EVENT_MAX = 500
 _VERIFICATION_FEEDBACK_EVENT_MAX = 500
+
+
+class _ToolCallScreeningOutcome(NamedTuple):
+    """One tool call's outcome in the shape the screening pipeline consumes.
+
+    Batch dispatch yields a ToolCallResult per call; a lifecycle-hook veto
+    synthesizes an outcome for a call that never dispatched. Both convert to
+    this shape (carrying the action's tool_input for hook and verifier
+    contexts) so the screening steps that follow dispatch - the post-tool
+    hook, verification, observation build, loop guards, tallies, and memory
+    commit - are written exactly once.
+    """
+
+    tool_name: str
+    observation: str
+    succeeded: bool
+    tool_input: object
+    call_id: Optional[str] = None
+    dispatched: bool = True
+    batch_index: Optional[int] = None
 
 
 class SimpleAgent(BaseAgent):
@@ -380,7 +399,6 @@ class SimpleAgent(BaseAgent):
         if self.stateless:
             self.memory.clear()
 
-        # TODO:: do we need to run the active_verifier conditionals on each call to arun()?
         user_msg, current_request = self._normalize_user_input(user_input)
         active_verifier = self._coerce_action_verifier(action_verifier)
         if active_verifier is None:
@@ -389,8 +407,7 @@ class SimpleAgent(BaseAgent):
         if active_hooks is None:
             active_hooks = self._lifecycle_hooks
 
-        # Fast path: no validator, byte-identical to v0.3.2 arun().
-        # TODO:: can we simplify this validator call now? trigger on failures from events or from verifier code? seems the line between verifier and validator is now blurred. 
+        # Fast path: no validator.
         if validator is None:
             response, _ = await self._arun_loop(
                 initial_turn_messages=[user_msg],
@@ -536,7 +553,6 @@ class SimpleAgent(BaseAgent):
         # Run-level tallies for the unverified-completion check: an agent that
         # tries tools, never succeeds, and then declares a final answer is
         # asserting a result no tool produced.
-        # TODO:: again simplification here
         _tool_attempts = 0
         _tool_successes = 0
 
@@ -695,7 +711,6 @@ class SimpleAgent(BaseAgent):
             ):
                 _repeat_signature_tripped = True
                 self.events.emit(
-                    # TODO:: here can we hand this off to the verifier? I think we can simplify a LOT of the code in this class
                     LoopGuardTrippedEvent(
                         guard_type=GuardType.REPEAT_SIGNATURE,
                         count=_repeat_signature_count,
@@ -794,19 +809,18 @@ class SimpleAgent(BaseAgent):
                     "Tool executor raised an untyped error during batch "
                     f"dispatch: {dispatch_failure}"
                 ) from dispatch_failure
-            # Normalize each call into a _CallOutcome in original turn
+            # Normalize each call into a _ToolCallScreeningOutcome in original turn
             # order: a hook-vetoed call becomes a synthetic failed outcome
             # (dispatched False), a missing observation becomes a
             # synthesized failure (a resultless call never reads as a
             # success), and the outcome carries the action's tool_input so
             # post-tool hook and verifier contexts see what was dispatched.
             dispatch_result_by_index = dict(zip(dispatch_indices, results))
-            outcomes: List[_CallOutcome] = []
-            # TODO:: its seems that the verifier code is muddying the simple agent. would better design be to spli these into class methods and store in another file?
+            outcomes: List[_ToolCallScreeningOutcome] = []
             for idx, act in enumerate(resolved_actions):
                 if idx in veto_by_index:
                     outcomes.append(
-                        _CallOutcome(
+                        _ToolCallScreeningOutcome(
                             tool_name=act.tool_name,
                             observation=veto_by_index[idx],
                             succeeded=False,
@@ -837,7 +851,7 @@ class SimpleAgent(BaseAgent):
                         result, observation=str(result.observation)
                     )
                 outcomes.append(
-                    _CallOutcome(
+                    _ToolCallScreeningOutcome(
                         tool_name=result.tool_name,
                         observation=result.observation,
                         succeeded=result.succeeded,
@@ -855,7 +869,7 @@ class SimpleAgent(BaseAgent):
             # verification_failed tracks post-dispatch rejects so loop guards
             # and unverified-completion tallies treat them like tool failures.
             verification_failed_flags: List[bool] = []
-            adjusted_outcomes: List[_CallOutcome] = []
+            adjusted_outcomes: List[_ToolCallScreeningOutcome] = []
             for outcome in outcomes:
                 outcome = await self._apply_post_tool_hook(
                     lifecycle_hooks=lifecycle_hooks,
@@ -1180,9 +1194,9 @@ class SimpleAgent(BaseAgent):
         hook_runner: LifecycleHookRunner,
         active_points: "frozenset[LifecycleHookPoint]",
         step: int,
-        outcome: _CallOutcome,
+        outcome: _ToolCallScreeningOutcome,
         batch_index: Optional[int] = None,
-    ) -> _CallOutcome:
+    ) -> _ToolCallScreeningOutcome:
         if (
             lifecycle_hooks is None
             or LifecycleHookPoint.POST_TOOL not in active_points
@@ -1212,7 +1226,7 @@ class SimpleAgent(BaseAgent):
                 :_VERIFICATION_FEEDBACK_EVENT_MAX
             ]
             observation = synthetic_tool_observation(outcome.tool_name, reason)
-            return _CallOutcome(
+            return _ToolCallScreeningOutcome(
                 tool_name=outcome.tool_name,
                 observation=observation,
                 succeeded=False,
@@ -1222,7 +1236,7 @@ class SimpleAgent(BaseAgent):
                 batch_index=outcome.batch_index,
             )
         if result.override_observation is not None:
-            return _CallOutcome(
+            return _ToolCallScreeningOutcome(
                 tool_name=outcome.tool_name,
                 observation=result.override_observation,
                 succeeded=outcome.succeeded,
@@ -1252,7 +1266,7 @@ class SimpleAgent(BaseAgent):
         *,
         action_verifier: AbstractActionVerifier,
         step: int,
-        outcome: _CallOutcome,
+        outcome: _ToolCallScreeningOutcome,
     ) -> Tuple[str, bool]:
         """Return (observation, verification_failed).
 

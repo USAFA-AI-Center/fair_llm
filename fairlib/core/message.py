@@ -42,9 +42,10 @@ OBSERVATION_PREFIX = "Observation: "
 # format_observation_for_memory. Memory sanitation and the summarization
 # tail walk-back recognize observations STRUCTURALLY by this marker, so an
 # observation stays recognizable whatever role it carries (role="system"
-# text observations and role="tool" keyed observations alike). The legacy
-# role=system + OBSERVATION_PREFIX shape is still recognized for histories
-# stored before the marker existed.
+# text observations and role="tool" keyed observations alike). The bare
+# role=system + OBSERVATION_PREFIX shape without the marker is also
+# recognized, so saved histories that carry only the prefix stay
+# recognizable.
 OBSERVATION_MARKER_KEY = "fairlib.observation"
 
 # The sentinel tool name a planner emits to declare the task complete. Every

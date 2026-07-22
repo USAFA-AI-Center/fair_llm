@@ -35,7 +35,7 @@ THE RESEARCH TEAM:
 
 What it shows:
   - WorkerAgentTool adapts any BaseAgent into a typed tool; the tool
-    description replaces the old role-roster text, and the declared
+    description is what the manager model reads, and the declared
     SideEffect (READ_ONLY here) is what permits concurrent fan-out.
   - build_worker_manager is pure wiring: MultiActionReActPlanner plus
     ToolExecutor over a registry of worker tools, one shared event bus,
@@ -451,8 +451,7 @@ async def build_research_team(llm):
     # Step 3: Wrap each worker as a typed tool (WorkerAgentTool)
     # ------------------------------------------------------------------
     # This is the whole workers-as-tools trick. Each description below is
-    # what the manager's model reads in its rendered tool catalog - the
-    # description replaces the old hand-maintained worker roster, so write
+    # what the manager's model reads in its rendered tool catalog, so write
     # it the way you would brief a colleague on when to call this worker.
     #
     # SideEffect is the author's assertion about the wrapped agent:

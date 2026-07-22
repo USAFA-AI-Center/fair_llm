@@ -12,7 +12,7 @@ class TestPlannerParseError:
     """The contract for malformed LLM output is to raise, not to launder."""
 
     def test_is_fairliberror_not_value_error(self):
-        # Clean taxonomy: FairlibError only; the legacy ValueError mixin was removed.
+        # Clean taxonomy: PlannerParseError is a FairlibError and nothing else.
         assert issubclass(PlannerParseError, FairlibError)
         assert not issubclass(PlannerParseError, ValueError)
 
@@ -52,11 +52,11 @@ class TestPlannerParseError:
 
 def test_parse_json_degenerate_brace_flood_fails_fast():
     """A brace-heavy degenerate completion (local-model repetition collapse)
-    must be rejected in linear time. The old greedy DOTALL regex backtracked
-    quadratically here - a megabyte of '{' pinned the event loop for minutes;
-    on a regression this test hangs rather than passes. Re-homed from the
-    retired ManagerPlanner suite onto ReActPlanner, whose JSON parse rides
-    the same load_json_with_degenerate_fallback path.
+    must be rejected in linear time. A greedy DOTALL regex backtracks
+    quadratically here - a megabyte of '{' pins the event loop for minutes -
+    so on a regression this test hangs rather than passes. ReActPlanner's
+    JSON parse rides the load_json_with_degenerate_fallback path this
+    guards.
     """
     from fairlib.modules.planning.react_planner import ReActPlanner
 

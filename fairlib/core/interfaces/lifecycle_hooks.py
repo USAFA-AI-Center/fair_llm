@@ -184,8 +184,8 @@ class LifecycleHookPointSpec:
     AbstractLifecycleHooks coroutine that services it, the context type
     the agent builds for it, and the HookResult override field it reads.
     Both the MODIFY classification and the audit-value extraction derive
-    from that single override accessor, so the three if/elif chains that
-    used to live on SimpleAgent collapse into three data rows.
+    from that single override accessor, so the agent needs no per-point
+    if/elif chains - each point is one data row.
 
     Instances are immutable module singletons - identity and behavior
     travel together - so this is a frozen dataclass of pure accessors,

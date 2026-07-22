@@ -30,7 +30,7 @@ the side-effect-aware executor applies: every grader here is declared
 READ_ONLY (they analyze and retrieve; nothing mutates state), which means
 independent delegations issued in one turn - the fact check and the style
 check, for example - can run concurrently instead of strictly one after
-another as the old sequential runner forced.
+another.
 
 The committee:
 
@@ -61,8 +61,7 @@ The committee:
 
 What it shows:
   - WorkerAgentTool adapts each grader into a typed tool; the tool
-    description replaces the old role-roster text as what the manager
-    model reads to choose a worker.
+    description is what the manager model reads to choose a worker.
   - build_worker_manager is pure wiring: the manager is an ordinary
     SimpleAgent with a batch-capable planner over the worker tools.
   - READ_ONLY side-effect declarations let independent analyses

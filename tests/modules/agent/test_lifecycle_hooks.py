@@ -862,8 +862,8 @@ async def test_pre_model_override_ignored_on_continuation_step(agent_components)
     await agent.arun("original")
     calls = agent_components["planner"].aplan.await_args_list
     assert calls[0].args[1] == "rewritten"
-    # Continuation steps carry None (the batch-only contract's continuation
-    # signal, replacing the retired empty-string sentinel).
+    # Continuation steps carry None, the batch-only contract's one
+    # continuation signal.
     assert calls[1].args[1] is None
 
 

@@ -18,9 +18,7 @@ What it shows:
   - WorkerAgentTool adapts each specialist agent into a typed tool. The
     manager model learns what each worker is for from the tool
     description in its rendered tool catalog; the structured
-    AgentCapability definitions below generate those descriptions. This
-    replaces the old role_description roster the manager planner used to
-    receive.
+    AgentCapability definitions below generate those descriptions.
   - build_worker_manager is pure wiring: MultiActionReActPlanner plus
     ToolExecutor over a registry of worker tools. Application prompt
     content (role, workflow guidance, examples) rides in through a
@@ -29,8 +27,8 @@ What it shows:
   - The Researcher and DataExtractor workers declare
     SideEffect.READ_ONLY: they look things up and mutate nothing, so
     independent delegations to them can be issued together in one turn
-    and dispatched concurrently by the side-effect-aware executor - the
-    upgrade over the old sequential runner. This pipeline is mostly
+    and dispatched concurrently by the side-effect-aware executor. This
+    pipeline is mostly
     dependent (search feeds extraction feeds plotting), so the prompt
     tells the manager to batch only truly independent lookups.
   - The Grapher worker keeps the conservative EXTERNAL default: it
@@ -214,8 +212,8 @@ class EnhancedManagerPromptBuilder:
     Only role, workflow, and strategy text lives here. The output format
     (the mandatory thought-plus-actions JSON) belongs to the
     MultiActionReActPlanner inside build_worker_manager, which merges its
-    own format instructions; hand-written delegation formats are exactly
-    what drifted in the old hierarchical version of this demo.
+    own format instructions; a hand-written delegation format would
+    drift out of sync with the planner's parser.
     """
 
     @staticmethod
@@ -261,10 +259,9 @@ def enhance_manager_prompt_builder(
 ) -> PromptBuilder:
     """Install the manager role definition on an existing prompt builder.
 
-    The old version of this helper also installed a worker roster and
-    strict delegation-format instructions; both are gone. The roster is
-    replaced by the WorkerAgentTool descriptions in the rendered tool
-    catalog, and the format is owned by the planner.
+    Only the role is installed: what each worker is for is carried by the
+    WorkerAgentTool descriptions in the rendered tool catalog, and the
+    delegation format is owned by the planner.
     """
     prompt_builder.role_definition = (
         EnhancedManagerPromptBuilder.create_delegation_rules_as_role(capabilities)

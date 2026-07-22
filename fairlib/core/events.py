@@ -513,7 +513,7 @@ class LoopGuardTrippedEvent(FairlibEvent):
             threshold number of consecutive times.
             GuardType.CONSECUTIVE_ERROR when tool dispatch has failed a
             threshold number of consecutive times. The value subclasses
-            str, so equality against the legacy string form still holds.
+            str, so plain-string equality comparisons hold.
         count: The current count at the moment the guard tripped,
             equal to threshold.
         threshold: The configured trip threshold. Carried so

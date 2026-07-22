@@ -315,10 +315,10 @@ def extract_multi_agent_config(manager: 'SimpleAgent') -> Dict[str, Any]:
     The manager is a plain SimpleAgent whose tools are WorkerAgentTool
     wrappers (the shape build_worker_manager returns); each wrapped worker
     is recovered from its tool and serialized under the tool's name. The
-    config schema is unchanged from the retired HierarchicalAgentRunner
-    era ("type": "multi_agent", workers dict, manager dict,
-    max_delegation_steps), so saved files remain loadable across the
-    workers-as-tools migration.
+    config schema is the stable multi_agent file format ("type":
+    "multi_agent", workers dict, manager dict, max_delegation_steps), so
+    every saved multi_agent file round-trips through load_multi_agent
+    regardless of the fair-llm version that wrote it.
     """
     workers = {}
     if hasattr(manager.planner, 'tool_registry'):
@@ -358,13 +358,13 @@ def save_multi_agent_config(manager: 'SimpleAgent', path: str) -> Dict[str, Any]
 def load_multi_agent(path: str, llm: 'AbstractChatModel') -> 'SimpleAgent':
     """Load a multi-agent configuration and return a fan-out manager.
 
-    Same config schema as the retired runner era; the returned orchestrator is
-    now a plain SimpleAgent built by build_worker_manager - each config
-    worker becomes a stateless SimpleAgent wrapped as a WorkerAgentTool
-    (its role description doubles as the tool description the manager
-    model reads in the rendered catalog), and delegation rides the
-    ordinary batch loop. Callers that treated the old runner as
-    arun(str) -> str are unaffected.
+    Accepts the multi_agent file format extract_multi_agent_config writes;
+    the returned orchestrator is a plain SimpleAgent built by
+    build_worker_manager - each config worker becomes a stateless
+    SimpleAgent wrapped as a WorkerAgentTool (its role description doubles
+    as the tool description the manager model reads in the rendered
+    catalog), and delegation rides the ordinary batch loop. The orchestrator
+    contract is arun(str) -> str.
 
     Args:
         path: Path to config JSON
@@ -435,9 +435,9 @@ def load_agent_from_config_dict(config: Dict[str, Any], llm: 'AbstractChatModel'
     tool_registry = _build_tool_registry(agent_spec)
 
     # Build planner - respect the saved planner_type. An unknown value is a
-    # typed failure, not a silent SimpleReActPlanner: stale configs written
-    # against retired planners (e.g. the removed ManagerPlanner) must fail
-    # loudly instead of changing semantics under the caller.
+    # typed failure, not a silent SimpleReActPlanner: a config naming a
+    # planner fairlib does not ship must fail loudly instead of changing
+    # semantics under the caller.
     planner_type = agent_spec.get("planner_type", "SimpleReActPlanner")
     if planner_type == "ReActPlanner":
         planner = ReActPlanner(llm, tool_registry, provider=provider_from_llm(llm))

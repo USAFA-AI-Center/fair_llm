@@ -19,9 +19,9 @@ cycle with a fresh step budget per level and would recurse unboundedly;
 the adapter tracks the active delegation chain in a context variable and
 fails a cycle with a typed error instead.
 
-Workers-as-tools is the framework's multi-agent path: the sequential
-HierarchicalAgentRunner was retired when planners went batch-only, and
-delegation now rides the same dispatch loop as any other tool.
+Workers-as-tools is the framework's one multi-agent path: delegation
+rides the same batch dispatch loop as any other tool call, so
+scheduling, events, and error handling apply to delegations unchanged.
 """
 
 import asyncio
@@ -146,9 +146,9 @@ class WorkerAgentTool(AbstractTool):
             )
         self._validate_input_schema(input_schema)
         # A stateful worker plans delegation N against the history of the
-        # previous N-1 delegations. The old runner path forced workers
-        # stateless; an adapter must not mutate a caller-owned agent, so
-        # the guard here is a loud warning instead.
+        # previous N-1 delegations. An adapter must not mutate a
+        # caller-owned agent, so the guard here is a loud warning, not a
+        # forced stateless flip.
         if getattr(worker, "stateless", None) is False:
             logger.warning(
                 "Worker tool '%s' wraps an agent with stateless=False: each "

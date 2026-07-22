@@ -144,9 +144,10 @@ class AbstractPlanner(abc.ABC):
             - The default shape is a role="system" message whose content
               begins with the framework observation marker "Observation: "
               (trailing space included) - the shape every text planner's
-              prompt teaches. The legacy prefix also remains a recognized key
-              for histories stored before the metadata marker existed.
-              Planner-specific tagging goes after the marker.
+              prompt teaches. The prefix alone, without the metadata marker,
+              is also recognized, so saved histories that carry only the
+              prefix stay recognizable. Planner-specific tagging goes after
+              the marker.
             - A planner targeting a native tool-calling provider may instead
               return a role="tool" message keyed by call_id (stored in
               Message.tool_call_id) with the raw result as content, provided

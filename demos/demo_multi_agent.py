@@ -17,14 +17,13 @@ can solve it alone; the manager splits the work and combines the results.
 
 What it shows:
   - WorkerAgentTool adapts any BaseAgent into a typed tool; the tool
-    description replaces the old role_description roster as the thing the
-    manager model reads to choose a worker.
+    description is what the manager model reads to choose a worker.
   - build_worker_manager is pure wiring: a batch-capable planner plus a
     ToolExecutor over a registry of worker tools. Delegation is an
     ordinary tool-call turn, so the side-effect-aware executor applies.
   - Each worker declares its own SideEffect. The analyst only computes,
-    so it is READ_ONLY: independent READ_ONLY delegations in one turn now
-    run concurrently, the upgrade over the old sequential runner. The
+    so it is READ_ONLY: independent READ_ONLY delegations in one turn
+    run concurrently. The
     researcher keeps the conservative EXTERNAL default because its web
     search reaches the network, so it runs as a sequential barrier.
   - Workers are ordinary stateless SimpleAgents with their own planners

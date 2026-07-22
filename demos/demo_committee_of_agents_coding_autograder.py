@@ -69,13 +69,12 @@ The seats:
 
 What it shows:
   - WorkerAgentTool adapts each grader into a typed tool; the tool
-    description replaces the old role_description roster as what the
-    manager model reads.
+    description is what the manager model reads in its rendered tool
+    catalog.
   - build_worker_manager is pure wiring: the manager is a plain SimpleAgent
     with a batch-capable planner over the worker-tool registry.
   - The read-only reviewers (static_analyzer, logic_reviewer) can be
-    delegated together in one turn and genuinely run concurrently - the
-    upgrade over the old sequential HierarchicalAgentRunner. The
+    delegated together in one turn and genuinely run concurrently. The
     ToolBatchScheduledEvent printout makes the scheduler's grouping
     decision visible.
   - The code_runner keeps the conservative EXTERNAL default because it
@@ -185,8 +184,8 @@ async def grade_single_submission(submission_doc, test_code, rubric, run_tests: 
     logger.info(f"--- Starting code grading for: {submission_filename} (Run tests: {run_tests}) ---")
 
     # The multi-action JSON contract with code-heavy delegation payloads
-    # needs a stronger instruct model than the 3B the retired sequential
-    # runner used; override with FAIR_LLM_DEMO_MODEL to experiment.
+    # needs a capable instruct model; override with FAIR_LLM_DEMO_MODEL
+    # to experiment.
     llm = HuggingFaceAdapter(
         os.environ.get("FAIR_LLM_DEMO_MODEL", "Qwen/Qwen2.5-7B-Instruct"),
         # The manager inlines the full submission into each delegation
@@ -231,8 +230,7 @@ async def grade_single_submission(submission_doc, test_code, rubric, run_tests: 
 
     # The graders are read-only evaluators: READ_ONLY is the author's
     # assertion that they mutate nothing, which is what lets the executor
-    # run several review delegations concurrently in one turn - the upgrade
-    # over the old sequential runner.
+    # run several review delegations concurrently in one turn.
     worker_tools = [
         WorkerAgentTool(
             static_analyzer,

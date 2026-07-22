@@ -72,18 +72,18 @@ class TestSimpleAgentHasNoConcreteCoupling:
         assert "isinstance(self.planner" not in src
 
     def test_source_has_no_inline_memory_formatting(self):
-        """The JSON/KV memory dispatch used to live inline in simple_agent.py;
-        now the planner owns that shape. Accessing action.tool_name for
-        logging or executor dispatch is fine — what we forbid is the agent
-        serializing a plan step into JSON or a KV template itself.
+        """The planner owns the JSON/KV memory shape. Accessing
+        action.tool_name for logging or executor dispatch is fine - what is
+        forbidden is the agent serializing a plan step into JSON or a KV
+        template itself.
         """
         from fairlib.modules.agent import simple_agent
 
         src = inspect.getsource(simple_agent)
-        # No inline JSON serialization of the plan step — this is the
-        # exact construct the legacy code used for ReActPlanner memory.
+        # No inline JSON serialization of the plan step, and no
+        # `import json` - the agent needs no JSON at all; serialization
+        # belongs to the planner.
         assert "json.dumps" not in src
-        # No `import json` either — simple_agent no longer needs JSON at all.
         assert "import json" not in src
 
 

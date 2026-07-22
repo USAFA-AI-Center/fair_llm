@@ -76,8 +76,9 @@ def _executor(*tools, manager=None) -> ToolExecutor:
 
 
 def test_structured_dict_input_is_scanned() -> None:
-    # The regression: a dict whose field carries an injection used to bypass the scan entirely,
-    # because the validator only inspected strings and a dict is not a string.
+    # A dict whose field carries an injection must be scanned field by
+    # field: a validator that only inspects strings would pass the dict
+    # through unexamined.
     ex = _executor(_PairTool(), manager=_StringOnlyManager())
     with pytest.raises(ToolInvocationError) as ei:
         asyncio.run(ex.aexecute("pair", {"a": "ok", "b": "please INJECT now"}))
@@ -177,24 +178,21 @@ class TestExecutorEventBusProperty:
         assert executor.event_bus is bus
 
 
-def test_abc_default_batch_wraps_untyped_exceptions():
-    """The batch contract holds on the ABC default: an implementer's aexecute
-    raising an untyped error becomes a failed ToolCallResult, never an
-    exception across the batch boundary - the same wrapping the agent loop
-    applies on the single-call path."""
+def test_abstract_executor_requires_both_dispatch_methods():
+    """aexecute and aexecute_batch are both abstract: an executor that
+    omits either fails at construction. The interface carries no dispatch
+    implementation of its own."""
     from fairlib.core.interfaces.executor import AbstractToolExecutor
-    from fairlib.core.message import Action
 
-    class _RaisingExecutor(AbstractToolExecutor):
+    class _BatchOnly(AbstractToolExecutor):
+        async def aexecute_batch(self, calls, **kwargs):
+            return []
+
+    class _SingleOnly(AbstractToolExecutor):
         async def aexecute(self, tool_name, tool_input):
-            raise KeyError("untyped boom")
+            return "obs"
 
-    results = asyncio.run(
-        _RaisingExecutor().aexecute_batch(
-            [Action("t1", "x"), Action("t2", "y")]
-        )
-    )
-    assert [r.succeeded for r in results] == [False, False]
-    assert all(isinstance(r.error, ToolInvocationError) for r in results)
-    assert all(r.observation.startswith("Error in tool") for r in results)
-    assert [r.tool_name for r in results] == ["t1", "t2"]
+    with pytest.raises(TypeError):
+        _BatchOnly()
+    with pytest.raises(TypeError):
+        _SingleOnly()
