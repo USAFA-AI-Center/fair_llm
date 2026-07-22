@@ -23,9 +23,9 @@ What it shows:
     ordinary tool-call turn, so the side-effect-aware executor applies.
   - Each worker declares its own SideEffect. The analyst only computes,
     so it is READ_ONLY: independent READ_ONLY delegations in one turn
-    run concurrently. The
-    researcher keeps the conservative EXTERNAL default because its web
-    search reaches the network, so it runs as a sequential barrier.
+    run concurrently. The researcher keeps the conservative EXTERNAL
+    default because its web search reaches the network, so it runs as a
+    sequential barrier.
   - Workers are ordinary stateless SimpleAgents with their own planners
     and tools, the same agents you would build standalone.
 

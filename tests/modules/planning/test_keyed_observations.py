@@ -1,4 +1,4 @@
-"""Task 9.7 (#111): keyed tool_result observations, end to end below the MAL.
+"""Keyed tool_result observations, end to end below the MAL.
 
 The optional call id threads Action -> ToolCallResult -> the planner's
 format_observation_for_memory, and every observation Message carries the
@@ -211,5 +211,3 @@ def test_sanitize_mixed_legacy_and_keyed_history():
     cleaned = _sanitize_history(orphan_mix)
     assert all(not _is_observation(m) for m in cleaned)
     assert len(cleaned) == 2
-
-

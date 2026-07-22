@@ -304,7 +304,7 @@ class SimpleAgent(BaseAgent):
 
         Without a validator, runs one ReAct cycle: plan, act, observe,
         repeat until the planner returns a FinalAnswer or max_steps is
-        reached. This matches v0.3.2 behavior exactly.
+        reached.
 
         With validator= set, runs the cycle and hands the final answer
         text to the validator. If approved, returns immediately. If
@@ -329,8 +329,7 @@ class SimpleAgent(BaseAgent):
                 oracle on the response; extra context is the consumer's
                 closure. A validator that raises is treated as a
                 consumer bug and surfaces as ValidatorError. Default
-                None preserves the v0.3.2 arun() contract - no
-                validation, no retries.
+                None means no validation and no retries.
             action_verifier: Optional post-action check for this call.
                 Same type as the constructor argument. When None (the
                 default), falls back to the verifier configured on the
@@ -346,7 +345,7 @@ class SimpleAgent(BaseAgent):
                 max_retries=0 means a single attempt with no retry on
                 rejection. Default 2 (total: 1 original + 2 corrective).
                 Ignored (and not validated) when validator is None - the
-                kwarg has no effect on the v0.3.2 fast path.
+                kwarg has no effect on the no-validator path.
             similarity_threshold: Threshold (0.0 to 1.0) above which
                 consecutive responses are considered near-duplicates.
                 Default 0.95 catches near-identical output without
@@ -389,7 +388,12 @@ class SimpleAgent(BaseAgent):
             LifecycleHookError: when the consumer-supplied lifecycle hook
                 itself raises a non-FairlibError exception, or returns a
                 malformed HookResult. A hook that raises a FairlibError
-                subtype propagates unwrapped.
+                subtype propagates unwrapped. A post-tool hook raising
+                aborts the run AFTER the turn's batch dispatched but
+                BEFORE the turn commits to memory: side effects already
+                executed in that turn are real and on the event bus but
+                unrecorded in memory, so rerunning after catching this
+                may re-issue an already-executed mutating call.
 
         Returns:
             The agent's final answer as a string. Never returns a

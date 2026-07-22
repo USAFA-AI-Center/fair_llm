@@ -159,8 +159,11 @@ def _banner(title: str) -> None:
     print("=" * 70)
 
 
-def _check(label: str, ok: bool, got: object = "__NONE__") -> None:
-    detail = "" if got == "__NONE__" else f"  (got: {got!r})"
+_NO_GOT = object()
+
+
+def _check(label: str, ok: bool, got: object = _NO_GOT) -> None:
+    detail = "" if got is _NO_GOT else f"  (got: {got!r})"
     print(f"  [{'PASS' if ok else 'FAIL'}] {label}{detail}")
     assert ok, f"{label}{detail}"
 
@@ -475,10 +478,10 @@ async def act5_worker_fanout(llm) -> None:
 
     worker_posts = [p for p in posts if p.tool_name in {"mathematician", "editor"}]
 
-    def _valid_outcome(post, success_token: str) -> bool:
+    def _valid_outcome(post: ToolCallPostEvent, success_token: str) -> bool:
         # A valid framework outcome is a real answer carrying the expected
         # value on success, or the TYPED empty-answer failure otherwise -
-        # never a silent blank (which is exactly the bug this fixed).
+        # never a silent blank observation.
         if post.observation.strip() == "":
             return False
         if post.succeeded:

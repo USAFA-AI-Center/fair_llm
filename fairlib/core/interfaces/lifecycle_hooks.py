@@ -398,6 +398,18 @@ class AbstractLifecycleHooks(abc.ABC):
         return HookResult.proceed_default()
 
     async def post_tool(self, context: PostToolHookContext) -> HookResult:
+        """Inspect or rewrite one tool outcome after dispatch.
+
+        Runs AFTER the turn's batch has dispatched, so any MUTATING or
+        EXTERNAL side effects in the turn have already happened. An
+        exception raised here aborts the run before the turn commits to
+        memory: the side effects are real and visible on the event bus
+        (ToolCallPost and LifecycleHookEvent both emitted), but the
+        agent's memory carries no record of them, so a caller that
+        catches the error and reruns may re-issue an already-executed
+        call. Raise only for unrecoverable conditions; express policy
+        decisions as HookResult.veto() or modify_observation() instead.
+        """
         return HookResult.proceed_default()
 
     def registered_points(self) -> "frozenset[LifecycleHookPoint]":

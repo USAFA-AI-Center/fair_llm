@@ -28,9 +28,9 @@ What it shows:
     SideEffect.READ_ONLY: they look things up and mutate nothing, so
     independent delegations to them can be issued together in one turn
     and dispatched concurrently by the side-effect-aware executor. This
-    pipeline is mostly
-    dependent (search feeds extraction feeds plotting), so the prompt
-    tells the manager to batch only truly independent lookups.
+    pipeline is mostly dependent (search feeds extraction feeds
+    plotting), so the prompt tells the manager to batch only truly
+    independent lookups.
   - The Grapher worker keeps the conservative EXTERNAL default: it
     executes generated plotting code and writes image files to
     ./outputs, so its delegations run as a sequential barrier.

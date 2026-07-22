@@ -32,7 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     cross-version trace comparison shifts accordingly.
   - **Custom executor authors:** `aexecute_batch` grows keyword-only parameters:
     `step: Optional[int] = None` (the agent loop step for event stamping) plus the
-    `batch_step_indices`/`original_batch_size` pair from the lifecycle-hook work (#74)
+    `call_indices`/`original_batch_size` pair from the lifecycle-hook work (#74)
     that preserves original turn indices when a pre-tool veto filters the batch - add
     them to your override or the first agent dispatch raises `TypeError`. `SimpleAgent` now routes EVERY turn through
     `aexecute_batch`; an executor that raises per-call (previously tolerated on

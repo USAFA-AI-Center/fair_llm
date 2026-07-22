@@ -321,6 +321,9 @@ def extract_multi_agent_config(manager: 'SimpleAgent') -> Dict[str, Any]:
     regardless of the fair-llm version that wrote it.
     """
     workers = {}
+    # tool_registry is a text-planner attribute, not part of AbstractPlanner;
+    # the hasattr guard keeps this working for any planner (a planner without
+    # a registry serializes zero workers rather than raising).
     if hasattr(manager.planner, 'tool_registry'):
         for name, tool in manager.planner.tool_registry.get_all_tools().items():
             if isinstance(tool, WorkerAgentTool):
