@@ -119,7 +119,7 @@ def test_load_multi_agent_partial_worker_prompts_replace(tmp_path) -> None:
 
 def test_multi_agent_config_round_trips_through_extract(tmp_path) -> None:
     """extract_multi_agent_config recovers each worker from its WorkerAgentTool
-    wrapper, preserving the pre-9.9 config schema."""
+    wrapper, preserving the retired-runner-era config schema."""
     from fairlib.modules.agent.factory import extract_multi_agent_config
 
     config = tmp_path / "team.json"
@@ -149,7 +149,7 @@ def test_multi_agent_config_round_trips_through_extract(tmp_path) -> None:
 
 
 def test_unknown_planner_type_raises_typed_error(tmp_path) -> None:
-    """A stale config naming a retired planner (the pre-9.9 ManagerPlanner)
+    """A stale config naming a retired planner (the removed ManagerPlanner)
     must fail loudly instead of silently loading SimpleReActPlanner."""
     from fairlib.core.errors import ConfigurationError
     from fairlib.modules.agent.factory import load_agent_from_config_dict

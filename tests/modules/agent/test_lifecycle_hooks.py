@@ -42,7 +42,7 @@ def test_hook_result_defaults():
 
 @pytest.fixture
 def agent_components(mock_components):
-    """Delegate to the shared conftest fixtures (task 9.9 F6): the shared
+    """Delegate to the shared conftest fixtures: the shared
     executor mock bridges stubbed aexecute calls into the batch contract,
     which the batch-only loop dispatches every turn through."""
     return mock_components

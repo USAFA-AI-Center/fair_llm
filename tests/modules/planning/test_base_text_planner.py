@@ -1,4 +1,4 @@
-"""Tests for BaseTextPlanner - the shared planner shell (task 9.6).
+"""Tests for BaseTextPlanner - the shared planner shell.
 
 Covers what the base owns: the prepared-prompt cache and its invalidation
 triggers, the per-turn cost drop the cache exists for, the parse preamble,
@@ -190,7 +190,7 @@ def test_non_string_completion_raises_typed_error_for_every_planner(make_planner
 
 
 def test_final_answer_sentinel_is_case_insensitive_everywhere():
-    """One documented policy (task 9.6): a model emitting 'Final_Answer'
+    """One documented policy: a model emitting 'Final_Answer'
     finishes cleanly on every planner instead of dispatching a ghost tool."""
     react = ReActPlanner(llm=None, tool_registry=_registry(1))
     step = react._parse_response(
@@ -214,7 +214,7 @@ def test_final_answer_sentinel_is_case_insensitive_everywhere():
 
 
 
-# Independent-review regressions (PR #114 stage 5).
+# Independent-review regressions.
 
 
 def test_cache_invalidates_on_same_name_replacement_after_gc():

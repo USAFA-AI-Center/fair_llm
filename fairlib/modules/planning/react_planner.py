@@ -120,7 +120,7 @@ class ReActPlanner(BaseTextPlanner):
         history reinforces the format the model is expected to emit. A
         batch here is always a batch of one (this planner parses exactly
         one action per turn), and it serializes to the same single-"action"
-        payload the tuple shape produced before task 9.9 - stored memory
+        payload the retired tuple contract produced - stored memory
         bytes are unchanged across the contract flip.
         """
         if isinstance(step, FinalAnswer):

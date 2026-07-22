@@ -128,7 +128,7 @@ def test_aplan_over_mock_llm_returns_batch():
     llm.ainvoke.assert_awaited_once()
 
 
-# Parser hardening (PR #109 review findings)
+# Parser hardening.
 # A None/non-string completion is rejected by the base parse preamble on the
 # plan path; that policy is covered for every planner in
 # tests/modules/planning/test_base_text_planner.py.

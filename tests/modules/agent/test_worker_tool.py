@@ -1,5 +1,5 @@
 # test_worker_tool.py
-"""Tests for WorkerAgentTool - the worker-as-tool adapter (task 9.8).
+"""Tests for WorkerAgentTool - the worker-as-tool adapter.
 
 Covers the adapter contract in isolation: the wrapped worker's final answer
 becomes a TextResult, the conservative EXTERNAL default and per-worker

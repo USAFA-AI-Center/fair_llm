@@ -1,5 +1,5 @@
 # tests/modules/agent/conftest.py
-"""Shared agent-test fixtures (task 9.9, finding F6).
+"""Shared agent-test fixtures.
 
 One mock_components fixture and one build_agent factory replace the six
 near-identical per-file copies. Two memory flavors exist because the files

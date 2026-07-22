@@ -1,10 +1,10 @@
 """Tests for SimpleAgent's multi-tool turn (ToolCallBatch) dispatch.
 
-Covers the loop branch added for task 9.5:
+Covers the multi-tool loop branch:
   - A ToolCallBatch turn dispatches through tool_executor.aexecute_batch (not
     aexecute) and commits one Observation per result, in original call order.
-  - A single-action turn rides aexecute_batch as a batch of one (task 9.9
-    removed the separate single-call dispatch prong).
+  - A single-action turn rides aexecute_batch as a batch of one (the
+    separate single-call dispatch prong is removed).
   - The repeat-signature guard keys on the whole batch.
   - The consecutive-error guard counts a turn with ANY failed call as one
     error crossing, and resets only on a fully clean turn.
@@ -120,7 +120,7 @@ def test_batch_dispatches_via_aexecute_batch_in_order(mock_components, build_age
 
 
 def test_single_action_turn_routes_through_aexecute_batch(mock_components, build_agent):
-    """Task 9.9: the single-call dispatch prong is gone - a one-action turn
+    """The single-call dispatch prong is gone - a one-action turn
     is a batch of one and rides aexecute_batch like every other turn."""
     agent = build_agent(mock_components)
     mock_components["planner"].aplan = AsyncMock(
@@ -633,7 +633,7 @@ def order_name(events, call_index):
 
 
 def test_batch_call_ids_reach_the_observation_formatter(mock_components, build_agent):
-    """Task 9.7: the call id a planner puts on an Action arrives at
+    """The call id a planner puts on an Action arrives at
     format_observation_for_memory via the ToolCallResult, per call."""
     agent = build_agent(mock_components)
     batch = ToolCallBatch(
@@ -665,7 +665,7 @@ def test_batch_call_ids_reach_the_observation_formatter(mock_components, build_a
 
 
 def test_single_action_call_id_reaches_the_observation_formatter(mock_components, build_agent):
-    """Task 9.7/9.9: a batch-of-one turn threads the Action's call_id to
+    """A batch-of-one turn threads the Action's call_id to
     format_observation_for_memory like any batch member."""
     agent = build_agent(mock_components)
     mock_components["planner"].aplan = AsyncMock(

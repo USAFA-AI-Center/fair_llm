@@ -1,8 +1,8 @@
 # demo_branch_full_stack.py
 
 """
-Full-stack DATA-TRACE of the batch-only-planners branch (task 9.9 plus the
-merged verifier #120 and lifecycle hooks #123).
+Full-stack DATA-TRACE of the batch-only planner loop, the action
+verifier, and lifecycle hooks.
 
 One script, five acts, one real local model. Unlike a control-flow smoke
 test, every act traces the actual DATA the loop produces and asserts each
@@ -39,8 +39,6 @@ final answer phrasing; for those the assertion is containment of the
 tool-derived value, which a correct agent must surface. Tools are opaque
 (their output is knowable only by calling them) so the model of any size
 must dispatch them.
-
-Scoped to the current branch surface ONLY (no PR #124 additions).
 
 Requirements: a local HuggingFace model (transformers; a GPU is
 recommended). The first run may download weights. Set FAIR_LLM_DEMO_MODEL
@@ -513,7 +511,7 @@ async def act5_worker_fanout(llm) -> None:
 
 
 async def main() -> None:
-    _banner("FAIR-LLM branch full-stack DATA TRACE (9.9 + verifier + hooks)")
+    _banner("FAIR-LLM full-stack DATA TRACE (batch loop + verifier + hooks)")
     print(f"  Loading local model {MODEL_NAME!r} via HuggingFaceAdapter ...")
     llm = HuggingFaceAdapter(MODEL_NAME, max_new_tokens=512)
     print(f"  Model ready: {getattr(llm, 'model_name', MODEL_NAME)}")

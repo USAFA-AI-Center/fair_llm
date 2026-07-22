@@ -303,7 +303,7 @@ class TestResponseRepeatEventPublicAPI:
 
 
 class TestToolCallEventStepAndCallIndex:
-    """Task 9.9: step is the agent loop step on every emission (None on a
+    """step is the agent loop step on every emission (None on a
     direct executor drive) and call_index is the position within the turn's
     batch. call_index is required so no emitter can silently omit it.
     """

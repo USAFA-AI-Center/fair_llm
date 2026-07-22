@@ -97,7 +97,7 @@ class PromptBuilder:
         # Falsy check, deliberately NOT an is-None check: None (the loop's
         # continuation signal) and a legacy empty string both mean "no user
         # message this turn", which keeps prompt bytes identical across the
-        # task 9.9 Optional[str] migration.
+        # str-to-Optional[str] input migration.
         if user_input:
             message = Message(role="user", content=user_input)
             if message not in history:

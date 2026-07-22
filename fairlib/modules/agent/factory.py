@@ -317,8 +317,8 @@ def extract_multi_agent_config(manager: 'SimpleAgent') -> Dict[str, Any]:
     is recovered from its tool and serialized under the tool's name. The
     config schema is unchanged from the retired HierarchicalAgentRunner
     era ("type": "multi_agent", workers dict, manager dict,
-    max_delegation_steps), so saved files remain loadable across the 9.9
-    migration.
+    max_delegation_steps), so saved files remain loadable across the
+    workers-as-tools migration.
     """
     workers = {}
     if hasattr(manager.planner, 'tool_registry'):
@@ -358,7 +358,7 @@ def save_multi_agent_config(manager: 'SimpleAgent', path: str) -> Dict[str, Any]
 def load_multi_agent(path: str, llm: 'AbstractChatModel') -> 'SimpleAgent':
     """Load a multi-agent configuration and return a fan-out manager.
 
-    Same config schema as before task 9.9; the returned orchestrator is
+    Same config schema as the retired runner era; the returned orchestrator is
     now a plain SimpleAgent built by build_worker_manager - each config
     worker becomes a stateless SimpleAgent wrapped as a WorkerAgentTool
     (its role description doubles as the tool description the manager
@@ -436,7 +436,7 @@ def load_agent_from_config_dict(config: Dict[str, Any], llm: 'AbstractChatModel'
 
     # Build planner - respect the saved planner_type. An unknown value is a
     # typed failure, not a silent SimpleReActPlanner: stale configs written
-    # against retired planners (the pre-9.9 ManagerPlanner) must fail
+    # against retired planners (e.g. the removed ManagerPlanner) must fail
     # loudly instead of changing semantics under the caller.
     planner_type = agent_spec.get("planner_type", "SimpleReActPlanner")
     if planner_type == "ReActPlanner":

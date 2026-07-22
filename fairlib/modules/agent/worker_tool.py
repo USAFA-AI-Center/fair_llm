@@ -19,10 +19,9 @@ cycle with a fresh step budget per level and would recurse unboundedly;
 the adapter tracks the active delegation chain in a context variable and
 fails a cycle with a typed error instead.
 
-Workers-as-tools is the framework's multi-agent path (the sequential
-HierarchicalAgentRunner was retired by ADR-0007). Decisions on the adapter
-itself (schema shape, side-effect classification, delegation memory
-format, recursion) are recorded in ADR-0006.
+Workers-as-tools is the framework's multi-agent path: the sequential
+HierarchicalAgentRunner was retired when planners went batch-only, and
+delegation now rides the same dispatch loop as any other tool.
 """
 
 import asyncio
@@ -120,7 +119,7 @@ class WorkerAgentTool(AbstractTool):
             worker: The agent to delegate to. Any BaseAgent works; a
                 stateless SimpleAgent is the usual worker, and a manager
                 built by build_worker_manager works too (recursion is
-                composition, see ADR-0006; wire it stateless).
+                composition; wire it stateless).
             name: The tool name the manager's planner dispatches on. Must
                 be unique within the manager's registry.
             description: What this worker is for, presented to the manager

@@ -614,7 +614,7 @@ class TestDegradedResponseEvent:
         assert events == []
 
 
-# Continuation signal (task 9.9)
+# Continuation signal (None means "continue the loop")
 
 
 class TestContinuationSignal:

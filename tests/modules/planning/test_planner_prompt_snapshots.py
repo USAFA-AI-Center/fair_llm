@@ -204,7 +204,7 @@ def test_user_builder_merge_snapshot():
 
 
 def test_continuation_nudge_triggers_on_none_not_empty_string():
-    """Task 9.9: None is the one continuation signal. A None input with
+    """None is the one continuation signal. A None input with
     history synthesizes the nudge; an explicit empty string does not (it
     passes through and simply appends no user message)."""
     from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner

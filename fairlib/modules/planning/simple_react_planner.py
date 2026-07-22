@@ -135,7 +135,7 @@ class SimpleReActPlanner(BaseTextPlanner):
         of the session would teach the model to drop the format on the
         next turn. A batch here is always a batch of one (this planner
         parses exactly one action per turn) and serializes to the same KV
-        block the tuple shape produced before task 9.9 - stored memory
+        block the retired tuple contract produced - stored memory
         bytes are unchanged across the contract flip.
         """
         if isinstance(step, FinalAnswer):

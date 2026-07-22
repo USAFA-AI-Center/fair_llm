@@ -115,7 +115,7 @@ async def test_arun_with_trace_returns_append_only_event_trace():
 
 @pytest.mark.asyncio
 async def test_batch_turn_tool_events_bucket_under_the_agent_step():
-    """Task 9.9: a batch turn's tool events carry the agent loop step, so
+    """A batch turn's tool events carry the agent loop step, so
     TraceRecorder buckets them under that step instead of scattering them
     across step-index buckets, and call_index addresses the position."""
     from fairlib.core.interfaces.tools import StringInput
