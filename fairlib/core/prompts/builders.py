@@ -73,8 +73,14 @@ class PromptBuilder:
             )
             prompt_parts.append(f"# --- Example Workflows ---\n{rendered_examples}")
         if self.date_context:
+            # Render the human-readable date line only: prompt bytes must be
+            # stable across plan calls within a day (a per-call timestamp
+            # defeats provider prompt caching and KV-cache reuse), and raw
+            # dict repr does not belong in a prompt. Set date_context to
+            # None to disable the section.
+            date_line = self.date_context.get_current_date_context()["date_context"]
             prompt_parts.append(
-                f"# --- Current Date Information ---\n{self.date_context.get_current_date_context()}"
+                f"# --- Current Date Information ---\n{date_line}"
             )
 
         return "\n\n".join(prompt_parts)
@@ -100,7 +106,13 @@ class PromptBuilder:
         # bytes do not depend on which one arrives.
         if user_input:
             message = Message(role="user", content=user_input)
-            if message not in history:
+            # Skip the append only when this turn is already the LAST
+            # history entry (the validator path pre-commits the user turn
+            # before building). The comparison is against the last entry
+            # alone: matching anywhere in history would silently drop a
+            # repeated message ("yes", "ok") as a false duplicate and
+            # invoke the model with no current user turn.
+            if not history or history[-1] != message:
                 messages.append(message)
 
         return messages

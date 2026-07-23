@@ -229,3 +229,40 @@ def test_load_agent_rejects_out_of_range_max_steps(tmp_path) -> None:
         }))
         with pytest.raises(ConfigurationError):
             load_agent(str(config), _FakeLLM())
+
+
+def test_load_agent_honors_saved_planner_type(tmp_path) -> None:
+    """load_agent builds the planner the config names, so a saved
+    ReActPlanner agent round-trips as a ReActPlanner - never silently a
+    SimpleReActPlanner."""
+    from fairlib.modules.planning.react_planner import ReActPlanner
+
+    config = tmp_path / "agent.json"
+    config.write_text(json.dumps({
+        "version": "1.0",
+        "type": "agent",
+        "prompts": {},
+        "agent": {"tools": [], "planner_type": "ReActPlanner"},
+    }))
+
+    agent = load_agent(str(config), _FakeLLM())
+    assert isinstance(agent.planner, ReActPlanner)
+
+
+def test_load_agent_rejects_unknown_planner_type(tmp_path) -> None:
+    """The unknown-planner_type raise covers the file load path too, not
+    only the multi-agent worker path."""
+    import pytest
+
+    from fairlib.core.errors import ConfigurationError
+
+    config = tmp_path / "agent.json"
+    config.write_text(json.dumps({
+        "version": "1.0",
+        "type": "agent",
+        "prompts": {},
+        "agent": {"tools": [], "planner_type": "TotallyFakePlanner"},
+    }))
+
+    with pytest.raises(ConfigurationError):
+        load_agent(str(config), _FakeLLM())

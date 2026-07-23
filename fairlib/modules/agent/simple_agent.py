@@ -37,6 +37,7 @@ from fairlib.core.errors import (
     DegradedResponse,
     FairlibError,
     InvalidAgentInputError,
+    LifecycleHookError,
     MaxStepsExceeded,
     PlannerParseError,
     ToolInvocationError,
@@ -96,6 +97,21 @@ logger = logging.getLogger(__name__)
 # output remains on the raised PlannerParseError for in-process handling.
 _RAW_OUTPUT_EVENT_MAX = 500
 _VERIFICATION_FEEDBACK_EVENT_MAX = 500
+
+
+def _defensive_copy(value: object) -> object:
+    """Deep-copy a value for a hook or event context, best effort.
+
+    Hook contexts and audit payloads carry copies so a consumer cannot
+    mutate what the loop dispatches. A value that cannot be deep-copied
+    (e.g. a model carrying a lock or socket) is passed by reference
+    instead: an untyped copy error must never abort a run whose input the
+    executor already accepted.
+    """
+    try:
+        return copy.deepcopy(value)
+    except Exception:
+        return value
 
 
 class _ToolCallScreeningOutcome(NamedTuple):
@@ -218,7 +234,11 @@ class SimpleAgent(BaseAgent):
         self.max_steps = max_steps
         self.stateless = stateless
         self.capability = capability
-        self.role_description: str = "A helpful AI assistant."
+        self.role_description: str = (
+            role_description
+            if role_description is not None
+            else "A helpful AI assistant."
+        )
         self.events: AbstractEventBus = events if events is not None else AgentEventBus()
         # The agent owns event-bus wiring: it binds its bus into every
         # collaborator it drives (llm, planner, and the executor) so all of
@@ -635,6 +655,7 @@ class SimpleAgent(BaseAgent):
                         attempt=_consecutive_parse_failures,
                         raw_output=raw_output,
                         will_retry=will_retry,
+                        step=step,
                     )
                 )
                 if retry_budget_remaining:
@@ -659,6 +680,18 @@ class SimpleAgent(BaseAgent):
                             "instructions!"
                         ),
                     )
+                    # Flush the pending turn buffer (the not-yet-committed
+                    # user turn on a run's first step) BEFORE the corrective
+                    # message, so persisted history keeps conversational
+                    # order: user turn first, then the correction that
+                    # references it. The retry step then runs as a normal
+                    # continuation step - the user turn is in history, so
+                    # current_request drops to None exactly as it does after
+                    # a successful turn commit.
+                    for pending in turn_messages:
+                        self.memory.add_message(pending)
+                    turn_messages = []
+                    current_request = None
                     self.memory.add_message(retry_msg)
                     continue
                 logger.error(
@@ -1144,6 +1177,17 @@ class SimpleAgent(BaseAgent):
         # verbatim to synthesize its wrap-up prompt), so a hook rewriting
         # requests uniformly cannot clobber the mid-run sentinel.
         if result.override_request is not None and current_request:
+            # An empty or whitespace-only override is a consumer bug: the
+            # public boundary rejects empty input loudly, and an empty
+            # request smuggled past it here would suppress both the user
+            # message and the continuation nudge in the prompt.
+            if not result.override_request.strip():
+                raise LifecycleHookError(
+                    "pre_model hook returned an empty override_request; "
+                    "override with real text or veto the step instead.",
+                    step=step,
+                    hook_point=PRE_MODEL_SPEC.point.value,
+                )
             return result.override_request, None
         return current_request, None
 
@@ -1165,7 +1209,7 @@ class SimpleAgent(BaseAgent):
         context = PreToolHookContext(
             step=step,
             tool_name=action.tool_name,
-            tool_input=copy.deepcopy(action.tool_input),
+            tool_input=_defensive_copy(action.tool_input),
             call_id=action.call_id,
         )
         result = await hook_runner.run(
@@ -1186,7 +1230,7 @@ class SimpleAgent(BaseAgent):
         if result.override_tool_input is not None:
             return Action(
                 tool_name=action.tool_name,
-                tool_input=copy.deepcopy(result.override_tool_input),
+                tool_input=_defensive_copy(result.override_tool_input),
                 call_id=action.call_id,
             ), None
         return action, None
@@ -1209,7 +1253,7 @@ class SimpleAgent(BaseAgent):
         context = PostToolHookContext(
             step=step,
             tool_name=outcome.tool_name,
-            tool_input=copy.deepcopy(outcome.tool_input),
+            tool_input=_defensive_copy(outcome.tool_input),
             observation=outcome.observation,
             succeeded=outcome.succeeded,
             call_id=outcome.call_id,
@@ -1291,7 +1335,7 @@ class SimpleAgent(BaseAgent):
         context = VerificationContext(
             step=step,
             tool_name=outcome.tool_name,
-            tool_input=copy.deepcopy(outcome.tool_input),
+            tool_input=_defensive_copy(outcome.tool_input),
             observation=observation,
             succeeded=True,
             call_id=outcome.call_id,

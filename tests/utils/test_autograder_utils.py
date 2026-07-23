@@ -619,3 +619,44 @@ class TestIntegration:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+class TestFormatReportHardening:
+    """format_report degrades to a report error on every bad payload shape."""
+
+    @staticmethod
+    def _grade_payload() -> dict:
+        return {
+            "graded_criteria": [
+                {
+                    "criterion": "Thesis Statement",
+                    "score": 8,
+                    "max_score": 10,
+                    "justification": "Strong thesis.",
+                }
+            ],
+            "overall_feedback": "Solid work.",
+            "final_score": 8,
+        }
+
+    def test_unwraps_grade_result_shape(self):
+        # The rubric aligner tools return GradeResult, which nests the
+        # FinalGrade under a single "grade" key; a manager echoing the tool
+        # observation verbatim hands over that shape.
+        from fairlib.utils.autograder_utils import format_report
+
+        wrapped = json.dumps({"grade": self._grade_payload()})
+        report = format_report(wrapped, "essay1.txt")
+        assert "FINAL SCORE: 8 / 10" in report
+        assert "[ERROR]" not in report
+
+    def test_deeply_nested_payload_degrades_to_report_error(self):
+        # A pathologically nested payload must produce a report error,
+        # never escape as a bare RecursionError.
+        from fairlib.utils.autograder_utils import format_report
+
+        depth = 100_000
+        pathological = ("[" * depth) + ("]" * depth)
+        report = format_report(pathological, "essay1.txt")
+        assert "[ERROR]" in report
+        assert "nested too deeply" in report

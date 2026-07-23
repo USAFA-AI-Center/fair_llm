@@ -167,7 +167,9 @@ class ReActPlanner(BaseTextPlanner):
             thought_text = response_data.get("thought")
             action_data = response_data.get("action")
 
-            if not thought_text or not action_data:
+            # Only a MISSING thought is a contract violation; an empty
+            # thought string is accepted, matching MultiActionReActPlanner.
+            if thought_text is None or not action_data:
                 raise PlannerParseError(
                     "The JSON response is missing 'thought' or 'action' keys.",
                     raw_output=response_text,
@@ -183,13 +185,17 @@ class ReActPlanner(BaseTextPlanner):
                 )
 
             thought = Thought(text=str(thought_text))
+            # Strip tool_name whitespace: the sentinel comparison strips, so
+            # " Final_Answer " finishes cleanly - a padded tool name must
+            # dispatch equally cleanly instead of missing the registry.
+            tool_name = str(tool_name).strip()
 
-            if self._is_final_answer_name(str(tool_name)):
+            if self._is_final_answer_name(tool_name):
                 return FinalAnswer(text=str(tool_input))
 
             return ToolCallBatch(
                 thought=thought,
-                actions=(Action(tool_name=str(tool_name), tool_input=tool_input),),
+                actions=(Action(tool_name=tool_name, tool_input=tool_input),),
             )
 
         except json.JSONDecodeError as e:

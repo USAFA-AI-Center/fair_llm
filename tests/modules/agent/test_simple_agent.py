@@ -57,3 +57,26 @@ def test_agent_calls_aget_history_not_get_history(mock_components):
 
     mock_components["memory"].aget_history.assert_awaited_once()
     mock_components["memory"].get_history.assert_not_called()
+
+
+def test_role_description_constructor_parameter_is_honored(mock_components):
+    # role_description is load-bearing: the validator retry path uses it as
+    # the system message for the direct-LLM rewrite call.
+    agent = SimpleAgent(
+        llm=mock_components["llm"],
+        planner=mock_components["planner"],
+        tool_executor=mock_components["tool_executor"],
+        memory=mock_components["memory"],
+        role_description="A Mars rover operator.",
+    )
+    assert agent.role_description == "A Mars rover operator."
+
+
+def test_role_description_defaults_when_not_given(mock_components):
+    agent = SimpleAgent(
+        llm=mock_components["llm"],
+        planner=mock_components["planner"],
+        tool_executor=mock_components["tool_executor"],
+        memory=mock_components["memory"],
+    )
+    assert agent.role_description == "A helpful AI assistant."

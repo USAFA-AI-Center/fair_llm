@@ -60,13 +60,6 @@ class _EchoTool(AbstractTool):
         return TextResult(result=tool_input.input)
 
 
-class _Worker:
-    """Stands in for a BaseAgent; add_worker_dict reads role_description only."""
-
-    def __init__(self, role_description: str):
-        self.role_description = role_description
-
-
 def _registry() -> ToolRegistry:
     registry = ToolRegistry()
     registry.register_tool(_PairTool())
@@ -91,11 +84,14 @@ def _render(messages) -> str:
         parts.append(f"=== {msg.role} ===")
         parts.append(msg.content)
     rendered = "\n".join(parts) + "\n"
-    # Every PromptBuilder carries a DateContextMixin that renders the current
-    # date and a microsecond timestamp into the system prompt; mask it so the
-    # snapshot pins everything EXCEPT the intentionally time-varying section.
+    # Every PromptBuilder carries a DateContextMixin that renders the
+    # human-readable current-date line into the system prompt; mask it so
+    # the snapshot pins everything EXCEPT the intentionally date-varying
+    # line (stable within a day, different across days).
     return re.sub(
-        r"\{'current_date':[^}]*\}", "<DATE_CONTEXT_MASKED>", rendered
+        r"Today is [A-Z][a-z]+day, [A-Z][a-z]+ \d{1,2}, \d{4}",
+        "<DATE_CONTEXT_MASKED>",
+        rendered,
     )
 
 

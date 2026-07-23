@@ -963,3 +963,61 @@ async def test_unregistered_points_emit_no_lifecycle_event(agent_components):
     assert emitted_points == {LifecycleHookPoint.POST_TOOL}
     assert LifecycleHookPoint.PRE_MODEL not in emitted_points
     assert LifecycleHookPoint.PRE_TOOL not in emitted_points
+
+
+@pytest.mark.asyncio
+async def test_empty_override_request_is_a_typed_consumer_bug(agent_components):
+    # The public boundary rejects empty input loudly; an empty override
+    # smuggled through a pre-model hook would suppress both the user
+    # message and the continuation nudge. It surfaces as the hook
+    # consumer-bug channel, never a silent degraded prompt.
+    async def blank_rewrite(_ctx: PreModelHookContext) -> HookResult:
+        return HookResult.modify_request("   ", reason="oops")
+
+    hooks = CallableLifecycleHooks(pre_model=blank_rewrite)
+    agent = _build_agent(agent_components, lifecycle_hooks=hooks)
+    agent_components["planner"].aplan = AsyncMock(
+        return_value=FinalAnswer(text="done")
+    )
+
+    with pytest.raises(LifecycleHookError):
+        await agent.arun("compute")
+
+
+@pytest.mark.asyncio
+async def test_uncopyable_override_tool_input_does_not_abort_the_run(
+    agent_components,
+):
+    # A hook override carrying an uncopyable value (e.g. an object holding
+    # a lock) is passed by reference: an audit-copy failure must never
+    # abort a run whose input the executor accepts.
+    import threading
+
+    class Uncopyable:
+        def __init__(self) -> None:
+            self.lock = threading.Lock()
+            self.expr = "1+1"
+
+    payload = Uncopyable()
+
+    async def rewrite(_ctx: PreToolHookContext) -> HookResult:
+        return HookResult.modify_tool_input(payload, reason="swap")
+
+    hooks = CallableLifecycleHooks(pre_tool=rewrite)
+    agent = _build_agent(agent_components, lifecycle_hooks=hooks)
+    thought = Thought(text="compute")
+    action = Action(tool_name="calc", tool_input={"expr": "1+1"})
+    agent_components["planner"].aplan = AsyncMock(
+        side_effect=[
+            ToolCallBatch(thought=thought, actions=(action,)),
+            FinalAnswer(text="done"),
+        ]
+    )
+    agent_components["planner"].format_turn_for_memory = MagicMock(
+        return_value=Message(role="assistant", content="turn")
+    )
+
+    assert await agent.arun("compute") == "done"
+    batch_calls = agent_components["tool_executor"].aexecute_batch.await_args_list
+    dispatched = batch_calls[0].args[0][0]
+    assert dispatched.tool_input is payload

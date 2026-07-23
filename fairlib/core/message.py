@@ -235,6 +235,11 @@ class ToolCallBatch:
     actions: Tuple[Action, ...]
 
     def __post_init__(self) -> None:
+        # Coerce to tuple first: a producer passing a list (the natural type
+        # out of JSON parsing) would otherwise hand off a mutable batch that
+        # can be emptied after construction, defeating both the frozen
+        # promise and the non-emptiness invariant below.
+        object.__setattr__(self, "actions", tuple(self.actions))
         # Non-emptiness is enforced at the construction boundary so every
         # producer is covered, not just the planners this repo ships.
         if not self.actions:

@@ -27,6 +27,7 @@ from typing import Dict, Any
 from fairlib.core.base_agent import BaseAgent
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.llm import AbstractChatModel
+from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.tools import AbstractToolRegistry
 from fairlib.core.prompts import PromptBuilder
 from fairlib.core.prompts.store import (
@@ -228,6 +229,40 @@ def _build_tool_registry(agent_spec: Dict[str, Any]) -> AbstractToolRegistry:
     return tool_registry
 
 
+def _build_planner_from_spec(
+    agent_spec: Dict[str, Any],
+    llm: 'AbstractChatModel',
+    tool_registry: 'ToolRegistry',
+) -> 'AbstractPlanner':
+    """Build the planner a config's agent spec names.
+
+    Respects the saved planner_type on every load path. An unknown value is
+    a typed failure, not a silent SimpleReActPlanner: a config naming a
+    planner fairlib does not ship must fail loudly instead of changing
+    semantics under the caller.
+    """
+    planner_type = agent_spec.get("planner_type", "SimpleReActPlanner")
+    if planner_type == "ReActPlanner":
+        return ReActPlanner(llm, tool_registry, provider=provider_from_llm(llm))
+    if planner_type == "MultiActionReActPlanner":
+        from fairlib.modules.planning.multi_action_planner import (
+            MultiActionReActPlanner,
+        )
+
+        return MultiActionReActPlanner(
+            llm, tool_registry, provider=provider_from_llm(llm)
+        )
+    if planner_type == "SimpleReActPlanner":
+        return SimpleReActPlanner(
+            llm, tool_registry, provider=provider_from_llm(llm)
+        )
+    raise ConfigurationError(
+        f"Unknown planner_type {planner_type!r} in agent config; "
+        f"supported values are ReActPlanner, SimpleReActPlanner, and "
+        f"MultiActionReActPlanner."
+    )
+
+
 def load_agent(path: str, llm: 'AbstractChatModel') -> 'BaseAgent':
     """
     Load an agent configuration and return a fully constructed agent.
@@ -255,12 +290,10 @@ def load_agent(path: str, llm: 'AbstractChatModel') -> 'BaseAgent':
     
     # --- Build Tool Registry ---
     tool_registry = _build_tool_registry(agent_spec)
-    
+
     # --- Build Planner with PromptBuilder ---
-    planner = SimpleReActPlanner(
-        llm, tool_registry, provider=provider_from_llm(llm)
-    )
-    
+    planner = _build_planner_from_spec(agent_spec, llm, tool_registry)
+
     # Apply prompts to the planner's prompt_builder
     apply_prompts(prompts, planner.prompt_builder)
     
@@ -437,31 +470,7 @@ def load_agent_from_config_dict(config: Dict[str, Any], llm: 'AbstractChatModel'
     # Build tool registry
     tool_registry = _build_tool_registry(agent_spec)
 
-    # Build planner - respect the saved planner_type. An unknown value is a
-    # typed failure, not a silent SimpleReActPlanner: a config naming a
-    # planner fairlib does not ship must fail loudly instead of changing
-    # semantics under the caller.
-    planner_type = agent_spec.get("planner_type", "SimpleReActPlanner")
-    if planner_type == "ReActPlanner":
-        planner = ReActPlanner(llm, tool_registry, provider=provider_from_llm(llm))
-    elif planner_type == "MultiActionReActPlanner":
-        from fairlib.modules.planning.multi_action_planner import (
-            MultiActionReActPlanner,
-        )
-
-        planner = MultiActionReActPlanner(
-            llm, tool_registry, provider=provider_from_llm(llm)
-        )
-    elif planner_type == "SimpleReActPlanner":
-        planner = SimpleReActPlanner(
-            llm, tool_registry, provider=provider_from_llm(llm)
-        )
-    else:
-        raise ConfigurationError(
-            f"Unknown planner_type {planner_type!r} in agent config; "
-            f"supported values are ReActPlanner, SimpleReActPlanner, and "
-            f"MultiActionReActPlanner."
-        )
+    planner = _build_planner_from_spec(agent_spec, llm, tool_registry)
     apply_prompts(prompts, planner.prompt_builder)
     
     # Build agent

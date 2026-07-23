@@ -287,11 +287,15 @@ class PlannerParseErrorEvent(FairlibEvent):
             corrective system message and run the planner again; False
             when this attempt was terminal and the typed
             PlannerParseError is about to propagate to the caller.
+        step: The agent loop step the failed plan call belongs to, so
+            TraceRecorder buckets the parse error under its causal step.
+            None when the emitter runs outside an agent loop.
     """
 
     attempt: int
     raw_output: Optional[str]
     will_retry: bool
+    step: Optional[int] = None
 
 
 @dataclass(frozen=True)

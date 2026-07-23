@@ -245,3 +245,47 @@ def test_history_feeds_the_message_list_not_the_system_prompt(builder: PromptBui
     assert messages[0].role == "system"
     assert any(m.content == "Hello there!" for m in messages)
     assert any(m.content == "What is the capital of France?" for m in messages)
+
+
+def test_repeated_user_input_is_not_dropped(builder: PromptBuilder) -> None:
+    # A user repeating an earlier message verbatim ("yes", "ok") is a NEW
+    # turn: only the LAST history entry (the validator path's pre-committed
+    # user turn) suppresses the append. Matching anywhere in history would
+    # invoke the model with no current user turn.
+    history = [
+        Message(role="user", content="yes"),
+        Message(role="assistant", content="Great, done."),
+    ]
+    messages = builder.build_message_list(history, "yes")
+    user_turns = [m for m in messages if m.role == "user" and m.content == "yes"]
+    assert len(user_turns) == 2
+    assert messages[-1].role == "user" and messages[-1].content == "yes"
+
+
+def test_precommitted_last_user_turn_is_not_duplicated(builder: PromptBuilder) -> None:
+    # The validator path commits the user turn before building; the builder
+    # must not append it a second time.
+    history = [
+        Message(role="assistant", content="Earlier answer."),
+        Message(role="user", content="What is 2+2?"),
+    ]
+    messages = builder.build_message_list(history, "What is 2+2?")
+    user_turns = [
+        m for m in messages if m.role == "user" and m.content == "What is 2+2?"
+    ]
+    assert len(user_turns) == 1
+
+
+def test_system_prompt_bytes_stable_across_renders(builder: PromptBuilder) -> None:
+    # The date section renders a human-readable date line, stable within a
+    # day: per-call timestamp bytes would defeat provider prompt caching.
+    first = builder.build_system_prompt_string()
+    second = builder.build_system_prompt_string()
+    assert first == second
+    assert "timestamp" not in first
+    assert "{'current_date'" not in first
+
+
+def test_date_context_none_disables_the_section(builder: PromptBuilder) -> None:
+    builder.date_context = None
+    assert "Current Date Information" not in builder.build_system_prompt_string()

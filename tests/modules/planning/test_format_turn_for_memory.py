@@ -78,6 +78,56 @@ class TestSimpleReActPlannerFormat:
         assert isinstance(parsed, FinalAnswer)
         assert parsed.text == original.text
 
+    def test_multiline_tool_input_roundtrips_via_json_shape(self):
+        # The KV parser reads tool_input to end of line, so a multi-line
+        # value serializes through the parser's secondary JSON shape and
+        # must reparse to the exact value, not its first line.
+        p = _make_simple_planner()
+        original = Action(
+            tool_name="code_runner", tool_input="line one\nline two\nline three"
+        )
+        msg = p.format_turn_for_memory(
+            ToolCallBatch(thought=Thought(text="run it"), actions=(original,))
+        )
+        parsed = p._parse_simplified_response(msg.content)
+        assert isinstance(parsed, ToolCallBatch)
+        assert parsed.actions[0].tool_input == original.tool_input
+        assert parsed.actions[0].tool_name == original.tool_name
+
+    def test_multiline_final_answer_roundtrips_via_json_shape(self):
+        p = _make_simple_planner()
+        original = FinalAnswer(text="First point.\nSecond point.\nThird point.")
+        msg = p.format_turn_for_memory(original)
+        parsed = p._parse_simplified_response(msg.content)
+        assert isinstance(parsed, FinalAnswer)
+        assert parsed.text == original.text
+
+    def test_dict_tool_input_roundtrips_via_json_shape(self):
+        # A structured tool_input (legal via this planner's JSON fallback)
+        # must not be stored as Python repr; it round-trips as a dict.
+        p = _make_simple_planner()
+        original = Action(tool_name="pair", tool_input={"a": 1, "b": "x"})
+        msg = p.format_turn_for_memory(
+            ToolCallBatch(thought=Thought(text="pair up"), actions=(original,))
+        )
+        assert "{'a'" not in msg.content  # no Python repr in stored memory
+        parsed = p._parse_simplified_response(msg.content)
+        assert isinstance(parsed, ToolCallBatch)
+        assert parsed.actions[0].tool_input == original.tool_input
+
+    def test_single_line_kv_shape_is_unchanged(self):
+        # The common case keeps the exact KV bytes the prompt teaches.
+        p = _make_simple_planner()
+        msg = p.format_turn_for_memory(
+            ToolCallBatch(
+                thought=Thought(text="use calc"),
+                actions=(Action(tool_name="calc", tool_input="2+2"),),
+            )
+        )
+        assert msg.content == (
+            "Thought: use calc\nAction:\ntool_name: calc\ntool_input: 2+2"
+        )
+
 
 class TestReActPlannerFormat:
     def test_tool_step_is_valid_json(self):

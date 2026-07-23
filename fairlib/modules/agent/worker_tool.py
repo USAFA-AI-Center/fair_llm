@@ -11,8 +11,10 @@ observations, events, and guards applying to delegation unchanged.
 
 Two hazards of agents-as-tools are handled here rather than left to the
 caller. First, a worker agent instance is not reentrant (its memory is
-shared mutable state), so each adapter serializes delegations to its own
-worker with a per-instance lock; distinct workers still run concurrently.
+shared mutable state), so delegations serialize on a per-WORKER lock
+shared by every adapter wrapping that agent - the same agent registered
+under two tool names cannot run concurrently either; distinct workers
+still run concurrently.
 Second, a delegation chain that reaches the same worker tool again (a
 manager wired as its own worker, directly or through another manager) is a
 cycle with a fresh step budget per level and would recurse unboundedly;
@@ -28,6 +30,7 @@ import asyncio
 import logging
 from contextvars import ContextVar
 from typing import FrozenSet, Type
+from weakref import WeakKeyDictionary
 
 from pydantic import BaseModel, Field
 
@@ -51,6 +54,20 @@ logger = logging.getLogger(__name__)
 _DELEGATION_CHAIN: ContextVar[FrozenSet[int]] = ContextVar(
     "worker_delegation_chain", default=frozenset()
 )
+
+# One delegation lock per WORKER AGENT, shared by every adapter that wraps
+# it, so wrapping one agent under two tool names cannot run it
+# concurrently. Weak keys: the lock lives exactly as long as the worker.
+_WORKER_LOCKS: "WeakKeyDictionary[BaseAgent, asyncio.Lock]" = WeakKeyDictionary()
+
+
+def _worker_lock(worker: BaseAgent) -> asyncio.Lock:
+    """The delegation lock for a worker agent, created on first wrap."""
+    lock = _WORKER_LOCKS.get(worker)
+    if lock is None:
+        lock = asyncio.Lock()
+        _WORKER_LOCKS[worker] = lock
+    return lock
 
 
 class WorkerSubtaskInput(BaseModel):
@@ -87,8 +104,9 @@ class WorkerAgentTool(AbstractTool):
     barrier ordering, and is what lets several delegations in one turn run
     concurrently. Concurrency is across workers, not within one: a worker
     agent instance is not reentrant (one memory, one loop), so delegations
-    to the same adapter serialize on a per-instance lock even when the
-    turn's other delegations overlap.
+    to the same worker serialize on a per-worker lock - shared by every
+    adapter wrapping that agent - even when the turn's other delegations
+    overlap.
 
     Workers should be stateless: a stateful worker plans every delegation
     against the accumulated history of the previous ones. Construction
@@ -162,10 +180,14 @@ class WorkerAgentTool(AbstractTool):
         self.description = description
         self.side_effect = side_effect
         self.input_schema = input_schema
-        # Serializes delegations to this worker: one agent instance means
+        # Serializes delegations to this WORKER: one agent instance means
         # one memory and one loop, which two concurrent aruns would
-        # corrupt. Distinct worker tools do not share the lock.
-        self._delegation_lock = asyncio.Lock()
+        # corrupt. The lock is keyed on the worker agent, not on this
+        # adapter, so two adapters wrapping the same agent (one worker
+        # registered under two names or two managers) share one lock and
+        # cannot run the agent concurrently. Distinct workers still run
+        # concurrently.
+        self._delegation_lock = _worker_lock(worker)
 
     def _validate_input_schema(self, input_schema: Type[BaseModel]) -> None:
         """Reject a schema that breaks the delegation contract, at wrap time.

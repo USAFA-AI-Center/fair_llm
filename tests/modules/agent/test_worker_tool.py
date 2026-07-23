@@ -337,3 +337,58 @@ def test_raising_worker_becomes_failed_result_not_a_raise():
     # The failing worker never aborts its sibling delegation.
     assert results[1].succeeded
     assert results[1].observation == "echo:task b"
+
+
+def test_two_adapters_wrapping_one_worker_share_the_delegation_lock():
+    # The delegation lock is keyed on the WORKER agent, not the adapter:
+    # one agent registered under two tool names is still one memory and
+    # one loop, so concurrent delegations through both adapters must
+    # serialize.
+    class _SlowWorker(BaseAgent):
+        def __init__(self):
+            self.in_flight = 0
+            self.max_in_flight = 0
+
+        async def arun(self, user_input):
+            self.in_flight += 1
+            self.max_in_flight = max(self.max_in_flight, self.in_flight)
+            await asyncio.sleep(0.02)
+            self.in_flight -= 1
+            return f"done:{user_input}"
+
+    worker = _SlowWorker()
+    tool_a = _tool(worker, name="alias_a")
+    tool_b = _tool(worker, name="alias_b")
+
+    async def scenario():
+        await asyncio.gather(
+            tool_a.acall(WorkerSubtaskInput(subtask="one")),
+            tool_b.acall(WorkerSubtaskInput(subtask="two")),
+        )
+
+    asyncio.run(scenario())
+    assert worker.max_in_flight == 1
+
+
+def test_distinct_workers_do_not_share_the_lock():
+    class _SlowWorker(BaseAgent):
+        started = []
+
+        async def arun(self, user_input):
+            _SlowWorker.started.append(user_input)
+            await asyncio.sleep(0.02)
+            return "ok"
+
+    tool_a = _tool(_SlowWorker(), name="worker_a")
+    tool_b = _tool(_SlowWorker(), name="worker_b")
+
+    async def scenario():
+        task_a = asyncio.create_task(tool_a.acall(WorkerSubtaskInput(subtask="a")))
+        await asyncio.sleep(0.005)
+        # While a is mid-run, b must be able to start.
+        task_b = asyncio.create_task(tool_b.acall(WorkerSubtaskInput(subtask="b")))
+        await asyncio.sleep(0.005)
+        assert _SlowWorker.started == ["a", "b"]
+        await asyncio.gather(task_a, task_b)
+
+    asyncio.run(scenario())

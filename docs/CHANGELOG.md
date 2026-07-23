@@ -26,15 +26,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     batch. Keys of the form `(step, tool_name)` must become `(step, call_index)` - a turn
     calling the same tool twice used to collide. `ToolBatchScheduledEvent` gains
     `step: Optional[int] = None`, joins the traced event set, and now fires on every
-    tool-calling turn (previously only multi-action turns); it remains executor-only -
-    the agent's fallback emission covers Pre/Post pairs and never fabricates a schedule.
+    tool-calling turn (previously only multi-action turns). Tool-event emission is
+    executor-owned and opt-in per executor: a custom executor that emits no events
+    keeps batch turns fully silent on the bus - the agent does not emit
+    Pre/Post pairs or schedules on the executor's behalf.
     Traces recorded before this change bucket batch calls under index-shaped steps;
     cross-version trace comparison shifts accordingly.
-  - **Custom executor authors:** `aexecute_batch` grows keyword-only parameters:
-    `step: Optional[int] = None` (the agent loop step for event stamping) plus the
-    `call_indices`/`original_batch_size` pair from the lifecycle-hook work (#74)
-    that preserves original turn indices when a pre-tool veto filters the batch - add
-    them to your override or the first agent dispatch raises `TypeError`. `SimpleAgent` now routes EVERY turn through
+  - **Custom executor authors:** `aexecute_batch` is now an ABSTRACT method with no
+    default implementation. An executor that implements only `aexecute` (valid in
+    0.5.0, where the ABC supplied a sequential fallback) now fails at INSTANTIATION
+    with `TypeError`; implement `aexecute_batch` returning one `ToolCallResult` per
+    call, in input order, converting per-call failures to failed results. The
+    signature also grows keyword-only parameters: `step: Optional[int] = None` (the
+    agent loop step for event stamping) plus the `call_indices`/`original_batch_size`
+    pair from the lifecycle-hook work (#74) that preserves original turn indices when
+    a pre-tool veto filters the batch - existing overrides must add them or the first
+    agent dispatch raises `TypeError`. `SimpleAgent` now routes EVERY turn through
     `aexecute_batch`; an executor that raises per-call (previously tolerated on
     single-action turns) now aborts the run - return failed `ToolCallResult`s instead.
     The single-call `aexecute` remains the silent, event-free public primitive.
@@ -89,8 +96,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   validates the input-schema contract (`subtask` required and str, extra fields
   defaulted) with typed errors, warns on a stateful (`stateless=False`) worker, and
   custom schemas fold extra fields into the task text via the `_compose_task` hook.
-  `HierarchicalAgentRunner` remains the sequential single-delegation runner, now
-  documented as such. Design record: ADR-0006. New exports: `WorkerAgentTool`,
+  Workers-as-tools is the only multi-agent path (`HierarchicalAgentRunner` is
+  removed in this same release; see Breaking). Design record: ADR-0006. New exports: `WorkerAgentTool`,
   `WorkerSubtaskInput`, `build_worker_manager`; demo: `demos/demo_worker_fanout.py`
   (real local model end to end).
 

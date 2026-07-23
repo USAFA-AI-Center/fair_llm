@@ -265,7 +265,10 @@ class MultiActionReActPlanner(BaseTextPlanner):
                     f"got {type(tool_name).__name__}.",
                     raw_output=response_text,
                 )
-            parsed.append(Action(tool_name=tool_name, tool_input=tool_input))
+            # Strip tool_name whitespace: the sentinel comparison strips, so
+            # a padded tool name must dispatch equally cleanly instead of
+            # missing the registry.
+            parsed.append(Action(tool_name=tool_name.strip(), tool_input=tool_input))
 
         thought = Thought(text=str(thought_text))
 

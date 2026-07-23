@@ -656,3 +656,75 @@ class TestContinuationSignal:
             await agent.arun("   ")
         with pytest.raises(InvalidAgentInputError):
             await agent.arun(Message(role="user", content=""))
+
+
+class TestParseErrorEventStepAndRetryOrdering:
+    @pytest.mark.asyncio
+    async def test_parse_error_event_carries_the_agent_step(
+        self, real_memory_components, build_agent
+    ):
+        # The event is bucketed by TraceRecorder under its causal step, so
+        # the emitter stamps the loop step it fired on.
+        events: List[PlannerParseErrorEvent] = []
+        agent = build_agent(real_memory_components, max_steps=3)
+        agent.events.subscribe(PlannerParseErrorEvent, events.append)
+
+        calls = {"n": 0}
+
+        async def _aplan(history, current_request):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise PlannerParseError("garbage", raw_output="<<r>>")
+            return FinalAnswer(text="ok")
+
+        real_memory_components["planner"].aplan = AsyncMock(side_effect=_aplan)
+        real_memory_components["planner"].format_turn_for_memory = MagicMock(
+            side_effect=lambda step: Message(role="assistant", content=step.text)
+        )
+
+        assert await agent.arun("hi") == "ok"
+        assert len(events) == 1
+        assert events[0].step == 0
+
+    @pytest.mark.asyncio
+    async def test_parse_retry_commits_user_turn_before_corrective_message(
+        self, real_memory_components, build_agent
+    ):
+        # Persisted history keeps conversational order on the hot parse-retry
+        # path: the user turn commits BEFORE the corrective system message
+        # that references it, and the retry step then runs as a normal
+        # continuation step (current_request drops to None).
+        agent = build_agent(real_memory_components, max_steps=3)
+        seen_inputs: List[object] = []
+
+        calls = {"n": 0}
+
+        async def _aplan(history, current_request):
+            seen_inputs.append(current_request)
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise PlannerParseError("bad shape", raw_output="x")
+            return FinalAnswer(text="four")
+
+        real_memory_components["planner"].aplan = AsyncMock(side_effect=_aplan)
+        real_memory_components["planner"].format_turn_for_memory = MagicMock(
+            side_effect=lambda step: Message(role="assistant", content=step.text)
+        )
+
+        assert await agent.arun("What is 2+2?") == "four"
+
+        history = real_memory_components["memory"].history
+        roles = [(m.role, m.content) for m in history]
+        user_idx = next(
+            i for i, (r, c) in enumerate(roles) if r == "user" and c == "What is 2+2?"
+        )
+        retry_idx = next(
+            i
+            for i, (r, c) in enumerate(roles)
+            if r == "system" and "could not be used" in c
+        )
+        assert user_idx < retry_idx
+        # First plan call carried the request; the retry step is a
+        # continuation step with the user turn already in history.
+        assert seen_inputs[0] == "What is 2+2?"
+        assert seen_inputs[1] is None

@@ -134,11 +134,28 @@ class SimpleReActPlanner(BaseTextPlanner):
         tool calls - otherwise a raw-prose assistant message at the end
         of the session would teach the model to drop the format on the
         next turn. A batch here is always a batch of one (this planner
-        parses exactly one action per turn) and serializes to the KV
-        block the prompt teaches, so stored memory bytes match what the
-        model reads in its examples.
+        parses exactly one action per turn).
+
+        A value the KV block cannot round-trip - a tool_input or final
+        answer containing a newline (the parser reads tool_input to end
+        of line), or a structured non-string tool_input - serializes
+        through the parser's secondary JSON shape instead, so every
+        stored turn reparses to the step that produced it.
         """
         if isinstance(step, FinalAnswer):
+            if "\n" in step.text:
+                return Message(
+                    role="assistant",
+                    content=json.dumps(
+                        {
+                            "thought": "(final answer)",
+                            "action": {
+                                "tool_name": FINAL_ANSWER_TOOL,
+                                "tool_input": step.text,
+                            },
+                        }
+                    ),
+                )
             return Message(
                 role="assistant",
                 content=(
@@ -149,13 +166,28 @@ class SimpleReActPlanner(BaseTextPlanner):
                 ),
             )
         action = step.actions[0]
+        tool_input = action.tool_input
+        if not isinstance(tool_input, str) or "\n" in tool_input:
+            return Message(
+                role="assistant",
+                content=json.dumps(
+                    {
+                        "thought": step.thought.text or "(empty thought)",
+                        "action": {
+                            "tool_name": action.tool_name,
+                            "tool_input": tool_input,
+                        },
+                    },
+                    default=str,
+                ),
+            )
         return Message(
             role="assistant",
             content=(
                 f"Thought: {step.thought.text}\n"
                 f"Action:\n"
                 f"tool_name: {action.tool_name}\n"
-                f"tool_input: {action.tool_input}"
+                f"tool_input: {tool_input}"
             ),
         )
 

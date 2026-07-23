@@ -45,13 +45,22 @@ def emit_batch_tool_events(executor_mock, calls, results, *, step, call_indices)
     bus = getattr(executor_mock, "_bound_event_bus", None)
     if bus is None:
         return
+
+    def _copy_best_effort(value):
+        # Mirrors the real executor's defensive copy: an uncopyable input
+        # is passed by reference, never raised across the batch boundary.
+        try:
+            return copy.deepcopy(value)
+        except Exception:
+            return value
+
     for i, call in enumerate(calls):
         index = call_indices[i] if call_indices is not None else i
         bus.emit(
             ToolCallPreEvent(
                 step=step,
                 tool_name=call.tool_name,
-                tool_input=copy.deepcopy(call.tool_input),
+                tool_input=_copy_best_effort(call.tool_input),
                 call_index=index,
             )
         )
@@ -61,7 +70,7 @@ def emit_batch_tool_events(executor_mock, calls, results, *, step, call_indices)
             ToolCallPostEvent(
                 step=step,
                 tool_name=result.tool_name,
-                tool_input=copy.deepcopy(call.tool_input),
+                tool_input=_copy_best_effort(call.tool_input),
                 succeeded=result.succeeded,
                 observation=result.observation,
                 call_index=index,

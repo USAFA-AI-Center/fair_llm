@@ -353,8 +353,13 @@ class BaseTextPlanner(AbstractPlanner):
         """
         source = self.prompt_builder
         snapshot = self._catalog_snapshot()
-        if self._cache_is_fresh(source, snapshot):
-            return self._prepared_cache[2]
+        # Bind once and read from the local: a concurrent invalidation from
+        # another thread between the freshness check and the subscript would
+        # otherwise hit a None cache. Same-loop concurrent aplan calls are
+        # safe either way (no await between check and read).
+        cached = self._prepared_cache
+        if cached is not None and self._cache_is_fresh(source, snapshot):
+            return cached[2]
 
         local_builder = source.clone()
         local_builder.format_instructions = (
@@ -394,8 +399,18 @@ class BaseTextPlanner(AbstractPlanner):
 
         The parameter is named messages to match the AbstractPlanner
         contract (it is the full conversation history the planner reads).
+        Callable only from synchronous code: inside a running event loop
+        the sync wrapper cannot block, so it raises a typed
+        ConfigurationError directing the caller to aplan.
         """
-        return asyncio.run(self.aplan(messages, user_input, **kwargs))
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return asyncio.run(self.aplan(messages, user_input, **kwargs))
+        raise ConfigurationError(
+            "plan() cannot be called from inside a running event loop; "
+            "await aplan() instead."
+        )
 
     async def aplan(
         self, messages: List[Message], user_input: Optional[str] = None, **kwargs

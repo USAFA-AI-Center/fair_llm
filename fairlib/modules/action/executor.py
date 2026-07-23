@@ -33,6 +33,21 @@ from fairlib.core.prompts.schema_render import render_schema_hint
 from fairlib.core.tool_observations import synthetic_tool_observation
 
 
+def _defensive_copy(value: object) -> object:
+    """Deep-copy a value for an event payload, best effort.
+
+    Event payloads carry copies so a subscriber cannot mutate the value
+    being dispatched. A value that cannot be deep-copied (e.g. a model
+    carrying a lock or socket) is passed by reference instead: an audit
+    copy failure must never raise across the batch boundary or orphan
+    sibling calls in the same gather.
+    """
+    try:
+        return copy.deepcopy(value)
+    except Exception:
+        return value
+
+
 class ToolExecutor(AbstractToolExecutor):
     """
     A concrete implementation of the AbstractToolExecutor. This class is
@@ -307,11 +322,16 @@ class ToolExecutor(AbstractToolExecutor):
         call_indices (a veto-filtered batch), call_index is the original
         turn position rather than the position in this dispatch list.
         """
-        self._emit_tool_pre(action, call_index, step)
+        # The Pre event fires inside the semaphore gate, at actual call
+        # time: a call queued behind the parallelism cap has not started,
+        # and a subscriber using Pre events for in-flight accounting or
+        # timeout watchdogs must not see queued calls as running.
         if semaphore is not None:
             async with semaphore:
+                self._emit_tool_pre(action, call_index, step)
                 result = await self._arun_one(action, side_effect)
         else:
+            self._emit_tool_pre(action, call_index, step)
             result = await self._arun_one(action, side_effect)
         self._emit_tool_post(action, call_index, result, step)
         return result
@@ -437,11 +457,14 @@ class ToolExecutor(AbstractToolExecutor):
         # Deep copy the input for the same reason the agent loop does: a frozen
         # event blocks rebinding but not in-place mutation of a mutable input,
         # and a subscriber must not reach back into the value being dispatched.
+        # Best effort: an uncopyable input is passed by reference, because an
+        # audit-payload copy failure must never raise across the batch
+        # boundary or orphan sibling calls in the same gather.
         self._events.emit(
             ToolCallPreEvent(
                 step=step,
                 tool_name=action.tool_name,
-                tool_input=copy.deepcopy(action.tool_input),
+                tool_input=_defensive_copy(action.tool_input),
                 call_index=index,
             )
         )
@@ -460,7 +483,7 @@ class ToolExecutor(AbstractToolExecutor):
             ToolCallPostEvent(
                 step=step,
                 tool_name=action.tool_name,
-                tool_input=copy.deepcopy(action.tool_input),
+                tool_input=_defensive_copy(action.tool_input),
                 succeeded=result.succeeded,
                 observation=result.observation,
                 call_index=index,
