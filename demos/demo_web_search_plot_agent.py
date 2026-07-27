@@ -47,6 +47,7 @@ Run:
 """
 
 import asyncio
+import os
 from typing import Dict, List
 
 # --- Step 1: Import all necessary components ---
@@ -398,7 +399,13 @@ async def main():
 
     print("Initializing fairlib.core.components...")
 
-    llm = HuggingFaceAdapter("dolphin3-qwen25-0.5b")
+    # The manager drives a three-worker fan-out under the strict batch JSON
+    # contract; the 0.5b model emits parseable turns too rarely to hold that
+    # contract, so the default is the 3b. Set FAIR_LLM_DEMO_MODEL to try
+    # another model.
+    llm = HuggingFaceAdapter(
+        os.environ.get("FAIR_LLM_DEMO_MODEL", "dolphin3-qwen25-3b")
+    )
 
     web_search_config = {
         "google_api_key": settings.search_engine.google_cse_search_api,

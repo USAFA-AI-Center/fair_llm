@@ -34,6 +34,7 @@ __all__ = [
     "LifecycleHookEvent",
     "LifecycleHookPoint",
     "LoopGuardTrippedEvent",
+    "MarkdownFenceStrippedEvent",
     "MemorySummarizedEvent",
     "DegenerateOutputTrimmedEvent",
     "PlannerParseErrorEvent",
@@ -342,6 +343,28 @@ class DegenerateOutputTrimmedEvent(FairlibEvent):
         provider: Short adapter or provider label (e.g. ollama).
         original_length: Character length of the raw completion.
         retained_length: Character length after trim.
+        original_text: Raw completion text (truncated for event fan-out).
+    """
+
+    provider: str
+    original_length: int
+    retained_length: int
+    original_text: str
+
+
+@dataclass(frozen=True)
+class MarkdownFenceStrippedEvent(FairlibEvent):
+    """Payload fired when planner parsing unwrapped a markdown code fence.
+
+    The model was instructed not to fence its JSON; unwrapping rescues the
+    turn, and this event keeps the intervention visible so a model that
+    fences every response surfaces in monitoring instead of silently
+    depending on the rewrite.
+
+    Attributes:
+        provider: Short adapter or provider label (e.g. huggingface).
+        original_length: Character length of the raw completion.
+        retained_length: Character length after unwrapping.
         original_text: Raw completion text (truncated for event fan-out).
     """
 

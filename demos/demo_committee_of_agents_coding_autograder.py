@@ -135,7 +135,11 @@ from fairlib.core.events import ToolBatchScheduledEvent, ToolCallPostEvent
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.tools import AbstractTool, SideEffect
 from fairlib.utils.autograder_utils import format_report
-from fairlib.utils.document_processor import DocumentProcessor
+from fairlib.utils.document_processor import (
+    DocumentProcessor,
+    load_whole_documents,
+    read_document_text,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -380,7 +384,10 @@ async def main(submissions_dir, rubric_path, output_dir, tests_path=None, run_te
     output_path.mkdir(exist_ok=True)
 
     doc_proc = DocumentProcessor()
-    rubric_content = doc_proc.process_file(str(Path(rubric_path)))
+    # The processor's loaders chunk for RAG, but prompts need the rubric
+    # and tests as plain-text blocks and grading judges each submission
+    # whole, with one report per student.
+    rubric_content = read_document_text(doc_proc, str(Path(rubric_path)))
     if not rubric_content:
         logger.critical(f"Could not load rubric from '{rubric_path}'. Exiting.")
         return
@@ -390,12 +397,12 @@ async def main(submissions_dir, rubric_path, output_dir, tests_path=None, run_te
         if not tests_path:
             logger.critical("--tests argument is required when running with execution. Exiting.")
             return
-        test_code_content = doc_proc.process_file(str(Path(tests_path)))
+        test_code_content = read_document_text(doc_proc, str(Path(tests_path)))
         if not test_code_content:
             logger.critical(f"Could not load unit tests from '{tests_path}'. Exiting.")
             return
 
-    student_submissions = doc_proc.load_documents_from_folder(submissions_dir)
+    student_submissions = load_whole_documents(doc_proc, submissions_dir)
     if not student_submissions:
         logger.warning(f"No submissions found in '{submissions_dir}'. Exiting.")
         return

@@ -112,23 +112,39 @@ Usage with RAG Fact-Checking:
 The script will then process each essay in the essays_to_grade folder and
 generate a detailed .txt report for each one in the graded_essays folder.
 """
-import asyncio
-import logging
 import argparse
+import asyncio
+import json
+import logging
+import os
 from pathlib import Path
 from typing import List, Optional
-import json
 
-# Step 1: Import from the fairlib.utils module and the central fairlib API
-from fairlib.utils.autograder_utils import setup_knowledge_base, format_report
-from fairlib.utils.document_processor import DocumentProcessor
 from fairlib import (
-    HuggingFaceAdapter, ReActPlanner, SimpleAgent, SimpleRetriever,
-    KnowledgeBaseQueryTool, GradeEssayFromRubricTool, ToolExecutor,
-    ToolRegistry, WorkerAgentTool, WorkingMemory, build_worker_manager,
+    AgentEventBus,
+    GradeEssayFromRubricTool,
+    HuggingFaceAdapter,
+    KnowledgeBaseQueryTool,
+    ReActPlanner,
+    SimpleAgent,
+    SimpleRetriever,
+    ToolExecutor,
+    ToolRegistry,
+    WorkerAgentTool,
+    WorkingMemory,
+    build_worker_manager,
 )
+from fairlib.core.events import ToolCallPostEvent
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.tools import AbstractTool, SideEffect
+
+# Step 1: Import from the fairlib.utils module and the central fairlib API
+from fairlib.utils.autograder_utils import format_report, setup_knowledge_base
+from fairlib.utils.document_processor import (
+    DocumentProcessor,
+    load_whole_documents,
+    read_document_text,
+)
 
 # Configure logger for this specific module
 logger = logging.getLogger(__name__)
@@ -138,6 +154,7 @@ def create_grader(
     llm: AbstractChatModel,
     role_description: str,
     tools: Optional[List[AbstractTool]] = None,
+    events: Optional[AgentEventBus] = None,
 ) -> SimpleAgent:
     """Build an ordinary stateless grader agent around its own tools.
 
@@ -151,14 +168,14 @@ def create_grader(
     tool_registry = ToolRegistry()
     for tool in tools or []:
         tool_registry.register_tool(tool)
-    executor = ToolExecutor(tool_registry) if tools else None
     return SimpleAgent(
         llm,
         ReActPlanner(llm, tool_registry),
-        executor,
+        ToolExecutor(tool_registry, events=events),
         WorkingMemory(),
         stateless=True,
         role_description=role_description,
+        events=events,
     )
 
 
@@ -172,7 +189,29 @@ async def grade_single_essay(essay_doc, rubric, knowledge_base):
     essay_filename = Path(essay_doc.metadata.get("source", "unknown_essay")).name
     logger.info(f"--- Starting essay grading for: {essay_filename} ---")
 
-    llm = HuggingFaceAdapter("dolphin3-qwen25-3b")
+    # The manager inlines the essay and committee reports into delegation
+    # payloads under the strict multi-action JSON contract; that needs a
+    # capable instruct model and enough tokens that the longest essay does
+    # not truncate mid-JSON. Override with FAIR_LLM_DEMO_MODEL to
+    # experiment.
+    llm = HuggingFaceAdapter(
+        os.environ.get("FAIR_LLM_DEMO_MODEL", "Qwen/Qwen2.5-7B-Instruct"),
+        max_new_tokens=2048,
+    )
+
+    # One shared bus, wired before the committee exists: the rubric
+    # aligner's own executor publishes the grading tool's typed result, so
+    # the demo captures the structured grade at its source instead of
+    # trusting the manager model to echo JSON verbatim (consumers subscribe
+    # to typed events; they do not parse them back out of model text).
+    bus = AgentEventBus()
+    structured_grades: List[str] = []
+
+    def _capture_grade(event: ToolCallPostEvent) -> None:
+        if event.tool_name == "grade_essay_from_rubric" and event.succeeded:
+            structured_grades.append(event.observation)
+
+    bus.subscribe(ToolCallPostEvent, _capture_grade)
 
     # Create the Grading Committee: each specialist is a stateless
     # SimpleAgent wrapped as a typed tool. Every grader is READ_ONLY - they
@@ -219,6 +258,7 @@ async def grade_single_essay(essay_doc, rubric, knowledge_base):
         "A teaching assistant. Use the 'grade_essay_from_rubric' tool to "
         "generate the final grade.",
         [GradeEssayFromRubricTool(llm)],
+        events=bus,
     )
     worker_tools.extend([
         WorkerAgentTool(
@@ -257,7 +297,7 @@ async def grade_single_essay(essay_doc, rubric, knowledge_base):
     # orchestrator class, no separate roster. The model sees the committee
     # through the rendered tool catalog and delegates through ordinary
     # typed tool calls.
-    manager_agent = build_worker_manager(llm, worker_tools, max_steps=10)
+    manager_agent = build_worker_manager(llm, worker_tools, max_steps=10, events=bus)
 
     # The delegation workflow in the manager's prompt. Independent analyses
     # may be delegated together in one turn; because the graders are
@@ -299,6 +339,13 @@ async def grade_single_essay(essay_doc, rubric, knowledge_base):
     try:
         final_evaluation = await manager_agent.arun(manager_prompt)
         logger.info(f"Successfully completed agent run for {essay_filename}")
+        # The grading tool's typed GradeResult, captured off the event bus
+        # at its source, is the authoritative structured grade; the
+        # manager's final text is presentation on top of it. Fall back to
+        # the raw text only when the aligner never produced a validated
+        # grade.
+        if structured_grades:
+            return structured_grades[-1]
         return final_evaluation
     except Exception as e:
         logger.error(f"The multi-agent run failed for {essay_filename}: {e}", exc_info=True)
@@ -312,13 +359,16 @@ async def main(essays_dir, rubric_path, output_dir, materials_dir):
     output_path.mkdir(exist_ok=True)
 
     doc_proc = DocumentProcessor()
-    rubric_content = doc_proc.process_file(str(Path(rubric_path)))
+    # The processor's loaders chunk for RAG, but the prompt needs the
+    # rubric as one plain-text block and grading judges each essay whole,
+    # with one report per student.
+    rubric_content = read_document_text(doc_proc, str(Path(rubric_path)))
     if not rubric_content:
         logger.critical(f"Could not load rubric from '{rubric_path}'. Exiting.")
         return
 
     knowledge_base = setup_knowledge_base(materials_dir) if materials_dir else None
-    student_essays = doc_proc.load_documents_from_folder(essays_dir)
+    student_essays = load_whole_documents(doc_proc, essays_dir)
 
     if not student_essays:
         logger.warning(f"No essays found in '{essays_dir}'. Exiting.")

@@ -58,6 +58,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Planner JSON parsing now unwraps a response that is a single markdown-fenced
+  block before parsing (`strip_markdown_fence` in the shared parse path used by
+  `ReActPlanner` and `MultiActionReActPlanner`). A fenced-but-valid turn that
+  previously failed with `PlannerParseError` now parses; the rewrite is audited
+  by the new `MarkdownFenceStrippedEvent` (exported from `fairlib.core.events`),
+  which fires only when the unwrap contributed to a successful parse. JSON
+  embedded in surrounding prose still fails typed.
+- `read_document_text` and `load_whole_documents` in
+  `fairlib.utils.document_processor`: rejoin the processor's RAG-sized chunks
+  into whole per-file texts for consumers that judge documents whole (used by
+  both committee autograder demos).
 - `SideEffect`, `OBSERVATION_PREFIX`, and `OBSERVATION_MARKER_KEY` are now top-level
   `fairlib` exports (public-contract surfaces consumers previously deep-imported).
 - `tests/modules/agent/conftest.py`: one shared `mock_components`/`build_agent` fixture
@@ -103,6 +114,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `SimpleAgent` raises `ConfigurationError` at construction when
+  `tool_executor` is `None` instead of surfacing an `AttributeError` from
+  event-bus binding. The parameter was always annotated as required; an agent
+  that uses no tools passes a `ToolExecutor` over an empty `ToolRegistry`.
+- `format_report` in `fairlib.utils.autograder_utils` derives `FINAL SCORE`
+  from the sum of the itemized `graded_criteria` instead of echoing the
+  model-declared `final_score`, which can drift from the model's own breakdown.
+  A report whose evaluation is valid JSON but not an object (a bare score)
+  now gets a plain error report instead of a misleading `TypeError` detail.
 - `ToolExecutor` input normalization parses string `tool_input` with JSON
   `strict=False`: literal control characters inside string values (raw newlines,
   the routine local-model artifact when a delegation payload inlines source code)

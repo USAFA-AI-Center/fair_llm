@@ -7,6 +7,7 @@ import pytest
 
 import fairlib.utils.document_processor as dp_mod
 from fairlib.core.errors import DocumentProcessingError
+from fairlib.core.types import Document
 
 
 def _mk_proc(tmp_path, exts=None, max_chars=80, enable_ocr=False):
@@ -234,3 +235,70 @@ def test_load_documents_from_folder_uses_process_file_and_progress(tmp_path, mon
     assert len(docs) == 6
     # progress called and final one reaches 1.0
     assert calls and any(abs(p - 1.0) < 1e-9 for p, _ in calls)
+
+# ---- whole-document loading -------------------------------------------------
+# The loaders chunk for RAG; consumers like the autograders need whole files
+# back, keyed by plain filename.
+
+def _chunk_doc(text, filename, segment=0, chunk=0):
+    return Document(
+        page_content=text,
+        metadata={
+            "filename": filename,
+            "segment_index": segment,
+            "chunk_index": chunk,
+            "source": f"{filename} (Chunk {chunk + 1})",
+        },
+    )
+
+
+class _StubProcessor:
+    """Duck-typed stand-in for DocumentProcessor's loading surface."""
+
+    def __init__(self, documents):
+        self._documents = documents
+
+    def process_file(self, file_path):
+        return list(self._documents)
+
+    def load_documents_from_folder(self, folder_path):
+        return list(self._documents)
+
+
+def test_read_document_text_joins_chunks_in_reading_order():
+    processor = _StubProcessor([
+        _chunk_doc("second", "rubric.txt", chunk=1),
+        _chunk_doc("first", "rubric.txt", chunk=0),
+    ])
+
+    assert dp_mod.read_document_text(processor, "rubric.txt") == "first\nsecond"
+
+
+def test_read_document_text_empty_file_yields_empty_string():
+    assert dp_mod.read_document_text(_StubProcessor([]), "rubric.txt") == ""
+
+
+def test_load_whole_documents_regroups_chunks_per_file():
+    processor = _StubProcessor([
+        _chunk_doc("a1", "alpha.txt", chunk=0),
+        _chunk_doc("b1", "beta.txt", chunk=0),
+        _chunk_doc("a2", "alpha.txt", chunk=1),
+    ])
+
+    essays = {
+        doc.metadata["source"]: doc.page_content
+        for doc in dp_mod.load_whole_documents(processor, "essays/")
+    }
+
+    assert essays == {"alpha.txt": "a1\na2", "beta.txt": "b1"}
+
+
+def test_load_whole_documents_source_is_plain_filename():
+    processor = _StubProcessor([
+        _chunk_doc("text", "essay.txt", chunk=0),
+        _chunk_doc("more", "essay.txt", chunk=1),
+    ])
+
+    (essay,) = dp_mod.load_whole_documents(processor, "essays/")
+
+    assert essay.metadata["source"] == "essay.txt"

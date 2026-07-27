@@ -169,6 +169,8 @@ class SimpleAgent(BaseAgent):
             llm: The language model that powers the agent's planner.
             planner: The planning component that decides the next action.
             tool_executor: The component that executes tool actions.
+                Required: a toolless agent still passes a ToolExecutor over
+                an empty ToolRegistry; None raises ConfigurationError.
             memory: The memory system for storing conversation history.
             max_steps: The maximum number of reasoning steps to prevent loops.
             stateless: If True, the agent clears its memory before each run,
@@ -227,6 +229,15 @@ class SimpleAgent(BaseAgent):
                 (the default) disables hooks unless overridden per call
                 on arun().
         """
+        # An executor is required even for a toolless agent; failing typed
+        # before any wiring beats an AttributeError from the event-bus
+        # binding below.
+        if tool_executor is None:
+            raise ConfigurationError(
+                "SimpleAgent requires a tool executor. For an agent that "
+                "uses no tools, construct a ToolExecutor over an empty "
+                "ToolRegistry."
+            )
         self.llm = llm
         self.planner = planner
         self.tool_executor = tool_executor

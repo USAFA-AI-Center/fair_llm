@@ -544,3 +544,49 @@ class DocumentProcessor:
             "ocr_attempts": 0,
             "ocr_successes": 0
         }
+
+def _in_reading_order(documents: List[Document]) -> List[Document]:
+    """Order chunk Documents by their segment and chunk indices."""
+    return sorted(
+        documents,
+        key=lambda doc: (
+            doc.metadata.get("segment_index", 0),
+            doc.metadata.get("chunk_index", 0),
+        ),
+    )
+
+
+def read_document_text(processor: DocumentProcessor, file_path: str) -> str:
+    """Read one file's full text through the processor's extractors.
+
+    process_file returns RAG-sized chunks; prompt construction needs the
+    file as one plain-text block, so the chunks are joined in reading
+    order. Returns an empty string when the file yields no content.
+    """
+    documents = processor.process_file(file_path)
+    return "\n".join(doc.page_content for doc in _in_reading_order(documents))
+
+
+def load_whole_documents(
+    processor: DocumentProcessor, folder_path: str
+) -> List[Document]:
+    """Load each supported file in a folder as one whole Document.
+
+    The folder loader chunks for RAG, but consumers such as graders judge
+    a submission whole and key their output by file: chunks are regrouped
+    per source file, joined in reading order, and returned with the plain
+    filename as the source.
+    """
+    chunks_by_file: Dict[str, List[Document]] = {}
+    for doc in processor.load_documents_from_folder(folder_path):
+        filename = doc.metadata.get("filename", doc.metadata.get("source", "unknown"))
+        chunks_by_file.setdefault(filename, []).append(doc)
+    return [
+        Document(
+            page_content="\n".join(
+                doc.page_content for doc in _in_reading_order(documents)
+            ),
+            metadata={"source": filename},
+        )
+        for filename, documents in chunks_by_file.items()
+    ]

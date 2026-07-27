@@ -270,6 +270,17 @@ def test_constructor_raises_on_mismatched_event_buses(mock_components, build_age
     mock_components["llm"].bind_event_bus.assert_not_called()
 
 
+def test_constructor_raises_typed_on_none_executor(mock_components, build_agent):
+    # An agent that uses no tools still needs an executor over an empty
+    # registry; a None executor fails typed at construction instead of
+    # surfacing as an AttributeError from event-bus binding.
+    from fairlib.core.errors import ConfigurationError
+
+    mock_components["tool_executor"] = None
+    with pytest.raises(ConfigurationError):
+        build_agent(mock_components)
+
+
 def test_sharing_one_executor_across_agents_requires_a_shared_bus(
     mock_components, build_agent
 ):

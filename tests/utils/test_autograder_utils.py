@@ -343,6 +343,33 @@ class TestFormatReport:
         assert "Overall, this is a good essay." in result
         assert "Thesis (8/10): Good thesis statement." in result
     
+    def test_format_report_total_derives_from_criteria(self):
+        """A declared final_score that drifts from the model's own breakdown
+        must not reach the report; the itemized criteria are the ground
+        truth for the total."""
+        grade = FinalGrade(
+            graded_criteria=[
+                GradingCriterion(
+                    criterion="Execution",
+                    score=0,
+                    max_score=2,
+                    justification="Tool failed."
+                ),
+                GradingCriterion(
+                    criterion="Clarity",
+                    score=2,
+                    max_score=2,
+                    justification="Clear."
+                )
+            ],
+            overall_feedback="Mixed result.",
+            final_score=4
+        )
+
+        result = format_report(grade.model_dump_json(), "test_essay.txt")
+
+        assert "FINAL SCORE: 2 / 4" in result
+
     def test_format_report_error_json(self):
         """Test formatting an error JSON."""
         error_json = json.dumps({"error": "Failed to grade essay"})
@@ -355,10 +382,19 @@ class TestFormatReport:
     def test_format_report_invalid_json(self):
         """Test formatting invalid JSON."""
         result = format_report("invalid json", "test_essay.txt")
-        
+
         assert "GRADE REPORT FOR: test_essay.txt" in result
         assert "[ERROR]" in result
         assert "Could not parse" in result
+
+    def test_format_report_non_object_json(self):
+        """A bare score parses as JSON but is not an evaluation; the report
+        must say so instead of surfacing a TypeError detail."""
+        result = format_report("145", "test_essay.txt")
+
+        assert "[ERROR]" in result
+        assert "not a JSON object" in result
+        assert "145" in result
 
 
 class TestDeterminism:

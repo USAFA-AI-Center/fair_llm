@@ -140,6 +140,16 @@ def format_report(grade_json_str: str, filename: str) -> str:
     try:
         raw_data = json.loads(grade_json_str)
 
+        # A model that answers with a bare score or list parses as JSON but
+        # is not an evaluation; report that plainly instead of letting the
+        # membership test below raise a misleading TypeError.
+        if not isinstance(raw_data, dict):
+            return (
+                f"GRADE REPORT FOR: {filename}\n\n[ERROR]\n"
+                f"The final evaluation was not a JSON object.\n\n"
+                f"Raw Output:\n{grade_json_str}"
+            )
+
         if "error" in raw_data:
             return f"GRADE REPORT FOR: {filename}\n\n[ERROR]\n{raw_data['error']}"
 
@@ -147,11 +157,7 @@ def format_report(grade_json_str: str, filename: str) -> str:
         # FinalGrade under a single "grade" key. A manager that echoes the
         # tool observation verbatim hands us that shape, so unwrap it
         # before validating against FinalGrade.
-        if (
-            isinstance(raw_data, dict)
-            and set(raw_data) == {"grade"}
-            and isinstance(raw_data["grade"], dict)
-        ):
+        if set(raw_data) == {"grade"} and isinstance(raw_data["grade"], dict):
             raw_data = raw_data["grade"]
 
         data: FinalGrade = FinalGrade.model_validate(raw_data)
@@ -159,7 +165,11 @@ def format_report(grade_json_str: str, filename: str) -> str:
         report_lines = [f"GRADE REPORT FOR: {filename}\n", "=" * 40]
 
         total_max_score = sum(item.max_score for item in data.graded_criteria)
-        final_score = data.final_score
+        # The itemized criteria are the ground truth for the total. The
+        # model also declares final_score, but its arithmetic can drift
+        # from its own breakdown, so the report derives the sum instead of
+        # echoing the declared value.
+        final_score = sum(item.score for item in data.graded_criteria)
 
         report_lines.append(f"FINAL SCORE: {final_score} / {total_max_score}\n")
         report_lines.append("**Overall Feedback:**")
