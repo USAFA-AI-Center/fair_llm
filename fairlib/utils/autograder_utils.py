@@ -33,6 +33,7 @@ from fairlib.core.types import Document, FinalGrade, GradingCriterion
 from fairlib.utils.document_processor import DocumentProcessor
 
 from fairlib import (
+    AgentEventBus,
     SimpleAgent,
     ReActPlanner,
     ToolRegistry,
@@ -112,23 +113,34 @@ def setup_knowledge_base(materials_path: str) -> Optional[LongTermMemory]:
 # Agent Factory
 # ------------------------------------------------------------------------------
 
-def create_agent(llm, role_description, tools=None):
-    """
-    Helper factory to simplify agent creation.
-    Encapsulates the standard setup for a SimpleAgent, ensuring consistency.
+def create_agent(
+    llm,
+    role_description: str,
+    tools: Optional[List] = None,
+    stateless: bool = False,
+    events: Optional[AgentEventBus] = None,
+) -> SimpleAgent:
+    """Helper factory to simplify agent creation.
+
+    Encapsulates the standard setup for a SimpleAgent, ensuring
+    consistency. A toolless agent gets a ToolExecutor over an empty
+    ToolRegistry, which SimpleAgent requires. Stateless suits committee
+    workers whose every delegation must be planned fresh; passing events
+    shares one bus across the agent and its executor so tool events land
+    where the caller's subscribers listen.
     """
     tool_registry = ToolRegistry()
-    if tools:
-        for tool in tools:
-            tool_registry.register_tool(tool)
-
-    planner = ReActPlanner(llm, tool_registry)
-    executor = ToolExecutor(tool_registry) if tools else None
-    memory = WorkingMemory()
-
-    agent = SimpleAgent(llm, planner, executor, memory)
-    agent.role_description = role_description
-    return agent
+    for tool in tools or []:
+        tool_registry.register_tool(tool)
+    return SimpleAgent(
+        llm,
+        ReActPlanner(llm, tool_registry),
+        ToolExecutor(tool_registry, events=events),
+        WorkingMemory(),
+        stateless=stateless,
+        role_description=role_description,
+        events=events,
+    )
 
 
 # ------------------------------------------------------------------------------

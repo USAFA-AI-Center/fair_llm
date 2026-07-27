@@ -7,7 +7,6 @@ import pytest
 
 import fairlib.utils.document_processor as dp_mod
 from fairlib.core.errors import DocumentProcessingError
-from fairlib.core.types import Document
 
 
 def _mk_proc(tmp_path, exts=None, max_chars=80, enable_ocr=False):
@@ -237,68 +236,49 @@ def test_load_documents_from_folder_uses_process_file_and_progress(tmp_path, mon
     assert calls and any(abs(p - 1.0) < 1e-9 for p, _ in calls)
 
 # ---- whole-document loading -------------------------------------------------
-# The loaders chunk for RAG; consumers like the autograders need whole files
-# back, keyed by plain filename.
+# process_file/load_documents_from_folder chunk for RAG; consumers like the
+# autograders read whole files back through the same extractor stack.
 
-def _chunk_doc(text, filename, segment=0, chunk=0):
-    return Document(
-        page_content=text,
-        metadata={
-            "filename": filename,
-            "segment_index": segment,
-            "chunk_index": chunk,
-            "source": f"{filename} (Chunk {chunk + 1})",
-        },
-    )
+def test_read_file_text_returns_full_unchunked_text(tmp_path):
+    tool = _mk_proc(tmp_path, exts=[".txt"], max_chars=10)
+    body = b"a long line of text that would certainly be split into chunks"
+    path = _write(tmp_path, "files/rubric.txt", body)
 
+    text = tool.read_file_text(path)
 
-class _StubProcessor:
-    """Duck-typed stand-in for DocumentProcessor's loading surface."""
-
-    def __init__(self, documents):
-        self._documents = documents
-
-    def process_file(self, file_path):
-        return list(self._documents)
-
-    def load_documents_from_folder(self, folder_path):
-        return list(self._documents)
+    assert text == body.decode()
+    assert len(text) > 10  # untouched by the max_chunk_chars ceiling
 
 
-def test_read_document_text_joins_chunks_in_reading_order():
-    processor = _StubProcessor([
-        _chunk_doc("second", "rubric.txt", chunk=1),
-        _chunk_doc("first", "rubric.txt", chunk=0),
-    ])
+def test_read_file_text_empty_file_yields_empty_string(tmp_path):
+    tool = _mk_proc(tmp_path, exts=[".txt"])
+    path = _write(tmp_path, "files/empty.txt", b"   ")
 
-    assert dp_mod.read_document_text(processor, "rubric.txt") == "first\nsecond"
+    assert tool.read_file_text(path) == ""
 
 
-def test_read_document_text_empty_file_yields_empty_string():
-    assert dp_mod.read_document_text(_StubProcessor([]), "rubric.txt") == ""
+def test_load_whole_documents_one_document_per_file(tmp_path):
+    tool = _mk_proc(tmp_path, exts=[".txt"], max_chars=10)
+    _write(tmp_path, "files/alpha.txt", b"alpha body long enough to chunk twice")
+    _write(tmp_path, "files/sub/beta.txt", b"beta body")
+    _write(tmp_path, "files/skip.md", b"unsupported extension")
 
-
-def test_load_whole_documents_regroups_chunks_per_file():
-    processor = _StubProcessor([
-        _chunk_doc("a1", "alpha.txt", chunk=0),
-        _chunk_doc("b1", "beta.txt", chunk=0),
-        _chunk_doc("a2", "alpha.txt", chunk=1),
-    ])
-
-    essays = {
+    docs = {
         doc.metadata["source"]: doc.page_content
-        for doc in dp_mod.load_whole_documents(processor, "essays/")
+        for doc in tool.load_whole_documents(str(tmp_path / "files"))
     }
 
-    assert essays == {"alpha.txt": "a1\na2", "beta.txt": "b1"}
+    assert docs == {
+        "alpha.txt": "alpha body long enough to chunk twice",
+        "beta.txt": "beta body",
+    }
 
 
-def test_load_whole_documents_source_is_plain_filename():
-    processor = _StubProcessor([
-        _chunk_doc("text", "essay.txt", chunk=0),
-        _chunk_doc("more", "essay.txt", chunk=1),
-    ])
+def test_load_whole_documents_skips_empty_files(tmp_path):
+    tool = _mk_proc(tmp_path, exts=[".txt"])
+    _write(tmp_path, "files/real.txt", b"content")
+    _write(tmp_path, "files/blank.txt", b"")
 
-    (essay,) = dp_mod.load_whole_documents(processor, "essays/")
+    (doc,) = tool.load_whole_documents(str(tmp_path / "files"))
 
-    assert essay.metadata["source"] == "essay.txt"
+    assert doc.metadata["source"] == "real.txt"

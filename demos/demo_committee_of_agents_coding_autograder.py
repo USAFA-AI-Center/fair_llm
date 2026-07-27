@@ -122,52 +122,34 @@ from fairlib import (
     GradeCodeFromRubricTool,
     HuggingFaceAdapter,
     PromptBuilder,
-    ReActPlanner,
     RoleDefinition,
     SimpleAgent,
-    ToolExecutor,
-    ToolRegistry,
     WorkerAgentTool,
-    WorkingMemory,
     build_worker_manager,
 )
 from fairlib.core.events import ToolBatchScheduledEvent, ToolCallPostEvent
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.tools import AbstractTool, SideEffect
-from fairlib.utils.autograder_utils import format_report
-from fairlib.utils.document_processor import (
-    DocumentProcessor,
-    load_whole_documents,
-    read_document_text,
-)
+from fairlib.utils.autograder_utils import create_agent, format_report
+from fairlib.utils.document_processor import DocumentProcessor
 
 logger = logging.getLogger(__name__)
 
 
+# Each committee member is an ordinary stateless SimpleAgent from the shared
+# autograder factory; nothing about a grader is manager-specific until
+# WorkerAgentTool wraps it. The graders are stateless so every delegation is
+# planned fresh, instead of against the accumulated history of the previous
+# submissions' reviews.
 def create_grader(
     llm: AbstractChatModel,
     role_description: str,
     tools: Optional[List[AbstractTool]] = None,
     events: Optional[AgentEventBus] = None,
 ) -> SimpleAgent:
-    """Build one committee member as an ordinary stateless SimpleAgent.
-
-    This is the same construction a standalone agent uses; nothing about a
-    grader is manager-specific until WorkerAgentTool wraps it. The graders
-    are stateless so every delegation is planned fresh, instead of against
-    the accumulated history of the previous submissions' reviews.
-    """
-    tool_registry = ToolRegistry()
-    for tool in tools or []:
-        tool_registry.register_tool(tool)
-    return SimpleAgent(
-        llm,
-        ReActPlanner(llm, tool_registry),
-        ToolExecutor(tool_registry, events=events),
-        WorkingMemory(),
-        stateless=True,
-        role_description=role_description,
-        events=events,
+    """Build one stateless committee grader via the shared agent factory."""
+    return create_agent(
+        llm, role_description, tools, stateless=True, events=events
     )
 
 
@@ -384,10 +366,11 @@ async def main(submissions_dir, rubric_path, output_dir, tests_path=None, run_te
     output_path.mkdir(exist_ok=True)
 
     doc_proc = DocumentProcessor()
-    # The processor's loaders chunk for RAG, but prompts need the rubric
-    # and tests as plain-text blocks and grading judges each submission
-    # whole, with one report per student.
-    rubric_content = read_document_text(doc_proc, str(Path(rubric_path)))
+    # Prompts need the rubric and tests as plain-text blocks, and grading
+    # judges each submission whole with one report per student, so these
+    # loads use the processor's whole-file surface rather than its RAG
+    # chunking.
+    rubric_content = doc_proc.read_file_text(str(Path(rubric_path)))
     if not rubric_content:
         logger.critical(f"Could not load rubric from '{rubric_path}'. Exiting.")
         return
@@ -397,12 +380,12 @@ async def main(submissions_dir, rubric_path, output_dir, tests_path=None, run_te
         if not tests_path:
             logger.critical("--tests argument is required when running with execution. Exiting.")
             return
-        test_code_content = read_document_text(doc_proc, str(Path(tests_path)))
+        test_code_content = doc_proc.read_file_text(str(Path(tests_path)))
         if not test_code_content:
             logger.critical(f"Could not load unit tests from '{tests_path}'. Exiting.")
             return
 
-    student_submissions = load_whole_documents(doc_proc, submissions_dir)
+    student_submissions = doc_proc.load_whole_documents(submissions_dir)
     if not student_submissions:
         logger.warning(f"No submissions found in '{submissions_dir}'. Exiting.")
         return

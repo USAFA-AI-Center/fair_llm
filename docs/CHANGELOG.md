@@ -65,10 +65,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   by the new `MarkdownFenceStrippedEvent` (exported from `fairlib.core.events`),
   which fires only when the unwrap contributed to a successful parse. JSON
   embedded in surrounding prose still fails typed.
-- `read_document_text` and `load_whole_documents` in
-  `fairlib.utils.document_processor`: rejoin the processor's RAG-sized chunks
-  into whole per-file texts for consumers that judge documents whole (used by
-  both committee autograder demos).
+- `DocumentProcessor.read_file_text` and `DocumentProcessor.load_whole_documents`:
+  whole-file counterparts of the RAG-chunking loaders, running the same
+  extractor stack but returning one plain-text block per file, for consumers
+  that judge documents whole (used by both committee autograder demos).
 - `SideEffect`, `OBSERVATION_PREFIX`, and `OBSERVATION_MARKER_KEY` are now top-level
   `fairlib` exports (public-contract surfaces consumers previously deep-imported).
 - `tests/modules/agent/conftest.py`: one shared `mock_components`/`build_agent` fixture

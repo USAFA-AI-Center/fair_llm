@@ -14,6 +14,7 @@ from typing import List
 # Import the modules to test
 from fairlib.core.errors import ConfigurationError
 from fairlib.utils.autograder_utils import (
+    create_agent,
     format_report,
     FinalGrade,
     GradingCriterion,
@@ -23,6 +24,35 @@ from fairlib.utils.autograder_utils import (
     set_global_seed,
     configure_llm_deterministic
 )
+
+
+class TestCreateAgent:
+    """The shared factory backs both committee demos' graders."""
+
+    def test_toolless_agent_constructs_with_empty_executor(self):
+        # SimpleAgent requires an executor; the factory supplies one over
+        # an empty registry so a tools=None agent builds cleanly.
+        from unittest.mock import MagicMock
+        from fairlib.core.interfaces.llm import AbstractChatModel
+
+        llm = MagicMock(spec=AbstractChatModel)
+        agent = create_agent(llm, "a poet", stateless=True)
+
+        assert agent.tool_executor is not None
+        assert agent.stateless is True
+        assert agent.role_description == "a poet"
+
+    def test_events_bus_shared_by_agent_and_executor(self):
+        from unittest.mock import MagicMock
+        from fairlib.core.event_bus import AgentEventBus
+        from fairlib.core.interfaces.llm import AbstractChatModel
+
+        llm = MagicMock(spec=AbstractChatModel)
+        bus = AgentEventBus()
+        agent = create_agent(llm, "a TA", events=bus)
+
+        assert agent.events is bus
+        assert agent.tool_executor.event_bus is bus
 
 
 class TestGradingModels:

@@ -125,13 +125,9 @@ from fairlib import (
     GradeEssayFromRubricTool,
     HuggingFaceAdapter,
     KnowledgeBaseQueryTool,
-    ReActPlanner,
     SimpleAgent,
     SimpleRetriever,
-    ToolExecutor,
-    ToolRegistry,
     WorkerAgentTool,
-    WorkingMemory,
     build_worker_manager,
 )
 from fairlib.core.events import ToolCallPostEvent
@@ -139,43 +135,32 @@ from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.tools import AbstractTool, SideEffect
 
 # Step 1: Import from the fairlib.utils module and the central fairlib API
-from fairlib.utils.autograder_utils import format_report, setup_knowledge_base
-from fairlib.utils.document_processor import (
-    DocumentProcessor,
-    load_whole_documents,
-    read_document_text,
+from fairlib.utils.autograder_utils import (
+    create_agent,
+    format_report,
+    setup_knowledge_base,
 )
+from fairlib.utils.document_processor import DocumentProcessor
 
 # Configure logger for this specific module
 logger = logging.getLogger(__name__)
 
-# Step 2: Committee construction
+# Step 2: Committee construction. Each grader is an ordinary stateless
+# SimpleAgent from the shared autograder factory; nothing about a grader is
+# committee-specific until WorkerAgentTool wraps it. Stateless matters: each
+# delegation must be planned fresh, not against the history of the previous
+# essay's delegations. The manager model learns what each grader is for from
+# the WorkerAgentTool description in its rendered tool catalog, so the
+# role_description shapes only the grader itself.
 def create_grader(
     llm: AbstractChatModel,
     role_description: str,
     tools: Optional[List[AbstractTool]] = None,
     events: Optional[AgentEventBus] = None,
 ) -> SimpleAgent:
-    """Build an ordinary stateless grader agent around its own tools.
-
-    This is the same construction a standalone agent uses; nothing about a
-    grader is committee-specific until WorkerAgentTool wraps it. Stateless
-    matters: each delegation must be planned fresh, not against the history
-    of the previous essay's delegations. The manager model learns what each
-    grader is for from the WorkerAgentTool description in its rendered tool
-    catalog, so the role_description here shapes only the grader itself.
-    """
-    tool_registry = ToolRegistry()
-    for tool in tools or []:
-        tool_registry.register_tool(tool)
-    return SimpleAgent(
-        llm,
-        ReActPlanner(llm, tool_registry),
-        ToolExecutor(tool_registry, events=events),
-        WorkingMemory(),
-        stateless=True,
-        role_description=role_description,
-        events=events,
+    """Build one stateless committee grader via the shared agent factory."""
+    return create_agent(
+        llm, role_description, tools, stateless=True, events=events
     )
 
 
@@ -359,16 +344,16 @@ async def main(essays_dir, rubric_path, output_dir, materials_dir):
     output_path.mkdir(exist_ok=True)
 
     doc_proc = DocumentProcessor()
-    # The processor's loaders chunk for RAG, but the prompt needs the
-    # rubric as one plain-text block and grading judges each essay whole,
-    # with one report per student.
-    rubric_content = read_document_text(doc_proc, str(Path(rubric_path)))
+    # The prompt needs the rubric as one plain-text block, and grading
+    # judges each essay whole with one report per student, so both loads
+    # use the processor's whole-file surface rather than its RAG chunking.
+    rubric_content = doc_proc.read_file_text(str(Path(rubric_path)))
     if not rubric_content:
         logger.critical(f"Could not load rubric from '{rubric_path}'. Exiting.")
         return
 
     knowledge_base = setup_knowledge_base(materials_dir) if materials_dir else None
-    student_essays = load_whole_documents(doc_proc, essays_dir)
+    student_essays = doc_proc.load_whole_documents(essays_dir)
 
     if not student_essays:
         logger.warning(f"No essays found in '{essays_dir}'. Exiting.")
