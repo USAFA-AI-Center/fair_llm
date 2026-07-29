@@ -62,6 +62,7 @@ class SimpleReActPlanner(BaseTextPlanner):
         *,
         sanitizer_enabled: Optional[bool] = None,
         provider: Optional[str] = None,
+        stream: Optional[bool] = None,
     ):
         super().__init__(
             llm,
@@ -69,6 +70,7 @@ class SimpleReActPlanner(BaseTextPlanner):
             prompt_builder,
             sanitizer_enabled=sanitizer_enabled,
             provider=provider,
+            stream=stream,
         )
 
     def _mandatory_instructions(self) -> List[FormatInstruction]:

@@ -72,6 +72,7 @@ class MultiActionReActPlanner(BaseTextPlanner):
         max_actions_per_turn: Optional[int] = None,
         sanitizer_enabled: Optional[bool] = None,
         provider: Optional[str] = None,
+        stream: Optional[bool] = None,
     ):
         # Fall back to the centralized config so the per-turn ceiling lives
         # in the Pydantic schema, not in ad-hoc call sites. The ceiling is
@@ -95,6 +96,7 @@ class MultiActionReActPlanner(BaseTextPlanner):
             prompt_builder,
             sanitizer_enabled=sanitizer_enabled,
             provider=provider,
+            stream=stream,
         )
 
     def _mandatory_instructions(self) -> List[FormatInstruction]:

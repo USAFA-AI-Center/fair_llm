@@ -596,7 +596,15 @@ class HuggingFaceAdapter(AbstractChatModel):
         try:
             prompt_string = self._format_prompt(messages)
             inputs = self.tokenizer(prompt_string, return_tensors="pt").to(self.model.device)
-            streamer = TextIteratorStreamer(self.tokenizer, skip_prompt=True, timeout=self.timeout)
+            # skip_special_tokens keeps streamed text identical to the
+            # invoke/ainvoke pipeline output, which strips specials when
+            # decoding: the same call must parse the same either way.
+            streamer = TextIteratorStreamer(
+                self.tokenizer,
+                skip_prompt=True,
+                skip_special_tokens=True,
+                timeout=self.timeout,
+            )
             generation_args = {**self.default_gen_kwargs, **kwargs}
             generation_args.pop("return_full_text", None)
             if self.timeout is not None:
@@ -641,8 +649,13 @@ class HuggingFaceAdapter(AbstractChatModel):
                 # bounds generate() and the streamer timeout bounds each
                 # chunk wait, so this path honors the same wall-clock
                 # contract.
+                # Same parity rule as the sync streamer: specials are
+                # stripped so streamed text matches ainvoke output.
                 async_streamer = AsyncTextIteratorStreamer(
-                    self.tokenizer, skip_prompt=True, timeout=self.timeout
+                    self.tokenizer,
+                    skip_prompt=True,
+                    skip_special_tokens=True,
+                    timeout=self.timeout,
                 )
                 generation_args = {**self.default_gen_kwargs, **kwargs}
                 generation_args.pop("return_full_text", None)

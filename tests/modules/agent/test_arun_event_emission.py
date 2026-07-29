@@ -33,7 +33,7 @@ from fairlib.core.message import Action, FinalAnswer, Message, Thought, ToolCall
 
 
 def _planner_returns_final_answer(comps, text="answer"):
-    async def _aplan(history, current_request):
+    async def _aplan(history, current_request, **kwargs):
         return FinalAnswer(text=text)
     comps["planner"].aplan = AsyncMock(side_effect=_aplan)
     comps["planner"].format_turn_for_memory = MagicMock(
@@ -46,7 +46,7 @@ def _planner_returns_actions_then_final(comps, actions, final_text="done"):
     a FinalAnswer."""
     iterator = iter(list(actions) + [FinalAnswer(text=final_text)])
 
-    async def _aplan(history, current_request):
+    async def _aplan(history, current_request, **kwargs):
         plan = next(iterator)
         if isinstance(plan, FinalAnswer):
             return plan
@@ -114,7 +114,7 @@ class TestPlannerParseErrorEvent:
         # produce a successful run with one event recording attempt=1.
         calls = {"n": 0}
 
-        async def _aplan(history, current_request):
+        async def _aplan(history, current_request, **kwargs):
             calls["n"] += 1
             if calls["n"] == 1:
                 raise PlannerParseError("garbage", raw_output="<<r>>")
@@ -139,7 +139,7 @@ class TestPlannerParseErrorEvent:
         agent = build_agent(real_memory_components, max_steps=3)
         agent.events.subscribe(PlannerParseErrorEvent, events.append)
 
-        async def _aplan(history, current_request):
+        async def _aplan(history, current_request, **kwargs):
             raise PlannerParseError("always", raw_output="x")
 
         real_memory_components["planner"].aplan = AsyncMock(side_effect=_aplan)
@@ -168,7 +168,7 @@ class TestPlannerParseErrorEvent:
         agent = build_agent(real_memory_components, max_steps=1)
         agent.events.subscribe(PlannerParseErrorEvent, events.append)
 
-        async def _aplan(history, current_request):
+        async def _aplan(history, current_request, **kwargs):
             raise PlannerParseError("garbage", raw_output="r")
 
         real_memory_components["planner"].aplan = AsyncMock(side_effect=_aplan)
@@ -194,7 +194,7 @@ class TestPlannerParseErrorEvent:
 
         huge = "x" * 5000
 
-        async def _aplan(history, current_request):
+        async def _aplan(history, current_request, **kwargs):
             raise PlannerParseError("garbage", raw_output=huge)
 
         real_memory_components["planner"].aplan = AsyncMock(side_effect=_aplan)
@@ -584,7 +584,7 @@ class TestDegradedResponseEvent:
             status_code=429,
         )
 
-        async def _aplan(history, current_request):
+        async def _aplan(history, current_request, **kwargs):
             raise degraded
 
         real_memory_components["planner"].aplan = AsyncMock(side_effect=_aplan)
@@ -671,7 +671,7 @@ class TestParseErrorEventStepAndRetryOrdering:
 
         calls = {"n": 0}
 
-        async def _aplan(history, current_request):
+        async def _aplan(history, current_request, **kwargs):
             calls["n"] += 1
             if calls["n"] == 1:
                 raise PlannerParseError("garbage", raw_output="<<r>>")
@@ -699,7 +699,7 @@ class TestParseErrorEventStepAndRetryOrdering:
 
         calls = {"n": 0}
 
-        async def _aplan(history, current_request):
+        async def _aplan(history, current_request, **kwargs):
             seen_inputs.append(current_request)
             calls["n"] += 1
             if calls["n"] == 1:

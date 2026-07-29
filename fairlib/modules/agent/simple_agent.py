@@ -54,11 +54,13 @@ from fairlib.core.events import (
     LoopGuardTrippedEvent,
     PlannerParseErrorEvent,
     ResponseRepeatEvent,
+    StreamSource,
     UnverifiedCompletionEvent,
     Validator,
     Verdict,
     defensive_copy,
 )
+from fairlib.core.streaming import consume_model_stream
 from fairlib.core.interfaces.action_verifier import (
     AbstractActionVerifier,
     ActionVerifier,
@@ -146,6 +148,7 @@ class SimpleAgent(BaseAgent):
         max_actions_per_turn: Optional[int] = None,
         action_verifier: Optional[Union[AbstractActionVerifier, ActionVerifier]] = None,
         lifecycle_hooks: Optional[AbstractLifecycleHooks] = None,
+        stream: Optional[bool] = None,
     ):
         """
         Initializes the SimpleAgent.
@@ -213,6 +216,15 @@ class SimpleAgent(BaseAgent):
                 planner input, tool input, or observations. None
                 (the default) disables hooks unless overridden per call
                 on arun().
+            stream: Whether the agent's own LLM calls (the validator
+                rewrite) consume the model via astream and emit
+                ModelStream events on the bus. None (the default) falls
+                back to the streaming.enabled config setting. The
+                planner streams its own calls, governed by its own
+                stream flag, so a consumer may stream one path and not
+                the other. The run's return value is identical either
+                way; streaming changes how the call is consumed and
+                observed, not the result.
         """
         # An executor is required even for a toolless agent; failing typed
         # before any wiring beats an AttributeError from the event-bus
@@ -298,6 +310,9 @@ class SimpleAgent(BaseAgent):
             required=True,
         )
         self._max_actions_per_turn = max(1, int(max_actions_per_turn))
+        self._stream = bool(
+            resolve_setting(stream, "streaming", "enabled", required=True)
+        )
         self._action_verifier = self._coerce_action_verifier(action_verifier)
         self._lifecycle_hooks = lifecycle_hooks
         self._checkpoints = []
@@ -613,7 +628,12 @@ class SimpleAgent(BaseAgent):
             # consecutive parse failures we give up and propagate too,
             # so the caller can route on the typed cause.
             try:
-                plan_result = await self.planner.aplan(history, current_request)
+                # step rides the aplan kwargs (reserved for implementation-
+                # specific arguments) so stream events can be bucketed by
+                # loop step without widening the planner contract.
+                plan_result = await self.planner.aplan(
+                    history, current_request, step=step
+                )
                 # Normalize inside the retry scope: a malformed plan SHAPE
                 # (or an over-ceiling batch) takes the same corrective
                 # re-prompt path as unparseable planner text, instead of
@@ -1472,10 +1492,20 @@ class SimpleAgent(BaseAgent):
                 "reason above."
             ),
         )
+        rewrite_messages = [system_msg, *history, rejected_turn, feedback_msg]
         try:
-            response_msg = await self.llm.ainvoke(
-                [system_msg, *history, rejected_turn, feedback_msg]
-            )
+            if self._stream:
+                # Streaming consumption of the same call: the rewrite is
+                # pure final-answer text, emitted as ModelStream events
+                # with source VALIDATOR_REWRITE and no step (the rewrite
+                # happens after the loop).
+                return await consume_model_stream(
+                    self.llm,
+                    rewrite_messages,
+                    events=self.events,
+                    source=StreamSource.VALIDATOR_REWRITE,
+                )
+            response_msg = await self.llm.ainvoke(rewrite_messages)
         except DegradedResponse as exc:
             # Same contract as the planner path: every degraded LLM call
             # is emitted as an event before the typed error propagates.

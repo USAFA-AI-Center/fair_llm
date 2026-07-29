@@ -43,7 +43,7 @@ def _planner_returns_final_answer(comps, *response_texts):
     """
     iterator = iter(response_texts)
 
-    async def _aplan(history, current_request):
+    async def _aplan(history, current_request, **kwargs):
         return FinalAnswer(text=next(iterator))
 
     comps["planner"].aplan = AsyncMock(side_effect=_aplan)
@@ -684,7 +684,7 @@ async def test_max_steps_exceeded_propagates(real_memory_components, build_agent
     retry runs (we never produced a final answer)."""
     agent = build_agent(real_memory_components, max_steps=1)
 
-    async def _aplan(history, current_request):
+    async def _aplan(history, current_request, **kwargs):
         return ToolCallBatch(
             thought=Thought(text="thinking"),
             actions=(Action(tool_name="x", tool_input={}),),
@@ -711,7 +711,7 @@ async def test_planner_parse_error_propagates(real_memory_components, build_agen
     never called; no retry runs."""
     agent = build_agent(real_memory_components, max_steps=2)
 
-    async def _aplan(history, current_request):
+    async def _aplan(history, current_request, **kwargs):
         raise PlannerParseError("garbage", raw_output="<<garbage>>")
 
     real_memory_components["planner"].aplan = AsyncMock(side_effect=_aplan)
@@ -730,7 +730,7 @@ async def test_adapter_error_from_first_attempt_propagates(real_memory_component
     """AdapterError from the planner (first attempt) propagates uncaught."""
     agent = build_agent(real_memory_components)
 
-    async def _aplan(history, current_request):
+    async def _aplan(history, current_request, **kwargs):
         raise AdapterError("provider down", provider="fake")
 
     real_memory_components["planner"].aplan = AsyncMock(side_effect=_aplan)

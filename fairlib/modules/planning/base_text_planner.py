@@ -80,6 +80,7 @@ import logging
 from typing import List, Optional, Tuple, Union
 
 from fairlib.core.errors import ConfigurationError, PlannerParseError
+from fairlib.core.events import StreamSource
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.planner import AbstractPlanner
@@ -91,6 +92,7 @@ from fairlib.core.message import (
     ToolCallBatch,
 )
 from fairlib.core.prompts import FormatInstruction, PromptBuilder, ToolInstruction
+from fairlib.core.streaming import consume_model_stream
 from fairlib.modules.planning.parse_helpers import (
     provider_from_llm,
     sanitizer_enabled_from_settings,
@@ -133,7 +135,14 @@ class BaseTextPlanner(AbstractPlanner):
         *,
         sanitizer_enabled: Optional[bool] = None,
         provider: Optional[str] = None,
+        stream: Optional[bool] = None,
     ):
+        # Fall back to the centralized config so the streaming policy lives
+        # in the Pydantic schema, not in ad-hoc call sites. The flag is
+        # bool()'d, so required=True turns a missing value into a typed
+        # ConfigurationError rather than letting None mean False silently.
+        from fairlib.core.config import resolve_setting
+
         self.llm = llm
         # Cache slot first: the tool_registry assignment below routes
         # through the invalidating setter.
@@ -142,6 +151,9 @@ class BaseTextPlanner(AbstractPlanner):
         self._user_prompt_builder = prompt_builder
         self._sanitizer_enabled = sanitizer_enabled_from_settings(sanitizer_enabled)
         self._provider = provider if provider is not None else provider_from_llm(llm)
+        self._stream = bool(
+            resolve_setting(stream, "streaming", "enabled", required=True)
+        )
         self._event_bus: Optional[AbstractEventBus] = None
         # fairlib ships no prompt content: the default builder is EMPTY, and
         # the prepared prompt is mandatory rules + catalog until the
@@ -419,11 +431,25 @@ class BaseTextPlanner(AbstractPlanner):
 
         messages is the full conversation history (named to match the
         AbstractPlanner contract). kwargs is accepted for interface
-        conformance and ignored by the text-planner family.
+        conformance; the text-planner family reads one optional entry,
+        step (the agent loop step), which is stamped onto stream events
+        when streaming is enabled and otherwise ignored.
         """
         prepared = self._prepare_and_build_messages(messages, user_input)
-        response_message = await self.llm.ainvoke(prepared)
-        content = response_message.content
+        if self._stream:
+            # Streaming consumption of the same call: deltas are emitted
+            # as ModelStream events on the bound bus and the accumulated
+            # text takes the identical guard + parse path below.
+            content: object = await consume_model_stream(
+                self.llm,
+                prepared,
+                events=self._event_bus,
+                source=StreamSource.PLANNER,
+                step=kwargs.get("step"),
+            )
+        else:
+            response_message = await self.llm.ainvoke(prepared)
+            content = response_message.content
         # Parse preamble, owned here so every planner rejects a missing or
         # non-string completion identically, before its parser runs.
         if not isinstance(content, str):

@@ -81,7 +81,7 @@ async def test_arun_with_trace_returns_append_only_event_trace():
         FinalAnswer(text="done"),
     ])
 
-    async def _aplan(history, request):
+    async def _aplan(history, request, **kwargs):
         return next(calls)
 
     planner.aplan = AsyncMock(side_effect=_aplan)
@@ -139,7 +139,7 @@ async def test_batch_turn_tool_events_bucket_under_the_agent_step():
         ]
     )
 
-    async def _aplan(history, request):
+    async def _aplan(history, request, **kwargs):
         return next(calls)
 
     planner.aplan = AsyncMock(side_effect=_aplan)

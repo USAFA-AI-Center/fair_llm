@@ -63,6 +63,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Stream responses end-to-end (#88): model calls in the agent loop can now be
+  consumed via the adapters' `astream` and observed as typed events on the
+  agent event bus, so a caller renders tokens as they arrive. Opt-in and
+  non-breaking: a new `streaming.enabled` setting (default `false`) plus
+  `stream=` constructor overrides on the text planners and `SimpleAgent`
+  (each component owns its knob; the planner streams its turn completions,
+  the agent streams the validator rewrite). The run's return value is
+  identical either way. New frozen events `ModelStreamStartEvent`,
+  `ModelStreamChunkEvent` (the incremental delta; excluded from structured
+  traces by design), and `ModelStreamEndEvent`, correlated by a
+  process-unique `stream_id` with `StreamSource`/`StreamFinishReason` enums
+  - all top-level exports. An adapter without streaming support
+  (`NotImplementedError` before the first chunk) is replayed as a single
+  chunk flagged `simulated=True`; a mid-stream `DegradedResponse` emits
+  `finish_reason=degraded`, discards the partial text, and propagates
+  typed; cancellation emits `finish_reason=cancelled` and re-raises.
+  `KVFinalAnswerStreamFilter` (top-level export, implementing the new
+  `AbstractStreamFilter` contract in `fairlib.core.interfaces.streaming`)
+  incrementally extracts only the final-answer text of a
+  `SimpleReActPlanner` stream for chat surfaces; a JSON-planner filter is
+  a named follow-up. Demo: `demos/demo_streaming_agent.py`. The
+  HuggingFace adapter's streamers now decode with special tokens
+  stripped, matching invoke/ainvoke output - previously a streamed
+  completion carried end-of-turn tokens the buffered path did not.
 - Planner JSON parsing now unwraps a response that is a single markdown-fenced
   block before parsing (`strip_markdown_fence` in the shared parse path used by
   `ReActPlanner` and `MultiActionReActPlanner`). A fenced-but-valid turn that

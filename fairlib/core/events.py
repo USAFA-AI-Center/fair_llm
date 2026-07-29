@@ -38,9 +38,14 @@ __all__ = [
     "MarkdownFenceStrippedEvent",
     "MemorySummarizedEvent",
     "DegenerateOutputTrimmedEvent",
+    "ModelStreamChunkEvent",
+    "ModelStreamEndEvent",
+    "ModelStreamStartEvent",
     "PlannerParseErrorEvent",
     "ResponseRepeatEvent",
     "ScheduledGroup",
+    "StreamFinishReason",
+    "StreamSource",
     "SummarizationReason",
     "ToolBatchScheduledEvent",
     "ToolCallPostEvent",
@@ -410,6 +415,128 @@ class BreakerStateChangeEvent(FairlibEvent):
     old_state: str
     new_state: str
     failure_count: int
+
+
+class StreamSource(str, Enum):
+    """Which model call produced a stream of ModelStream events.
+
+    Subclasses str so a subscriber can compare against the plain string
+    value, matching the GuardType pattern.
+    """
+
+    PLANNER = "planner"
+    VALIDATOR_REWRITE = "validator_rewrite"
+
+
+class StreamFinishReason(str, Enum):
+    """How a model stream terminated.
+
+    COMPLETED: the stream was consumed to exhaustion; the accumulated
+        text went on to the normal parse or return path.
+    DEGRADED: the adapter raised DegradedResponse mid-stream; the
+        partial accumulation was discarded and the typed error
+        propagated to the caller.
+    CANCELLED: asyncio cancellation reached the consuming loop (for
+        example the user interrupted the run); the cancellation
+        propagated after the end event was emitted.
+    ERROR: any other exception escaped mid-stream. Emitted so a start
+        event is never left dangling; the exception propagates unwrapped.
+    """
+
+    COMPLETED = "completed"
+    DEGRADED = "degraded"
+    CANCELLED = "cancelled"
+    ERROR = "error"
+
+
+@dataclass(frozen=True)
+class ModelStreamStartEvent(FairlibEvent):
+    """A model call began streaming and chunk events may follow.
+
+    Emitted once per stream, after the first chunk attempt resolves
+    whether the adapter streams natively or the framework is replaying
+    a buffered completion. Every start is followed by exactly one
+    ModelStreamEndEvent with the same stream_id. A model call that
+    fails before its first chunk emits neither start nor end - the
+    stream never opened.
+
+    Attributes:
+        stream_id: Process-unique monotonically increasing id shared by
+            every event of this stream. The correlation key: a step can
+            legitimately carry several streams (a parse-error retry
+            re-invokes the planner within the same step), so subscribers
+            must group by stream_id, never by arrival order.
+        source: Which model call produced the stream.
+        step: The agent loop step when known; None when the model call
+            happens outside a loop step (the validator rewrite) or the
+            planner is driven directly.
+        simulated: True when the adapter does not stream (astream raised
+            NotImplementedError before the first chunk) and the full
+            buffered response is replayed as a single chunk event. The
+            consumption mode is preserved and the event stream says so.
+    """
+
+    stream_id: int
+    source: StreamSource
+    step: Optional[int] = None
+    simulated: bool = False
+
+
+@dataclass(frozen=True)
+class ModelStreamChunkEvent(FairlibEvent):
+    """One incremental text DELTA of a streaming model call - never
+    cumulative: concatenating chunk texts in chunk_index order
+    reconstructs the response seen by the parser.
+
+    Subscribers run synchronously on the model-consumption hot path:
+    a callback that blocks (network writes, disk flushes) stalls token
+    consumption and can trip an adapter's per-chunk liveness deadline.
+    Enqueue and return; do I/O elsewhere. Empty and non-text deltas are
+    skipped, so chunk_index stays contiguous over emitted events. All
+    fields are immutable values; no defensive copy is taken.
+
+    Attributes:
+        stream_id: The stream this delta belongs to.
+        source: Which model call produced the stream.
+        text: The incremental delta, always non-empty.
+        chunk_index: 0-based position within this stream_id, contiguous.
+        step: The agent loop step when known; None otherwise.
+    """
+
+    stream_id: int
+    source: StreamSource
+    text: str
+    chunk_index: int
+    step: Optional[int] = None
+
+
+@dataclass(frozen=True)
+class ModelStreamEndEvent(FairlibEvent):
+    """A model stream terminated; exactly one per start, same stream_id.
+
+    Carries counts, not content: trace consumers get stream accounting
+    without duplicating model output (chunk events are deliberately
+    excluded from the structured trace).
+
+    Attributes:
+        stream_id: The stream that ended.
+        source: Which model call produced the stream.
+        finish_reason: How the stream terminated.
+        chunk_count: Number of chunk events actually emitted (empty and
+            non-text deltas are skipped and not counted).
+        total_chars: Length of the accumulated text handed to the parse
+            or return path; 0 unless finish_reason is COMPLETED.
+        step: The agent loop step when known; None otherwise.
+        simulated: Mirrors the start event's simulated flag.
+    """
+
+    stream_id: int
+    source: StreamSource
+    finish_reason: StreamFinishReason
+    chunk_count: int
+    total_chars: int
+    step: Optional[int] = None
+    simulated: bool = False
 
 
 @dataclass(frozen=True)

@@ -1,0 +1,197 @@
+# fairlib.core.streaming.py
+"""
+Shared consumption of a streaming model call into typed bus events.
+
+consume_model_stream is the single implementation behind every streaming
+model call in the framework: the planner's turn completion and the
+agent's validator-rewrite call both delegate here, so the event contract
+(one start, contiguous chunk deltas, exactly one end per start) is
+written once. It lives in core because it depends only on the model and
+event-bus interfaces plus the core event types, and both the planning
+and agent modules consume it.
+
+consume_model_stream is a module function rather than a class: it is a
+stateless transform over one model call with no state or polymorphism
+to earn a class.
+"""
+
+import asyncio
+import itertools
+from typing import List, Optional
+
+from fairlib.core.errors import DegradedResponse
+from fairlib.core.events import (
+    FairlibEvent,
+    ModelStreamChunkEvent,
+    ModelStreamEndEvent,
+    ModelStreamStartEvent,
+    StreamFinishReason,
+    StreamSource,
+)
+from fairlib.core.interfaces.event_bus import AbstractEventBus
+from fairlib.core.interfaces.llm import AbstractChatModel
+from fairlib.core.message import Message
+
+# Process-wide monotonic stream ids. next() on itertools.count is atomic
+# under CPython, so concurrent agents sharing the process never collide.
+_STREAM_IDS = itertools.count(1)
+
+
+async def consume_model_stream(
+    llm: AbstractChatModel,
+    messages: List[Message],
+    *,
+    events: Optional[AbstractEventBus],
+    source: StreamSource,
+    step: Optional[int] = None,
+) -> str:
+    """Consume llm.astream to exhaustion, emitting typed stream events.
+
+    Returns the accumulated response text, which the caller hands to the
+    same parse or return path the non-streaming ainvoke call feeds. When
+    events is None the model is still consumed via astream but nothing
+    is emitted.
+
+    Event contract:
+    - The start event is emitted only after the first chunk attempt
+      resolves whether the adapter streams natively; a call that fails
+      before its first chunk emits nothing (the stream never opened).
+      After a start, exactly one end event follows on every path.
+    - Chunk events carry non-empty text deltas only; empty or non-text
+      chunk contents are skipped without consuming a chunk_index.
+    - An adapter that does not stream (NotImplementedError before the
+      first chunk) is replayed via ainvoke as a single chunk with
+      simulated=True on start and end. A NotImplementedError raised
+      AFTER the first chunk propagates instead - falling back there
+      would invoke the model twice. An adapter that buffers internally
+      and yields one full chunk (the load balancer) reports
+      simulated=False: the caller cannot see through the adapter, by
+      the same agnosticism rule that keeps provider types inside the
+      MAL. A non-text response on the replay path accumulates as ""
+      and the caller's normal empty-content handling applies.
+    - Mid-stream DegradedResponse: end(DEGRADED) is emitted, the partial
+      accumulation is DISCARDED (parsing a truncated body would
+      manufacture parse errors that mask the real degradation), and the
+      typed error propagates.
+    - Cancellation: end(CANCELLED) is emitted and CancelledError
+      re-raised immediately - never swallowed.
+    - Any other exception: end(ERROR) is emitted and the exception
+      propagates unwrapped, so a start is never left dangling.
+    """
+    stream_id = next(_STREAM_IDS)
+
+    def _emit(event: FairlibEvent) -> None:
+        if events is not None:
+            events.emit(event)
+
+    try:
+        iterator = llm.astream(messages).__aiter__()
+        first_chunk: Optional[Message] = await iterator.__anext__()
+    except NotImplementedError:
+        response = await llm.ainvoke(messages)
+        text = response.content if isinstance(response.content, str) else ""
+        _emit(
+            ModelStreamStartEvent(
+                stream_id=stream_id, source=source, step=step, simulated=True
+            )
+        )
+        chunk_count = 0
+        if text:
+            _emit(
+                ModelStreamChunkEvent(
+                    stream_id=stream_id,
+                    source=source,
+                    text=text,
+                    chunk_index=0,
+                    step=step,
+                )
+            )
+            chunk_count = 1
+        _emit(
+            ModelStreamEndEvent(
+                stream_id=stream_id,
+                source=source,
+                finish_reason=StreamFinishReason.COMPLETED,
+                chunk_count=chunk_count,
+                total_chars=len(text),
+                step=step,
+                simulated=True,
+            )
+        )
+        return text
+    except StopAsyncIteration:
+        first_chunk = None
+
+    _emit(ModelStreamStartEvent(stream_id=stream_id, source=source, step=step))
+
+    parts: List[str] = []
+    chunk_count = 0
+    try:
+        chunk = first_chunk
+        while chunk is not None:
+            content = chunk.content
+            if isinstance(content, str) and content:
+                _emit(
+                    ModelStreamChunkEvent(
+                        stream_id=stream_id,
+                        source=source,
+                        text=content,
+                        chunk_index=chunk_count,
+                        step=step,
+                    )
+                )
+                chunk_count += 1
+                parts.append(content)
+            try:
+                chunk = await iterator.__anext__()
+            except StopAsyncIteration:
+                chunk = None
+    except asyncio.CancelledError:
+        _emit(
+            ModelStreamEndEvent(
+                stream_id=stream_id,
+                source=source,
+                finish_reason=StreamFinishReason.CANCELLED,
+                chunk_count=chunk_count,
+                total_chars=0,
+                step=step,
+            )
+        )
+        raise
+    except DegradedResponse:
+        _emit(
+            ModelStreamEndEvent(
+                stream_id=stream_id,
+                source=source,
+                finish_reason=StreamFinishReason.DEGRADED,
+                chunk_count=chunk_count,
+                total_chars=0,
+                step=step,
+            )
+        )
+        raise
+    except Exception:
+        _emit(
+            ModelStreamEndEvent(
+                stream_id=stream_id,
+                source=source,
+                finish_reason=StreamFinishReason.ERROR,
+                chunk_count=chunk_count,
+                total_chars=0,
+                step=step,
+            )
+        )
+        raise
+
+    text = "".join(parts)
+    _emit(
+        ModelStreamEndEvent(
+            stream_id=stream_id,
+            source=source,
+            finish_reason=StreamFinishReason.COMPLETED,
+            chunk_count=chunk_count,
+            total_chars=len(text),
+            step=step,
+        )
+    )
+    return text

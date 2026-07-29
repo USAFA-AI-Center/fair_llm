@@ -50,7 +50,7 @@ def test_arun_extracts_content_for_planner_current_request(mock_components, buil
     agent = build_agent(mock_components)
     captured = {}
 
-    async def fake_aplan(history, current_request):
+    async def fake_aplan(history, current_request, **kwargs):
         captured["current_request"] = current_request
         return FinalAnswer(text="OK")
 

@@ -14,6 +14,8 @@ from fairlib.core.events import (
     FairlibEvent,
     LoopGuardTrippedEvent,
     MemorySummarizedEvent,
+    ModelStreamEndEvent,
+    ModelStreamStartEvent,
     PlannerParseErrorEvent,
     ResponseRepeatEvent,
     ToolBatchScheduledEvent,
@@ -43,6 +45,13 @@ _TRACE_EVENT_TYPES: tuple[type[FairlibEvent], ...] = (
     LoopGuardTrippedEvent,
     ResponseRepeatEvent,
     MemorySummarizedEvent,
+    # Stream start/end give the trace per-call stream accounting (counts,
+    # finish reason) without duplicating model output; the per-token
+    # ModelStreamChunkEvent is deliberately NOT traced - a long session
+    # would multiply the trace by thousands of records of sensitive text
+    # the trace already carries once via the committed messages.
+    ModelStreamStartEvent,
+    ModelStreamEndEvent,
 )
 
 

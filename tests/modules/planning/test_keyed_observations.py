@@ -35,7 +35,7 @@ class _MinimalPlanner(AbstractPlanner):
     def plan(self, history, user_input):
         raise NotImplementedError
 
-    async def aplan(self, history, user_input):
+    async def aplan(self, history, user_input, **kwargs):
         raise NotImplementedError
 
     def format_turn_for_memory(self, step):

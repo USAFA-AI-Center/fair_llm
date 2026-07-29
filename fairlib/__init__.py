@@ -87,9 +87,14 @@ from fairlib.core.events import (
     LifecycleHookPoint,
     LoopGuardTrippedEvent,
     MemorySummarizedEvent,
+    ModelStreamChunkEvent,
+    ModelStreamEndEvent,
+    ModelStreamStartEvent,
     PlannerParseErrorEvent,
     ResponseRepeatEvent,
     ScheduledGroup,
+    StreamFinishReason,
+    StreamSource,
     SummarizationReason,
     ToolBatchScheduledEvent,
     ToolCallPostEvent,
@@ -179,6 +184,7 @@ _LAZY_LOAD_MAP = {
     "ReActPlanner": "fairlib.modules.planning.react_planner",
     "SimpleReActPlanner": "fairlib.modules.planning.simple_react_planner",
     "MultiActionReActPlanner": "fairlib.modules.planning.multi_action_planner",
+    "KVFinalAnswerStreamFilter": "fairlib.modules.planning.streaming",
 
     # Memory & RAG Components
     "WorkingMemory": "fairlib.modules.memory.base",
@@ -297,9 +303,14 @@ __all__ = [
     "LoopGuardTrippedEvent",
     "MemorySummarizedEvent",
     "DegradedResponseEvent",
+    "ModelStreamChunkEvent",
+    "ModelStreamEndEvent",
+    "ModelStreamStartEvent",
     "PlannerParseErrorEvent",
     "ResponseRepeatEvent",
     "ScheduledGroup",
+    "StreamFinishReason",
+    "StreamSource",
     "SummarizationReason",
     "ToolBatchScheduledEvent",
     "ToolCallPostEvent",
@@ -380,6 +391,7 @@ __all__ = [
     "ReActPlanner",
     "SimpleReActPlanner",
     "MultiActionReActPlanner",
+    "KVFinalAnswerStreamFilter",
 
     # Memory & RAG Components
     "WorkingMemory",
@@ -528,6 +540,7 @@ if TYPE_CHECKING:
     from fairlib.modules.planning.react_planner import ReActPlanner
     from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
     from fairlib.modules.planning.multi_action_planner import MultiActionReActPlanner
+    from fairlib.modules.planning.streaming import KVFinalAnswerStreamFilter
 
     # Memory & RAG Components
     from fairlib.modules.memory.base import LongTermMemory, WorkingMemory
