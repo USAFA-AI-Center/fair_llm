@@ -15,6 +15,7 @@ arun emits on validator retries) avoids a separate one-class module and
 keeps the validation surface in a single import location.
 """
 
+import copy
 from dataclasses import dataclass
 from enum import Enum
 from typing import Awaitable, Callable, Optional
@@ -26,12 +27,15 @@ from fairlib.core.message import Message
 __all__ = [
     "ActionVerificationEvent",
     "AgentStepEvent",
+    "BreakerStateChangeEvent",
+    "DegradedResponseEvent",
     "FairlibEvent",
     "GuardType",
     "LifecycleHookAction",
     "LifecycleHookEvent",
     "LifecycleHookPoint",
     "LoopGuardTrippedEvent",
+    "MarkdownFenceStrippedEvent",
     "MemorySummarizedEvent",
     "DegenerateOutputTrimmedEvent",
     "PlannerParseErrorEvent",
@@ -44,7 +48,24 @@ __all__ = [
     "UnverifiedCompletionEvent",
     "Validator",
     "Verdict",
+    "defensive_copy",
 ]
+
+
+def defensive_copy(value: object) -> object:
+    """Deep-copy a value for an event or hook-context payload, best effort.
+
+    Event payloads and hook contexts carry copies so a subscriber or hook
+    cannot mutate the value being dispatched. A value that cannot be
+    deep-copied (e.g. a model carrying a lock or socket) is passed by
+    reference instead: an audit copy failure must never abort a run or
+    raise across the batch boundary and orphan sibling calls in the same
+    gather.
+    """
+    try:
+        return copy.deepcopy(value)
+    except Exception:
+        return value
 
 
 class GuardType(str, Enum):
@@ -285,11 +306,15 @@ class PlannerParseErrorEvent(FairlibEvent):
             corrective system message and run the planner again; False
             when this attempt was terminal and the typed
             PlannerParseError is about to propagate to the caller.
+        step: The agent loop step the failed plan call belongs to, so
+            TraceRecorder buckets the parse error under its causal step.
+            None when the emitter runs outside an agent loop.
     """
 
     attempt: int
     raw_output: Optional[str]
     will_retry: bool
+    step: Optional[int] = None
 
 
 @dataclass(frozen=True)
@@ -346,6 +371,28 @@ class DegenerateOutputTrimmedEvent(FairlibEvent):
 
 
 @dataclass(frozen=True)
+class MarkdownFenceStrippedEvent(FairlibEvent):
+    """Payload fired when planner parsing unwrapped a markdown code fence.
+
+    The model was instructed not to fence its JSON; unwrapping rescues the
+    turn, and this event keeps the intervention visible so a model that
+    fences every response surfaces in monitoring instead of silently
+    depending on the rewrite.
+
+    Attributes:
+        provider: Short adapter or provider label (e.g. huggingface).
+        original_length: Character length of the raw completion.
+        retained_length: Character length after unwrapping.
+        original_text: Raw completion text (truncated for event fan-out).
+    """
+
+    provider: str
+    original_length: int
+    retained_length: int
+    original_text: str
+
+
+@dataclass(frozen=True)
 class BreakerStateChangeEvent(FairlibEvent):
     """Payload for optional circuit-breaker observability.
 
@@ -374,10 +421,9 @@ class ToolCallPreEvent(FairlibEvent):
     even when the tool raises; the post event carries the failure.
 
     Attributes:
-        step: The agent step at which this tool call originated. Batch
-            dispatch (aexecute_batch) reuses this field for the call's
-            original index within the turn's batch, so it locates the call
-            in either the single-call loop or the in-turn batch.
+        step: The agent loop step this tool call belongs to, on every
+            emission - single-call and batch dispatch alike. None means
+            the executor was driven directly, outside any agent loop.
         tool_name: The tool's registered name in the executor.
         tool_input: The input the planner produced for this call. The
             field type is intentionally permissive: planners may emit
@@ -387,11 +433,17 @@ class ToolCallPreEvent(FairlibEvent):
             event a defensive deep copy, so a subscriber that mutates a
             mutable input in place cannot change the input the tool is
             actually dispatched with, nor the loop-guard signature.
+        call_index: The call's position within its turn's batch, in
+            original call order. Emitters must stamp it explicitly;
+            together (step, call_index) addresses a call uniquely within
+            a run, which (step, tool_name) cannot when a turn calls the
+            same tool twice.
     """
 
-    step: int
+    step: Optional[int]
     tool_name: str
     tool_input: object
+    call_index: int
 
 
 @dataclass(frozen=True)
@@ -415,9 +467,9 @@ class ToolCallPostEvent(FairlibEvent):
     ever existed, and the turn raises instead of committing to memory.
 
     Attributes:
-        step: The agent step at which this tool call originated. Batch
-            dispatch reuses this field for the call's original index within
-            the turn's batch, matching the paired ToolCallPreEvent.
+        step: The agent loop step this tool call belongs to, matching the
+            paired ToolCallPreEvent. None means a direct executor drive
+            outside any agent loop.
         tool_name: The tool's registered name. On wrapped failures
             this is the name the executor reported, identical to the
             paired ToolCallPreEvent.tool_name.
@@ -426,15 +478,18 @@ class ToolCallPostEvent(FairlibEvent):
         observation: The result text the memory commit wraps into the
             Observation: ... message for the next planner step (or the
             dispatch failure text on the batch-abort path above).
+        call_index: The call's position within its turn's batch, matching
+            the paired ToolCallPreEvent.call_index.
         error: The typed ToolInvocationError when succeeded=False,
             None on success and on the batch-abort path above.
     """
 
-    step: int
+    step: Optional[int]
     tool_name: str
     tool_input: object
     succeeded: bool
     observation: str
+    call_index: int
     error: Optional[FairlibError] = None
 
 
@@ -466,15 +521,25 @@ class ToolBatchScheduledEvent(FairlibEvent):
     any of them run. Per-call execution still rides the ToolCallPreEvent and
     ToolCallPostEvent pair, so a failed or degraded member is observed there.
 
+    Emitted only by a bus-bearing executor: the payload is the executor's
+    own scheduling decision. An agent binds its bus into the executor at
+    construction, so an agent-driven batch turn through a bus-bearing
+    executor (the shipped ToolExecutor) carries this schedule event; a
+    minimal executor that emits no events (see AbstractToolExecutor) stays
+    silent and never fires it.
+
     Attributes:
         batch_size: The number of tool calls in the batch.
         max_parallel_tools: The concurrency ceiling applied to parallel groups.
         groups: The scheduling groups, in execution (original call) order.
+        step: The agent loop step that dispatched the batch, or None for
+            a direct executor drive outside any agent loop.
     """
 
     batch_size: int
     max_parallel_tools: int
     groups: tuple[ScheduledGroup, ...]
+    step: Optional[int] = None
 
 
 @dataclass(frozen=True)
@@ -493,7 +558,7 @@ class LoopGuardTrippedEvent(FairlibEvent):
             threshold number of consecutive times.
             GuardType.CONSECUTIVE_ERROR when tool dispatch has failed a
             threshold number of consecutive times. The value subclasses
-            str, so equality against the legacy string form still holds.
+            str, so plain-string equality comparisons hold.
         count: The current count at the moment the guard tripped,
             equal to threshold.
         threshold: The configured trip threshold. Carried so

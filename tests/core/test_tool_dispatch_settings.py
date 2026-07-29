@@ -43,3 +43,34 @@ def test_max_actions_per_turn_default():
 def test_max_actions_per_turn_must_be_at_least_one():
     with pytest.raises(ValidationError):
         ToolDispatchSettings(max_actions_per_turn=0)
+
+
+def test_resolve_setting_prefers_explicit_over_settings():
+    from fairlib.core.config import resolve_setting
+
+    assert resolve_setting(5, "tool_dispatch", "max_actions_per_turn") == 5
+
+
+def test_resolve_setting_falls_back_to_settings_default():
+    from fairlib.core.config import resolve_setting, settings
+
+    assert resolve_setting(
+        None, "tool_dispatch", "max_actions_per_turn"
+    ) == settings.tool_dispatch.max_actions_per_turn
+
+
+def test_resolve_setting_required_missing_raises_configuration_error(monkeypatch):
+    from types import SimpleNamespace
+
+    import fairlib.core.config as config_module
+    from fairlib.core.config import resolve_setting
+    from fairlib.core.errors import ConfigurationError
+
+    # A required setting resolving to None is a typed misconfiguration, not a
+    # silent None flowing on to a downstream int()/bool().
+    fake = SimpleNamespace(tool_dispatch=SimpleNamespace(max_actions_per_turn=None))
+    monkeypatch.setattr(config_module, "settings", fake)
+    with pytest.raises(ConfigurationError, match="Required setting"):
+        resolve_setting(
+            None, "tool_dispatch", "max_actions_per_turn", required=True
+        )

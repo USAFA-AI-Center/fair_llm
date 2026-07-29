@@ -11,24 +11,26 @@ observations, events, and guards applying to delegation unchanged.
 
 Two hazards of agents-as-tools are handled here rather than left to the
 caller. First, a worker agent instance is not reentrant (its memory is
-shared mutable state), so each adapter serializes delegations to its own
-worker with a per-instance lock; distinct workers still run concurrently.
+shared mutable state), so delegations serialize on a per-WORKER lock
+shared by every adapter wrapping that agent - the same agent registered
+under two tool names cannot run concurrently either; distinct workers
+still run concurrently.
 Second, a delegation chain that reaches the same worker tool again (a
 manager wired as its own worker, directly or through another manager) is a
 cycle with a fresh step budget per level and would recurse unboundedly;
 the adapter tracks the active delegation chain in a context variable and
 fails a cycle with a typed error instead.
 
-HierarchicalAgentRunner remains the sequential single-delegation runner;
-this adapter is the composition path for concurrent fan-out. Decisions
-(schema shape, side-effect classification, delegation memory format,
-recursion) are recorded in ADR-0006.
+Workers-as-tools is the framework's one multi-agent path: delegation
+rides the same batch dispatch loop as any other tool call, so
+scheduling, events, and error handling apply to delegations unchanged.
 """
 
 import asyncio
 import logging
 from contextvars import ContextVar
 from typing import FrozenSet, Type
+from weakref import WeakKeyDictionary
 
 from pydantic import BaseModel, Field
 
@@ -52,6 +54,20 @@ logger = logging.getLogger(__name__)
 _DELEGATION_CHAIN: ContextVar[FrozenSet[int]] = ContextVar(
     "worker_delegation_chain", default=frozenset()
 )
+
+# One delegation lock per WORKER AGENT, shared by every adapter that wraps
+# it, so wrapping one agent under two tool names cannot run it
+# concurrently. Weak keys: the lock lives exactly as long as the worker.
+_WORKER_LOCKS: "WeakKeyDictionary[BaseAgent, asyncio.Lock]" = WeakKeyDictionary()
+
+
+def _worker_lock(worker: BaseAgent) -> asyncio.Lock:
+    """The delegation lock for a worker agent, created on first wrap."""
+    lock = _WORKER_LOCKS.get(worker)
+    if lock is None:
+        lock = asyncio.Lock()
+        _WORKER_LOCKS[worker] = lock
+    return lock
 
 
 class WorkerSubtaskInput(BaseModel):
@@ -88,8 +104,9 @@ class WorkerAgentTool(AbstractTool):
     barrier ordering, and is what lets several delegations in one turn run
     concurrently. Concurrency is across workers, not within one: a worker
     agent instance is not reentrant (one memory, one loop), so delegations
-    to the same adapter serialize on a per-instance lock even when the
-    turn's other delegations overlap.
+    to the same worker serialize on a per-worker lock - shared by every
+    adapter wrapping that agent - even when the turn's other delegations
+    overlap.
 
     Workers should be stateless: a stateful worker plans every delegation
     against the accumulated history of the previous ones. Construction
@@ -120,7 +137,7 @@ class WorkerAgentTool(AbstractTool):
             worker: The agent to delegate to. Any BaseAgent works; a
                 stateless SimpleAgent is the usual worker, and a manager
                 built by build_worker_manager works too (recursion is
-                composition, see ADR-0006; wire it stateless).
+                composition; wire it stateless).
             name: The tool name the manager's planner dispatches on. Must
                 be unique within the manager's registry.
             description: What this worker is for, presented to the manager
@@ -147,9 +164,9 @@ class WorkerAgentTool(AbstractTool):
             )
         self._validate_input_schema(input_schema)
         # A stateful worker plans delegation N against the history of the
-        # previous N-1 delegations. The old runner path forced workers
-        # stateless; an adapter must not mutate a caller-owned agent, so
-        # the guard here is a loud warning instead.
+        # previous N-1 delegations. An adapter must not mutate a
+        # caller-owned agent, so the guard here is a loud warning, not a
+        # forced stateless flip.
         if getattr(worker, "stateless", None) is False:
             logger.warning(
                 "Worker tool '%s' wraps an agent with stateless=False: each "
@@ -163,10 +180,14 @@ class WorkerAgentTool(AbstractTool):
         self.description = description
         self.side_effect = side_effect
         self.input_schema = input_schema
-        # Serializes delegations to this worker: one agent instance means
+        # Serializes delegations to this WORKER: one agent instance means
         # one memory and one loop, which two concurrent aruns would
-        # corrupt. Distinct worker tools do not share the lock.
-        self._delegation_lock = asyncio.Lock()
+        # corrupt. The lock is keyed on the worker agent, not on this
+        # adapter, so two adapters wrapping the same agent (one worker
+        # registered under two names or two managers) share one lock and
+        # cannot run the agent concurrently. Distinct workers still run
+        # concurrently.
+        self._delegation_lock = _worker_lock(worker)
 
     def _validate_input_schema(self, input_schema: Type[BaseModel]) -> None:
         """Reject a schema that breaks the delegation contract, at wrap time.
@@ -240,7 +261,11 @@ class WorkerAgentTool(AbstractTool):
         """Run the wrapped worker on the delegated subtask.
 
         The executor hands in a validated instance of input_schema; the
-        worker's final answer string becomes the manager's observation.
+        worker's final answer string becomes the manager's observation. The
+        answer must be a non-empty str: a non-str or an empty/whitespace-only
+        answer violates the BaseAgent str return contract and raises
+        ToolInvocationError so the delegation surfaces as a named failure
+        rather than a blank observation the manager would reason against.
         """
         chain = _DELEGATION_CHAIN.get()
         if id(self) in chain:
@@ -270,6 +295,14 @@ class WorkerAgentTool(AbstractTool):
                         f"Worker '{self.name}' returned "
                         f"{type(answer).__name__} from arun; the BaseAgent "
                         f"contract requires a str final answer.",
+                        tool_name=self.name,
+                        raw_output=repr(answer)[:200],
+                    )
+                if not answer.strip():
+                    raise ToolInvocationError(
+                        f"Worker '{self.name}' returned an empty final answer; "
+                        f"a delegation must yield a non-empty result for the "
+                        f"manager to observe.",
                         tool_name=self.name,
                         raw_output=repr(answer)[:200],
                     )

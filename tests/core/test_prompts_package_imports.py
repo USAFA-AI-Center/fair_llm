@@ -3,16 +3,12 @@ from fairlib.core.message import Message
 from fairlib.core.prompts import (
     AgentCapability,
     DateContextMixin,
-    DelegationExample,
-    EnhancedWorkerInstruction,
     Example,
     FormatInstruction,
     History,
-    ManagerPromptBuilder,
     PromptBuilder,
     PromptItem,
     RoleDefinition,
-    StrictFormatInstruction,
     ToolInstruction,
     WorkerInstruction,
 )
@@ -25,11 +21,7 @@ def test_prompts_package_preserves_legacy_public_import_surface():
     assert issubclass(WorkerInstruction, PromptItem)
     assert issubclass(FormatInstruction, PromptItem)
     assert issubclass(Example, PromptItem)
-    assert issubclass(StrictFormatInstruction, FormatInstruction)
-    assert issubclass(DelegationExample, Example)
-    assert issubclass(EnhancedWorkerInstruction, WorkerInstruction)
     assert PromptBuilder.__name__ == "PromptBuilder"
-    assert ManagerPromptBuilder.__name__ == "ManagerPromptBuilder"
     assert DateContextMixin.get_current_date_context()["current_date"]
 
 
@@ -65,6 +57,5 @@ def test_prompt_package_star_import_uses_expected_all():
         "Example",
         "History",
         "AgentCapability",
-        "ManagerPromptBuilder",
     ]:
         assert name in namespace

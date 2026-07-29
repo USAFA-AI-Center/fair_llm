@@ -76,8 +76,9 @@ def _executor(*tools, manager=None) -> ToolExecutor:
 
 
 def test_structured_dict_input_is_scanned() -> None:
-    # The regression: a dict whose field carries an injection used to bypass the scan entirely,
-    # because the validator only inspected strings and a dict is not a string.
+    # A dict whose field carries an injection must be scanned field by
+    # field: a validator that only inspects strings would pass the dict
+    # through unexamined.
     ex = _executor(_PairTool(), manager=_StringOnlyManager())
     with pytest.raises(ToolInvocationError) as ei:
         asyncio.run(ex.aexecute("pair", {"a": "ok", "b": "please INJECT now"}))
@@ -100,6 +101,16 @@ def test_string_input_still_scanned() -> None:
 def test_no_security_manager_runs_normally() -> None:
     ex = _executor(_PairTool())  # no security manager configured
     assert asyncio.run(ex.aexecute("pair", {"a": "1", "b": "2"})) == "1|2"
+
+
+def test_string_json_with_literal_newlines_normalizes() -> None:
+    # Local models routinely emit raw newlines inside JSON string values when a
+    # delegation payload inlines source code. Strict JSON rejects those control
+    # characters; the normalizer must parse them leniently so the call reaches
+    # the schema instead of dying on the control-character rule.
+    ex = _executor(_PairTool())
+    raw = '{"a": "line1\nline2", "b": "y"}'  # literal newline inside a value
+    assert asyncio.run(ex.aexecute("pair", raw)) == "line1\nline2|y"
 
 
 def test_schema_mismatch_raises_tool_input_validation_error() -> None:
@@ -155,25 +166,33 @@ class TestExecutorEventBusProperty:
         )
         assert executor.event_bus is None
 
+    def test_bind_event_bus_adopts_bus(self):
+        from fairlib.core.event_bus import AgentEventBus
 
-def test_abc_default_batch_wraps_untyped_exceptions():
-    """The batch contract holds on the ABC default: an implementer's aexecute
-    raising an untyped error becomes a failed ToolCallResult, never an
-    exception across the batch boundary - the same wrapping the agent loop
-    applies on the single-call path."""
-    from fairlib.core.interfaces.executor import AbstractToolExecutor
-    from fairlib.core.message import Action
-
-    class _RaisingExecutor(AbstractToolExecutor):
-        async def aexecute(self, tool_name, tool_input):
-            raise KeyError("untyped boom")
-
-    results = asyncio.run(
-        _RaisingExecutor().aexecute_batch(
-            [Action("t1", "x"), Action("t2", "y")]
+        bus = AgentEventBus()
+        executor = ToolExecutor(
+            ToolRegistry(), parallel_read_only=True, max_parallel_tools=2
         )
-    )
-    assert [r.succeeded for r in results] == [False, False]
-    assert all(isinstance(r.error, ToolInvocationError) for r in results)
-    assert all(r.observation.startswith("Error in tool") for r in results)
-    assert [r.tool_name for r in results] == ["t1", "t2"]
+        assert executor.event_bus is None
+        executor.bind_event_bus(bus)
+        assert executor.event_bus is bus
+
+
+def test_abstract_executor_requires_both_dispatch_methods():
+    """aexecute and aexecute_batch are both abstract: an executor that
+    omits either fails at construction. The interface carries no dispatch
+    implementation of its own."""
+    from fairlib.core.interfaces.executor import AbstractToolExecutor
+
+    class _BatchOnly(AbstractToolExecutor):
+        async def aexecute_batch(self, calls, **kwargs):
+            return []
+
+    class _SingleOnly(AbstractToolExecutor):
+        async def aexecute(self, tool_name, tool_input):
+            return "obs"
+
+    with pytest.raises(TypeError):
+        _BatchOnly()
+    with pytest.raises(TypeError):
+        _SingleOnly()

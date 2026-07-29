@@ -14,6 +14,7 @@ from typing import List
 # Import the modules to test
 from fairlib.core.errors import ConfigurationError
 from fairlib.utils.autograder_utils import (
+    create_agent,
     format_report,
     FinalGrade,
     GradingCriterion,
@@ -23,6 +24,35 @@ from fairlib.utils.autograder_utils import (
     set_global_seed,
     configure_llm_deterministic
 )
+
+
+class TestCreateAgent:
+    """The shared factory backs both committee demos' graders."""
+
+    def test_toolless_agent_constructs_with_empty_executor(self):
+        # SimpleAgent requires an executor; the factory supplies one over
+        # an empty registry so a tools=None agent builds cleanly.
+        from unittest.mock import MagicMock
+        from fairlib.core.interfaces.llm import AbstractChatModel
+
+        llm = MagicMock(spec=AbstractChatModel)
+        agent = create_agent(llm, "a poet", stateless=True)
+
+        assert agent.tool_executor is not None
+        assert agent.stateless is True
+        assert agent.role_description == "a poet"
+
+    def test_events_bus_shared_by_agent_and_executor(self):
+        from unittest.mock import MagicMock
+        from fairlib.core.event_bus import AgentEventBus
+        from fairlib.core.interfaces.llm import AbstractChatModel
+
+        llm = MagicMock(spec=AbstractChatModel)
+        bus = AgentEventBus()
+        agent = create_agent(llm, "a TA", events=bus)
+
+        assert agent.events is bus
+        assert agent.tool_executor.event_bus is bus
 
 
 class TestGradingModels:
@@ -343,6 +373,33 @@ class TestFormatReport:
         assert "Overall, this is a good essay." in result
         assert "Thesis (8/10): Good thesis statement." in result
     
+    def test_format_report_total_derives_from_criteria(self):
+        """A declared final_score that drifts from the model's own breakdown
+        must not reach the report; the itemized criteria are the ground
+        truth for the total."""
+        grade = FinalGrade(
+            graded_criteria=[
+                GradingCriterion(
+                    criterion="Execution",
+                    score=0,
+                    max_score=2,
+                    justification="Tool failed."
+                ),
+                GradingCriterion(
+                    criterion="Clarity",
+                    score=2,
+                    max_score=2,
+                    justification="Clear."
+                )
+            ],
+            overall_feedback="Mixed result.",
+            final_score=4
+        )
+
+        result = format_report(grade.model_dump_json(), "test_essay.txt")
+
+        assert "FINAL SCORE: 2 / 4" in result
+
     def test_format_report_error_json(self):
         """Test formatting an error JSON."""
         error_json = json.dumps({"error": "Failed to grade essay"})
@@ -355,10 +412,19 @@ class TestFormatReport:
     def test_format_report_invalid_json(self):
         """Test formatting invalid JSON."""
         result = format_report("invalid json", "test_essay.txt")
-        
+
         assert "GRADE REPORT FOR: test_essay.txt" in result
         assert "[ERROR]" in result
         assert "Could not parse" in result
+
+    def test_format_report_non_object_json(self):
+        """A bare score parses as JSON but is not an evaluation; the report
+        must say so instead of surfacing a TypeError detail."""
+        result = format_report("145", "test_essay.txt")
+
+        assert "[ERROR]" in result
+        assert "not a JSON object" in result
+        assert "145" in result
 
 
 class TestDeterminism:
@@ -619,3 +685,44 @@ class TestIntegration:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+class TestFormatReportHardening:
+    """format_report degrades to a report error on every bad payload shape."""
+
+    @staticmethod
+    def _grade_payload() -> dict:
+        return {
+            "graded_criteria": [
+                {
+                    "criterion": "Thesis Statement",
+                    "score": 8,
+                    "max_score": 10,
+                    "justification": "Strong thesis.",
+                }
+            ],
+            "overall_feedback": "Solid work.",
+            "final_score": 8,
+        }
+
+    def test_unwraps_grade_result_shape(self):
+        # The rubric aligner tools return GradeResult, which nests the
+        # FinalGrade under a single "grade" key; a manager echoing the tool
+        # observation verbatim hands over that shape.
+        from fairlib.utils.autograder_utils import format_report
+
+        wrapped = json.dumps({"grade": self._grade_payload()})
+        report = format_report(wrapped, "essay1.txt")
+        assert "FINAL SCORE: 8 / 10" in report
+        assert "[ERROR]" not in report
+
+    def test_deeply_nested_payload_degrades_to_report_error(self):
+        # A pathologically nested payload must produce a report error,
+        # never escape as a bare RecursionError.
+        from fairlib.utils.autograder_utils import format_report
+
+        depth = 100_000
+        pathological = ("[" * depth) + ("]" * depth)
+        report = format_report(pathological, "essay1.txt")
+        assert "[ERROR]" in report
+        assert "nested too deeply" in report

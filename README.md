@@ -14,11 +14,11 @@ The FAIR framework is built on four core principles that guide its architecture 
 ## **Key Features**
 
   * **Advanced Agent Patterns**: Built-in support for the powerful **ReAct (Reason+Act)** cognitive cycle. Two planner variants are provided: `ReActPlanner` (JSON-based, for powerful models like GPT-4 and Claude) and `SimpleReActPlanner` (key-value format, for smaller or local models that may struggle with strict JSON).
-  * **Multi-Agent Collaboration**: Orchestrate teams of specialized agents with a hierarchical manager-worker architecture. The `HierarchicalAgentRunner` and `ManagerPlanner` allow a lead agent to delegate sub-tasks to workers, enabling the system to tackle complex, multi-faceted problems.
+  * **Multi-Agent Collaboration**: Orchestrate teams of specialized agents with workers-as-tools fan-out. `WorkerAgentTool` wraps any agent as a typed tool and `build_worker_manager` wires a manager that delegates independent sub-tasks concurrently in a single turn, enabling the system to tackle complex, multi-faceted problems.
   * **Retrieval-Augmented Generation (RAG)**: Easily ground agents in your own documents and data. The framework includes all necessary components for a robust RAG pipeline, including document loaders, text splitters, embedders (`SentenceTransformerEmbedder`), and two queryable vector store backends (`FaissVectorStore` and `ChromaDBVectorStore`) made available to the agent through the `KnowledgeBaseQueryTool`. FAISS is the recommended default backend.
   * **Pluggable Model Support**: The **Model Abstraction Layer (MAL)** features concrete adapters for **OpenAI**, **Anthropic**, **HuggingFace Transformers**, **Ollama** (local models), and **LoadBalancerAdapter** (distributed vLLM inference clusters), allowing for unparalleled flexibility in model selection and deployment topology.
   * **Modular & Extensible by Design**: Every core component (LLM, Memory, Tools, Planner) is defined by an `Abstract` base class in the `core/interfaces/` directory. This interface-driven design makes the framework easy to extend and customize.
-  * **Prompt Engineering System**: A first-class prompt engineering system lives in `core/prompts/`, providing composable building blocks: `PromptBuilder`, `RoleDefinition`, `FormatInstruction`, `Example`, `ToolInstruction`, `WorkerInstruction`, and more. Specialized subclasses including `StrictFormatInstruction` (optimized for smaller models), `DelegationExample`, and `ManagerPromptBuilder` give fine-grained control over manager-agent prompting.
+  * **Prompt Engineering System**: A first-class prompt engineering system lives in `core/prompts/`, providing composable building blocks: `PromptBuilder`, `RoleDefinition`, `FormatInstruction`, `Example`, `ToolInstruction`, `WorkerInstruction`, and more. Planners merge their own mandatory format instructions with the application content these blocks provide, so prompt content and parse format cannot drift apart.
   * **MCP (Model Context Protocol) Integration**: A full `modules/mcp/` package provides first-class support for MCP tool servers. Agents can combine local FAIR tools with tools from any MCP-compatible server (stdio or SSE transport) using `MCPToolRegistry`, `CompositeToolRegistry`, and `create_mcp_enhanced_registry`. Configure MCP connections via `MCPServerConfig` in `settings.yml`.
   * **Secure by Design**: The framework includes foundational components for security, such as the `BasicSecurityManager` for input validation and explicit warnings and placeholders for sandboxed tool execution to mitigate risks.
   * **Reliable Structured Output**: Comes with patterns and demos (see `demo_structured_output.py`) for compelling LLMs to return clean, Pydantic-validated JSON, which is essential for reliable data extraction and tool integration.
@@ -154,8 +154,8 @@ The FAIR Agentic Framework is organized into a modular architecture. Below is an
       * `config.py` / `config_schemas.py`: Pydantic-validated configuration loading, including `MCPServerConfig` and `MCPSettings` schemas.
   * `modules/`: Contains the concrete implementations of the interfaces.
       * `mal/`: The **Model Abstraction Layer**, with adapters for `OpenAIAdapter`, `AnthropicAdapter`, `OllamaAdapter`, `HuggingFaceAdapter`, and `LoadBalancerAdapter` (distributed vLLM inference).
-      * `agent/`: Agent definitions (`SimpleAgent`), the multi-agent orchestrator (`HierarchicalAgentRunner`), and the agent factory (`factory` - build agents from config files, save them back).
-      * `planning/`: Reasoning engines — `ReActPlanner` (JSON-based, for powerful models), `SimpleReActPlanner` (key-value format, for smaller/local models), `MultiActionReActPlanner` (several tool calls per turn), and `ManagerPlanner` (delegation), all sharing `BaseTextPlanner`. Planners contribute only their mandatory format rules and the live tool/worker catalog to the prompt - all other content (role, examples) is supplied by your application.
+      * `agent/`: Agent definitions (`SimpleAgent`), the workers-as-tools fan-out path (`WorkerAgentTool`, `build_worker_manager`), and the agent factory (`factory` - build agents from config files, save them back).
+      * `planning/`: Reasoning engines — `ReActPlanner` (JSON-based, for powerful models), `SimpleReActPlanner` (key-value format, for smaller/local models), and `MultiActionReActPlanner` (several tool calls per turn), all sharing `BaseTextPlanner`. Planners contribute only their mandatory format rules and the live tool/worker catalog to the prompt - all other content (role, examples) is supplied by your application.
       * `mcp/`: Full **Model Context Protocol** support — `MCPClient`, `MCPToolAdapter`, `MCPToolRegistry`, `MCPServer`, and `create_mcp_enhanced_registry`. Supports both `stdio` and `SSE` transports.
       * `action/`: The `ToolExecutor`, `ToolRegistry`, `CompositeToolRegistry` (merges multiple registries for hybrid local+MCP setups), and the tool library — built-in tools (`SafeCalculatorTool`, `WebSearcherTool`, `WeatherTool`, `GraphingTool`, `WebDataExtractor`) and domain tools (`KnowledgeBaseQueryTool`, `GradeEssayFromRubricTool`, `GradeCodeFromRubricTool`, `CodeExecutionTool`, `AdvancedCalculusTool`).
       * `memory/`: Short-term (`WorkingMemory`, `SummarizingMemory`) and long-term/RAG memory components (`FaissVectorStore` — import via `fairlib.modules.memory.vector_faiss`, `ChromaDBVectorStore`, `InMemoryVectorStore`, `SentenceTransformerEmbedder`, `SimpleRetriever`, `retriever_rerank`).
@@ -212,8 +212,9 @@ fair_llm/
 │   │   │   └── executor.py
 │   │   ├── agent/
 │   │   │   ├── factory.py                 (save_agent_config, load_agent)
-│   │   │   ├── multi_agent_runner.py
-│   │   │   └── simple_agent.py
+│   │   │   ├── simple_agent.py
+│   │   │   ├── worker_manager.py          (build_worker_manager)
+│   │   │   └── worker_tool.py             (WorkerAgentTool)
 │   │   ├── communication/
 │   │   │   └── in_memory_communicator.py
 │   │   ├── learning/
@@ -245,7 +246,6 @@ fair_llm/
 │   │   │   └── text_parser.py
 │   │   ├── planning/
 │   │   │   ├── base_text_planner.py         (shared planner shell + prompt cache)
-│   │   │   ├── manager_planner.py         (ManagerPlanner)
 │   │   │   ├── multi_action_planner.py    (MultiActionReActPlanner)
 │   │   │   ├── react_planner.py           (ReActPlanner)
 │   │   │   └── simple_react_planner.py    (SimpleReActPlanner)

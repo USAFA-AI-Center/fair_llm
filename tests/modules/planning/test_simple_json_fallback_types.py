@@ -21,7 +21,7 @@ def test_json_fallback_dict_tool_input_parses():
     step = _parse(
         {"thought": "use t", "action": {"tool_name": "t", "tool_input": {"a": 1}}}
     )
-    thought, action = step
+    action = step.actions[0]
     assert isinstance(action, Action) and action.tool_input == {"a": 1}
 
 
@@ -29,8 +29,7 @@ def test_json_fallback_numeric_thought_parses():
     step = _parse(
         {"thought": 42, "action": {"tool_name": "t", "tool_input": "x"}}
     )
-    thought, action = step
-    assert thought.text == "42"
+    assert step.thought.text == "42"
 
 
 def test_json_fallback_structured_final_answer_coerced_to_text():

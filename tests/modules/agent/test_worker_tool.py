@@ -1,5 +1,5 @@
 # test_worker_tool.py
-"""Tests for WorkerAgentTool - the worker-as-tool adapter (task 9.8).
+"""Tests for WorkerAgentTool - the worker-as-tool adapter.
 
 Covers the adapter contract in isolation: the wrapped worker's final answer
 becomes a TextResult, the conservative EXTERNAL default and per-worker
@@ -276,6 +276,36 @@ def test_non_str_return_surfaces_as_failed_result_through_executor():
     assert "contract" in results[0].observation
 
 
+@pytest.mark.parametrize("answer", ["", "   \n\t "])
+def test_empty_worker_answer_raises_contract_error(answer):
+    class _EmptyWorker(BaseAgent):
+        async def arun(self, user_input):
+            return answer
+
+    tool = _tool(_EmptyWorker(), name="editor")
+
+    with pytest.raises(ToolInvocationError, match="empty final answer"):
+        asyncio.run(tool.acall(WorkerSubtaskInput(subtask="x")))
+
+
+def test_empty_worker_answer_surfaces_as_failed_result_through_executor():
+    class _EmptyWorker(BaseAgent):
+        async def arun(self, user_input):
+            return "   "
+
+    registry = ToolRegistry()
+    registry.register_tool(_tool(_EmptyWorker(), name="editor"))
+    executor = ToolExecutor(registry)
+
+    results = asyncio.run(executor.aexecute_batch([Action("editor", "task")]))
+
+    assert not results[0].succeeded
+    # A blank delegation becomes a named failure observation, never an
+    # empty one the manager would reason against.
+    assert results[0].observation.strip() != ""
+    assert "empty final answer" in results[0].observation
+
+
 def test_bare_string_input_normalizes_through_real_executor():
     worker = _EchoWorker()
     registry = ToolRegistry()
@@ -307,3 +337,58 @@ def test_raising_worker_becomes_failed_result_not_a_raise():
     # The failing worker never aborts its sibling delegation.
     assert results[1].succeeded
     assert results[1].observation == "echo:task b"
+
+
+def test_two_adapters_wrapping_one_worker_share_the_delegation_lock():
+    # The delegation lock is keyed on the WORKER agent, not the adapter:
+    # one agent registered under two tool names is still one memory and
+    # one loop, so concurrent delegations through both adapters must
+    # serialize.
+    class _SlowWorker(BaseAgent):
+        def __init__(self):
+            self.in_flight = 0
+            self.max_in_flight = 0
+
+        async def arun(self, user_input):
+            self.in_flight += 1
+            self.max_in_flight = max(self.max_in_flight, self.in_flight)
+            await asyncio.sleep(0.02)
+            self.in_flight -= 1
+            return f"done:{user_input}"
+
+    worker = _SlowWorker()
+    tool_a = _tool(worker, name="alias_a")
+    tool_b = _tool(worker, name="alias_b")
+
+    async def scenario():
+        await asyncio.gather(
+            tool_a.acall(WorkerSubtaskInput(subtask="one")),
+            tool_b.acall(WorkerSubtaskInput(subtask="two")),
+        )
+
+    asyncio.run(scenario())
+    assert worker.max_in_flight == 1
+
+
+def test_distinct_workers_do_not_share_the_lock():
+    class _SlowWorker(BaseAgent):
+        started = []
+
+        async def arun(self, user_input):
+            _SlowWorker.started.append(user_input)
+            await asyncio.sleep(0.02)
+            return "ok"
+
+    tool_a = _tool(_SlowWorker(), name="worker_a")
+    tool_b = _tool(_SlowWorker(), name="worker_b")
+
+    async def scenario():
+        task_a = asyncio.create_task(tool_a.acall(WorkerSubtaskInput(subtask="a")))
+        await asyncio.sleep(0.005)
+        # While a is mid-run, b must be able to start.
+        task_b = asyncio.create_task(tool_b.acall(WorkerSubtaskInput(subtask="b")))
+        await asyncio.sleep(0.005)
+        assert _SlowWorker.started == ["a", "b"]
+        await asyncio.gather(task_a, task_b)
+
+    asyncio.run(scenario())

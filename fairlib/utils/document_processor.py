@@ -457,19 +457,14 @@ class DocumentProcessor:
         logger.info(f"Loading documents from folder: {folder_path}")
 
         all_docs: List[Document] = []
-        total_size_bytes, paths = 0, []
+        total_size_bytes = 0
 
-        # Find all supported files
-        for root, _, files in os.walk(folder_path):
-            for f_name in files:
-                ext = os.path.splitext(f_name)[1].lower()
-                if ext in self.supported_extensions:
-                    p = os.path.join(root, f_name)
-                    paths.append(p)
-                    try:
-                        total_size_bytes += os.path.getsize(p)
-                    except OSError as e:
-                        logger.warning(f"Could not get size of {p}: {e}")
+        paths = self._find_supported_files(folder_path)
+        for p in paths:
+            try:
+                total_size_bytes += os.path.getsize(p)
+            except OSError as e:
+                logger.warning(f"Could not get size of {p}: {e}")
 
         if not paths:
             logger.warning("No supported files found in the document directory.")
@@ -531,10 +526,56 @@ class DocumentProcessor:
         self.stats["total_chunks"] += len(documents)
         return documents
     
+    def read_file_text(self, file_path: str) -> str:
+        """Read one file's full text without chunking.
+
+        Extraction runs through the same extractor stack as process_file,
+        but the segments are joined instead of split into RAG-sized
+        chunks; prompt construction wants the file as one plain-text
+        block. Returns an empty string when the file yields no content.
+        """
+        segments = self.extract_text_with_fallback(file_path)
+        texts = (seg["text"].strip() for seg in segments)
+        return "\n".join(text for text in texts if text)
+
+    def load_whole_documents(
+        self, folder_path: Optional[str] = None
+    ) -> List[Document]:
+        """Load each supported file in a folder as one whole Document.
+
+        The counterpart of load_documents_from_folder for consumers that
+        judge a file whole and key their output by file, such as graders:
+        one Document per file, full text as page_content, and the plain
+        filename as the source. Files that yield no content are skipped.
+        """
+        folder_path = folder_path or self.files_directory
+        documents: List[Document] = []
+        for path in self._find_supported_files(folder_path):
+            text = self.read_file_text(path)
+            if not text:
+                continue
+            documents.append(
+                Document(
+                    page_content=text,
+                    metadata={"source": os.path.basename(path)},
+                )
+            )
+        return documents
+
+    def _find_supported_files(self, folder_path: str) -> List[str]:
+        """Walk a folder and return paths with supported extensions."""
+        paths: List[str] = []
+        for root, _, files in os.walk(folder_path):
+            for f_name in files:
+                ext = os.path.splitext(f_name)[1].lower()
+                if ext in self.supported_extensions:
+                    paths.append(os.path.join(root, f_name))
+        return paths
+
     def get_stats(self) -> Dict[str, Any]:
         """Get processing statistics"""
         return self.stats.copy()
-    
+
     def reset_stats(self):
         """Reset processing statistics"""
         self.stats = {

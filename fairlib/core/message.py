@@ -42,9 +42,10 @@ OBSERVATION_PREFIX = "Observation: "
 # format_observation_for_memory. Memory sanitation and the summarization
 # tail walk-back recognize observations STRUCTURALLY by this marker, so an
 # observation stays recognizable whatever role it carries (role="system"
-# text observations and role="tool" keyed observations alike). The legacy
-# role=system + OBSERVATION_PREFIX shape is still recognized for histories
-# stored before the marker existed.
+# text observations and role="tool" keyed observations alike). The bare
+# role=system + OBSERVATION_PREFIX shape without the marker is also
+# recognized, so saved histories that carry only the prefix stay
+# recognizable.
 OBSERVATION_MARKER_KEY = "fairlib.observation"
 
 # The sentinel tool name a planner emits to declare the task complete. Every
@@ -217,23 +218,28 @@ class FinalAnswer:
 
 @dataclass(frozen=True)
 class ToolCallBatch:
-    """A single turn that issues several tool calls under one shared Thought.
+    """The set of tool calls a planner issued for one turn, under one Thought.
 
-    This is the multi-action arm of a planner's per-turn output, alongside the
-    single Tuple[Thought, Action] shape and FinalAnswer. actions is an ordered
-    tuple of at least one Action; the agent loop dispatches it through the
-    executor's side-effect-aware batch path (read-only calls in parallel,
-    mutating and external calls as sequential barriers) and commits exactly one
-    observation per action in this same order, so the call/observation pairing
-    stays balanced. A turn with a single action stays the plain
-    Tuple[Thought, Action]; this arm is used only when a turn issues two or more
-    calls. Frozen so a batch a planner hands off cannot be rebound afterwards.
+    This is THE tool-calling arm of a planner's per-turn output, alongside
+    FinalAnswer: every tool-calling turn is a batch, and a single-action
+    turn is a batch of one. actions is an ordered tuple of at least one
+    Action; the agent loop dispatches it through the executor's
+    side-effect-aware batch path (read-only calls in parallel, mutating and
+    external calls as sequential barriers) and commits exactly one
+    observation per action in this same order, so the call/observation
+    pairing stays balanced. Frozen so a batch a planner hands off cannot be
+    rebound afterwards.
     """
 
     thought: Thought
     actions: Tuple[Action, ...]
 
     def __post_init__(self) -> None:
+        # Coerce to tuple first: a producer passing a list (the natural type
+        # out of JSON parsing) would otherwise hand off a mutable batch that
+        # can be emptied after construction, defeating both the frozen
+        # promise and the non-emptiness invariant below.
+        object.__setattr__(self, "actions", tuple(self.actions))
         # Non-emptiness is enforced at the construction boundary so every
         # producer is covered, not just the planners this repo ships.
         if not self.actions:

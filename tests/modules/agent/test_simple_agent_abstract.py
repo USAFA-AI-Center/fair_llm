@@ -8,13 +8,13 @@ format.
 """
 
 import inspect
-from typing import Any, AsyncIterator, Dict, Iterator, List, Tuple, Union
+from typing import Any, Dict, List, Tuple, Union
 
 import pytest
 
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.planner import AbstractPlanner
-from fairlib.core.message import Action, FinalAnswer, Message, Thought
+from fairlib.core.message import Action, FinalAnswer, Message, Thought, ToolCallBatch
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.agent.simple_agent import SimpleAgent
@@ -50,7 +50,7 @@ class _FakePlanner(AbstractPlanner):
         self.format_calls.append(step)
         if isinstance(step, FinalAnswer):
             return Message(role="assistant", content=f"[fake-final]{step.text}")
-        thought, action = step
+        thought, action = step.thought, step.actions[0]
         return Message(
             role="assistant",
             content=f"[fake-step]{thought.text}|{action.tool_name}|{action.tool_input}",
@@ -72,18 +72,18 @@ class TestSimpleAgentHasNoConcreteCoupling:
         assert "isinstance(self.planner" not in src
 
     def test_source_has_no_inline_memory_formatting(self):
-        """The JSON/KV memory dispatch used to live inline in simple_agent.py;
-        now the planner owns that shape. Accessing action.tool_name for
-        logging or executor dispatch is fine — what we forbid is the agent
-        serializing a plan step into JSON or a KV template itself.
+        """The planner owns the JSON/KV memory shape. Accessing
+        action.tool_name for logging or executor dispatch is fine - what is
+        forbidden is the agent serializing a plan step into JSON or a KV
+        template itself.
         """
         from fairlib.modules.agent import simple_agent
 
         src = inspect.getsource(simple_agent)
-        # No inline JSON serialization of the plan step — this is the
-        # exact construct the legacy code used for ReActPlanner memory.
+        # No inline JSON serialization of the plan step, and no
+        # `import json` - the agent needs no JSON at all; serialization
+        # belongs to the planner.
         assert "json.dumps" not in src
-        # No `import json` either — simple_agent no longer needs JSON at all.
         assert "import json" not in src
 
 
@@ -134,7 +134,10 @@ class TestSimpleAgentWorksWithArbitraryAbstractPlanner:
 
         planner = _FakePlanner(
             [
-                (Thought(text="think"), Action(tool_name="echo", tool_input="payload")),
+                ToolCallBatch(
+                    thought=Thought(text="think"),
+                    actions=(Action(tool_name="echo", tool_input="payload"),),
+                ),
                 FinalAnswer(text="done"),
             ]
         )

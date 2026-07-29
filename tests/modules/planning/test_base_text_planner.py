@@ -1,4 +1,4 @@
-"""Tests for BaseTextPlanner - the shared planner shell (task 9.6).
+"""Tests for BaseTextPlanner - the shared planner shell.
 
 Covers what the base owns: the prepared-prompt cache and its invalidation
 triggers, the per-turn cost drop the cache exists for, the parse preamble,
@@ -20,7 +20,6 @@ from fairlib.core.interfaces.tools import (
 from fairlib.core.message import FinalAnswer, Message
 from fairlib.core.prompts import PromptBuilder
 from fairlib.modules.action.tools.registry import ToolRegistry
-from fairlib.modules.planning.manager_planner import ManagerPlanner
 from fairlib.modules.planning.multi_action_planner import MultiActionReActPlanner
 from fairlib.modules.planning.react_planner import ReActPlanner
 from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
@@ -155,43 +154,6 @@ def test_cache_invalidates_on_prompt_builder_assignment():
     assert "RESPONSE FORMAT (MANDATORY JSON)" in prompt
 
 
-def test_manager_cache_invalidates_when_a_worker_is_replaced():
-    """Same name, new worker object: the identity-aware fingerprint must
-    rebuild the prompt so the manager advertises the NEW role_description
-    (pre-base code re-rendered the roster every plan call)."""
-
-    class _Worker:
-        def __init__(self, role_description):
-            self.role_description = role_description
-
-    planner = ManagerPlanner(
-        llm=None, workers={"Researcher": _Worker("Finds and cites sources.")}
-    )
-    before = planner._prepare_and_build_messages(HISTORY, "go")[0].content
-    assert "Finds and cites sources." in before
-
-    planner.workers["Researcher"] = _Worker("Crunches numbers offline.")
-    after = planner._prepare_and_build_messages(HISTORY, "go")[0].content
-    assert "Crunches numbers offline." in after
-
-
-def test_manager_cache_invalidates_when_a_worker_joins():
-    class _Worker:
-        def __init__(self, role_description):
-            self.role_description = role_description
-
-    workers = {"Researcher": _Worker("Finds things.")}
-    planner = ManagerPlanner(llm=None, workers=workers)
-    before = planner._prepare_and_build_messages(HISTORY, "go")[0].content
-    assert "Cartographer" not in before
-
-    workers["Cartographer"] = _Worker("Draws maps.")
-    after = planner._prepare_and_build_messages(HISTORY, "go")[0].content
-    assert "Cartographer" in after, (
-        "a newly added worker must appear in the prompt"
-    )
-
-
 def test_prepared_builder_is_not_mutated_by_repeat_builds():
     """The cached builder is read-only across builds: repeated plans must not
     re-prepend mandatory rules or grow the catalog."""
@@ -228,7 +190,7 @@ def test_non_string_completion_raises_typed_error_for_every_planner(make_planner
 
 
 def test_final_answer_sentinel_is_case_insensitive_everywhere():
-    """One documented policy (task 9.6): a model emitting 'Final_Answer'
+    """One documented policy: a model emitting 'Final_Answer'
     finishes cleanly on every planner instead of dispatching a ghost tool."""
     react = ReActPlanner(llm=None, tool_registry=_registry(1))
     step = react._parse_response(
@@ -250,17 +212,9 @@ def test_final_answer_sentinel_is_case_insensitive_everywhere():
     )
     assert isinstance(step, FinalAnswer)
 
-    class _Worker:
-        role_description = "w"
-
-    manager = ManagerPlanner(llm=None, workers={"W": _Worker()})
-    step = manager._parse_json_response(
-        'Thought: done\n{"tool_name": "FINAL_answer", "tool_input": "42"}'
-    )
-    assert isinstance(step, FinalAnswer)
 
 
-# Independent-review regressions (PR #114 stage 5).
+# Independent-review regressions.
 
 
 def test_cache_invalidates_on_same_name_replacement_after_gc():
@@ -354,7 +308,6 @@ def test_direct_parser_call_with_none_raises_typed_error():
         MultiActionReActPlanner(
             llm=None, tool_registry=_registry(1), max_actions_per_turn=4
         ),
-        ManagerPlanner(llm=None, workers={}),
     ]
     for planner in planners:
         with pytest.raises(PlannerParseError):

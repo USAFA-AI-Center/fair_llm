@@ -16,6 +16,7 @@ from fairlib.core.events import (
     MemorySummarizedEvent,
     PlannerParseErrorEvent,
     ResponseRepeatEvent,
+    ToolBatchScheduledEvent,
     ToolCallPostEvent,
     ToolCallPreEvent,
 )
@@ -38,6 +39,7 @@ _TRACE_EVENT_TYPES: tuple[type[FairlibEvent], ...] = (
     PlannerParseErrorEvent,
     ToolCallPreEvent,
     ToolCallPostEvent,
+    ToolBatchScheduledEvent,
     LoopGuardTrippedEvent,
     ResponseRepeatEvent,
     MemorySummarizedEvent,

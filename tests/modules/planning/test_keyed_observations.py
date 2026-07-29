@@ -1,4 +1,4 @@
-"""Task 9.7 (#111): keyed tool_result observations, end to end below the MAL.
+"""Keyed tool_result observations, end to end below the MAL.
 
 The optional call id threads Action -> ToolCallResult -> the planner's
 format_observation_for_memory, and every observation Message carries the
@@ -211,23 +211,3 @@ def test_sanitize_mixed_legacy_and_keyed_history():
     cleaned = _sanitize_history(orphan_mix)
     assert all(not _is_observation(m) for m in cleaned)
     assert len(cleaned) == 2
-
-
-def test_abc_default_batch_threads_call_id():
-    # The AbstractToolExecutor default aexecute_batch must copy call_id, like
-    # the concrete ToolExecutor - a custom executor that inherits the default
-    # otherwise silently drops the round-trip id.
-    import asyncio
-
-    from fairlib.core.interfaces.executor import AbstractToolExecutor
-
-    class _MinimalExecutor(AbstractToolExecutor):
-        async def aexecute(self, tool_name, tool_input):
-            return f"{tool_name}:{tool_input}"
-
-    results = asyncio.run(
-        _MinimalExecutor().aexecute_batch(
-            [Action("t", "x", call_id="call_1"), Action("t", "y")]
-        )
-    )
-    assert [r.call_id for r in results] == ["call_1", None]

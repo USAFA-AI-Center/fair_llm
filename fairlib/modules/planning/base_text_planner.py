@@ -2,7 +2,7 @@
 """Shared shell for the text planners.
 
 Every text planner in fairlib (ReActPlanner, SimpleReActPlanner,
-MultiActionReActPlanner, ManagerPlanner) drives the same loop: keep a default
+MultiActionReActPlanner) drives the same loop: keep a default
 prompt builder, merge the mandatory format instructions its parser depends on,
 attach a catalog of callable things, build the message list, invoke the LLM,
 and parse the response or raise the typed error the agent retry path routes
@@ -37,18 +37,17 @@ Hooks a subclass provides:
                                instance method so a planner may parameterize
                                them (the multi-action planner states its
                                per-turn ceiling here).
-    _parse_response            text -> FinalAnswer | (Thought, Action) |
-                               ToolCallBatch, raising PlannerParseError on
-                               any deviation.
+    _parse_response            text -> FinalAnswer | ToolCallBatch (a
+                               single-action turn is a batch of one),
+                               raising PlannerParseError on any deviation.
     _attach_catalog            optional: what the planner can call. The
                                default implementation renders the tool
-                               registry plus the final_answer instruction;
-                               ManagerPlanner overrides it to render its
-                               worker catalog.
+                               registry plus the final_answer instruction.
     _resolve_user_input      optional: transform the incoming user input
                                before the build (SimpleReActPlanner
-                               synthesizes a continuation prompt for an
-                               empty input mid-session).
+                               synthesizes a continuation prompt when the
+                               input is None mid-session - the loop's
+                               continuation signal).
 
 Prompt cache: the merged, catalog-attached builder is prepared once and
 reused across plan calls, keyed on the active builder object and the catalog
@@ -87,10 +86,8 @@ from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.tools import AbstractToolRegistry
 from fairlib.core.message import (
     FINAL_ANSWER_TOOL,
-    Action,
     FinalAnswer,
     Message,
-    Thought,
     ToolCallBatch,
 )
 from fairlib.core.prompts import FormatInstruction, PromptBuilder, ToolInstruction
@@ -101,7 +98,7 @@ from fairlib.modules.planning.parse_helpers import (
 
 logger = logging.getLogger(__name__)
 
-PlanStep = Union[FinalAnswer, Tuple[Thought, Action], ToolCallBatch]
+PlanStep = Union[FinalAnswer, ToolCallBatch]
 
 # Catalog snapshot: (entry name, entry object) pairs sorted by name. The
 # cache entry holds these references STRONGLY and compares them by identity:
@@ -170,16 +167,15 @@ class BaseTextPlanner(AbstractPlanner):
     @abc.abstractmethod
     def _parse_response(
         self, response_text: str
-    ) -> Union[FinalAnswer, Tuple[Thought, Action], ToolCallBatch]:
+    ) -> Union[FinalAnswer, ToolCallBatch]:
         """Parse the LLM text under this planner's contract.
 
-        Every arm of the union carries the turn's reasoning: the tuple pairs
-        a Thought with its Action, and ToolCallBatch holds one shared
-        Thought for its whole ordered action set (the model reasons once,
-        ReAct-style, then issues N independent calls). FinalAnswer ends the
-        loop. Annotated with the expanded union (not the PlanStep alias) so
-        overrides may declare covariantly narrowed returns and conformance
-        tooling can compare the member sets.
+        ToolCallBatch holds one shared Thought for the turn's whole ordered
+        action set (the model reasons once, ReAct-style, then issues N
+        independent calls; a single-action turn is a batch of one).
+        FinalAnswer ends the loop. Annotated with the expanded union (not
+        the PlanStep alias) so overrides may declare covariantly narrowed
+        returns and conformance tooling can compare the member sets.
         """
 
     def _final_answer_instruction(self) -> Optional[ToolInstruction]:
@@ -189,9 +185,8 @@ class BaseTextPlanner(AbstractPlanner):
         final_answer sentinel SOMEWHERE - without it the model never emits
         the sentinel and the agent loop runs to max_steps. None here is
         legal only for a planner whose mandatory instructions advertise it
-        inline instead (ManagerPlanner does exactly that). The invariant is
-        pinned for every shipped planner by
-        tests/modules/planning/test_final_answer_advertised.py.
+        inline instead. The invariant is pinned for every shipped planner
+        by tests/modules/planning/test_final_answer_advertised.py.
         """
         return ToolInstruction(
             FINAL_ANSWER_TOOL,
@@ -226,15 +221,18 @@ class BaseTextPlanner(AbstractPlanner):
             )
         )
 
-    def _resolve_user_input(self, history: List[Message], user_input: str) -> str:
+    def _resolve_user_input(
+        self, history: List[Message], user_input: Optional[str]
+    ) -> Optional[str]:
         """Resolve the input the prompt is built with. Default: as-is.
 
         The hook for planners whose prompt needs a synthesized input in some
         turn shapes. Concretely: mid-session, SimpleAgent drives follow-up
-        steps with an EMPTY user_input (the real signal is the observation
-        already in history); SimpleReActPlanner overrides this to substitute
-        a continuation prompt ("review the original request, finish or take
-        the next step") because small models stall on an empty user turn.
+        steps with user_input None - the unambiguous continuation signal
+        (the real driver is the observation already in history);
+        SimpleReActPlanner overrides this to substitute a continuation
+        prompt ("review the original request, finish or take the next
+        step") because small models stall on a turn with no user message.
         Planners for strong models leave it as-is.
         """
         return user_input
@@ -355,8 +353,13 @@ class BaseTextPlanner(AbstractPlanner):
         """
         source = self.prompt_builder
         snapshot = self._catalog_snapshot()
-        if self._cache_is_fresh(source, snapshot):
-            return self._prepared_cache[2]
+        # Bind once and read from the local: a concurrent invalidation from
+        # another thread between the freshness check and the subscript would
+        # otherwise hit a None cache. Same-loop concurrent aplan calls are
+        # safe either way (no await between check and read).
+        cached = self._prepared_cache
+        if cached is not None and self._cache_is_fresh(source, snapshot):
+            return cached[2]
 
         local_builder = source.clone()
         local_builder.format_instructions = (
@@ -367,7 +370,7 @@ class BaseTextPlanner(AbstractPlanner):
         return local_builder
 
     def _prepare_and_build_messages(
-        self, history: List[Message], user_input: str
+        self, history: List[Message], user_input: Optional[str]
     ) -> List[Message]:
         """Build the LLM message list, always including the mandatory rules."""
         resolved_input = self._resolve_user_input(history, user_input)
@@ -389,14 +392,37 @@ class BaseTextPlanner(AbstractPlanner):
 
     # Plan entry points.
 
-    def plan(self, history: List[Message], user_input: str) -> PlanStep:
-        """Synchronous wrapper around aplan."""
-        return asyncio.run(self.aplan(history, user_input))
+    def plan(
+        self, messages: List[Message], user_input: Optional[str] = None, **kwargs
+    ) -> PlanStep:
+        """Synchronous wrapper around aplan.
 
-    async def aplan(self, history: List[Message], user_input: str) -> PlanStep:
-        """Build the prompt, invoke the LLM, and parse the response."""
-        messages = self._prepare_and_build_messages(history, user_input)
-        response_message = await self.llm.ainvoke(messages)
+        The parameter is named messages to match the AbstractPlanner
+        contract (it is the full conversation history the planner reads).
+        Callable only from synchronous code: inside a running event loop
+        the sync wrapper cannot block, so it raises a typed
+        ConfigurationError directing the caller to aplan.
+        """
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return asyncio.run(self.aplan(messages, user_input, **kwargs))
+        raise ConfigurationError(
+            "plan() cannot be called from inside a running event loop; "
+            "await aplan() instead."
+        )
+
+    async def aplan(
+        self, messages: List[Message], user_input: Optional[str] = None, **kwargs
+    ) -> PlanStep:
+        """Build the prompt, invoke the LLM, and parse the response.
+
+        messages is the full conversation history (named to match the
+        AbstractPlanner contract). kwargs is accepted for interface
+        conformance and ignored by the text-planner family.
+        """
+        prepared = self._prepare_and_build_messages(messages, user_input)
+        response_message = await self.llm.ainvoke(prepared)
         content = response_message.content
         # Parse preamble, owned here so every planner rejects a missing or
         # non-string completion identically, before its parser runs.
