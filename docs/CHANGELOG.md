@@ -54,7 +54,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     unknown `planner_type` in a config now raises `ConfigurationError` instead of
     silently loading `SimpleReActPlanner`. The ManagerPlanner-era prompt scaffolding
     (`ManagerPromptBuilder`, `DelegationExample`, `StrictFormatInstruction`,
-    `EnhancedWorkerInstruction`, `PromptBuilder.add_worker_dict`) is deleted.
+    `EnhancedWorkerInstruction`, `PromptBuilder.add_worker_dict`) is deleted, and
+    `demos/demo_branch_full_stack.py` (built on the retired runner) is removed.
+  - **App authors:** `SimpleAgent.arun` (and `arun_with_validator`) now rejects empty
+    or whitespace-only user input with `InvalidAgentInputError` instead of treating it
+    as the continuation sentinel. A REPL loop that forwards raw `input()` must guard
+    blank lines (`if not user_input.strip(): continue`) or catch `FairlibError`.
 
 ### Added
 
