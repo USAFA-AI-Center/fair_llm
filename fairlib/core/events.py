@@ -15,6 +15,7 @@ arun emits on validator retries) avoids a separate one-class module and
 keeps the validation surface in a single import location.
 """
 
+import copy
 from dataclasses import dataclass
 from enum import Enum
 from typing import Awaitable, Callable, Optional
@@ -47,7 +48,24 @@ __all__ = [
     "UnverifiedCompletionEvent",
     "Validator",
     "Verdict",
+    "defensive_copy",
 ]
+
+
+def defensive_copy(value: object) -> object:
+    """Deep-copy a value for an event or hook-context payload, best effort.
+
+    Event payloads and hook contexts carry copies so a subscriber or hook
+    cannot mutate the value being dispatched. A value that cannot be
+    deep-copied (e.g. a model carrying a lock or socket) is passed by
+    reference instead: an audit copy failure must never abort a run or
+    raise across the batch boundary and orphan sibling calls in the same
+    gather.
+    """
+    try:
+        return copy.deepcopy(value)
+    except Exception:
+        return value
 
 
 class GuardType(str, Enum):

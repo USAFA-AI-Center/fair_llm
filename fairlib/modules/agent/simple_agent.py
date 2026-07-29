@@ -24,7 +24,6 @@ needs to change." Rejected responses are never committed to memory;
 validator feedback is ephemeral retry context, not session state.
 """
 
-import copy
 import dataclasses
 import difflib
 import logging
@@ -58,6 +57,7 @@ from fairlib.core.events import (
     UnverifiedCompletionEvent,
     Validator,
     Verdict,
+    defensive_copy,
 )
 from fairlib.core.interfaces.action_verifier import (
     AbstractActionVerifier,
@@ -97,21 +97,6 @@ logger = logging.getLogger(__name__)
 # output remains on the raised PlannerParseError for in-process handling.
 _RAW_OUTPUT_EVENT_MAX = 500
 _VERIFICATION_FEEDBACK_EVENT_MAX = 500
-
-
-def _defensive_copy(value: object) -> object:
-    """Deep-copy a value for a hook or event context, best effort.
-
-    Hook contexts and audit payloads carry copies so a consumer cannot
-    mutate what the loop dispatches. A value that cannot be deep-copied
-    (e.g. a model carrying a lock or socket) is passed by reference
-    instead: an untyped copy error must never abort a run whose input the
-    executor already accepted.
-    """
-    try:
-        return copy.deepcopy(value)
-    except Exception:
-        return value
 
 
 class _ToolCallScreeningOutcome(NamedTuple):
@@ -1220,7 +1205,7 @@ class SimpleAgent(BaseAgent):
         context = PreToolHookContext(
             step=step,
             tool_name=action.tool_name,
-            tool_input=_defensive_copy(action.tool_input),
+            tool_input=defensive_copy(action.tool_input),
             call_id=action.call_id,
         )
         result = await hook_runner.run(
@@ -1241,7 +1226,7 @@ class SimpleAgent(BaseAgent):
         if result.override_tool_input is not None:
             return Action(
                 tool_name=action.tool_name,
-                tool_input=_defensive_copy(result.override_tool_input),
+                tool_input=defensive_copy(result.override_tool_input),
                 call_id=action.call_id,
             ), None
         return action, None
@@ -1264,7 +1249,7 @@ class SimpleAgent(BaseAgent):
         context = PostToolHookContext(
             step=step,
             tool_name=outcome.tool_name,
-            tool_input=_defensive_copy(outcome.tool_input),
+            tool_input=defensive_copy(outcome.tool_input),
             observation=outcome.observation,
             succeeded=outcome.succeeded,
             call_id=outcome.call_id,
@@ -1346,7 +1331,7 @@ class SimpleAgent(BaseAgent):
         context = VerificationContext(
             step=step,
             tool_name=outcome.tool_name,
-            tool_input=_defensive_copy(outcome.tool_input),
+            tool_input=defensive_copy(outcome.tool_input),
             observation=observation,
             succeeded=True,
             call_id=outcome.call_id,

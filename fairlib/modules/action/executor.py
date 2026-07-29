@@ -1,7 +1,6 @@
 # action/executor.py
 
 import asyncio
-import copy
 import json
 from typing import List, Optional, Sequence, Tuple
 
@@ -18,6 +17,7 @@ from fairlib.core.events import (
     ToolBatchScheduledEvent,
     ToolCallPostEvent,
     ToolCallPreEvent,
+    defensive_copy,
 )
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.executor import AbstractToolExecutor, ToolCallResult
@@ -31,21 +31,6 @@ from fairlib.core.interfaces.tools import (
 from fairlib.core.message import Action
 from fairlib.core.prompts.schema_render import render_schema_hint
 from fairlib.core.tool_observations import synthetic_tool_observation
-
-
-def _defensive_copy(value: object) -> object:
-    """Deep-copy a value for an event payload, best effort.
-
-    Event payloads carry copies so a subscriber cannot mutate the value
-    being dispatched. A value that cannot be deep-copied (e.g. a model
-    carrying a lock or socket) is passed by reference instead: an audit
-    copy failure must never raise across the batch boundary or orphan
-    sibling calls in the same gather.
-    """
-    try:
-        return copy.deepcopy(value)
-    except Exception:
-        return value
 
 
 class ToolExecutor(AbstractToolExecutor):
@@ -464,7 +449,7 @@ class ToolExecutor(AbstractToolExecutor):
             ToolCallPreEvent(
                 step=step,
                 tool_name=action.tool_name,
-                tool_input=_defensive_copy(action.tool_input),
+                tool_input=defensive_copy(action.tool_input),
                 call_index=index,
             )
         )
@@ -483,7 +468,7 @@ class ToolExecutor(AbstractToolExecutor):
             ToolCallPostEvent(
                 step=step,
                 tool_name=action.tool_name,
-                tool_input=_defensive_copy(action.tool_input),
+                tool_input=defensive_copy(action.tool_input),
                 succeeded=result.succeeded,
                 observation=result.observation,
                 call_index=index,
