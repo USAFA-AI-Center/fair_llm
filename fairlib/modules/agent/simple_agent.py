@@ -60,7 +60,6 @@ from fairlib.core.events import (
     Verdict,
     defensive_copy,
 )
-from fairlib.core.streaming import consume_model_stream
 from fairlib.core.interfaces.action_verifier import (
     AbstractActionVerifier,
     ActionVerifier,
@@ -87,6 +86,7 @@ from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.message import Action, FinalAnswer, Message, Thought, ToolCallBatch
+from fairlib.core.streaming import consume_model_stream
 from fairlib.core.capabilities import AgentCapability
 
 logger = logging.getLogger(__name__)
@@ -1466,11 +1466,14 @@ class SimpleAgent(BaseAgent):
         """Direct LLM rewrite of a rejected final answer.
 
         Assembles a message list of [role system, *history, rejected
-        assistant turn, feedback user turn] and calls llm.ainvoke. The
-        planner is bypassed; tools do not re-run. The rejected response
-        is shown ephemerally - passed to this call but never committed
-        to memory. The framing tells the LLM that the reasoning and
-        tool observations earlier in history are correct and only the
+        assistant turn, feedback user turn] and invokes the model - via
+        ainvoke, or via the streaming consumption path (source
+        VALIDATOR_REWRITE, no step) when the agent's stream flag is on;
+        the returned text is identical either way. The planner is
+        bypassed; tools do not re-run. The rejected response is shown
+        ephemerally - passed to this call but never committed to
+        memory. The framing tells the LLM that the reasoning and tool
+        observations earlier in history are correct and only the
         wrap-up should change.
         """
         history = await self.memory.aget_history()

@@ -97,8 +97,8 @@ async def main() -> None:
 
     # Consumer 2: the chat surface. One filter per stream, fed from the
     # same events; only final-answer text comes through.
-    filters: dict = {}
-    answer_parts: list = []
+    filters: dict[int, KVFinalAnswerStreamFilter] = {}
+    answer_parts: list[str] = []
 
     def chat_on_start(event: ModelStreamStartEvent) -> None:
         filters[event.stream_id] = KVFinalAnswerStreamFilter()

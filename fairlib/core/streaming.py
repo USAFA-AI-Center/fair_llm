@@ -56,6 +56,9 @@ async def consume_model_stream(
     - The start event is emitted only after the first chunk attempt
       resolves whether the adapter streams natively; a call that fails
       before its first chunk emits nothing (the stream never opened).
+      The one exception is the simulated replay: NotImplementedError
+      commits the call to streaming mode, so the start precedes the
+      replay invocation and a replay failure still closes the stream.
       After a start, exactly one end event follows on every path.
     - Chunk events carry non-empty text deltas only; empty or non-text
       chunk contents are skipped without consuming a chunk_index.
@@ -85,16 +88,59 @@ async def consume_model_stream(
             events.emit(event)
 
     try:
-        iterator = llm.astream(messages).__aiter__()
+        iterator = llm.astream(messages)
         first_chunk: Optional[Message] = await iterator.__anext__()
     except NotImplementedError:
-        response = await llm.ainvoke(messages)
-        text = response.content if isinstance(response.content, str) else ""
+        # The adapter cannot stream, so the call is committed to the
+        # simulated mode: the start event precedes the replay invocation
+        # and a replay failure still closes the stream with an end event.
         _emit(
             ModelStreamStartEvent(
                 stream_id=stream_id, source=source, step=step, simulated=True
             )
         )
+        try:
+            response = await llm.ainvoke(messages)
+        except asyncio.CancelledError:
+            _emit(
+                ModelStreamEndEvent(
+                    stream_id=stream_id,
+                    source=source,
+                    finish_reason=StreamFinishReason.CANCELLED,
+                    chunk_count=0,
+                    total_chars=0,
+                    step=step,
+                    simulated=True,
+                )
+            )
+            raise
+        except DegradedResponse:
+            _emit(
+                ModelStreamEndEvent(
+                    stream_id=stream_id,
+                    source=source,
+                    finish_reason=StreamFinishReason.DEGRADED,
+                    chunk_count=0,
+                    total_chars=0,
+                    step=step,
+                    simulated=True,
+                )
+            )
+            raise
+        except Exception:
+            _emit(
+                ModelStreamEndEvent(
+                    stream_id=stream_id,
+                    source=source,
+                    finish_reason=StreamFinishReason.ERROR,
+                    chunk_count=0,
+                    total_chars=0,
+                    step=step,
+                    simulated=True,
+                )
+            )
+            raise
+        text = response.content if isinstance(response.content, str) else ""
         chunk_count = 0
         if text:
             _emit(

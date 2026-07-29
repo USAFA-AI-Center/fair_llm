@@ -145,6 +145,53 @@ async def test_validator_rewrite_streams_with_own_source_and_no_step():
 
 
 @pytest.mark.asyncio
+async def test_agent_config_fallback_enables_rewrite_streaming(monkeypatch):
+    from fairlib.core.config import settings
+
+    monkeypatch.setattr(settings.streaming, "enabled", True)
+    llm = ScriptedStreamModel(astream_scripts=[["Better ", "answer."]])
+    bus = AgentEventBus()
+    events = collect_stream_events(bus)
+    # stream=None on the agent falls back to the (patched) config True;
+    # the planner is constructed with an explicit False so the only
+    # streaming path is the agent-owned rewrite.
+    agent = make_agent(llm, planner_stream=False, agent_stream=None, bus=bus)
+
+    verdicts = iter([Verdict.reject("be nicer"), Verdict.approve()])
+
+    async def validator(text: str) -> Verdict:
+        return next(verdicts)
+
+    answer = await agent.arun("hi", validator=validator)
+
+    assert answer == "Better answer."
+    starts = [e for e in events if isinstance(e, ModelStreamStartEvent)]
+    assert len(starts) == 1
+    assert starts[0].source is StreamSource.VALIDATOR_REWRITE
+
+
+@pytest.mark.asyncio
+async def test_agent_explicit_false_beats_settings_true(monkeypatch):
+    from fairlib.core.config import settings
+
+    monkeypatch.setattr(settings.streaming, "enabled", True)
+    llm = ScriptedStreamModel()
+    bus = AgentEventBus()
+    events = collect_stream_events(bus)
+    agent = make_agent(llm, planner_stream=False, agent_stream=False, bus=bus)
+
+    verdicts = iter([Verdict.reject("be nicer"), Verdict.approve()])
+
+    async def validator(text: str) -> Verdict:
+        return next(verdicts)
+
+    await agent.arun("hi", validator=validator)
+
+    assert events == []
+    assert llm.astream_calls == 0
+
+
+@pytest.mark.asyncio
 async def test_trace_records_stream_start_end_but_not_chunks():
     llm = ScriptedStreamModel()
     bus = AgentEventBus()

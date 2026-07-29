@@ -184,9 +184,6 @@ class LLMSettings(BaseModel):
     timeout: int = Field(default=120, ge=10)
     """Timeout in seconds for LLM calls"""
 
-    streaming_enabled: bool = True
-    """Enable streaming responses where supported"""
-
 
 # MCP Configuration
 
