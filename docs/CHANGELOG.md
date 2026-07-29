@@ -90,6 +90,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The dead `llm.streaming_enabled` config flag (declared, defaulted
   `true`, consumed by nothing) is removed in favor of the consumed
   `streaming.enabled`; a YAML that still sets it is ignored harmlessly.
+  Migration note for custom planner authors: `SimpleAgent` now passes
+  `step=` through `aplan(**kwargs)` on every turn (streaming on or off),
+  so a planner implemented without `**kwargs` - accepted by the
+  `AbstractPlanner` contract but previously never exercised - now fails
+  with a `TypeError`; add `**kwargs` to conform.
 - Planner JSON parsing now unwraps a response that is a single markdown-fenced
   block before parsing (`strip_markdown_fence` in the shared parse path used by
   `ReActPlanner` and `MultiActionReActPlanner`). A fenced-but-valid turn that

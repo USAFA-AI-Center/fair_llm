@@ -420,6 +420,13 @@ class BreakerStateChangeEvent(FairlibEvent):
 class StreamSource(str, Enum):
     """Which model call produced a stream of ModelStream events.
 
+    Consumers must route streams by source: PLANNER streams carry the
+    planner's raw wire format (Thought and Action scaffolding included),
+    which a chat surface passes through a format filter such as
+    KVFinalAnswerStreamFilter; VALIDATOR_REWRITE streams are already
+    plain answer text and must NOT be passed through a format filter -
+    filter one and it yields nothing.
+
     Subclasses str so a subscriber can compare against the plain string
     value, matching the GuardType pattern.
     """

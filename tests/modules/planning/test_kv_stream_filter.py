@@ -182,6 +182,83 @@ def test_unterminated_line_flood_is_capped_and_goes_inert():
     assert stream_filter._buffer == ""
 
 
+def test_action_without_thought_anchor_streams_nothing():
+    # The parser's regex requires Thought: before the binding Action:
+    # (a completion without it is a PlannerParseError and re-prompt);
+    # the filter must not stream a phantom answer the run never commits.
+    completion = "Action:\ntool_name: final_answer\ntool_input: phantom\n"
+    assert run_filter([completion]) == ""
+
+
+def test_pre_thought_action_block_is_ignored_not_binding():
+    # The parser anchors at Thought: and binds the FIRST Action: after
+    # it - an Action: block before the anchor neither streams (direction
+    # one) nor consumes the binding (direction two).
+    phantom_first = (
+        "Action:\ntool_name: final_answer\ntool_input: WRONG\n"
+        "Thought: x\nAction:\ntool_name: search\ntool_input: q\n"
+    )
+    assert run_filter([phantom_first]) == ""
+    real_second = (
+        "Action:\ntool_name: search\ntool_input: q\n"
+        "Thought: x\nAction:\ntool_name: final_answer\ntool_input: hi\n"
+    )
+    assert run_filter([real_second]) == "hi"
+
+
+def test_one_line_form_without_trailing_newline():
+    completion = "Thought: x\nAction: tool_name: final_answer tool_input: hi"
+    assert run_filter([completion]) == "hi"
+    assert run_filter(list(completion)) == "hi"
+
+
+def test_name_running_into_input_marker_without_separator():
+    completion = "Thought: x\nAction:\ntool_name: final_answertool_input: hi"
+    assert run_filter([completion]) == "hi"
+
+
+def test_value_on_line_after_its_marker():
+    # The parser's whitespace-crossing binds a value on the next line.
+    answer_next_line = "Thought: x\nAction:\ntool_name: final_answer\ntool_input:\nhi\n"
+    assert run_filter([answer_next_line]) == "hi"
+    assert run_filter(list(answer_next_line)) == "hi"
+    name_next_line = "Thought: x\nAction:\ntool_name:\nfinal_answer\ntool_input: hi\n"
+    assert run_filter([name_next_line]) == "hi"
+
+
+def test_space_before_colon_does_not_bind():
+    # The parser's literals have no space before the colon; a wider
+    # match would stream text on turns the parser rejects.
+    for bad in (
+        "Thought: x\nAction :\ntool_name: final_answer\ntool_input: hi\n",
+        "Thought: x\nAction:\ntool_name : final_answer\ntool_input: hi\n",
+        "Thought: x\nAction:\ntool_name: final_answer\ntool_input : hi\n",
+    ):
+        assert run_filter([bad]) == ""
+
+
+def test_unicode_whitespace_parity_is_chunking_independent():
+    completion = (
+        "Thought: x\nAction:\ntool_name: final_answer\ntool_input:\xa0hi\x0b\n"
+    )
+    whole = run_filter([completion])
+    charwise = run_filter(list(completion))
+    assert whole == charwise == "hi"
+
+
+def test_streaming_whitespace_flood_is_capped():
+    stream_filter = KVFinalAnswerStreamFilter()
+    head = "Thought: x\nAction:\ntool_name: final_answer\ntool_input: hi"
+    out = stream_filter.feed(head)
+    for _ in range(4):
+        out += stream_filter.feed(" " * (1 << 20))
+    out += stream_filter.feed("never emitted")
+    out += stream_filter.finish()
+    assert out == "hi"
+    assert stream_filter._held_whitespace == ""
+    assert stream_filter._buffer == ""
+
+
 def test_used_filter_is_inert():
     stream_filter = KVFinalAnswerStreamFilter()
     stream_filter.feed(FINAL_TURN)

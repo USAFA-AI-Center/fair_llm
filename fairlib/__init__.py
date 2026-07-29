@@ -155,6 +155,7 @@ _LAZY_LOAD_MAP = {
     # Core Interfaces (for type hinting and custom implementations)
     "AbstractChatModel": "fairlib.core.interfaces.llm",
     "AbstractPlanner": "fairlib.core.interfaces.planner",
+    "AbstractStreamFilter": "fairlib.core.interfaces.streaming",
     "AbstractTool": "fairlib.core.interfaces.tools",
     "AbstractToolRegistry": "fairlib.core.interfaces.tools",
     "AbstractMemory": "fairlib.core.interfaces.memory",
@@ -362,6 +363,7 @@ __all__ = [
     # Core Interfaces
     "AbstractChatModel",
     "AbstractPlanner",
+    "AbstractStreamFilter",
     "AbstractTool",
     "AbstractToolRegistry",
     "AbstractMemory",
@@ -491,6 +493,7 @@ if TYPE_CHECKING:
     # Core Interfaces
     from fairlib.core.interfaces.llm import AbstractChatModel
     from fairlib.core.interfaces.planner import AbstractPlanner
+    from fairlib.core.interfaces.streaming import AbstractStreamFilter
     from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry
     from fairlib.core.interfaces.memory import (
         AbstractMemory, AbstractVectorStore, AbstractRetriever

@@ -30,6 +30,7 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from fairlib import (
+    AgentEventBus,
     HuggingFaceAdapter,
     KVFinalAnswerStreamFilter,
     ModelStreamChunkEvent,
@@ -39,11 +40,11 @@ from fairlib import (
     SafeCalculatorTool,
     SimpleAgent,
     SimpleReActPlanner,
+    StreamSource,
     ToolExecutor,
     ToolRegistry,
     WorkingMemory,
 )
-from fairlib.core.event_bus import AgentEventBus
 
 MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "Qwen/Qwen2.5-7B-Instruct")
 
@@ -95,23 +96,34 @@ async def main() -> None:
     bus.subscribe(ModelStreamChunkEvent, on_chunk)
     bus.subscribe(ModelStreamEndEvent, on_end)
 
-    # Consumer 2: the chat surface. One filter per stream, fed from the
-    # same events; only final-answer text comes through.
+    # Consumer 2: the chat surface. Streams are ROUTED BY SOURCE: a
+    # PLANNER stream carries the KV wire format and goes through one
+    # filter per stream; a VALIDATOR_REWRITE stream is already plain
+    # answer text and passes through raw - KV-filtering it would yield
+    # nothing. (A KV-instructed model may also fall back to the parser's
+    # secondary JSON shape, which this filter cannot see; a real chat
+    # surface treats "run returned an answer but the filter emitted
+    # nothing" as fall back to the returned text.)
     filters: dict[int, KVFinalAnswerStreamFilter] = {}
     answer_parts: list[str] = []
 
     def chat_on_start(event: ModelStreamStartEvent) -> None:
-        filters[event.stream_id] = KVFinalAnswerStreamFilter()
+        if event.source is StreamSource.PLANNER:
+            filters[event.stream_id] = KVFinalAnswerStreamFilter()
 
     def chat_on_chunk(event: ModelStreamChunkEvent) -> None:
-        text = filters[event.stream_id].feed(event.text)
+        if event.source is StreamSource.PLANNER:
+            text = filters[event.stream_id].feed(event.text)
+        else:
+            text = event.text
         if text:
             answer_parts.append(text)
 
     def chat_on_end(event: ModelStreamEndEvent) -> None:
-        tail = filters.pop(event.stream_id).finish()
-        if tail:
-            answer_parts.append(tail)
+        if event.source is StreamSource.PLANNER:
+            tail = filters.pop(event.stream_id).finish()
+            if tail:
+                answer_parts.append(tail)
 
     bus.subscribe(ModelStreamStartEvent, chat_on_start)
     bus.subscribe(ModelStreamChunkEvent, chat_on_chunk)

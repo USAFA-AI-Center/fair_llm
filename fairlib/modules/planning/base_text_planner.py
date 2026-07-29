@@ -137,6 +137,16 @@ class BaseTextPlanner(AbstractPlanner):
         provider: Optional[str] = None,
         stream: Optional[bool] = None,
     ):
+        """Shared construction for the text-planner family.
+
+        stream: whether aplan consumes the model via astream and emits
+        ModelStream events on the bound bus. None (the default) falls
+        back to the streaming.enabled config setting. This flag governs
+        only the planner's own turn completions; SimpleAgent's separate
+        stream flag governs the validator-rewrite call, so enabling one
+        does not enable the other (the shared config default enables
+        both). The plan result is identical either way.
+        """
         # Fall back to the centralized config so the streaming policy lives
         # in the Pydantic schema, not in ad-hoc call sites. The flag is
         # bool()'d, so required=True turns a missing value into a typed

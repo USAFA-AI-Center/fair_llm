@@ -224,7 +224,12 @@ class SimpleAgent(BaseAgent):
                 stream flag, so a consumer may stream one path and not
                 the other. The run's return value is identical either
                 way; streaming changes how the call is consumed and
-                observed, not the result.
+                observed, not the result. With a validator, note that
+                planner streams render an answer BEFORE the validator
+                judges it: a rejected answer will already have streamed,
+                and the rewrite then streams a superseding one - a
+                surface that speaks as it streams should hold or retract
+                on rejection.
         """
         # An executor is required even for a toolless agent; failing typed
         # before any wiring beats an AttributeError from the event-bus

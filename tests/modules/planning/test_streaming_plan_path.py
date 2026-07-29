@@ -410,3 +410,123 @@ async def test_no_bus_bound_still_streams_and_parses():
 
     assert isinstance(result, FinalAnswer)
     assert llm.astream_calls == 1
+
+
+class _NoneChunkModel(StreamStubModel):
+    """Yields a malformed None chunk mid-stream; records finalization."""
+
+    def __init__(self, entries):
+        super().__init__()
+        self.entries = entries
+        self.finalized = False
+
+    async def astream(self, messages, **kwargs):
+        self.astream_calls += 1
+        try:
+            for entry in self.entries:
+                yield entry
+        finally:
+            self.finalized = True
+
+
+@pytest.mark.asyncio
+async def test_none_chunk_fails_loudly_and_closes_the_generator():
+    # A yielded None must not silently truncate the response as an
+    # end-of-stream: it closes the stream with end(ERROR), propagates,
+    # and the abandoned generator is finalized (aclose), so adapter
+    # cleanup runs.
+    llm = _NoneChunkModel(
+        [Message(role="assistant", content="a"), None, Message(role="assistant", content="b")]
+    )
+    bus = AgentEventBus()
+    events = collect_stream_events(bus)
+    planner = make_planner(llm, bus=bus)
+
+    with pytest.raises(AttributeError):
+        await planner.aplan([], "hi")
+
+    ends = split(events, ModelStreamEndEvent)
+    assert len(ends) == 1
+    assert ends[0].finish_reason is StreamFinishReason.ERROR
+    assert ends[0].chunk_count == 1
+    assert llm.finalized is True
+
+
+@pytest.mark.asyncio
+async def test_non_text_content_chunk_is_skipped_mid_stream():
+    # A conforming chunk OBJECT whose content is not text is skipped
+    # without an index gap - only a None chunk object fails loudly.
+    llm = _NoneChunkModel(
+        [
+            Message(role="assistant", content="Thought: done\n"),
+            SimpleNamespace(content=None),
+            Message(
+                role="assistant",
+                content="Action:\ntool_name: final_answer\ntool_input: ok\n",
+            ),
+        ]
+    )
+    bus = AgentEventBus()
+    events = collect_stream_events(bus)
+    planner = make_planner(llm, bus=bus)
+
+    result = await planner.aplan([], "hi")
+
+    assert isinstance(result, FinalAnswer)
+    chunks = split(events, ModelStreamChunkEvent)
+    assert [c.chunk_index for c in chunks] == [0, 1]
+    assert split(events, ModelStreamEndEvent)[0].chunk_count == 2
+
+
+@pytest.mark.asyncio
+async def test_concurrent_streams_get_unique_ids():
+    bus = AgentEventBus()
+    events = collect_stream_events(bus)
+    planners = [
+        make_planner(StreamStubModel(scripts=[[KV_COMPLETION[:i], KV_COMPLETION[i:]]]), bus=bus)
+        for i in (5, 9, 13)
+    ]
+
+    await asyncio.gather(*(p.aplan([], "hi") for p in planners))
+
+    starts = split(events, ModelStreamStartEvent)
+    assert len(starts) == 3
+    assert len({s.stream_id for s in starts}) == 3
+    # Per-stream chunk indices stay contiguous under interleaving.
+    for start in starts:
+        indices = [
+            c.chunk_index
+            for c in split(events, ModelStreamChunkEvent)
+            if c.stream_id == start.stream_id
+        ]
+        assert indices == list(range(len(indices)))
+
+
+class _HangingReplayModel(StreamStubModel):
+    """No astream support; ainvoke hangs so cancellation can hit the replay."""
+
+    def __init__(self):
+        super().__init__(astream_error=NotImplementedError("no streaming"))
+
+    async def ainvoke(self, messages, **kwargs):
+        self.ainvoke_calls += 1
+        await asyncio.Event().wait()
+
+
+@pytest.mark.asyncio
+async def test_simulated_replay_cancellation_closes_with_cancelled():
+    llm = _HangingReplayModel()
+    bus = AgentEventBus()
+    events = collect_stream_events(bus)
+    planner = make_planner(llm, bus=bus)
+
+    task = asyncio.create_task(planner.aplan([], "hi"))
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    ends = split(events, ModelStreamEndEvent)
+    assert len(ends) == 1
+    assert ends[0].finish_reason is StreamFinishReason.CANCELLED
+    assert ends[0].simulated is True

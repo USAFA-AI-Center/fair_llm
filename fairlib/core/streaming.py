@@ -36,6 +36,10 @@ from fairlib.core.message import Message
 # under CPython, so concurrent agents sharing the process never collide.
 _STREAM_IDS = itertools.count(1)
 
+# Loop sentinel distinct from every possible yielded value, so an adapter
+# that (incorrectly) yields None cannot end the stream early.
+_STREAM_EXHAUSTED = object()
+
 
 async def consume_model_stream(
     llm: AbstractChatModel,
@@ -166,32 +170,54 @@ async def consume_model_stream(
         )
         return text
     except StopAsyncIteration:
-        first_chunk = None
+        first_chunk = _STREAM_EXHAUSTED
 
     _emit(ModelStreamStartEvent(stream_id=stream_id, source=source, step=step))
 
     parts: List[str] = []
     chunk_count = 0
     try:
-        chunk = first_chunk
-        while chunk is not None:
-            content = chunk.content
-            if isinstance(content, str) and content:
-                _emit(
-                    ModelStreamChunkEvent(
+        try:
+            chunk = first_chunk
+            while chunk is not _STREAM_EXHAUSTED:
+                # A yielded None (or any shape without text content) is a
+                # malformed adapter chunk and fails loudly on the
+                # attribute access below, closing the stream with
+                # end(ERROR) - it must not silently truncate the
+                # response. A conforming chunk whose content is empty or
+                # not text is skipped without consuming a chunk_index.
+                content = chunk.content
+                if isinstance(content, str) and content:
+                    parts.append(content)
+                    event = ModelStreamChunkEvent(
                         stream_id=stream_id,
                         source=source,
                         text=content,
                         chunk_index=chunk_count,
                         step=step,
                     )
-                )
-                chunk_count += 1
-                parts.append(content)
-            try:
-                chunk = await iterator.__anext__()
-            except StopAsyncIteration:
-                chunk = None
+                    # Counted before the emit so the end event's
+                    # chunk_count stays accurate even if a misbehaving
+                    # subscriber lets a BaseException escape the bus
+                    # mid-delivery.
+                    chunk_count += 1
+                    _emit(event)
+                try:
+                    chunk = await iterator.__anext__()
+                except StopAsyncIteration:
+                    chunk = _STREAM_EXHAUSTED
+        finally:
+            # Consumer-side failures (a malformed chunk, a misbehaving
+            # subscriber) abandon the generator between yields; close it
+            # so adapter cleanup (e.g. a background generation thread's
+            # streamer) runs. On exhaustion this is a no-op. Errors from
+            # the close itself never mask the propagating cause.
+            aclose = getattr(iterator, "aclose", None)
+            if aclose is not None:
+                try:
+                    await aclose()
+                except BaseException:  # noqa: BLE001 - close is best-effort
+                    pass
     except asyncio.CancelledError:
         _emit(
             ModelStreamEndEvent(
