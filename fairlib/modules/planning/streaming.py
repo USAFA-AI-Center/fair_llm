@@ -227,22 +227,29 @@ class KVFinalAnswerStreamFilter(AbstractStreamFilter):
             return
 
     def _scan_for_action(self, text: str, out: list[str]) -> None:
-        """Look for a binding Action: in one line's text."""
-        match = _ACTION_RE.search(text)
-        if match is None:
-            return
-        remainder = text[match.end():]
-        if remainder.strip():
+        """Look for a binding Action: in one line's text.
+
+        A non-binding occurrence does not end the search: the parser's
+        regex advances past it, so a later Action: on the same line may
+        still bind. The loop mirrors that advance.
+        """
+        while True:
+            match = _ACTION_RE.search(text)
+            if match is None:
+                return
+            remainder = text[match.end():]
+            if not remainder.strip():
+                self._state = _FilterState.ACTIONED
+                return
             # The parser allows only whitespace between Action: and
             # tool_name:, so a same-line remainder must BE the tool_name
             # clause or this Action: does not bind.
             name_match = _TOOL_NAME_START_RE.match(remainder)
-            if name_match is None:
-                self._state = _FilterState.SCANNING
+            if name_match is not None:
+                self._bind_name_text(remainder[name_match.end():], out)
                 return
-            self._bind_name_text(remainder[name_match.end():], out)
-        else:
-            self._state = _FilterState.ACTIONED
+            self._state = _FilterState.SCANNING
+            text = remainder
 
     def _bind_name_text(self, name_text: str, out: list[str]) -> None:
         """Consume text following a bound tool_name: marker.

@@ -13,7 +13,7 @@ from typing import AsyncGenerator, Dict, Generator, List, Optional
 
 import pytest
 
-from fairlib.core.errors import DegradedResponse, PlannerParseError
+from fairlib.core.errors import AdapterError, DegradedResponse, PlannerParseError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
     ModelStreamChunkEvent,
@@ -432,9 +432,10 @@ class _NoneChunkModel(StreamStubModel):
 @pytest.mark.asyncio
 async def test_none_chunk_fails_loudly_and_closes_the_generator():
     # A yielded None must not silently truncate the response as an
-    # end-of-stream: it closes the stream with end(ERROR), propagates,
-    # and the abandoned generator is finalized (aclose), so adapter
-    # cleanup runs.
+    # end-of-stream: it closes the stream with end(ERROR), propagates as
+    # a typed AdapterError (a malformed provider chunk is an adapter
+    # failure a caller routes by type), and the abandoned generator is
+    # finalized (aclose), so adapter cleanup runs.
     llm = _NoneChunkModel(
         [Message(role="assistant", content="a"), None, Message(role="assistant", content="b")]
     )
@@ -442,8 +443,9 @@ async def test_none_chunk_fails_loudly_and_closes_the_generator():
     events = collect_stream_events(bus)
     planner = make_planner(llm, bus=bus)
 
-    with pytest.raises(AttributeError):
+    with pytest.raises(AdapterError) as excinfo:
         await planner.aplan([], "hi")
+    assert "None" in (excinfo.value.raw_output or "")
 
     ends = split(events, ModelStreamEndEvent)
     assert len(ends) == 1

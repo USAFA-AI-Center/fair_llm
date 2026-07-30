@@ -19,7 +19,7 @@ import asyncio
 import itertools
 from typing import List, Optional
 
-from fairlib.core.errors import DegradedResponse
+from fairlib.core.errors import AdapterError, DegradedResponse
 from fairlib.core.events import (
     FairlibEvent,
     ModelStreamChunkEvent,
@@ -180,13 +180,21 @@ async def consume_model_stream(
         try:
             chunk = first_chunk
             while chunk is not _STREAM_EXHAUSTED:
-                # A yielded None (or any shape without text content) is a
-                # malformed adapter chunk and fails loudly on the
-                # attribute access below, closing the stream with
-                # end(ERROR) - it must not silently truncate the
-                # response. A conforming chunk whose content is empty or
-                # not text is skipped without consuming a chunk_index.
-                content = chunk.content
+                # A yielded None (or any shape without a content
+                # attribute) is a malformed adapter chunk and raises a
+                # typed AdapterError, closing the stream with end(ERROR)
+                # - it must not silently truncate the response. A
+                # conforming chunk whose content is empty or not text is
+                # skipped without consuming a chunk_index.
+                try:
+                    content = chunk.content
+                except AttributeError as exc:
+                    raise AdapterError(
+                        "astream yielded a chunk with no content "
+                        "attribute; the stream is closed rather than "
+                        "silently truncating the response.",
+                        raw_output=repr(chunk),
+                    ) from exc
                 if isinstance(content, str) and content:
                     parts.append(content)
                     event = ModelStreamChunkEvent(

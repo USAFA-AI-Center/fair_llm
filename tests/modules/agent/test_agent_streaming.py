@@ -6,6 +6,7 @@ the validator-rewrite call streams with its own source and no step.
 Also locks trace membership: stream start/end are traced, chunks are not.
 """
 
+from types import SimpleNamespace
 from typing import AsyncGenerator, Dict, Generator, List, Optional
 
 import pytest
@@ -211,3 +212,36 @@ async def test_trace_records_stream_start_end_but_not_chunks():
         e for e in trace.events if e.event_type == "ModelStreamStartEvent"
     ]
     assert all(e.payload["step"] is not None for e in stream_records)
+
+
+class NonTextRewriteModel(ScriptedStreamModel):
+    """First ainvoke plays the planner turn; the rewrite call returns a
+    response whose content is not text."""
+
+    async def ainvoke(self, messages, **kwargs):
+        self.ainvoke_calls += 1
+        if self.ainvoke_calls == 1:
+            return Message(role="assistant", content=KV_COMPLETION)
+        return SimpleNamespace(content=None)
+
+
+@pytest.mark.asyncio
+async def test_rewrite_non_text_ainvoke_content_coerced_to_empty_text():
+    # The streaming branch accumulates non-text rewrite content as "";
+    # the ainvoke branch must return the same empty string, never a
+    # non-string object, so the str-typed validator loop holds on both
+    # paths.
+    llm = NonTextRewriteModel()
+    agent = make_agent(llm, planner_stream=False, agent_stream=False)
+
+    seen: List[object] = []
+    verdicts = iter([Verdict.reject("be nicer"), Verdict.approve()])
+
+    async def validator(text: str) -> Verdict:
+        seen.append(text)
+        return next(verdicts)
+
+    answer = await agent.arun("hi", validator=validator)
+
+    assert answer == ""
+    assert seen == ["The answer is 42.", ""]

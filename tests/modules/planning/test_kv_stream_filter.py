@@ -99,6 +99,33 @@ def test_tool_call_turn_yields_nothing():
     assert run_filter([TOOL_TURN]) == ""
 
 
+# A non-binding Action: (non-whitespace before tool_name:) followed by a
+# binding one on the SAME line: the parser's regex advances past the
+# first occurrence and binds the second, and the filter must too.
+DOUBLE_ACTION_TURN = (
+    "Thought: I have everything I need.\n"
+    "Action: sidebar Action: tool_name: final_answer tool_input: The answer is 42.\n"
+)
+
+
+def test_second_action_on_same_line_binds_like_the_parser():
+    assert run_filter([DOUBLE_ACTION_TURN]) == ANSWER
+
+
+@pytest.mark.parametrize("split_at", range(len(DOUBLE_ACTION_TURN) + 1))
+def test_double_action_every_split_point_yields_exact_answer(split_at):
+    chunks = [DOUBLE_ACTION_TURN[:split_at], DOUBLE_ACTION_TURN[split_at:]]
+    assert run_filter(chunks) == ANSWER
+
+
+def test_second_action_binding_a_tool_call_yields_nothing():
+    turn = (
+        "Thought: x\n"
+        "Action: junk Action: tool_name: calculator tool_input: 6 * 7\n"
+    )
+    assert run_filter([turn]) == ""
+
+
 def test_text_after_answer_newline_is_ignored():
     hallucinated = FINAL_TURN + "Observation: I made this up.\nMore text.\n"
     assert run_filter([hallucinated]) == ANSWER

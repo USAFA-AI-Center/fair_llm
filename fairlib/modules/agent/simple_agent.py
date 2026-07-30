@@ -1519,7 +1519,12 @@ class SimpleAgent(BaseAgent):
             # is emitted as an event before the typed error propagates.
             self._emit_degraded_response(exc)
             raise
-        return response_msg.content
+        content = response_msg.content
+        # Parity with the streaming branch: consume_model_stream
+        # accumulates non-text content as "", so the ainvoke path returns
+        # the same rather than leaking a non-string object into the
+        # str-typed validator retry loop.
+        return content if isinstance(content, str) else ""
 
     # ======================================================================
     # Event emission helpers

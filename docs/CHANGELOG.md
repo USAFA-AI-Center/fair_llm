@@ -73,8 +73,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   identical either way. New frozen events `ModelStreamStartEvent`,
   `ModelStreamChunkEvent` (the incremental delta; excluded from structured
   traces by design), and `ModelStreamEndEvent`, correlated by a
-  process-unique `stream_id` with `StreamSource`/`StreamFinishReason` enums
-  - all top-level exports. An adapter without streaming support
+  process-unique `stream_id` with `StreamSource`/`StreamFinishReason`
+  enums - all top-level exports. An adapter without streaming support
   (`NotImplementedError` before the first chunk) is replayed as a single
   chunk flagged `simulated=True`; a mid-stream `DegradedResponse` emits
   `finish_reason=degraded`, discards the partial text, and propagates
