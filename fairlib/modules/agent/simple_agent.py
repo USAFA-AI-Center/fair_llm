@@ -54,6 +54,7 @@ from fairlib.core.events import (
     LoopGuardTrippedEvent,
     PlannerParseErrorEvent,
     ResponseRepeatEvent,
+    StreamSource,
     UnverifiedCompletionEvent,
     Validator,
     Verdict,
@@ -85,6 +86,7 @@ from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.message import Action, FinalAnswer, Message, Thought, ToolCallBatch
+from fairlib.core.streaming import consume_model_stream
 from fairlib.core.capabilities import AgentCapability
 
 logger = logging.getLogger(__name__)
@@ -146,6 +148,7 @@ class SimpleAgent(BaseAgent):
         max_actions_per_turn: Optional[int] = None,
         action_verifier: Optional[Union[AbstractActionVerifier, ActionVerifier]] = None,
         lifecycle_hooks: Optional[AbstractLifecycleHooks] = None,
+        stream: Optional[bool] = None,
     ):
         """
         Initializes the SimpleAgent.
@@ -213,6 +216,20 @@ class SimpleAgent(BaseAgent):
                 planner input, tool input, or observations. None
                 (the default) disables hooks unless overridden per call
                 on arun().
+            stream: Whether the agent's own LLM calls (the validator
+                rewrite) consume the model via astream and emit
+                ModelStream events on the bus. None (the default) falls
+                back to the streaming.enabled config setting. The
+                planner streams its own calls, governed by its own
+                stream flag, so a consumer may stream one path and not
+                the other. The run's return value is identical either
+                way; streaming changes how the call is consumed and
+                observed, not the result. With a validator, note that
+                planner streams render an answer BEFORE the validator
+                judges it: a rejected answer will already have streamed,
+                and the rewrite then streams a superseding one - a
+                surface that speaks as it streams should hold or retract
+                on rejection.
         """
         # An executor is required even for a toolless agent; failing typed
         # before any wiring beats an AttributeError from the event-bus
@@ -298,6 +315,9 @@ class SimpleAgent(BaseAgent):
             required=True,
         )
         self._max_actions_per_turn = max(1, int(max_actions_per_turn))
+        self._stream = bool(
+            resolve_setting(stream, "streaming", "enabled", required=True)
+        )
         self._action_verifier = self._coerce_action_verifier(action_verifier)
         self._lifecycle_hooks = lifecycle_hooks
         self._checkpoints = []
@@ -613,7 +633,12 @@ class SimpleAgent(BaseAgent):
             # consecutive parse failures we give up and propagate too,
             # so the caller can route on the typed cause.
             try:
-                plan_result = await self.planner.aplan(history, current_request)
+                # step rides the aplan kwargs (reserved for implementation-
+                # specific arguments) so stream events can be bucketed by
+                # loop step without widening the planner contract.
+                plan_result = await self.planner.aplan(
+                    history, current_request, step=step
+                )
                 # Normalize inside the retry scope: a malformed plan SHAPE
                 # (or an over-ceiling batch) takes the same corrective
                 # re-prompt path as unparseable planner text, instead of
@@ -1446,11 +1471,14 @@ class SimpleAgent(BaseAgent):
         """Direct LLM rewrite of a rejected final answer.
 
         Assembles a message list of [role system, *history, rejected
-        assistant turn, feedback user turn] and calls llm.ainvoke. The
-        planner is bypassed; tools do not re-run. The rejected response
-        is shown ephemerally - passed to this call but never committed
-        to memory. The framing tells the LLM that the reasoning and
-        tool observations earlier in history are correct and only the
+        assistant turn, feedback user turn] and invokes the model - via
+        ainvoke, or via the streaming consumption path (source
+        VALIDATOR_REWRITE, no step) when the agent's stream flag is on;
+        the returned text is identical either way. The planner is
+        bypassed; tools do not re-run. The rejected response is shown
+        ephemerally - passed to this call but never committed to
+        memory. The framing tells the LLM that the reasoning and tool
+        observations earlier in history are correct and only the
         wrap-up should change.
         """
         history = await self.memory.aget_history()
@@ -1472,16 +1500,31 @@ class SimpleAgent(BaseAgent):
                 "reason above."
             ),
         )
+        rewrite_messages = [system_msg, *history, rejected_turn, feedback_msg]
         try:
-            response_msg = await self.llm.ainvoke(
-                [system_msg, *history, rejected_turn, feedback_msg]
-            )
+            if self._stream:
+                # Streaming consumption of the same call: the rewrite is
+                # pure final-answer text, emitted as ModelStream events
+                # with source VALIDATOR_REWRITE and no step (the rewrite
+                # happens after the loop).
+                return await consume_model_stream(
+                    self.llm,
+                    rewrite_messages,
+                    events=self.events,
+                    source=StreamSource.VALIDATOR_REWRITE,
+                )
+            response_msg = await self.llm.ainvoke(rewrite_messages)
         except DegradedResponse as exc:
             # Same contract as the planner path: every degraded LLM call
             # is emitted as an event before the typed error propagates.
             self._emit_degraded_response(exc)
             raise
-        return response_msg.content
+        content = response_msg.content
+        # Parity with the streaming branch: consume_model_stream
+        # accumulates non-text content as "", so the ainvoke path returns
+        # the same rather than leaking a non-string object into the
+        # str-typed validator retry loop.
+        return content if isinstance(content, str) else ""
 
     # ======================================================================
     # Event emission helpers

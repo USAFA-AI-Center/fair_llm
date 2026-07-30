@@ -87,9 +87,14 @@ from fairlib.core.events import (
     LifecycleHookPoint,
     LoopGuardTrippedEvent,
     MemorySummarizedEvent,
+    ModelStreamChunkEvent,
+    ModelStreamEndEvent,
+    ModelStreamStartEvent,
     PlannerParseErrorEvent,
     ResponseRepeatEvent,
     ScheduledGroup,
+    StreamFinishReason,
+    StreamSource,
     SummarizationReason,
     ToolBatchScheduledEvent,
     ToolCallPostEvent,
@@ -150,6 +155,7 @@ _LAZY_LOAD_MAP = {
     # Core Interfaces (for type hinting and custom implementations)
     "AbstractChatModel": "fairlib.core.interfaces.llm",
     "AbstractPlanner": "fairlib.core.interfaces.planner",
+    "AbstractStreamFilter": "fairlib.core.interfaces.streaming",
     "AbstractTool": "fairlib.core.interfaces.tools",
     "AbstractToolRegistry": "fairlib.core.interfaces.tools",
     "AbstractMemory": "fairlib.core.interfaces.memory",
@@ -179,6 +185,7 @@ _LAZY_LOAD_MAP = {
     "ReActPlanner": "fairlib.modules.planning.react_planner",
     "SimpleReActPlanner": "fairlib.modules.planning.simple_react_planner",
     "MultiActionReActPlanner": "fairlib.modules.planning.multi_action_planner",
+    "KVFinalAnswerStreamFilter": "fairlib.modules.planning.streaming",
 
     # Memory & RAG Components
     "WorkingMemory": "fairlib.modules.memory.base",
@@ -297,9 +304,14 @@ __all__ = [
     "LoopGuardTrippedEvent",
     "MemorySummarizedEvent",
     "DegradedResponseEvent",
+    "ModelStreamChunkEvent",
+    "ModelStreamEndEvent",
+    "ModelStreamStartEvent",
     "PlannerParseErrorEvent",
     "ResponseRepeatEvent",
     "ScheduledGroup",
+    "StreamFinishReason",
+    "StreamSource",
     "SummarizationReason",
     "ToolBatchScheduledEvent",
     "ToolCallPostEvent",
@@ -351,6 +363,7 @@ __all__ = [
     # Core Interfaces
     "AbstractChatModel",
     "AbstractPlanner",
+    "AbstractStreamFilter",
     "AbstractTool",
     "AbstractToolRegistry",
     "AbstractMemory",
@@ -380,6 +393,7 @@ __all__ = [
     "ReActPlanner",
     "SimpleReActPlanner",
     "MultiActionReActPlanner",
+    "KVFinalAnswerStreamFilter",
 
     # Memory & RAG Components
     "WorkingMemory",
@@ -479,6 +493,7 @@ if TYPE_CHECKING:
     # Core Interfaces
     from fairlib.core.interfaces.llm import AbstractChatModel
     from fairlib.core.interfaces.planner import AbstractPlanner
+    from fairlib.core.interfaces.streaming import AbstractStreamFilter
     from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry
     from fairlib.core.interfaces.memory import (
         AbstractMemory, AbstractVectorStore, AbstractRetriever
@@ -528,6 +543,7 @@ if TYPE_CHECKING:
     from fairlib.modules.planning.react_planner import ReActPlanner
     from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
     from fairlib.modules.planning.multi_action_planner import MultiActionReActPlanner
+    from fairlib.modules.planning.streaming import KVFinalAnswerStreamFilter
 
     # Memory & RAG Components
     from fairlib.modules.memory.base import LongTermMemory, WorkingMemory

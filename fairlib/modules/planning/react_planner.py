@@ -65,6 +65,7 @@ class ReActPlanner(BaseTextPlanner):
         prompt_builder: Optional[PromptBuilder] = None,
         sanitizer_enabled: Optional[bool] = None,
         provider: Optional[str] = None,
+        stream: Optional[bool] = None,
     ):
         super().__init__(
             llm,
@@ -72,6 +73,7 @@ class ReActPlanner(BaseTextPlanner):
             prompt_builder,
             sanitizer_enabled=sanitizer_enabled,
             provider=provider,
+            stream=stream,
         )
 
     def _mandatory_instructions(self) -> List[FormatInstruction]:

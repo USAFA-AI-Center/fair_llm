@@ -82,7 +82,7 @@ class _ScriptedPlanner:
         # the bus on every planner unconditionally (no hasattr probe).
         pass
 
-    async def aplan(self, history, current_request):
+    async def aplan(self, history, current_request, **kwargs):
         self._call += 1
         # Each planner.aplan call produces a distinct response string. Under
         # the v0.3.3 unified-arun design, planner.aplan is only called once
