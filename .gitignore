@@ -207,3 +207,7 @@ cython_debug/
 
 # demo run artifacts
 /outputs/
+
+# Tutorial runtime artifacts
+tutorials/_scratch/
+tutorials/__pycache__/

@@ -1,0 +1,430 @@
+# tutorials/08_many_hands.py
+"""Tutorial 08 - Many Hands.
+
+Every agent you have built so far does exactly one thing per turn:
+think, call one tool, observe, repeat. Real missions need several
+lookups at once, and a hard guarantee that dangerous actions never
+race each other. This tutorial upgrades the planner so the model may
+emit several tool calls in a single turn, and shows how fairlib
+schedules that batch from each tool's declared side effect: read-only
+checks fan out in parallel, mutating actions run alone as barriers,
+and the whole scheduling decision is observable on the event bus.
+
+The scenario is a threat triage sweep. A defense agent inspects a
+suspicious host with three independent read-only telemetry checks,
+weighs the evidence, and, if the host looks compromised, quarantines
+it with a mutating action that must never overlap anything else.
+
+Requirements: a local HuggingFace model (torch plus transformers; a
+GPU is recommended). The first run downloads the weights. Set
+FAIR_LLM_DEMO_MODEL to override the default model.
+
+Run as a script:              python tutorials/08_many_hands.py
+Or step through the notebook: tutorials/08_many_hands.ipynb
+"""
+
+# %% [markdown]
+# # Tutorial 08 - Many Hands
+#
+# **The situation:** your agent from tutorials 03 and 04 is a careful,
+# one-step-at-a-time worker. Ask it to triage a suspicious host and it
+# checks the process list, waits, checks the ports, waits, checks the
+# auth log, waits - three round trips through the model for three
+# lookups that never depended on each other. And when it finally acts -
+# quarantining the host - you want the *opposite* guarantee: that the
+# dangerous action runs alone, after every observation is in, never
+# racing a concurrent read or (worse) another mutation.
+#
+# fairlib resolves both needs with one mechanism, and this tutorial
+# walks it end to end.
+#
+# **You will learn:**
+#
+# - `MultiActionReActPlanner` - the same ReAct contract, but the model
+#   may emit several actions in one turn
+# - `SideEffect` - the one attribute every tool declares, and why it is
+#   a scheduling contract rather than documentation
+# - how the executor schedules a batch: parallel where safe, serial
+#   where it matters, results always in call order
+# - `ToolBatchScheduledEvent` - watching the scheduling decision live
+# - `max_actions_per_turn` - the safety ceiling on a single turn
+#
+# This rung assumes the ladder below it: the ReAct loop (03), custom
+# tools with typed schemas (04), the event bus (06), and the typed
+# failure taxonomy (07).
+
+# %%
+import asyncio
+import os
+import sys
+
+# Make fairlib importable when running from a repo checkout. If you
+# pip-installed fairlib, this is harmless.
+try:
+    HERE = os.path.dirname(os.path.abspath(__file__))
+except NameError:
+    HERE = os.getcwd()
+sys.path.insert(0, os.path.dirname(HERE))
+
+from pydantic import BaseModel, Field
+
+from fairlib import (
+    AgentEventBus,
+    HuggingFaceAdapter,
+    MultiActionReActPlanner,
+    SimpleAgent,
+    ToolExecutor,
+    ToolRegistry,
+    WorkingMemory,
+)
+from fairlib.core.errors import ToolInvocationError
+from fairlib.core.events import ToolBatchScheduledEvent, ToolCallPostEvent
+from fairlib.core.interfaces.tools import (
+    AbstractTool,
+    SideEffect,
+    TextResult,
+    ToolOutput,
+)
+
+MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "Qwen/Qwen2.5-7B-Instruct")
+
+# %% [markdown]
+# ## 1. From one hand to many
+#
+# Tutorial 03's `SimpleReActPlanner` produces one Thought and one Action
+# per turn. `MultiActionReActPlanner` keeps the same contract - think,
+# act, observe - but changes the response format: the model emits a
+# single JSON object with a `thought` string and an `actions` *array*,
+# each element naming a `tool_name` and its `tool_input`. One element is
+# an ordinary single-call turn. Several elements are the model's own
+# judgment that the calls are independent and can run at the same time;
+# if one call's input depends on another's result, the format
+# instructions tell it to issue just that one and wait for the
+# Observation. Either way the agent loop receives a `ToolCallBatch` (a
+# single-action turn is simply a batch of one) and dispatches it down
+# one path. To finish, the model emits a single `final_answer` action,
+# exactly as before.
+#
+# The planner drops into the same seat the single-action planner
+# occupied - same constructor shape, same agent wiring. Load the model
+# once; everything in this tutorial shares it.
+
+# %%
+print(f"Loading {MODEL_NAME} (first run downloads the weights)...")
+llm = HuggingFaceAdapter(MODEL_NAME, max_new_tokens=512)
+
+# %% [markdown]
+# ## 2. The toolset declares its side effects
+#
+# Every `AbstractTool` declares one `side_effect` class attribute, the
+# most restrictive that applies:
+#
+# - `SideEffect.READ_ONLY` - observes, changes nothing. The only class
+#   safe to run in parallel.
+# - `SideEffect.MUTATING` - changes local state: files, databases, a
+#   host's network access.
+# - `SideEffect.EXTERNAL` - reaches outward to a remote or
+#   non-deterministic service.
+#
+# This is a **scheduling contract, not documentation**. The executor
+# reads the declarations to build each turn's schedule: contiguous
+# READ_ONLY calls form one parallel group (bounded by
+# `max_parallel_tools`, default 8 from central config), while every
+# MUTATING or EXTERNAL call runs *alone*, in order, as a sequential
+# barrier - everything before it has finished before it starts, and
+# everything after it waits. Results always come back in the original
+# call order regardless of how they were scheduled. A call to a tool
+# the executor cannot classify (an unregistered name, a missing
+# declaration) is scheduled as MUTATING - the conservative choice - so
+# nothing unknown ever runs concurrently.
+#
+# Our triage toolset: three READ_ONLY telemetry checks and one MUTATING
+# containment action. The telemetry tools answer from tiny canned
+# lookup tables - a stand-in for a real telemetry backend, so the
+# tutorial is self-contained. The *tools* may be deterministic
+# simulations; the *model* deciding what to call and what to conclude
+# is always real. A short sleep in each check simulates query latency,
+# which is what makes the parallel schedule visible as real overlap.
+
+# %%
+TRIAGE_DIR = os.path.join(HERE, "_scratch", "08_triage")
+QUARANTINE_LOG = os.path.join(TRIAGE_DIR, "quarantine.log")
+os.makedirs(TRIAGE_DIR, exist_ok=True)
+
+# Canned telemetry. bravo-7 is staged as an obvious compromise; alpha-2
+# is a healthy control the model can ask about on a re-run.
+_PROCESS_TABLE = {
+    "bravo-7": (
+        "47 processes. NOTABLE: /tmp/.cache/kworkerd running as root, "
+        "unsigned, not on the baseline manifest, spawning an outbound "
+        "beacon child every 60 seconds."
+    ),
+    "alpha-2": "31 processes, all present on the baseline manifest.",
+}
+_PORT_TABLE = {
+    "bravo-7": (
+        "Listening: 22 (sshd), 443 (nginx), 4444 (UNKNOWN service, "
+        "bound by /tmp/.cache/kworkerd)."
+    ),
+    "alpha-2": "Listening: 22 (sshd), 443 (nginx).",
+}
+_AUTH_TABLE = {
+    "bravo-7": (
+        "312 failed root logins from 203.0.113.66 over 90 minutes, then "
+        "one SUCCESSFUL root login at 02:17 with no authorized change "
+        "ticket on file."
+    ),
+    "alpha-2": "Routine logins by two known administrators during duty hours.",
+}
+
+# Concurrency tracker so the run can report whether checks overlapped.
+_in_flight = {"now": 0, "max": 0}
+
+
+class HostInput(BaseModel):
+    """The host a telemetry check inspects."""
+
+    host: str = Field(description="Host identifier, e.g. 'bravo-7'.")
+
+
+class TelemetryLookupTool(AbstractTool):
+    """A read-only telemetry query answered from a canned lookup table."""
+
+    input_schema = HostInput
+    output_schema = TextResult
+    side_effect = SideEffect.READ_ONLY
+
+    def __init__(self, name: str, description: str, table: dict) -> None:
+        self.name = name
+        self.description = description
+        self._table = table
+
+    async def acall(self, tool_input: HostInput) -> ToolOutput:
+        _in_flight["now"] += 1
+        _in_flight["max"] = max(_in_flight["max"], _in_flight["now"])
+        try:
+            await asyncio.sleep(0.2)
+            host = tool_input.host.strip().lower()
+            report = self._table.get(
+                host, f"No telemetry on record for host '{host}'."
+            )
+            return TextResult(result=report)
+        finally:
+            _in_flight["now"] -= 1
+
+
+class QuarantineInput(BaseModel):
+    """The host to isolate, and the evidence justifying it."""
+
+    host: str = Field(description="Host identifier to isolate, e.g. 'bravo-7'.")
+    reason: str = Field(
+        description=(
+            "One line of evidence justifying the quarantine. Required: "
+            "a containment action with no recorded justification is an "
+            "audit finding."
+        ),
+    )
+
+
+class QuarantineHostTool(AbstractTool):
+    """A mutating containment action: isolate a host and log the decision."""
+
+    name = "quarantine_host"
+    description = (
+        "Isolate a compromised host from the network and record the reason "
+        "in the quarantine log. Use only when the evidence justifies it."
+    )
+    input_schema = QuarantineInput
+    output_schema = TextResult
+    side_effect = SideEffect.MUTATING
+
+    async def acall(self, tool_input: QuarantineInput) -> ToolOutput:
+        try:
+            with open(QUARANTINE_LOG, "a", encoding="utf-8") as log:
+                log.write(f"QUARANTINED {tool_input.host}: {tool_input.reason}\n")
+        except OSError as exc:
+            raise ToolInvocationError(
+                f"Could not write the quarantine log: {exc}",
+                tool_name=self.name,
+                raw_output=str(exc),
+            ) from exc
+        return TextResult(
+            result=(
+                f"Host {tool_input.host} is now isolated from the network. "
+                f"Decision logged."
+            )
+        )
+
+# %% [markdown]
+# ## 3. Watch the scheduler work
+#
+# The scheduling decision is not something you infer from timing - the
+# executor announces it. Before any call in a batch runs, a bus-wired
+# executor emits one `ToolBatchScheduledEvent` describing the groups it
+# built: each `ScheduledGroup` carries the side-effect class that formed
+# it, whether its members run in parallel, and the tool names in
+# original call order. Per-call outcomes then ride the familiar
+# `ToolCallPreEvent` / `ToolCallPostEvent` pairs from tutorial 06.
+#
+# Wire it all together: registry, one shared bus, the executor, the
+# multi-action planner, and a plain `SimpleAgent`. Nothing about the
+# agent itself changes - the planner produces batches, the executor
+# schedules them, and the agent loop stays the loop you already know.
+
+# %%
+registry = ToolRegistry()
+registry.register_tool(
+    TelemetryLookupTool(
+        "check_process_list",
+        "List the processes running on a host, flagged against its baseline manifest.",
+        _PROCESS_TABLE,
+    )
+)
+registry.register_tool(
+    TelemetryLookupTool(
+        "check_open_ports",
+        "List the network ports a host is currently listening on.",
+        _PORT_TABLE,
+    )
+)
+registry.register_tool(
+    TelemetryLookupTool(
+        "check_auth_log",
+        "Summarize recent authentication activity on a host.",
+        _AUTH_TABLE,
+    )
+)
+registry.register_tool(QuarantineHostTool())
+
+bus = AgentEventBus()
+
+
+def on_schedule(event: ToolBatchScheduledEvent) -> None:
+    print(
+        f"\n[scheduler] {event.batch_size} call(s) this turn, "
+        f"max parallel {event.max_parallel_tools}:"
+    )
+    for i, group in enumerate(event.groups, start=1):
+        mode = "PARALLEL" if group.parallel else "sequential"
+        names = ", ".join(group.tool_names)
+        print(f"  group {i}: {mode:10} [{group.side_effect.value}] {names}")
+
+
+def on_done(event: ToolCallPostEvent) -> None:
+    print(f"  [done] {event.tool_name} (ok={event.succeeded})")
+
+
+bus.subscribe(ToolBatchScheduledEvent, on_schedule)
+bus.subscribe(ToolCallPostEvent, on_done)
+
+executor = ToolExecutor(registry, events=bus)
+planner = MultiActionReActPlanner(llm, registry)
+agent = SimpleAgent(llm, planner, executor, WorkingMemory(), events=bus)
+
+# Start each run with a clean quarantine log.
+if os.path.exists(QUARANTINE_LOG):
+    os.remove(QUARANTINE_LOG)
+
+# %% [markdown]
+# Now the live run. The canned telemetry makes bravo-7 obviously
+# compromised, so a reasonable model gathers the evidence and then
+# quarantines. Watch the schedule prints: the three telemetry checks
+# should land in one PARALLEL `read_only` group, and `quarantine_host` -
+# if and when the model chooses it - runs in its own sequential
+# `mutating` group, guaranteed to start only after every outstanding
+# read has finished. The model decides *what* to call; the framework
+# decides *how* it is safe to run.
+#
+# Outputs vary run to run. A smaller model may issue one call per turn -
+# every turn is then a batch of one and every group is sequential.
+# That is not a failure, just a less decisive planner; re-run, or point
+# FAIR_LLM_DEMO_MODEL at a stronger instruct model, to see the parallel
+# batch.
+
+# %%
+async def run_triage() -> None:
+    mission = (
+        "Triage host bravo-7: check its process list, its open ports, and "
+        "its auth log. The three checks are independent of each other. "
+        "Then decide whether the host needs quarantine; if it does, "
+        "quarantine it with a short reason."
+    )
+    print(f"Mission: {mission}")
+    answer = await agent.arun(mission)
+    print(f"\nFinal report: {answer}")
+    print(f"\nPeak concurrent telemetry checks this run: {_in_flight['max']}")
+
+asyncio.run(run_triage())
+
+# %% [markdown]
+# The mutating action, unlike the reads, left a mark on the world. This
+# is exactly why MUTATING actions get barrier treatment - they are the
+# calls you cannot take back:
+
+# %%
+print("quarantine.log:")
+if os.path.exists(QUARANTINE_LOG):
+    with open(QUARANTINE_LOG, encoding="utf-8") as log:
+        content = log.read()
+    print(content if content.strip() else "  (empty)")
+else:
+    print("  (no log file - the model chose not to quarantine; re-run the mission)")
+
+# %% [markdown]
+# ## 4. Failures stay in formation
+#
+# What if one telemetry backend had blown up mid-batch? Nothing
+# explodes. A failed call never aborts its siblings and never raises
+# across the batch boundary: the executor captures the typed failure -
+# the same `ToolInvocationError` taxonomy tutorial 07 taught - into
+# that call's result, in its original position, marked
+# `succeeded=False`. The model then sees a failure observation for that
+# one call *alongside* the successful observations from the rest of the
+# batch, in call order, and adapts on its next turn: retry the check,
+# route around it, or decide with the evidence it has. Parallel
+# dispatch never turns one bad tool into a lost turn.
+
+# %% [markdown]
+# ## 5. The safety ceiling
+#
+# One model turn can now trigger many actions, so the framework caps
+# it: `max_actions_per_turn` is a constructor knob on both
+# `MultiActionReActPlanner` and `SimpleAgent`, defaulting to
+# `tool_dispatch.max_actions_per_turn` (16) in central config. The
+# planner states the ceiling to the model, the parser enforces it, and
+# the agent enforces it again at the dispatch boundary - an oversized
+# turn is rejected and re-prompted, never silently dispatched.
+
+# %% [markdown]
+# ## 6. Debrief: what this means for your capstone
+#
+# Parallel where safe, serial where it matters, observable always:
+#
+# 1. **Parallel where safe.** Independent READ_ONLY calls in one turn
+#    ran concurrently. Three 0.2s telemetry queries cost one turn about
+#    0.2s of tool time, not 0.6s - and one model round trip, not three.
+# 2. **Serial where it matters.** The quarantine ran as a barrier: no
+#    read in flight when it started, nothing overlapping it. You did
+#    not schedule that - the tool's one-line `side_effect` declaration
+#    did.
+# 3. **Observable always.** `ToolBatchScheduledEvent` announced the
+#    plan before it ran; the pre/post pairs reported every outcome.
+#
+# The deep point: the scheduling is a **framework guarantee derived
+# from tool self-declarations**. Write your capstone's tools, declare
+# each one's side effect honestly, and your tool set gets the same
+# guarantee for free - no scheduler code in your project, ever.
+#
+# **Capstone connection.** *01-neural-shields:* this scenario is your
+# seam - inspect telemetry with read-only tools, act to contain with
+# mutating ones, and the dispatcher keeps containment from racing
+# collection. *Agent-based-SAST:* a scan turn fans out many read-only
+# file inspections at once (the standard file tools from tutorial 04
+# already declare READ_ONLY). *08-next-gen-cyber-offense:* an EXTERNAL
+# action - firing at a live target - must never launch twice in a race;
+# declare it EXTERNAL and every such call is a barrier by construction.
+#
+# **Next:** [Tutorial 09 - A Team of Agents](09_a_team_of_agents.py):
+# the batch loop you just learned becomes a delegation engine - workers
+# are just tools, and a manager agent fans a mission out to a team of
+# specialists.
