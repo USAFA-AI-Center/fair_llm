@@ -50,12 +50,36 @@ tutorial; each is a candidate v1.0 backlog item.
    pattern is case/word specific. Used deliberately in tutorial 10 as the
    motivation for defense in depth, but weak as a shipped default.
 
-8. Custom-tool companions (AbstractTool, TextResult, ToolOutput, StringInput)
-   import from fairlib.core.interfaces.tools while SideEffect is top-level. The
-   split lengthens the custom-tool on-ramp - the single most common capstone
-   extension. Candidate: re-export the companions at top level.
+8. RESOLVED (2026-07-31, tutorial comment round). Custom-tool companions
+   (TextResult, ToolOutput, StringInput) plus BreakerState,
+   CircuitBreakerRegistry, load_agent, and save_agent_config are now
+   re-exported from the fairlib top level (locked by
+   tests/test_public_api.py); the tutorials no longer deep-import
+   anything.
 
 9. WorkerAgentTool defaults to SideEffect.EXTERNAL, so the headline
    concurrency of workers-as-tools is opt-in; forgetting
    side_effect=READ_ONLY silently serializes the fan-out with no error. The
    only tell is the ToolBatchScheduledEvent schedule print.
+
+10. Every planner-rendered system prompt opens its format section as two
+    stacked banners: "# --- Output Format ---" immediately followed by the
+    mandatory instruction's own "# --- YOUR RESPONSE FORMAT (MANDATORY) ---"
+    header, and when an application adds no FormatInstruction of its own the
+    outer banner reads as an empty section. The tutorials now always append a
+    FormatInstruction, but roughly twenty demos show the bare double banner.
+    Candidate: render the planner's mandatory rules under the Output Format
+    header without a second banner (or skip the outer header when only
+    mandatory content exists). Prompt bytes change for every consumer, so
+    this needs its own eval-gated PR, not a drive-by edit.
+
+11. SummarizingMemory.get_history() (sync) returns a placeholder layout
+    once the history is over limit: it warns, does not honor pinning, and
+    the pinned message is simply absent from the returned view even though
+    aget_history preserves it. Tutorial 05's memory inspection hit this
+    live - the money-shot cell printed a history with no [pinned] row
+    while the agent, on the async path, still knew the constraint. The
+    tutorial now inspects via aget_history. Candidate: implement the sync
+    path as a thin wrapper over the async one, or make it raise instead of
+    returning a wrong view - a silently pin-less history is worse than no
+    answer.

@@ -1,65 +1,65 @@
 # tutorials/05_memory_that_survives.py
 """Tutorial 05 - Memory That Survives.
 
-Tutorial 01 proved the model remembers nothing between calls, and in
-tutorial 03 WorkingMemory carried a short conversation by resending
-the history every turn. This tutorial faces the two questions that
-strategy cannot answer. What happens when the conversation grows past
-what the model can hold? And how does an agent know things that were
-never said in the conversation at all?
-
-You will watch a plain ring buffer silently drop old messages, then
-build an agent on SummarizingMemory that compresses its history with
-the LLM while a pinned mission-critical constraint survives verbatim.
-Then you will give an agent long-term memory: an ops-manual corpus
-embedded into a vector store, retrieved through a tool the agent
-chooses to call.
-
-Requirements: a local HuggingFace model (torch plus transformers; a
-GPU is recommended) and the sentence-transformers package, which
-downloads a small embedding model on first use. Set
-FAIR_LLM_DEMO_MODEL to override the default chat model.
-
-Run as a script:              python tutorials/05_memory_that_survives.py
-Or step through the notebook: tutorials/05_memory_that_survives.ipynb
+Fifth rung of the fairlib tutorial series: short-term memory that
+summarizes instead of forgetting, pinned messages that survive
+compression, and long-term knowledge grounded through RAG. Setup and
+how to run: tutorials/README.md.
 """
 
 # %% [markdown]
-# Tutorial 05 - Memory That Survives.
+# ## Tutorial 05 - Memory That Survives
 #
 # The situation: you are the duty officer's assistant at the Falcon
 # Telescope. An operational shift is a long conversation of log entries,
-# equipment notes, and visitor traffic, and buried in it is one fact that
-# must never be lost: the dome crane is red-tagged, so the dome must not
-# rotate. Meanwhile the observatory has an ops manual the assistant is
-# expected to know cold, even though nobody recites it in conversation.
+# equipment notes, and visitor traffic, and buried in it is one fact
+# that must never be lost: the dome crane is red-tagged, so the dome
+# must not rotate. Meanwhile the observatory has an ops manual the
+# assistant is expected to know cold, even though nobody recites it in
+# conversation.
 #
 # Those are the two halves of agent memory, and they have different
-# machinery. Short-term memory is conversation continuity: what was said
-# in this session, where the enemy is the finite context window.
-# Long-term memory is knowledge grounding: what is true regardless of the
-# session, where the enemy is the model answering from its training data
-# instead of your documents.
+# machinery:
 #
-# You will learn several pieces. WorkingMemory is the ring buffer, and
-# you will see what it silently loses. SummarizingMemory is LLM
-# compression of old turns, observable through MemorySummarizedEvent. A
-# Message with importance set to pinned is the survives-verbatim signal.
-# And embeddings, FaissVectorStore, LongTermMemory, and RAG through
-# KnowledgeBaseQueryTool make retrieval a tool call the agent makes.
+# - **Short-term memory** is conversation continuity: what was said in
+#   this session. The enemy is the finite context window.
+# - **Long-term memory** is knowledge grounding: what is true regardless
+#   of the session. The enemy is the model answering from its training
+#   data instead of your documents.
+#
+# What you will learn:
+#
+# - What `WorkingMemory`, the ring buffer, silently loses.
+# - How `SummarizingMemory` compresses old turns with the LLM,
+#   observable through `MemorySummarizedEvent`.
+# - How a `Message` with `importance="pinned"` survives compression
+#   verbatim - the home for mission-critical constraints.
+# - How embeddings, `FaissVectorStore`, `LongTermMemory`, and
+#   `KnowledgeBaseQueryTool` make retrieval a tool call the agent
+#   chooses to make.
+#
+# *Requirements: a local HuggingFace model (torch plus transformers; a
+# GPU is recommended) plus the sentence-transformers package, which
+# downloads a small embedding model on first use. Set
+# `FAIR_LLM_DEMO_MODEL` to choose a different model.*
+
+# %% [markdown]
+# ### Setup
+#
+# *This cell is plumbing, not part of the lesson: it locates the
+# tutorials folder and makes `import fairlib` work from a repo checkout.
+# **Just run it** and move on.*
 
 # %%
+import asyncio
 import os
 import sys
 
 try:
-    # A script lives at tutorials/python/NN.py, so its parent's parent is
-    # the tutorials directory.
+    # Running as a script: tutorials/ is this file's parent's parent.
     TUTORIALS_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 except NameError:
-    # A notebook has no __file__; resolve tutorials/ from the working
-    # directory, whether that is the notebooks folder, tutorials/ itself,
-    # or the repo root.
+    # Running as a notebook: resolve tutorials/ from the working directory.
     _cwd = os.getcwd()
     if os.path.basename(_cwd) == "notebooks":
         TUTORIALS_DIR = os.path.dirname(_cwd)
@@ -67,64 +67,77 @@ except NameError:
         TUTORIALS_DIR = os.path.join(_cwd, "tutorials")
     else:
         TUTORIALS_DIR = _cwd
-# Add the repo root above tutorials/ so 'import fairlib' works from a
-# checkout. TUTORIALS_DIR also anchors the shared _scratch folder the
-# same way whether this runs as a script or a notebook.
 sys.path.insert(0, os.path.dirname(TUTORIALS_DIR))
 
 # %%
-import asyncio
-
+# fairlib imports run simplest to most complex - the order you meet them.
 from fairlib import (
-    AgentEventBus,
-    Example,
-    FaissVectorStore,
-    HuggingFaceAdapter,
-    KnowledgeBaseQueryTool,
-    LongTermMemory,
-    MemorySummarizedEvent,
     Message,
     RoleDefinition,
-    SentenceTransformerEmbedder,
-    SimpleAgent,
-    SimpleReActPlanner,
-    SimpleRetriever,
-    SummarizingMemory,
-    ToolExecutor,
+    FormatInstruction,
+    Example,
     ToolRegistry,
+    ToolExecutor,
     WorkingMemory,
+    SummarizingMemory,
+    MemorySummarizedEvent,
+    AgentEventBus,
+    SentenceTransformerEmbedder,
+    FaissVectorStore,
+    LongTermMemory,
+    SimpleRetriever,
+    KnowledgeBaseQueryTool,
+    HuggingFaceAdapter,
+    SimpleReActPlanner,
+    SimpleAgent,
 )
 
 MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "Qwen/Qwen2.5-7B-Instruct")
 
 # %% [markdown]
-# Step 1: the problem, the context window always wins.
+# ### A window into the agent's head
+#
+# The same helper from tutorial 03: it prints an agent's full working
+# memory, every message in order. Memory is this tutorial's whole
+# subject, so we will be looking inside heads a lot.
+
+# %%
+def show_agent_mind(agent: SimpleAgent, max_chars: int = 400) -> None:
+    """Print the agent's working memory: every message, in order."""
+    for msg in agent.memory.get_history():
+        text = msg.content if isinstance(msg.content, str) else str(msg.content)
+        print(f"--- {msg.role} " + "-" * (60 - len(msg.role)))
+        print(text[:max_chars])
+
+# %% [markdown]
+# ### Step 1: the problem - the context window always wins
 #
 # Every call to a chat model resends the whole history (tutorial 01),
 # and the model can only hold so much. So every long-running agent
 # eventually faces the same decision: something old must go. The naive
-# answer, dropping the oldest messages, fails in the worst possible way,
+# answer - drop the oldest messages - fails in the worst possible way,
 # because the age of a message says nothing about its importance. The
 # red-tag warning from hour one of the shift is ancient history by hour
 # six, and it is also the one thing the agent must not forget.
 #
-# A memory system therefore needs two distinct moves. It must compress
-# the ordinary middle of the conversation instead of deleting it, keeping
-# the gist while spending fewer tokens. And it must pin the messages that
-# must survive compression verbatim, because a summary of a safety
-# constraint is not a safety constraint.
+# A memory system therefore needs two distinct moves:
+#
+# - **Compress** the ordinary middle of the conversation instead of
+#   deleting it: keep the gist, spend fewer tokens.
+# - **Pin** what must survive compression verbatim, because a summary
+#   of a safety constraint is not a safety constraint.
 #
 # fairlib ships both. But first, look at what the naive strategy loses.
 
 # %% [markdown]
-# Step 2: WorkingMemory, the ring buffer.
+# ### Step 2: `WorkingMemory`, the ring buffer
 #
-# WorkingMemory with a max_size of N is the simple memory from tutorial
-# 03: a list of Message objects, trimmed when it grows past that size.
-# The trim keeps slot 0 (by convention the system prompt) plus the most
-# recent messages, and everything between simply falls off. No model is
-# needed to see it happen: add nine log entries to a six-slot memory and
-# count the survivors.
+# `WorkingMemory` with a `max_size` of N is the simple memory from
+# tutorial 03: a list of `Message` objects, trimmed when it grows past
+# that size. The trim keeps slot 0 (by convention the system prompt)
+# plus the most recent messages, and everything between simply falls
+# off. No model is needed to see it happen: add nine log entries to a
+# six-slot memory and count the survivors.
 
 # %%
 ring = WorkingMemory(max_size=6)
@@ -143,32 +156,36 @@ print("\nEntries 2 through 4 are gone - no summary, no trace, no event.")
 # rest of this tutorial exists to prevent.
 
 # %% [markdown]
-# Step 3: load the model.
+# ### Step 3: load the model
 #
 # One chat model powers both halves of this tutorial: it drives the
-# agents and writes the history summaries in the next section.
+# agents and writes the history summaries in the next step.
 
 # %%
 print(f"Loading {MODEL_NAME} (first run downloads the weights)...")
 llm = HuggingFaceAdapter(MODEL_NAME, max_new_tokens=512)
 
 # %% [markdown]
-# Step 4: SummarizingMemory, compress the middle, pin what matters.
+# ### Step 4: `SummarizingMemory` - compress the middle, pin what matters
 #
-# SummarizingMemory holds the history until it exceeds
-# max_history_length, then uses the LLM to fold the middle of the
+# `SummarizingMemory` holds the history until it exceeds
+# `max_history_length`, then uses the LLM to fold the middle of the
 # conversation into a summary, keeping the first message and the most
-# recent ones verbatim. Two features make it trustworthy rather than just
-# lossy. The first is pinning: a Message with importance set to pinned is
-# excluded from summarization and reinserted verbatim, at full fidelity,
-# at its original position, which is the home for hard constraints. The
-# second is events: every compression emits a MemorySummarizedEvent on
-# the event bus carrying what was dropped, what was kept, and the summary
-# text, so your application observes compression and never has to infer
-# it.
+# recent ones verbatim. Two features make it trustworthy rather than
+# just lossy:
 #
-# We keep max_history_length deliberately tiny, at six messages, so you
-# can watch a compression happen inside one short shift. Production
+# - **Pinning.** A `Message` with `importance="pinned"` is excluded
+#   from summarization and reinserted verbatim, at full fidelity, at
+#   its original position. This is the rule to internalize: **when you
+#   flag a message as critical to the mission, you set it pinned**, and
+#   summarization can never drop it.
+# - **Events.** Every compression emits a `MemorySummarizedEvent` on
+#   the event bus carrying what was dropped, what was kept, and the
+#   summary text, so your application observes compression and never
+#   has to infer it.
+#
+# We keep `max_history_length` deliberately tiny, at six messages, so
+# you can watch a compression happen inside one short shift. Production
 # values are much larger; the mechanics are identical.
 
 # %%
@@ -202,9 +219,14 @@ duty_registry = ToolRegistry()
 duty_planner = SimpleReActPlanner(llm, duty_registry)
 duty_planner.prompt_builder.role_definition = RoleDefinition(
     "You are the duty officer's assistant at the Falcon Telescope. "
-    "Acknowledge routine log entries in one short sentence. Treat any "
-    "PRIORITY message as a standing constraint and enforce it in every "
-    "answer you give."
+    "Treat any PRIORITY message as a standing constraint and enforce "
+    "it in every answer you give."
+)
+# The role says who the assistant is; how answers should read lives in
+# a FormatInstruction (tutorial 04's split), so the Output Format
+# section of the rendered prompt has real content.
+duty_planner.prompt_builder.format_instructions.append(
+    FormatInstruction("Acknowledge routine log entries in one short sentence.")
 )
 
 duty_agent = SimpleAgent(
@@ -217,10 +239,12 @@ duty_agent = SimpleAgent(
 )
 
 # %% [markdown]
-# Now the shift. Turn two is the mission-critical fact, sent as a pinned
-# Message; arun accepts a full Message, so the caller decides at the
-# callsite what must survive. The surrounding turns are ordinary log
-# traffic, free to be summarized away.
+# Now the shift. Turn two is the mission-critical fact, and here the
+# pinning rule gets applied at a callsite: this fact is **critical to
+# the mission**, so it is sent as a pinned `Message`. `arun` accepts a
+# full `Message`, so the caller decides at the callsite what must
+# survive. The surrounding turns are ordinary log traffic, free to be
+# summarized away.
 
 
 # %%
@@ -234,6 +258,8 @@ async def run_the_shift():
                 "not schedule or approve any dome rotation until maintenance "
                 "clears the tag."
             ),
+            # This fact is CRITICAL - the dome cannot move - so pin it;
+            # summarization can never drop a pinned message.
             importance="pinned",
         ),
         "Log: spectrograph calibration complete, dark frames archived.",
@@ -253,11 +279,11 @@ asyncio.run(run_the_shift())
 # The history now sits at the limit, so the next turn pushes it over.
 # Before the agent plans its answer you should see the compaction
 # announcement fire, and then the answer itself, which hinges on a
-# constraint from four turns ago that just survived compression. (If your
-# model was chatty enough to trip the limit a turn early, the
-# announcement already printed above; the guarantee is the same.) This is
-# the money shot of short-term memory: mundane traffic became a summary,
-# and the red tag did not.
+# constraint from four turns ago that just survived compression. (If
+# your model was chatty enough to trip the limit a turn early, the
+# announcement already printed above; the guarantee is the same.) This
+# is the money shot of short-term memory: **mundane traffic became a
+# summary, and the red tag did not.**
 
 
 # %%
@@ -273,36 +299,52 @@ asyncio.run(ask_the_question_that_matters())
 # %% [markdown]
 # Look inside the memory to confirm what the event reported: a summary
 # message where the ordinary turns used to be, and the PRIORITY
-# constraint still present word for word.
+# constraint still present word for word. This is a hand-rolled variant
+# of `show_agent_mind` because we want one extra column here: each
+# message's `importance` flag.
+#
+# One detail matters: `SummarizingMemory` is an *async* memory, and
+# `aget_history` - the same call the agent loop makes - is its supported
+# read surface. That is the view that honors pinning, so it is the view
+# we inspect.
+
 
 # %%
-print(f"Memory holds {len(memory.history)} messages:")
-for i, m in enumerate(memory.history):
-    marker = "[pinned]" if m.importance == "pinned" else "        "
-    preview = m.content[:90].replace("\n", " ")
-    print(f"  {i:2d}. {marker} {m.role:>9}: {preview}")
+async def inspect_duty_memory() -> None:
+    # aget_history is the pinning-honoring read path on SummarizingMemory.
+    history = await memory.aget_history()
+    print(f"Memory holds {len(history)} messages:")
+    for i, m in enumerate(history):
+        marker = "[pinned]" if m.importance == "pinned" else "        "
+        preview = m.content[:90].replace("\n", " ")
+        print(f"  {i:2d}. {marker} {m.role:>9}: {preview}")
+
+
+asyncio.run(inspect_duty_memory())
 
 # %% [markdown]
-# Step 5: long-term memory, knowledge the conversation never contained.
+# ### Step 5: long-term memory - knowledge the conversation never contained
 #
 # The second half of the problem: the duty officer asks about the wind
-# limit for opening the dome. Nobody said it this shift. It lives in the
-# ops manual, and the model's training data is exactly the wrong place to
-# get it from (tutorial 01, limit 2: it will happily invent a plausible
-# number).
+# limit for opening the dome. Nobody said it this shift. It lives in
+# the ops manual, and the model's training data is exactly the wrong
+# place to get it from (tutorial 01, limit 2: it will happily invent a
+# plausible number).
 #
-# The fix is RAG, Retrieval-Augmented Generation, in four steps. First,
-# embed each document into a vector that captures its meaning, using
-# SentenceTransformerEmbedder, a small local model. Second, store the
-# vectors in a vector store; FaissVectorStore is used here, and it does
-# real similarity math and persists its index to disk. Third, retrieve
-# the most relevant passages for a query with SimpleRetriever. Fourth,
-# ground the agent by exposing retrieval as a tool, so the agent looks
-# facts up instead of hallucinating them.
+# The fix is RAG - Retrieval-Augmented Generation - in four moves:
+#
+# - **Embed** each document into a vector that captures its meaning,
+#   using `SentenceTransformerEmbedder`, a small local model.
+# - **Store** the vectors; `FaissVectorStore` is used here, and it does
+#   real similarity math and persists its index to disk.
+# - **Retrieve** the most relevant passages for a query with
+#   `SimpleRetriever`.
+# - **Ground** the agent by exposing retrieval as a tool, so it looks
+#   facts up instead of hallucinating them.
 #
 # First, the corpus. Four short ops-manual sections, ingested through
-# LongTermMemory, which wraps each string into a Document and has the
-# store embed and index it.
+# `LongTermMemory`, which wraps each string into a `Document` and has
+# the store embed and index it.
 
 # %%
 ops_manual = [
@@ -360,9 +402,9 @@ for rank, doc in enumerate(hits, start=1):
 
 # %% [markdown]
 # Now make retrieval something the agent can decide to do.
-# KnowledgeBaseQueryTool wraps the retriever as a standard read-only tool
-# (tutorial 04: typed schema, generated catalog entry) named
-# course_knowledge_query. To the agent it is just another tool; the
+# `KnowledgeBaseQueryTool` wraps the retriever as a standard read-only
+# tool (tutorial 04: typed schema, generated catalog entry) named
+# `course_knowledge_query`. To the agent it is just another tool; the
 # knowledge base behind it is invisible.
 
 # %%
@@ -373,8 +415,12 @@ librarian_planner = SimpleReActPlanner(llm, knowledge_registry)
 librarian_planner.prompt_builder.role_definition = RoleDefinition(
     "You are the Falcon Telescope duty assistant. For any question about "
     "procedures, limits, or policy you MUST look up the answer with the "
-    "course_knowledge_query tool and quote the specific figure you find. "
-    "Never answer procedure questions from your own knowledge."
+    "course_knowledge_query tool. Never answer procedure questions from "
+    "your own knowledge."
+)
+# Output style again lives in the FormatInstruction, not the role.
+librarian_planner.prompt_builder.format_instructions.append(
+    FormatInstruction("Quote the specific figure you find in your final answer.")
 )
 
 # One worked turn keeps a small local model's tool-call syntax exact
@@ -410,48 +456,50 @@ async def ask_the_manual():
     print(f"DUTY OFFICER: {question}")
     answer = await librarian.arun(question)
     print(f"\nASSISTANT: {answer}")
-    print("\nLoop transcript (the retrieval was a tool call the agent chose):")
-    for m in librarian.memory.history:
-        preview = m.content.replace("\n", " | ")[:150]
-        print(f"  [{m.role}] {preview}")
 
 
 asyncio.run(ask_the_manual())
 
 # %% [markdown]
-# The transcript shows the whole grounding loop: the agent's thought,
-# the course_knowledge_query call, the retrieved manual text arriving as
-# an observation, and a final answer that cites the 25-knot limit because
-# it read it, not because it guessed it.
+# The retrieval was a tool call the agent chose to make, and
+# `show_agent_mind` proves it: the agent's thought, the
+# `course_knowledge_query` call, the retrieved manual text arriving as
+# an observation, and a final answer that cites the 25-knot limit
+# because it read it, not because it guessed it.
+
+# %%
+show_agent_mind(librarian)
 
 # %% [markdown]
-# Step 6: debrief, what this means for your capstone.
+# ### Debrief: what this means for your capstone
 #
-# Two memories, two jobs, both behind swappable interfaces. Short-term
-# memory is conversation continuity: a ring buffer forgets blindly, while
-# SummarizingMemory compresses the ordinary middle, importance set to
-# pinned carries the non-negotiables through verbatim, and
-# MemorySummarizedEvent means your application sees every compression
-# instead of guessing, so pin your constraints and never let a safety
-# rule's survival depend on its age. Long-term memory is knowledge
-# grounding: embed your corpus, store the vectors, and expose retrieval
-# as a tool, and the agent then cites your documents instead of
-# hallucinating around them, and because the store persists, the
-# knowledge outlives every session. Both are seams, not choices: memory
-# implementations satisfy the same interface, and vector stores are
-# pluggable, with FAISS here and Chroma shipping too, so your capstone
-# can start exactly as small as this tutorial and swap parts as it grows,
-# without rewiring the agent.
+# Two memories, two jobs, both behind swappable interfaces:
 #
-# Capstone connection. 09 Falcon Telescope AI is this tutorial's seam
-# directly: an assistant answering questions grounded in a corpus of
-# telescope observations, instrument docs, and catalog data is the RAG
-# pipeline you just built, with a bigger corpus. 10 Space Situational ML
-# reasons over long streams of tracking data across a long-running
-# conversation, which is the SummarizingMemory plus pinning pattern,
-# where the orbit-critical alerts are the pinned messages and the routine
-# telemetry chatter is what gets compressed.
+# - **Short-term memory is conversation continuity.** A ring buffer
+#   forgets blindly. `SummarizingMemory` compresses the ordinary
+#   middle, `importance="pinned"` carries the non-negotiables through
+#   verbatim, and `MemorySummarizedEvent` means your application sees
+#   every compression instead of guessing. Pin your constraints: never
+#   let a safety rule's survival depend on its age.
+# - **Long-term memory is knowledge grounding.** Embed your corpus,
+#   store the vectors, and expose retrieval as a tool. The agent then
+#   cites your documents instead of hallucinating around them, and
+#   because the store persists, the knowledge outlives every session.
+# - **Both are seams, not choices.** Memory implementations satisfy the
+#   same interface, and vector stores are pluggable - FAISS here, and
+#   Chroma ships too - so your capstone can start exactly as small as
+#   this tutorial and swap parts as it grows, without rewiring the
+#   agent.
 #
-# Next: tutorial 06, 06_watch_it_think.py, makes the event bus you
-# glimpsed here the main character, with typed events, structured traces,
+# **Capstone connection.** The Falcon Telescope AI capstone is this
+# tutorial's seam directly: an assistant answering questions grounded
+# in a corpus of telescope observations, instrument docs, and catalog
+# data is the RAG pipeline you just built, with a bigger corpus. The
+# Space Situational ML capstone reasons over long streams of tracking
+# data in a long-running conversation, which is the `SummarizingMemory`
+# plus pinning pattern: the orbit-critical alerts are the pinned
+# messages, and the routine telemetry chatter is what gets compressed.
+#
+# **Next:** tutorial `06_watch_it_think` makes the event bus you
+# glimpsed here the main character: typed events, structured traces,
 # and streaming an agent's reasoning as it happens.

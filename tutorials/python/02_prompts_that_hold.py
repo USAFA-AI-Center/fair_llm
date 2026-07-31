@@ -1,54 +1,51 @@
 # tutorials/02_prompts_that_hold.py
 """Tutorial 02 - Prompts That Hold.
 
-Tutorial 01 showed that what you send the model decides what you get
-back. This tutorial turns that observation into engineering. You will
-compose system prompts from fairlib's typed prompt parts instead of
-pasting strings together, and then solve the problem every capstone
-hits in week one: getting output STRUCTURED enough for actual code to
-consume, validated against a schema, with automatic retry when the
-model gets it wrong.
-
-Requirements: a local HuggingFace model (torch plus transformers; a
-GPU is recommended). Set FAIR_LLM_DEMO_MODEL to override the default.
-
-Run as a script:              python tutorials/02_prompts_that_hold.py
-Or step through the notebook: tutorials/02_prompts_that_hold.ipynb
+Second rung of the fairlib tutorial series: composing system prompts
+from typed parts, and getting model output structured enough for real
+code to consume. Setup and how to run: tutorials/README.md.
 """
 
 # %% [markdown]
-# Tutorial 02 - Prompts That Hold.
+# ## Tutorial 02 - Prompts That Hold
 #
-# Your capstone needs the model to do a job, the same way, every time,
-# not chat. Job-shaped prompting has two halves. The first is composing
-# the instructions so that role, rules, and examples do not drift apart
-# as your project grows, which is what PromptBuilder and its typed parts
-# are for. The second is getting output a program can actually use:
-# prose is for humans, but your code needs fields, and a guarantee that
-# the fields are there, which is Pydantic-validated JSON wrapped in a
-# retry loop.
+# Your capstone needs the model to do a job, the same way, every time -
+# not chat. Job-shaped prompting has two halves:
 #
-# By the end you will have used PromptBuilder, RoleDefinition,
-# FormatInstruction, and Example to assemble a system prompt; derived a
-# JSON schema from a Pydantic model; stripped a markdown fence with
-# strip_markdown_fence; and run the validate-and-retry pattern that
-# closes the loop.
+# - **Composing the instructions** so that role, rules, and examples do
+#   not drift apart as your project grows. That is what `PromptBuilder`
+#   and its typed parts are for.
+# - **Getting output a program can use.** Prose is for humans; your code
+#   needs fields, and a guarantee that the fields are there. That is
+#   Pydantic-validated JSON wrapped in a retry loop.
+#
+# By the end you will have used `PromptBuilder`, `RoleDefinition`,
+# `FormatInstruction`, and `Example` to assemble a system prompt;
+# derived a JSON schema from a Pydantic model; and run the
+# validate-and-retry pattern that closes the loop - watching a live
+# model fail and get corrected along the way.
+#
+# *Requirements: a local HuggingFace model (torch plus transformers; a
+# GPU is recommended). Set `FAIR_LLM_DEMO_MODEL` to choose a different
+# model.*
+
+# %% [markdown]
+# ### Setup
+#
+# *This cell is plumbing, not part of the lesson: it locates the
+# tutorials folder and makes `import fairlib` work from a repo checkout.
+# **Just run it** and move on.*
 
 # %%
 import json
 import os
 import sys
 
-from pydantic import BaseModel, Field, ValidationError
-
 try:
-    # A script lives at tutorials/python/NN.py, so its parent's parent is
-    # the tutorials directory.
+    # Running as a script: tutorials/ is this file's parent's parent.
     TUTORIALS_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 except NameError:
-    # A notebook has no __file__; resolve tutorials/ from the working
-    # directory, whether that is the notebooks folder, tutorials/ itself,
-    # or the repo root.
+    # Running as a notebook: resolve tutorials/ from the working directory.
     _cwd = os.getcwd()
     if os.path.basename(_cwd) == "notebooks":
         TUTORIALS_DIR = os.path.dirname(_cwd)
@@ -56,32 +53,32 @@ except NameError:
         TUTORIALS_DIR = os.path.join(_cwd, "tutorials")
     else:
         TUTORIALS_DIR = _cwd
-# Add the repo root above tutorials/ so 'import fairlib' works from a
-# checkout. TUTORIALS_DIR also anchors the shared _scratch folder the
-# same way whether this runs as a script or a notebook.
 sys.path.insert(0, os.path.dirname(TUTORIALS_DIR))
 
 # %%
+from pydantic import BaseModel, Field, ValidationError
+
+# fairlib imports run simplest to most complex - the order you meet them.
 from fairlib import (
-    Example,
-    FormatInstruction,
-    HuggingFaceAdapter,
     Message,
-    PromptBuilder,
     RoleDefinition,
+    FormatInstruction,
+    Example,
+    PromptBuilder,
+    HuggingFaceAdapter,
 )
-from fairlib.modules.planning.parse_helpers import strip_markdown_fence
 
 MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "Qwen/Qwen2.5-7B-Instruct")
 
+# One model, loaded once - the same instance serves every call below.
 print(f"Loading {MODEL_NAME}...")
 llm = HuggingFaceAdapter(MODEL_NAME, max_new_tokens=384)
 
 # %% [markdown]
-# Step 1: the job, a briefing formatter.
+# ### Step 1: the job - a briefing formatter
 #
-# The scenario is that aircrew radio in messy, free-form status reports,
-# and Ops needs each one as a clean record: callsign, aircraft, souls on
+# The scenario: aircrew radio in messy, free-form status reports, and
+# Ops needs each one as a clean record - callsign, aircraft, souls on
 # board, fuel, and whether an emergency is declared. Here is tonight's
 # traffic.
 
@@ -95,12 +92,18 @@ RADIO_REPORT = (
 print(RADIO_REPORT)
 
 # %% [markdown]
-# Step 2: the first instinct, just ask.
+# ### Step 2: the first instinct - just ask
 #
-# Ask for a summary and the model does fine for a human reader. But look
-# at the output as a programmer: which characters are the callsign?
-# Where does the fuel number start? You cannot write reliable code
-# against free prose.
+# Ask for a summary and the model does fine - for a human reader.
+#
+# **Run the next cell two or three times.** The wording shifts, the
+# ordering shifts, even which details make the cut shifts. Now read the
+# output as a programmer: which characters are the callsign? Where does
+# the fuel number start? There is no slice, split, or regex you could
+# write tonight that still works tomorrow, because the text is different
+# on every run. It is programmatically impossible to reliably extract
+# fields from non-deterministic prose - and that impossibility is the
+# problem this tutorial exists to solve.
 
 # %%
 casual = llm.invoke(
@@ -109,15 +112,17 @@ casual = llm.invoke(
 print(casual.content)
 
 # %% [markdown]
-# Step 3: compose the prompt from typed parts.
+# ### Step 3: compose the prompt from typed parts
 #
 # fairlib treats a system prompt as a small document assembled from
-# typed items, each with one job. A RoleDefinition says who the model
-# is. A FormatInstruction states a rule its output must follow. An
-# Example is a worked demonstration, the few-shot learning the model
-# imitates.
+# typed items, each with one job:
 #
-# PromptBuilder renders them into labeled sections. Because the parts
+# - A `RoleDefinition` says who the model is.
+# - A `FormatInstruction` states a rule its output must follow.
+# - An `Example` is a worked demonstration - the few-shot learning the
+#   model imitates.
+#
+# `PromptBuilder` renders them into labeled sections. Because the parts
 # are objects, your code can inspect, swap, and reuse them, and in
 # tutorial 11 you will save and reload them as files. This same builder
 # is what fairlib's agents use internally, so everything you learn here
@@ -149,13 +154,17 @@ builder.examples.append(
 print(builder.build_system_prompt_string())
 
 # %% [markdown]
-# Step 4: define the record as a Pydantic model.
+# ### Step 4: define the record as a Pydantic model
 #
 # The schema is code, not prose. Pydantic gives us both halves of the
-# contract from one class: a JSON Schema to show the model, and a
-# validator to check what comes back. If you have not met Pydantic, it
-# is a library for defining data shapes as Python classes and validating
-# raw data against them, and fairlib uses it everywhere.
+# contract from one class:
+#
+# - a **JSON Schema** to show the model, and
+# - a **validator** to check what comes back.
+#
+# If you have not met Pydantic: it is a library for defining data
+# shapes as Python classes and validating raw data against them, and
+# fairlib uses it everywhere.
 
 # %%
 class FlightRecord(BaseModel):
@@ -169,77 +178,105 @@ class FlightRecord(BaseModel):
 print(json.dumps(FlightRecord.model_json_schema(), indent=2))
 
 # %% [markdown]
-# Step 5: extract, validate, retry.
+# ### Step 5: extract, validate, retry - in the open
 #
-# The loop below is the load-bearing pattern of this tutorial. It sends
-# the composed system prompt, the schema, and the report; strips a
-# markdown fence if the model wrapped its JSON in one, which models love
-# doing, using the exact helper fairlib's own planners use; validates
-# the result with the Pydantic model; and on failure tells the model
-# precisely what was wrong and tries again.
+# This loop is the load-bearing pattern of the tutorial. No helper
+# functions, no hidden plumbing: every string it sends is built right
+# here in the cell, so you can read exactly what the model sees. Each
+# attempt:
 #
-# The error message is the retry prompt. You are not hoping the model
-# behaves; you are checking, and correcting it with evidence.
+# - **Sends** the composed system prompt, the schema, and the report.
+# - **Validates** the reply against `FlightRecord` - code checks the
+#   contract, not eyeballs.
+# - **On failure, retries with evidence:** the bad reply stays in the
+#   conversation and the validation error becomes the next user message,
+#   so the model sees exactly what to fix.
+#
+# Watch the attempt printouts. Small local models regularly fail on the
+# first try - a markdown fence around the JSON, a string where a number
+# belongs, an invented field. That is not the tutorial misbehaving;
+# **models fail routinely, and code like this is how you engineer around
+# it.** The error message is the retry prompt: you are not hoping the
+# model behaves, you are checking, and correcting it with evidence.
 
 # %%
-def extract_record(report: str, max_attempts: int = 3) -> FlightRecord:
-    schema = json.dumps(FlightRecord.model_json_schema(), indent=2)
-    request = (
-        f"JSON schema for the record:\n{schema}\n\n"
-        f"Report: \"{report}\"\nRecord:"
-    )
-    messages = [
-        Message(role="system", content=builder.build_system_prompt_string()),
-        Message(role="user", content=request),
-    ]
-    for attempt in range(1, max_attempts + 1):
-        raw = llm.invoke(messages).content
-        candidate = strip_markdown_fence(raw.strip())
-        try:
-            record = FlightRecord.model_validate_json(candidate)
-            print(f"attempt {attempt}: valid")
-            return record
-        except ValidationError as exc:
-            print(f"attempt {attempt}: invalid - retrying with the error")
-            messages.append(Message(role="assistant", content=raw))
-            messages.append(
-                Message(
-                    role="user",
-                    content=(
-                        "That was not valid. Fix these problems and reply "
-                        f"with ONLY the corrected JSON object:\n{exc}"
-                    ),
-                )
+schema_text = json.dumps(FlightRecord.model_json_schema(), indent=2)
+system_text = builder.build_system_prompt_string()
+request_text = (
+    f"JSON schema for the record:\n{schema_text}\n\n"
+    f'Report: "{RADIO_REPORT}"\nRecord:'
+)
+
+messages = [
+    Message(role="system", content=system_text),
+    Message(role="user", content=request_text),
+]
+
+record = None
+for attempt in range(1, 4):
+    raw = llm.invoke(messages).content.strip()
+    print(f"--- attempt {attempt} raw reply " + "-" * 30)
+    print(raw)
+    try:
+        record = FlightRecord.model_validate_json(raw)
+        print(f"--> attempt {attempt}: VALID")
+        break
+    except ValidationError as exc:
+        print(f"--> attempt {attempt}: invalid - sending the error back\n")
+        # The failed reply and the validator's complaint join the
+        # conversation, so the next attempt sees its own mistake.
+        messages.append(Message(role="assistant", content=raw))
+        messages.append(
+            Message(
+                role="user",
+                content=(
+                    "That was not valid. Fix these problems and reply "
+                    f"with ONLY the corrected JSON object:\n{exc}"
+                ),
             )
-    raise ValueError(f"no valid record after {max_attempts} attempts")
+        )
 
-
-record = extract_record(RADIO_REPORT)
-print()
-print(record)
-print("souls * fuel_hours =", record.souls_on_board * record.fuel_hours,
-      " <- real typed fields, real code")
+if record is None:
+    raise ValueError("no valid record after 3 attempts - rerun the cell")
 
 # %% [markdown]
-# Debrief: what this means for your capstone.
+# ### Step 6: the reward - typed fields, real code
 #
-# Prompts are composed from typed parts, not concatenated strings. Role,
-# rules, and examples live in objects your code can manage. Structured
-# output is a contract: the schema is shown to the model, a validator
-# enforces it, and error-driven retry closes the loop. Note what the
-# model did with "four souls - correction, one soul": the composed rules
-# told it how to handle corrections. Keep extract_record in mind,
-# because this exact pattern, schema in the prompt, validation on the
-# reply, typed retry on failure, is how fairlib's agents call tools. In
-# tutorial 03 the framework starts running that loop for you.
+# `record` is not text anymore. It is a validated Python object whose
+# fields your program can trust: no parsing, no guessing, and arithmetic
+# on the values just works.
+
+# %%
+print(record)
+print(
+    "souls * fuel_hours =",
+    record.souls_on_board * record.fuel_hours,
+    " <- real typed fields, real code",
+)
+
+# %% [markdown]
+# ### Debrief: what this means for your capstone
 #
-# Capstone connection. The bio-regenerative life-support capstone's
+# - **Prompts are composed from typed parts,** not concatenated strings:
+#   role, rules, and examples live in objects your code can manage.
+# - **Structured output is a contract:** the schema is shown to the
+#   model, a validator enforces it, and error-driven retry closes the
+#   loop.
+# - Note what the model did with "four souls - correction, one soul":
+#   the composed rules told it how to handle corrections.
+#
+# Keep the shape of that loop in mind - schema in the prompt, validation
+# on the reply, evidence-driven retry on failure - because it is exactly
+# how fairlib's agents call tools. In tutorial 03 the framework starts
+# running that loop for you.
+#
+# **Capstone connection.** The bio-regenerative life-support capstone's
 # fairlib layer is exactly this: telemetry and mission text in,
 # validated structured analysis out. The space-situational-awareness
 # project turns tracking chatter into records the same way, and every
 # capstone that shows an LLM to a database, a dashboard, or another
 # program crosses this bridge.
 #
-# Next: tutorial 03, 03_your_first_agent.py, is where the model stops
-# just describing and starts doing - the ReAct loop, and the calculator
+# **Next:** tutorial `03_your_first_agent` is where the model stops just
+# describing and starts doing - the ReAct loop, and the calculator
 # redemption for tutorial 01's arithmetic disaster.

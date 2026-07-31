@@ -72,15 +72,15 @@ connection** telling you which capstone seams it just unlocked.
 | # | Tutorial | You learn | Capstone seams |
 |---|---|---|---|
 | 01 | Meet the Model | `Message`, adapters, the system role, statelessness, hallucination - the two limits the whole framework exists to fix | every project (the adapter seam) |
-| 02 | Prompts That Hold | `PromptBuilder`, `RoleDefinition`, `FormatInstruction`, `Example`; structured (JSON/Pydantic) output a program can consume | bio-regenerative (structured mission analysis), 10-space-situational |
-| 03 | Your First Agent | the ReAct loop: `SimpleAgent`, `SimpleReActPlanner`, `ToolRegistry`, `ToolExecutor`, `WorkingMemory`; Thought -> Action -> Observation | every project (the `_template` skeleton is exactly this wiring) |
-| 04 | Tools Are Power | your own `AbstractTool` with Pydantic I/O schemas, the typed registry, tool groups, the standard file tools, typed tool errors | 01-neural-shields, agent-based-sast, 07-ics, 08-offense |
-| 05 | Memory That Survives | pinning, summarization events, long-term memory, embeddings, vector stores (FAISS/Chroma), RAG | 09-falcon-telescope (RAG), 10-space-situational (memory pressure) |
-| 06 | Watch It Think | the event bus, typed events, structured trace export, token streaming + the final-answer stream filter | security-automation-detection (events), 02-avatar (streaming) |
-| 07 | When Models Misbehave | `arun(validator=...)`, degraded responses, retries, circuit breaker, hard timeouts, loop guards | 07-ics, 08-offense (resilience under fire) |
-| 08 | Many Hands | multi-action turns, batched dispatch, side-effect-aware scheduling, keyed observations | 01-neural-shields (side-effect dispatch) |
-| 09 | A Team of Agents | workers-as-tools: `WorkerAgentTool`, `build_worker_manager`, manager/specialist fan-out | multi-domain-ai-poc (orchestration) |
-| 10 | Trust Nothing | prompt injection (direct and indirect), `BasicSecurityManager`, lifecycle-hook screening, action verification | 03-enterprise-genai-security, and every project that executes anything |
+| 02 | Prompts That Hold | `PromptBuilder`, `RoleDefinition`, `FormatInstruction`, `Example`; structured (JSON/Pydantic) output a program can consume | bio-regenerative life support (structured mission analysis), space situational awareness |
+| 03 | Your First Agent | the ReAct loop: `SimpleAgent`, `SimpleReActPlanner`, `ToolRegistry`, `ToolExecutor`, `WorkingMemory`; Thought -> Action -> Observation | every project (your template's `build_agent()` is exactly this wiring) |
+| 04 | Tools Are Power | your own `AbstractTool` with Pydantic I/O schemas, the typed registry, tool groups, the standard file tools, typed tool errors | Neural Shields, agent-based SAST, ICS, offensive security |
+| 05 | Memory That Survives | pinning, summarization events, long-term memory, embeddings, vector stores (FAISS/Chroma), RAG | Falcon Telescope (RAG), space situational awareness (memory pressure) |
+| 06 | Watch It Think | the event bus, typed events, structured trace export, token streaming + the final-answer stream filter | security automation (events), Avatar language immersion (streaming) |
+| 07 | When Models Misbehave | `arun(validator=...)`, degraded responses, retries, circuit breaker, hard timeouts, loop guards | ICS, offensive security (resilience under fire) |
+| 08 | Many Hands | multi-action turns, batched dispatch, side-effect-aware scheduling, keyed observations | Neural Shields (side-effect dispatch) |
+| 09 | A Team of Agents | workers-as-tools: `WorkerAgentTool`, `build_worker_manager`, manager/specialist fan-out | multi-domain AI proof of concept (orchestration) |
+| 10 | Trust Nothing | prompt injection (direct and indirect), `BasicSecurityManager`, lifecycle-hook screening, action verification | enterprise GenAI security, and every project that executes anything |
 | 11 | Ship Your Capstone | central config, agent export/load, checkpoint/resume, provider swap, load balancing | every project (hand-off day) |
 
 Climb in order. Each rung assumes the ones below it and *only* the ones
@@ -106,10 +106,25 @@ python tutorials/_build_notebooks.py --check    # CI-style freshness check
 python tutorials/_build_notebooks.py 04 05      # only these tutorials
 ```
 
-The narrative in a `# %% [markdown]` block is plain prose, so a script
-reads cleanly on its own and the generated notebook renders the same
-text as a markdown cell. Every other line follows the repo's normal
-comment and docstring style.
+Conventions the scripts follow, so the two tracks stay teachable:
+
+- The narrative in a `# %% [markdown]` block may use light markdown -
+  `## Tutorial NN` and `### Step N` headings, bold, bullet lists,
+  backticked identifiers - because it renders as a notebook cell. Keep
+  it legible as raw comment text too; every other line follows the
+  repo's normal comment and docstring style.
+- The module docstring is the script track's short header only; the
+  builder does not emit it as a notebook cell, so the first markdown
+  block is the notebook's single opening. Do not duplicate the two.
+- How-to-run instructions live in this README only - never in a
+  tutorial's docstring or narrative.
+- fairlib imports are ordered pedagogically (simplest class first,
+  adapter and agent machinery last), not alphabetically, and everything
+  imports from the fairlib top level - if a tutorial needs a symbol
+  that is not exported there, promote it in `fairlib/__init__.py`
+  rather than deep-importing.
+- Tutorials never name the internal capstone-templates repository;
+  teams receive their template directly.
 
 House rules for a new rung, in addition to that style: it plays out a
 believable scenario, drives a real model (the `FAIR_LLM_DEMO_MODEL`

@@ -1,30 +1,14 @@
 # tutorials/08_many_hands.py
 """Tutorial 08 - Many Hands.
 
-Every agent you have built so far does exactly one thing per turn:
-think, call one tool, observe, repeat. Real missions need several
-lookups at once, and a hard guarantee that dangerous actions never
-race each other. This tutorial upgrades the planner so the model may
-emit several tool calls in a single turn, and shows how fairlib
-schedules that batch from each tool's declared side effect: read-only
-checks fan out in parallel, mutating actions run alone as barriers,
-and the whole scheduling decision is observable on the event bus.
-
-The scenario is a threat triage sweep. A defense agent inspects a
-suspicious host with three independent read-only telemetry checks,
-weighs the evidence, and, if the host looks compromised, quarantines
-it with a mutating action that must never overlap anything else.
-
-Requirements: a local HuggingFace model (torch plus transformers; a
-GPU is recommended). The first run downloads the weights. Set
-FAIR_LLM_DEMO_MODEL to override the default model.
-
-Run as a script:              python tutorials/08_many_hands.py
-Or step through the notebook: tutorials/08_many_hands.ipynb
+Eighth rung of the fairlib tutorial series: multi-action turns with
+side-effect-aware batch dispatch, where read-only checks fan out in
+parallel and mutating actions run alone as barriers. Setup and how to
+run: tutorials/README.md.
 """
 
 # %% [markdown]
-# Tutorial 08 - Many Hands.
+# ## Tutorial 08 - Many Hands
 #
 # Your agent from tutorials 03 and 04 is a careful, one-step-at-a-time
 # worker. Ask it to triage a suspicious host and it checks the process
@@ -36,20 +20,38 @@ Or step through the notebook: tutorials/08_many_hands.ipynb
 # or, worse, another mutation.
 #
 # fairlib resolves both needs with one mechanism, and this tutorial
-# walks it end to end.
+# walks it end to end. The scenario is a threat triage sweep: a defense
+# agent inspects a suspicious host with three independent read-only
+# telemetry checks, weighs the evidence, and, if the host looks
+# compromised, quarantines it with a mutating action that must never
+# overlap anything else.
 #
-# By the end you will know the MultiActionReActPlanner, which keeps the
-# same ReAct contract but lets the model emit several actions in one
-# turn; the SideEffect attribute every tool declares, and why it is a
-# scheduling contract rather than documentation; how the executor
-# schedules a batch, parallel where safe and serial where it matters,
-# with results always in call order; the ToolBatchScheduledEvent that
-# lets you watch the scheduling decision live; and max_actions_per_turn,
-# the safety ceiling on a single turn.
+# What you will learn:
+#
+# - The `MultiActionReActPlanner`, which keeps the same ReAct contract
+#   but lets the model emit several actions in one turn.
+# - The `SideEffect` attribute every tool declares, and why it is a
+#   **scheduling contract**, not documentation.
+# - How the executor schedules a batch - parallel where safe, serial
+#   where it matters - with results always in call order.
+# - The `ToolBatchScheduledEvent` that lets you watch the scheduling
+#   decision live.
+# - `max_actions_per_turn`, the safety ceiling on a single turn.
 #
 # This rung assumes the ladder below it: the ReAct loop in tutorial 03,
 # custom tools with typed schemas in tutorial 04, the event bus in
 # tutorial 06, and the typed failure taxonomy in tutorial 07.
+#
+# *Requirements: a local HuggingFace model (torch plus transformers; a
+# GPU is recommended). Set `FAIR_LLM_DEMO_MODEL` to choose a different
+# model.*
+
+# %% [markdown]
+# ### Setup
+#
+# *This cell is plumbing, not part of the lesson: it locates the
+# tutorials folder and makes `import fairlib` work from a repo checkout.
+# **Just run it** and move on.*
 
 # %%
 import asyncio
@@ -57,13 +59,10 @@ import os
 import sys
 
 try:
-    # A script lives at tutorials/python/NN.py, so its parent's parent is
-    # the tutorials directory.
+    # Running as a script: tutorials/ is this file's parent's parent.
     TUTORIALS_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 except NameError:
-    # A notebook has no __file__; resolve tutorials/ from the working
-    # directory, whether that is the notebooks folder, tutorials/ itself,
-    # or the repo root.
+    # Running as a notebook: resolve tutorials/ from the working directory.
     _cwd = os.getcwd()
     if os.path.basename(_cwd) == "notebooks":
         TUTORIALS_DIR = os.path.dirname(_cwd)
@@ -71,50 +70,63 @@ except NameError:
         TUTORIALS_DIR = os.path.join(_cwd, "tutorials")
     else:
         TUTORIALS_DIR = _cwd
-# Add the repo root above tutorials/ so 'import fairlib' works from a
-# checkout. TUTORIALS_DIR also anchors the shared _scratch folder the
-# same way whether this runs as a script or a notebook.
 sys.path.insert(0, os.path.dirname(TUTORIALS_DIR))
 
 # %%
 from pydantic import BaseModel, Field
 
+# fairlib imports run simplest to most complex - the order you meet them.
 from fairlib import (
+    FormatInstruction,
+    SideEffect,
+    ToolOutput,
+    TextResult,
+    AbstractTool,
+    ToolInvocationError,
+    ToolRegistry,
+    ToolExecutor,
+    WorkingMemory,
     AgentEventBus,
+    ToolBatchScheduledEvent,
+    ToolCallPostEvent,
     HuggingFaceAdapter,
     MultiActionReActPlanner,
     SimpleAgent,
-    ToolExecutor,
-    ToolRegistry,
-    WorkingMemory,
-)
-from fairlib.core.errors import ToolInvocationError
-from fairlib.core.events import ToolBatchScheduledEvent, ToolCallPostEvent
-from fairlib.core.interfaces.tools import (
-    AbstractTool,
-    SideEffect,
-    TextResult,
-    ToolOutput,
 )
 
 MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "Qwen/Qwen2.5-7B-Instruct")
 
 # %% [markdown]
-# Step 1: from one hand to many.
+# ### A window into the agent's head
 #
-# Tutorial 03's SimpleReActPlanner produces one Thought and one Action
-# per turn. MultiActionReActPlanner keeps the same contract - think,
-# act, observe - but changes the response format: the model emits a
-# single JSON object with a thought string and an actions array, each
-# element naming a tool_name and its tool_input. One element is an
-# ordinary single-call turn. Several elements are the model's own
-# judgment that the calls are independent and can run at the same time;
-# if one call's input depends on another's result, the format
-# instructions tell it to issue just that one and wait for the
-# Observation. Either way the agent loop receives a ToolCallBatch, where
-# a single-action turn is simply a batch of one, and dispatches it down
-# one path. To finish, the model emits a single final_answer action,
-# exactly as before.
+# The same helper from tutorial 03. New in this tutorial: a single
+# turn's memory can now carry several observations, and the helper is
+# how we will inspect that.
+
+# %%
+def show_agent_mind(agent: SimpleAgent, max_chars: int = 400) -> None:
+    """Print the agent's working memory: every message, in order."""
+    for msg in agent.memory.get_history():
+        text = msg.content if isinstance(msg.content, str) else str(msg.content)
+        print(f"--- {msg.role} " + "-" * (60 - len(msg.role)))
+        print(text[:max_chars])
+
+# %% [markdown]
+# ### Step 1: from one hand to many
+#
+# Tutorial 03's `SimpleReActPlanner` produces one Thought and one
+# Action per turn. `MultiActionReActPlanner` keeps the same contract -
+# think, act, observe - but changes the response format: the model
+# emits a single JSON object with a `thought` string and an `actions`
+# array, each element naming a `tool_name` and its `tool_input`. One
+# element is an ordinary single-call turn. Several elements are the
+# model's own judgment that the calls are independent and can run at
+# the same time; if one call's input depends on another's result, the
+# format instructions tell it to issue just that one and wait for the
+# Observation. Either way the agent loop receives a `ToolCallBatch`,
+# where a single-action turn is simply a batch of one, and dispatches
+# it down one path. To finish, the model emits a single `final_answer`
+# action, exactly as before.
 #
 # The planner drops into the same seat the single-action planner
 # occupied - same constructor shape, same agent wiring. Load the model
@@ -125,25 +137,29 @@ print(f"Loading {MODEL_NAME} (first run downloads the weights)...")
 llm = HuggingFaceAdapter(MODEL_NAME, max_new_tokens=512)
 
 # %% [markdown]
-# Step 2: the toolset declares its side effects.
+# ### Step 2: the toolset declares its side effects
 #
-# Every AbstractTool declares one side_effect class attribute, the most
-# restrictive that applies. SideEffect.READ_ONLY observes and changes
-# nothing; it is the only class safe to run in parallel.
-# SideEffect.MUTATING changes local state, such as files, databases, or
-# a host's network access. SideEffect.EXTERNAL reaches outward to a
-# remote or non-deterministic service.
+# Every `AbstractTool` declares one `side_effect` class attribute, the
+# most restrictive that applies:
 #
-# This is a scheduling contract, not documentation. The executor reads
-# the declarations to build each turn's schedule: contiguous READ_ONLY
-# calls form one parallel group, bounded by max_parallel_tools, which
-# defaults to 8 from central config, while every MUTATING or EXTERNAL
-# call runs alone, in order, as a sequential barrier - everything before
-# it has finished before it starts, and everything after it waits.
-# Results always come back in the original call order regardless of how
-# they were scheduled. A call to a tool the executor cannot classify, an
-# unregistered name or a missing declaration, is scheduled as MUTATING,
-# the conservative choice, so nothing unknown ever runs concurrently.
+# - `SideEffect.READ_ONLY` observes and changes nothing; it is the only
+#   class safe to run in parallel.
+# - `SideEffect.MUTATING` changes local state, such as files,
+#   databases, or a host's network access.
+# - `SideEffect.EXTERNAL` reaches outward to a remote or
+#   non-deterministic service.
+#
+# This is a **scheduling contract, not documentation**. The executor
+# reads the declarations to build each turn's schedule: contiguous
+# READ_ONLY calls form one parallel group, bounded by
+# `max_parallel_tools` (default 8 from central config), while every
+# MUTATING or EXTERNAL call runs alone, in order, as a sequential
+# barrier - everything before it has finished before it starts, and
+# everything after it waits. Results always come back in the original
+# call order regardless of how they were scheduled. A call the
+# executor cannot classify - an unregistered name or a missing
+# declaration - is scheduled as MUTATING, the conservative choice, so
+# nothing unknown ever runs concurrently.
 #
 # Our triage toolset is three READ_ONLY telemetry checks and one
 # MUTATING containment action. The telemetry tools answer from tiny
@@ -199,7 +215,7 @@ class TelemetryLookupTool(AbstractTool):
 
     input_schema = HostInput
     output_schema = TextResult
-    side_effect = SideEffect.READ_ONLY
+    side_effect = SideEffect.READ_ONLY  # safe to fan out in parallel
 
     def __init__(self, name: str, description: str, table: dict) -> None:
         self.name = name
@@ -243,7 +259,7 @@ class QuarantineHostTool(AbstractTool):
     )
     input_schema = QuarantineInput
     output_schema = TextResult
-    side_effect = SideEffect.MUTATING
+    side_effect = SideEffect.MUTATING  # must run alone, as a barrier
 
     async def acall(self, tool_input: QuarantineInput) -> ToolOutput:
         try:
@@ -263,20 +279,20 @@ class QuarantineHostTool(AbstractTool):
         )
 
 # %% [markdown]
-# Step 3: watch the scheduler work.
+# ### Step 3: watch the scheduler work
 #
 # The scheduling decision is not something you infer from timing - the
 # executor announces it. Before any call in a batch runs, a bus-wired
-# executor emits one ToolBatchScheduledEvent describing the groups it
-# built: each ScheduledGroup carries the side-effect class that formed
-# it, whether its members run in parallel, and the tool names in
+# executor emits one `ToolBatchScheduledEvent` describing the groups it
+# built: each `ScheduledGroup` carries the side-effect class that
+# formed it, whether its members run in parallel, and the tool names in
 # original call order. Per-call outcomes then ride the familiar
-# ToolCallPreEvent and ToolCallPostEvent pairs from tutorial 06.
+# `ToolCallPreEvent` and `ToolCallPostEvent` pairs from tutorial 06.
 #
 # Wire it all together: the registry, one shared bus, the executor, the
-# multi-action planner, and a plain SimpleAgent. Nothing about the agent
-# itself changes - the planner produces batches, the executor schedules
-# them, and the agent loop stays the loop you already know.
+# multi-action planner, and a plain `SimpleAgent`. Nothing about the
+# agent itself changes - the planner produces batches, the executor
+# schedules them, and the agent loop stays the loop you already know.
 
 # %%
 registry = ToolRegistry()
@@ -326,6 +342,16 @@ bus.subscribe(ToolCallPostEvent, on_done)
 
 executor = ToolExecutor(registry, events=bus)
 planner = MultiActionReActPlanner(llm, registry)
+# How final reports should read lives in a FormatInstruction (tutorial
+# 04's split), so the Output Format section has real content beyond the
+# mandatory JSON rules.
+planner.prompt_builder.format_instructions.append(
+    FormatInstruction(
+        "The final_answer action's tool_input is a short plain-language "
+        "triage report: what the evidence showed and what action, if any, "
+        "was taken."
+    )
+)
 agent = SimpleAgent(llm, planner, executor, WorkingMemory(), events=bus)
 
 # Start each run with a clean quarantine log.
@@ -336,17 +362,17 @@ if os.path.exists(QUARANTINE_LOG):
 # Now the live run. The canned telemetry makes bravo-7 obviously
 # compromised, so a reasonable model gathers the evidence and then
 # quarantines. Watch the schedule prints: the three telemetry checks
-# should land in one parallel read_only group, and quarantine_host, if
-# and when the model chooses it, runs in its own sequential mutating
+# should land in one parallel read_only group, and `quarantine_host`,
+# if and when the model chooses it, runs in its own sequential mutating
 # group, guaranteed to start only after every outstanding read has
-# finished. The model decides what to call; the framework decides how it
-# is safe to run.
+# finished. **The model decides what to call; the framework decides how
+# it is safe to run.**
 #
 # Outputs vary run to run. A smaller model may issue one call per turn,
 # and then every turn is a batch of one and every group is sequential.
 # That is not a failure, just a less decisive planner; re-run, or point
-# FAIR_LLM_DEMO_MODEL at a stronger instruct model, to see the parallel
-# batch.
+# `FAIR_LLM_DEMO_MODEL` at a stronger instruct model, to see the
+# parallel batch.
 
 # %%
 async def run_triage() -> None:
@@ -364,6 +390,15 @@ async def run_triage() -> None:
 asyncio.run(run_triage())
 
 # %% [markdown]
+# How does a many-handed turn land in memory? `show_agent_mind` shows
+# it: each check's result arrives as its own observation, in the
+# original call order, so the model reads the batch back exactly as if
+# it had made the calls one by one.
+
+# %%
+show_agent_mind(agent)
+
+# %% [markdown]
 # The mutating action, unlike the reads, left a mark on the world. This
 # is exactly why MUTATING actions get barrier treatment - they are the
 # calls you cannot take back:
@@ -378,59 +413,62 @@ else:
     print("  (no log file - the model chose not to quarantine; re-run the mission)")
 
 # %% [markdown]
-# Step 4: failures stay in formation.
+# ### Step 4: failures stay in formation
 #
 # What if one telemetry backend had blown up mid-batch? Nothing
 # explodes. A failed call never aborts its siblings and never raises
-# across the batch boundary: the executor captures the typed failure,
-# the same ToolInvocationError taxonomy tutorial 07 taught, into that
-# call's result, in its original position, marked succeeded=False. The
-# model then sees a failure observation for that one call alongside the
-# successful observations from the rest of the batch, in call order, and
-# adapts on its next turn: retry the check, route around it, or decide
-# with the evidence it has. Parallel dispatch never turns one bad tool
-# into a lost turn.
+# across the batch boundary: the executor captures the typed failure -
+# the same `ToolInvocationError` taxonomy tutorial 07 taught - into
+# that call's result, in its original position, marked
+# `succeeded=False`. The model then sees a failure observation for that
+# one call alongside the successful observations from the rest of the
+# batch, in call order, and adapts on its next turn: retry the check,
+# route around it, or decide with the evidence it has. Parallel
+# dispatch never turns one bad tool into a lost turn.
 
 # %% [markdown]
-# Step 5: the safety ceiling.
+# ### Step 5: the safety ceiling
 #
-# One model turn can now trigger many actions, so the framework caps it.
-# max_actions_per_turn is a constructor knob on both
-# MultiActionReActPlanner and SimpleAgent, defaulting to
-# tool_dispatch.max_actions_per_turn, which is 16 in central config. The
-# planner states the ceiling to the model, the parser enforces it, and
-# the agent enforces it again at the dispatch boundary - an oversized
-# turn is rejected and re-prompted, never silently dispatched.
+# One model turn can now trigger many actions, so the framework caps
+# it. `max_actions_per_turn` is a constructor knob on both
+# `MultiActionReActPlanner` and `SimpleAgent`, defaulting to
+# `tool_dispatch.max_actions_per_turn`, which is 16 in central config.
+# The planner states the ceiling to the model, the parser enforces it,
+# and the agent enforces it again at the dispatch boundary - an
+# oversized turn is rejected and re-prompted, never silently
+# dispatched.
 
 # %% [markdown]
-# Debrief: what this means for your capstone.
+# ### Debrief: what this means for your capstone
 #
-# Three properties held throughout: parallel where safe, serial where it
-# matters, observable always. Parallel where safe: independent READ_ONLY
-# calls in one turn ran concurrently, so three 0.2s telemetry queries
-# cost one turn about 0.2s of tool time rather than 0.6s, and one model
-# round trip rather than three. Serial where it matters: the quarantine
-# ran as a barrier, with no read in flight when it started and nothing
-# overlapping it, and you did not schedule that - the tool's one-line
-# side_effect declaration did. Observable always:
-# ToolBatchScheduledEvent announced the plan before it ran, and the pre
-# and post pairs reported every outcome.
+# Three properties held throughout:
 #
-# The deep point is that the scheduling is a framework guarantee derived
-# from tool self-declarations. Write your capstone's tools, declare each
-# one's side effect honestly, and your tool set gets the same guarantee
-# for free - no scheduler code in your project, ever.
+# - **Parallel where safe.** Independent READ_ONLY calls in one turn
+#   ran concurrently, so three 0.2s telemetry queries cost one turn
+#   about 0.2s of tool time rather than 0.6s, and one model round trip
+#   rather than three.
+# - **Serial where it matters.** The quarantine ran as a barrier, with
+#   no read in flight when it started and nothing overlapping it - and
+#   you did not schedule that; the tool's one-line `side_effect`
+#   declaration did.
+# - **Observable always.** `ToolBatchScheduledEvent` announced the plan
+#   before it ran, and the pre and post pairs reported every outcome.
 #
-# Capstone connection. For 01-neural-shields, this scenario is your
+# The deep point is that the scheduling is a framework guarantee
+# derived from tool self-declarations. Write your capstone's tools,
+# declare each one's side effect honestly, and your tool set gets the
+# same guarantee for free - no scheduler code in your project, ever.
+#
+# **Capstone connection.** For Neural Shields, this scenario is your
 # seam: inspect telemetry with read-only tools, act to contain with
 # mutating ones, and the dispatcher keeps containment from racing
-# collection. For Agent-based-SAST, a scan turn fans out many read-only
-# file inspections at once, and the standard file tools from tutorial 04
-# already declare READ_ONLY. For 08-next-gen-cyber-offense, an EXTERNAL
-# action such as firing at a live target must never launch twice in a
-# race; declare it EXTERNAL and every such call is a barrier by
-# construction.
+# collection. For the agent-based SAST capstone, a scan turn fans out
+# many read-only file inspections at once, and the standard file tools
+# from tutorial 04 already declare READ_ONLY. For the next-generation
+# cyber offense capstone, an EXTERNAL action such as firing at a live
+# target must never launch twice in a race; declare it EXTERNAL and
+# every such call is a barrier by construction.
 #
-# Next: tutorial 09, 09_a_team_of_agents.py, turns the batch loop you
+# **Next:** tutorial `09_a_team_of_agents` turns the batch loop you
 # just learned into a delegation engine - workers are just tools, and a
 # manager agent fans a mission out to a team of specialists.

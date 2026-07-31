@@ -1,54 +1,56 @@
 # tutorials/09_a_team_of_agents.py
 """Tutorial 09 - A Team of Agents.
 
-Everything so far has been one agent. Some missions decompose better:
-a few specialists, each with a narrow toolset and a focused persona,
-beat one generalist juggling twenty tools. fairlib's composition trick
-is that a worker agent is just a tool - wrap any agent in
-WorkerAgentTool and a manager agent delegates to it with the exact
-planner machinery, events, and scheduling you already know from
-tutorial 08. No new orchestration layer to learn, because there is
-none.
-
-The scenario is a multi-domain ops cell: a manager coordinates a
-records specialist (file search tools over an intel-memo archive) and
-a quantitative analyst (a calculator), splitting a mission neither
-specialist could finish alone and synthesizing their answers into one
-report.
-
-Requirements: a local HuggingFace model (torch plus transformers; a
-GPU is recommended). The first run downloads the weights. Set
-FAIR_LLM_DEMO_MODEL to override the default model.
-
-Run as a script:              python tutorials/09_a_team_of_agents.py
-Or step through the notebook: tutorials/09_a_team_of_agents.ipynb
+Ninth rung of the fairlib tutorial series: multi-agent orchestration by
+composition - specialist agents wrapped as typed worker tools, and a
+manager that delegates to them over the shared event bus. Setup and how
+to run: tutorials/README.md.
 """
 
 # %% [markdown]
-# Tutorial 09 - A Team of Agents.
+# ## Tutorial 09 - A Team of Agents
 #
 # Your mission has two halves that want different skills. Finding facts
 # in an archive rewards careful searching and verbatim reporting;
 # computing statistics rewards discipline about arithmetic. You could
 # hand one agent the file tools, the calculator, and a long prompt
-# explaining when to use which, or you could build two small specialists
-# that are each easy to trust, and a manager that splits the work
-# between them.
+# explaining when to use which - or you could build two small
+# specialists that are each easy to trust, and a manager that splits
+# the work between them.
 #
 # fairlib's answer to multi-agent orchestration is deliberately boring:
-# a worker agent is just a tool. That one idea is this whole tutorial.
+# **a worker agent is just a tool**. That one idea is this whole
+# tutorial. The scenario is a multi-domain ops cell: a manager
+# coordinates a records specialist (file search tools over an
+# intel-memo archive) and a quantitative analyst (a calculator),
+# splitting a mission neither specialist could finish alone and
+# synthesizing their answers into one report.
 #
-# By the end you will know when a team beats a generalist and when it
-# does not; that specialists are just tutorial-03 agents with a persona,
-# a RoleDefinition, and a narrow toolset; how WorkerAgentTool wraps any
-# agent as a typed tool with a subtask input contract; how
-# build_worker_manager wires a manager as a plain SimpleAgent over
-# worker tools in one call; and how to watch delegations live on the
-# shared event bus.
+# What you will learn:
+#
+# - When a team beats a generalist, and when it does not.
+# - That specialists are just tutorial-03 agents with a persona and a
+#   narrow toolset.
+# - How `WorkerAgentTool` wraps any agent as a typed tool with a
+#   subtask input contract.
+# - How `build_worker_manager` wires a manager as a plain `SimpleAgent`
+#   over worker tools in one call.
+# - How to watch delegations live on the shared event bus.
 #
 # This rung leans directly on tutorial 08: delegation rides the same
-# multi-action batch dispatch, so READ_ONLY workers fan out concurrently
-# and everything is observable.
+# multi-action batch dispatch, so `READ_ONLY` workers fan out
+# concurrently and everything is observable.
+#
+# *Requirements: a local HuggingFace model (torch plus transformers; a
+# GPU is recommended). Set `FAIR_LLM_DEMO_MODEL` to choose a different
+# model.*
+
+# %% [markdown]
+# ### Setup
+#
+# *This cell is plumbing, not part of the lesson: it locates the
+# tutorials folder and makes `import fairlib` work from a repo checkout.
+# **Just run it** and move on.*
 
 # %%
 import asyncio
@@ -56,13 +58,10 @@ import os
 import sys
 
 try:
-    # A script lives at tutorials/python/NN.py, so its parent's parent is
-    # the tutorials directory.
+    # Running as a script: tutorials/ is this file's parent's parent.
     TUTORIALS_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 except NameError:
-    # A notebook has no __file__; resolve tutorials/ from the working
-    # directory, whether that is the notebooks folder, tutorials/ itself,
-    # or the repo root.
+    # Running as a notebook: resolve tutorials/ from the working directory.
     _cwd = os.getcwd()
     if os.path.basename(_cwd) == "notebooks":
         TUTORIALS_DIR = os.path.dirname(_cwd)
@@ -70,73 +69,94 @@ except NameError:
         TUTORIALS_DIR = os.path.join(_cwd, "tutorials")
     else:
         TUTORIALS_DIR = _cwd
-# Add the repo root above tutorials/ so 'import fairlib' works from a
-# checkout. TUTORIALS_DIR also anchors the shared _scratch folder the
-# same way whether this runs as a script or a notebook.
 sys.path.insert(0, os.path.dirname(TUTORIALS_DIR))
 
 # %%
+# fairlib imports run simplest to most complex - the order you meet them.
 from fairlib import (
-    AgentEventBus,
-    Example,
-    GrepTool,
-    HuggingFaceAdapter,
-    ListDirTool,
-    PromptBuilder,
-    ReadFileTool,
     RoleDefinition,
-    SafeCalculatorTool,
+    FormatInstruction,
+    Example,
+    PromptBuilder,
+    AgentEventBus,
+    AgentStepEvent,
+    ToolCallPreEvent,
+    ToolCallPostEvent,
     SideEffect,
-    SimpleAgent,
-    SimpleReActPlanner,
-    ToolExecutor,
+    SafeCalculatorTool,
+    ReadFileTool,
+    ListDirTool,
+    GrepTool,
     ToolRegistry,
-    WorkerAgentTool,
+    ToolExecutor,
     WorkingMemory,
+    HuggingFaceAdapter,
+    SimpleReActPlanner,
+    SimpleAgent,
+    WorkerAgentTool,
     build_worker_manager,
 )
-from fairlib.core.events import AgentStepEvent, ToolCallPostEvent, ToolCallPreEvent
 
 MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "Qwen/Qwen2.5-7B-Instruct")
 
 # %% [markdown]
-# Step 1: why teams, and when not.
+# ### A window into the agent's head
+#
+# The same helper from tutorial 03. In a team it earns a new use: after
+# the mission runs, we will open the **manager's** memory and read the
+# delegation transcript from its point of view.
+
+# %%
+def show_agent_mind(agent: SimpleAgent, max_chars: int = 400) -> None:
+    """Print the agent's working memory: every message, in order."""
+    for msg in agent.memory.get_history():
+        text = msg.content if isinstance(msg.content, str) else str(msg.content)
+        print(f"--- {msg.role} " + "-" * (60 - len(msg.role)))
+        print(text[:max_chars])
+
+# %% [markdown]
+# ### Step 1: why teams, and when not
 #
 # A specialist works from a short, focused prompt: one role, a handful
-# of tools, no distractions. That narrowness is the reliability win. The
-# model choosing among 3 tools with a persona that matches them makes
-# fewer bad calls than the same model choosing among 20, and each worker
-# plans in its own clean context instead of one context carrying every
-# subproblem's clutter. The manager, in turn, only reasons about who
-# should do what - it never sees the file paths or the arithmetic.
+# of tools, no distractions. That narrowness is the reliability win:
+#
+# - A model choosing among 3 tools with a persona that matches them
+#   makes fewer bad calls than the same model choosing among 20.
+# - Each worker plans in its own clean context instead of one context
+#   carrying every subproblem's clutter.
+# - The manager only reasons about who should do what - it never sees
+#   the file paths or the arithmetic.
 #
 # Be honest about the cost, though: every delegation is a full agent
 # run, with its own model calls, its own steps, its own failure modes.
 # If one agent with three tools can do the mission, build that - a
 # single agent is simpler, cheaper, and easier to debug. Reach for a
 # team when subproblems genuinely want different toolsets, different
-# personas, or isolated contexts. Your capstone is a mission, not a
-# showcase.
+# personas, or isolated contexts. **Your capstone is a mission, not a
+# showcase.**
 #
 # One model load serves the whole cell - the manager and both workers
-# share the same underlying llm instance.
+# share the same underlying `llm` instance.
 
 # %%
 print(f"Loading {MODEL_NAME} (first run downloads the weights)...")
 llm = HuggingFaceAdapter(MODEL_NAME, max_new_tokens=512)
 
 # %% [markdown]
-# Step 2: build the specialists, which you already know how to do.
+# ### Step 2: build the specialists, which you already know how to do
 #
-# Each worker is literally the tutorial-03 pattern: a SimpleReActPlanner,
-# its own small ToolRegistry, a ToolExecutor, and a WorkingMemory,
-# wrapped in a SimpleAgent. Two additions make it a good team member.
-# The first is a persona: a PromptBuilder whose RoleDefinition states
-# the worker's role and standards, passed to its planner - tutorial 02's
-# machinery, pointed at a specialist. The second is stateless=True: a
-# worker clears its memory before every run, so each delegation is
-# planned fresh instead of against the accumulated history of earlier
-# delegations.
+# Each worker is literally the tutorial-03 pattern: a
+# `SimpleReActPlanner`, its own small `ToolRegistry`, a `ToolExecutor`,
+# and a `WorkingMemory`, wrapped in a `SimpleAgent`. Two additions make
+# it a good team member:
+#
+# - **A persona:** a `PromptBuilder` whose `RoleDefinition` states the
+#   worker's role and standards, paired with a `FormatInstruction` for
+#   how its answers must read - tutorial 02's machinery, pointed at a
+#   specialist.
+# - **`stateless=True`:** a worker clears its memory before every run,
+#   so each delegation is planned fresh instead of against the
+#   accumulated history of earlier delegations.
 #
 # First, the records specialist needs something to search. We write a
 # small intel-memo archive to a scratch corpus. The corpus is staged,
@@ -172,16 +192,21 @@ for filename, text in _MEMOS.items():
 print(f"Wrote {len(_MEMOS)} memos to {OPS_DIR}")
 
 # %%
-def build_specialist(role_text: str, tools: list, example: Example) -> SimpleAgent:
-    """The tutorial-03 wiring around the shared model, plus a persona
-    and one worked turn keeping the tool-call syntax exact."""
+def build_specialist(
+    role_text: str, format_text: str, tools: list, example: Example
+) -> SimpleAgent:
+    """The tutorial-03 wiring around the shared model, plus a persona,
+    an answer-format rule, and one worked turn keeping the tool-call
+    syntax exact."""
     registry = ToolRegistry()
     for tool in tools:
         registry.register_tool(tool)
     prompts = PromptBuilder()
     prompts.role_definition = RoleDefinition(role_text)
+    prompts.format_instructions.append(FormatInstruction(format_text))
     prompts.examples.append(example)
     planner = SimpleReActPlanner(llm, registry, prompts)
+    # stateless=True: the worker plans every delegation from a clean memory.
     return SimpleAgent(
         llm, planner, ToolExecutor(registry), WorkingMemory(), stateless=True
     )
@@ -194,9 +219,11 @@ records = build_specialist(
     "keyword. If a search returns no matches, never conclude the information "
     "is absent: the archive is small, so list the memos and read them "
     "directly before answering. Report facts exactly as recorded - never "
-    "estimate or invent numbers. Give your final answer as ONE single "
-    "line; when reporting several facts, separate them with semicolons "
-    "on that line.",
+    "estimate or invent numbers.",
+    # The one-line rule is load-bearing, not style: the action parser
+    # reads a single line, so a multi-line answer would get truncated.
+    "Give your final answer as ONE single line; when reporting several "
+    "facts, separate them with semicolons on that line.",
     [ReadFileTool(OPS_DIR), ListDirTool(OPS_DIR), GrepTool(OPS_DIR)],
     Example(
         "User: Which memos mention the checkpoint?\n"
@@ -215,10 +242,10 @@ records = build_specialist(
 
 analyst = build_specialist(
     "You are a careful quantitative analyst. Use the calculator for every "
-    "computation - never do arithmetic in your head - and state the numeric "
-    "results plainly in your final answer. If a request does not include "
-    "the actual numbers to compute on, do not invent any: answer that you "
-    "need the numbers.",
+    "computation - never do arithmetic in your head. If a request does not "
+    "include the actual numbers to compute on, do not invent any: answer "
+    "that you need the numbers.",
+    "State the numeric results plainly in your final answer.",
     [SafeCalculatorTool()],
     Example(
         "User: What is 12 * 31?\n"
@@ -231,31 +258,36 @@ analyst = build_specialist(
 )
 
 # %% [markdown]
-# Step 3: a worker is a tool.
+# ### Step 3: a worker is a tool
 #
-# Here is the composition trick. WorkerAgentTool adapts any agent into
-# an ordinary typed tool: its input schema is WorkerSubtaskInput, whose
-# one required field, subtask, carries the complete, self-contained task
-# for the worker; its output is the worker's final answer; and its
-# description is what the manager's model reads in the rendered tool
-# catalog to decide who gets which job.
+# Here is the composition trick. `WorkerAgentTool` adapts any agent
+# into an ordinary typed tool:
+#
+# - Its input schema is `WorkerSubtaskInput`, whose one required field,
+#   `subtask`, carries the complete, self-contained task for the
+#   worker.
+# - Its output is the worker's final answer.
+# - Its description is what the manager's model reads in the rendered
+#   tool catalog to decide who gets which job.
 #
 # That means the manager plans delegations exactly like tool calls -
-# same planner machinery, same typed validation, same events, same batch
-# scheduling. There is nothing new to learn, and that is the point:
-# fairlib has one dispatch path, and delegation rides it.
+# same planner machinery, same typed validation, same events, same
+# batch scheduling. There is nothing new to learn, and that is the
+# point: **fairlib has one dispatch path, and delegation rides it**.
 #
-# The side_effect declaration from tutorial 08 applies unchanged. The
-# conservative default for a worker is EXTERNAL, since it reaches
+# The `side_effect` declaration from tutorial 08 applies unchanged. The
+# conservative default for a worker is `EXTERNAL`, since it reaches
 # outward through its own model calls, which makes every delegation a
-# sequential barrier. Declaring a worker READ_ONLY is your assertion
+# sequential barrier. Declaring a worker `READ_ONLY` is your assertion
 # that it mutates nothing - both of ours only read files or compute -
 # and it is what lets independent delegations in one turn fan out
-# concurrently. Two guardrails come free: delegations to the same worker
-# instance serialize on a per-worker lock, since an agent's memory is
-# not reentrant, and a delegation chain that reaches the same worker
-# tool again, a manager wired as its own worker, fails with a typed
-# ToolInvocationError instead of recursing forever.
+# concurrently. Two guardrails come free:
+#
+# - Delegations to the same worker instance serialize on a per-worker
+#   lock, since an agent's memory is not reentrant.
+# - A delegation chain that reaches the same worker tool again (a
+#   manager wired as its own worker) fails with a typed
+#   `ToolInvocationError` instead of recursing forever.
 
 # %%
 worker_tools = [
@@ -267,6 +299,8 @@ worker_tools = [
             "question, to the records specialist, who can search and read "
             "the cell's intel memos."
         ),
+        # READ_ONLY is an assertion: this worker only reads files, so
+        # independent delegations to it may fan out concurrently.
         side_effect=SideEffect.READ_ONLY,
     ),
     WorkerAgentTool(
@@ -286,21 +320,22 @@ for tool in worker_tools:
     print(f"{tool.name}: side_effect={tool.side_effect.value}, input fields: {fields}")
 
 # %% [markdown]
-# Step 4: assemble the cell.
+# ### Step 4: assemble the cell
 #
-# build_worker_manager is pure wiring, and by now you can name every
-# part it wires: a MultiActionReActPlanner from tutorial 08 over a fresh
-# registry holding the worker tools, a ToolExecutor, a WorkingMemory,
-# and one shared event bus, returned as a plain SimpleAgent. The manager
-# is not a special orchestrator class; it is the same agent loop you
-# have run since tutorial 03, whose tools happen to contain agents. It
-# is itself a BaseAgent, so a bigger mission could wrap it in a
-# WorkerAgentTool - composition all the way up.
+# `build_worker_manager` is pure wiring, and by now you can name every
+# part it wires: a `MultiActionReActPlanner` from tutorial 08 over a
+# fresh registry holding the worker tools, a `ToolExecutor`, a
+# `WorkingMemory`, and one shared event bus, returned as a plain
+# `SimpleAgent`. The manager is not a special orchestrator class; it is
+# the same agent loop you have run since tutorial 03, whose tools
+# happen to contain agents. It is itself a `BaseAgent`, so a bigger
+# mission could wrap it in a `WorkerAgentTool` - composition all the
+# way up.
 #
 # Because delegations are tool calls, tutorial 06's events are our
-# window: ToolCallPreEvent fires as each delegation starts and
-# ToolCallPostEvent as it returns, on the shared bus, with AgentStepEvent
-# marking the manager's own turns.
+# window: `ToolCallPreEvent` fires as each delegation starts and
+# `ToolCallPostEvent` as it returns, on the shared bus, with
+# `AgentStepEvent` marking the manager's own turns.
 
 # %%
 bus = AgentEventBus()
@@ -340,7 +375,12 @@ manager_prompts.role_definition = RoleDefinition(
     "before you hold its inputs: when a subtask needs an earlier subtask's "
     "result, wait for that observation and write the actual values into the "
     "next delegation. Batch several delegations in one turn only when they "
-    "are fully independent. Synthesize the answers into one final report."
+    "are fully independent."
+)
+manager_prompts.format_instructions.append(
+    FormatInstruction(
+        "Synthesize the specialists' answers into one final report."
+    )
 )
 
 # The worked-example discipline from tutorials 03 and 04, applied to
@@ -369,27 +409,28 @@ manager = build_worker_manager(
 )
 
 # %% [markdown]
-# Step 5: the mission, live.
+# ### Step 5: the mission, live
 #
 # One mission forces both specialists: the nightly counts live in the
 # memo archive, which is the records specialist's job, and the average
 # and the flagging threshold are arithmetic, which is the analyst's.
-# Note this mission is staged - the analyst cannot compute until records
-# reports the counts - so expect the manager to delegate in sequence
-# across its turns. That is the dispatcher doing its job, not a
-# limitation: when a manager sees genuinely independent subtasks, it can
-# delegate several in one turn and the READ_ONLY declarations let them
-# run concurrently, exactly as tutorial 08's telemetry checks did.
+# Note this mission is staged - the analyst cannot compute until
+# records reports the counts - so expect the manager to delegate in
+# sequence across its turns. That is the dispatcher doing its job, not
+# a limitation: when a manager sees genuinely independent subtasks, it
+# can delegate several in one turn and the `READ_ONLY` declarations let
+# them run concurrently, exactly as tutorial 08's telemetry checks did.
 #
 # As ever with a live model, runs vary: a manager may phrase subtasks
-# oddly, retry a delegation, or take an extra turn. Watch the delegation
-# prints to see how it actually decomposed the mission.
+# oddly, retry a delegation, or take an extra turn. Watch the
+# delegation prints to see how it actually decomposed the mission.
 
 # %%
 async def run_mission() -> None:
     mission = (
         "From the intel memos, find how many vehicles crossed the checkpoint "
-        "on each night this week (Monday through Friday). Then have the "
+        "on each night, Monday through Friday, exactly as the memos label "
+        "the nights. Then have the "
         "analyst compute the nightly average of those counts. Finally, in "
         "your own report, state each night's count, the average, and call "
         "out any night whose count is more than twice the average."
@@ -402,31 +443,46 @@ async def run_mission() -> None:
 asyncio.run(run_mission())
 
 # %% [markdown]
-# Debrief: what this means for your capstone.
+# ### Step 6: read the manager's mind
 #
-# One mental model holds all the way up. Delegation is tool calling: a
-# worker is a typed tool with a subtask contract, and the manager is a
-# plain SimpleAgent, so every mechanism you learned for tools - schemas,
-# events, scheduling, typed failures - applies to teams unchanged,
-# because there is no second dispatch path to learn. READ_ONLY workers
-# fan out: independent delegations in one turn run concurrently, by the
-# same side-effect scheduling as any other batch. And the sharp edges
-# are handled: same-worker delegations serialize on a per-worker lock, a
-# delegation cycle raises a typed ToolInvocationError, and a failed
-# worker becomes a failure observation the manager can adapt to, never a
-# crashed mission.
+# The event stream showed the delegations as they happened; the
+# manager's memory shows the mission from its own seat. Look at what is
+# there - subtasks out, one-line specialist answers back in as
+# observations - and at what is not: no file paths, no grep patterns,
+# no raw arithmetic. The specialists kept their clutter to themselves.
+
+# %%
+show_agent_mind(manager)
+
+# %% [markdown]
+# ### Debrief: what this means for your capstone
 #
-# Capstone connection. For Multi-domain-AI-PoC, this is the natural home
-# for fairlib's multi-agent orchestration: one manager per
-# domain-spanning mission, one specialist per domain. For
-# 01-neural-shields, a detection specialist with telemetry tools plus a
+# One mental model holds all the way up:
+#
+# - **Delegation is tool calling.** A worker is a typed tool with a
+#   subtask contract, and the manager is a plain `SimpleAgent`, so
+#   every mechanism you learned for tools - schemas, events,
+#   scheduling, typed failures - applies to teams unchanged. There is
+#   no second dispatch path to learn.
+# - **`READ_ONLY` workers fan out.** Independent delegations in one
+#   turn run concurrently, by the same side-effect scheduling as any
+#   other batch.
+# - **The sharp edges are handled.** Same-worker delegations serialize
+#   on a per-worker lock, a delegation cycle raises a typed
+#   `ToolInvocationError`, and a failed worker becomes a failure
+#   observation the manager can adapt to, never a crashed mission.
+#
+# **Capstone connection.** For the multi-domain AI proof of concept,
+# this is the natural home for fairlib's multi-agent orchestration: one
+# manager per domain-spanning mission, one specialist per domain. For
+# Neural Shields, a detection specialist with telemetry tools plus a
 # response specialist with containment tools mirrors this tutorial's
 # split exactly. More broadly, any capstone where subproblems want
 # different toolsets is a worker boundary waiting to be drawn, and the
-# committee-of-agents demos in the demos directory show the same pattern
-# grading essays and code with a panel of judge workers.
+# committee-of-agents demos in the demos directory show the same
+# pattern grading essays and code with a panel of judge workers.
 #
-# Next: tutorial 10, 10_trust_nothing.py. Your agents now read files and
-# act on the world, which makes them targets. It covers prompt
+# **Next:** tutorial `10_trust_nothing` - your agents now read files
+# and act on the world, which makes them targets. It covers prompt
 # injection, security managers, and screening every action before it
 # runs.

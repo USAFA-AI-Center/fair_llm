@@ -1,46 +1,48 @@
 # tutorials/11_ship_your_capstone.py
 """Tutorial 11 - Ship Your Capstone.
 
-The final rung of the series. You can build a capable, observable,
-hardened agent; this tutorial makes it a deployable application. The
-scenario is hand-off day: your teammate must run your agent tomorrow
-on their machine, reproduce your setup exactly, and continue a session
-you started.
-
-You will learn where configuration lives and why it is centralized,
-how to export an agent's full configuration to JSON and load it back,
-how to checkpoint a conversation and rewind it, and how the same agent
-config runs unchanged across model providers. It closes with a debrief
-of the whole series: every rung, the fairlib surface it taught, and
-the capstone seam it unlocked.
-
-Requirements: a local HuggingFace model (torch plus transformers; a
-GPU is recommended). The first run downloads the weights. Set
-FAIR_LLM_DEMO_MODEL to override the default model.
-
-Run as a script:              python tutorials/11_ship_your_capstone.py
-Or step through the notebook: tutorials/11_ship_your_capstone.ipynb
+Eleventh and final rung of the fairlib tutorial series: centralized
+configuration, the agent as a JSON artifact, conversation checkpoints,
+and provider portability - hand-off day for your capstone. Setup and
+how to run: tutorials/README.md.
 """
 
 # %% [markdown]
-# Tutorial 11 - Ship Your Capstone.
+# ## Tutorial 11 - Ship Your Capstone
 #
 # Hand-off day. Your capstone demo is tomorrow, your teammate is
-# presenting, and they need to run your agent on their machine, with the
-# same persona, the same tools, and the same behavior, and pick up the
-# session where you left it. "It works in my notebook" is not a
-# deliverable. A capstone is an application: reproducible from artifacts,
-# configured from one source of truth, and not welded to any single model
-# provider.
+# presenting, and they need to run your agent on their machine - same
+# persona, same tools, same behavior - and pick up the session where
+# you left it. "It works in my notebook" is not a deliverable. A
+# capstone is an application: **reproducible from artifacts, configured
+# from one source of truth, and not welded to any single model
+# provider.**
 #
-# By the end you will know where central configuration lives, the chain
-# from settings.yml through Pydantic schemas to "from fairlib import
-# settings"; how save_agent_config and load_agent treat the agent as a
-# JSON artifact; what that config captures and what it honestly cannot,
-# namely callables; how save_state and load_state checkpoint and rewind a
-# conversation; and how provider portability lets one agent config run
-# behind any adapter. It closes with the series debrief: all eleven
-# rungs, mapped to your capstone.
+# What you will learn:
+#
+# - Where central configuration lives: the chain from `settings.yml`
+#   through Pydantic schemas to `from fairlib import settings`.
+# - How `save_agent_config` and `load_agent` treat the agent as a JSON
+#   artifact - what that config captures, and what it honestly cannot
+#   (callables).
+# - How `save_state` and `load_state` checkpoint and rewind a
+#   conversation.
+# - How provider portability lets one agent config run behind any
+#   adapter.
+#
+# It closes with the series debrief: all eleven rungs, mapped to your
+# capstone.
+#
+# *Requirements: a local HuggingFace model (torch plus transformers; a
+# GPU is recommended). Set `FAIR_LLM_DEMO_MODEL` to choose a different
+# model.*
+
+# %% [markdown]
+# ### Setup
+#
+# *This cell is plumbing, not part of the lesson: it locates the
+# tutorials folder and makes `import fairlib` work from a repo checkout.
+# **Just run it** and move on.*
 
 # %%
 import asyncio
@@ -50,13 +52,10 @@ import sys
 from pathlib import Path
 
 try:
-    # A script lives at tutorials/python/NN.py, so its parent's parent is
-    # the tutorials directory.
+    # Running as a script: tutorials/ is this file's parent's parent.
     TUTORIALS_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 except NameError:
-    # A notebook has no __file__; resolve tutorials/ from the working
-    # directory, whether that is the notebooks folder, tutorials/ itself,
-    # or the repo root.
+    # Running as a notebook: resolve tutorials/ from the working directory.
     _cwd = os.getcwd()
     if os.path.basename(_cwd) == "notebooks":
         TUTORIALS_DIR = os.path.dirname(_cwd)
@@ -64,46 +63,64 @@ except NameError:
         TUTORIALS_DIR = os.path.join(_cwd, "tutorials")
     else:
         TUTORIALS_DIR = _cwd
-# Add the repo root above tutorials/ so 'import fairlib' works from a
-# checkout. TUTORIALS_DIR also anchors the shared _scratch folder the
-# same way whether this runs as a script or a notebook.
 sys.path.insert(0, os.path.dirname(TUTORIALS_DIR))
 
 # %%
+# fairlib imports run simplest to most complex - the order you meet them.
 from fairlib import (
-    Example,
-    HuggingFaceAdapter,
     RoleDefinition,
-    SafeCalculatorTool,
-    SimpleAgent,
-    SimpleReActPlanner,
-    ToolExecutor,
-    ToolRegistry,
-    WorkingMemory,
+    FormatInstruction,
+    Example,
     settings,
+    SafeCalculatorTool,
+    ToolRegistry,
+    ToolExecutor,
+    WorkingMemory,
+    HuggingFaceAdapter,
+    SimpleReActPlanner,
+    SimpleAgent,
+    save_agent_config,
+    load_agent,
 )
-from fairlib.modules.agent.factory import load_agent, save_agent_config
 
 MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "Qwen/Qwen2.5-7B-Instruct")
 
 # %% [markdown]
-# Step 1: one source of truth for configuration.
+# ### A window into the agent's head
 #
-# Every policy knob you met in this series, how many tools may run in
-# parallel from tutorial 08, whether model calls stream from tutorial 06,
-# whether the circuit breaker is armed from tutorial 07, lives in one
-# chain. fairlib/config/settings.yml is parsed through Pydantic schemas
-# into a single validated AppSettings object, importable anywhere as
-# "from fairlib import settings".
+# The same helper from tutorial 03. Here it is the proof instrument for
+# step 5: after a checkpoint rewind we will open the memory and see
+# which turns survived.
+
+# %%
+def show_agent_mind(agent: SimpleAgent, max_chars: int = 400) -> None:
+    """Print the agent's working memory: every message, in order."""
+    for msg in agent.memory.get_history():
+        text = msg.content if isinstance(msg.content, str) else str(msg.content)
+        print(f"--- {msg.role} " + "-" * (60 - len(msg.role)))
+        print(text[:max_chars])
+
+# %% [markdown]
+# ### Step 1: one source of truth for configuration
 #
-# The discipline this buys you is that policy lives in config, not
-# scattered through code. When your teammate needs to know how your agent
-# is tuned, they read one file; when they need to change a limit, they
-# edit one file and every component sees the same value. A magic number
-# buried in your agent-construction code is invisible at hand-off; a
-# schema-validated setting is documentation that cannot drift. Typos and
-# out-of-range values fail at load time with a named field, not at
-# 2 a.m. mid-demo.
+# Every policy knob you met in this series lives in one chain:
+#
+# - how many tools may run in parallel, from tutorial 08,
+# - whether model calls stream, from tutorial 06,
+# - whether the circuit breaker is armed, from tutorial 07.
+#
+# `fairlib/config/settings.yml` is parsed through Pydantic schemas into
+# a single validated `AppSettings` object, importable anywhere as
+# `from fairlib import settings`.
+#
+# The discipline this buys you is that **policy lives in config, not
+# scattered through code**. When your teammate needs to know how your
+# agent is tuned, they read one file; when they need to change a limit,
+# they edit one file and every component sees the same value. A magic
+# number buried in your agent-construction code is invisible at
+# hand-off; a schema-validated setting is documentation that cannot
+# drift. Typos and out-of-range values fail at load time with a named
+# field, not at 2 a.m. mid-demo.
 
 # %%
 print("tool_dispatch.max_parallel_tools:", settings.tool_dispatch.max_parallel_tools)
@@ -112,11 +129,12 @@ print("streaming.enabled:", settings.streaming.enabled)
 print("breaker.enabled:", settings.breaker.enabled)
 
 # %% [markdown]
-# Step 2: build the agent worth handing off.
+# ### Step 2: build the agent worth handing off
 #
 # A compact agent in the shape your capstone will use: one tool, a
-# persona set through RoleDefinition, the standard planner wiring. One
-# model load, as always in this series.
+# persona set through `RoleDefinition`, an answer-format rule set
+# through `FormatInstruction`, the standard planner wiring. One model
+# load, as always in this series.
 
 # %%
 print(f"Loading {MODEL_NAME} (first run downloads the weights)...")
@@ -130,8 +148,10 @@ planner.prompt_builder.role_definition = RoleDefinition(
     "You are Falcon Ops, a terse mission-support calculator for an "
     "airfield operations team. Use the safe_calculator tool for every "
     "computation - never compute mentally. Pass only a pure arithmetic "
-    "expression in the expression field, for example '12 * 7'. Answer "
-    "with the result in one short sentence."
+    "expression in the expression field, for example '12 * 7'."
+)
+planner.prompt_builder.format_instructions.append(
+    FormatInstruction("Answer with the result in one short sentence.")
 )
 
 # One worked turn keeps a small local model's tool-call syntax exact
@@ -157,16 +177,16 @@ agent = SimpleAgent(
 )
 
 # %% [markdown]
-# Step 3: export the agent to JSON.
+# ### Step 3: export the agent to JSON
 #
-# save_agent_config extracts the agent's full declarative configuration,
-# the prompts, tool names, planner type, model info, and step limit, and
-# writes it to a JSON file. That file IS the hand-off artifact:
-# version-control it, diff it in review, email it to your teammate. It is
-# the same schema fair_prompt_optimizer reads and writes, so an optimized
-# prompt config flows back in through the same door. For prompts alone,
-# fairlib.core.prompts offers the narrower save_builder and load_builder
-# pair.
+# `save_agent_config` extracts the agent's full declarative
+# configuration - the prompts, tool names, planner type, model info,
+# and step limit - and writes it to a JSON file. That file IS the
+# hand-off artifact: version-control it, diff it in review, email it to
+# your teammate. It is the same schema fair_prompt_optimizer reads and
+# writes, so an optimized prompt config flows back in through the same
+# door. For prompts alone, the prompt store offers the narrower
+# `save_builder` and `load_builder` pair.
 
 # %%
 HANDOFF = Path(TUTORIALS_DIR) / "_scratch" / "11_handoff"
@@ -178,32 +198,40 @@ print(f"saved {CONFIG_PATH}\n")
 print(json.dumps(config, indent=2))
 
 # %% [markdown]
-# Read the JSON like a manifest. Captured: every prompt field, so the
-# persona travels, the tool list by class name, the planner type, the
-# model's name and generation knobs, and max_steps. Three things are not
-# captured, and this is honest by design. The model itself is not: the
-# config records what model was used, but the loader takes a live adapter
-# as an argument, because weights are not config. Callables are not:
-# lifecycle hooks, action verifiers, and validators from tutorials 07 and
-# 10 are Python functions, and JSON cannot carry them, so after loading
-# you re-wire them in code with SimpleAgent(..., lifecycle_hooks=...) or
-# per-call on arun; your hand-off is therefore a config file plus a small
-# build script, which is exactly what your capstone repo's entry point
-# should be. Conversation state is not: memory is runtime state, not
-# configuration, and checkpoints handle it, two sections down.
+# Read the JSON like a manifest. Captured:
+#
+# - every prompt field, so the persona travels,
+# - the tool list, by class name,
+# - the planner type,
+# - the model's name and generation knobs,
+# - and `max_steps`.
+#
+# Three things are NOT captured, and this is honest by design:
+#
+# - **The model itself.** The config records what model was used, but
+#   the loader takes a live adapter as an argument, because weights are
+#   not config.
+# - **Callables.** Lifecycle hooks, action verifiers, and validators
+#   from tutorials 07 and 10 are Python functions, and JSON cannot
+#   carry them. After loading, you re-wire them in code with
+#   `SimpleAgent(..., lifecycle_hooks=...)` or per-call on `arun`. Your
+#   hand-off is therefore a config file plus a small build script,
+#   which is exactly what your capstone repo's entry point should be.
+# - **Conversation state.** Memory is runtime state, not
+#   configuration; checkpoints handle it, two sections down.
 
 # %% [markdown]
-# Step 4: load it back, your teammate's first run.
+# ### Step 4: load it back, your teammate's first run
 #
-# load_agent(path, llm) rebuilds the whole stack from the file: the
+# `load_agent(path, llm)` rebuilds the whole stack from the file: the
 # registry from the tool names, a planner of the recorded type, the
-# prompts applied to a fresh builder, and a fresh WorkingMemory. We pass
-# the same llm instance we already loaded, so there is no second model
-# load, which is also exactly the swap seam your teammate uses to run
-# your config on their hardware.
+# prompts applied to a fresh builder, and a fresh `WorkingMemory`. We
+# pass the same `llm` instance we already loaded, so there is no second
+# model load - which is also exactly the swap seam your teammate uses
+# to run your config on their hardware.
 #
-# The live run proves the reloaded agent kept both its capability and its
-# persona.
+# The live run proves the reloaded agent kept both its capability and
+# its persona.
 
 # %%
 handoff_agent = load_agent(str(CONFIG_PATH), llm)
@@ -216,18 +244,20 @@ async def first_run() -> None:
 asyncio.run(first_run())
 
 # %% [markdown]
-# Step 5: checkpoint and resume.
+# ### Step 5: checkpoint and resume
 #
-# Hand-off is not only wiring, it is state. agent.save_state(path) writes
-# an AgentCheckpoint: a lightweight bookmark holding the current history
-# position, not message copies, with optional metadata.
-# agent.load_state(path) rewinds memory back to that bookmark by
+# Hand-off is not only wiring, it is state. `agent.save_state(path)`
+# writes an `AgentCheckpoint`: a lightweight bookmark holding the
+# current history position, not message copies, with optional metadata.
+# `agent.load_state(path)` rewinds memory back to that bookmark by
 # truncating everything after it.
 #
-# The proof sequence is three short turns. First, ask a question, then
-# checkpoint. Second, ask a second question, so history grows past the
-# bookmark. Third, rewind, then ask the agent what came first; if the
-# rewind worked, the second exchange is gone from its memory.
+# The proof sequence is three short turns:
+#
+# 1. Ask a question, then checkpoint.
+# 2. Ask a second question, so history grows past the bookmark.
+# 3. Rewind, then ask the agent what came first; if the rewind worked,
+#    the second exchange is gone from its memory.
 
 # %%
 CHECKPOINT_PATH = HANDOFF / "day1_checkpoint.json"
@@ -258,31 +288,39 @@ asyncio.run(checkpoint_demo())
 # The turn-3 answer should point at the 19 * 23 exchange. The 1000 / 8
 # turn happened, but the rewind truncated it out of memory, so from the
 # agent's point of view it never did. A small model may phrase this
-# loosely; the history lengths printed either side of load_state are the
-# ground truth. Because a checkpoint is a tiny JSON bookmark, you can drop
-# one before every risky operation, the same pattern as a database
-# savepoint. Full crash recovery with message copies is a separate
-# concern with its own session store; the bookmark is for cheap, frequent
-# rewind points inside a live process.
+# loosely; the history lengths printed either side of `load_state` are
+# the ground truth - and the memory itself is the proof. Open it: the
+# first exchange and turn 3 are there, and the 1000 / 8 exchange is
+# nowhere.
+
+# %%
+show_agent_mind(handoff_agent)
 
 # %% [markdown]
-# Step 6: provider portability.
+# Because a checkpoint is a tiny JSON bookmark, you can drop one before
+# every risky operation - the same pattern as a database savepoint.
+# Full crash recovery with message copies is a separate concern with
+# its own session store; the bookmark is for cheap, frequent rewind
+# points inside a live process.
+
+# %% [markdown]
+# ### Step 6: provider portability
 #
-# Everything above ran on a local HuggingFace model, because that is free
-# and private. Nothing above depends on it. The adapter seam from
+# Everything above ran on a local HuggingFace model, because that is
+# free and private. Nothing above depends on it. The adapter seam from
 # tutorial 01 means the hand-off config runs behind any provider; your
 # teammate swaps one line, as the next cell shows.
 #
 # Cross-provider parity is a framework design bar, not an accident: the
-# same agent is expected to behave equivalently across providers, so your
-# capstone can develop locally and demo on hosted hardware. The
-# FAIR_LLM_DEMO_MODEL override you have used all series is this principle
-# in miniature; every tutorial stayed hardware-flexible by never naming a
-# model in code.
+# same agent is expected to behave equivalently across providers, so
+# your capstone can develop locally and demo on hosted hardware. The
+# `FAIR_LLM_DEMO_MODEL` override you have used all series is this
+# principle in miniature; every tutorial stayed hardware-flexible by
+# never naming a model in code.
 
 # %%
 # Each line below is a drop-in replacement for the HuggingFaceAdapter
-# load in section 2 - the rest of this tutorial would run unchanged.
+# load in step 2 - the rest of this tutorial would run unchanged.
 # They are commented out because they need a server or an API key.
 #
 # llm = OllamaAdapter(model_name="llama3", host="http://localhost:11434")
@@ -294,61 +332,64 @@ asyncio.run(checkpoint_demo())
 print("Provider swap is one line; the agent config does not change.")
 
 # %% [markdown]
-# Step 7: debrief, hand-off day, and the whole ladder.
+# ### Debrief: what this means for your capstone
 #
 # What shipping meant in this tutorial: policy in one config file, the
 # agent as a version-controlled JSON artifact plus a small build script
-# that re-wires the callables, conversation state bookmarked to disk, and
-# the model provider reduced to an argument. That is the difference
-# between a notebook that worked once and an application a teammate runs
-# tomorrow.
+# that re-wires the callables, conversation state bookmarked to disk,
+# and the model provider reduced to an argument. That is the difference
+# between a notebook that worked once and an application a teammate
+# runs tomorrow.
 #
-# The series debrief. Eleven rungs, and for each one the fairlib surface
-# it taught and the capstone seam it unlocked:
+# The series debrief. Eleven rungs, and for each one the fairlib
+# surface it taught and the capstone seam it unlocked:
 #
-# - Tutorial 01, Meet the Model, taught Message, adapters, statelessness,
-#   and hallucination; its seam is the adapter, which every project uses.
-# - Tutorial 02, Prompts That Hold, taught PromptBuilder, RoleDefinition,
-#   and structured output; its seam serves bio-regenerative and
-#   10-space-situational.
-# - Tutorial 03, Your First Agent, taught SimpleAgent, SimpleReActPlanner,
-#   and the ReAct loop; its seam is the _template skeleton every project
-#   starts from.
-# - Tutorial 04, Tools Are Power, taught AbstractTool, the typed registry,
-#   tool groups, and file tools; its seam serves 01-neural-shields,
-#   agent-based-sast, 07-ics, and 08-offense.
-# - Tutorial 05, Memory That Survives, taught pinning, summarization,
-#   vector stores, and RAG; its seam serves 09-falcon-telescope and
-#   10-space-situational.
-# - Tutorial 06, Watch It Think, taught the event bus, typed events,
-#   traces, and streaming; its seam serves security-automation-detection
-#   and 02-avatar.
-# - Tutorial 07, When Models Misbehave, taught validators, retries, the
-#   circuit breaker, and timeouts; its seam serves 07-ics and 08-offense.
-# - Tutorial 08, Many Hands, taught multi-action turns and
-#   side-effect-aware dispatch; its seam serves 01-neural-shields.
-# - Tutorial 09, A Team of Agents, taught workers-as-tools and manager
-#   fan-out; its seam serves multi-domain-ai-poc.
-# - Tutorial 10, Trust Nothing, taught the security manager, lifecycle
-#   hooks, and action verification; its seam serves
-#   03-enterprise-genai-security, and everything that executes.
-# - Tutorial 11, Ship Your Capstone, taught config, export and load,
-#   checkpoints, and the provider swap; its seam is hand-off day, which
-#   every project reaches.
+# - **01, Meet the Model:** `Message`, adapters, statelessness, and
+#   hallucination. Its seam is the adapter, which every project uses.
+# - **02, Prompts That Hold:** `PromptBuilder`, `RoleDefinition`, and
+#   structured output. Its seam serves the bio-regenerative life
+#   support and space situational awareness capstones.
+# - **03, Your First Agent:** `SimpleAgent`, `SimpleReActPlanner`, and
+#   the ReAct loop. Its seam is the starting skeleton in the capstone
+#   template every project builds from.
+# - **04, Tools Are Power:** `AbstractTool`, the typed registry, tool
+#   groups, and file tools. Its seam serves Neural Shields, the
+#   agent-based SAST capstone, the ICS capstone, and the
+#   offensive-security capstone.
+# - **05, Memory That Survives:** pinning, summarization, vector
+#   stores, and RAG. Its seam serves Falcon Telescope AI and space
+#   situational awareness.
+# - **06, Watch It Think:** the event bus, typed events, traces, and
+#   streaming. Its seam serves the security-automation capstone and the
+#   avatar language tutor.
+# - **07, When Models Misbehave:** validators, retries, the circuit
+#   breaker, and timeouts. Its seam serves the ICS and
+#   offensive-security capstones.
+# - **08, Many Hands:** multi-action turns and side-effect-aware
+#   dispatch. Its seam serves Neural Shields.
+# - **09, A Team of Agents:** workers-as-tools and manager fan-out. Its
+#   seam serves the multi-domain AI proof of concept.
+# - **10, Trust Nothing:** the security manager, lifecycle hooks, and
+#   action verification. Its seam serves the enterprise GenAI security
+#   capstone, and everything that executes.
+# - **11, Ship Your Capstone:** config, export and load, checkpoints,
+#   and the provider swap. Its seam is hand-off day, which every
+#   project reaches.
 #
-# On the capstone connection: for every project, this rung IS hand-off
-# day. The _example-new-provider template shows how to bring an adapter
-# fairlib does not ship, and the capstone-templates house rule applies to
-# everything you saw here: extend from the outside, never edit fairlib.
-# Your repo holds your tools, your hooks, your config files; the
-# framework stays pristine underneath.
+# **Capstone connection.** For every project, this rung IS hand-off
+# day. The capstone template your team is given includes a worked
+# example of bringing an adapter fairlib does not ship, and its house
+# rule applies to everything you saw here: **extend from the outside,
+# never edit fairlib**. Your repo holds your tools, your hooks, your
+# config files; the framework stays pristine underneath.
 #
-# Next: your semester. You now know what the framework can do, so go spend
-# your capstone on the mission: the threat model, the telescope, the
-# language curriculum, the thing only your team can build. And when the
-# framework fights you, an interface that will not stretch, a seam that is
-# not there, that friction is not your failure. It is a finding. Write it
-# in your project's FINDINGS.md; your instructors want it, and it is how
-# fairlib gets better. The series will grow with the framework, with
-# sandboxed execution, evaluation harnesses, and MCP tool servers next;
-# see the series README, README.md, for the current ladder.
+# **Next:** your semester. You now know what the framework can do, so
+# go spend your capstone on the mission: the threat model, the
+# telescope, the language curriculum, the thing only your team can
+# build. And when the framework fights you - an interface that will not
+# stretch, a seam that is not there - that friction is not your
+# failure. It is a finding. Write it in your project's FINDINGS.md;
+# your instructors want it, and it is how fairlib gets better. The
+# series will grow with the framework - sandboxed execution, evaluation
+# harnesses, and MCP tool servers next; see "Where the series goes
+# next" in the series README for the current ladder.

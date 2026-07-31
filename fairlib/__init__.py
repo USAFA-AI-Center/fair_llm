@@ -180,6 +180,8 @@ _LAZY_LOAD_MAP = {
     "WorkerAgentTool": "fairlib.modules.agent.worker_tool",
     "WorkerSubtaskInput": "fairlib.modules.agent.worker_tool",
     "build_worker_manager": "fairlib.modules.agent.worker_manager",
+    "save_agent_config": "fairlib.modules.agent.factory",
+    "load_agent": "fairlib.modules.agent.factory",
 
     # Planners
     "ReActPlanner": "fairlib.modules.planning.react_planner",
@@ -208,11 +210,16 @@ _LAZY_LOAD_MAP = {
     "OllamaAdapter": "fairlib.modules.mal.local_llama_adapter",
     "HuggingFaceAdapter": "fairlib.modules.mal.huggingface_adapter",
     "LoadBalancerAdapter": "fairlib.modules.mal.load_balancer_adapter",
+    "BreakerState": "fairlib.modules.mal.circuit_breaker",
+    "CircuitBreakerRegistry": "fairlib.modules.mal.circuit_breaker",
 
     # Tool Components
     "ToolRegistry": "fairlib.modules.action.tools.registry",
     "ToolExecutor": "fairlib.modules.action.executor",
     "ToolCallResult": "fairlib.core.interfaces.executor",
+    "ToolOutput": "fairlib.core.interfaces.tools",
+    "TextResult": "fairlib.core.interfaces.tools",
+    "StringInput": "fairlib.core.interfaces.tools",
 
     # Built-in Tools
     "SafeCalculatorTool": "fairlib.modules.action.tools.builtin_tools.safe_calculator",
@@ -388,6 +395,8 @@ __all__ = [
     "WorkerAgentTool",
     "WorkerSubtaskInput",
     "build_worker_manager",
+    "save_agent_config",
+    "load_agent",
 
     # Planners
     "ReActPlanner",
@@ -416,11 +425,16 @@ __all__ = [
     "OllamaAdapter",
     "HuggingFaceAdapter",
     "LoadBalancerAdapter",
+    "BreakerState",
+    "CircuitBreakerRegistry",
 
     # Tool Components
     "ToolRegistry",
     "ToolExecutor",
     "ToolCallResult",
+    "ToolOutput",
+    "TextResult",
+    "StringInput",
 
     # Built-in Tools
     "SafeCalculatorTool",
@@ -538,7 +552,8 @@ if TYPE_CHECKING:
     from fairlib.modules.agent.simple_agent import SimpleAgent
     from fairlib.modules.agent.worker_tool import WorkerAgentTool, WorkerSubtaskInput
     from fairlib.modules.agent.worker_manager import build_worker_manager
-    
+    from fairlib.modules.agent.factory import load_agent, save_agent_config
+
     # Planners
     from fairlib.modules.planning.react_planner import ReActPlanner
     from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
@@ -561,9 +576,11 @@ if TYPE_CHECKING:
     from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
     from fairlib.modules.mal.openai_adapter import OpenAIAdapter
     from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
-    
+    from fairlib.modules.mal.circuit_breaker import BreakerState, CircuitBreakerRegistry
+
     # Tool Components
     from fairlib.core.interfaces.executor import ToolCallResult
+    from fairlib.core.interfaces.tools import StringInput, TextResult, ToolOutput
     from fairlib.modules.action.executor import ToolExecutor
     from fairlib.modules.action.tools.registry import ToolRegistry
     

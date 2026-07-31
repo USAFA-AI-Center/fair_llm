@@ -1,61 +1,56 @@
 # tutorials/01_meet_the_model.py
 """Tutorial 01 - Meet the Model.
 
-You have been handed a capstone title and a framework you have never
-seen. This first tutorial ignores the framework's agent machinery
-entirely and introduces the one component everything else is built
-around: a large language model, running locally on your machine,
-behind fairlib's provider-agnostic adapter.
-
-You will learn what a chat model actually is, how to talk to it with
-typed Message objects, how the system role shapes its behavior, and
-two hard limits every capstone must design around: the model
-remembers nothing between calls, and it will state wrong answers with
-total confidence. The rest of the tutorial series exists to fix those
-two limits.
-
-Requirements: a local HuggingFace model (torch plus transformers; a
-GPU is recommended). The first run downloads the weights. Set
-FAIR_LLM_DEMO_MODEL to override the default model.
-
-Run as a script:              python tutorials/01_meet_the_model.py
-Or step through the notebook: tutorials/01_meet_the_model.ipynb
+First rung of the fairlib tutorial series: a live local language model
+behind the provider-agnostic adapter, and the two limits every capstone
+must design around. Setup and how to run: tutorials/README.md.
 """
 
 # %% [markdown]
-# Tutorial 01 - Meet the Model.
+# ## Tutorial 01 - Meet the Model
 #
 # You just got your capstone assignment. Maybe it is Neural Shields,
 # maybe the Avatar Language Immersion System, maybe Falcon Telescope AI.
-# Every one of them reduces to the same first question: how do you get
-# useful, reliable work out of a language model?
+# Every one of them reduces to the same first question: **how do you get
+# useful, reliable work out of a language model?**
 #
 # This tutorial starts at the bottom of that stack. No agents, no tools,
-# no memory, just you and the model. Everything fairlib gives you later
+# no memory - just you and the model. Everything fairlib gives you later
 # is scaffolding around the component you are about to meet.
 #
-# By the end you will know what a chat model is (a next-token predictor
-# wrapped in a conversation format), how a Message carries one turn of
-# that conversation, how the HuggingFaceAdapter is one of several
-# interchangeable model adapters, and how the system role steers the
-# model's behavior. You will also see the two limits that the rest of
-# the series exists to fix: the model is stateless, so it remembers
-# nothing between calls, and it is confidently wrong, because it
-# predicts text rather than computing answers. Those two limits are the
-# reason agent frameworks exist.
+# What you will learn:
+#
+# - What a chat model actually is: a next-token predictor wrapped in a
+#   conversation format.
+# - How a `Message` carries one turn of that conversation.
+# - How the `HuggingFaceAdapter` is one of several interchangeable model
+#   adapters.
+# - How the *system role* steers the model's behavior.
+# - The two limits the rest of the series exists to fix: the model is
+#   **stateless** (it remembers nothing between calls), and it is
+#   **confidently wrong** (it predicts text rather than computing
+#   answers).
+#
+# *Requirements: a local HuggingFace model (torch plus transformers; a
+# GPU is recommended). The first run downloads the weights. Set
+# `FAIR_LLM_DEMO_MODEL` to choose a different model.*
+
+# %% [markdown]
+# ### Setup
+#
+# *This cell is plumbing, not part of the lesson: it locates the
+# tutorials folder and makes `import fairlib` work from a repo checkout.
+# **Just run it** and move on.*
 
 # %%
 import os
 import sys
 
 try:
-    # A script lives at tutorials/python/NN.py, so its parent's parent is
-    # the tutorials directory.
+    # Running as a script: tutorials/ is this file's parent's parent.
     TUTORIALS_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 except NameError:
-    # A notebook has no __file__; resolve tutorials/ from the working
-    # directory, whether that is the notebooks folder, tutorials/ itself,
-    # or the repo root.
+    # Running as a notebook: resolve tutorials/ from the working directory.
     _cwd = os.getcwd()
     if os.path.basename(_cwd) == "notebooks":
         TUTORIALS_DIR = os.path.dirname(_cwd)
@@ -63,28 +58,26 @@ except NameError:
         TUTORIALS_DIR = os.path.join(_cwd, "tutorials")
     else:
         TUTORIALS_DIR = _cwd
-# Add the repo root above tutorials/ so 'import fairlib' works from a
-# checkout. TUTORIALS_DIR also anchors the shared _scratch folder the
-# same way whether this runs as a script or a notebook.
 sys.path.insert(0, os.path.dirname(TUTORIALS_DIR))
 
 # %%
-from fairlib import HuggingFaceAdapter, Message
+# fairlib imports run simplest to most complex - the order you meet them.
+from fairlib import Message, HuggingFaceAdapter
 
 MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "Qwen/Qwen2.5-7B-Instruct")
 
 # %% [markdown]
-# Step 1: load the model.
+# ### Step 1: load the model
 #
-# The HuggingFaceAdapter downloads the weights on the first run and
+# The `HuggingFaceAdapter` downloads the weights on the first run and
 # loads a chat model onto your GPU. The class itself is not the point;
-# the seam it implements is. Every adapter in fairlib, OllamaAdapter and
-# OpenAIAdapter and AnthropicAdapter among them, satisfies the same
-# AbstractChatModel interface, so nothing you build in this series
+# the seam it implements is. Every adapter in fairlib - `OllamaAdapter`,
+# `OpenAIAdapter`, and `AnthropicAdapter` among them - satisfies the same
+# `AbstractChatModel` interface, so nothing you build in this series
 # depends on which model sits underneath. That is what lets a capstone
 # develop against a free local model today and move to a hosted one by
-# changing a single line. The max_new_tokens argument caps how much text
-# one call may generate.
+# changing a single line. The `max_new_tokens` argument caps how much
+# text one call may generate.
 
 # %%
 print(f"Loading {MODEL_NAME} (first run downloads the weights)...")
@@ -92,32 +85,46 @@ llm = HuggingFaceAdapter(MODEL_NAME, max_new_tokens=256)
 print("Capabilities:", llm.get_model_capabilities())
 
 # %% [markdown]
-# Step 2: first contact.
+# ### Step 2: first contact
 #
-# A conversation is a list of Message objects, each with a role and
+# A conversation is a list of `Message` objects, each with a role and
 # content. You send the list; the model returns one new assistant
 # message. That is the entire physics of a chat model. Everything else
 # in this series is a way of arranging what goes into that list.
+#
+# Note that we are calling `invoke` on `llm` - the **same model
+# instance** loaded in step 1. One model, loaded once, will serve every
+# call in this tutorial.
 
 # %%
+# The same llm instance from step 1 - we never load a second model.
 reply = llm.invoke(
     [Message(role="user", content="In two sentences, why do aircraft take off into the wind?")]
 )
 print(reply.content)
 
 # %% [markdown]
-# Step 3: the system role sets the character.
+# ### Step 3: the system role sets the character
 #
-# A system message is instruction the model treats as coming from its
+# A *system* message is instruction the model treats as coming from its
 # operator rather than its user. The next cell sends the same question
 # twice under two different system prompts, and the register of the
-# answer changes with it. In fairlib you will rarely write these prompts
-# by hand: tutorial 02 introduces the prompt engineering system that
-# composes them for you and keeps them consistent as your project grows.
+# answer changes with it.
+#
+# Notice also what the cell does **not** do: it never mentions step 2.
+# This is still the same `llm` instance, but it has already forgotten
+# the question you just asked it - each call starts from only the
+# messages in the list you send. Step 4 pins that down.
+#
+# In fairlib you will rarely write these prompts by hand: tutorial 02
+# introduces the prompt engineering system that composes them for you
+# and keeps them consistent as your project grows.
 
 # %%
 question = Message(role="user", content="Why do aircraft take off into the wind?")
 
+# Same model instance, new call: nothing from step 2 carries over unless
+# it is inside this message list.
 formal = llm.invoke(
     [
         Message(
@@ -147,18 +154,24 @@ friendly = llm.invoke(
 print("\nFLIGHT INSTRUCTOR:", friendly.content)
 
 # %% [markdown]
-# Step 4: the first limit, the model has no memory.
+# ### Step 4: the first limit - no memory
 #
-# The model is a pure function: messages in, one message out. It keeps
-# no state between calls. Tell it your callsign, then ask for it in a
-# separate call, and it has no idea, unless you resend the earlier
-# exchange yourself. The next cell shows all three cases: the
-# acknowledgement, the blank stare when history is withheld, and the
-# recall once the earlier turns are replayed.
+# The model is a pure function: a list of messages goes in, one new
+# message comes out, and nothing is remembered afterward. Every call
+# starts from a blank slate - even on the same `llm` instance you have
+# been using since step 1. If the model should know something from an
+# earlier call, you must send it again yourself.
 #
-# Keeping, trimming, and protecting that resent history is a real
-# engineering problem. What survives when the conversation grows past
-# the context window? The fairlib memory system owns that question, and
+# The next cell demonstrates this in three moves:
+#
+# 1. Tell the model your callsign; it acknowledges.
+# 2. Ask for the callsign in a **fresh call** - the model has no idea.
+# 3. Ask again, but this time **replay the earlier turns** in the
+#    message list - now it answers.
+#
+# Assembling and protecting that replayed history is a real engineering
+# problem: what should survive when a conversation grows past the
+# context window? The fairlib memory system owns that question, and
 # tutorial 05 is devoted to it.
 
 # %%
@@ -166,7 +179,8 @@ intro = Message(role="user", content="My callsign is Viper-2. Acknowledge in thr
 ack = llm.invoke([intro])
 print("ACK:", ack.content)
 
-# A fresh call. The model never saw the exchange above.
+# A fresh call on the same llm instance: it just acknowledged Viper-2,
+# and it has already forgotten - no state survives between calls.
 amnesia = llm.invoke([Message(role="user", content="What is my callsign?")])
 print("\nWITHOUT HISTORY:", amnesia.content)
 
@@ -181,7 +195,7 @@ recall = llm.invoke(
 print("\nWITH HISTORY:", recall.content)
 
 # %% [markdown]
-# Step 5: the second limit, confidently wrong.
+# ### Step 5: the second limit - confidently wrong
 #
 # The model predicts plausible text; it does not compute. Ask it for
 # arithmetic that never appeared in its training data and it will
@@ -190,8 +204,8 @@ print("\nWITH HISTORY:", recall.content)
 # change between runs.
 #
 # This is the single most important thing to internalize before your
-# capstone: fluency is not accuracy. A security capstone cannot act on a
-# hallucinated CVE number, and a telescope capstone cannot log a
+# capstone: **fluency is not accuracy**. A security capstone cannot act
+# on a hallucinated CVE number, and a telescope capstone cannot log a
 # hallucinated magnitude.
 
 # %%
@@ -203,30 +217,30 @@ print("MODEL SAYS: ", guess.content.strip())
 print("PYTHON SAYS:", a * b)
 
 # %% [markdown]
-# Debrief: what this means for your capstone.
+# ### Debrief: what this means for your capstone
 #
-# You have seen two limits, live, on your own hardware. The first is
-# that the model is stateless: anything it should know must be assembled
-# and sent on every call. Done by hand that is drudgery, and done wrong
-# it silently loses information, which is why fairlib gives you a memory
-# system in tutorial 05. The second is that the model is confidently
-# wrong: for anything that must be correct, such as math, file contents,
-# live data, or running code, the model must be given the ability to act
-# and observe instead of guess. That action and observation loop is what
-# turns a model into an agent, and it is the subject of tutorials 03 and
-# 04.
+# You have seen two limits, live, on your own hardware:
 #
-# Carry one design win forward as well. Because you talked to the model
+# - **Stateless.** Anything the model should know must be assembled and
+#   sent on every call. Done by hand that is drudgery, and done wrong it
+#   silently loses information - which is why fairlib gives you a memory
+#   system in tutorial 05.
+# - **Confidently wrong.** For anything that must be correct - math,
+#   file contents, live data, running code - the model must be given the
+#   ability to *act and observe* instead of guess. That action and
+#   observation loop is what turns a model into an agent, and it is the
+#   subject of tutorials 03 and 04.
+#
+# Carry one design win forward as well: because you talked to the model
 # through an adapter interface, nothing above the model is bound to a
 # provider. That seam is the backbone of the whole framework.
 #
-# Capstone connection. Every capstone template in the
-# 2026-fall-capstone-templates repository builds against this same
-# adapter seam, and the _example-new-provider template shows how to
-# bring a provider fairlib does not ship. Whatever model your project
+# **Capstone connection.** The capstone template your team will be given
+# builds against this same adapter seam, including a worked example of
+# bringing a provider fairlib does not ship. Whatever model your project
 # ends up needing, what you build in the next tutorials will not have to
 # change.
 #
-# Next: tutorial 02, 02_prompts_that_hold.py, covers the prompt
+# **Next:** tutorial `02_prompts_that_hold` covers the prompt
 # engineering system and how to make a model's output structured enough
 # for real code to consume.

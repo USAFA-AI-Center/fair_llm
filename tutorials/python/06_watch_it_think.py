@@ -1,53 +1,54 @@
 # tutorials/06_watch_it_think.py
 """Tutorial 06 - Watch It Think.
 
-By tutorial 05 you can build an agent that plans, uses tools, and
-remembers - but everything it does between your question and its
-answer happens in the dark. This tutorial turns the lights on. You
-will instrument a working agent like a flight-data recorder: subscribe
-to the typed events its loop emits, replay a finished run from a
-structured trace, and finally stream the model's tokens live as they
-are generated.
-
-The difference this makes is the difference between a black box and a
-system you can debug, trust, and demo. When your capstone agent does
-something surprising in front of an evaluator, "it printed the wrong
-answer" is a dead end; "here is the trace, step 2 called the tool with
-the wrong input" is an engineering conversation.
-
-Requirements: a local HuggingFace model (torch plus transformers; a
-GPU is recommended). The first run downloads the weights. Set
-FAIR_LLM_DEMO_MODEL to override the default model.
-
-Run as a script:              python tutorials/06_watch_it_think.py
-Or step through the notebook: tutorials/06_watch_it_think.ipynb
+Sixth rung of the fairlib tutorial series: instrumenting an agent like
+a flight-data recorder with typed events, structured run traces, and
+live token streaming. Setup and how to run: tutorials/README.md.
 """
 
 # %% [markdown]
-# Tutorial 06 - Watch It Think.
+# ## Tutorial 06 - Watch It Think
 #
 # Your agent from tutorial 03 works. You ask it a question, the GPU
 # spins for a while, and an answer comes back. But what happened in
 # between? How many steps did it take? Which tools did it call, with
-# what inputs, and did they succeed? If the run went wrong, what exactly
-# went wrong, and when?
+# what inputs, and did they succeed? If the run went wrong, what
+# exactly went wrong, and when?
 #
 # This tutorial is a mission debrief exercise: we take that same
 # calculator agent and wire it up like a flight-data recorder, so every
-# run can be watched live and replayed afterward.
+# run can be watched live and replayed afterward. The difference this
+# makes is the difference between **a black box and a system you can
+# debug, trust, and demo**. When your capstone agent does something
+# surprising in front of an evaluator, "it printed the wrong answer" is
+# a dead end; "here is the trace, step 2 called the tool with the wrong
+# input" is an engineering conversation.
 #
-# You will learn four things. The AgentEventBus is the agent's
-# observability seam: consumers subscribe to typed events, they never
-# poll framework internals. AgentStepEvent, ToolCallPreEvent, and
-# ToolCallPostEvent are the loop made visible, one typed object per thing
-# that happens. arun_with_trace and AgentRunTrace give you a structured,
-# saveable record of one run, grouped by step. And token streaming
-# delivers ModelStreamChunkEvent deltas as the model generates, plus
-# KVFinalAnswerStreamFilter to isolate the clean final-answer text for a
-# chat surface.
+# What you will learn:
+#
+# - The `AgentEventBus` is the agent's observability seam: consumers
+#   subscribe to typed events; they never poll framework internals.
+# - `AgentStepEvent`, `ToolCallPreEvent`, and `ToolCallPostEvent` are
+#   the loop made visible - one typed object per thing that happens.
+# - `arun_with_trace` and `AgentRunTrace` give you a structured,
+#   saveable record of one run, grouped by step.
+# - Token streaming delivers `ModelStreamChunkEvent` deltas as the
+#   model generates, plus `KVFinalAnswerStreamFilter` to isolate the
+#   clean final-answer text for a chat surface.
 #
 # Nothing about the agent's behavior changes in this tutorial. We only
 # change how much of it we can see.
+#
+# *Requirements: a local HuggingFace model (torch plus transformers; a
+# GPU is recommended). Set `FAIR_LLM_DEMO_MODEL` to choose a different
+# model.*
+
+# %% [markdown]
+# ### Setup
+#
+# *This cell is plumbing, not part of the lesson: it locates the
+# tutorials folder and makes `import fairlib` work from a repo checkout.
+# **Just run it** and move on.*
 
 # %%
 import asyncio
@@ -55,13 +56,10 @@ import os
 import sys
 
 try:
-    # A script lives at tutorials/python/NN.py, so its parent's parent is
-    # the tutorials directory.
+    # Running as a script: tutorials/ is this file's parent's parent.
     TUTORIALS_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 except NameError:
-    # A notebook has no __file__; resolve tutorials/ from the working
-    # directory, whether that is the notebooks folder, tutorials/ itself,
-    # or the repo root.
+    # Running as a notebook: resolve tutorials/ from the working directory.
     _cwd = os.getcwd()
     if os.path.basename(_cwd) == "notebooks":
         TUTORIALS_DIR = os.path.dirname(_cwd)
@@ -69,49 +67,63 @@ except NameError:
         TUTORIALS_DIR = os.path.join(_cwd, "tutorials")
     else:
         TUTORIALS_DIR = _cwd
-# Add the repo root above tutorials/ so 'import fairlib' works from a
-# checkout. TUTORIALS_DIR also anchors the shared _scratch folder the
-# same way whether this runs as a script or a notebook.
 sys.path.insert(0, os.path.dirname(TUTORIALS_DIR))
 
 # %%
+# fairlib imports run simplest to most complex - the order you meet them.
 from fairlib import (
+    RoleDefinition,
+    FormatInstruction,
+    Example,
+    SafeCalculatorTool,
+    ToolRegistry,
+    ToolExecutor,
+    WorkingMemory,
     AgentEventBus,
     AgentStepEvent,
-    Example,
-    HuggingFaceAdapter,
-    KVFinalAnswerStreamFilter,
+    ToolCallPreEvent,
+    ToolCallPostEvent,
+    StreamSource,
+    ModelStreamStartEvent,
     ModelStreamChunkEvent,
     ModelStreamEndEvent,
-    ModelStreamStartEvent,
-    RoleDefinition,
-    SafeCalculatorTool,
-    SimpleAgent,
+    KVFinalAnswerStreamFilter,
+    HuggingFaceAdapter,
     SimpleReActPlanner,
-    StreamSource,
-    ToolCallPostEvent,
-    ToolCallPreEvent,
-    ToolExecutor,
-    ToolRegistry,
-    WorkingMemory,
+    SimpleAgent,
 )
 
 MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "Qwen/Qwen2.5-7B-Instruct")
 
 # %% [markdown]
-# Step 1: assemble the agent, with one new part.
+# ### A window into the agent's head
+#
+# The same helper from tutorial 03. This tutorial's machinery is the
+# event bus, not the memory - but keeping the helper nearby lets us
+# compare the two views of a run when it matters.
+
+# %%
+def show_agent_mind(agent: SimpleAgent, max_chars: int = 400) -> None:
+    """Print the agent's working memory: every message, in order."""
+    for msg in agent.memory.get_history():
+        text = msg.content if isinstance(msg.content, str) else str(msg.content)
+        print(f"--- {msg.role} " + "-" * (60 - len(msg.role)))
+        print(text[:max_chars])
+
+# %% [markdown]
+# ### Step 1: assemble the agent, with one new part
 #
 # This is the exact wiring from tutorial 03, plus two additions. First,
-# we construct an AgentEventBus ourselves and pass it to the agent as
-# events=bus. Every SimpleAgent carries a bus even if you do not pass
-# one; building it ourselves just keeps a handle to subscribe on. The
-# agent binds the same bus into its planner, its model adapter, and its
-# tool executor, so everything that happens in the loop emits to one
-# place. Second, the adapter is constructed with stream=True. That is a
-# capability flag: it lets this adapter stream tokens when asked to
-# (section 5), and changes nothing until then. Loading a model is the
-# expensive step, so we load once, up front, with every capability this
-# tutorial needs.
+# we construct an `AgentEventBus` ourselves and pass it to the agent as
+# `events=bus`. Every `SimpleAgent` carries a bus even if you do not
+# pass one; building it ourselves just keeps a handle to subscribe on.
+# The agent binds the same bus into its planner, its model adapter, and
+# its tool executor, so everything that happens in the loop emits to
+# one place. Second, the adapter is constructed with `stream=True`.
+# That is a capability flag: it lets this adapter stream tokens when
+# asked to (step 5), and changes nothing until then. Loading a model is
+# the expensive step, so we load once, up front, with every capability
+# this tutorial needs.
 
 # %%
 print(f"Loading {MODEL_NAME} (first run downloads the weights)...")
@@ -124,7 +136,12 @@ executor = ToolExecutor(tools)
 planner = SimpleReActPlanner(llm, tools)
 planner.prompt_builder.role_definition = RoleDefinition(
     "You are a precise mission-support assistant. Use the "
-    "safe_calculator tool for any arithmetic, then answer concisely."
+    "safe_calculator tool for any arithmetic."
+)
+# Output style lives in a FormatInstruction (tutorial 04's split), so
+# the Output Format section of the rendered prompt has real content.
+planner.prompt_builder.format_instructions.append(
+    FormatInstruction("Answer concisely.")
 )
 
 # One worked turn keeps a small local model's tool-call syntax exact
@@ -151,12 +168,12 @@ agent = SimpleAgent(
 print("Agent assembled. The bus is our window into it.")
 
 # %% [markdown]
-# Step 2: live telemetry, subscribe to the loop.
+# ### Step 2: live telemetry - subscribe to the loop
 #
-# A subscription is a plain callback. Calling bus.subscribe(EventType,
-# fn) registers fn to be called with every event of exactly that type.
-# The events are frozen dataclasses, typed and immutable payloads, so a
-# consumer reads fields, never parses log strings.
+# A subscription is a plain callback. Calling `bus.subscribe(EventType,
+# fn)` registers `fn` to be called with every event of exactly that
+# type. The events are frozen dataclasses - typed and immutable
+# payloads - so a consumer reads fields, never parses log strings.
 #
 # We subscribe three callbacks that each print one compact telemetry
 # line, then fly a question that needs several steps. Watch the loop
@@ -200,22 +217,31 @@ async def first_mission() -> None:
 asyncio.run(first_mission())
 
 # %% [markdown]
-# Step 3: exact types, many subscribers, and handle hygiene.
+# Two views of one run: the telemetry lines above were the loop *live*,
+# and the working memory below is the *committed record* the loop left
+# behind. Same mission, one view per audience - the events are for
+# monitors, the memory is for the model.
+
+# %%
+show_agent_mind(agent)
+
+# %% [markdown]
+# ### Step 3: exact types, many subscribers, and handle hygiene
 #
-# Dispatch is by exact type: subscribing to AgentStepEvent gets you
-# AgentStepEvent and nothing else, there is no subclass fan-in to reason
-# about.
+# Dispatch is by exact type: subscribing to `AgentStepEvent` gets you
+# `AgentStepEvent` and nothing else; there is no subclass fan-in to
+# reason about.
 #
-# Every subscribe call returns a SubscriptionHandle, and
-# bus.unsubscribe(handle) removes exactly that callback. Keep your
-# handles and unsubscribe when a consumer is done; a monitor should be a
-# bolt-on, never a leak.
+# Every subscribe call returns a `SubscriptionHandle`, and
+# `bus.unsubscribe(handle)` removes exactly that callback. Keep your
+# handles and unsubscribe when a consumer is done; a monitor should be
+# a bolt-on, never a leak.
 #
-# The bus itself is just an object with an emit method. The framework
+# The bus itself is just an object with an `emit` method. The framework
 # calls it from inside the loop, but nothing stops us from emitting a
-# hand-built event to see the mechanics. Note that both subscribers fire
-# on the first emit: the bus is multi-subscriber by design, so your
-# dashboard and your audit log never fight over the same signal.
+# hand-built event to see the mechanics. Note that both subscribers
+# fire on the first emit: the bus is **multi-subscriber by design**, so
+# your dashboard and your audit log never fight over the same signal.
 
 # %%
 def drill_watcher(event: ToolCallPreEvent) -> None:
@@ -229,26 +255,26 @@ print("Emitting a hand-built event (two subscribers are registered):")
 bus.emit(probe)
 
 bus.unsubscribe(drill_handle)
-print("After unsubscribing the drill watcher (only section 2's line remains):")
+print("After unsubscribing the drill watcher (only step 2's line remains):")
 bus.emit(probe)
 
 # %% [markdown]
-# Step 4: the flight recorder, structured trace export.
+# ### Step 4: the flight recorder - structured trace export
 #
 # Live telemetry is for watching. For accountability you want the whole
 # run as one structured object you can store, diff, and replay.
-# arun_with_trace behaves exactly like arun, but records every framework
-# event for the duration of the run and returns an AgentRunTrace: the
-# input, the output, the run status, the ordered event list, and the
-# same events grouped by the step that caused them.
+# `arun_with_trace` behaves exactly like `arun`, but records every
+# framework event for the duration of the run and returns an
+# `AgentRunTrace`: the input, the output, the run status, the ordered
+# event list, and the same events grouped by the step that caused them.
 #
 # The design principle behind it, straight from the framework's
-# blueprint, is that a failed run must be reproducible from its trace
-# alone. When your capstone misbehaves at 2 a.m. before demo day, the
+# blueprint, is that **a failed run must be reproducible from its trace
+# alone**. When your capstone misbehaves at 2 a.m. before demo day, the
 # trace is what you attach to the bug report.
 #
-# Under the hood this is just a TraceRecorder subscribed to the same bus
-# for the span of the run, a pattern you can also drive yourself to
+# Under the hood this is just a `TraceRecorder` subscribed to the same
+# bus for the span of the run, a pattern you can also drive yourself to
 # trace any custom span.
 
 # %%
@@ -265,9 +291,9 @@ async def debrief_mission() -> None:
 asyncio.run(debrief_mission())
 
 # %% [markdown]
-# The finished trace is also stored on agent.last_trace, so we can
-# inspect it in a fresh cell. to_dict() gives plain JSON-ready data;
-# save(path) writes it to disk.
+# The finished trace is also stored on `agent.last_trace`, so we can
+# inspect it in a fresh cell. `to_dict()` gives plain JSON-ready data;
+# `save(path)` writes it to disk.
 
 # %%
 trace = agent.last_trace
@@ -291,7 +317,7 @@ saved = trace.save(trace_path)
 print(f"\nTrace saved to {saved}")
 
 # %% [markdown]
-# Step 5: token streaming, watch the words form.
+# ### Step 5: token streaming - watch the words form
 #
 # Everything so far observed the loop at the granularity of steps and
 # tool calls. Streaming goes one level deeper: the model's own tokens,
@@ -299,24 +325,26 @@ print(f"\nTrace saved to {saved}")
 # responsive chat UI, a live dashboard, or a speaking avatar consumes;
 # nobody wants to stare at a frozen screen for twenty seconds.
 #
-# Three flags opt in, and we already set the first at load time. The
-# adapter was built with stream=True, the capability. The planner gets
-# stream=True so its model calls stream. And the agent gets stream=True
-# so its own calls stream too.
+# Three flags opt in, and we already set the first at load time:
 #
-# The model is not reloaded; the same llm instance serves both agents.
-# We first detach the section 2 ticker, handle hygiene for real this
-# time, so the token feed prints clean.
+# - the **adapter** was built with `stream=True` - the capability;
+# - the **planner** gets `stream=True` so its model calls stream;
+# - the **agent** gets `stream=True` so its own calls stream too.
+#
+# The model is not reloaded; the same `llm` instance serves both
+# agents. We first detach the step 2 ticker - handle hygiene for real
+# this time - so the token feed prints clean.
 #
 # Two consumers subscribe to the same stream. The raw feed prints every
-# ModelStreamChunkEvent delta: the whole completion, Thought and Action
-# scaffolding included, the way a debugging surface watches it. The chat
-# surface routes the same deltas through a KVFinalAnswerStreamFilter to
-# keep only the final-answer text. One filter instance serves exactly
-# one stream, so we key filters by stream_id. Route by event.source:
-# PLANNER streams carry the planner wire format and get filtered; a
-# VALIDATOR_REWRITE stream (you will meet validators in tutorial 07) is
-# already plain answer text and must pass through unfiltered.
+# `ModelStreamChunkEvent` delta: the whole completion, Thought and
+# Action scaffolding included, the way a debugging surface watches it.
+# The chat surface routes the same deltas through a
+# `KVFinalAnswerStreamFilter` to keep only the final-answer text. One
+# filter instance serves exactly one stream, so we key filters by
+# `stream_id`. Route by `event.source`: PLANNER streams carry the
+# planner wire format and get filtered; a VALIDATOR_REWRITE stream (you
+# will meet validators in tutorial 07) is already plain answer text and
+# must pass through unfiltered.
 #
 # Chunk callbacks run on the model-consumption hot path: print or
 # enqueue and return; do slow I/O elsewhere.
@@ -328,7 +356,10 @@ for handle in telemetry_handles:
 stream_planner = SimpleReActPlanner(llm, tools, stream=True)
 stream_planner.prompt_builder.role_definition = RoleDefinition(
     "You are a precise mission-support assistant. Use the "
-    "safe_calculator tool for any arithmetic, then answer concisely."
+    "safe_calculator tool for any arithmetic."
+)
+stream_planner.prompt_builder.format_instructions.append(
+    FormatInstruction("Answer concisely.")
 )
 stream_planner.prompt_builder.examples.append(CALC_EXAMPLE)
 stream_agent = SimpleAgent(
@@ -410,32 +441,33 @@ asyncio.run(streamed_mission())
 #
 # One deliberate design note: chunk events are not recorded in
 # structured traces. A trace already carries the committed messages
-# once; duplicating every token would bloat it with thousands of records
-# of the same, potentially sensitive, text. Streams appear in traces as
-# start/end accounting only.
+# once; duplicating every token would bloat it with thousands of
+# records of the same, potentially sensitive, text. Streams appear in
+# traces as start/end accounting only.
 
 # %% [markdown]
-# Step 6: debrief, what this means for your capstone.
+# ### Debrief: what this means for your capstone
 #
-# Three layers of visibility, all built on one seam. Events are the
-# integration seam: UIs, dashboards, audit logs, TTS avatars, SOC alert
-# enrichment, they all subscribe; they do not poll internals, diff
-# memory lengths, or parse log text. The framework emits typed objects;
-# your capstone code reads fields. Traces are accountability:
-# arun_with_trace turns any run into a saveable artifact, and a failed
-# run must be reproducible from its trace alone, so build your capstone
-# to keep that sentence true. Streaming is experience: token deltas as
-# events, with a filter to separate what the machinery said from what
-# the user should see.
+# Three layers of visibility, all built on one seam:
 #
-# Capstone connection. The security-automation-detection project is a
-# pipeline that must be fully observable to be trusted, and its seam is
-# the event bus: every detection step, every tool call, every degraded
-# response lands on subscriptions its dashboard and audit log consume.
-# And 02-avatar-language-immersion needs exactly what you built in
-# section 5: streaming tokens driving a speaking avatar, with the
-# final-answer filter deciding what gets voiced.
+# - **Events are the integration seam.** UIs, dashboards, audit logs,
+#   TTS avatars, SOC alert enrichment - they all subscribe; they do not
+#   poll internals, diff memory lengths, or parse log text. The
+#   framework emits typed objects; your capstone code reads fields.
+# - **Traces are accountability.** `arun_with_trace` turns any run into
+#   a saveable artifact, and a failed run must be reproducible from its
+#   trace alone - build your capstone to keep that sentence true.
+# - **Streaming is experience.** Token deltas as events, with a filter
+#   to separate what the machinery said from what the user should see.
 #
-# Next: tutorial 07, 07_when_models_misbehave.py. Models ramble, repeat,
-# time out, and providers fail, and every one of those becomes a typed,
-# catchable, observable condition.
+# **Capstone connection.** The security automation and detection
+# capstone is a pipeline that must be fully observable to be trusted,
+# and its seam is the event bus: every detection step, every tool call,
+# every degraded response lands on subscriptions its dashboard and
+# audit log consume. And the Avatar Language Immersion capstone needs
+# exactly what you built in step 5: streaming tokens driving a speaking
+# avatar, with the final-answer filter deciding what gets voiced.
+#
+# **Next:** tutorial `07_when_models_misbehave` - models ramble,
+# repeat, time out, and providers fail, and every one of those becomes
+# a typed, catchable, observable condition.

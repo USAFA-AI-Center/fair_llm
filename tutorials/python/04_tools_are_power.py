@@ -1,62 +1,61 @@
 # tutorials/04_tools_are_power.py
 """Tutorial 04 - Tools Are Power.
 
-In tutorial 03 you handed your first agent a calculator that fairlib
-shipped for you. This tutorial makes you the toolsmith. Writing your
-own tools is the single most important extension skill for your
-capstone: whatever your mission needs an agent to do - read telemetry,
-scan source code, query a catalog, fire an effector - you deliver it
-as a tool, and the framework does the rest.
-
-You will write a custom tool with a typed input schema, watch the
-framework generate the model-facing documentation from that schema,
-run a live agent against it, look tools up programmatically, grant a
-second agent a least-privilege group of the standard file tools, and
-see what happens when a tool call fails validation.
-
-Requirements: a local HuggingFace model (torch plus transformers; a
-GPU is recommended). The first run downloads the weights. Set
-FAIR_LLM_DEMO_MODEL to override the default model.
-
-Run as a script:              python tutorials/04_tools_are_power.py
-Or step through the notebook: tutorials/04_tools_are_power.ipynb
+Fourth rung of the fairlib tutorial series: writing your own typed
+tools, generated tool catalogs, typed registry lookups, least-privilege
+tool groups, and typed tool failures. Setup and how to run:
+tutorials/README.md.
 """
 
 # %% [markdown]
-# Tutorial 04 - Tools Are Power.
+# ## Tutorial 04 - Tools Are Power
 #
-# The situation: you are building an Airfield Ops Assistant, an agent
-# that answers a duty officer's questions about a small airfield. Some
-# questions need math the model cannot be trusted to do (tutorial 01,
-# limit 2). Some need facts that live in files the model has never seen.
-# Both are solved the same way: give the agent a tool.
+# The situation: you are building an **Airfield Ops Assistant**, an
+# agent that answers a duty officer's questions about a small airfield.
+# Some questions need math the model cannot be trusted to do (tutorial
+# 01, limit 2). Some need facts that live in files the model has never
+# seen. Both are solved the same way: give the agent a tool.
 #
-# A tool is the framework's effector, the unit that lets an agent act on
-# the world instead of guessing about it. Your capstone will live or die
-# by the tools you write, so this tutorial covers the full craft. You
-# will meet the anatomy of a custom AbstractTool, which declares typed
-# input, typed output, and a declared side effect. You will see that the
-# tool catalog the model reads is generated from your schema rather than
-# hand-written. You will use typed registry lookups, get and get_by_name,
-# from your own application code. You will grant an agent the standard
-# file tools through the least-privilege group pattern. And you will
-# watch a bad tool call turn into a typed failure the contract catches.
+# A tool is the framework's *effector* - the unit that lets an agent act
+# on the world instead of guessing about it. Your capstone will live or
+# die by the tools you write, so this tutorial covers the full craft:
 #
-# The one-sentence version: declare the contract once, in Pydantic, and
-# the framework enforces it everywhere.
+# - The anatomy of a custom `AbstractTool`: typed input, typed output,
+#   and a declared side effect.
+# - The tool catalog the model reads, **generated from your schema**
+#   rather than hand-written.
+# - Typed registry lookups - `get` and `get_by_name` - for your own
+#   application code.
+# - The standard file tools, granted through the **least-privilege
+#   group** pattern.
+# - What happens when a tool call fails validation: a typed failure the
+#   contract catches.
+#
+# The one-sentence version: declare the contract once, and the framework
+# enforces it everywhere.
+#
+# *Requirements: a local HuggingFace model (torch plus transformers; a
+# GPU is recommended). The first run downloads the weights. Set
+# `FAIR_LLM_DEMO_MODEL` to choose a different model.*
+
+# %% [markdown]
+# ### Setup
+#
+# *This cell is plumbing, not part of the lesson: it locates the
+# tutorials folder and makes `import fairlib` work from a repo checkout.
+# **Just run it** and move on.*
 
 # %%
+import asyncio
+import math
 import os
 import sys
 
 try:
-    # A script lives at tutorials/python/NN.py, so its parent's parent is
-    # the tutorials directory.
+    # Running as a script: tutorials/ is this file's parent's parent.
     TUTORIALS_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 except NameError:
-    # A notebook has no __file__; resolve tutorials/ from the working
-    # directory, whether that is the notebooks folder, tutorials/ itself,
-    # or the repo root.
+    # Running as a notebook: resolve tutorials/ from the working directory.
     _cwd = os.getcwd()
     if os.path.basename(_cwd) == "notebooks":
         TUTORIALS_DIR = os.path.dirname(_cwd)
@@ -64,40 +63,52 @@ except NameError:
         TUTORIALS_DIR = os.path.join(_cwd, "tutorials")
     else:
         TUTORIALS_DIR = _cwd
-# Add the repo root above tutorials/ so 'import fairlib' works from a
-# checkout. TUTORIALS_DIR also anchors the shared _scratch folder the
-# same way whether this runs as a script or a notebook.
 sys.path.insert(0, os.path.dirname(TUTORIALS_DIR))
 
 # %%
-import asyncio
-import math
-
 from pydantic import BaseModel, Field
 
+# fairlib imports run simplest to most complex - the order you meet them.
 from fairlib import (
-    AbstractTool,
-    Example,
-    GrepTool,
-    HuggingFaceAdapter,
-    ListDirTool,
-    ReadFileTool,
     RoleDefinition,
+    FormatInstruction,
+    Example,
     SideEffect,
-    SimpleAgent,
-    SimpleReActPlanner,
-    ToolExecutor,
-    ToolInputValidationError,
+    ToolOutput,
+    TextResult,
+    AbstractTool,
     ToolNotFoundError,
+    ToolInputValidationError,
+    ReadFileTool,
+    ListDirTool,
+    GrepTool,
     ToolRegistry,
+    ToolExecutor,
     WorkingMemory,
+    HuggingFaceAdapter,
+    SimpleReActPlanner,
+    SimpleAgent,
 )
-from fairlib.core.interfaces.tools import TextResult, ToolOutput
 
 MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "Qwen/Qwen2.5-7B-Instruct")
 
 # %% [markdown]
-# Step 1: load the model.
+# ### A window into the agent's head
+#
+# The same helper as tutorial 03, and it earns its keep here: when an
+# agent answers from files, the loop underneath the answer is the whole
+# lesson, and `show_agent_mind` is how we watch it.
+
+# %%
+def show_agent_mind(agent: SimpleAgent, max_chars: int = 400) -> None:
+    """Print the agent's working memory: every message, in order."""
+    for msg in agent.memory.get_history():
+        text = msg.content if isinstance(msg.content, str) else str(msg.content)
+        print(f"--- {msg.role} " + "-" * (60 - len(msg.role)))
+        print(text[:max_chars])
+
+# %% [markdown]
+# ### Step 1: load the model
 #
 # One model, loaded once, powers every agent in this tutorial. As
 # always, nothing below binds to the provider - swap the adapter and
@@ -108,38 +119,50 @@ print(f"Loading {MODEL_NAME} (first run downloads the weights)...")
 llm = HuggingFaceAdapter(MODEL_NAME, max_new_tokens=512)
 
 # %% [markdown]
-# Step 2: anatomy of a tool.
+# ### Step 2: anatomy of a tool
 #
 # A pilot asking "what's my crosswind?" needs trigonometry, and a
 # language model predicts text, it does not compute (tutorial 01,
 # limit 2). So we build the computation as a tool. Every fairlib tool
-# declares four things. The input_schema is a Pydantic model, and it is
-# the contract: field names, types, and constraints, and the framework
-# validates every call the model makes against it before your code runs.
-# The output_schema is the typed result; TextResult is the shared schema
-# for tools whose result is plain text. The side_effect declares what the
-# tool does to the world: READ_ONLY tools are safe to run in parallel and
-# cache, while MUTATING and EXTERNAL tools are dispatched sequentially.
-# The acall method is the logic; it receives an already validated
-# instance of your input schema and returns an instance of your output
-# schema, with no string parsing and no string returns.
+# declares four things:
 #
-# Note what the tool body is: pure, deterministic math. Given the same
-# input it returns the same answer every time, exactly the property the
-# model lacks and the reason the tool exists.
-
+# - **`input_schema`** - a Pydantic model, and it is the contract:
+#   field names, types, and constraints. The framework validates every
+#   call the model makes against it before your code runs.
+# - **`output_schema`** - the typed result; `TextResult` is the shared
+#   schema for tools whose result is plain text.
+# - **`side_effect`** - what the tool does to the world: `READ_ONLY`
+#   tools are safe to run in parallel and cache, while `MUTATING` and
+#   `EXTERNAL` tools are dispatched sequentially.
+# - **`acall`** - the logic. It receives an already validated instance
+#   of your input schema and returns an instance of your output schema,
+#   with no string parsing and no string returns.
+#
+# Note what the tool body is: **pure, deterministic math**. Given the
+# same input it returns the same answer every time - exactly the
+# property the model lacks, and the reason the tool exists.
 
 # %%
 class WindComponentInput(BaseModel):
     """Runway heading and wind, for a headwind/crosswind breakdown."""
 
+    # ge and le in the Field(...) lines are Pydantic constraint keywords:
+    # "greater than or equal" and "less than or equal". They are validated
+    # bounds - a call outside them is rejected before the tool runs.
     runway_heading_deg: int = Field(
-        ge=0, le=360, description="Runway magnetic heading in degrees, e.g. 350 for runway 35."
+        ge=0,
+        le=360,
+        description="Runway magnetic heading in degrees (0-360), e.g. 350 for runway 35.",
     )
     wind_dir_deg: int = Field(
-        ge=0, le=360, description="Direction the wind is blowing FROM, in degrees."
+        ge=0,
+        le=360,
+        description="Direction the wind is blowing FROM, in degrees (0-360).",
     )
-    wind_speed_kt: float = Field(ge=0, description="Wind speed in knots.")
+    wind_speed_kt: float = Field(
+        ge=0,
+        description="Wind speed in knots; zero or greater.",
+    )
 
 
 class RunwayWindComponentTool(AbstractTool):
@@ -163,7 +186,8 @@ class RunwayWindComponentTool(AbstractTool):
         across = "from the right" if crosswind >= 0 else "from the left"
         return TextResult(
             result=(
-                f"Runway heading {tool_input.runway_heading_deg:03d}: "
+                f"Runway heading {tool_input.runway_heading_deg:03d}, wind "
+                f"{tool_input.wind_dir_deg:03d} at {tool_input.wind_speed_kt:g} kt: "
                 f"{abs(headwind):.1f} kt {along}, "
                 f"{abs(crosswind):.1f} kt crosswind {across}."
             )
@@ -176,9 +200,8 @@ class RunwayWindComponentTool(AbstractTool):
 # at 18 knots: the 30-degree offset should give about 15.6 knots of
 # headwind and 9.0 knots of crosswind.
 
-
 # %%
-async def try_tool_directly():
+async def try_tool_directly() -> None:
     wind_tool = RunwayWindComponentTool()
     output = await wind_tool.acall(
         WindComponentInput(runway_heading_deg=350, wind_dir_deg=20, wind_speed_kt=18)
@@ -189,23 +212,28 @@ async def try_tool_directly():
 asyncio.run(try_tool_directly())
 
 # %% [markdown]
-# Step 3: the catalog is generated, not written.
+# ### Step 3: the catalog is generated, not written
 #
 # How does the model learn that this tool exists and what fields it
-# takes? You never write that prompt text. The planner renders a tool
-# catalog directly from each registered tool's schema: every field name,
-# type, requiredness, and Field description you declared above.
+# takes? **You never write that prompt text.** The planner renders a
+# tool catalog directly from each registered tool's schema: every field
+# name, type, requiredness, and `Field` description you declared above.
 #
 # This matters more than it looks. A hand-written tool description and
 # the real schema will drift apart as your capstone evolves, and a
-# drifted description means the model calls tools that no longer exist or
-# passes fields that were renamed. Generated from one source, they cannot
-# disagree.
+# drifted description means the model calls tools that no longer exist
+# or passes fields that were renamed. Generated from one source, they
+# cannot disagree.
 #
-# The render_system_prompt method shows the complete system prompt the
-# planner will send: the role you set, the mandatory response-format
-# rules the parser depends on, and the schema-derived catalog. Find your
-# field descriptions in it - you wrote them once, in the Pydantic model.
+# Note the `FormatInstruction` in the cell: the role says who the agent
+# *is*, and the format instruction says how its final answers should
+# *read*. Keeping them separate keeps each one small, and every section
+# of the rendered prompt ends up with content in it.
+#
+# The `render_system_prompt` method shows the complete system prompt the
+# planner will send: the role you set, your output-format rule, the
+# mandatory response-format rules the parser depends on, and the
+# schema-derived catalog. Find your field descriptions in it.
 
 # %%
 registry = ToolRegistry()
@@ -213,9 +241,16 @@ registry.register_tool(RunwayWindComponentTool())
 
 planner = SimpleReActPlanner(llm, registry)
 planner.prompt_builder.role_definition = RoleDefinition(
-    "You are an airfield operations assistant. Answer the duty officer's "
-    "questions precisely, use your tools for any computation or lookup, "
-    "and keep final answers to a sentence or two."
+    "You are an airfield operations assistant serving the duty officer. "
+    "You answer questions precisely and use your tools for any "
+    "computation or lookup instead of estimating."
+)
+planner.prompt_builder.format_instructions.append(
+    FormatInstruction(
+        "Final answers are one or two plain-language sentences the duty "
+        "officer can read over the radio: state the numbers with their "
+        "units, rounded to one decimal place. No working, no jargon."
+    )
 )
 
 # Tutorial 03's lesson, now with a MULTI-FIELD tool: the worked example
@@ -243,12 +278,12 @@ planner.prompt_builder.examples.append(
 print(planner.render_system_prompt())
 
 # %% [markdown]
-# Step 4: the agent uses your tool.
+# ### Step 4: the agent uses your tool
 #
 # Same wiring as tutorial 03: planner, executor, memory, agent. The
 # only new part is that the tool in the registry is yours. Watch the
-# agent route the wind question through runway_wind_components instead
-# of guessing at the trigonometry.
+# agent route the wind question through `runway_wind_components`
+# instead of guessing at the trigonometry.
 
 # %%
 agent = SimpleAgent(
@@ -260,7 +295,7 @@ agent = SimpleAgent(
 )
 
 
-async def ask_wind_question():
+async def ask_wind_question() -> None:
     answer = await agent.arun(
         "We are landing on runway 35, heading 350. Tower reports wind 020 "
         "at 18 knots. What are the headwind and crosswind components?"
@@ -271,18 +306,20 @@ async def ask_wind_question():
 asyncio.run(ask_wind_question())
 
 # %% [markdown]
-# Step 5: typed lookups for your own code.
+# ### Step 5: typed lookups for your own code
 #
 # The model dispatches tools by name, but your application code around
-# the agent often needs a tool handle too, to pre-warm a cache, to call
-# it directly in a test, or to wire it somewhere else. The registry
-# gives you typed lookups so that access is checkable. Calling
-# registry.get with a tool class resolves by class, and the result is
-# typed as that class, so a rename or a missing registration surfaces
-# immediately instead of as a runtime miss deep in a run. Calling
-# registry.get_by_name with a name is the same name-keyed lookup the
-# planner uses. Both raise a typed ToolNotFoundError when nothing
-# matches, a failure you can catch by type rather than a silent None.
+# the agent often needs a tool handle too - to pre-warm a cache, to
+# call it directly in a test, or to wire it somewhere else. The
+# registry gives you typed lookups so that access is checkable:
+#
+# - `registry.get(ToolClass)` resolves by class, and the result is
+#   typed as that class, so a rename or a missing registration surfaces
+#   immediately instead of as a runtime miss deep in a run.
+# - `registry.get_by_name("name")` is the same name-keyed lookup the
+#   planner uses.
+# - Both raise a typed `ToolNotFoundError` when nothing matches - a
+#   failure you can catch by type rather than a silent `None`.
 
 # %%
 by_type = registry.get(RunwayWindComponentTool)
@@ -297,13 +334,14 @@ except ToolNotFoundError as exc:
     print(f"Typed miss -> {type(exc).__name__}: {exc}")
 
 # %% [markdown]
-# Step 6: standard file tools and least privilege.
+# ### Step 6: standard file tools and least privilege
 #
 # Not every tool is one you write. fairlib ships a standard file-tool
-# library of ReadFileTool, ListDirTool, GrepTool, and GlobTool, and each
-# instance is rooted: it is confined at construction to one directory and
-# rejects any path that escapes it, symlinks included. The agent gets
-# exactly the slice of the filesystem you granted and nothing else.
+# library - `ReadFileTool`, `ListDirTool`, `GrepTool`, and `GlobTool` -
+# and each instance is **rooted**: it is confined at construction to one
+# directory and rejects any path that escapes it, symlinks included. The
+# agent gets exactly the slice of the filesystem you granted and nothing
+# else.
 #
 # First, some airfield records for the tools to be rooted at. In your
 # capstone this directory is your telemetry drop, your scan target, or
@@ -337,17 +375,19 @@ for filename, content in airfield_files.items():
 print(f"Wrote {len(airfield_files)} airfield records to {AIRFIELD_DIR}")
 
 # %% [markdown]
-# Now the pattern your capstone should copy: tool groups. A group is a
-# named set of tools inside one registry, and get_group returns a
+# Now the pattern your capstone should copy: **tool groups**. A group is
+# a named set of tools inside one registry, and `get_group` returns a
 # registry view holding only that group, which you hand straight to an
 # agent as its entire toolset.
 #
-# This is least privilege as one line of wiring. The records-clerk
-# agent below gets the read-only file tools and nothing else: no wind
-# tool, and - because we registered no write tools at all - no way to
-# modify the records it reads. It answers by listing the record folder
-# and reading the relevant file, which is the dependable way to work a
-# small record set; grep is in its toolbelt too for keyword searches.
+# This is least privilege as one line of wiring. The records-clerk agent
+# below gets the read-only file tools and *nothing else*: no wind tool,
+# and - because we registered no write tools at all - no way to modify
+# the records it reads. Its role teaches it the records workflow -
+# `list_dir` to see what exists, `grep` to find which files mention a
+# phrase, `read_file` for the full contents - plus one piece of search
+# doctrine worth stealing for your capstone: never claim the records do
+# not mention something unless a search for it came back empty.
 
 # %%
 registry.register_group(
@@ -366,35 +406,49 @@ print("Clerk's view: ", sorted(ops_registry.get_all_tools()))
 clerk_planner = SimpleReActPlanner(llm, ops_registry)
 clerk_planner.prompt_builder.role_definition = RoleDefinition(
     "You are an airfield records clerk. Answer questions strictly from "
-    "the airfield record files, never from memory. The record set is "
-    "small, so work by reading: first list the files, then read the ones "
-    "whose names relate to the question, and cite what they say. You also "
-    "have grep for finding a keyword in file contents, but for a handful "
-    "of short files, reading the relevant file in full is the reliable "
-    "way to answer."
+    "the airfield record files, never from memory. Work the records: "
+    "list the files to see what exists, grep to find which files mention "
+    "a phrase, and read a file for its full contents. Always grep with "
+    "ignore_case true, because the records are inconsistent about "
+    "capitalization. Never claim the records do not mention something "
+    "unless a case-insensitive grep for it returned zero matches."
+)
+clerk_planner.prompt_builder.format_instructions.append(
+    FormatInstruction(
+        "Final answers are one or two sentences that cite the record "
+        "file they came from, e.g. 'per runway_status.txt'. The "
+        "tool_input of final_answer is plain prose - never JSON, never "
+        "a file path."
+    )
 )
 
-# The clerk's worked turn demonstrates the reliable workflow for a small
-# record set: list the directory, then read the relevant file by name.
-# tool_input for each tool is a JSON object with that tool's fields.
+# The clerk's worked turn demonstrates the reliable workflow: list the
+# directory, grep for the phrase, read the file that matched. tool_input
+# for each tool is a JSON object with that tool's fields - except
+# final_answer, which takes plain text.
 clerk_planner.prompt_builder.examples.append(
     Example(
-        "User: What does the fuel log record?\n"
+        "User: Do any records mention bird activity?\n"
         "Thought: List the record files first to see what is available.\n"
         "Action:\n"
         "tool_name: list_dir\n"
         'tool_input: {"path": ""}\n'
-        "(the observation lists fuel_log.txt among the files)\n"
-        "Thought: The fuel log is the relevant file; read it in full.\n"
+        "(the observation lists the record files)\n"
+        "Thought: Search all file contents for the phrase, ignoring case.\n"
+        "Action:\n"
+        "tool_name: grep\n"
+        'tool_input: {"pattern": "bird activity", "ignore_case": true}\n'
+        "(the observation shows one match, in notams.txt)\n"
+        "Thought: Read the matching file for the full context.\n"
         "Action:\n"
         "tool_name: read_file\n"
-        'tool_input: {"path": "fuel_log.txt"}\n'
+        'tool_input: {"path": "notams.txt"}\n'
         "(the observation returns the file's lines)\n"
-        "Thought: Answer in plain text, citing the file.\n"
+        "Thought: Answer in plain prose, citing the file.\n"
         "Action:\n"
         "tool_name: final_answer\n"
-        "tool_input: The fuel log records two JP-8 truck dispenses and a "
-        "pit outage, per fuel_log.txt."
+        "tool_input: Yes - NOTAM A0415 reports bird activity north of "
+        "the field at dusk, per notams.txt."
     )
 )
 
@@ -403,11 +457,11 @@ records_clerk = SimpleAgent(
     planner=clerk_planner,
     tool_executor=ToolExecutor(ops_registry),
     memory=WorkingMemory(),
-    max_steps=6,
+    max_steps=8,
 )
 
 
-async def ask_records_question():
+async def ask_records_question() -> None:
     answer = await records_clerk.arun(
         "Are any runways closed right now, and if so, why?"
     )
@@ -417,22 +471,79 @@ async def ask_records_question():
 asyncio.run(ask_records_question())
 
 # %% [markdown]
-# Step 7: when a tool call fails, typed rejection.
+# ### Step 7: the loop under the answer
 #
-# What if the model calls your tool with garbage, a word where a number
-# belongs, a heading of 999? The executor validates every call against
-# your input_schema before the tool runs, and a mismatch is a typed
-# ToolInputValidationError, not a stack trace from inside your math.
-#
-# The error carries a schema_hint, a rendered description of the expected
-# fields. Inside the agent loop this hint is echoed back to the model as
-# the observation, so the model sees exactly what shape was expected and
-# self-corrects on its next step. You saw the contract; here is the
-# contract enforcing itself.
-
+# The clerk's answer is the surface; the loop underneath is the lesson.
+# `show_agent_mind` again, like tutorial 03 - watch which file the clerk
+# chose, what it observed there, and how the citation in its answer
+# traces straight back to the file contents. Nothing in the answer came
+# from the model's imagination; every claim has an observation behind
+# it.
 
 # %%
-async def show_typed_rejection():
+show_agent_mind(records_clerk)
+
+# %% [markdown]
+# One more tasking, written to pull on **all three tools in the group**.
+# A new duty officer wants an orientation plus a specific issue chased
+# down, so the tasking walks the professional workflow: inventory the
+# records (`list_dir`), find where the issue is mentioned (`grep`),
+# read the details (`read_file`). The second half of the question is
+# what makes searching alone insufficient: the fuel-dispensing lines
+# never contain the phrase "fuel pit 2", so the clerk cannot brief the
+# full picture without opening the log.
+#
+# One honest expectation to set: **the planner is stochastic, so the
+# route varies run to run.** Sometimes the clerk greps and then reads;
+# sometimes it reads directly and skips the grep; between this tasking
+# and the previous one you will see all three tools earn their keep.
+# What never varies is the contract around every route: typed calls,
+# validated inputs, rooted paths. Rerun the cell and watch it choose
+# differently.
+#
+# There is a trap hidden in it, on purpose: the records write "Fuel pit
+# 2" with a capital F, and the duty officer asks about "fuel pit 2". A
+# case-sensitive search would come back empty and the clerk would
+# wrongly report no records exist - which is why its role orders every
+# grep to run with `ignore_case` true. Search doctrine is part of the
+# prompt, not something you hope the model figures out.
+
+# %%
+async def ask_fuel_pit_question() -> None:
+    answer = await records_clerk.arun(
+        "I just took over the desk. First list the record files we keep. "
+        "Then search their contents to find every file that mentions "
+        "fuel pit 2, and read those files in full so you can brief me: "
+        "what is the fuel pit 2 situation, and how much fuel was "
+        "dispensed earlier in the day before the pit went down?"
+    )
+    print("\nRECORDS CLERK:", answer)
+
+
+asyncio.run(ask_fuel_pit_question())
+
+# The history now holds both taskings. Scroll past the first one and
+# check which route the clerk took this time - and that every claim in
+# its briefing traces to an observation.
+show_agent_mind(records_clerk)
+
+# %% [markdown]
+# ### Step 8: when a tool call fails - typed rejection
+#
+# What if the model calls your tool with garbage - a word where a
+# number belongs, a heading of 999? The executor validates every call
+# against your `input_schema` **before the tool runs**, and a mismatch
+# is a typed `ToolInputValidationError`, not a stack trace from inside
+# your math.
+#
+# The error carries a `schema_hint`: a rendered description of the
+# expected fields. Inside the agent loop this hint is echoed back to the
+# model as the observation, so the model sees exactly what shape was
+# expected and self-corrects on its next step. You saw the contract;
+# here is the contract enforcing itself.
+
+# %%
+async def show_typed_rejection() -> None:
     executor = ToolExecutor(registry)
     bad_call = {"runway_heading_deg": 350, "wind_dir_deg": 20, "wind_speed_kt": "gusty"}
     print(f"Calling runway_wind_components with {bad_call}")
@@ -448,34 +559,36 @@ async def show_typed_rejection():
 asyncio.run(show_typed_rejection())
 
 # %% [markdown]
-# Step 8: debrief, what this means for your capstone.
+# ### Debrief: what this means for your capstone
 #
-# You are now a toolsmith, and the craft comes down to four habits.
-# First, one schema buys three guarantees: the Pydantic input_schema you
-# declare generates the model's documentation, validates every call
-# before dispatch, and turns bad calls into typed, self-correcting
-# failures, so you never write prompt text for a tool and never parse a
-# tool argument by hand. Second, declare the side effect: READ_ONLY
-# versus MUTATING versus EXTERNAL is not paperwork, it is how the
-# framework decides what is safe to run in parallel and what must be a
-# barrier. Third, grant rather than trust: rooted file tools and the
-# register_group and get_group pair let you hand each agent exactly the
-# capability set its job needs, so build the habit now, because every
-# tool you register is attack surface. Fourth, use typed lookups
-# everywhere: get with a tool class, get_by_name, and ToolNotFoundError
-# give your application code around the agent the same contract
-# discipline the agent has.
+# You are now a toolsmith, and the craft comes down to four habits:
 #
-# Capstone connection. The agent-based SAST capstone uses the shipped
-# file-tool library and its least-privilege groups almost verbatim: a
-# scanner agent rooted at the repo under audit, read-only. 01 Neural
-# Shields is custom-tool territory, with telemetry readers as READ_ONLY
-# tools and containment actions as MUTATING ones, so the dispatcher
-# treats them with the caution they deserve. The 07 ICS and 08
+# - **One schema buys three guarantees.** The Pydantic `input_schema`
+#   you declare generates the model's documentation, validates every
+#   call before dispatch, and turns bad calls into typed,
+#   self-correcting failures. You never write prompt text for a tool
+#   and never parse a tool argument by hand.
+# - **Declare the side effect.** `READ_ONLY` versus `MUTATING` versus
+#   `EXTERNAL` is not paperwork; it is how the framework decides what is
+#   safe to run in parallel and what must be a barrier.
+# - **Grant rather than trust.** Rooted file tools and the
+#   `register_group` / `get_group` pair let you hand each agent exactly
+#   the capability set its job needs. Build the habit now: every tool
+#   you register is attack surface.
+# - **Use typed lookups everywhere.** `get` with a tool class,
+#   `get_by_name`, and `ToolNotFoundError` give your application code
+#   the same contract discipline the agent has.
+#
+# **Capstone connection.** The agent-based SAST capstone uses the
+# shipped file-tool library and its least-privilege groups almost
+# verbatim: a scanner agent rooted at the repo under audit, read-only.
+# Neural Shields is custom-tool territory, with telemetry readers as
+# `READ_ONLY` tools and containment actions as `MUTATING` ones, so the
+# dispatcher treats them with the caution they deserve. The ICS and
 # offensive-security capstones point typed tools at real targets, where
-# the input-schema contract is the difference between a controlled action
-# and an unvalidated string hitting live equipment.
+# the input-schema contract is the difference between a controlled
+# action and an unvalidated string hitting live equipment.
 #
-# Next: tutorial 05, 05_memory_that_survives.py, covers what happens when
+# **Next:** tutorial `05_memory_that_survives` covers what happens when
 # the conversation outgrows the context window, and how an agent knows
 # things that were never said in the conversation.

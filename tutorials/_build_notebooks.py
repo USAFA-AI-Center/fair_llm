@@ -6,7 +6,10 @@ runnable, plain-prose Python file in the percent cell format, and this
 script renders it into the matching tutorials/notebooks/ notebook so the
 two tracks never drift. The mapping to notebook cells:
 
-  - The leading module docstring becomes the opening markdown cell.
+  - The leading module docstring is skipped: it is the script track's
+    header, and the first '# %% [markdown]' block is the notebook's
+    single opening cell, so the notebook does not open with two
+    overlapping introductions.
   - A line reading '# %% [markdown]' opens a markdown cell; the
     comment lines that follow it (their leading '# ' stripped) are the
     cell's markdown source.
@@ -17,9 +20,10 @@ two tracks never drift. The mapping to notebook cells:
     under Jupyter's already-running event loop. The scripts stay
     plain-python runnable; the notebooks stay step-through friendly.
 
-The narrative in a '# %% [markdown]' block is written as plain prose, so
-it reads cleanly both as a source comment and as a rendered notebook
-cell. Code cells and docstrings follow the normal fairlib style rules.
+The narrative in a '# %% [markdown]' block may use light markdown
+(headings, bold, bullet lists, backticked identifiers) because it is
+rendered as a notebook cell; keep it legible as raw comment text too.
+Code cells and docstrings follow the normal fairlib style rules.
 
 Run from anywhere, inside the repo venv:
 
@@ -106,9 +110,9 @@ def build_notebook(py_path: Path) -> dict:
     lines = py_path.read_text().splitlines()
     cells: List[dict] = []
 
-    docstring, start = _split_docstring(lines)
-    if docstring is not None:
-        cells.append(_cell("markdown", docstring.splitlines(), len(cells)))
+    # The module docstring is the script track's header only; skipping it
+    # here keeps the notebook to a single opening markdown cell.
+    _, start = _split_docstring(lines)
 
     current_type: Optional[str] = None
     current: List[str] = []
