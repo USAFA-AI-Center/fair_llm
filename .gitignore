@@ -210,4 +210,4 @@ cython_debug/
 
 # Tutorial runtime artifacts
 tutorials/_scratch/
-tutorials/__pycache__/
+tutorials/**/__pycache__/

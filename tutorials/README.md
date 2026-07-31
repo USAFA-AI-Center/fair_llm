@@ -11,15 +11,26 @@ decoding the framework. That is the entire design goal of this series:
 **ramp you from "what is a language model" to "I know exactly which
 fairlib piece my capstone needs" - one runnable scenario at a time.**
 
-## How to use this series
+## Pick your track
 
-Every tutorial exists twice, and the two are generated from the same
-source:
+Every tutorial exists in two forms, and they are generated from one
+source so they never drift. Choose the track you like and walk it in
+numbered order - the two folders hold the same eleven tutorials:
 
-| Form | File | Best for |
+```
+tutorials/
+  python/      01_meet_the_model.py    ...  11_ship_your_capstone.py
+  notebooks/   01_meet_the_model.ipynb ...  11_ship_your_capstone.ipynb
+```
+
+| Track | Folder | Best for |
 |---|---|---|
-| Script | `NN_name.py` | Running end-to-end, diffing, copying into your project |
-| Notebook | `NN_name.ipynb` | Stepping through cell by cell, re-running one step, experimenting |
+| Script | `python/` | Running end-to-end, diffing, copying into your project |
+| Notebook | `notebooks/` | Stepping through cell by cell, re-running one step, experimenting |
+
+The two tracks teach exactly the same thing; the notebook is the script
+sliced into runnable cells with its narrative rendered as prose. Start
+wherever you are comfortable.
 
 Both run a **real language model** - never a mock, never canned strings.
 You will watch a live model succeed, fail, recover, and be corrected by
@@ -45,11 +56,11 @@ component*.
   which makes the reliability tutorials more vivid, not less.
 
 ```bash
-# script form
-python tutorials/01_meet_the_model.py
+# script track
+python tutorials/python/01_meet_the_model.py
 
-# notebook form
-jupyter lab tutorials/01_meet_the_model.ipynb
+# notebook track
+jupyter lab tutorials/notebooks/01_meet_the_model.ipynb
 ```
 
 ## The ladder
@@ -84,18 +95,24 @@ agent), and MCP tool servers. The numbering above will not change.
 
 ## For contributors
 
-Tutorial scripts are the source of truth, written in percent cell
-format (`# %% [markdown]` / `# %%`). After editing a script, regenerate
-its notebook twin:
+The scripts in `python/` are the source of truth, written in percent
+cell format (`# %% [markdown]` / `# %%`). The `notebooks/` folder is
+generated from them - never edit a notebook by hand. After editing a
+script, regenerate its notebook twin:
 
 ```bash
-python tutorials/_build_notebooks.py            # rebuild all
+python tutorials/_build_notebooks.py            # rebuild all notebooks
 python tutorials/_build_notebooks.py --check    # CI-style freshness check
+python tutorials/_build_notebooks.py 04 05      # only these tutorials
 ```
 
-House rules, in addition to the repo's comment and docstring style:
-plays out a believable scenario, drives a real model (the
-`FAIR_LLM_DEMO_MODEL` override must always work), never asserts exact
-model text (structure and behavior only), teaches a bounded concept
-set, and ends with the capstone connection plus a pointer to the next
-rung.
+The narrative in a `# %% [markdown]` block is plain prose, so a script
+reads cleanly on its own and the generated notebook renders the same
+text as a markdown cell. Every other line follows the repo's normal
+comment and docstring style.
+
+House rules for a new rung, in addition to that style: it plays out a
+believable scenario, drives a real model (the `FAIR_LLM_DEMO_MODEL`
+override must always work), never asserts exact model text (structure
+and behavior only), teaches a bounded concept set, and ends with the
+capstone connection plus a pointer to the next rung.

@@ -1,8 +1,10 @@
 # tutorials/_build_notebooks.py
-"""Regenerate the .ipynb twin of every tutorial script in this folder.
+"""Regenerate the notebooks/ twin of every tutorial script in python/.
 
-Each tutorials/NN_*.py file is the source of truth, written in the
-percent cell format. The mapping to notebook cells:
+The scripts under tutorials/python/ are the source of truth. Each is a
+runnable, plain-prose Python file in the percent cell format, and this
+script renders it into the matching tutorials/notebooks/ notebook so the
+two tracks never drift. The mapping to notebook cells:
 
   - The leading module docstring becomes the opening markdown cell.
   - A line reading '# %% [markdown]' opens a markdown cell; the
@@ -15,10 +17,9 @@ percent cell format. The mapping to notebook cells:
     under Jupyter's already-running event loop. The scripts stay
     plain-python runnable; the notebooks stay step-through friendly.
 
-The tutorial scripts are literate documents: markdown syntax inside
-their '# %% [markdown]' comment blocks is notebook source by function,
-a deliberate exception to the plain-prose comment style used across
-fairlib. Code cells and docstrings follow the normal style rules.
+The narrative in a '# %% [markdown]' block is written as plain prose, so
+it reads cleanly both as a source comment and as a rendered notebook
+cell. Code cells and docstrings follow the normal fairlib style rules.
 
 Run from anywhere, inside the repo venv:
 
@@ -33,7 +34,9 @@ import sys
 from pathlib import Path
 from typing import List, Optional, Tuple
 
-TUTORIALS_DIR = Path(__file__).resolve().parent
+_HERE = Path(__file__).resolve().parent
+SCRIPTS_DIR = _HERE / "python"
+NOTEBOOKS_DIR = _HERE / "notebooks"
 
 _MARKER_RE = re.compile(r"^# %%( \[markdown\])?\s*(.*)$")
 _ASYNCIO_RUN_RE = re.compile(r"^(\s*)asyncio\.run\((.+)\)\s*$")
@@ -167,17 +170,18 @@ def main(argv: List[str]) -> int:
     selectors = [a for a in argv if a != "--check"]
     scripts = sorted(
         p
-        for p in TUTORIALS_DIR.glob("[0-9][0-9]_*.py")
+        for p in SCRIPTS_DIR.glob("[0-9][0-9]_*.py")
         if not selectors or any(p.name.startswith(s) for s in selectors)
     )
     if not scripts:
         print("no tutorial scripts matched")
         return 1
+    NOTEBOOKS_DIR.mkdir(exist_ok=True)
     stale = []
     for script in scripts:
         notebook = build_notebook(script)
         rendered = json.dumps(notebook, indent=1, ensure_ascii=False) + "\n"
-        target = script.with_suffix(".ipynb")
+        target = NOTEBOOKS_DIR / (script.stem + ".ipynb")
         if check_only:
             if not target.exists() or target.read_text() != rendered:
                 stale.append(target.name)
