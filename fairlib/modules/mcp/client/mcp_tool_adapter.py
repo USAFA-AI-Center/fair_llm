@@ -60,7 +60,7 @@ def _model_from_json_schema(model_name: str, schema: Dict[str, Any]) -> Type[Bas
         return create_model(model_name, __config__=config)
 
 
-def _mcp_static_egress(mcp_client: "MCPClient") -> Optional[Sequence[Tuple[str, int]]]:
+def _mcp_static_egress(mcp_client: "MCPClient") -> Sequence[Tuple[str, int]]:
     """Declare static SSE server host when known; stdio MCP has no agent-side TCP."""
     config = mcp_client.config
     if getattr(config, "transport", None) == "sse" and config.url:
@@ -68,7 +68,7 @@ def _mcp_static_egress(mcp_client: "MCPClient") -> Optional[Sequence[Tuple[str, 
         if parsed.hostname:
             port = parsed.port or (443 if parsed.scheme == "https" else 80)
             return ((parsed.hostname, port),)
-    return None
+    return ()
 
 
 class MCPToolAdapter(AbstractTool):

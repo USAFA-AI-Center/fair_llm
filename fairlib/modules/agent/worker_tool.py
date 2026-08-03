@@ -29,7 +29,7 @@ scheduling, events, and error handling apply to delegations unchanged.
 import asyncio
 import logging
 from contextvars import ContextVar
-from typing import FrozenSet, Type
+from typing import FrozenSet, Optional, Sequence, Tuple, Type
 from weakref import WeakKeyDictionary
 
 from pydantic import BaseModel, Field
@@ -135,6 +135,7 @@ class WorkerAgentTool(AbstractTool):
         description: str,
         side_effect: SideEffect = SideEffect.EXTERNAL,
         input_schema: Type[BaseModel] = WorkerSubtaskInput,
+        network_egress: Optional[Sequence[Tuple[str, int]]] = None,
     ):
         """Wrap a worker agent as a tool.
 
@@ -185,6 +186,8 @@ class WorkerAgentTool(AbstractTool):
         self.description = description
         self.side_effect = side_effect
         self.input_schema = input_schema
+        if network_egress is not None:
+            self.network_egress = network_egress
         # Serializes delegations to this WORKER: one agent instance means
         # one memory and one loop, which two concurrent aruns would
         # corrupt. The lock is keyed on the worker agent, not on this

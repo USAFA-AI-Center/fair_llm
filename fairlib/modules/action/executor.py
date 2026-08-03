@@ -394,7 +394,7 @@ class ToolExecutor(AbstractToolExecutor):
             return
         side_effect = getattr(tool, "side_effect", SideEffect.MUTATING)
         egress = getattr(tool, "network_egress", None)
-        if not egress:
+        if egress is None:
             if self.security_manager.requires_declared_egress():
                 if side_effect in (
                     SideEffect.EXTERNAL,

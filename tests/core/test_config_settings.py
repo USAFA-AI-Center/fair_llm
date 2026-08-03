@@ -1,9 +1,12 @@
 """Consumer-owned settings path and configure_settings seam."""
 
 from pathlib import Path
+from typing import Iterator
 
 import pytest
 
+import fairlib
+import fairlib.core.config as config_mod
 from fairlib.core.config import configure_settings, load_settings, resolve_setting
 from fairlib.core.errors import ConfigurationError
 
@@ -18,6 +21,15 @@ default_model: default
 tool_dispatch:
   max_parallel_tools: 8
 """
+
+
+@pytest.fixture
+def restore_settings() -> Iterator[None]:
+    """Restore the process-wide settings singleton after configure_settings tests."""
+    original = config_mod.settings.model_copy(deep=True)
+    yield
+    for field_name in original.model_fields:
+        setattr(config_mod.settings, field_name, getattr(original, field_name))
 
 
 def test_load_settings_from_env_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -45,7 +57,9 @@ def test_load_settings_string_path(tmp_path: Path) -> None:
     assert loaded.api_keys.openai_api_key == "test-key"
 
 
-def test_configure_settings_updates_singleton(tmp_path: Path) -> None:
+def test_configure_settings_updates_singleton(
+    tmp_path: Path, restore_settings: None
+) -> None:
     settings_file = tmp_path / "configured.yml"
     settings_file.write_text(
         _MINIMAL_SETTINGS.replace("max_parallel_tools: 8", "max_parallel_tools: 99"),
@@ -54,6 +68,8 @@ def test_configure_settings_updates_singleton(tmp_path: Path) -> None:
     configured = configure_settings(path=settings_file)
     assert configured.tool_dispatch.max_parallel_tools == 99
     assert resolve_setting(None, "tool_dispatch", "max_parallel_tools") == 99
+    assert config_mod.settings.tool_dispatch.max_parallel_tools == 99
+    assert fairlib.settings.tool_dispatch.max_parallel_tools == 99
 
 
 def test_load_settings_missing_file_raises(tmp_path: Path) -> None:

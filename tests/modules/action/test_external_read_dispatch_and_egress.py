@@ -273,3 +273,23 @@ def test_web_searcher_declared_egress_passes_allowlist() -> None:
     ex = ToolExecutor(registry, security_manager=mgr)
     assert tool.network_egress == (("www.googleapis.com", 443),)
     ex._check_network_egress(tool)
+
+
+def test_empty_network_egress_allowed_under_allowlist() -> None:
+    registry = ToolRegistry()
+
+    class _NoTcpExternal(AbstractTool):
+        name = "stdio_like"
+        description = "external with verified no agent-side TCP"
+        input_schema = _HostInput
+        output_schema = TextResult
+        side_effect = SideEffect.EXTERNAL
+        network_egress = ()
+
+        async def acall(self, tool_input: _HostInput) -> ToolOutput:
+            return TextResult(result="ok")
+
+    registry.register_tool(_NoTcpExternal())
+    mgr = BasicSecurityManager(allowed_egress=[("plc.local", 502)])
+    ex = ToolExecutor(registry, security_manager=mgr)
+    assert asyncio.run(ex.aexecute("stdio_like", {"host": "x"})) == "ok"

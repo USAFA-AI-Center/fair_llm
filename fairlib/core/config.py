@@ -86,14 +86,18 @@ def load_settings(path: Optional[Union[str, Path]] = None) -> AppSettings:
 
 
 def configure_settings(path: Optional[Union[str, Path]] = None) -> AppSettings:
-    """Load YAML and replace the module-level settings singleton.
+    """Load YAML and update the module-level settings singleton in place.
 
     Call before constructing ToolExecutor, SimpleAgent, or other components
-    that read via resolve_setting(). FAIR_LLM_SETTINGS still applies when
-    path is None.
+    that read via resolve_setting() or import settings from fairlib.
+    FAIR_LLM_SETTINGS still applies when path is None.
+
+    Mutates the existing AppSettings instance so every reference (including
+    fairlib.settings imported at package load) observes the new values.
     """
-    global settings
-    settings = load_settings(path)
+    loaded = load_settings(path)
+    for field_name in loaded.model_fields:
+        setattr(settings, field_name, getattr(loaded, field_name))
     return settings
 
 

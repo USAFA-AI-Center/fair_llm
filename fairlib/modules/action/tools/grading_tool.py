@@ -19,6 +19,8 @@ This module contains two distinct tools:
 """
 import json
 import logging
+from typing import Optional, Sequence, Tuple
+
 from pydantic import BaseModel, Field, ValidationError
 from fairlib import AbstractTool, FinalGrade
 from fairlib.core.errors import ToolInvocationError
@@ -90,8 +92,15 @@ You are a meticulous teaching assistant filling out a JSON grading form for an e
 ---
 Your JSON Output:
 """
-    def __init__(self, llm: AbstractChatModel):
+    def __init__(
+        self,
+        llm: AbstractChatModel,
+        *,
+        network_egress: Optional[Sequence[Tuple[str, int]]] = None,
+    ):
         self.llm = llm
+        if network_egress is not None:
+            self.network_egress = network_egress
 
     async def acall(self, tool_input: GradeEssayInput) -> ToolOutput:
         """
@@ -177,8 +186,15 @@ You are a teaching assistant filling out a JSON grading form for a programming a
 ---
 Your JSON Output:
 """
-    def __init__(self, llm: AbstractChatModel):
+    def __init__(
+        self,
+        llm: AbstractChatModel,
+        *,
+        network_egress: Optional[Sequence[Tuple[str, int]]] = None,
+    ):
         self.llm = llm
+        if network_egress is not None:
+            self.network_egress = network_egress
 
     async def acall(self, tool_input: GradeCodeInput) -> ToolOutput:
         """
