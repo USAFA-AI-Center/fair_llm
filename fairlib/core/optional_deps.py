@@ -6,12 +6,20 @@ from typing import NoReturn
 
 
 def missing_extra_error(
-    *, extra: str, purpose: str, package: str | None = None, install: str | None = None
+    *,
+    purpose: str,
+    package: str | None = None,
+    install: str | None = None,
+    extra: str | None = None,
 ) -> NoReturn:
     """Raise ImportError naming the pip extra (and optional package) to install."""
     detail = f" ({package} is not installed)" if package else ""
-    install_cmd = install or f"pip install 'fair-llm[{extra}]'"
+    install_cmd = install or (f"pip install 'fair-llm[{extra}]'" if extra else "pip install fair-llm")
+    if extra:
+        requirement = f"the '{extra}' optional dependency"
+    else:
+        requirement = "an additional package"
     raise ImportError(
-        f"{purpose} requires the '{extra}' optional dependency{detail}. "
+        f"{purpose} requires {requirement}{detail}. "
         f"Install with: {install_cmd}"
-    )
+    ) from None

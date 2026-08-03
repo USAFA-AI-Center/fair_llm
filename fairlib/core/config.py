@@ -96,7 +96,7 @@ def configure_settings(path: Optional[Union[str, Path]] = None) -> AppSettings:
     fairlib.settings imported at package load) observes the new values.
     """
     loaded = load_settings(path)
-    for field_name in loaded.model_fields:
+    for field_name in type(loaded).model_fields:
         setattr(settings, field_name, getattr(loaded, field_name))
     return settings
 

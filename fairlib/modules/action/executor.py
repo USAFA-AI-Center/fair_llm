@@ -9,12 +9,14 @@ from pydantic import BaseModel, ValidationError
 
 from fairlib.core.errors import (
     ConfigurationError,
+    EgressPolicyDeniedError,
     NetworkEgressDeniedError,
     ToolInputValidationError,
     ToolInvocationError,
     ToolNotFoundError,
 )
 from fairlib.core.events import (
+    NetworkEgressDeniedEvent,
     ScheduledGroup,
     ToolBatchScheduledEvent,
     ToolCallPostEvent,
@@ -154,9 +156,36 @@ class ToolExecutor(AbstractToolExecutor):
             ToolInvocationError: on a missing tool, rejected input, a
                 normalization failure, or a failure inside the tool.
         """
-        return await self._run_to_observation(
-            Action(tool_name=tool_name, tool_input=tool_input)
+        action = Action(tool_name=tool_name, tool_input=tool_input)
+        self._emit_tool_pre(action, 0, None)
+        try:
+            observation = await self._run_to_observation(action)
+        except ToolInvocationError as exc:
+            self._emit_tool_post(
+                action,
+                0,
+                ToolCallResult(
+                    tool_name=tool_name,
+                    observation=exc.render_observation(),
+                    succeeded=False,
+                    side_effect=SideEffect.MUTATING,
+                    error=exc,
+                ),
+                None,
+            )
+            raise
+        self._emit_tool_post(
+            action,
+            0,
+            ToolCallResult(
+                tool_name=tool_name,
+                observation=observation,
+                succeeded=True,
+                side_effect=SideEffect.READ_ONLY,
+            ),
+            None,
         )
+        return observation
 
     async def _run_to_observation(self, action: Action) -> str:
         """The single-call path: find, normalize, validate, run, render.
@@ -176,6 +205,7 @@ class ToolExecutor(AbstractToolExecutor):
             raise ToolInvocationError(
                 f"Tool '{tool_name}' not found.",
                 tool_name=tool_name,
+                kind=ToolInvocationError.Kind.TOOL_NOT_FOUND,
             ) from exc
 
         model = self._normalize_input(tool, tool_input)
@@ -383,6 +413,25 @@ class ToolExecutor(AbstractToolExecutor):
     def _is_parallel_safe(self, side_effect: SideEffect) -> bool:
         return side_effect in self._PARALLEL_SAFE
 
+    def _emit_egress_denied(
+        self,
+        tool: AbstractTool,
+        *,
+        host: Optional[str] = None,
+        port: Optional[int] = None,
+        reason: str = "",
+    ) -> None:
+        if self._events is None:
+            return
+        self._events.emit(
+            NetworkEgressDeniedEvent(
+                tool_name=tool.name,
+                host=host,
+                port=port,
+                reason=reason,
+            )
+        )
+
     def _check_network_egress(self, tool: AbstractTool) -> None:
         """Validate static network_egress declarations against the security manager.
 
@@ -412,21 +461,24 @@ class ToolExecutor(AbstractToolExecutor):
                     "declares no network_egress while egress policy is restrictive.",
                     tool.name,
                 )
+                self._emit_egress_denied(
+                    tool,
+                    reason="undeclared network_egress under restrictive policy",
+                )
                 raise ToolInvocationError(
                     f"Tool '{tool.name}' reaches the network but declares no "
                     "network_egress targets while egress policy is restrictive.",
                     tool_name=tool.name,
                     kind=ToolInvocationError.Kind.EGRESS_DENIED,
-                    retryable=False,
                 )
             return
         if isinstance(egress, (list, tuple)) and len(egress) == 0:
+            self._emit_egress_denied(tool, reason="empty network_egress declaration")
             raise ToolInvocationError(
                 f"Tool '{tool.name}' declares empty network_egress; use "
                 "VERIFIED_NO_AGENT_SIDE_EGRESS for verified no agent-side TCP.",
                 tool_name=tool.name,
                 kind=ToolInvocationError.Kind.EGRESS_DENIED,
-                retryable=False,
             )
         try:
             validate_network_egress_declaration(egress, tool_name=tool.name)
@@ -435,20 +487,18 @@ class ToolExecutor(AbstractToolExecutor):
                 str(exc),
                 tool_name=tool.name,
                 kind=ToolInvocationError.Kind.EGRESS_DENIED,
-                retryable=False,
             ) from exc
         for host, port in egress:
             try:
                 self.security_manager.validate_network_egress(host, port)
-            except NetworkEgressDeniedError as exc:
-                if exc.tool_name:
-                    raise
+            except EgressPolicyDeniedError as exc:
                 logger.warning(
                     "Network egress denied for tool '%s': %s:%d",
                     tool.name,
                     exc.host,
                     exc.port,
                 )
+                self._emit_egress_denied(tool, host=exc.host, port=exc.port)
                 raise NetworkEgressDeniedError(
                     str(exc),
                     host=exc.host,
@@ -554,7 +604,6 @@ class ToolExecutor(AbstractToolExecutor):
                 observation=result.observation,
                 call_index=index,
                 error=result.error,
-                retryable=result.error.retryable if result.error is not None else None,
             )
         )
 

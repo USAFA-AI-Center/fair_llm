@@ -59,10 +59,9 @@ class AnthropicAdapter(AbstractChatModel):
             from fairlib.core.optional_deps import missing_extra_error
 
             missing_extra_error(
-                extra="core",
                 purpose="AnthropicAdapter",
                 package="anthropic",
-                install="pip install fair-llm",
+                install="pip install anthropic",
             )
 
         resolved_api_key = api_key or os.getenv("ANTHROPIC_API_KEY")

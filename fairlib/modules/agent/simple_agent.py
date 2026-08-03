@@ -27,6 +27,7 @@ validator feedback is ephemeral retry context, not session state.
 import dataclasses
 import difflib
 import logging
+import warnings
 from typing import List, NamedTuple, Optional, Tuple, Union
 
 from fairlib.core.base_agent import BaseAgent
@@ -146,7 +147,8 @@ class SimpleAgent(BaseAgent):
         repeat_signature_threshold: int = 3,
         consecutive_error_threshold: int = 3,
         max_actions_per_turn: Optional[int] = None,
-        max_parse_retries: int = 2,
+        max_parse_attempts: int = 2,
+        max_parse_retries: Optional[int] = None,
         action_verifier: Optional[Union[AbstractActionVerifier, ActionVerifier]] = None,
         lifecycle_hooks: Optional[AbstractLifecycleHooks] = None,
         stream: Optional[bool] = None,
@@ -198,10 +200,12 @@ class SimpleAgent(BaseAgent):
                 ToolCallBatch producer, not only the planners this repo
                 ships; an oversized turn raises PlannerParseError on the
                 corrective re-prompt path.
-            max_parse_retries: Maximum consecutive PlannerParseError failures
-                allowed before propagating the error (not the number of
-                re-prompts). Default 2 means one re-prompt, then propagate on
-                the second consecutive failure.
+            max_parse_attempts: Maximum planner parse attempts before
+                propagating PlannerParseError (includes the first try).
+                Default 2 means one failure is tolerated, then propagate on
+                the second consecutive failure. Deprecated alias:
+                max_parse_retries.
+            max_parse_retries: Deprecated alias for max_parse_attempts.
             action_verifier: Optional post-action check run after each
                 successful tool dispatch, before the observation is
                 committed to memory. Accepts an AbstractActionVerifier
@@ -320,7 +324,14 @@ class SimpleAgent(BaseAgent):
             required=True,
         )
         self._max_actions_per_turn = max(1, int(max_actions_per_turn))
-        self._max_parse_retries = max(1, int(max_parse_retries))
+        if max_parse_retries is not None:
+            warnings.warn(
+                "max_parse_retries is deprecated; use max_parse_attempts instead.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+            max_parse_attempts = max_parse_retries
+        self._max_parse_attempts = max(1, int(max_parse_attempts))
         self._stream = bool(
             resolve_setting(stream, "streaming", "enabled", required=True)
         )
@@ -673,7 +684,7 @@ class SimpleAgent(BaseAgent):
                 # the loop cannot honor, so the event also checks that a
                 # step remains.
                 retry_budget_remaining = (
-                    _consecutive_parse_failures < self._max_parse_retries
+                    _consecutive_parse_failures < self._max_parse_attempts
                 )
                 will_retry = retry_budget_remaining and step < self.max_steps - 1
                 raw_output = getattr(exc, "raw_output", None)

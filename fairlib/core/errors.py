@@ -19,6 +19,10 @@ Hierarchy:
         ToolInvocationError     - tool executor raised during tool.acall()
             ToolInputValidationError - tool_input did not match the tool's
                                   input schema; rejected before dispatch
+            NetworkEgressDeniedError - security policy rejected declared or
+                                  runtime network egress for a tool
+        EgressPolicyDeniedError - security manager rejected a host/port before
+                                  a tool name is known (wrapped at dispatch)
         MaxStepsExceeded        - agent reached max_steps without a FinalAnswer
         InvalidAgentInputError  - caller handed an agent entry-point a
                                   malformed input (e.g. wrong role on a
@@ -55,6 +59,8 @@ Hierarchy:
 from enum import Enum
 from typing import Any, List, Optional
 
+from pydantic import ValidationError
+
 __all__ = [
     "FairlibError",
     "PlannerParseError",
@@ -63,6 +69,7 @@ __all__ = [
     "MCPError",
     "ToolInvocationError",
     "ToolInputValidationError",
+    "EgressPolicyDeniedError",
     "NetworkEgressDeniedError",
     "MaxStepsExceeded",
     "InvalidAgentInputError",
@@ -470,9 +477,11 @@ class ToolInvocationError(FairlibError):
         CONNECTION = "connection"
         VALIDATION = "validation"
         EGRESS_DENIED = "egress_denied"
+        RATE_LIMIT = "rate_limit"
+        TOOL_NOT_FOUND = "tool_not_found"
         UNKNOWN = "unknown"
 
-    _RETRYABLE_KINDS = frozenset({Kind.TIMEOUT, Kind.CONNECTION})
+    _RETRYABLE_KINDS = frozenset({Kind.TIMEOUT, Kind.CONNECTION, Kind.RATE_LIMIT})
 
     def __init__(
         self,
@@ -497,9 +506,9 @@ class ToolInvocationError(FairlibError):
     def classify(cls, exc: Exception, *, tool_name: str) -> "ToolInvocationError":
         """Turn a raw exception into a typed ToolInvocationError with policy fields."""
         if isinstance(exc, cls):
-            return exc
-
-        from pydantic import ValidationError
+            if exc.tool_name == tool_name:
+                return exc
+            return exc.with_tool_name(tool_name)
 
         kind = cls.Kind.UNKNOWN
         if isinstance(exc, TimeoutError):
@@ -516,12 +525,18 @@ class ToolInvocationError(FairlibError):
             if httpx is not None:
                 if isinstance(exc, httpx.TimeoutException):
                     kind = cls.Kind.TIMEOUT
+                elif isinstance(exc, httpx.HTTPStatusError):
+                    status = exc.response.status_code
+                    if status == 429:
+                        kind = cls.Kind.RATE_LIMIT
+                    elif status == 503:
+                        kind = cls.Kind.RATE_LIMIT
                 elif isinstance(exc, httpx.TransportError):
                     kind = cls.Kind.CONNECTION
 
         retryable = kind in cls._RETRYABLE_KINDS
         retry_after: Optional[float] = None
-        if kind in (cls.Kind.TIMEOUT, cls.Kind.CONNECTION):
+        if kind in (cls.Kind.TIMEOUT, cls.Kind.CONNECTION, cls.Kind.RATE_LIMIT):
             retry_after = DegradedResponse._retry_after_of(exc)
         return cls(
             f"Tool '{tool_name}' raised: {exc}",
@@ -572,6 +587,19 @@ class ToolInvocationError(FairlibError):
         ToolInputValidationError).
         """
         return f"Error in tool '{self.tool_name}': {self}"
+
+
+class EgressPolicyDeniedError(FairlibError):
+    """Raised when the security manager rejects a host/port before tool context.
+
+    The executor or tool boundary wraps this into NetworkEgressDeniedError with
+    the dispatching tool's name.
+    """
+
+    def __init__(self, message: str, *, host: str, port: int) -> None:
+        super().__init__(message)
+        self.host = host
+        self.port = port
 
 
 class NetworkEgressDeniedError(ToolInvocationError):

@@ -62,10 +62,9 @@ class OllamaAdapter(AbstractChatModel):
             from fairlib.core.optional_deps import missing_extra_error
 
             missing_extra_error(
-                extra="core",
+                extra="local",
                 purpose="OllamaAdapter",
                 package="httpx",
-                install="pip install fair-llm",
             )
         self.model_name = model_name
         self.api_url = f"{host.strip('/')}/api/chat"

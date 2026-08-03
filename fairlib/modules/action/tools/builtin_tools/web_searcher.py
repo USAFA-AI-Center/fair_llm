@@ -1,4 +1,5 @@
 import hashlib
+import asyncio
 import json
 import threading
 import requests
@@ -221,7 +222,8 @@ class WebSearcherTool(AbstractTool):
         Returns a TextResult carrying the JSON results string, the same
         observation the tool produced before the typed contract.
         """
-        result = self._search(
+        result = await asyncio.to_thread(
+            self._search,
             tool_input.query,
             search_type=tool_input.search_type,
             extract_content=tool_input.extract_content,

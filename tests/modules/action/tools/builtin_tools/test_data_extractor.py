@@ -7,7 +7,7 @@ import pandas as pd
 # Stub PyPDF2 before the SUT is imported, so no real module is loaded
 sys.modules.setdefault("PyPDF2", types.SimpleNamespace(PdfReader=None))
 
-import fairlib.modules.action.tools.builtin_tools.data_extractor as de_mod
+import fairlib.modules.action.tools.builtin_tools.data_extractor as de_mod  # noqa: E402
 
 
 class FakeLLM:

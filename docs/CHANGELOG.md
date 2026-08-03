@@ -68,6 +68,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ToolInvocationError.wrap` re-labels `tool_name` when wrapping an inner `ToolInvocationError` from a different tool.
 - `ToolExecutor` duck-types `requires_declared_egress` on security-manager stubs (defaults to permissive when absent).
 - `security.allowed_egress` in settings YAML; `SecuritySettings` rejects unknown keys (`extra="forbid"`).
+- `SimpleAgent.max_parse_retries` renamed to `max_parse_attempts` (deprecated alias retained).
+- `EgressPolicyDeniedError` from `BasicSecurityManager`; executor attaches `tool_name` on `NetworkEgressDeniedError`.
+- `ToolInvocationError.classify` handles HTTP 429/503 with `retry_after`; `aexecute` emits tool events when a bus is wired.
+- `NetworkEgressDeniedEvent` on egress denials; `ToolCallPostEvent.retryable` removed (read `error.retryable`).
+- Full-tree `ruff check` in CI; `ruff==0.15.20` added to `[test]` extra.
+- MAL `declared_egress_for_llm()` derives grading-tool egress from the injected adapter.
+- **Breaking (install):** `pip install fair-llm` no longer pulls torch/chromadb by default. Use `fair-llm[all]` for the previous full dependency set.
 
 ### Added
 
@@ -194,10 +201,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   GradeResult-shaped `{"grade": {...}}` payload before validating against
   `FinalGrade`, and converts pathologically nested payloads into a report error
   instead of escaping with a bare `RecursionError`.
-
-### Changed
-
-- **Breaking (install):** `pip install fair-llm` no longer pulls torch/chromadb by default. Use `fair-llm[all]` for the previous full dependency set.
 
 ## [0.5.0] - 2026-07-08
 

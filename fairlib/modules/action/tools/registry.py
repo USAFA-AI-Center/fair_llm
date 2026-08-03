@@ -7,7 +7,12 @@ import logging
 from typing import Dict, Iterable, Tuple
 
 from fairlib.core.errors import ConfigurationError, ToolGroupNotFoundError
-from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry, validate_network_egress_declaration
+from fairlib.core.interfaces.tools import (
+    AbstractTool,
+    AbstractToolRegistry,
+    SideEffect,
+    validate_network_egress_declaration,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +59,12 @@ class ToolRegistry(AbstractToolRegistry):
         validate_network_egress_declaration(
             getattr(tool, "network_egress", None), tool_name=tool.name
         )
+        side_effect = getattr(tool, "side_effect", None)
+        if side_effect is not None and not isinstance(side_effect, SideEffect):
+            raise ConfigurationError(
+                f"Tool '{tool.name}' side_effect must be a SideEffect member; "
+                f"got {side_effect!r}."
+            )
         logger.debug(f"Registering tool: {tool.name}")
         self._tools[tool.name] = tool
 

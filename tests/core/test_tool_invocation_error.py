@@ -96,6 +96,26 @@ def test_classify_file_not_found_not_retryable() -> None:
     assert err.retryable is False
 
 
+def test_classify_relabels_existing_tool_invocation_error() -> None:
+    inner = ToolInvocationError("fail", tool_name="inner", kind=ToolInvocationError.Kind.UNKNOWN)
+    relabeled = ToolInvocationError.classify(inner, tool_name="outer")
+    assert relabeled.tool_name == "outer"
+
+
+def test_classify_httpx_429_is_rate_limit_with_retry_after() -> None:
+    import httpx
+
+    request = httpx.Request("GET", "https://api.example.com")
+    response = httpx.Response(429, request=request, headers={"Retry-After": "7"})
+    err = ToolInvocationError.classify(
+        httpx.HTTPStatusError("rate limited", request=request, response=response),
+        tool_name="probe",
+    )
+    assert err.kind is ToolInvocationError.Kind.RATE_LIMIT
+    assert err.retryable is True
+    assert err.retry_after == 7.0
+
+
 def test_asyncio_timeout_classified() -> None:
     err = ToolInvocationError.classify(asyncio.TimeoutError(), tool_name="probe")
     assert err.kind is ToolInvocationError.Kind.TIMEOUT

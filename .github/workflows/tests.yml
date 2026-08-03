@@ -21,16 +21,10 @@ jobs:
           cache: pip
 
       - name: Install dependencies
-        run: pip install -e ".[all,test]" "ruff==0.15.20"
+        run: pip install -e ".[all,test]"
 
-      - name: Ruff lint (changed Python files)
-        run: |
-          FILES=$(git diff --name-only --diff-filter=ACMRT origin/main...HEAD | grep '\.py$' || true)
-          if [ -n "$FILES" ]; then
-            echo "$FILES" | xargs ruff check
-          else
-            echo "No Python files changed; skipping ruff."
-          fi
+      - name: Ruff lint (full tree)
+        run: ruff check fairlib/ tests/
 
       - name: Run test suite
         run: pytest tests/ -v
@@ -39,6 +33,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
@@ -48,6 +44,9 @@ jobs:
 
       - name: Install slim core + test extras
         run: pip install -e ".[test]"
+
+      - name: Ruff lint (full tree)
+        run: ruff check fairlib/ tests/
 
       - name: Run slim-install tests
         run: pytest tests/test_optional_install.py tests/test_public_api_exports.py -v

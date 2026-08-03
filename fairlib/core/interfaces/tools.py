@@ -99,7 +99,9 @@ def is_verified_no_agent_side_egress(egress: object) -> bool:
 
 
 def validate_network_egress_declaration(
-    egress: object, *, tool_name: str
+    egress: Optional[Union[Sequence[Tuple[str, int]], object]],
+    *,
+    tool_name: str,
 ) -> None:
     """Validate a tool's network_egress class attribute at registration time."""
     if egress is None or is_verified_no_agent_side_egress(egress):
@@ -121,10 +123,15 @@ def validate_network_egress_declaration(
                 f"(host: str, port: int); expected Sequence[Tuple[str, int]]"
             )
         host, port = item
-        if not isinstance(host, str) or not isinstance(port, int):
+        if not isinstance(host, str) or not isinstance(port, int) or isinstance(port, bool):
             raise ConfigurationError(
                 f"Tool '{tool_name}' network_egress[{idx}] must be "
                 f"(host: str, port: int)"
+            )
+        if not (0 <= port <= 65535):
+            raise ConfigurationError(
+                f"Tool '{tool_name}' network_egress[{idx}] port must be "
+                f"in range 0..65535, got {port}"
             )
 
 
@@ -148,10 +155,11 @@ class AbstractTool(ABC):
     # True when acall may open outbound network connections (independent of
     # side_effect dispatch class). Local MUTATING tools stay False.
     reaches_network: bool = False
-    # Declared outbound targets for network-reaching tools. The executor
-    # validates these tuples against the security manager before dispatch; tools
-    # must call validate_network_egress again inside acall for input-derived hosts.
-    # Use VERIFIED_NO_AGENT_SIDE_EGRESS for stdio MCP (no agent-side TCP).
+    # Declared outbound targets for network-reaching tools (any side_effect
+    # class, including MUTATING when the tool opens sockets). The executor
+    # validates these tuples against the security manager before dispatch;
+    # tools must call validate_network_egress again inside acall for
+    # input-derived hosts. Use VERIFIED_NO_AGENT_SIDE_EGRESS for stdio MCP.
     network_egress: Optional[Union[Sequence[Tuple[str, int]], object]] = None
 
     @abstractmethod

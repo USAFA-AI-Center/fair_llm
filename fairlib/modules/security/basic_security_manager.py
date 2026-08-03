@@ -6,7 +6,7 @@ import logging
 import re
 from typing import Any, List, Optional, Pattern, Sequence, Tuple
 
-from fairlib.core.errors import ConfigurationError, NetworkEgressDeniedError
+from fairlib.core.errors import ConfigurationError, EgressPolicyDeniedError
 from fairlib.core.interfaces.security import AbstractSecurityManager
 
 logger = logging.getLogger(__name__)
@@ -114,7 +114,7 @@ class BasicSecurityManager(AbstractSecurityManager):
                 host,
                 port,
             )
-            raise NetworkEgressDeniedError(
+            raise EgressPolicyDeniedError(
                 f"Network egress to {host}:{port} is not allowed.",
                 host=host,
                 port=port,

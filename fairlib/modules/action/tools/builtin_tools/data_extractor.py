@@ -19,7 +19,11 @@ from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.interfaces.tools import AbstractTool, SideEffect, StringInput, TextResult, ToolOutput
 from fairlib.core.prompts import DateContextMixin
-from fairlib.core.errors import DocumentProcessingError, NetworkEgressDeniedError, ToolInvocationError
+from fairlib.core.errors import (
+    DocumentProcessingError,
+    EgressPolicyDeniedError,
+    NetworkEgressDeniedError,
+)
 from fairlib import Message
 
 logger = logging.getLogger(__name__)
@@ -107,10 +111,13 @@ class ContentFetcher:
         timeout: int = 15,
         max_size: int = 10 * 1024 * 1024,
         security_manager: Optional[AbstractSecurityManager] = None,
-    ):  # 10MB max
+        *,
+        tool_name: str = "web_data_extractor",
+    ) -> None:  # 10MB max
         self.timeout = timeout
         self.max_size = max_size
         self.security_manager = security_manager
+        self.tool_name = tool_name
         self.session = requests.Session()
         self.session.headers.update({
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
@@ -130,15 +137,17 @@ class ContentFetcher:
                     port = 443 if parsed.scheme == "https" else 80
                 try:
                     self.security_manager.validate_network_egress(host, port)
-                except NetworkEgressDeniedError as exc:
-                    raise ToolInvocationError(
+                except EgressPolicyDeniedError as exc:
+                    raise NetworkEgressDeniedError(
                         str(exc),
-                        tool_name="web_data_extractor",
-                        kind=ToolInvocationError.Kind.EGRESS_DENIED,
-                        retryable=False,
+                        host=exc.host,
+                        port=exc.port,
+                        tool_name=self.tool_name,
                     ) from exc
         try:
-            response = self.session.get(url, timeout=self.timeout, stream=True)
+            response = self.session.get(
+                url, timeout=self.timeout, stream=True, allow_redirects=False
+            )
             response.raise_for_status()
             
             # Check content size
@@ -641,10 +650,6 @@ class WebDataExtractor(AbstractTool):
     # Fetches over the network and calls the LLM.
     side_effect = SideEffect.EXTERNAL
     reaches_network = True
-    network_egress = (
-        ("api.openai.com", 443),
-        ("api.anthropic.com", 443),
-    )
     required_capability = "network"
 
     def __init__(
@@ -654,12 +659,15 @@ class WebDataExtractor(AbstractTool):
         *,
         security_manager: Optional[AbstractSecurityManager] = None,
         network_egress: Optional[Sequence[Tuple[str, int]]] = None,
-    ):
+    ) -> None:
         self.llm = llm
         self.output_model = output_model
         if network_egress is not None:
             self.network_egress = network_egress
-        self.content_fetcher = ContentFetcher(security_manager=security_manager)
+        self.content_fetcher = ContentFetcher(
+            security_manager=security_manager,
+            tool_name=self.name,
+        )
         self.html_parser = HTMLDataParser()
         self.csv_parser = CSVDataParser()
         self.json_parser = JSONDataParser()

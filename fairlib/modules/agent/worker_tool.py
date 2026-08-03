@@ -121,12 +121,9 @@ class WorkerAgentTool(AbstractTool):
     """
 
     output_schema = TextResult
-    # Sub-agent LLM endpoints; delegation itself is in-process.
-    reaches_network = True
-    network_egress = (
-        ("api.openai.com", 443),
-        ("api.anthropic.com", 443),
-    )
+    # Sub-agent delegation is in-process; the worker's own executor handles
+    # its LLM egress when the worker runs tools.
+    reaches_network = False
 
     def __init__(
         self,
@@ -158,6 +155,10 @@ class WorkerAgentTool(AbstractTool):
                 so the executor's bare-string normalization keeps working;
                 construction rejects anything else. Extra fields reach the
                 worker only through a _compose_task override.
+            network_egress: Optional static egress declaration override.
+                Delegation is in-process by default (reaches_network=False);
+                pass this only when the wrapped worker's network targets must
+                be declared at the manager boundary.
         """
         if not isinstance(worker, BaseAgent):
             raise ConfigurationError(
@@ -189,6 +190,7 @@ class WorkerAgentTool(AbstractTool):
         self.input_schema = input_schema
         if network_egress is not None:
             self.network_egress = network_egress
+            self.reaches_network = True
         # Serializes delegations to this WORKER: one agent instance means
         # one memory and one loop, which two concurrent aruns would
         # corrupt. The lock is keyed on the worker agent, not on this

@@ -1,12 +1,13 @@
 """EXTERNAL_READ grouping and network egress enforcement."""
 
 import asyncio
+import time
 from typing import List, Optional
 
 import pytest
 from pydantic import BaseModel
 
-from fairlib.core.errors import ConfigurationError, ToolInvocationError
+from fairlib.core.errors import ConfigurationError, NetworkEgressDeniedError, ToolInvocationError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ToolBatchScheduledEvent
 from fairlib.core.interfaces.security import AbstractSecurityManager
@@ -75,6 +76,40 @@ def test_external_read_calls_group_in_parallel() -> None:
     assert set(groups[0].tool_names) == {"read_a", "read_b"}
 
 
+class _SlowReadA(_ExternalReadTool):
+    name = "slow_a"
+
+    async def acall(self, tool_input: _HostInput) -> ToolOutput:
+        await asyncio.sleep(0.2)
+        return TextResult(result="a")
+
+
+class _SlowReadB(_ExternalReadTool):
+    name = "slow_b"
+
+    async def acall(self, tool_input: _HostInput) -> ToolOutput:
+        await asyncio.sleep(0.2)
+        return TextResult(result="b")
+
+
+def test_external_read_parallel_calls_overlap_in_time() -> None:
+    registry = ToolRegistry()
+    registry.register_tool(_SlowReadA())
+    registry.register_tool(_SlowReadB())
+    mgr = BasicSecurityManager(allowed_egress=[("plc.local", 502)])
+    ex = ToolExecutor(registry, security_manager=mgr, parallel_read_only=True, max_parallel_tools=4)
+    calls = [
+        Action(tool_name="slow_a", tool_input={"host": "ok"}),
+        Action(tool_name="slow_b", tool_input={"host": "ok"}),
+    ]
+    started = time.monotonic()
+    results = asyncio.run(ex.aexecute_batch(calls))
+    elapsed = time.monotonic() - started
+    assert len(results) == 2
+    assert all(r.succeeded for r in results)
+    assert elapsed < 0.35
+
+
 def test_egress_denied_when_not_allowlisted() -> None:
     registry = ToolRegistry()
     registry.register_tool(_ExternalReadA())
@@ -108,7 +143,7 @@ class _NoEgressManager(AbstractSecurityManager):
         raise AssertionError("should not be called without declared egress")
 
 
-def test_egress_not_checked_without_declaration() -> None:
+def test_egress_skipped_when_manager_does_not_require_declarations() -> None:
     registry = ToolRegistry()
 
     class _PlainExternal(AbstractTool):
@@ -317,7 +352,7 @@ def test_web_searcher_declared_egress_passes_allowlist() -> None:
     mgr = BasicSecurityManager(allowed_egress=[("www.googleapis.com", 443)])
     ex = ToolExecutor(registry, security_manager=mgr)
     assert tool.network_egress == (("www.googleapis.com", 443),)
-    ex._check_network_egress(tool)
+    ex._check_network_egress(tool)  # does not raise
 
 
 def test_empty_network_egress_rejected_at_registration() -> None:
@@ -363,9 +398,43 @@ def test_verified_no_agent_side_egress_allowed_under_allowlist() -> None:
 def test_content_fetcher_denies_off_allowlist_host() -> None:
     mgr = BasicSecurityManager(allowed_egress=[("allowed.host", 443)])
     fetcher = ContentFetcher(security_manager=mgr)
-    with pytest.raises(ToolInvocationError) as ei:
+    with pytest.raises(NetworkEgressDeniedError):
         fetcher.fetch("https://blocked.host/path")
-    assert ei.value.kind is ToolInvocationError.Kind.EGRESS_DENIED
+
+
+def test_string_side_effect_rejected_at_registration() -> None:
+    registry = ToolRegistry()
+
+    class _BadSideEffectTool(AbstractTool):
+        name = "bad_se"
+        description = "invalid side_effect type"
+        input_schema = _HostInput
+        output_schema = TextResult
+        side_effect = "external"  # type: ignore[assignment]
+
+        async def acall(self, tool_input: _HostInput) -> ToolOutput:
+            return TextResult(result="ok")
+
+    with pytest.raises(ConfigurationError, match="side_effect must be a SideEffect"):
+        registry.register_tool(_BadSideEffectTool())
+
+
+def test_validate_network_egress_rejects_bool_port() -> None:
+    with pytest.raises(ConfigurationError, match="port"):
+        from fairlib.core.interfaces.tools import validate_network_egress_declaration
+
+        validate_network_egress_declaration(
+            [("host.example", True)], tool_name="probe"
+        )
+
+
+def test_validate_network_egress_rejects_out_of_range_port() -> None:
+    with pytest.raises(ConfigurationError, match="0..65535"):
+        from fairlib.core.interfaces.tools import validate_network_egress_declaration
+
+        validate_network_egress_declaration(
+            [("host.example", 70000)], tool_name="probe"
+        )
 
 
 def test_web_searcher_is_external_read() -> None:

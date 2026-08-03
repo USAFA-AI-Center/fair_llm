@@ -66,7 +66,7 @@ For **RAG** (chromadb, sentence-transformers, faiss):
 pip install -e ".[rag]"
 ```
 
-For the **full stack** (local HuggingFace models plus RAG; matches the pre-0.6 default install weight):
+For the **full stack** (local HuggingFace models plus RAG; `[all]` adds `faiss-cpu` on top of `[local]`; `anthropic` is in the base install):
 
 ```bash
 pip install -e ".[all]"
@@ -87,35 +87,6 @@ security = BasicSecurityManager.from_settings(settings)
 ```
 
 Or pass `allowed_egress=settings.security.allowed_egress` explicitly.
-
-## Security
-
-Network egress policy is opt-in and layered; it is **not** a sandbox.
-
-**What the allowlist checks:** static `network_egress` tuples declared on each tool
-at registration time, plus any runtime `validate_network_egress` calls tools make
-for input-derived hosts inside `acall`.
-
-**Shipped tools with `network_egress` declarations** (override per instance when
-endpoints differ): `WebSearcherTool`, `WebDataExtractor`, grading tools,
-`WorkerAgentTool` (nested LLM endpoints), MCP `MCPToolAdapter` (SSE transport;
-stdio MCP uses `VERIFIED_NO_AGENT_SIDE_EGRESS` for verified no agent-side TCP),
-and worker-manager delegations when workers declare egress.
-
-**Compensating controls you still need:** OS/network firewalls, secret management,
-MCP server trust boundaries, sandboxed code execution (the shipped
-`BasicSecurityManager.asandbox_code_execution` is a demo stub), and reviewing tool
-implementations for undeclared outbound calls. Multi-agent setups must set
-`security_manager` on each agent level (`build_worker_manager` forwards the
-manager's policy to nested worker executors).
-
-Point the framework at your own config instead of the packaged `settings.yml`:
-
-```bash
-export FAIR_LLM_SETTINGS=/path/to/your/settings.yml
-```
-
-Or construct adapters with explicit kwargs and skip the `fairlib.settings` singleton.
 
 A `requirements.txt` is provided in the repository root for development installs with the full dependency set.
 
@@ -198,6 +169,40 @@ Run the agent from your terminal:
 ```bash
 python main.py
 ```
+
+## Security
+
+Network egress policy is opt-in and layered; it is **not** a sandbox.
+
+**What the allowlist checks:** static `network_egress` tuples declared on each tool
+at registration time (when `reaches_network=True`), plus any runtime
+`validate_network_egress` calls tools make for input-derived hosts inside `acall`.
+
+**`SideEffect.EXTERNAL_READ`:** idempotent network reads (`WebSearcherTool`, etc.)
+may run concurrently when `tool_dispatch.parallel_read_only` is enabled. Tools must
+use async I/O (or `asyncio.to_thread` for blocking clients) or parallelism only
+schedules overlap without speeding up blocking calls.
+
+**Shipped tools:** `WebSearcherTool` declares Google PSE egress; grading tools derive
+egress from the injected MAL adapter; `WebDataExtractor` validates fetch URLs at
+runtime; `WorkerAgentTool` is in-process by default (`reaches_network=False`);
+MCP SSE adapters declare transport hosts (stdio MCP uses
+`VERIFIED_NO_AGENT_SIDE_EGRESS`).
+
+**Compensating controls you still need:** OS/network firewalls, secret management,
+MCP server trust boundaries, sandboxed code execution (the shipped
+`BasicSecurityManager.asandbox_code_execution` is a demo stub), and reviewing tool
+implementations for undeclared outbound calls. Multi-agent setups must set
+`security_manager` on each agent level (`build_worker_manager` forwards the
+manager's policy recursively to nested worker executors).
+
+Point the framework at your own config instead of the packaged `settings.yml`:
+
+```bash
+export FAIR_LLM_SETTINGS=/path/to/your/settings.yml
+```
+
+Or construct adapters with explicit kwargs and skip the `fairlib.settings` singleton.
 
 ## Learn with Demos
 

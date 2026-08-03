@@ -14,8 +14,11 @@ import pytest
 
 from fairlib.core.errors import ConfigurationError, ToolInvocationError
 from fairlib.core.interfaces.tools import SideEffect, ToolOutput
+from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.builtin_tools.edit_file import EditFileInput, EditFileTool
 from fairlib.modules.action.tools.builtin_tools.write_file import WriteFileInput, WriteFileTool
+from fairlib.modules.action.tools.registry import ToolRegistry
+from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 
 @pytest.fixture()
@@ -141,3 +144,17 @@ async def test_edit_refuses_oversize_result(tree):
         )
     # original untouched when the edit would exceed the cap
     assert (tree / "notes.txt").read_text() == "hello world\n"
+
+
+@pytest.mark.asyncio
+async def test_write_file_allowed_under_egress_allowlist(tree: Path) -> None:
+    registry = ToolRegistry()
+    registry.register_tool(WriteFileTool(tree))
+    mgr = BasicSecurityManager(allowed_egress=[("api.openai.com", 443)])
+    ex = ToolExecutor(registry, security_manager=mgr)
+    observation = await ex.aexecute(
+        "write_file",
+        {"path": "allowlisted.txt", "content": "ok"},
+    )
+    assert observation
+    assert (tree / "allowlisted.txt").read_text() == "ok"

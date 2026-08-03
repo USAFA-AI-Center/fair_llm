@@ -48,6 +48,7 @@ __all__ = [
     "StreamSource",
     "SummarizationReason",
     "ToolBatchScheduledEvent",
+    "NetworkEgressDeniedEvent",
     "ToolCallPostEvent",
     "ToolCallPreEvent",
     "UnverifiedCompletionEvent",
@@ -547,6 +548,16 @@ class ModelStreamEndEvent(FairlibEvent):
 
 
 @dataclass(frozen=True)
+class NetworkEgressDeniedEvent(FairlibEvent):
+    """Emitted when the executor or security manager denies network egress."""
+
+    tool_name: str
+    host: Optional[str] = None
+    port: Optional[int] = None
+    reason: str = ""
+
+
+@dataclass(frozen=True)
 class ToolCallPreEvent(FairlibEvent):
     """Payload fired immediately before a tool is dispatched.
 
@@ -616,8 +627,6 @@ class ToolCallPostEvent(FairlibEvent):
             the paired ToolCallPreEvent.call_index.
         error: The typed ToolInvocationError when succeeded=False,
             None on success and on the batch-abort path above.
-        retryable: When error is set, mirrors error.retryable for subscribers
-            that route recovery without re-reading the exception object.
     """
 
     step: Optional[int]
@@ -627,7 +636,6 @@ class ToolCallPostEvent(FairlibEvent):
     observation: str
     call_index: int
     error: Optional[FairlibError] = None
-    retryable: Optional[bool] = None
 
 
 @dataclass(frozen=True)

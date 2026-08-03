@@ -27,6 +27,7 @@ from fairlib.core.errors import ToolInvocationError
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.tools import SideEffect, ToolOutput
 from fairlib.core.message import Message
+from fairlib.modules.mal.egress_targets import declared_egress_for_llm
 
 logger = logging.getLogger(__name__)
 
@@ -69,10 +70,6 @@ class GradeEssayFromRubricTool(AbstractTool):
     # Calls the LLM to synthesize the grade.
     side_effect = SideEffect.EXTERNAL
     reaches_network = True
-    network_egress = (
-        ("api.openai.com", 443),
-        ("api.anthropic.com", 443),
-    )
 
     # This prompt is a carefully engineered instruction set for the LLM. It constrains
     # the model to act as a data-entry assistant, reducing the chance of creative
@@ -98,10 +95,14 @@ Your JSON Output:
         llm: AbstractChatModel,
         *,
         network_egress: Optional[Sequence[Tuple[str, int]]] = None,
-    ):
+    ) -> None:
         self.llm = llm
         if network_egress is not None:
             self.network_egress = network_egress
+        else:
+            derived = declared_egress_for_llm(llm)
+            if derived is not None:
+                self.network_egress = derived
 
     async def acall(self, tool_input: GradeEssayInput) -> ToolOutput:
         """
@@ -167,10 +168,6 @@ class GradeCodeFromRubricTool(AbstractTool):
     # Calls the LLM to synthesize the grade.
     side_effect = SideEffect.EXTERNAL
     reaches_network = True
-    network_egress = (
-        ("api.openai.com", 443),
-        ("api.anthropic.com", 443),
-    )
 
     EXTRACTION_PROMPT_TEMPLATE = """
 You are a teaching assistant filling out a JSON grading form for a programming assignment. Your response MUST be ONLY the JSON object.
@@ -193,10 +190,14 @@ Your JSON Output:
         llm: AbstractChatModel,
         *,
         network_egress: Optional[Sequence[Tuple[str, int]]] = None,
-    ):
+    ) -> None:
         self.llm = llm
         if network_egress is not None:
             self.network_egress = network_egress
+        else:
+            derived = declared_egress_for_llm(llm)
+            if derived is not None:
+                self.network_egress = derived
 
     async def acall(self, tool_input: GradeCodeInput) -> ToolOutput:
         """

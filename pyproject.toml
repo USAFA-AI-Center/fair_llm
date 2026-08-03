@@ -160,7 +160,7 @@ local = [
     "torchvision==0.22.1",
     "transformers==5.1.0",
 ]
-huggingface = ["fair-llm[local]"]
+huggingface = ["fair-llm[local]"]  # alias: identical to [local] extra
 rag = [
     "chromadb==1.0.13",
     "faiss-cpu==1.11.0",
@@ -170,7 +170,7 @@ rag = [
     "sentence-transformers==5.2.2",
 ]
 all = ["fair-llm[local,rag]"]
-test = ["pytest>=8.0", "pytest-asyncio>=0.23"]
+test = ["pytest>=8.0", "pytest-asyncio>=0.23", "ruff==0.15.20"]
 
 [tool.coverage.run]
 source = ["fairlib"]

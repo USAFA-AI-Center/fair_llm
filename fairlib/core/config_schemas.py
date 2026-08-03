@@ -263,10 +263,10 @@ class ToolDispatchSettings(BaseModel):
     """
 
     parallel_read_only: bool = True
-    """If True, contiguous read-only tool calls in a batch run concurrently."""
+    """If True, contiguous READ_ONLY and EXTERNAL_READ tool calls in a batch run concurrently."""
 
     max_parallel_tools: int = Field(default=8, ge=1)
-    """Maximum read-only tool calls to run at once within a parallel group."""
+    """Maximum parallel-safe tool calls to run at once within a parallel group."""
 
     max_actions_per_turn: int = Field(default=16, ge=1)
     """Upper bound on how many actions one planner turn may issue.
