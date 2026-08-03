@@ -78,6 +78,10 @@ class AbstractToolExecutor(ABC):
     bind_event_bus (as the shipped ToolExecutor does) so the agent can bind
     its bus in and the executor emits per-call and per-batch events. The
     agent does not emit tool events on the executor's behalf.
+
+    Network egress enforcement is provided by the concrete ToolExecutor when
+    a security_manager is configured; custom executors must replicate that
+    policy or document that they do not enforce declared network_egress.
     """
 
     @property

@@ -19,7 +19,10 @@ jobs:
           cache: pip
 
       - name: Install dependencies
-        run: pip install -e ".[all,test]"
+        run: pip install -e ".[all,test]" ruff
+
+      - name: Ruff lint
+        run: ruff check fairlib/ tests/
 
       - name: Run test suite
         run: pytest tests/ -v

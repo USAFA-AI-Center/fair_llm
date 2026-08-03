@@ -1,6 +1,6 @@
 # Ollama models and SimpleReActPlanner
 
-`SimpleReActPlanner` uses a simplified key-value response format intended for smaller local models that struggle with strict JSON. The agent loop allows a limited number of consecutive `PlannerParseError` failures before propagating the error to the caller (default: 2, configurable via `SimpleAgent(max_parse_retries=...)`).
+`SimpleReActPlanner` uses a simplified key-value response format intended for smaller local models that struggle with strict JSON. The agent loop allows a limited number of consecutive `PlannerParseError` failures before propagating the error to the caller (default: 2, configurable via `SimpleAgent(max_parse_retries=...)`). `max_parse_retries` is a **failure budget** (how many parse failures are tolerated before the run aborts), not a count of automatic retries after success.
 
 ## Known-good models (informal matrix)
 

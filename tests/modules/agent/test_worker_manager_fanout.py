@@ -34,6 +34,10 @@ from fairlib.core.interfaces.tools import SideEffect
 from fairlib.core.message import OBSERVATION_PREFIX, Message
 from fairlib.modules.agent.worker_manager import build_worker_manager
 from fairlib.modules.agent.worker_tool import WorkerAgentTool
+from fairlib.modules.agent.simple_agent import SimpleAgent
+from fairlib.modules.action.executor import ToolExecutor
+from fairlib.modules.action.tools.registry import ToolRegistry
+from fairlib.modules.memory.base import WorkingMemory
 
 
 def _scripted_llm(*json_payloads):
@@ -297,6 +301,27 @@ def test_security_manager_forwarded_to_executor():
     manager = build_worker_manager(
         llm, [_ro_tool("alpha")], security_manager=security
     )
+    assert manager.tool_executor.security_manager is security
+
+
+def test_security_manager_forwarded_to_worker_executors():
+    llm = MagicMock(spec=AbstractChatModel)
+    security = MagicMock()
+    planner = MagicMock()
+    worker = SimpleAgent(
+        llm=llm,
+        planner=planner,
+        tool_executor=ToolExecutor(ToolRegistry()),
+        memory=WorkingMemory(),
+        stateless=True,
+    )
+    worker_tool = WorkerAgentTool(
+        worker, name="alpha", description="Worker alpha.", side_effect=SideEffect.READ_ONLY
+    )
+    manager = build_worker_manager(
+        llm, [worker_tool], security_manager=security
+    )
+    assert worker.tool_executor.security_manager is security
     assert manager.tool_executor.security_manager is security
 
 

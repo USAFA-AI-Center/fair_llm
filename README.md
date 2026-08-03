@@ -1,6 +1,6 @@
 # **FAIR-LLM: A Flexible, Agnostic, and Interoperable Reasoning Framework**
 
-FAIR-LLM is a Python framework designed to accelerate the development of powerful, consistent, and modular agentic applications. It provides a structured, interface-driven architecture that allows developers to easily build and customize agents with sophisticated reasoning capabilities, long-term memory, and collaborative multi-agent systems. Crafted to help engineers build powerful AI systems—without vendor lock-in.
+FAIR-LLM is a Python framework designed to accelerate the development of powerful, consistent, and modular agentic applications. It provides a structured, interface-driven architecture that allows developers to easily build and customize agents with sophisticated reasoning capabilities, long-term memory, and collaborative multi-agent systems. Crafted to help engineers build powerful AI systems without vendor lock-in.
 
 ## **Core Principles**
 
@@ -36,7 +36,9 @@ Follow these steps to get your first agent running.
 
 ### 2\. Installation
 
-**Package name vs import name:** install with `pip install fair-llm` (hyphen). Import in Python as `import fairlib`. The unrelated PyPI package `fairlib` (0.1.0) is not this framework — pin `fair-llm==0.5.0` (or your target version) in `constraints.txt` to avoid the footgun.
+**Package name vs import name:** install with `pip install fair-llm` (hyphen). Import in Python as `import fairlib`. The unrelated PyPI package `fairlib` (0.1.0) is not this framework; pin `fair-llm==0.5.0` (or your target version) in `constraints.txt` to avoid the footgun.
+
+The slim core install ships `anthropic` and `httpx` as first-class dependencies so OpenAI, Anthropic, and Ollama adapters work without optional extras.
 
 Clone the repository and install the required dependencies. It is highly recommended to use a virtual environment.
 
@@ -64,7 +66,7 @@ For **RAG** (chromadb, sentence-transformers, faiss):
 pip install -e ".[rag]"
 ```
 
-For the **full stack** (matches pre-0.6 default install weight):
+For the **full stack** (local HuggingFace models plus RAG; matches the pre-0.6 default install weight):
 
 ```bash
 pip install -e ".[all]"
@@ -74,6 +76,35 @@ pip install -e ".[all]"
 `network_egress` declarations validate declared targets only. This is NOT a network
 sandbox: tools must call `validate_network_egress` inside `acall` for input-derived
 hosts, and the default posture permits all egress until you opt into an allowlist.
+
+Configure the allowlist in YAML (`security.allowed_egress`) or at construction:
+
+```python
+from fairlib import settings
+from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+
+security = BasicSecurityManager(allowed_egress=settings.security.allowed_egress)
+```
+
+## Security
+
+Network egress policy is opt-in and layered; it is **not** a sandbox.
+
+**What the allowlist checks:** static `network_egress` tuples declared on each tool
+at registration time, plus any runtime `validate_network_egress` calls tools make
+for input-derived hosts inside `acall`.
+
+**Shipped tools with `network_egress` declarations** (override per instance when
+endpoints differ): `WebSearcherTool`, `WebDataExtractor`, grading tools,
+`WorkerAgentTool` (nested LLM endpoints), MCP `MCPToolAdapter` (SSE transport),
+and worker-manager delegations when workers declare egress.
+
+**Compensating controls you still need:** OS/network firewalls, secret management,
+MCP server trust boundaries, sandboxed code execution (the shipped
+`BasicSecurityManager.asandbox_code_execution` is a demo stub), and reviewing tool
+implementations for undeclared outbound calls. Multi-agent setups must set
+`security_manager` on each agent level (`build_worker_manager` forwards the
+manager's policy to nested worker executors).
 
 Point the framework at your own config instead of the packaged `settings.yml`:
 

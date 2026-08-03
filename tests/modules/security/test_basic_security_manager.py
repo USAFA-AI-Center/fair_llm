@@ -92,3 +92,9 @@ async def test_async_sandbox_code_execution_delegates():
     code = "result = 42"
     out = await mgr.asandbox_code_execution(code, language="python")
     assert out == 42
+
+
+def test_validate_network_egress_permits_all_when_no_allowlist():
+    mgr = BasicSecurityManager()
+    mgr.validate_network_egress("any.host", 443)
+    assert mgr.requires_declared_egress() is False

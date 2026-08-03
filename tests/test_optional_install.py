@@ -1,6 +1,7 @@
 """Slim core install does not require torch at import time."""
 
 import importlib
+import importlib.util
 import sys
 from typing import Iterator
 
@@ -28,6 +29,16 @@ def test_fairlib_core_imports_without_torch() -> None:
     import fairlib
 
     assert fairlib.__name__ == "fairlib"
+
+
+@pytest.mark.skipif(
+    importlib.util.find_spec("torch") is not None,
+    reason="torch is installed; guard path covered by test_huggingface_adapter_reports_missing_extra",
+)
+def test_fairlib_top_level_does_not_require_torch() -> None:
+    import fairlib
+
+    assert hasattr(fairlib, "SimpleAgent")
 
 
 def test_huggingface_adapter_reports_missing_extra(

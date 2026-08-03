@@ -1,6 +1,6 @@
 # core/config_schemas.py
-from pydantic import BaseModel, Field
-from typing import Optional, Dict, List, Literal
+from pydantic import BaseModel, Field, ConfigDict
+from typing import Optional, Dict, List, Literal, Tuple
 
 """
 This module defines the canonical Pydantic schemas for the application's configuration.
@@ -62,11 +62,21 @@ class SecuritySettings(BaseModel):
     """
     Schema for configuring the framework's security features.
     """
+    model_config = ConfigDict(extra="forbid")
+
     enable_input_validation: bool = True
     """If True, the input validator will scan user prompts for malicious patterns."""
     
     max_input_length: int = 10000
     """Maximum allowed length for user inputs."""
+
+    allowed_egress: Optional[List[Tuple[str, int]]] = None
+    """Optional allowlist of (host, port) tuples for network egress policy.
+
+    When set, BasicSecurityManager rejects outbound connections to hosts not
+    on this list and requires EXTERNAL / EXTERNAL_READ / MUTATING tools to
+    declare matching network_egress targets.
+    """
 
 
 # RAG System Configuration Classes

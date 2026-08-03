@@ -36,7 +36,10 @@ class SideEffect(str, Enum):
     lands on local state or on a remote/non-deterministic service, which
     informs capability and security reasoning rather than dispatch.
     EXTERNAL_READ reaches the network like EXTERNAL but is idempotent, so
-    independent reads may run concurrently when policy allows.
+    independent reads may run concurrently when policy allows. Session-stateful
+    device tools (for example a PLC connection that mutates remote state across
+    calls) should use EXTERNAL, not EXTERNAL_READ, even when individual calls look
+    like reads.
 
     The rule for picking a value: if the tool mutates local state at all it is
     MUTATING; otherwise if it reaches outward and is idempotent read-only it
@@ -114,12 +117,13 @@ def validate_network_egress_declaration(
 class AbstractTool(ABC):
     """The abstract base class for all tools.
 
-    A concrete tool declares the four contract attributes below as class
+    A concrete tool declares the six contract attributes below as class
     attributes (a tool whose schema is fixed) or sets them per instance (a
     tool that is built dynamically, such as one adapting an MCP server's
-    schema), and implements acall. The executor is the only caller of acall;
-    it passes a validated instance of input_schema and renders the returned
-    output, so a tool never sees a raw string and never returns one.
+    schema), and implements acall. The executor is the only caller of acall
+    in production; it passes a validated instance of input_schema and
+    renders the returned output, so a tool never sees a raw string and never
+    returns one.
     """
     name: str
     description: str
@@ -159,13 +163,15 @@ class AbstractTool(ABC):
         ...
 
     async def invoke(self, tool_input: BaseModel) -> ToolOutput:
-        """Run acall with the executor's exception-wrapping contract.
+        """Run acall with a subset of the executor dispatch contract.
 
-        Re-raises ToolInvocationError unchanged and wraps any other exception
-        via ToolInvocationError.wrap. This matches only the exception-wrapping
-        half of the executor dispatch path; it does not run input normalization,
-        security scans, or egress checks. The ToolOutput isinstance guard below
-        is active on this path.
+        This is a test and authoring convenience, not the production dispatch
+        path. Use ToolExecutor (or the agent loop) for real tool calls.
+
+        Compared to ToolExecutor.aexecute, invoke skips input normalization,
+        security-manager input scans, network egress enforcement, and event
+        emission. It does apply ToolInvocationError.wrap and the ToolOutput
+        isinstance guard below.
         """
         try:
             result = await self.acall(tool_input)

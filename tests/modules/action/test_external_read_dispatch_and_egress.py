@@ -1,16 +1,19 @@
 """EXTERNAL_READ grouping and network egress enforcement."""
 
 import asyncio
-from typing import Optional
+from typing import List, Optional
 
 import pytest
 from pydantic import BaseModel
 
 from fairlib.core.errors import ConfigurationError, ToolInvocationError
+from fairlib.core.event_bus import AgentEventBus
+from fairlib.core.events import ToolBatchScheduledEvent
 from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.interfaces.tools import AbstractTool, SideEffect, TextResult, ToolOutput
 from fairlib.core.message import Action
 from fairlib.modules.action.executor import ToolExecutor
+from fairlib.modules.action.tools.builtin_tools.data_extractor import ContentFetcher
 from fairlib.modules.action.tools.builtin_tools.web_searcher import WebSearcherTool
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
@@ -43,7 +46,12 @@ def test_external_read_calls_group_in_parallel() -> None:
     registry = ToolRegistry()
     registry.register_tool(_ExternalReadA())
     registry.register_tool(_ExternalReadB())
-    ex = ToolExecutor(registry, parallel_read_only=True, max_parallel_tools=4)
+    bus = AgentEventBus()
+    scheduled: List[ToolBatchScheduledEvent] = []
+    bus.subscribe(ToolBatchScheduledEvent, scheduled.append)
+    ex = ToolExecutor(
+        registry, parallel_read_only=True, max_parallel_tools=4, events=bus
+    )
     calls = [
         Action(tool_name="read_a", tool_input={"host": "ok"}),
         Action(tool_name="read_b", tool_input={"host": "ok"}),
@@ -52,6 +60,12 @@ def test_external_read_calls_group_in_parallel() -> None:
     assert len(results) == 2
     assert all(r.succeeded for r in results)
     assert all(r.side_effect is SideEffect.EXTERNAL_READ for r in results)
+    assert len(scheduled) == 1
+    groups = scheduled[0].groups
+    assert len(groups) == 1
+    assert groups[0].parallel is True
+    assert groups[0].side_effect == SideEffect.EXTERNAL_READ
+    assert set(groups[0].tool_names) == {"read_a", "read_b"}
 
 
 def test_egress_denied_when_not_allowlisted() -> None:
@@ -293,3 +307,21 @@ def test_empty_network_egress_allowed_under_allowlist() -> None:
     mgr = BasicSecurityManager(allowed_egress=[("plc.local", 502)])
     ex = ToolExecutor(registry, security_manager=mgr)
     assert asyncio.run(ex.aexecute("stdio_like", {"host": "x"})) == "ok"
+
+
+def test_content_fetcher_denies_off_allowlist_host() -> None:
+    mgr = BasicSecurityManager(allowed_egress=[("allowed.host", 443)])
+    fetcher = ContentFetcher(security_manager=mgr)
+    with pytest.raises(ToolInvocationError) as ei:
+        fetcher.fetch("https://blocked.host/path")
+    assert ei.value.kind is ToolInvocationError.Kind.EGRESS_DENIED
+
+
+def test_web_searcher_is_external_read() -> None:
+    tool = WebSearcherTool(
+        {
+            "google_api_key": "test",
+            "google_search_engine_id": "test",
+        }
+    )
+    assert tool.side_effect is SideEffect.EXTERNAL_READ

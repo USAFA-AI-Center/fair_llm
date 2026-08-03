@@ -104,3 +104,38 @@ def test_load_settings_invalid_schema_raises(tmp_path: Path) -> None:
     invalid.write_text("api_keys: 5\n", encoding="utf-8")
     with pytest.raises(ConfigurationError, match="Invalid settings"):
         load_settings(path=invalid)
+
+
+def test_load_settings_os_error_raises(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings_file = tmp_path / "unreadable.yml"
+    settings_file.write_text(_MINIMAL_SETTINGS, encoding="utf-8")
+
+    def _raise_os_error(*_args: object, **_kwargs: object) -> None:
+        raise OSError("permission denied")
+
+    monkeypatch.setattr("builtins.open", _raise_os_error)
+    with pytest.raises(ConfigurationError, match="Cannot read"):
+        load_settings(path=settings_file)
+
+
+def test_security_allowed_egress_from_yaml(tmp_path: Path) -> None:
+    settings_file = tmp_path / "egress.yml"
+    settings_file.write_text(
+        _MINIMAL_SETTINGS
+        + "\nsecurity:\n  allowed_egress:\n    - [api.openai.com, 443]\n",
+        encoding="utf-8",
+    )
+    loaded = load_settings(path=settings_file)
+    assert loaded.security.allowed_egress == [("api.openai.com", 443)]
+
+
+def test_security_settings_rejects_unknown_keys(tmp_path: Path) -> None:
+    settings_file = tmp_path / "unknown_sec.yml"
+    settings_file.write_text(
+        _MINIMAL_SETTINGS + "\nsecurity:\n  mystery_flag: true\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigurationError, match="Invalid settings"):
+        load_settings(path=settings_file)

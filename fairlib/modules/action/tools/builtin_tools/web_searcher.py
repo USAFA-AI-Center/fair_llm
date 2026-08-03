@@ -179,8 +179,8 @@ class WebSearcherTool(AbstractTool):
     )
     input_schema = WebSearchInput
     output_schema = TextResult
-    # Reaches out to a search provider over the network.
-    side_effect = SideEffect.EXTERNAL
+    # Idempotent read against a search provider over the network.
+    side_effect = SideEffect.EXTERNAL_READ
     network_egress = (("www.googleapis.com", 443),)
     required_capability = "network"
 

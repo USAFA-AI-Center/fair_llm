@@ -65,6 +65,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `load_settings()` now raises `ConfigurationError` (not `FileNotFoundError`) for missing, empty, malformed, or schema-invalid YAML files.
 - Added `configure_settings(path=...)` to replace the module-level settings singleton read by `resolve_setting()`.
+- `ToolInvocationError.wrap` re-labels `tool_name` when wrapping an inner `ToolInvocationError` from a different tool.
+- `ToolExecutor` duck-types `requires_declared_egress` on security-manager stubs (defaults to permissive when absent).
+- `security.allowed_egress` in settings YAML; `SecuritySettings` rejects unknown keys (`extra="forbid"`).
 
 ### Added
 

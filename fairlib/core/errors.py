@@ -499,26 +499,37 @@ class ToolInvocationError(FairlibError):
         if isinstance(exc, cls):
             return exc
 
+        from pydantic import ValidationError
+
         kind = cls.Kind.UNKNOWN
         if isinstance(exc, TimeoutError):
             kind = cls.Kind.TIMEOUT
         elif isinstance(exc, ConnectionError):
             kind = cls.Kind.CONNECTION
+        elif isinstance(exc, ValidationError):
+            kind = cls.Kind.VALIDATION
         else:
-            import httpx
-
-            if isinstance(exc, httpx.TimeoutException):
-                kind = cls.Kind.TIMEOUT
-            elif isinstance(exc, httpx.TransportError):
-                kind = cls.Kind.CONNECTION
+            try:
+                import httpx
+            except ImportError:
+                httpx = None  # type: ignore[assignment,misc]
+            if httpx is not None:
+                if isinstance(exc, httpx.TimeoutException):
+                    kind = cls.Kind.TIMEOUT
+                elif isinstance(exc, httpx.TransportError):
+                    kind = cls.Kind.CONNECTION
 
         retryable = kind in cls._RETRYABLE_KINDS
+        retry_after: Optional[float] = None
+        if kind in (cls.Kind.TIMEOUT, cls.Kind.CONNECTION):
+            retry_after = DegradedResponse._retry_after_of(exc)
         return cls(
             f"Tool '{tool_name}' raised: {exc}",
             tool_name=tool_name,
             raw_output=str(exc),
             kind=kind,
             retryable=retryable,
+            retry_after=retry_after,
         )
 
     @classmethod
@@ -527,10 +538,21 @@ class ToolInvocationError(FairlibError):
 
         Single owner of the untyped-crash wrapping every dispatch boundary
         applies (executor per-call path, batch default, agent loop), so the
-        failure message format cannot drift between them.
+        failure message format cannot drift between them. When the inner
+        exception is already a ToolInvocationError from a different tool,
+        re-label tool_name to match the outer dispatch boundary.
         """
         if isinstance(exc, cls):
-            return exc
+            if exc.tool_name == tool_name:
+                return exc
+            return cls(
+                str(exc),
+                tool_name=tool_name,
+                raw_output=exc.raw_output,
+                kind=exc.kind,
+                retryable=exc.retryable,
+                retry_after=exc.retry_after,
+            )
         return cls.classify(exc, tool_name=tool_name)
 
     def render_observation(self) -> str:
