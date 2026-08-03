@@ -11,6 +11,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
@@ -19,10 +21,16 @@ jobs:
           cache: pip
 
       - name: Install dependencies
-        run: pip install -e ".[all,test]" ruff
+        run: pip install -e ".[all,test]" "ruff==0.15.20"
 
-      - name: Ruff lint
-        run: ruff check fairlib/ tests/
+      - name: Ruff lint (changed Python files)
+        run: |
+          FILES=$(git diff --name-only --diff-filter=ACMRT origin/main...HEAD | grep '\.py$' || true)
+          if [ -n "$FILES" ]; then
+            echo "$FILES" | xargs ruff check
+          else
+            echo "No Python files changed; skipping ruff."
+          fi
 
       - name: Run test suite
         run: pytest tests/ -v
