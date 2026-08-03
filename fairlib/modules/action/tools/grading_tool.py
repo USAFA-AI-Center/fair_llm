@@ -66,6 +66,10 @@ class GradeEssayFromRubricTool(AbstractTool):
     output_schema = GradeResult
     # Calls the LLM to synthesize the grade.
     side_effect = SideEffect.EXTERNAL
+    network_egress = (
+        ("api.openai.com", 443),
+        ("api.anthropic.com", 443),
+    )
 
     # This prompt is a carefully engineered instruction set for the LLM. It constrains
     # the model to act as a data-entry assistant, reducing the chance of creative
@@ -152,6 +156,10 @@ class GradeCodeFromRubricTool(AbstractTool):
     output_schema = GradeResult
     # Calls the LLM to synthesize the grade.
     side_effect = SideEffect.EXTERNAL
+    network_egress = (
+        ("api.openai.com", 443),
+        ("api.anthropic.com", 443),
+    )
 
     EXTRACTION_PROMPT_TEMPLATE = """
 You are a teaching assistant filling out a JSON grading form for a programming assignment. Your response MUST be ONLY the JSON object.

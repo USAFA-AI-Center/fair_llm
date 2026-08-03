@@ -1,6 +1,5 @@
 # tests/modules/memory/test_vector_store.py
 import types
-import builtins
 import pytest
 
 from fairlib.core.types import Document
@@ -77,18 +76,10 @@ def test_inmemory_similarity_k_zero():
 
 
 def test_chromadb_import_error(monkeypatch):
-    """
-    Force ImportError when the class tries to `import chromadb` in __init__.
-    """
-    real_import = builtins.__import__
+    import fairlib.modules.memory.vector_chroma as vector_chroma_mod
 
-    def _fake_import(name, *args, **kwargs):
-        if name == "chromadb":
-            raise ImportError("no chromadb here")
-        return real_import(name, *args, **kwargs)
-
-    monkeypatch.setattr(builtins, "__import__", _fake_import)
-    with pytest.raises(ImportError):
+    monkeypatch.setattr(vector_chroma_mod, "chromadb", None)
+    with pytest.raises(ImportError, match="fair-llm\\[rag\\]"):
         ChromaDBVectorStore(embedder=_FakeEmbedder(), client=_FakeClient())
 
 

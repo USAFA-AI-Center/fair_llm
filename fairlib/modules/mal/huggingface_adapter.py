@@ -155,10 +155,12 @@ class HuggingFaceAdapter(AbstractChatModel):
                 missing_extra_error(
                     extra="local",
                     purpose="HuggingFaceAdapter (torch)",
+                    package="torch",
                 )
             missing_extra_error(
                 extra="local",
                 purpose="HuggingFaceAdapter (transformers)",
+                package="transformers",
             )
 
         if self.verbose:

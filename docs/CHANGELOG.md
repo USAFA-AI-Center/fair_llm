@@ -61,11 +61,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     as the continuation sentinel. A REPL loop that forwards raw `input()` must guard
     blank lines (`if not user_input.strip(): continue`) or catch `FairlibError`.
 
+### Changed
+
+- `load_settings()` now raises `ConfigurationError` (not `FileNotFoundError`) for missing, empty, malformed, or schema-invalid YAML files.
+- Added `configure_settings(path=...)` to replace the module-level settings singleton read by `resolve_setting()`.
+
 ### Added
 
 - Capstone ICS exploitation friction fixes (templates #2 - #10):
   - Top-level `fairlib` exports: `SideEffect`, `ToolOutput`, `TextResult`, `StringInput`.
-  - `FAIR_LLM_SETTINGS` env var and `load_settings(path=)` for consumer-owned YAML.
+  - `FAIR_LLM_SETTINGS` env var, `load_settings(path=...)`, and `configure_settings(path=...)` for consumer-owned YAML.
   - Optional install extras: `fair-llm[local]`, `[huggingface]`, `[rag]`, `[all]` - default core install is slim (API/Ollama path).
   - `ToolInvocationError.Kind`, `classify()`, `retryable`, and `retry_after` for tool failure recovery policy.
   - `SideEffect.EXTERNAL_READ` for idempotent network reads (parallel-safe, never cached).

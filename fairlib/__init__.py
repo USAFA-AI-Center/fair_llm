@@ -41,7 +41,7 @@ from typing import TYPE_CHECKING
 # These are the absolute fairlib.core. lightweight data structures that are fundamental
 # to nearly every agentic process and have no heavy dependencies. They are
 # imported directly at startup for immediate availability.
-from fairlib.core.config import settings
+from fairlib.core.config import configure_settings, settings
 from fairlib.core.types import Document
 from fairlib.core.message import (
     Message,
@@ -62,6 +62,7 @@ from fairlib.core.errors import (
     MCPError,
     ToolInvocationError,
     ToolInputValidationError,
+    NetworkEgressDeniedError,
     MaxStepsExceeded,
     InvalidAgentInputError,
     ValidatorRejectedError,
@@ -267,6 +268,7 @@ _LAZY_LOAD_MAP = {
 __all__ = [
     # Eagerly loaded components
     "settings",
+    "configure_settings",
     "Document",
     "Message",
     "Thought",
@@ -287,6 +289,7 @@ __all__ = [
     "MCPError",
     "ToolInvocationError",
     "ToolInputValidationError",
+    "NetworkEgressDeniedError",
     "MaxStepsExceeded",
     "InvalidAgentInputError",
     "ValidatorRejectedError",

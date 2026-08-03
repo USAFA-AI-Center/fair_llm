@@ -83,9 +83,8 @@ class AbstractSecurityManager(abc.ABC):
         input-derived destinations. Default posture is permit-all until an
         allowlist is configured via allowed_egress.
 
-        Raises NetworkEgressDeniedError when the egress is not allowed.
-        The default implementation permits all egress so existing consumers
-        are unchanged until they opt into an allowlist policy.
+        Returns None when the egress is allowed. Denial is signaled by raising
+        NetworkEgressDeniedError, not by a return value.
 
         The executor calls this for each entry in a tool's static
         network_egress declaration before dispatch. Tools that connect to

@@ -1,5 +1,4 @@
 # tests/modules/memory/test_embedder.py
-import asyncio
 import pytest
 import numpy as np
 

@@ -1,4 +1,4 @@
-"""ToolInvocationError classify/retryable policy (capstone #5)."""
+"""ToolInvocationError classify/retryable policy."""
 
 import asyncio
 

@@ -2,9 +2,10 @@
 
 import os
 from pathlib import Path
-from typing import Literal, Optional, TypeVar, overload
+from typing import Literal, Optional, TypeVar, Union, overload
 
 import yaml
+from pydantic import ValidationError
 
 from fairlib.core.config_schemas import AppSettings
 from fairlib.core.errors import ConfigurationError
@@ -13,17 +14,17 @@ _SETTINGS_ENV_VAR = "FAIR_LLM_SETTINGS"
 _DEFAULT_CONFIG_PATH = Path(__file__).parent.parent / "config/settings.yml"
 
 
-def _resolve_config_path(path: Optional[Path] = None) -> Path:
+def _resolve_config_path(path: Optional[Union[str, Path]] = None) -> Path:
     """Resolve the settings YAML path: explicit path, env override, then packaged default."""
     if path is not None:
-        return path.expanduser()
+        return Path(path).expanduser()
     env_path = os.environ.get(_SETTINGS_ENV_VAR)
     if env_path:
         return Path(env_path).expanduser()
     return _DEFAULT_CONFIG_PATH
 
 
-def load_settings(path: Optional[Path] = None) -> AppSettings:
+def load_settings(path: Optional[Union[str, Path]] = None) -> AppSettings:
     """
     Loads settings from a YAML file and validates them using Pydantic.
 
@@ -32,10 +33,11 @@ def load_settings(path: Optional[Path] = None) -> AppSettings:
     2. Packaged fairlib/config/settings.yml inside the installed wheel
 
     Consumers that should not depend on the packaged file can set
-    FAIR_LLM_SETTINGS to a project-local YAML, or construct adapters with
-    explicit kwargs and avoid the module-level settings singleton.
+    FAIR_LLM_SETTINGS to a project-local YAML, call configure_settings(path=...)
+    to replace the module-level singleton, or construct adapters with explicit
+    kwargs.
 
-    The module-level ``settings`` object is created at first import; changing
+    The module-level settings object is created at first import; changing
     FAIR_LLM_SETTINGS after import does not reload configuration.
 
     Whoever controls the process environment controls which YAML file is
@@ -43,13 +45,14 @@ def load_settings(path: Optional[Path] = None) -> AppSettings:
     Parsing uses yaml.safe_load only (no arbitrary object deserialization).
 
     Args:
-        path: Optional explicit path to a settings YAML file.
+        path: Optional explicit path to a settings YAML file (str or Path).
 
     Returns:
         An instance of AppSettings containing the application configuration.
 
     Raises:
-        ConfigurationError: If the settings file is missing, empty, or invalid.
+        ConfigurationError: If the settings file is missing, empty, malformed,
+            or fails schema validation.
     """
     config_path = _resolve_config_path(path)
 
@@ -71,7 +74,27 @@ def load_settings(path: Optional[Path] = None) -> AppSettings:
     if config_data is None:
         raise ConfigurationError(f"Configuration file is empty: {config_path}")
 
-    return AppSettings(**config_data)
+    if not isinstance(config_data, dict):
+        raise ConfigurationError(
+            f"Configuration root must be a mapping, got {type(config_data).__name__}"
+        )
+
+    try:
+        return AppSettings(**config_data)
+    except ValidationError as exc:
+        raise ConfigurationError(f"Invalid settings in {config_path}: {exc}") from exc
+
+
+def configure_settings(path: Optional[Union[str, Path]] = None) -> AppSettings:
+    """Load YAML and replace the module-level settings singleton.
+
+    Call before constructing ToolExecutor, SimpleAgent, or other components
+    that read via resolve_setting(). FAIR_LLM_SETTINGS still applies when
+    path is None.
+    """
+    global settings
+    settings = load_settings(path)
+    return settings
 
 
 # Create a single, validated settings object for the application to import

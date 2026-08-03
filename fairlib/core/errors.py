@@ -446,19 +446,6 @@ class MCPError(FairlibError):
     """
 
 
-class NetworkEgressDeniedError(FairlibError):
-    """Raised when a tool's declared network egress is not permitted.
-
-    The security manager rejected outbound access to a host/port the tool
-    declared via network_egress before dispatch ran.
-    """
-
-    def __init__(self, message: str, *, host: str, port: int) -> None:
-        super().__init__(message)
-        self.host = host
-        self.port = port
-
-
 class ToolInvocationError(FairlibError):
     """Raised when a tool's acall() method fails, or the executor cannot
     dispatch to it (missing tool, input that does not match the schema).
@@ -517,8 +504,6 @@ class ToolInvocationError(FairlibError):
             kind = cls.Kind.TIMEOUT
         elif isinstance(exc, ConnectionError):
             kind = cls.Kind.CONNECTION
-        elif isinstance(exc, NetworkEgressDeniedError):
-            kind = cls.Kind.EGRESS_DENIED
         else:
             import httpx
 
@@ -559,6 +544,35 @@ class ToolInvocationError(FairlibError):
         ToolInputValidationError).
         """
         return f"Error in tool '{self.tool_name}': {self}"
+
+
+class NetworkEgressDeniedError(ToolInvocationError):
+    """Raised when a tool's declared network egress is not permitted.
+
+    The security manager rejected outbound access to a host/port the tool
+    declared via network_egress before dispatch ran.
+
+    Attributes:
+        host: The rejected hostname.
+        port: The rejected port number.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        host: str,
+        port: int,
+        tool_name: str = "",
+    ) -> None:
+        super().__init__(
+            message,
+            tool_name=tool_name,
+            kind=ToolInvocationError.Kind.EGRESS_DENIED,
+            retryable=False,
+        )
+        self.host = host
+        self.port = port
 
 
 class ToolInputValidationError(ToolInvocationError):

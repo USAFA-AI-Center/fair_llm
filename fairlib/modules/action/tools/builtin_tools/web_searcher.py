@@ -181,6 +181,7 @@ class WebSearcherTool(AbstractTool):
     output_schema = TextResult
     # Reaches out to a search provider over the network.
     side_effect = SideEffect.EXTERNAL
+    network_egress = (("www.googleapis.com", 443),)
     required_capability = "network"
 
     def __init__(self, config: Dict[str, Any]):

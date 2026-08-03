@@ -1,4 +1,4 @@
-"""AbstractTool.invoke matches executor wrap contract (capstone #10)."""
+"""AbstractTool.invoke matches executor wrap contract."""
 
 import asyncio
 

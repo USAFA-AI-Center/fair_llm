@@ -81,7 +81,9 @@ class BasicSecurityManager(AbstractSecurityManager):
         """Reject egress targets not on the configured allowlist."""
         if self._allowed_egress is None:
             return
-        if (host, port) not in self._allowed_egress:
+        normalized = (host.lower(), port)
+        allowed = {(h.lower(), p) for h, p in self._allowed_egress}
+        if normalized not in allowed:
             logger.warning(
                 "Network egress denied: %s:%d is not on the configured allowlist.",
                 host,

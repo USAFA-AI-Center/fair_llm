@@ -80,6 +80,7 @@ class SentenceTransformerEmbedder(AbstractEmbedder):
             missing_extra_error(
                 extra="rag",
                 purpose="SentenceTransformerEmbedder",
+                package="sentence-transformers",
             )
 
         # Load the specified model from the Hugging Face Hub. This can take time on first run.

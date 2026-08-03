@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 from typing import List, Optional, Sequence, Tuple
 
 from pydantic import BaseModel, ValidationError
@@ -28,10 +29,13 @@ from fairlib.core.interfaces.tools import (
     AbstractToolRegistry,
     SideEffect,
     ToolOutput,
+    validate_network_egress_declaration,
 )
 from fairlib.core.message import Action
 from fairlib.core.prompts.schema_render import render_schema_hint
 from fairlib.core.tool_observations import synthetic_tool_observation
+
+logger = logging.getLogger(__name__)
 
 
 class ToolExecutor(AbstractToolExecutor):
@@ -390,29 +394,54 @@ class ToolExecutor(AbstractToolExecutor):
             return
         side_effect = getattr(tool, "side_effect", SideEffect.MUTATING)
         egress = getattr(tool, "network_egress", None)
-        if side_effect in (SideEffect.EXTERNAL, SideEffect.EXTERNAL_READ) and not egress:
-            if self.security_manager.requires_declared_egress():
-                raise ToolInvocationError(
-                    f"Tool '{tool.name}' has side effect {side_effect.value} but "
-                    "declares no network_egress targets while egress policy is "
-                    "restrictive.",
-                    tool_name=tool.name,
-                    kind=ToolInvocationError.Kind.EGRESS_DENIED,
-                    retryable=False,
-                )
-            return
         if not egress:
+            if self.security_manager.requires_declared_egress():
+                if side_effect in (
+                    SideEffect.EXTERNAL,
+                    SideEffect.EXTERNAL_READ,
+                    SideEffect.MUTATING,
+                ):
+                    logger.warning(
+                        "Network egress denied: tool '%s' (%s) declares no "
+                        "network_egress while egress policy is restrictive.",
+                        tool.name,
+                        side_effect.value,
+                    )
+                    raise ToolInvocationError(
+                        f"Tool '{tool.name}' has side effect {side_effect.value} but "
+                        "declares no network_egress targets while egress policy is "
+                        "restrictive.",
+                        tool_name=tool.name,
+                        kind=ToolInvocationError.Kind.EGRESS_DENIED,
+                        retryable=False,
+                    )
             return
+        try:
+            validate_network_egress_declaration(egress, tool_name=tool.name)
+        except ConfigurationError as exc:
+            raise ToolInvocationError(
+                str(exc),
+                tool_name=tool.name,
+                kind=ToolInvocationError.Kind.EGRESS_DENIED,
+                retryable=False,
+            ) from exc
         for host, port in egress:
             try:
                 self.security_manager.validate_network_egress(host, port)
             except NetworkEgressDeniedError as exc:
-                raise ToolInvocationError(
+                if exc.tool_name:
+                    raise
+                logger.warning(
+                    "Network egress denied for tool '%s': %s:%d",
+                    tool.name,
+                    exc.host,
+                    exc.port,
+                )
+                raise NetworkEgressDeniedError(
                     str(exc),
+                    host=exc.host,
+                    port=exc.port,
                     tool_name=tool.name,
-                    raw_output=str(exc),
-                    kind=ToolInvocationError.Kind.EGRESS_DENIED,
-                    retryable=False,
                 ) from exc
 
     def _group_calls(

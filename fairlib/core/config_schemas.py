@@ -247,9 +247,9 @@ class ToolDispatchSettings(BaseModel):
     """Schema for how a batch of tool calls is scheduled in one agent turn.
 
     These knobs drive the executor's side-effect-aware batch dispatch: whether
-    independent (READ_ONLY) calls may run concurrently, and the ceiling on how
-    many run at once. Mutating and external calls always run sequentially
-    regardless of these settings.
+    independent READ_ONLY and EXTERNAL_READ calls may run concurrently, and the
+    ceiling on how many run at once. MUTATING and EXTERNAL calls always run as
+    sequential barriers regardless of these settings.
     """
 
     parallel_read_only: bool = True

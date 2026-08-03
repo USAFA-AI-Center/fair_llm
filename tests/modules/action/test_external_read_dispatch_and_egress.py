@@ -1,4 +1,4 @@
-"""EXTERNAL_READ grouping and network egress enforcement (capstone #8, #9)."""
+"""EXTERNAL_READ grouping and network egress enforcement."""
 
 import asyncio
 from typing import Optional
@@ -6,11 +6,12 @@ from typing import Optional
 import pytest
 from pydantic import BaseModel
 
-from fairlib.core.errors import ToolInvocationError
+from fairlib.core.errors import ConfigurationError, ToolInvocationError
 from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.interfaces.tools import AbstractTool, SideEffect, TextResult, ToolOutput
 from fairlib.core.message import Action
 from fairlib.modules.action.executor import ToolExecutor
+from fairlib.modules.action.tools.builtin_tools.web_searcher import WebSearcherTool
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
@@ -169,3 +170,106 @@ def test_egress_denied_via_batch_path() -> None:
     assert not results[0].succeeded
     assert results[0].error is not None
     assert results[0].error.kind is ToolInvocationError.Kind.EGRESS_DENIED
+
+
+class _MutatingNoDecl(AbstractTool):
+    name = "mut_no_decl"
+    description = "mutating without egress declaration"
+    input_schema = _HostInput
+    output_schema = TextResult
+    side_effect = SideEffect.MUTATING
+
+    async def acall(self, tool_input: _HostInput) -> ToolOutput:
+        return TextResult(result="ok")
+
+
+def test_undeclared_mutating_denied_when_allowlist_configured() -> None:
+    registry = ToolRegistry()
+    registry.register_tool(_MutatingNoDecl())
+    mgr = BasicSecurityManager(allowed_egress=[("plc.local", 502)])
+    ex = ToolExecutor(registry, security_manager=mgr)
+    with pytest.raises(ToolInvocationError) as ei:
+        asyncio.run(ex.aexecute("mut_no_decl", {"host": "x"}))
+    assert ei.value.kind is ToolInvocationError.Kind.EGRESS_DENIED
+
+
+class _MalformedEgressTool(AbstractTool):
+    name = "bad_egress"
+    description = "malformed egress declaration"
+    input_schema = _HostInput
+    output_schema = TextResult
+    side_effect = SideEffect.EXTERNAL
+    network_egress = ("plc.local", 502)  # type: ignore[assignment]
+
+    async def acall(self, tool_input: _HostInput) -> ToolOutput:
+        return TextResult(result="ok")
+
+
+def test_malformed_network_egress_raises_at_registration() -> None:
+    registry = ToolRegistry()
+    with pytest.raises(ConfigurationError, match="network_egress"):
+        registry.register_tool(_MalformedEgressTool())
+
+
+def test_malformed_network_egress_raises_typed_error_on_dispatch() -> None:
+    class _OkEgressTool(AbstractTool):
+        name = "ok_egress"
+        description = "valid at registration"
+        input_schema = _HostInput
+        output_schema = TextResult
+        side_effect = SideEffect.EXTERNAL
+        network_egress = (("plc.local", 502),)
+
+        async def acall(self, tool_input: _HostInput) -> ToolOutput:
+            return TextResult(result="ok")
+
+    registry = ToolRegistry()
+    tool = _OkEgressTool()
+    registry.register_tool(tool)
+    object.__setattr__(tool, "network_egress", ("plc.local", 502))
+    mgr = BasicSecurityManager(allowed_egress=[("plc.local", 502)])
+    ex = ToolExecutor(registry, security_manager=mgr)
+    with pytest.raises(ToolInvocationError) as ei:
+        asyncio.run(ex.aexecute("ok_egress", {"host": "x"}))
+    assert ei.value.kind is ToolInvocationError.Kind.EGRESS_DENIED
+
+
+def test_malformed_network_egress_batch_path() -> None:
+    class _OkEgressTool(AbstractTool):
+        name = "ok_egress_batch"
+        description = "valid at registration"
+        input_schema = _HostInput
+        output_schema = TextResult
+        side_effect = SideEffect.EXTERNAL
+        network_egress = (("plc.local", 502),)
+
+        async def acall(self, tool_input: _HostInput) -> ToolOutput:
+            return TextResult(result="ok")
+
+    registry = ToolRegistry()
+    tool = _OkEgressTool()
+    registry.register_tool(tool)
+    object.__setattr__(tool, "network_egress", ("plc.local", 502))
+    mgr = BasicSecurityManager(allowed_egress=[("plc.local", 502)])
+    ex = ToolExecutor(registry, security_manager=mgr)
+    calls = [Action(tool_name="ok_egress_batch", tool_input={"host": "x"})]
+    results = asyncio.run(ex.aexecute_batch(calls))
+    assert len(results) == 1
+    assert not results[0].succeeded
+    assert results[0].error is not None
+    assert results[0].error.kind is ToolInvocationError.Kind.EGRESS_DENIED
+
+
+def test_web_searcher_declared_egress_passes_allowlist() -> None:
+    tool = WebSearcherTool(
+        {
+            "google_api_key": "test",
+            "google_search_engine_id": "test",
+        }
+    )
+    registry = ToolRegistry()
+    registry.register_tool(tool)
+    mgr = BasicSecurityManager(allowed_egress=[("www.googleapis.com", 443)])
+    ex = ToolExecutor(registry, security_manager=mgr)
+    assert tool.network_egress == (("www.googleapis.com", 443),)
+    ex._check_network_egress(tool)

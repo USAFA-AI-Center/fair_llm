@@ -15,20 +15,24 @@
 1. Prefer **3B+** models for interactive agent chat with `SimpleReActPlanner`.
 2. Use **`ReActPlanner` (JSON)** with cloud models (GPT-4, Claude) when format compliance is critical.
 3. Increase `max_parse_retries` on `SimpleAgent` if you accept longer re-prompt loops on tiny models.
-4. Tool-only smoke tests (`tool.acall` / `tool.invoke` / executor path) do not exercise planner compliance — validate chat separately.
+4. Tool-only smoke tests (`tool.acall` / `tool.invoke` / executor path) do not exercise planner compliance - validate chat separately.
 
 ## Example
 
 ```python
 from fairlib import OllamaAdapter, SimpleAgent, SimpleReActPlanner
+from fairlib.modules.action.executor import ToolExecutor
+from fairlib.modules.action.tools.registry import ToolRegistry
+from fairlib.modules.memory.base import WorkingMemory
+
+registry = ToolRegistry()
+llm = OllamaAdapter(model_name="llama3.2")
 
 agent = SimpleAgent(
-    planner=SimpleReActPlanner(
-        llm=OllamaAdapter(model_name="llama3.2"),
-        tool_registry=registry,
-    ),
-    tool_executor=...,
-    memory=...,
+    llm=llm,
+    planner=SimpleReActPlanner(llm=llm, tool_registry=registry),
+    tool_executor=ToolExecutor(registry),
+    memory=WorkingMemory(),
     max_parse_retries=3,
 )
 ```

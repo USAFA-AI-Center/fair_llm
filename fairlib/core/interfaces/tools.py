@@ -16,7 +16,12 @@ from typing import Dict, List, Optional, Sequence, Tuple, Type, TypeVar, cast
 
 from pydantic import BaseModel
 
-from fairlib.core.errors import AmbiguousToolError, ToolInvocationError, ToolNotFoundError
+from fairlib.core.errors import (
+    AmbiguousToolError,
+    ConfigurationError,
+    ToolInvocationError,
+    ToolNotFoundError,
+)
 
 
 class SideEffect(str, Enum):
@@ -81,6 +86,31 @@ class StringInput(BaseModel):
     input: str
 
 
+def validate_network_egress_declaration(
+    egress: object, *, tool_name: str
+) -> None:
+    """Validate a tool's network_egress class attribute at registration time."""
+    if egress is None:
+        return
+    if not isinstance(egress, (list, tuple)):
+        raise ConfigurationError(
+            f"Tool '{tool_name}' network_egress must be a sequence of "
+            f"(host, port) pairs, got {type(egress).__name__}"
+        )
+    for idx, item in enumerate(egress):
+        if not isinstance(item, (list, tuple)) or len(item) != 2:
+            raise ConfigurationError(
+                f"Tool '{tool_name}' network_egress[{idx}] must be "
+                f"(host: str, port: int); expected Sequence[Tuple[str, int]]"
+            )
+        host, port = item
+        if not isinstance(host, str) or not isinstance(port, int):
+            raise ConfigurationError(
+                f"Tool '{tool_name}' network_egress[{idx}] must be "
+                f"(host: str, port: int)"
+            )
+
+
 class AbstractTool(ABC):
     """The abstract base class for all tools.
 
@@ -133,8 +163,9 @@ class AbstractTool(ABC):
 
         Re-raises ToolInvocationError unchanged and wraps any other exception
         via ToolInvocationError.wrap. This matches only the exception-wrapping
-        half of the executor dispatch path; it does not run input validation,
-        security scans, egress checks, or the ToolOutput isinstance guard.
+        half of the executor dispatch path; it does not run input normalization,
+        security scans, or egress checks. The ToolOutput isinstance guard below
+        is active on this path.
         """
         try:
             result = await self.acall(tool_input)

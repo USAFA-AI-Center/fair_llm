@@ -617,6 +617,10 @@ class WebDataExtractor(AbstractTool):
     output_schema = TextResult
     # Fetches over the network and calls the LLM.
     side_effect = SideEffect.EXTERNAL
+    network_egress = (
+        ("api.openai.com", 443),
+        ("api.anthropic.com", 443),
+    )
     required_capability = "network"
 
     def __init__(self, llm: AbstractChatModel, output_model: BaseModel = ExtractedData):

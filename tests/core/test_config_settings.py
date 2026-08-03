@@ -1,12 +1,11 @@
-"""Consumer-owned settings path via FAIR_LLM_SETTINGS (capstone #3)."""
+"""Consumer-owned settings path and configure_settings seam."""
 
 from pathlib import Path
 
 import pytest
 
-from fairlib.core.config import load_settings
+from fairlib.core.config import configure_settings, load_settings, resolve_setting
 from fairlib.core.errors import ConfigurationError
-
 
 _MINIMAL_SETTINGS = """\
 api_keys:
@@ -16,6 +15,8 @@ models:
     provider: openai
     model_name: gpt-4o
 default_model: default
+tool_dispatch:
+  max_parallel_tools: 8
 """
 
 
@@ -37,6 +38,24 @@ def test_load_settings_explicit_path(tmp_path: Path) -> None:
     assert loaded.api_keys.openai_api_key == "explicit"
 
 
+def test_load_settings_string_path(tmp_path: Path) -> None:
+    settings_file = tmp_path / "string_path.yml"
+    settings_file.write_text(_MINIMAL_SETTINGS, encoding="utf-8")
+    loaded = load_settings(path=str(settings_file))
+    assert loaded.api_keys.openai_api_key == "test-key"
+
+
+def test_configure_settings_updates_singleton(tmp_path: Path) -> None:
+    settings_file = tmp_path / "configured.yml"
+    settings_file.write_text(
+        _MINIMAL_SETTINGS.replace("max_parallel_tools: 8", "max_parallel_tools: 99"),
+        encoding="utf-8",
+    )
+    configured = configure_settings(path=settings_file)
+    assert configured.tool_dispatch.max_parallel_tools == 99
+    assert resolve_setting(None, "tool_dispatch", "max_parallel_tools") == 99
+
+
 def test_load_settings_missing_file_raises(tmp_path: Path) -> None:
     missing = tmp_path / "missing.yml"
     with pytest.raises(ConfigurationError, match="not found"):
@@ -55,3 +74,17 @@ def test_load_settings_invalid_yaml_raises(tmp_path: Path) -> None:
     bad.write_text("api_keys: [unclosed", encoding="utf-8")
     with pytest.raises(ConfigurationError, match="Invalid YAML"):
         load_settings(path=bad)
+
+
+def test_load_settings_non_mapping_root_raises(tmp_path: Path) -> None:
+    listed = tmp_path / "list.yml"
+    listed.write_text("- not: a mapping\n", encoding="utf-8")
+    with pytest.raises(ConfigurationError, match="mapping"):
+        load_settings(path=listed)
+
+
+def test_load_settings_invalid_schema_raises(tmp_path: Path) -> None:
+    invalid = tmp_path / "invalid.yml"
+    invalid.write_text("api_keys: 5\n", encoding="utf-8")
+    with pytest.raises(ConfigurationError, match="Invalid settings"):
+        load_settings(path=invalid)

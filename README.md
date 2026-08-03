@@ -46,7 +46,7 @@ cd fair_llm
 pip install -e .
 ```
 
-For a **slim API-only install** (OpenAI, Anthropic, Ollama adapters without local torch/RAG):
+For the **default slim install** (OpenAI, Anthropic, Ollama adapters without local torch/RAG), use:
 
 ```bash
 pip install -e .
@@ -89,7 +89,7 @@ A `requirements.txt` is provided in the repository root for development installs
 
 The framework uses a centralized YAML configuration file for API keys and model settings.
 
-1.  Either edit the packaged file at `fairlib/config/settings.yml`, **or** set `FAIR_LLM_SETTINGS` to a consumer-owned YAML path, **or** pass explicit kwargs when constructing adapters. Whoever controls the process environment controls which YAML is loaded (including security-related fields); parsing uses `yaml.safe_load` only.
+1.  Either edit the packaged file at `fairlib/config/settings.yml`, **or** set `FAIR_LLM_SETTINGS` to a consumer-owned YAML path, **or** call `configure_settings(path=...)` to replace the module singleton, **or** pass explicit kwargs when constructing adapters. Whoever controls the process environment controls which YAML is loaded (including security-related fields); parsing uses `yaml.safe_load` only.
 2.  Add your API keys (e.g., for OpenAI or Anthropic).
 3.  Review the model definitions and other settings (RAG paths, cache, security, MCP) to suit your environment.
 

@@ -2,23 +2,15 @@
 
 from __future__ import annotations
 
-import importlib
 from typing import NoReturn
 
 
-def require_module(module_name: str, *, extra: str, purpose: str) -> None:
-    """Import module_name or raise ImportError naming the pip extra to install."""
-    try:
-        importlib.import_module(module_name)
-    except ImportError as exc:
-        raise ImportError(
-            f"{purpose} requires the '{extra}' optional dependency. "
-            f"Install with: pip install 'fair-llm[{extra}]'"
-        ) from exc
-
-
-def missing_extra_error(*, extra: str, purpose: str) -> NoReturn:
+def missing_extra_error(
+    *, extra: str, purpose: str, package: str | None = None
+) -> NoReturn:
+    """Raise ImportError naming the pip extra (and optional package) to install."""
+    detail = f" ({package} is not installed)" if package else ""
     raise ImportError(
-        f"{purpose} requires the '{extra}' optional dependency. "
+        f"{purpose} requires the '{extra}' optional dependency{detail}. "
         f"Install with: pip install 'fair-llm[{extra}]'"
     )

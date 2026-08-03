@@ -7,7 +7,7 @@ import logging
 from typing import Dict, Iterable, Tuple
 
 from fairlib.core.errors import ConfigurationError, ToolGroupNotFoundError
-from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry
+from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry, validate_network_egress_declaration
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +51,9 @@ class ToolRegistry(AbstractToolRegistry):
                 f"A tool named '{tool.name}' is already registered; tool names must be "
                 f"unique so the planner can dispatch by name without ambiguity."
             )
+        validate_network_egress_declaration(
+            getattr(tool, "network_egress", None), tool_name=tool.name
+        )
         logger.debug(f"Registering tool: {tool.name}")
         self._tools[tool.name] = tool
 

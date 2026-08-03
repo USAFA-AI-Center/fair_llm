@@ -41,9 +41,9 @@ class ToolCallResult:
             success, or the human-readable failure text on failure.
         succeeded: True iff the tool returned without raising.
         side_effect: The side-effect class used to schedule this call. It
-            decides whether the call could run in parallel (READ_ONLY) or as a
-            sequential barrier (MUTATING, EXTERNAL); an unknown tool is
-            scheduled conservatively as MUTATING.
+            decides whether the call could run in parallel (READ_ONLY,
+            EXTERNAL_READ) or as a sequential barrier (MUTATING, EXTERNAL);
+            an unknown tool is scheduled conservatively as MUTATING.
         error: The typed ToolInvocationError when succeeded is False, else None.
         call_id: The provider call id copied from the Action that produced
             this result, when the planner supplied one. None for text
@@ -149,8 +149,8 @@ class AbstractToolExecutor(ABC):
         aborts another call and never raises across the batch boundary. Each
         result copies its call's call_id. An implementer schedules calls by
         their declared side-effect class where it can see one (concurrent
-        READ_ONLY runs, sequential MUTATING and EXTERNAL barriers) and
-        labels a call whose class it cannot see MUTATING, the conservative
+        READ_ONLY and EXTERNAL_READ runs, sequential MUTATING and EXTERNAL
+        barriers) and labels a call whose class it cannot see MUTATING, the conservative
         sequential class; input order is preserved in the result list
         either way.
 

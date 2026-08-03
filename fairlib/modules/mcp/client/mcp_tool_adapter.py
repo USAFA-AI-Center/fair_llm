@@ -10,7 +10,8 @@ than in process. The executor owns input normalization, so this adapter no longe
 parses raw strings itself; acall receives the validated input model, turns it
 back into the MCP arguments dict, and calls the server.
 """
-from typing import Any, Dict, Optional, Type, TYPE_CHECKING
+from typing import Any, Dict, Optional, Sequence, Tuple, Type, TYPE_CHECKING
+from urllib.parse import urlparse
 
 from pydantic import BaseModel, ConfigDict, create_model
 
@@ -59,6 +60,17 @@ def _model_from_json_schema(model_name: str, schema: Dict[str, Any]) -> Type[Bas
         return create_model(model_name, __config__=config)
 
 
+def _mcp_static_egress(mcp_client: "MCPClient") -> Optional[Sequence[Tuple[str, int]]]:
+    """Declare static SSE server host when known; stdio MCP has no agent-side TCP."""
+    config = mcp_client.config
+    if getattr(config, "transport", None) == "sse" and config.url:
+        parsed = urlparse(config.url)
+        if parsed.hostname:
+            port = parsed.port or (443 if parsed.scheme == "https" else 80)
+            return ((parsed.hostname, port),)
+    return None
+
+
 class MCPToolAdapter(AbstractTool):
     """
     Wraps an MCP tool to conform to the AbstractTool interface.
@@ -98,6 +110,7 @@ class MCPToolAdapter(AbstractTool):
         self.input_schema = _model_from_json_schema(
             f"MCPInput_{self.name}", self._raw_input_schema
         )
+        self.network_egress = _mcp_static_egress(mcp_client)
 
     def _build_description(self, tool_definition: Dict[str, Any]) -> str:
         """Build a rich description including schema info."""
