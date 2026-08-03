@@ -68,6 +68,7 @@ class GradeEssayFromRubricTool(AbstractTool):
     output_schema = GradeResult
     # Calls the LLM to synthesize the grade.
     side_effect = SideEffect.EXTERNAL
+    reaches_network = True
     network_egress = (
         ("api.openai.com", 443),
         ("api.anthropic.com", 443),
@@ -165,6 +166,7 @@ class GradeCodeFromRubricTool(AbstractTool):
     output_schema = GradeResult
     # Calls the LLM to synthesize the grade.
     side_effect = SideEffect.EXTERNAL
+    reaches_network = True
     network_egress = (
         ("api.openai.com", 443),
         ("api.anthropic.com", 443),

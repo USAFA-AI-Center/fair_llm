@@ -6,10 +6,31 @@ import logging
 import re
 from typing import Any, List, Optional, Pattern, Sequence, Tuple
 
-from fairlib.core.errors import NetworkEgressDeniedError
+from fairlib.core.errors import ConfigurationError, NetworkEgressDeniedError
 from fairlib.core.interfaces.security import AbstractSecurityManager
 
 logger = logging.getLogger(__name__)
+
+
+def _normalize_allowed_egress(
+    allowed_egress: Optional[Sequence[Tuple[str, int]]],
+) -> Optional[frozenset[Tuple[str, int]]]:
+    """Normalize YAML/list shapes to a frozenset of (host, port) pairs."""
+    if allowed_egress is None:
+        return None
+    normalized: list[Tuple[str, int]] = []
+    for idx, item in enumerate(allowed_egress):
+        try:
+            if not isinstance(item, (list, tuple)) or len(item) != 2:
+                raise ValueError("expected (host, port)")
+            host, port = item
+            normalized.append((str(host).lower(), int(port)))
+        except (TypeError, ValueError) as exc:
+            raise ConfigurationError(
+                f"allowed_egress[{idx}] must be (host: str, port: int); got {item!r}"
+            ) from exc
+    return frozenset(normalized)
+
 
 # A default list of patterns to detect common prompt injection attempts.
 # In a production system, these would be managed in a configuration file.
@@ -44,10 +65,15 @@ class BasicSecurityManager(AbstractSecurityManager):
                       reach. When None, all egress is permitted.
         """
         self.validation_patterns = patterns or DEFAULT_PROMPT_INJECTION_PATTERNS
-        self._allowed_egress = (
-            None if allowed_egress is None else frozenset(allowed_egress)
-        )
+        self._allowed_egress = _normalize_allowed_egress(allowed_egress)
         logger.info("BasicSecurityManager initialized.")
+
+    @classmethod
+    def from_settings(cls, settings: object) -> "BasicSecurityManager":
+        """Construct a manager from AppSettings.security (including YAML allowlist)."""
+        security = getattr(settings, "security", None)
+        allowed = getattr(security, "allowed_egress", None) if security is not None else None
+        return cls(allowed_egress=allowed)
 
     def validate_input(self, input_data: Any, schema: Optional[dict] = None) -> bool:
         """
@@ -82,8 +108,7 @@ class BasicSecurityManager(AbstractSecurityManager):
         if self._allowed_egress is None:
             return
         normalized = (host.lower(), port)
-        allowed = {(h.lower(), p) for h, p in self._allowed_egress}
-        if normalized not in allowed:
+        if normalized not in self._allowed_egress:
             logger.warning(
                 "Network egress denied: %s:%d is not on the configured allowlist.",
                 host,

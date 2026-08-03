@@ -12,7 +12,7 @@ strings themselves and never hand-format error strings.
 
 from abc import ABC, abstractmethod
 from enum import Enum
-from typing import Dict, List, Optional, Sequence, Tuple, Type, TypeVar, cast
+from typing import Dict, List, Optional, Sequence, Tuple, Type, TypeVar, Union, cast
 
 from pydantic import BaseModel
 
@@ -89,16 +89,30 @@ class StringInput(BaseModel):
     input: str
 
 
+# Distinct marker: tool verified to make no agent-side TCP connections (stdio MCP).
+VERIFIED_NO_AGENT_SIDE_EGRESS = object()
+
+
+def is_verified_no_agent_side_egress(egress: object) -> bool:
+    """True when egress is the verified-no-TCP sentinel (not an empty sequence)."""
+    return egress is VERIFIED_NO_AGENT_SIDE_EGRESS
+
+
 def validate_network_egress_declaration(
     egress: object, *, tool_name: str
 ) -> None:
     """Validate a tool's network_egress class attribute at registration time."""
-    if egress is None:
+    if egress is None or is_verified_no_agent_side_egress(egress):
         return
     if not isinstance(egress, (list, tuple)):
         raise ConfigurationError(
             f"Tool '{tool_name}' network_egress must be a sequence of "
             f"(host, port) pairs, got {type(egress).__name__}"
+        )
+    if len(egress) == 0:
+        raise ConfigurationError(
+            f"Tool '{tool_name}' network_egress must not be empty; use "
+            f"VERIFIED_NO_AGENT_SIDE_EGRESS for verified no agent-side TCP."
         )
     for idx, item in enumerate(egress):
         if not isinstance(item, (list, tuple)) or len(item) != 2:
@@ -131,10 +145,14 @@ class AbstractTool(ABC):
     output_schema: Type[ToolOutput]
     side_effect: SideEffect
     required_capability: Optional[str] = None
-    # Declared outbound targets for EXTERNAL / EXTERNAL_READ tools. The executor
+    # True when acall may open outbound network connections (independent of
+    # side_effect dispatch class). Local MUTATING tools stay False.
+    reaches_network: bool = False
+    # Declared outbound targets for network-reaching tools. The executor
     # validates these tuples against the security manager before dispatch; tools
     # must call validate_network_egress again inside acall for input-derived hosts.
-    network_egress: Optional[Sequence[Tuple[str, int]]] = None
+    # Use VERIFIED_NO_AGENT_SIDE_EGRESS for stdio MCP (no agent-side TCP).
+    network_egress: Optional[Union[Sequence[Tuple[str, int]], object]] = None
 
     @abstractmethod
     async def acall(self, tool_input: BaseModel) -> ToolOutput:

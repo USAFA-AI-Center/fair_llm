@@ -59,7 +59,7 @@ class OllamaAdapter(AbstractChatModel):
                                 deadline.
         """
         if not HTTPX_INSTALLED:
-            from fairlib.utils.optional_deps import missing_extra_error
+            from fairlib.core.optional_deps import missing_extra_error
 
             missing_extra_error(
                 extra="core",

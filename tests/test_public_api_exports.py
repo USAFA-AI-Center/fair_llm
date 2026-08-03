@@ -8,6 +8,7 @@ from fairlib import (
     ToolInvocationError,
     ToolOutput,
     configure_settings,
+    load_settings,
 )
 
 
@@ -18,3 +19,4 @@ def test_tool_primitives_importable_from_fairlib() -> None:
     assert StringInput.__name__ == "StringInput"
     assert issubclass(NetworkEgressDeniedError, ToolInvocationError)
     assert callable(configure_settings)
+    assert callable(load_settings)

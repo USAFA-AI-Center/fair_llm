@@ -42,7 +42,7 @@ def _propagate_security_manager(
     worker_tools: Sequence[AbstractTool],
     security_manager: Optional[AbstractSecurityManager],
 ) -> None:
-    """Forward egress policy to each nested worker agent's executor."""
+    """Forward egress policy to nested worker agents' executors (recursive)."""
     if security_manager is None:
         return
     for tool in worker_tools:
@@ -51,6 +51,15 @@ def _propagate_security_manager(
         executor = getattr(tool.worker, "tool_executor", None)
         if executor is not None:
             executor.security_manager = security_manager
+        nested: list[AbstractTool] = []
+        worker_planner = getattr(tool.worker, "planner", None)
+        tool_registry = getattr(worker_planner, "tool_registry", None)
+        if tool_registry is not None:
+            for nested_tool in tool_registry.get_all_tools().values():
+                if isinstance(nested_tool, WorkerAgentTool):
+                    nested.append(nested_tool)
+        if nested:
+            _propagate_security_manager(nested, security_manager)
 
 
 def build_worker_manager(

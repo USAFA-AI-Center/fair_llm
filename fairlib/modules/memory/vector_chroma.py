@@ -13,7 +13,7 @@ from typing import Any, List, Mapping, Optional
 
 from fairlib.core.interfaces.memory import AbstractEmbedder, AbstractVectorStore
 from fairlib.core.types import Document
-from fairlib.utils.optional_deps import missing_extra_error
+from fairlib.core.optional_deps import missing_extra_error
 
 try:
     import chromadb  # noqa: F401

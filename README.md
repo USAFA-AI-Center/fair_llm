@@ -83,8 +83,10 @@ Configure the allowlist in YAML (`security.allowed_egress`) or at construction:
 from fairlib import settings
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
-security = BasicSecurityManager(allowed_egress=settings.security.allowed_egress)
+security = BasicSecurityManager.from_settings(settings)
 ```
+
+Or pass `allowed_egress=settings.security.allowed_egress` explicitly.
 
 ## Security
 
@@ -96,7 +98,8 @@ for input-derived hosts inside `acall`.
 
 **Shipped tools with `network_egress` declarations** (override per instance when
 endpoints differ): `WebSearcherTool`, `WebDataExtractor`, grading tools,
-`WorkerAgentTool` (nested LLM endpoints), MCP `MCPToolAdapter` (SSE transport),
+`WorkerAgentTool` (nested LLM endpoints), MCP `MCPToolAdapter` (SSE transport;
+stdio MCP uses `VERIFIED_NO_AGENT_SIDE_EGRESS` for verified no agent-side TCP),
 and worker-manager delegations when workers declare egress.
 
 **Compensating controls you still need:** OS/network firewalls, secret management,

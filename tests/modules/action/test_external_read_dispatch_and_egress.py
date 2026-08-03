@@ -10,7 +10,13 @@ from fairlib.core.errors import ConfigurationError, ToolInvocationError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ToolBatchScheduledEvent
 from fairlib.core.interfaces.security import AbstractSecurityManager
-from fairlib.core.interfaces.tools import AbstractTool, SideEffect, TextResult, ToolOutput
+from fairlib.core.interfaces.tools import (
+    AbstractTool,
+    SideEffect,
+    TextResult,
+    ToolOutput,
+    VERIFIED_NO_AGENT_SIDE_EGRESS,
+)
 from fairlib.core.message import Action
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.builtin_tools.data_extractor import ContentFetcher
@@ -28,6 +34,7 @@ class _ExternalReadTool(AbstractTool):
     input_schema = _HostInput
     output_schema = TextResult
     side_effect = SideEffect.EXTERNAL_READ
+    reaches_network = True
     network_egress = (("plc.local", 502),)
 
     async def acall(self, tool_input: _HostInput) -> ToolOutput:
@@ -110,6 +117,7 @@ def test_egress_not_checked_without_declaration() -> None:
         input_schema = _HostInput
         output_schema = TextResult
         side_effect = SideEffect.EXTERNAL
+        reaches_network = True
 
         async def acall(self, tool_input: _HostInput) -> ToolOutput:
             return TextResult(result="ok")
@@ -128,6 +136,7 @@ def test_undeclared_external_denied_when_allowlist_configured() -> None:
         input_schema = _HostInput
         output_schema = TextResult
         side_effect = SideEffect.EXTERNAL
+        reaches_network = True
 
         async def acall(self, tool_input: _HostInput) -> ToolOutput:
             return TextResult(result="ok")
@@ -145,6 +154,7 @@ class _MutatingNetworkTool(AbstractTool):
     input_schema = _HostInput
     output_schema = TextResult
     side_effect = SideEffect.MUTATING
+    reaches_network = True
     network_egress = (("plc.local", 502),)
 
     async def acall(self, tool_input: _HostInput) -> ToolOutput:
@@ -188,22 +198,43 @@ def test_egress_denied_via_batch_path() -> None:
 
 class _MutatingNoDecl(AbstractTool):
     name = "mut_no_decl"
-    description = "mutating without egress declaration"
+    description = "local mutating without egress declaration"
     input_schema = _HostInput
     output_schema = TextResult
     side_effect = SideEffect.MUTATING
+    reaches_network = False
 
     async def acall(self, tool_input: _HostInput) -> ToolOutput:
         return TextResult(result="ok")
 
 
-def test_undeclared_mutating_denied_when_allowlist_configured() -> None:
+class _NetworkMutatingNoDecl(AbstractTool):
+    name = "net_mut_no_decl"
+    description = "network mutating without egress declaration"
+    input_schema = _HostInput
+    output_schema = TextResult
+    side_effect = SideEffect.MUTATING
+    reaches_network = True
+
+    async def acall(self, tool_input: _HostInput) -> ToolOutput:
+        return TextResult(result="ok")
+
+
+def test_local_mutating_allowed_when_allowlist_configured() -> None:
     registry = ToolRegistry()
     registry.register_tool(_MutatingNoDecl())
     mgr = BasicSecurityManager(allowed_egress=[("plc.local", 502)])
     ex = ToolExecutor(registry, security_manager=mgr)
+    assert asyncio.run(ex.aexecute("mut_no_decl", {"host": "x"})) == "ok"
+
+
+def test_undeclared_network_mutating_denied_when_allowlist_configured() -> None:
+    registry = ToolRegistry()
+    registry.register_tool(_NetworkMutatingNoDecl())
+    mgr = BasicSecurityManager(allowed_egress=[("plc.local", 502)])
+    ex = ToolExecutor(registry, security_manager=mgr)
     with pytest.raises(ToolInvocationError) as ei:
-        asyncio.run(ex.aexecute("mut_no_decl", {"host": "x"}))
+        asyncio.run(ex.aexecute("net_mut_no_decl", {"host": "x"}))
     assert ei.value.kind is ToolInvocationError.Kind.EGRESS_DENIED
 
 
@@ -289,7 +320,26 @@ def test_web_searcher_declared_egress_passes_allowlist() -> None:
     ex._check_network_egress(tool)
 
 
-def test_empty_network_egress_allowed_under_allowlist() -> None:
+def test_empty_network_egress_rejected_at_registration() -> None:
+    registry = ToolRegistry()
+
+    class _EmptyEgressTool(AbstractTool):
+        name = "empty_egress"
+        description = "empty egress declaration"
+        input_schema = _HostInput
+        output_schema = TextResult
+        side_effect = SideEffect.EXTERNAL
+        reaches_network = True
+        network_egress = ()
+
+        async def acall(self, tool_input: _HostInput) -> ToolOutput:
+            return TextResult(result="ok")
+
+    with pytest.raises(ConfigurationError, match="must not be empty"):
+        registry.register_tool(_EmptyEgressTool())
+
+
+def test_verified_no_agent_side_egress_allowed_under_allowlist() -> None:
     registry = ToolRegistry()
 
     class _NoTcpExternal(AbstractTool):
@@ -298,7 +348,8 @@ def test_empty_network_egress_allowed_under_allowlist() -> None:
         input_schema = _HostInput
         output_schema = TextResult
         side_effect = SideEffect.EXTERNAL
-        network_egress = ()
+        reaches_network = False
+        network_egress = VERIFIED_NO_AGENT_SIDE_EGRESS
 
         async def acall(self, tool_input: _HostInput) -> ToolOutput:
             return TextResult(result="ok")

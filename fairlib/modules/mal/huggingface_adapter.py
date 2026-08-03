@@ -149,7 +149,7 @@ class HuggingFaceAdapter(AbstractChatModel):
         self.auth_token = auth_token or os.getenv("HF_TOKEN") or os.getenv("HUGGING_FACE_HUB_TOKEN")
 
         if not TORCH_INSTALLED or not TRANSFORMERS_INSTALLED:
-            from fairlib.utils.optional_deps import missing_extra_error
+            from fairlib.core.optional_deps import missing_extra_error
 
             if not TORCH_INSTALLED:
                 missing_extra_error(

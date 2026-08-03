@@ -56,7 +56,7 @@ class AnthropicAdapter(AbstractChatModel):
                                 deadline.
         """
         if not ANTHROPIC_INSTALLED:
-            from fairlib.utils.optional_deps import missing_extra_error
+            from fairlib.core.optional_deps import missing_extra_error
 
             missing_extra_error(
                 extra="core",

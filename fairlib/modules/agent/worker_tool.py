@@ -122,6 +122,7 @@ class WorkerAgentTool(AbstractTool):
 
     output_schema = TextResult
     # Sub-agent LLM endpoints; delegation itself is in-process.
+    reaches_network = True
     network_egress = (
         ("api.openai.com", 443),
         ("api.anthropic.com", 443),

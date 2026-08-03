@@ -545,15 +545,21 @@ class ToolInvocationError(FairlibError):
         if isinstance(exc, cls):
             if exc.tool_name == tool_name:
                 return exc
-            return cls(
-                str(exc),
-                tool_name=tool_name,
-                raw_output=exc.raw_output,
-                kind=exc.kind,
-                retryable=exc.retryable,
-                retry_after=exc.retry_after,
-            )
+            return exc.with_tool_name(tool_name)
         return cls.classify(exc, tool_name=tool_name)
+
+    def with_tool_name(self, tool_name: str) -> "ToolInvocationError":
+        """Return a copy labeled for a different dispatch boundary tool name."""
+        if self.tool_name == tool_name:
+            return self
+        return ToolInvocationError(
+            f"Tool '{tool_name}' raised: {self}",
+            tool_name=tool_name,
+            raw_output=self.raw_output,
+            kind=self.kind,
+            retryable=self.retryable,
+            retry_after=self.retry_after,
+        )
 
     def render_observation(self) -> str:
         """Render this failure as the observation string the model sees.
@@ -596,6 +602,25 @@ class NetworkEgressDeniedError(ToolInvocationError):
         self.host = host
         self.port = port
 
+    def with_tool_name(self, tool_name: str) -> "NetworkEgressDeniedError":
+        if self.tool_name == tool_name:
+            return self
+        return NetworkEgressDeniedError(
+            str(self),
+            host=self.host,
+            port=self.port,
+            tool_name=tool_name,
+        )
+
+    @classmethod
+    def classify(cls, exc: Exception, *, tool_name: str) -> ToolInvocationError:
+        """Delegate to base; egress denials are constructed via validate_network_egress."""
+        return ToolInvocationError.classify(exc, tool_name=tool_name)
+
+    @classmethod
+    def wrap(cls, tool_name: str, exc: Exception) -> ToolInvocationError:
+        return ToolInvocationError.wrap(tool_name, exc)
+
 
 class ToolInputValidationError(ToolInvocationError):
     """Raised when tool_input does not match the tool's input schema.
@@ -633,6 +658,19 @@ class ToolInputValidationError(ToolInvocationError):
             retry_after=retry_after,
         )
         self.schema_hint = schema_hint
+
+    def with_tool_name(self, tool_name: str) -> "ToolInputValidationError":
+        if self.tool_name == tool_name:
+            return self
+        return ToolInputValidationError(
+            str(self),
+            tool_name=tool_name,
+            raw_output=self.raw_output,
+            schema_hint=self.schema_hint,
+            kind=self.kind,
+            retryable=self.retryable,
+            retry_after=self.retry_after,
+        )
 
     def render_observation(self) -> str:
         """The base failure text plus the tool's expected input shape.

@@ -29,6 +29,7 @@ from fairlib.core.interfaces.tools import (
     AbstractToolRegistry,
     SideEffect,
     ToolOutput,
+    is_verified_no_agent_side_egress,
     validate_network_egress_declaration,
 )
 from fairlib.core.message import Action
@@ -392,33 +393,41 @@ class ToolExecutor(AbstractToolExecutor):
         """
         if self.security_manager is None:
             return
-        side_effect = getattr(tool, "side_effect", SideEffect.MUTATING)
+        reaches_network = getattr(tool, "reaches_network", False)
         egress = getattr(tool, "network_egress", None)
-        if egress is None:
-            requires_declared = getattr(
-                self.security_manager, "requires_declared_egress", lambda: False
-            )()
-            if requires_declared:
-                if side_effect in (
-                    SideEffect.EXTERNAL,
-                    SideEffect.EXTERNAL_READ,
-                    SideEffect.MUTATING,
-                ):
-                    logger.warning(
-                        "Network egress denied: tool '%s' (%s) declares no "
-                        "network_egress while egress policy is restrictive.",
-                        tool.name,
-                        side_effect.value,
-                    )
-                    raise ToolInvocationError(
-                        f"Tool '{tool.name}' has side effect {side_effect.value} but "
-                        "declares no network_egress targets while egress policy is "
-                        "restrictive.",
-                        tool_name=tool.name,
-                        kind=ToolInvocationError.Kind.EGRESS_DENIED,
-                        retryable=False,
-                    )
+        if is_verified_no_agent_side_egress(egress):
+            logger.info(
+                "Network egress: tool '%s' verified no agent-side TCP (stdio MCP).",
+                tool.name,
+            )
             return
+        if egress is None:
+            if isinstance(self.security_manager, AbstractSecurityManager):
+                requires_declared = self.security_manager.requires_declared_egress()
+            else:
+                requires_declared = False
+            if requires_declared and reaches_network:
+                logger.warning(
+                    "Network egress denied: tool '%s' reaches the network but "
+                    "declares no network_egress while egress policy is restrictive.",
+                    tool.name,
+                )
+                raise ToolInvocationError(
+                    f"Tool '{tool.name}' reaches the network but declares no "
+                    "network_egress targets while egress policy is restrictive.",
+                    tool_name=tool.name,
+                    kind=ToolInvocationError.Kind.EGRESS_DENIED,
+                    retryable=False,
+                )
+            return
+        if isinstance(egress, (list, tuple)) and len(egress) == 0:
+            raise ToolInvocationError(
+                f"Tool '{tool.name}' declares empty network_egress; use "
+                "VERIFIED_NO_AGENT_SIDE_EGRESS for verified no agent-side TCP.",
+                tool_name=tool.name,
+                kind=ToolInvocationError.Kind.EGRESS_DENIED,
+                retryable=False,
+            )
         try:
             validate_network_egress_declaration(egress, tool_name=tool.name)
         except ConfigurationError as exc:

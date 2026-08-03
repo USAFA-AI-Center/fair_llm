@@ -4,7 +4,11 @@ import asyncio
 
 from pydantic import BaseModel, ValidationError
 
-from fairlib.core.errors import ToolInvocationError
+from fairlib.core.errors import (
+    NetworkEgressDeniedError,
+    ToolInputValidationError,
+    ToolInvocationError,
+)
 
 
 def test_classify_timeout_is_retryable() -> None:
@@ -52,6 +56,38 @@ def test_wrap_relabels_tool_name_on_inner_tool_invocation_error() -> None:
     assert wrapped.kind is ToolInvocationError.Kind.TIMEOUT
     assert wrapped.retryable is True
     assert wrapped.retry_after == 1.5
+
+
+def test_wrap_preserves_network_egress_denied_subclass() -> None:
+    inner = NetworkEgressDeniedError(
+        "denied",
+        host="plc.local",
+        port=502,
+        tool_name="inner_tool",
+    )
+    wrapped = ToolInvocationError.wrap("outer_tool", inner)
+    assert isinstance(wrapped, NetworkEgressDeniedError)
+    assert wrapped.tool_name == "outer_tool"
+    assert wrapped.host == "plc.local"
+    assert wrapped.port == 502
+
+
+def test_wrap_preserves_validation_subclass_schema_hint() -> None:
+    inner = ToolInputValidationError(
+        "bad",
+        tool_name="inner_tool",
+        schema_hint="x: str",
+    )
+    wrapped = ToolInvocationError.wrap("outer_tool", inner)
+    assert isinstance(wrapped, ToolInputValidationError)
+    assert wrapped.tool_name == "outer_tool"
+    assert wrapped.schema_hint == "x: str"
+
+
+def test_network_egress_denied_classify_does_not_raise() -> None:
+    err = NetworkEgressDeniedError.classify(ValueError("x"), tool_name="probe")
+    assert isinstance(err, ToolInvocationError)
+    assert err.tool_name == "probe"
 
 
 def test_classify_file_not_found_not_retryable() -> None:

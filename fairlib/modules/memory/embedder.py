@@ -75,7 +75,7 @@ class SentenceTransformerEmbedder(AbstractEmbedder):
         """
         # Before attempting to use the library, check if it was successfully imported.
         if not SENTENCE_TRANSFORMERS_AVAILABLE:
-            from fairlib.utils.optional_deps import missing_extra_error
+            from fairlib.core.optional_deps import missing_extra_error
 
             missing_extra_error(
                 extra="rag",

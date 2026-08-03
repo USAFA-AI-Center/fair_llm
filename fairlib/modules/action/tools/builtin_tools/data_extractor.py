@@ -640,6 +640,7 @@ class WebDataExtractor(AbstractTool):
     output_schema = TextResult
     # Fetches over the network and calls the LLM.
     side_effect = SideEffect.EXTERNAL
+    reaches_network = True
     network_egress = (
         ("api.openai.com", 443),
         ("api.anthropic.com", 443),

@@ -43,7 +43,7 @@ class FaissVectorStore(AbstractVectorStore):
         batch_size: Optional[int] = None,
     ):
         if not _FAISS_AVAILABLE:
-            from fairlib.utils.optional_deps import missing_extra_error
+            from fairlib.core.optional_deps import missing_extra_error
 
             missing_extra_error(
                 extra="rag", purpose="FaissVectorStore", package="faiss-cpu"

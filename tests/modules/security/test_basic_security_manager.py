@@ -1,6 +1,7 @@
 import re
 import pytest
 
+from fairlib.core.errors import NetworkEgressDeniedError
 from fairlib.modules.security.basic_security_manager import (
     BasicSecurityManager,
     DEFAULT_PROMPT_INJECTION_PATTERNS,
@@ -97,3 +98,10 @@ def test_validate_network_egress_permits_all_when_no_allowlist():
     mgr = BasicSecurityManager()
     mgr.validate_network_egress("any.host", 443)
     assert mgr.requires_declared_egress() is False
+
+
+def test_allowed_egress_accepts_yaml_list_shape():
+    mgr = BasicSecurityManager(allowed_egress=[["api.openai.com", 443]])
+    mgr.validate_network_egress("api.openai.com", 443)
+    with pytest.raises(NetworkEgressDeniedError):
+        mgr.validate_network_egress("other.host", 443)
