@@ -41,9 +41,11 @@ class ChromaDBVectorStore(AbstractVectorStore):
             collection_name: Name of the ChromaDB collection to use or create.
         """
         try:
-            import chromadb  # noqa: F401  # imported only to confirm the optional backend is installed
+            from fairlib.utils.optional_deps import missing_extra_error
+
+            import chromadb  # noqa: F401  # confirm optional backend is installed
         except ImportError:
-            raise ImportError("ChromaDB is not installed. Run `pip install chromadb` to use this backend.")
+            missing_extra_error(extra="rag", purpose="ChromaDBVectorStore")
 
         self.embedder = embedder
         self.client = client

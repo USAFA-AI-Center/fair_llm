@@ -123,3 +123,49 @@ def test_undeclared_external_denied_when_allowlist_configured() -> None:
     with pytest.raises(ToolInvocationError) as ei:
         asyncio.run(ex.aexecute("plain", {"host": "x"}))
     assert ei.value.kind is ToolInvocationError.Kind.EGRESS_DENIED
+
+
+class _MutatingNetworkTool(AbstractTool):
+    description = "mutating network write probe"
+    input_schema = _HostInput
+    output_schema = TextResult
+    side_effect = SideEffect.MUTATING
+    network_egress = (("plc.local", 502),)
+
+    async def acall(self, tool_input: _HostInput) -> ToolOutput:
+        return TextResult(result="written")
+
+
+class _MutatingWrite(_MutatingNetworkTool):
+    name = "mut_write"
+
+
+def test_mutating_declared_egress_denied_when_not_allowlisted() -> None:
+    registry = ToolRegistry()
+    registry.register_tool(_MutatingWrite())
+    mgr = BasicSecurityManager(allowed_egress=[("other.host", 80)])
+    ex = ToolExecutor(registry, security_manager=mgr)
+    with pytest.raises(ToolInvocationError) as ei:
+        asyncio.run(ex.aexecute("mut_write", {"host": "x"}))
+    assert ei.value.kind is ToolInvocationError.Kind.EGRESS_DENIED
+
+
+def test_mutating_declared_egress_allowed_when_on_allowlist() -> None:
+    registry = ToolRegistry()
+    registry.register_tool(_MutatingWrite())
+    mgr = BasicSecurityManager(allowed_egress=[("plc.local", 502)])
+    ex = ToolExecutor(registry, security_manager=mgr)
+    assert asyncio.run(ex.aexecute("mut_write", {"host": "x"})) == "written"
+
+
+def test_egress_denied_via_batch_path() -> None:
+    registry = ToolRegistry()
+    registry.register_tool(_ExternalReadA())
+    mgr = BasicSecurityManager(allowed_egress=[("other.host", 80)])
+    ex = ToolExecutor(registry, security_manager=mgr)
+    calls = [Action(tool_name="read_a", tool_input={"host": "x"})]
+    results = asyncio.run(ex.aexecute_batch(calls))
+    assert len(results) == 1
+    assert not results[0].succeeded
+    assert results[0].error is not None
+    assert results[0].error.kind is ToolInvocationError.Kind.EGRESS_DENIED

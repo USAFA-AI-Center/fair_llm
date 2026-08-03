@@ -82,6 +82,11 @@ class BasicSecurityManager(AbstractSecurityManager):
         if self._allowed_egress is None:
             return
         if (host, port) not in self._allowed_egress:
+            logger.warning(
+                "Network egress denied: %s:%d is not on the configured allowlist.",
+                host,
+                port,
+            )
             raise NetworkEgressDeniedError(
                 f"Network egress to {host}:{port} is not allowed.",
                 host=host,

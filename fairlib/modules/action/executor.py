@@ -390,14 +390,9 @@ class ToolExecutor(AbstractToolExecutor):
         if self.security_manager is None:
             return
         side_effect = getattr(tool, "side_effect", SideEffect.MUTATING)
-        if side_effect not in (SideEffect.EXTERNAL, SideEffect.EXTERNAL_READ):
-            return
         egress = getattr(tool, "network_egress", None)
-        if not egress:
-            requires_declared = getattr(
-                self.security_manager, "requires_declared_egress", None
-            )
-            if callable(requires_declared) and requires_declared():
+        if side_effect in (SideEffect.EXTERNAL, SideEffect.EXTERNAL_READ) and not egress:
+            if self.security_manager.requires_declared_egress():
                 raise ToolInvocationError(
                     f"Tool '{tool.name}' has side effect {side_effect.value} but "
                     "declares no network_egress targets while egress policy is "
@@ -406,6 +401,8 @@ class ToolExecutor(AbstractToolExecutor):
                     kind=ToolInvocationError.Kind.EGRESS_DENIED,
                     retryable=False,
                 )
+            return
+        if not egress:
             return
         for host, port in egress:
             try:

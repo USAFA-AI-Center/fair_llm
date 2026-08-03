@@ -63,13 +63,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Capstone ICS exploitation friction fixes (templates #2–#10):
+- Capstone ICS exploitation friction fixes (templates #2 - #10):
   - Top-level `fairlib` exports: `SideEffect`, `ToolOutput`, `TextResult`, `StringInput`.
   - `FAIR_LLM_SETTINGS` env var and `load_settings(path=)` for consumer-owned YAML.
-  - Optional install extras: `fair-llm[local]`, `[huggingface]`, `[rag]`, `[all]` — default core install is slim (API/Ollama path).
+  - Optional install extras: `fair-llm[local]`, `[huggingface]`, `[rag]`, `[all]` - default core install is slim (API/Ollama path).
   - `ToolInvocationError.Kind`, `classify()`, `retryable`, and `retry_after` for tool failure recovery policy.
   - `SideEffect.EXTERNAL_READ` for idempotent network reads (parallel-safe, never cached).
   - `AbstractSecurityManager.validate_network_egress` and `BasicSecurityManager` allowlist.
+    WARNING: egress policy validates declared targets only; it is NOT a network sandbox.
+    Tools must call `validate_network_egress` inside `acall` for input-derived hosts.
+    Default posture permits all egress until an allowlist is configured.
   - `AbstractTool.invoke()` for unit tests matching executor typed-error contract.
   - `SimpleAgent.max_parse_retries` (default 2).
   - Docs: PyPI `fair-llm` vs `import fairlib`; [Ollama + SimpleReActPlanner](ollama_simple_react.md).

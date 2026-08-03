@@ -70,6 +70,11 @@ For the **full stack** (matches pre-0.6 default install weight):
 pip install -e ".[all]"
 ```
 
+**Network egress allowlist:** `BasicSecurityManager(allowed_egress=...)` and tool
+`network_egress` declarations validate declared targets only. This is NOT a network
+sandbox: tools must call `validate_network_egress` inside `acall` for input-derived
+hosts, and the default posture permits all egress until you opt into an allowlist.
+
 Point the framework at your own config instead of the packaged `settings.yml`:
 
 ```bash

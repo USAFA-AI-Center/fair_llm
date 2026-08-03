@@ -122,7 +122,9 @@ class AbstractTool(ABC):
         Note:
             The executor wraps untyped exceptions into ToolInvocationError on
             the agent path. Direct acall() calls in unit tests see raw
-            exceptions; prefer invoke() when tests need the same typed contract.
+            exceptions. Use ToolExecutor for the full production contract
+            (input validation, security scans, egress checks). invoke() adds
+            only typed-error wrapping for test convenience.
         """
         ...
 

@@ -160,17 +160,7 @@ local = [
     "torchvision==0.22.1",
     "transformers==5.1.0",
 ]
-huggingface = [
-    "accelerate==1.8.1",
-    "datasets==3.6.0",
-    "huggingface-hub==1.4.1",
-    "safetensors==0.5.3",
-    "tokenizers==0.22.2",
-    "torch==2.7.1",
-    "torchaudio==2.7.1",
-    "torchvision==0.22.1",
-    "transformers==5.1.0",
-]
+huggingface = ["fair-llm[local]"]
 rag = [
     "chromadb==1.0.13",
     "faiss-cpu==1.11.0",
@@ -179,23 +169,7 @@ rag = [
     "scipy==1.15.3",
     "sentence-transformers==5.2.2",
 ]
-all = [
-    "accelerate==1.8.1",
-    "chromadb==1.0.13",
-    "faiss-cpu==1.11.0",
-    "datasets==3.6.0",
-    "huggingface-hub==1.4.1",
-    "onnxruntime==1.22.0",
-    "safetensors==0.5.3",
-    "scikit-learn==1.7.0",
-    "scipy==1.15.3",
-    "sentence-transformers==5.2.2",
-    "tokenizers==0.22.2",
-    "torch==2.7.1",
-    "torchaudio==2.7.1",
-    "torchvision==0.22.1",
-    "transformers==5.1.0",
-]
+all = ["fair-llm[local,rag]"]
 test = ["pytest>=8.0", "pytest-asyncio>=0.23"]
 
 [tool.coverage.run]
