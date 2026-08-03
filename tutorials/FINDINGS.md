@@ -83,3 +83,18 @@ tutorial; each is a candidate v1.0 backlog item.
     path as a thin wrapper over the async one, or make it raise instead of
     returning a wrong view - a silently pin-less history is worse than no
     answer.
+
+12. SimpleReActPlanner's key-value parser mangles a tool name when a small
+    model stutters the action block - repeating the "tool_name:" line
+    (e.g. "tool_name: list_dir" twice) or starting a second action inline.
+    The parser reads the tool_name value greedily to the next recognized
+    key, so it captures "list_dir\ntool_name: list_dir" and dispatch fails
+    with a confusing "Tool 'list_dir\ntool_name: list_dir' not found." The
+    agent recovers (the miss returns as an observation and the next turn
+    corrects), so it is cosmetic, but it looks alarming in a notebook.
+    Seen live in tutorial 04's multi-step clerk tasking on Qwen2.5-7B,
+    roughly 2 runs in 8 even with a one-action-per-turn instruction.
+    Candidate: clip the tool_name value at the first newline, and/or
+    de-duplicate repeated keys, in the KV parser. Behavior change to the
+    parser, so eval-gated, not a drive-by edit. Tutorial 04 mitigates with
+    a one-action-per-turn role rule plus quieting the recovered-error log.

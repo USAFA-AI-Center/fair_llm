@@ -47,9 +47,22 @@ tutorials/README.md.
 
 # %%
 import asyncio
+import logging
 import math
 import os
 import sys
+
+# A small local model occasionally fumbles a tool call mid-loop (names a
+# tool that does not exist, or guesses a filename before listing). The
+# agent recovers - it hands the mistake back to the model as an
+# observation and the next turn corrects course - but fairlib also logs
+# each recovered fumble at ERROR level, which clutters this teaching
+# notebook. We raise the agent logger's level so those recovered-error
+# lines stay quiet; you still see any fumble-and-recovery in the agent's
+# own memory via show_agent_mind, and tutorial 06 shows how to observe
+# them properly on the event bus. This hides nothing that was not already
+# recovered from.
+logging.getLogger("fairlib.modules.agent.simple_agent").setLevel(logging.CRITICAL)
 
 try:
     # Running as a script: tutorials/ is this file's parent's parent.
@@ -258,7 +271,9 @@ planner = SimpleReActPlanner(llm, registry)
 planner.prompt_builder.role_definition = RoleDefinition(
     "You are an airfield operations assistant serving the duty officer. "
     "You answer questions precisely and use your tools for any "
-    "computation or lookup instead of estimating."
+    "computation or lookup instead of estimating. Take exactly one action "
+    "per turn: one tool_name and one tool_input, then wait for the "
+    "observation. Never write a second tool_name in the same reply."
 )
 planner.prompt_builder.format_instructions.append(
     FormatInstruction(
@@ -451,7 +466,11 @@ clerk_planner.prompt_builder.role_definition = RoleDefinition(
     "grep will miss real matches and make you wrongly report that "
     "nothing exists. Never omit ignore_case, and never claim the records "
     "do not mention something unless a grep with ignore_case: true "
-    "returned zero matches."
+    "returned zero matches.\n"
+    "ONE ACTION PER TURN: emit exactly one tool_name and one tool_input, "
+    "then stop and wait for its observation before choosing the next "
+    "action. Even when a task lists several steps, do them one turn at a "
+    "time. Never write a second tool_name in the same reply."
 )
 clerk_planner.prompt_builder.format_instructions.append(
     FormatInstruction(
@@ -541,6 +560,17 @@ show_agent_mind(records_clerk)
 # What never varies is the contract around every route: typed calls,
 # validated inputs, rooted paths. Rerun the cell and watch it choose
 # differently.
+#
+# You may also see the small model briefly fumble on a run - it names a
+# tool the registry does not have, or guesses a filename before listing.
+# Those are not raised: the executor hands the mistake back to the model
+# as a typed observation and the agent recovers on its next turn. That
+# self-correction is the resilience tutorial 07 is about, happening early.
+# We quieted the framework's recovered-error logs in the setup cell so
+# they do not clutter the output, but you can still spot any
+# fumble-and-recovery in the mind dumps below. The clerk's role tells it
+# to take one action per turn and to list before it reads, which keeps
+# these fumbles rare to begin with.
 #
 # There is a trap hidden in it, on purpose: the records write "Fuel pit
 # 2" with a capital F, and the duty officer asks about "fuel pit 2". A
