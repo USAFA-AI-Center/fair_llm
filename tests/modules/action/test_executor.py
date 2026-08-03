@@ -68,6 +68,21 @@ class _EchoTool(AbstractTool):
         return TextResult(result=tool_input.input)
 
 
+class _NoArgsInput(BaseModel):
+    """A schema with no fields at all."""
+
+
+class _PingTool(AbstractTool):
+    name = "ping"
+    description = "Takes no arguments; always returns 'pong'."
+    input_schema = _NoArgsInput
+    output_schema = TextResult
+    side_effect = SideEffect.READ_ONLY
+
+    async def acall(self, tool_input: _NoArgsInput) -> ToolOutput:
+        return TextResult(result="pong")
+
+
 def _executor(*tools, manager=None) -> ToolExecutor:
     registry = ToolRegistry()
     for tool in tools:
@@ -146,6 +161,46 @@ def test_validation_error_carries_schema_hint() -> None:
     example_json = hint.split("Example call:", 1)[1].strip()
     parsed = json.loads(example_json)
     assert set(parsed) == {"a", "b"}
+
+
+def test_no_arg_tool_accepts_empty_string() -> None:
+    ex = _executor(_PingTool())
+    assert asyncio.run(ex.aexecute("ping", "")) == "pong"
+
+
+def test_no_arg_tool_accepts_none() -> None:
+    ex = _executor(_PingTool())
+    assert asyncio.run(ex.aexecute("ping", None)) == "pong"
+
+
+def test_no_arg_tool_accepts_empty_dict() -> None:
+    ex = _executor(_PingTool())
+    assert asyncio.run(ex.aexecute("ping", {})) == "pong"
+
+
+def test_no_arg_tool_accepts_whitespace_string() -> None:
+    ex = _executor(_PingTool())
+    assert asyncio.run(ex.aexecute("ping", "   ")) == "pong"
+
+
+def test_all_optional_tool_still_accepts_empty_input() -> None:
+    """Guards the generalization: 'no required fields', not 'zero fields'."""
+
+    class _OptionalPathInput(BaseModel):
+        path: str = ""
+
+    class _ListLikeTool(AbstractTool):
+        name = "list_like"
+        description = "A tool with one optional, defaulted field."
+        input_schema = _OptionalPathInput
+        output_schema = TextResult
+        side_effect = SideEffect.READ_ONLY
+
+        async def acall(self, tool_input: _OptionalPathInput) -> ToolOutput:
+            return TextResult(result=f"path={tool_input.path!r}")
+
+    ex = _executor(_ListLikeTool())
+    assert asyncio.run(ex.aexecute("list_like", None)) == "path=''"
 
 
 class TestExecutorEventBusProperty:
