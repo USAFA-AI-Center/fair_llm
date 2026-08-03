@@ -13,6 +13,8 @@ content on any of the three construction entry points.
 import json
 import logging
 
+import pytest
+
 from fairlib.modules.agent.factory import (
     _build_tool_registry,
     load_agent,
@@ -103,12 +105,63 @@ def test_load_multi_agent_partial_worker_prompts_replace(tmp_path) -> None:
         "max_delegation_steps": 5,
     }))
 
-    runner = load_multi_agent(str(config), _FakeLLM())
+    manager = load_multi_agent(str(config), _FakeLLM())
 
-    worker_builder = runner.workers["Researcher"].planner.prompt_builder
+    # The orchestrator is a plain SimpleAgent whose tools wrap the workers.
+    researcher_tool = manager.planner.tool_registry.get_by_name("Researcher")
+    worker_builder = researcher_tool.worker.planner.prompt_builder
     assert worker_builder.role_definition is None
     assert [fi.text for fi in worker_builder.format_instructions] == ["Answer tersely."]
-    assert runner.manager.role_description == "Coordinates the team."
+    assert researcher_tool.worker.stateless is True
+    assert manager.role_description == "Coordinates the team."
+    assert manager.max_steps == 5
+
+
+def test_multi_agent_config_round_trips_through_extract(tmp_path) -> None:
+    """extract_multi_agent_config recovers each worker from its WorkerAgentTool
+    wrapper, preserving the multi_agent config schema."""
+    from fairlib.modules.agent.factory import extract_multi_agent_config
+
+    config = tmp_path / "team.json"
+    config.write_text(json.dumps({
+        "version": "1.0",
+        "type": "multi_agent",
+        "manager": {"prompts": {"role_definition": "Coordinates the team."}},
+        "workers": {
+            "Researcher": {
+                "prompts": {"role_definition": "Finds facts."},
+                "agent": {"tools": [], "max_steps": 3},
+            }
+        },
+        "max_delegation_steps": 5,
+    }))
+
+    manager = load_multi_agent(str(config), _FakeLLM())
+    extracted = extract_multi_agent_config(manager)
+
+    assert extracted["type"] == "multi_agent"
+    assert extracted["max_delegation_steps"] == 5
+    assert set(extracted["workers"]) == {"Researcher"}
+    assert (
+        extracted["workers"]["Researcher"]["prompts"]["role_definition"]
+        == "Finds facts."
+    )
+
+
+def test_unknown_planner_type_raises_typed_error(tmp_path) -> None:
+    """A config naming a planner fairlib does not ship ("ManagerPlanner")
+    must fail loudly instead of silently loading SimpleReActPlanner."""
+    from fairlib.core.errors import ConfigurationError
+    from fairlib.modules.agent.factory import load_agent_from_config_dict
+
+    with pytest.raises(ConfigurationError):
+        load_agent_from_config_dict(
+            {
+                "prompts": {},
+                "agent": {"tools": [], "planner_type": "ManagerPlanner"},
+            },
+            _FakeLLM(),
+        )
 
 
 def test_load_prompts_into_agent_reaches_model_after_first_plan(tmp_path) -> None:
@@ -176,3 +229,40 @@ def test_load_agent_rejects_out_of_range_max_steps(tmp_path) -> None:
         }))
         with pytest.raises(ConfigurationError):
             load_agent(str(config), _FakeLLM())
+
+
+def test_load_agent_honors_saved_planner_type(tmp_path) -> None:
+    """load_agent builds the planner the config names, so a saved
+    ReActPlanner agent round-trips as a ReActPlanner - never silently a
+    SimpleReActPlanner."""
+    from fairlib.modules.planning.react_planner import ReActPlanner
+
+    config = tmp_path / "agent.json"
+    config.write_text(json.dumps({
+        "version": "1.0",
+        "type": "agent",
+        "prompts": {},
+        "agent": {"tools": [], "planner_type": "ReActPlanner"},
+    }))
+
+    agent = load_agent(str(config), _FakeLLM())
+    assert isinstance(agent.planner, ReActPlanner)
+
+
+def test_load_agent_rejects_unknown_planner_type(tmp_path) -> None:
+    """The unknown-planner_type raise covers the file load path too, not
+    only the multi-agent worker path."""
+    import pytest
+
+    from fairlib.core.errors import ConfigurationError
+
+    config = tmp_path / "agent.json"
+    config.write_text(json.dumps({
+        "version": "1.0",
+        "type": "agent",
+        "prompts": {},
+        "agent": {"tools": [], "planner_type": "TotallyFakePlanner"},
+    }))
+
+    with pytest.raises(ConfigurationError):
+        load_agent(str(config), _FakeLLM())

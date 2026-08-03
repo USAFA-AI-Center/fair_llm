@@ -234,3 +234,51 @@ def test_load_documents_from_folder_uses_process_file_and_progress(tmp_path, mon
     assert len(docs) == 6
     # progress called and final one reaches 1.0
     assert calls and any(abs(p - 1.0) < 1e-9 for p, _ in calls)
+
+# ---- whole-document loading -------------------------------------------------
+# process_file/load_documents_from_folder chunk for RAG; consumers like the
+# autograders read whole files back through the same extractor stack.
+
+def test_read_file_text_returns_full_unchunked_text(tmp_path):
+    tool = _mk_proc(tmp_path, exts=[".txt"], max_chars=10)
+    body = b"a long line of text that would certainly be split into chunks"
+    path = _write(tmp_path, "files/rubric.txt", body)
+
+    text = tool.read_file_text(path)
+
+    assert text == body.decode()
+    assert len(text) > 10  # untouched by the max_chunk_chars ceiling
+
+
+def test_read_file_text_empty_file_yields_empty_string(tmp_path):
+    tool = _mk_proc(tmp_path, exts=[".txt"])
+    path = _write(tmp_path, "files/empty.txt", b"   ")
+
+    assert tool.read_file_text(path) == ""
+
+
+def test_load_whole_documents_one_document_per_file(tmp_path):
+    tool = _mk_proc(tmp_path, exts=[".txt"], max_chars=10)
+    _write(tmp_path, "files/alpha.txt", b"alpha body long enough to chunk twice")
+    _write(tmp_path, "files/sub/beta.txt", b"beta body")
+    _write(tmp_path, "files/skip.md", b"unsupported extension")
+
+    docs = {
+        doc.metadata["source"]: doc.page_content
+        for doc in tool.load_whole_documents(str(tmp_path / "files"))
+    }
+
+    assert docs == {
+        "alpha.txt": "alpha body long enough to chunk twice",
+        "beta.txt": "beta body",
+    }
+
+
+def test_load_whole_documents_skips_empty_files(tmp_path):
+    tool = _mk_proc(tmp_path, exts=[".txt"])
+    _write(tmp_path, "files/real.txt", b"content")
+    _write(tmp_path, "files/blank.txt", b"")
+
+    (doc,) = tool.load_whole_documents(str(tmp_path / "files"))
+
+    assert doc.metadata["source"] == "real.txt"

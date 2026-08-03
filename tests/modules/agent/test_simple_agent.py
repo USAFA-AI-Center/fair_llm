@@ -1,26 +1,10 @@
 # test_simple_agent.py
-import pytest
 import asyncio
-from unittest.mock import MagicMock, AsyncMock
+from unittest.mock import AsyncMock
 
-from fairlib.core.interfaces.planner import AbstractPlanner
-from fairlib.core.interfaces.executor import AbstractToolExecutor
-from fairlib.core.interfaces.memory import AbstractMemory
-from fairlib.core.interfaces.llm import AbstractChatModel
-
-from fairlib.core.message import Message, Thought, Action, Observation, FinalAnswer
+from fairlib.core.message import Thought, Action, FinalAnswer, ToolCallBatch
 from fairlib.modules.agent.simple_agent import SimpleAgent
 
-
-@pytest.fixture
-def mock_components():
-    """A pytest fixture to create all the mocks needed for the agent."""
-    return {
-        "planner": MagicMock(spec=AbstractPlanner),
-        "tool_executor": MagicMock(spec=AbstractToolExecutor),
-        "memory": MagicMock(spec=AbstractMemory),
-        "llm": MagicMock(spec=AbstractChatModel)
-    }
 
 def test_agent_reaches_final_answer_pytest(mock_components):
     """
@@ -37,7 +21,7 @@ def test_agent_reaches_final_answer_pytest(mock_components):
     # Configure the mock planner's async method to call 'search' tool and return finalanswer of weather. note: this loads two calls to aplan
     mock_components["planner"].aplan = AsyncMock(
         side_effect=[
-            (Thought(text="The user wants to know the current weather, I must use the search tool to find it"), Action(tool_name="search", tool_input="weather")),
+            ToolCallBatch(thought=Thought(text="The user wants to know the current weather, I must use the search tool to find it"), actions=(Action(tool_name="search", tool_input="weather"),)),
             FinalAnswer(text="It is sunny.")
         ]
     )
@@ -73,3 +57,26 @@ def test_agent_calls_aget_history_not_get_history(mock_components):
 
     mock_components["memory"].aget_history.assert_awaited_once()
     mock_components["memory"].get_history.assert_not_called()
+
+
+def test_role_description_constructor_parameter_is_honored(mock_components):
+    # role_description is load-bearing: the validator retry path uses it as
+    # the system message for the direct-LLM rewrite call.
+    agent = SimpleAgent(
+        llm=mock_components["llm"],
+        planner=mock_components["planner"],
+        tool_executor=mock_components["tool_executor"],
+        memory=mock_components["memory"],
+        role_description="A Mars rover operator.",
+    )
+    assert agent.role_description == "A Mars rover operator."
+
+
+def test_role_description_defaults_when_not_given(mock_components):
+    agent = SimpleAgent(
+        llm=mock_components["llm"],
+        planner=mock_components["planner"],
+        tool_executor=mock_components["tool_executor"],
+        memory=mock_components["memory"],
+    )
+    assert agent.role_description == "A helpful AI assistant."

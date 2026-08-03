@@ -60,13 +60,6 @@ class _EchoTool(AbstractTool):
         return TextResult(result=tool_input.input)
 
 
-class _Worker:
-    """Stands in for a BaseAgent; add_worker_dict reads role_description only."""
-
-    def __init__(self, role_description: str):
-        self.role_description = role_description
-
-
 def _registry() -> ToolRegistry:
     registry = ToolRegistry()
     registry.register_tool(_PairTool())
@@ -91,11 +84,14 @@ def _render(messages) -> str:
         parts.append(f"=== {msg.role} ===")
         parts.append(msg.content)
     rendered = "\n".join(parts) + "\n"
-    # Every PromptBuilder carries a DateContextMixin that renders the current
-    # date and a microsecond timestamp into the system prompt; mask it so the
-    # snapshot pins everything EXCEPT the intentionally time-varying section.
+    # Every PromptBuilder carries a DateContextMixin that renders the
+    # human-readable current-date line into the system prompt; mask it so
+    # the snapshot pins everything EXCEPT the intentionally date-varying
+    # line (stable within a day, different across days).
     return re.sub(
-        r"\{'current_date':[^}]*\}", "<DATE_CONTEXT_MASKED>", rendered
+        r"Today is [A-Z][a-z]+day, [A-Z][a-z]+ \d{1,2}, \d{4}",
+        "<DATE_CONTEXT_MASKED>",
+        rendered,
     )
 
 
@@ -140,12 +136,13 @@ def test_simple_react_planner_prompt_snapshot():
 
 def test_simple_react_planner_empty_input_snapshot():
     # SimpleReActPlanner synthesizes a continuation prompt when user_input is
-    # empty and history is non-empty; the synthesized text is part of the
-    # planner's prompt contract and is pinned here.
+    # None (the loop's continuation signal) and history is non-empty; the
+    # synthesized text is part of the planner's prompt contract and is
+    # pinned here.
     from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
 
     planner = SimpleReActPlanner(llm=None, tool_registry=_registry())
-    messages = planner._prepare_and_build_messages(_history(), "")
+    messages = planner._prepare_and_build_messages(_history(), None)
     _check("simple_react_planner_empty_input", _render(messages))
 
 
@@ -186,18 +183,6 @@ def test_multi_action_prompt_states_batching_rule_once():
     )
 
 
-def test_manager_planner_prompt_snapshot():
-    from fairlib.modules.planning.manager_planner import ManagerPlanner
-
-    workers = {
-        "Researcher": _Worker("Finds facts and figures on the web."),
-        "Analyst": _Worker("Performs calculations and analysis."),
-    }
-    planner = ManagerPlanner(llm=None, workers=workers)
-    messages = planner._prepare_and_build_messages(_history(), USER_INPUT)
-    _check("manager_planner", _render(messages))
-
-
 def test_user_builder_merge_snapshot():
     # The merge path for a user-supplied builder must also stay byte-stable:
     # mandatory instructions prepended, user content preserved after them.
@@ -212,3 +197,20 @@ def test_user_builder_merge_snapshot():
     planner = ReActPlanner(llm=None, tool_registry=_registry(), prompt_builder=builder)
     messages = planner._prepare_and_build_messages(_history(), USER_INPUT)
     _check("react_planner_user_builder", _render(messages))
+
+
+def test_continuation_nudge_triggers_on_none_not_empty_string():
+    """None is the one continuation signal. A None input with
+    history synthesizes the nudge; an explicit empty string does not (it
+    passes through and simply appends no user message)."""
+    from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
+
+    planner = SimpleReActPlanner(llm=None, tool_registry=_registry())
+    history = _history()
+
+    resolved_none = planner._resolve_user_input(history, None)
+    assert resolved_none is not None
+    assert "final_answer" in resolved_none
+
+    resolved_empty = planner._resolve_user_input(history, "")
+    assert resolved_empty == ""

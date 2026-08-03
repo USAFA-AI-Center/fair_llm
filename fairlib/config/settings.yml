@@ -125,7 +125,6 @@ cache:
 llm:
   max_retries: 3
   timeout: 120
-  streaming_enabled: true
 
 # --- Tool Dispatch Configuration ---
 # How a turn's batch of tool calls is scheduled. Read-only calls may run
@@ -153,4 +152,13 @@ breaker:
 # loops but changes parse-error semantics (trimmed text may parse where raw
 # would have raised PlannerParseError).
 sanitizer:
+  enabled: false
+
+# --- Streaming Configuration ---
+# Stream model calls through the agent loop as typed events
+# (ModelStreamStartEvent / ModelStreamChunkEvent / ModelStreamEndEvent) so a
+# consumer can render tokens as they arrive. Disabled by default - the run's
+# return value is identical either way; streaming only changes how the model
+# call is consumed and observed.
+streaming:
   enabled: false

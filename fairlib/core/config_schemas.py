@@ -184,9 +184,6 @@ class LLMSettings(BaseModel):
     timeout: int = Field(default=120, ge=10)
     """Timeout in seconds for LLM calls"""
 
-    streaming_enabled: bool = True
-    """Enable streaming responses where supported"""
-
 
 # MCP Configuration
 
@@ -305,6 +302,20 @@ class SanitizerSettings(BaseModel):
     """If False, planner parse failures do not attempt degenerate trim."""
 
 
+class StreamingSettings(BaseModel):
+    """Schema for streaming model calls through the agent loop.
+
+    When enabled, the planner and the validator-rewrite path consume the
+    model via astream and emit ModelStreamStartEvent, ModelStreamChunkEvent,
+    and ModelStreamEndEvent on the agent event bus so a consumer can render
+    tokens as they arrive. The run's return contract is unchanged: streaming
+    is a consumption mode, not a different result.
+    """
+
+    enabled: bool = False
+    """If False, model calls use ainvoke and no stream events are emitted."""
+
+
 class AppSettings(BaseModel):
     """
     The main configuration schema for the entire FAIR-LLM application.
@@ -359,3 +370,6 @@ class AppSettings(BaseModel):
 
     sanitizer: SanitizerSettings = Field(default_factory=SanitizerSettings)
     """Degenerate-output recovery on planner parse failure (opt-in)."""
+
+    streaming: StreamingSettings = Field(default_factory=StreamingSettings)
+    """Streaming model calls through the agent loop as typed events (opt-in)."""

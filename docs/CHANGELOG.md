@@ -7,6 +7,60 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking
+
+- Batch-only planner contract + unified dispatch (#113, the task 9.5 D0 reversal; ADR-0007).
+  One breaking cleanup in the pre-1.0 window; migrate once:
+  - **Planner authors:** `plan`/`aplan` now return `Union[FinalAnswer, ToolCallBatch]` - the
+    `Tuple[Thought, Action]` arm is gone and a single-action turn is a batch of one
+    (`ToolCallBatch(thought=..., actions=(action,))`). Stored memory formats are
+    byte-identical (each planner's batch-of-one serialization reproduces its old tuple
+    bytes; snapshot-verified). `AbstractPlanner` also formalizes
+    `user_input: Optional[str] = None`: `None` is the continuation signal for a mid-run
+    follow-up step; the empty-string sentinel is retired, and `SimpleAgent` now rejects
+    empty user input with `InvalidAgentInputError`. The vacuous `emits_tool_call_batches`
+    capability flag is deleted.
+  - **Event subscribers:** `ToolCallPreEvent`/`ToolCallPostEvent.step` now carries the
+    agent loop step on EVERY emission (`Optional[int]`; `None` = direct executor drive)
+    and the new required `call_index` field carries the call's position within the turn's
+    batch. Keys of the form `(step, tool_name)` must become `(step, call_index)` - a turn
+    calling the same tool twice used to collide. `ToolBatchScheduledEvent` gains
+    `step: Optional[int] = None`, joins the traced event set, and now fires on every
+    tool-calling turn (previously only multi-action turns). Tool-event emission is
+    executor-owned and opt-in per executor: a custom executor that emits no events
+    keeps batch turns fully silent on the bus - the agent does not emit
+    Pre/Post pairs or schedules on the executor's behalf.
+    Traces recorded before this change bucket batch calls under index-shaped steps;
+    cross-version trace comparison shifts accordingly.
+  - **Custom executor authors:** `aexecute_batch` is now an ABSTRACT method with no
+    default implementation. An executor that implements only `aexecute` (valid in
+    0.5.0, where the ABC supplied a sequential fallback) now fails at INSTANTIATION
+    with `TypeError`; implement `aexecute_batch` returning one `ToolCallResult` per
+    call, in input order, converting per-call failures to failed results. The
+    signature also grows keyword-only parameters: `step: Optional[int] = None` (the
+    agent loop step for event stamping) plus the `call_indices`/`original_batch_size`
+    pair from the lifecycle-hook work (#74) that preserves original turn indices when
+    a pre-tool veto filters the batch - existing overrides must add them or the first
+    agent dispatch raises `TypeError`. `SimpleAgent` now routes EVERY turn through
+    `aexecute_batch`; an executor that raises per-call (previously tolerated on
+    single-action turns) now aborts the run - return failed `ToolCallResult`s instead.
+    The single-call `aexecute` remains the silent, event-free public primitive.
+  - **Hierarchical runner retired:** `HierarchicalAgentRunner` and `ManagerPlanner` are
+    removed in favor of the workers-as-tools path (`WorkerAgentTool` +
+    `build_worker_manager`, task 9.8) - concurrent fan-out, per-delegation events, one
+    agent loop. `load_multi_agent` keeps its name and the `"type": "multi_agent"` config
+    schema but returns a fan-out `SimpleAgent` (duck-compatible `arun(str) -> str`);
+    `extract_multi_agent_config` recovers workers from the manager's registry. An
+    unknown `planner_type` in a config now raises `ConfigurationError` instead of
+    silently loading `SimpleReActPlanner`. The ManagerPlanner-era prompt scaffolding
+    (`ManagerPromptBuilder`, `DelegationExample`, `StrictFormatInstruction`,
+    `EnhancedWorkerInstruction`, `PromptBuilder.add_worker_dict`) is deleted, and
+    `demos/demo_branch_full_stack.py` (built on the retired runner) is removed.
+  - **App authors:** `SimpleAgent.arun` (and `arun_with_validator`) now rejects empty
+    or whitespace-only user input with `InvalidAgentInputError` instead of treating it
+    as the continuation sentinel. A REPL loop that forwards raw `input()` must guard
+    blank lines (`if not user_input.strip(): continue`) or catch `FairlibError`.
+
 ### Added
 
 - Capstone ICS exploitation friction fixes (templates #2–#10):
@@ -19,6 +73,54 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `AbstractTool.invoke()` for unit tests matching executor typed-error contract.
   - `SimpleAgent.max_parse_retries` (default 2).
   - Docs: PyPI `fair-llm` vs `import fairlib`; [Ollama + SimpleReActPlanner](ollama_simple_react.md).
+
+- Stream responses end-to-end (#88): model calls in the agent loop can now be
+  consumed via the adapters' `astream` and observed as typed events on the
+  agent event bus, so a caller renders tokens as they arrive. Opt-in and
+  non-breaking: a new `streaming.enabled` setting (default `false`) plus
+  `stream=` constructor overrides on the text planners and `SimpleAgent`
+  (each component owns its knob; the planner streams its turn completions,
+  the agent streams the validator rewrite). The run's return value is
+  identical either way. New frozen events `ModelStreamStartEvent`,
+  `ModelStreamChunkEvent` (the incremental delta; excluded from structured
+  traces by design), and `ModelStreamEndEvent`, correlated by a
+  process-unique `stream_id` with `StreamSource`/`StreamFinishReason`
+  enums - all top-level exports. An adapter without streaming support
+  (`NotImplementedError` before the first chunk) is replayed as a single
+  chunk flagged `simulated=True`; a mid-stream `DegradedResponse` emits
+  `finish_reason=degraded`, discards the partial text, and propagates
+  typed; cancellation emits `finish_reason=cancelled` and re-raises.
+  `KVFinalAnswerStreamFilter` (top-level export, implementing the new
+  `AbstractStreamFilter` contract in `fairlib.core.interfaces.streaming`)
+  incrementally extracts only the final-answer text of a
+  `SimpleReActPlanner` stream for chat surfaces; a JSON-planner filter is
+  a named follow-up. Demo: `demos/demo_streaming_agent.py`. The
+  HuggingFace adapter's streamers now decode with special tokens
+  stripped, matching invoke/ainvoke output - previously a streamed
+  completion carried end-of-turn tokens the buffered path did not.
+  The dead `llm.streaming_enabled` config flag (declared, defaulted
+  `true`, consumed by nothing) is removed in favor of the consumed
+  `streaming.enabled`; a YAML that still sets it is ignored harmlessly.
+  Migration note for custom planner authors: `SimpleAgent` now passes
+  `step=` through `aplan(**kwargs)` on every turn (streaming on or off),
+  so a planner implemented without `**kwargs` - accepted by the
+  `AbstractPlanner` contract but previously never exercised - now fails
+  with a `TypeError`; add `**kwargs` to conform.
+- Planner JSON parsing now unwraps a response that is a single markdown-fenced
+  block before parsing (`strip_markdown_fence` in the shared parse path used by
+  `ReActPlanner` and `MultiActionReActPlanner`). A fenced-but-valid turn that
+  previously failed with `PlannerParseError` now parses; the rewrite is audited
+  by the new `MarkdownFenceStrippedEvent` (exported from `fairlib.core.events`),
+  which fires only when the unwrap contributed to a successful parse. JSON
+  embedded in surrounding prose still fails typed.
+- `DocumentProcessor.read_file_text` and `DocumentProcessor.load_whole_documents`:
+  whole-file counterparts of the RAG-chunking loaders, running the same
+  extractor stack but returning one plain-text block per file, for consumers
+  that judge documents whole (used by both committee autograder demos).
+- `SideEffect`, `OBSERVATION_PREFIX`, and `OBSERVATION_MARKER_KEY` are now top-level
+  `fairlib` exports (public-contract surfaces consumers previously deep-imported).
+- `tests/modules/agent/conftest.py`: one shared `mock_components`/`build_agent` fixture
+  set replaces six near-identical per-file copies (9.5 review finding F6).
 - Lifecycle hooks in `SimpleAgent` (#74): optional `lifecycle_hooks` at
   pre-model, pre-tool, and post-tool points where registered hooks may
   observe, modify, or veto actions. Distinct from the event bus
@@ -53,10 +155,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   validates the input-schema contract (`subtask` required and str, extra fields
   defaulted) with typed errors, warns on a stateful (`stateless=False`) worker, and
   custom schemas fold extra fields into the task text via the `_compose_task` hook.
-  `HierarchicalAgentRunner` remains the sequential single-delegation runner, now
-  documented as such. Design record: ADR-0006. New exports: `WorkerAgentTool`,
+  Workers-as-tools is the only multi-agent path (`HierarchicalAgentRunner` is
+  removed in this same release; see Breaking). Design record: ADR-0006. New exports: `WorkerAgentTool`,
   `WorkerSubtaskInput`, `build_worker_manager`; demo: `demos/demo_worker_fanout.py`
   (real local model end to end).
+
+### Fixed
+
+- `SimpleAgent` raises `ConfigurationError` at construction when
+  `tool_executor` is `None` instead of surfacing an `AttributeError` from
+  event-bus binding. The parameter was always annotated as required; an agent
+  that uses no tools passes a `ToolExecutor` over an empty `ToolRegistry`.
+- `format_report` in `fairlib.utils.autograder_utils` derives `FINAL SCORE`
+  from the sum of the itemized `graded_criteria` instead of echoing the
+  model-declared `final_score`, which can drift from the model's own breakdown.
+  A report whose evaluation is valid JSON but not an object (a bare score)
+  now gets a plain error report instead of a misleading `TypeError` detail.
+- `ToolExecutor` input normalization parses string `tool_input` with JSON
+  `strict=False`: literal control characters inside string values (raw newlines,
+  the routine local-model artifact when a delegation payload inlines source code)
+  now reach the tool's schema instead of failing validation on the
+  control-character rule. Everything else about the parse stays strict.
+- `GradeEssayFromRubricTool`/`GradeCodeFromRubricTool` pass `Message` objects to
+  `AbstractChatModel.chat` instead of raw role/content dicts; the raw dicts
+  crashed the adapter's context-window estimate with an `AttributeError`.
+- `format_report` in `fairlib.utils.autograder_utils` unwraps a
+  GradeResult-shaped `{"grade": {...}}` payload before validating against
+  `FinalGrade`, and converts pathologically nested payloads into a report error
+  instead of escaping with a bare `RecursionError`.
 
 ### Changed
 

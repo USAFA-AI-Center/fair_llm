@@ -43,7 +43,17 @@ from typing import TYPE_CHECKING
 # imported directly at startup for immediate availability.
 from fairlib.core.config import settings
 from fairlib.core.types import Document
-from fairlib.core.message import Message, Thought, Action, Observation, FinalAnswer, ToolCallBatch
+from fairlib.core.message import (
+    Message,
+    Thought,
+    Action,
+    Observation,
+    FinalAnswer,
+    ToolCallBatch,
+    OBSERVATION_MARKER_KEY,
+    OBSERVATION_PREFIX,
+)
+from fairlib.core.interfaces.tools import SideEffect
 from fairlib.core.errors import (
     FairlibError,
     PlannerParseError,
@@ -52,7 +62,6 @@ from fairlib.core.errors import (
     MCPError,
     ToolInvocationError,
     ToolInputValidationError,
-    NetworkEgressDeniedError,
     MaxStepsExceeded,
     InvalidAgentInputError,
     ValidatorRejectedError,
@@ -78,9 +87,14 @@ from fairlib.core.events import (
     LifecycleHookPoint,
     LoopGuardTrippedEvent,
     MemorySummarizedEvent,
+    ModelStreamChunkEvent,
+    ModelStreamEndEvent,
+    ModelStreamStartEvent,
     PlannerParseErrorEvent,
     ResponseRepeatEvent,
     ScheduledGroup,
+    StreamFinishReason,
+    StreamSource,
     SummarizationReason,
     ToolBatchScheduledEvent,
     ToolCallPostEvent,
@@ -141,9 +155,9 @@ _LAZY_LOAD_MAP = {
     # Core Interfaces (for type hinting and custom implementations)
     "AbstractChatModel": "fairlib.core.interfaces.llm",
     "AbstractPlanner": "fairlib.core.interfaces.planner",
+    "AbstractStreamFilter": "fairlib.core.interfaces.streaming",
     "AbstractTool": "fairlib.core.interfaces.tools",
     "AbstractToolRegistry": "fairlib.core.interfaces.tools",
-    "SideEffect": "fairlib.core.interfaces.tools",
     "ToolOutput": "fairlib.core.interfaces.tools",
     "TextResult": "fairlib.core.interfaces.tools",
     "StringInput": "fairlib.core.interfaces.tools",
@@ -166,7 +180,6 @@ _LAZY_LOAD_MAP = {
     # Agent Primitives & Orchestrators
     "BaseAgent": "fairlib.core.base_agent",
     "SimpleAgent": "fairlib.modules.agent.simple_agent",
-    "HierarchicalAgentRunner": "fairlib.modules.agent.multi_agent_runner",
     "WorkerAgentTool": "fairlib.modules.agent.worker_tool",
     "WorkerSubtaskInput": "fairlib.modules.agent.worker_tool",
     "build_worker_manager": "fairlib.modules.agent.worker_manager",
@@ -175,7 +188,7 @@ _LAZY_LOAD_MAP = {
     "ReActPlanner": "fairlib.modules.planning.react_planner",
     "SimpleReActPlanner": "fairlib.modules.planning.simple_react_planner",
     "MultiActionReActPlanner": "fairlib.modules.planning.multi_action_planner",
-    "ManagerPlanner": "fairlib.modules.planning.manager_planner",
+    "KVFinalAnswerStreamFilter": "fairlib.modules.planning.streaming",
 
     # Memory & RAG Components
     "WorkingMemory": "fairlib.modules.memory.base",
@@ -261,6 +274,12 @@ __all__ = [
     "Observation",
     "FinalAnswer",
     "ToolCallBatch",
+    "OBSERVATION_MARKER_KEY",
+    "OBSERVATION_PREFIX",
+    "SideEffect",
+    "ToolOutput",
+    "TextResult",
+    "StringInput",
     "FairlibError",
     "PlannerParseError",
     "AdapterError",
@@ -268,7 +287,6 @@ __all__ = [
     "MCPError",
     "ToolInvocationError",
     "ToolInputValidationError",
-    "NetworkEgressDeniedError",
     "MaxStepsExceeded",
     "InvalidAgentInputError",
     "ValidatorRejectedError",
@@ -292,9 +310,14 @@ __all__ = [
     "LoopGuardTrippedEvent",
     "MemorySummarizedEvent",
     "DegradedResponseEvent",
+    "ModelStreamChunkEvent",
+    "ModelStreamEndEvent",
+    "ModelStreamStartEvent",
     "PlannerParseErrorEvent",
     "ResponseRepeatEvent",
     "ScheduledGroup",
+    "StreamFinishReason",
+    "StreamSource",
     "SummarizationReason",
     "ToolBatchScheduledEvent",
     "ToolCallPostEvent",
@@ -346,12 +369,9 @@ __all__ = [
     # Core Interfaces
     "AbstractChatModel",
     "AbstractPlanner",
+    "AbstractStreamFilter",
     "AbstractTool",
     "AbstractToolRegistry",
-    "SideEffect",
-    "ToolOutput",
-    "TextResult",
-    "StringInput",
     "AbstractMemory",
     "AbstractVectorStore",
     "AbstractRetriever",
@@ -371,7 +391,6 @@ __all__ = [
     # Agent Primitives & Orchestrators
     "BaseAgent",
     "SimpleAgent",
-    "HierarchicalAgentRunner",
     "WorkerAgentTool",
     "WorkerSubtaskInput",
     "build_worker_manager",
@@ -380,7 +399,7 @@ __all__ = [
     "ReActPlanner",
     "SimpleReActPlanner",
     "MultiActionReActPlanner",
-    "ManagerPlanner",
+    "KVFinalAnswerStreamFilter",
 
     # Memory & RAG Components
     "WorkingMemory",
@@ -480,14 +499,9 @@ if TYPE_CHECKING:
     # Core Interfaces
     from fairlib.core.interfaces.llm import AbstractChatModel
     from fairlib.core.interfaces.planner import AbstractPlanner
-    from fairlib.core.interfaces.tools import (
-        AbstractTool,
-        AbstractToolRegistry,
-        SideEffect,
-        StringInput,
-        TextResult,
-        ToolOutput,
-    )
+    from fairlib.core.interfaces.streaming import AbstractStreamFilter
+    from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry
+    from fairlib.core.interfaces.tools import StringInput, TextResult, ToolOutput
     from fairlib.core.interfaces.memory import (
         AbstractMemory, AbstractVectorStore, AbstractRetriever
     )
@@ -529,15 +543,14 @@ if TYPE_CHECKING:
     # Agent Primitives & Orchestrators
     from fairlib.core.base_agent import BaseAgent
     from fairlib.modules.agent.simple_agent import SimpleAgent
-    from fairlib.modules.agent.multi_agent_runner import HierarchicalAgentRunner
     from fairlib.modules.agent.worker_tool import WorkerAgentTool, WorkerSubtaskInput
     from fairlib.modules.agent.worker_manager import build_worker_manager
     
     # Planners
-    from fairlib.modules.planning.manager_planner import ManagerPlanner
     from fairlib.modules.planning.react_planner import ReActPlanner
     from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
     from fairlib.modules.planning.multi_action_planner import MultiActionReActPlanner
+    from fairlib.modules.planning.streaming import KVFinalAnswerStreamFilter
 
     # Memory & RAG Components
     from fairlib.modules.memory.base import LongTermMemory, WorkingMemory

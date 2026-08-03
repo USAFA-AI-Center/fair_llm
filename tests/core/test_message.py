@@ -122,3 +122,22 @@ class TestToolCallBatchConstruction:
             actions=(Action(tool_name="a", tool_input="x"),),
         )
         assert len(batch.actions) == 1
+
+    def test_list_actions_coerce_to_tuple(self):
+        # A producer passing a list (the natural type out of JSON parsing)
+        # must not hand off a mutable batch: the constructor coerces to a
+        # tuple so the batch cannot be emptied after construction.
+        from fairlib.core.message import Action, Thought, ToolCallBatch
+
+        source = [Action(tool_name="a", tool_input="x")]
+        batch = ToolCallBatch(thought=Thought(text="t"), actions=source)
+        assert isinstance(batch.actions, tuple)
+        source.clear()
+        assert len(batch.actions) == 1
+
+    def test_empty_list_raises_planner_parse_error(self):
+        from fairlib.core.errors import PlannerParseError
+        from fairlib.core.message import Thought, ToolCallBatch
+
+        with pytest.raises(PlannerParseError):
+            ToolCallBatch(thought=Thought(text="t"), actions=[])

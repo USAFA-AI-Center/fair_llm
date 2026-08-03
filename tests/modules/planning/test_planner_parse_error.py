@@ -12,7 +12,7 @@ class TestPlannerParseError:
     """The contract for malformed LLM output is to raise, not to launder."""
 
     def test_is_fairliberror_not_value_error(self):
-        # Clean taxonomy: FairlibError only; the legacy ValueError mixin was removed.
+        # Clean taxonomy: PlannerParseError is a FairlibError and nothing else.
         assert issubclass(PlannerParseError, FairlibError)
         assert not issubclass(PlannerParseError, ValueError)
 
@@ -44,7 +44,98 @@ class TestPlannerParseError:
         )
         result = planner._parse_simplified_response(text)
         assert not isinstance(result, FinalAnswer)
-        thought, action = result
+        thought, action = result.thought, result.actions[0]
         assert "calculator" in thought.text.lower()
         assert action.tool_name == "safe_calculator"
         assert action.tool_input == "2+2"
+
+
+def test_parse_json_degenerate_brace_flood_fails_fast():
+    """A brace-heavy degenerate completion (local-model repetition collapse)
+    must be rejected in linear time. A greedy DOTALL regex backtracks
+    quadratically here - a megabyte of '{' pins the event loop for minutes -
+    so on a regression this test hangs rather than passes. ReActPlanner's
+    JSON parse rides the load_json_with_degenerate_fallback path this
+    guards.
+    """
+    from fairlib.modules.planning.react_planner import ReActPlanner
+
+    planner = ReActPlanner.__new__(ReActPlanner)
+    planner._sanitizer_enabled = False
+    planner._provider = "mal"
+    planner._event_bus = None
+    with pytest.raises(PlannerParseError):
+        planner._parse_json_response("{" * 1_000_000)
+
+
+def _bare_react_planner():
+    from fairlib.modules.planning.react_planner import ReActPlanner
+
+    planner = ReActPlanner.__new__(ReActPlanner)
+    planner._sanitizer_enabled = False
+    planner._provider = "mal"
+    planner._event_bus = None
+    return planner
+
+
+def test_react_planner_accepts_empty_thought():
+    # Only a MISSING thought is a contract violation; an empty thought
+    # string is a usable turn, matching MultiActionReActPlanner.
+    from fairlib.core.message import ToolCallBatch
+
+    planner = _bare_react_planner()
+    step = planner._parse_response(
+        '{"thought": "", "action": {"tool_name": "calc", "tool_input": "2+2"}}'
+    )
+    assert isinstance(step, ToolCallBatch)
+    assert step.thought.text == ""
+
+
+def test_react_planner_strips_tool_name_whitespace():
+    # The sentinel comparison strips, so a padded tool name must dispatch
+    # equally cleanly instead of missing the registry.
+    from fairlib.core.message import ToolCallBatch
+
+    planner = _bare_react_planner()
+    step = planner._parse_response(
+        '{"thought": "t", "action": {"tool_name": " calc ", "tool_input": "2+2"}}'
+    )
+    assert isinstance(step, ToolCallBatch)
+    assert step.actions[0].tool_name == "calc"
+
+
+def test_multi_action_planner_strips_tool_name_whitespace():
+    from fairlib.core.message import ToolCallBatch
+    from fairlib.modules.planning.multi_action_planner import (
+        MultiActionReActPlanner,
+    )
+
+    planner = MultiActionReActPlanner.__new__(MultiActionReActPlanner)
+    planner._sanitizer_enabled = False
+    planner._provider = "mal"
+    planner._event_bus = None
+    planner._max_actions_per_turn = 5
+    step = planner._parse_response(
+        '{"thought": "t", "actions": ['
+        '{"tool_name": " read_a ", "tool_input": "x"}]}'
+    )
+    assert isinstance(step, ToolCallBatch)
+    assert step.actions[0].tool_name == "read_a"
+
+
+def test_sync_plan_inside_running_loop_raises_typed_error():
+    # The sync wrapper cannot block inside a running loop; the failure is
+    # a typed ConfigurationError pointing at aplan, never a bare
+    # RuntimeError crossing the fairlib boundary.
+    import asyncio
+
+    from fairlib.core.errors import ConfigurationError
+    from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
+
+    planner = SimpleReActPlanner.__new__(SimpleReActPlanner)
+
+    async def scenario():
+        with pytest.raises(ConfigurationError):
+            planner.plan([], "q")
+
+    asyncio.run(scenario())

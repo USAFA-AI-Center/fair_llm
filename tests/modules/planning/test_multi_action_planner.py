@@ -29,15 +29,15 @@ def _parser(max_actions_per_turn: int = 16, *, sanitizer_enabled: bool = False):
     return planner
 
 
-def test_single_action_returns_tuple():
+def test_single_action_returns_batch_of_one():
     result = _parser()._parse_response(
         '{"thought": "compute", "actions": [{"tool_name": "calc", "tool_input": "1+1"}]}'
     )
-    assert not isinstance(result, (ToolCallBatch, FinalAnswer))
-    thought, action = result
-    assert thought.text == "compute"
-    assert action.tool_name == "calc"
-    assert action.tool_input == "1+1"
+    assert isinstance(result, ToolCallBatch)
+    assert result.thought.text == "compute"
+    assert len(result.actions) == 1
+    assert result.actions[0].tool_name == "calc"
+    assert result.actions[0].tool_input == "1+1"
 
 
 def test_multiple_actions_return_tool_call_batch():
@@ -91,7 +91,7 @@ def test_action_missing_tool_input_raises():
 @pytest.mark.parametrize(
     "step",
     [
-        (Thought(text="one"), Action("calc", "1+1")),
+        ToolCallBatch(thought=Thought(text="one"), actions=(Action("calc", "1+1"),)),
         ToolCallBatch(thought=Thought(text="two"), actions=(Action("a", "x"), Action("b", "y"))),
         FinalAnswer(text="the answer"),
     ],
@@ -102,13 +102,11 @@ def test_format_turn_for_memory_round_trips(step):
     assert message.role == "assistant"
     again = planner._parse_response(message.content)
     # Each arm parses back to the same kind it serialized from.
-    assert type(again) is type(step) if not isinstance(step, tuple) else isinstance(again, tuple)
+    assert type(again) is type(step)
     if isinstance(step, ToolCallBatch):
         assert [a.tool_name for a in again.actions] == [a.tool_name for a in step.actions]
-    elif isinstance(step, FinalAnswer):
-        assert again.text == step.text
     else:
-        assert again[1].tool_name == step[1].tool_name
+        assert again.text == step.text
 
 
 def test_aplan_over_mock_llm_returns_batch():
@@ -130,7 +128,7 @@ def test_aplan_over_mock_llm_returns_batch():
     llm.ainvoke.assert_awaited_once()
 
 
-# Parser hardening (PR #109 review findings)
+# Parser hardening.
 # A None/non-string completion is rejected by the base parse preamble on the
 # plan path; that policy is covered for every planner in
 # tests/modules/planning/test_base_text_planner.py.
@@ -149,9 +147,8 @@ def test_empty_thought_is_accepted():
     result = _parser()._parse_response(
         '{"thought": "", "actions": [{"tool_name": "calc", "tool_input": "1+1"}]}'
     )
-    thought, action = result
-    assert thought.text == ""
-    assert action.tool_name == "calc"
+    assert result.thought.text == ""
+    assert result.actions[0].tool_name == "calc"
 
 
 def test_non_string_tool_name_raises_planner_parse_error():
@@ -162,28 +159,9 @@ def test_non_string_tool_name_raises_planner_parse_error():
 
 
 def test_format_observation_prefix_matches_sanitation_marker():
-    from fairlib.modules.memory.summarization import _OBSERVATION_PREFIX
+    from fairlib import OBSERVATION_PREFIX
 
     msg = _parser().format_observation_for_memory("calc", "42")
     assert msg.role == "system"
-    assert msg.content.startswith(_OBSERVATION_PREFIX)
+    assert msg.content.startswith(OBSERVATION_PREFIX)
     assert "[calc]" in msg.content
-
-
-def test_batch_capability_is_declared_not_inferred():
-    """Only batch-capable planners flip the AbstractPlanner capability flag;
-    single-action planners keep the interface default so consumers can route
-    on the declaration instead of isinstance-checking plan results."""
-    from fairlib.core.interfaces.planner import AbstractPlanner
-    from fairlib.modules.planning.manager_planner import ManagerPlanner
-    from fairlib.modules.planning.multi_action_planner import (
-        MultiActionReActPlanner,
-    )
-    from fairlib.modules.planning.react_planner import ReActPlanner
-    from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
-
-    assert AbstractPlanner.emits_tool_call_batches is False
-    assert MultiActionReActPlanner.emits_tool_call_batches is True
-    assert ReActPlanner.emits_tool_call_batches is False
-    assert SimpleReActPlanner.emits_tool_call_batches is False
-    assert ManagerPlanner.emits_tool_call_batches is False

@@ -4,25 +4,11 @@
 import asyncio
 
 import pytest
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock
 
 from fairlib.core.errors import PlannerParseError
-from fairlib.core.interfaces.planner import AbstractPlanner
-from fairlib.core.interfaces.executor import AbstractToolExecutor
-from fairlib.core.interfaces.memory import AbstractMemory
-from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import FinalAnswer
 from fairlib.modules.agent.simple_agent import SimpleAgent
-
-
-@pytest.fixture
-def mock_components():
-    return {
-        "planner": MagicMock(spec=AbstractPlanner),
-        "tool_executor": MagicMock(spec=AbstractToolExecutor),
-        "memory": MagicMock(spec=AbstractMemory),
-        "llm": MagicMock(spec=AbstractChatModel),
-    }
 
 
 def test_retry_once_then_succeed(mock_components):

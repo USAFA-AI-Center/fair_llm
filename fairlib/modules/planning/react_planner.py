@@ -15,7 +15,7 @@ next to the parser that depends on them.
 """
 import json
 import logging
-from typing import List, Optional, Tuple, Union
+from typing import List, Optional, Union
 
 from fairlib.core.errors import PlannerParseError
 from fairlib.core.interfaces.llm import AbstractChatModel
@@ -26,6 +26,7 @@ from fairlib.core.message import (
     FinalAnswer,
     Message,
     Thought,
+    ToolCallBatch,
 )
 from fairlib.core.prompts import FormatInstruction, PromptBuilder
 from fairlib.modules.planning.base_text_planner import (
@@ -64,6 +65,7 @@ class ReActPlanner(BaseTextPlanner):
         prompt_builder: Optional[PromptBuilder] = None,
         sanitizer_enabled: Optional[bool] = None,
         provider: Optional[str] = None,
+        stream: Optional[bool] = None,
     ):
         super().__init__(
             llm,
@@ -71,6 +73,7 @@ class ReActPlanner(BaseTextPlanner):
             prompt_builder,
             sanitizer_enabled=sanitizer_enabled,
             provider=provider,
+            stream=stream,
         )
 
     def _mandatory_instructions(self) -> List[FormatInstruction]:
@@ -107,16 +110,20 @@ class ReActPlanner(BaseTextPlanner):
 
     def _parse_response(
         self, response_text: str
-    ) -> Union[FinalAnswer, Tuple[Thought, Action]]:
+    ) -> Union[FinalAnswer, ToolCallBatch]:
         return self._parse_json_response(response_text)
 
     def format_turn_for_memory(
-        self, step: Union[Tuple[Thought, Action], FinalAnswer]
+        self, step: Union[ToolCallBatch, FinalAnswer]
     ) -> Message:
         """Serialize a plan step as the JSON shape this planner's parser accepts.
 
         Mirrors the Example prompts in the default builder so the stored
-        history reinforces the format the model is expected to emit.
+        history reinforces the format the model is expected to emit. A
+        batch here is always a batch of one (this planner parses exactly
+        one action per turn), and it serializes to the single-"action"
+        payload the prompt teaches, so stored memory bytes match what the
+        model reads in its examples.
         """
         if isinstance(step, FinalAnswer):
             payload = {
@@ -127,9 +134,9 @@ class ReActPlanner(BaseTextPlanner):
                 },
             }
         else:
-            thought, action = step
+            action = step.actions[0]
             payload = {
-                "thought": thought.text,
+                "thought": step.thought.text,
                 "action": {
                     "tool_name": action.tool_name,
                     "tool_input": action.tool_input,
@@ -137,7 +144,7 @@ class ReActPlanner(BaseTextPlanner):
             }
         return self._dump_turn(payload)
 
-    def _parse_json_response(self, response_text: str) -> Union[FinalAnswer, Tuple[Thought, Action]]:
+    def _parse_json_response(self, response_text: str) -> Union[FinalAnswer, ToolCallBatch]:
         """Parse the JSON response under the strict ReAct contract.
 
         Expects a single JSON object with a top-level 'thought' string and
@@ -162,7 +169,9 @@ class ReActPlanner(BaseTextPlanner):
             thought_text = response_data.get("thought")
             action_data = response_data.get("action")
 
-            if not thought_text or not action_data:
+            # Only a MISSING thought is a contract violation; an empty
+            # thought string is accepted, matching MultiActionReActPlanner.
+            if thought_text is None or not action_data:
                 raise PlannerParseError(
                     "The JSON response is missing 'thought' or 'action' keys.",
                     raw_output=response_text,
@@ -178,11 +187,18 @@ class ReActPlanner(BaseTextPlanner):
                 )
 
             thought = Thought(text=str(thought_text))
+            # Strip tool_name whitespace: the sentinel comparison strips, so
+            # " Final_Answer " finishes cleanly - a padded tool name must
+            # dispatch equally cleanly instead of missing the registry.
+            tool_name = str(tool_name).strip()
 
-            if self._is_final_answer_name(str(tool_name)):
+            if self._is_final_answer_name(tool_name):
                 return FinalAnswer(text=str(tool_input))
 
-            return thought, Action(tool_name=str(tool_name), tool_input=tool_input)
+            return ToolCallBatch(
+                thought=thought,
+                actions=(Action(tool_name=tool_name, tool_input=tool_input),),
+            )
 
         except json.JSONDecodeError as e:
             logger.warning("ReActPlanner: LLM response was not valid JSON.")

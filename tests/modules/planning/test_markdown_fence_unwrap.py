@@ -1,0 +1,163 @@
+"""Fence-unwrapping in the shared planner parse path.
+
+Small local models often wrap a contract-conformant JSON turn in a
+markdown code fence despite the prompt forbidding it. The shared
+load_json_with_degenerate_fallback unwraps a response that is one fenced
+block before parsing; anything less clear-cut still fails typed and rides
+the planner retry loop.
+"""
+
+import json
+
+import pytest
+
+from fairlib.core.errors import PlannerParseError
+from fairlib.core.event_bus import AgentEventBus
+from fairlib.core.events import (
+    DegenerateOutputTrimmedEvent,
+    MarkdownFenceStrippedEvent,
+)
+from fairlib.core.message import FinalAnswer, ToolCallBatch
+from fairlib.modules.planning.multi_action_planner import MultiActionReActPlanner
+from fairlib.modules.planning.parse_helpers import (
+    load_json_with_degenerate_fallback,
+    strip_markdown_fence,
+)
+from fairlib.modules.planning.react_planner import ReActPlanner
+
+_BATCH_TURN = {
+    "thought": "look it up",
+    "actions": [{"tool_name": "calc", "tool_input": "1+1"}],
+}
+
+_SINGLE_TURN = {
+    "thought": "answer",
+    "action": {"tool_name": "final_answer", "tool_input": "42"},
+}
+
+
+def _load(text: str):
+    return load_json_with_degenerate_fallback(text, sanitizer_enabled=False)
+
+
+def test_fenced_json_with_language_tag_parses():
+    fenced = "```json\n" + json.dumps(_BATCH_TURN) + "\n```"
+    assert _load(fenced) == _BATCH_TURN
+
+
+def test_fenced_json_without_language_tag_parses():
+    fenced = "```\n" + json.dumps(_BATCH_TURN) + "\n```"
+    assert _load(fenced) == _BATCH_TURN
+
+
+def test_unfenced_json_still_parses():
+    assert _load(json.dumps(_BATCH_TURN)) == _BATCH_TURN
+
+
+def test_fence_embedded_in_prose_still_fails():
+    text = "Here is the plan:\n```json\n" + json.dumps(_BATCH_TURN) + "\n```"
+    with pytest.raises(json.JSONDecodeError):
+        _load(text)
+
+
+def test_fence_with_trailing_prose_still_fails():
+    text = "```json\n" + json.dumps(_BATCH_TURN) + "\n```\nDone."
+    with pytest.raises(json.JSONDecodeError):
+        _load(text)
+
+
+def test_single_line_fence_is_left_alone():
+    assert strip_markdown_fence("```json```") == "```json```"
+
+
+def test_prose_is_left_alone():
+    assert strip_markdown_fence("no fence here") == "no fence here"
+
+
+def test_multi_action_planner_parses_fenced_batch():
+    planner = MultiActionReActPlanner.__new__(MultiActionReActPlanner)
+    planner._max_actions_per_turn = 16
+    fenced = "```json\n" + json.dumps(_BATCH_TURN) + "\n```"
+    result = planner._parse_response(fenced)
+    assert isinstance(result, ToolCallBatch)
+    assert result.actions[0].tool_name == "calc"
+
+
+def test_react_planner_parses_fenced_final_answer():
+    planner = ReActPlanner.__new__(ReActPlanner)
+    fenced = "```json\n" + json.dumps(_SINGLE_TURN) + "\n```"
+    result = planner._parse_response(fenced)
+    assert isinstance(result, FinalAnswer)
+    assert result.text == "42"
+
+
+def test_fenced_degenerate_output_recovers_and_emits():
+    duplicated = json.dumps(_BATCH_TURN) + json.dumps(_BATCH_TURN)
+    fenced = "```json\n" + duplicated + "\n```"
+    bus = AgentEventBus()
+    events: list[DegenerateOutputTrimmedEvent] = []
+    bus.subscribe(DegenerateOutputTrimmedEvent, events.append)
+    data = load_json_with_degenerate_fallback(
+        fenced, sanitizer_enabled=True, provider="huggingface", event_bus=bus
+    )
+    assert data == _BATCH_TURN
+    assert len(events) == 1
+    assert events[0].retained_length < events[0].original_length
+
+
+def _bus_with_capture(event_type):
+    bus = AgentEventBus()
+    events: list = []
+    bus.subscribe(event_type, events.append)
+    return bus, events
+
+
+def test_fence_unwrap_emits_event_on_successful_parse():
+    bus, events = _bus_with_capture(MarkdownFenceStrippedEvent)
+    fenced = "```json\n" + json.dumps(_BATCH_TURN) + "\n```"
+    data = load_json_with_degenerate_fallback(
+        fenced, sanitizer_enabled=False, provider="huggingface", event_bus=bus
+    )
+    assert data == _BATCH_TURN
+    assert len(events) == 1
+    assert events[0].provider == "huggingface"
+    assert events[0].original_length == len(fenced)
+    assert events[0].retained_length < events[0].original_length
+
+
+def test_unfenced_parse_emits_no_fence_event():
+    bus, events = _bus_with_capture(MarkdownFenceStrippedEvent)
+    load_json_with_degenerate_fallback(
+        json.dumps(_BATCH_TURN), sanitizer_enabled=False, event_bus=bus
+    )
+    assert events == []
+
+
+def test_fenced_garbage_emits_no_fence_event():
+    bus, events = _bus_with_capture(MarkdownFenceStrippedEvent)
+    with pytest.raises(json.JSONDecodeError):
+        load_json_with_degenerate_fallback(
+            "```json\nnot json at all\n```", sanitizer_enabled=False, event_bus=bus
+        )
+    assert events == []
+
+
+def test_fenced_degenerate_recovery_emits_both_events():
+    bus, fence_events = _bus_with_capture(MarkdownFenceStrippedEvent)
+    trim_events: list = []
+    bus.subscribe(DegenerateOutputTrimmedEvent, trim_events.append)
+    duplicated = json.dumps(_BATCH_TURN) + json.dumps(_BATCH_TURN)
+    fenced = "```json\n" + duplicated + "\n```"
+    data = load_json_with_degenerate_fallback(
+        fenced, sanitizer_enabled=True, provider="huggingface", event_bus=bus
+    )
+    assert data == _BATCH_TURN
+    assert len(fence_events) == 1
+    assert len(trim_events) == 1
+
+
+def test_fenced_garbage_still_raises_typed_from_planner():
+    planner = MultiActionReActPlanner.__new__(MultiActionReActPlanner)
+    planner._max_actions_per_turn = 16
+    with pytest.raises(PlannerParseError):
+        planner._parse_response("```json\nnot json at all\n```")

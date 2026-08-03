@@ -15,6 +15,7 @@ arun emits on validator retries) avoids a separate one-class module and
 keeps the validation surface in a single import location.
 """
 
+import copy
 from dataclasses import dataclass
 from enum import Enum
 from typing import Awaitable, Callable, Optional
@@ -26,17 +27,25 @@ from fairlib.core.message import Message
 __all__ = [
     "ActionVerificationEvent",
     "AgentStepEvent",
+    "BreakerStateChangeEvent",
+    "DegradedResponseEvent",
     "FairlibEvent",
     "GuardType",
     "LifecycleHookAction",
     "LifecycleHookEvent",
     "LifecycleHookPoint",
     "LoopGuardTrippedEvent",
+    "MarkdownFenceStrippedEvent",
     "MemorySummarizedEvent",
     "DegenerateOutputTrimmedEvent",
+    "ModelStreamChunkEvent",
+    "ModelStreamEndEvent",
+    "ModelStreamStartEvent",
     "PlannerParseErrorEvent",
     "ResponseRepeatEvent",
     "ScheduledGroup",
+    "StreamFinishReason",
+    "StreamSource",
     "SummarizationReason",
     "ToolBatchScheduledEvent",
     "ToolCallPostEvent",
@@ -44,7 +53,24 @@ __all__ = [
     "UnverifiedCompletionEvent",
     "Validator",
     "Verdict",
+    "defensive_copy",
 ]
+
+
+def defensive_copy(value: object) -> object:
+    """Deep-copy a value for an event or hook-context payload, best effort.
+
+    Event payloads and hook contexts carry copies so a subscriber or hook
+    cannot mutate the value being dispatched. A value that cannot be
+    deep-copied (e.g. a model carrying a lock or socket) is passed by
+    reference instead: an audit copy failure must never abort a run or
+    raise across the batch boundary and orphan sibling calls in the same
+    gather.
+    """
+    try:
+        return copy.deepcopy(value)
+    except Exception:
+        return value
 
 
 class GuardType(str, Enum):
@@ -285,11 +311,15 @@ class PlannerParseErrorEvent(FairlibEvent):
             corrective system message and run the planner again; False
             when this attempt was terminal and the typed
             PlannerParseError is about to propagate to the caller.
+        step: The agent loop step the failed plan call belongs to, so
+            TraceRecorder buckets the parse error under its causal step.
+            None when the emitter runs outside an agent loop.
     """
 
     attempt: int
     raw_output: Optional[str]
     will_retry: bool
+    step: Optional[int] = None
 
 
 @dataclass(frozen=True)
@@ -346,6 +376,28 @@ class DegenerateOutputTrimmedEvent(FairlibEvent):
 
 
 @dataclass(frozen=True)
+class MarkdownFenceStrippedEvent(FairlibEvent):
+    """Payload fired when planner parsing unwrapped a markdown code fence.
+
+    The model was instructed not to fence its JSON; unwrapping rescues the
+    turn, and this event keeps the intervention visible so a model that
+    fences every response surfaces in monitoring instead of silently
+    depending on the rewrite.
+
+    Attributes:
+        provider: Short adapter or provider label (e.g. huggingface).
+        original_length: Character length of the raw completion.
+        retained_length: Character length after unwrapping.
+        original_text: Raw completion text (truncated for event fan-out).
+    """
+
+    provider: str
+    original_length: int
+    retained_length: int
+    original_text: str
+
+
+@dataclass(frozen=True)
 class BreakerStateChangeEvent(FairlibEvent):
     """Payload for optional circuit-breaker observability.
 
@@ -365,6 +417,135 @@ class BreakerStateChangeEvent(FairlibEvent):
     failure_count: int
 
 
+class StreamSource(str, Enum):
+    """Which model call produced a stream of ModelStream events.
+
+    Consumers must route streams by source: PLANNER streams carry the
+    planner's raw wire format (Thought and Action scaffolding included),
+    which a chat surface passes through a format filter such as
+    KVFinalAnswerStreamFilter; VALIDATOR_REWRITE streams are already
+    plain answer text and must NOT be passed through a format filter -
+    filter one and it yields nothing.
+
+    Subclasses str so a subscriber can compare against the plain string
+    value, matching the GuardType pattern.
+    """
+
+    PLANNER = "planner"
+    VALIDATOR_REWRITE = "validator_rewrite"
+
+
+class StreamFinishReason(str, Enum):
+    """How a model stream terminated.
+
+    COMPLETED: the stream was consumed to exhaustion; the accumulated
+        text went on to the normal parse or return path.
+    DEGRADED: the adapter raised DegradedResponse mid-stream; the
+        partial accumulation was discarded and the typed error
+        propagated to the caller.
+    CANCELLED: asyncio cancellation reached the consuming loop (for
+        example the user interrupted the run); the cancellation
+        propagated after the end event was emitted.
+    ERROR: any other exception escaped mid-stream. Emitted so a start
+        event is never left dangling; the exception propagates unwrapped.
+    """
+
+    COMPLETED = "completed"
+    DEGRADED = "degraded"
+    CANCELLED = "cancelled"
+    ERROR = "error"
+
+
+@dataclass(frozen=True)
+class ModelStreamStartEvent(FairlibEvent):
+    """A model call began streaming and chunk events may follow.
+
+    Emitted once per stream, after the first chunk attempt resolves
+    whether the adapter streams natively or the framework is replaying
+    a buffered completion. Every start is followed by exactly one
+    ModelStreamEndEvent with the same stream_id. A model call that
+    fails before its first chunk emits neither start nor end - the
+    stream never opened.
+
+    Attributes:
+        stream_id: Process-unique monotonically increasing id shared by
+            every event of this stream. The correlation key: a step can
+            legitimately carry several streams (a parse-error retry
+            re-invokes the planner within the same step), so subscribers
+            must group by stream_id, never by arrival order.
+        source: Which model call produced the stream.
+        step: The agent loop step when known; None when the model call
+            happens outside a loop step (the validator rewrite) or the
+            planner is driven directly.
+        simulated: True when the adapter does not stream (astream raised
+            NotImplementedError before the first chunk) and the full
+            buffered response is replayed as a single chunk event. The
+            consumption mode is preserved and the event stream says so.
+    """
+
+    stream_id: int
+    source: StreamSource
+    step: Optional[int] = None
+    simulated: bool = False
+
+
+@dataclass(frozen=True)
+class ModelStreamChunkEvent(FairlibEvent):
+    """One incremental text DELTA of a streaming model call - never
+    cumulative: concatenating chunk texts in chunk_index order
+    reconstructs the response seen by the parser.
+
+    Subscribers run synchronously on the model-consumption hot path:
+    a callback that blocks (network writes, disk flushes) stalls token
+    consumption and can trip an adapter's per-chunk liveness deadline.
+    Enqueue and return; do I/O elsewhere. Empty and non-text deltas are
+    skipped, so chunk_index stays contiguous over emitted events. All
+    fields are immutable values; no defensive copy is taken.
+
+    Attributes:
+        stream_id: The stream this delta belongs to.
+        source: Which model call produced the stream.
+        text: The incremental delta, always non-empty.
+        chunk_index: 0-based position within this stream_id, contiguous.
+        step: The agent loop step when known; None otherwise.
+    """
+
+    stream_id: int
+    source: StreamSource
+    text: str
+    chunk_index: int
+    step: Optional[int] = None
+
+
+@dataclass(frozen=True)
+class ModelStreamEndEvent(FairlibEvent):
+    """A model stream terminated; exactly one per start, same stream_id.
+
+    Carries counts, not content: trace consumers get stream accounting
+    without duplicating model output (chunk events are deliberately
+    excluded from the structured trace).
+
+    Attributes:
+        stream_id: The stream that ended.
+        source: Which model call produced the stream.
+        finish_reason: How the stream terminated.
+        chunk_count: Number of chunk events actually emitted (empty and
+            non-text deltas are skipped and not counted).
+        total_chars: Length of the accumulated text handed to the parse
+            or return path; 0 unless finish_reason is COMPLETED.
+        step: The agent loop step when known; None otherwise.
+        simulated: Mirrors the start event's simulated flag.
+    """
+
+    stream_id: int
+    source: StreamSource
+    finish_reason: StreamFinishReason
+    chunk_count: int
+    total_chars: int
+    step: Optional[int] = None
+    simulated: bool = False
+
+
 @dataclass(frozen=True)
 class ToolCallPreEvent(FairlibEvent):
     """Payload fired immediately before a tool is dispatched.
@@ -374,10 +555,9 @@ class ToolCallPreEvent(FairlibEvent):
     even when the tool raises; the post event carries the failure.
 
     Attributes:
-        step: The agent step at which this tool call originated. Batch
-            dispatch (aexecute_batch) reuses this field for the call's
-            original index within the turn's batch, so it locates the call
-            in either the single-call loop or the in-turn batch.
+        step: The agent loop step this tool call belongs to, on every
+            emission - single-call and batch dispatch alike. None means
+            the executor was driven directly, outside any agent loop.
         tool_name: The tool's registered name in the executor.
         tool_input: The input the planner produced for this call. The
             field type is intentionally permissive: planners may emit
@@ -387,11 +567,17 @@ class ToolCallPreEvent(FairlibEvent):
             event a defensive deep copy, so a subscriber that mutates a
             mutable input in place cannot change the input the tool is
             actually dispatched with, nor the loop-guard signature.
+        call_index: The call's position within its turn's batch, in
+            original call order. Emitters must stamp it explicitly;
+            together (step, call_index) addresses a call uniquely within
+            a run, which (step, tool_name) cannot when a turn calls the
+            same tool twice.
     """
 
-    step: int
+    step: Optional[int]
     tool_name: str
     tool_input: object
+    call_index: int
 
 
 @dataclass(frozen=True)
@@ -415,9 +601,9 @@ class ToolCallPostEvent(FairlibEvent):
     ever existed, and the turn raises instead of committing to memory.
 
     Attributes:
-        step: The agent step at which this tool call originated. Batch
-            dispatch reuses this field for the call's original index within
-            the turn's batch, matching the paired ToolCallPreEvent.
+        step: The agent loop step this tool call belongs to, matching the
+            paired ToolCallPreEvent. None means a direct executor drive
+            outside any agent loop.
         tool_name: The tool's registered name. On wrapped failures
             this is the name the executor reported, identical to the
             paired ToolCallPreEvent.tool_name.
@@ -426,17 +612,20 @@ class ToolCallPostEvent(FairlibEvent):
         observation: The result text the memory commit wraps into the
             Observation: ... message for the next planner step (or the
             dispatch failure text on the batch-abort path above).
+        call_index: The call's position within its turn's batch, matching
+            the paired ToolCallPreEvent.call_index.
         error: The typed ToolInvocationError when succeeded=False,
             None on success and on the batch-abort path above.
         retryable: When error is set, mirrors error.retryable for subscribers
             that route recovery without re-reading the exception object.
     """
 
-    step: int
+    step: Optional[int]
     tool_name: str
     tool_input: object
     succeeded: bool
     observation: str
+    call_index: int
     error: Optional[FairlibError] = None
     retryable: Optional[bool] = None
 
@@ -471,15 +660,25 @@ class ToolBatchScheduledEvent(FairlibEvent):
     any of them run. Per-call execution still rides the ToolCallPreEvent and
     ToolCallPostEvent pair, so a failed or degraded member is observed there.
 
+    Emitted only by a bus-bearing executor: the payload is the executor's
+    own scheduling decision. An agent binds its bus into the executor at
+    construction, so an agent-driven batch turn through a bus-bearing
+    executor (the shipped ToolExecutor) carries this schedule event; a
+    minimal executor that emits no events (see AbstractToolExecutor) stays
+    silent and never fires it.
+
     Attributes:
         batch_size: The number of tool calls in the batch.
         max_parallel_tools: The concurrency ceiling applied to parallel groups.
         groups: The scheduling groups, in execution (original call) order.
+        step: The agent loop step that dispatched the batch, or None for
+            a direct executor drive outside any agent loop.
     """
 
     batch_size: int
     max_parallel_tools: int
     groups: tuple[ScheduledGroup, ...]
+    step: Optional[int] = None
 
 
 @dataclass(frozen=True)
@@ -498,7 +697,7 @@ class LoopGuardTrippedEvent(FairlibEvent):
             threshold number of consecutive times.
             GuardType.CONSECUTIVE_ERROR when tool dispatch has failed a
             threshold number of consecutive times. The value subclasses
-            str, so equality against the legacy string form still holds.
+            str, so plain-string equality comparisons hold.
         count: The current count at the moment the guard tripped,
             equal to threshold.
         threshold: The configured trip threshold. Carried so

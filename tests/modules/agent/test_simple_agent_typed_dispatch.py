@@ -26,53 +26,18 @@ from fairlib.core.errors import (
     ToolInputValidationError,
     ToolInvocationError,
 )
-from fairlib.core.interfaces.planner import AbstractPlanner
-from fairlib.core.interfaces.executor import AbstractToolExecutor
-from fairlib.core.interfaces.memory import AbstractMemory
-from fairlib.core.interfaces.llm import AbstractChatModel
-from fairlib.core.message import Action, FinalAnswer, Message, Thought
-from fairlib.modules.agent.simple_agent import SimpleAgent
-
-
-@pytest.fixture
-def mock_components():
-    components = {
-        "planner": MagicMock(spec=AbstractPlanner),
-        "tool_executor": MagicMock(spec=AbstractToolExecutor),
-        "memory": MagicMock(spec=AbstractMemory),
-        "llm": MagicMock(spec=AbstractChatModel),
-    }
-    components["memory"].aget_history = AsyncMock(return_value=[])
-    # The spec'd mock would return a child MagicMock for the concrete ABC
-    # method; give it the real default shape so observations land in memory
-    # as genuine Messages.
-    components["planner"].format_observation_for_memory = MagicMock(
-        side_effect=lambda tool_name, observation, call_id=None: Message(
-            role="system", content=f"Observation: {observation}"
-        )
-    )
-    return components
-
-
-def _build_agent(components, **overrides):
-    return SimpleAgent(
-        llm=components["llm"],
-        planner=components["planner"],
-        tool_executor=components["tool_executor"],
-        memory=components["memory"],
-        **overrides,
-    )
+from fairlib.core.message import Action, FinalAnswer, Message, Thought, ToolCallBatch
 
 
 # AdapterError dispatch
 
-def test_adapter_error_propagates_with_typed_cause(mock_components):
+def test_adapter_error_propagates_with_typed_cause(mock_components, build_agent):
     """When the planner raises AdapterError, arun propagates it.
 
     Adapter outages are not re-prompt-able, so there is no retry. The
     caller catches the typed exception and inspects provider/raw_output.
     """
-    agent = _build_agent(mock_components)
+    agent = build_agent(mock_components)
 
     raised = AdapterError(
         "provider down",
@@ -91,18 +56,20 @@ def test_adapter_error_propagates_with_typed_cause(mock_components):
 
 # ToolInvocationError dispatch
 
-def test_tool_invocation_error_surfaces_tool_name_in_observation(mock_components):
+def test_tool_invocation_error_surfaces_tool_name_in_observation(
+    mock_components, build_agent
+):
     """When the executor raises ToolInvocationError, the observation
     written to memory carries the tool_name verbatim and the agent
     continues to the next step."""
-    agent = _build_agent(mock_components)
+    agent = build_agent(mock_components)
 
     thought = Thought(text="I'll use the calculator.")
     action = Action(tool_name="calculator", tool_input="2+2")
 
     mock_components["planner"].aplan = AsyncMock(
         side_effect=[
-            (thought, action),
+            ToolCallBatch(thought=thought, actions=(action,)),
             FinalAnswer(text="Done despite tool failure."),
         ]
     )
@@ -138,19 +105,21 @@ def test_tool_invocation_error_surfaces_tool_name_in_observation(mock_components
     ), f"Expected typed observation referencing 'calculator'; got {added_contents}"
 
 
-def test_validation_error_echoes_expected_input_into_observation(mock_components):
+def test_validation_error_echoes_expected_input_into_observation(
+    mock_components, build_agent
+):
     """A ToolInputValidationError carries a schema_hint; the loop appends the
     tool's expected input shape to the observation so the model can self-correct
     rather than retry the same malformed call. An in-tool failure (no hint) does
     not get this treatment - covered by the test above."""
-    agent = _build_agent(mock_components)
+    agent = build_agent(mock_components)
 
     thought = Thought(text="Convert the money.")
     action = Action(tool_name="currency_convert", tool_input={"amount": "oops"})
 
     mock_components["planner"].aplan = AsyncMock(
         side_effect=[
-            (thought, action),
+            ToolCallBatch(thought=thought, actions=(action,)),
             FinalAnswer(text="Recovered after seeing the schema."),
         ]
     )
@@ -182,17 +151,19 @@ def test_validation_error_echoes_expected_input_into_observation(mock_components
     ), f"Expected the schema hint echoed into the observation; got {added_contents}"
 
 
-def test_bare_executor_exception_is_wrapped_as_tool_invocation_error(mock_components):
+def test_bare_executor_exception_is_wrapped_as_tool_invocation_error(
+    mock_components, build_agent
+):
     """When the executor raises a bare Exception, the agent must wrap
     it as ToolInvocationError so the failure channel is uniform."""
-    agent = _build_agent(mock_components)
+    agent = build_agent(mock_components)
 
     thought = Thought(text="Try the search tool.")
     action = Action(tool_name="web_search", tool_input="quantum")
 
     mock_components["planner"].aplan = AsyncMock(
         side_effect=[
-            (thought, action),
+            ToolCallBatch(thought=thought, actions=(action,)),
             FinalAnswer(text="Recovered."),
         ]
     )
@@ -220,16 +191,18 @@ def test_bare_executor_exception_is_wrapped_as_tool_invocation_error(mock_compon
 
 # MaxStepsExceeded dispatch
 
-def test_max_steps_exhausted_raises_with_partial_history(mock_components):
+def test_max_steps_exhausted_raises_with_partial_history(mock_components, build_agent):
     """When the loop runs out of steps without a FinalAnswer, arun raises
     MaxStepsExceeded carrying the accumulated history on partial_history."""
-    agent = _build_agent(mock_components, max_steps=3)
+    agent = build_agent(mock_components, max_steps=3)
 
     thought = Thought(text="step")
     action = Action(tool_name="noop", tool_input="x")
 
-    # Planner never produces a FinalAnswer - every step returns a (thought, action).
-    mock_components["planner"].aplan = AsyncMock(return_value=(thought, action))
+    # Planner never produces a FinalAnswer - every step returns a batch of one.
+    mock_components["planner"].aplan = AsyncMock(
+        return_value=ToolCallBatch(thought=thought, actions=(action,))
+    )
     mock_components["planner"].format_turn_for_memory = MagicMock(
         return_value=Message(role="assistant", content="turn")
     )

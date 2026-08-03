@@ -33,6 +33,7 @@ from fairlib.core.types import Document, FinalGrade, GradingCriterion
 from fairlib.utils.document_processor import DocumentProcessor
 
 from fairlib import (
+    AgentEventBus,
     SimpleAgent,
     ReActPlanner,
     ToolRegistry,
@@ -112,23 +113,34 @@ def setup_knowledge_base(materials_path: str) -> Optional[LongTermMemory]:
 # Agent Factory
 # ------------------------------------------------------------------------------
 
-def create_agent(llm, role_description, tools=None):
-    """
-    Helper factory to simplify agent creation.
-    Encapsulates the standard setup for a SimpleAgent, ensuring consistency.
+def create_agent(
+    llm,
+    role_description: str,
+    tools: Optional[List] = None,
+    stateless: bool = False,
+    events: Optional[AgentEventBus] = None,
+) -> SimpleAgent:
+    """Helper factory to simplify agent creation.
+
+    Encapsulates the standard setup for a SimpleAgent, ensuring
+    consistency. A toolless agent gets a ToolExecutor over an empty
+    ToolRegistry, which SimpleAgent requires. Stateless suits committee
+    workers whose every delegation must be planned fresh; passing events
+    shares one bus across the agent and its executor so tool events land
+    where the caller's subscribers listen.
     """
     tool_registry = ToolRegistry()
-    if tools:
-        for tool in tools:
-            tool_registry.register_tool(tool)
-
-    planner = ReActPlanner(llm, tool_registry)
-    executor = ToolExecutor(tool_registry) if tools else None
-    memory = WorkingMemory()
-
-    agent = SimpleAgent(llm, planner, executor, memory)
-    agent.role_description = role_description
-    return agent
+    for tool in tools or []:
+        tool_registry.register_tool(tool)
+    return SimpleAgent(
+        llm,
+        ReActPlanner(llm, tool_registry),
+        ToolExecutor(tool_registry, events=events),
+        WorkingMemory(),
+        stateless=stateless,
+        role_description=role_description,
+        events=events,
+    )
 
 
 # ------------------------------------------------------------------------------
@@ -140,15 +152,36 @@ def format_report(grade_json_str: str, filename: str) -> str:
     try:
         raw_data = json.loads(grade_json_str)
 
+        # A model that answers with a bare score or list parses as JSON but
+        # is not an evaluation; report that plainly instead of letting the
+        # membership test below raise a misleading TypeError.
+        if not isinstance(raw_data, dict):
+            return (
+                f"GRADE REPORT FOR: {filename}\n\n[ERROR]\n"
+                f"The final evaluation was not a JSON object.\n\n"
+                f"Raw Output:\n{grade_json_str}"
+            )
+
         if "error" in raw_data:
             return f"GRADE REPORT FOR: {filename}\n\n[ERROR]\n{raw_data['error']}"
 
-        data: FinalGrade = FinalGrade.model_validate_json(grade_json_str)
+        # The rubric aligner tools return GradeResult, which nests the
+        # FinalGrade under a single "grade" key. A manager that echoes the
+        # tool observation verbatim hands us that shape, so unwrap it
+        # before validating against FinalGrade.
+        if set(raw_data) == {"grade"} and isinstance(raw_data["grade"], dict):
+            raw_data = raw_data["grade"]
+
+        data: FinalGrade = FinalGrade.model_validate(raw_data)
 
         report_lines = [f"GRADE REPORT FOR: {filename}\n", "=" * 40]
 
         total_max_score = sum(item.max_score for item in data.graded_criteria)
-        final_score = data.final_score
+        # The itemized criteria are the ground truth for the total. The
+        # model also declares final_score, but its arithmetic can drift
+        # from its own breakdown, so the report derives the sum instead of
+        # echoing the declared value.
+        final_score = sum(item.score for item in data.graded_criteria)
 
         report_lines.append(f"FINAL SCORE: {final_score} / {total_max_score}\n")
         report_lines.append("**Overall Feedback:**")
@@ -178,6 +211,16 @@ def format_report(grade_json_str: str, filename: str) -> str:
             f"GRADE REPORT FOR: {filename}\n\n[ERROR]\n"
             f"Could not parse the final AI evaluation. Details: {e}\n\n"
             f"Raw Output:\n{grade_json_str}"
+        )
+    except RecursionError:
+        # A pathologically nested payload (deep bracket text echoed by the
+        # model) must degrade to a report error like any other bad output,
+        # not escape as a bare RecursionError. The raw payload is withheld:
+        # re-rendering something that deep helps nobody.
+        logger.error(f"Grade JSON for {filename} is nested too deeply to parse.")
+        return (
+            f"GRADE REPORT FOR: {filename}\n\n[ERROR]\n"
+            f"The AI evaluation was nested too deeply to parse safely."
         )
 
 

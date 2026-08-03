@@ -1,7 +1,6 @@
 # action/executor.py
 
 import asyncio
-import copy
 import json
 from typing import List, Optional, Sequence, Tuple
 
@@ -19,6 +18,7 @@ from fairlib.core.events import (
     ToolBatchScheduledEvent,
     ToolCallPostEvent,
     ToolCallPreEvent,
+    defensive_copy,
 )
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.executor import AbstractToolExecutor, ToolCallResult
@@ -89,18 +89,24 @@ class ToolExecutor(AbstractToolExecutor):
         self.tool_registry = tool_registry
         self.security_manager = security_manager
         self._events = events
-        if parallel_read_only is None or max_parallel_tools is None:
-            # Fall back to the centralized config so the scheduling policy lives
-            # in the Pydantic schema, not in ad-hoc call sites. Imported lazily so
-            # the executor stays constructable (and unit-testable) without loading
-            # settings when both knobs are passed explicitly.
-            from fairlib.core.config import settings
+        # Fall back to the centralized config so the scheduling policy lives
+        # in the Pydantic schema, not in ad-hoc call sites. Both knobs are
+        # int()/bool()'d below, so required=True turns a missing value into a
+        # typed ConfigurationError rather than a raw conversion TypeError.
+        from fairlib.core.config import resolve_setting
 
-            dispatch = settings.tool_dispatch
-            if parallel_read_only is None:
-                parallel_read_only = dispatch.parallel_read_only
-            if max_parallel_tools is None:
-                max_parallel_tools = dispatch.max_parallel_tools
+        parallel_read_only = resolve_setting(
+            parallel_read_only,
+            "tool_dispatch",
+            "parallel_read_only",
+            required=True,
+        )
+        max_parallel_tools = resolve_setting(
+            max_parallel_tools,
+            "tool_dispatch",
+            "max_parallel_tools",
+            required=True,
+        )
         self._parallel_read_only = bool(parallel_read_only)
         self._max_parallel_tools = max(1, int(max_parallel_tools))
 
@@ -110,9 +116,20 @@ class ToolExecutor(AbstractToolExecutor):
 
         Read-only view of the events constructor argument, exposed so an agent
         holding its own bus can verify at construction that tool events from
-        the batch path will land where its subscribers listen.
+        the batch path will land where its subscribers listen. After
+        bind_event_bus it returns the agent's bus.
         """
         return self._events
+
+    def bind_event_bus(self, bus: AbstractEventBus) -> None:
+        """Adopt the agent's event bus so batch dispatch emits on it.
+
+        The agent calls this at construction when this executor was built
+        without a bus, so the single wiring path is the agent binding its bus
+        into every collaborator it owns. The emission code already gates on
+        self._events being None, so this is the one mutation seam.
+        """
+        self._events = bus
 
     async def aexecute(self, tool_name: str, tool_input: object) -> str:
         """
@@ -202,7 +219,8 @@ class ToolExecutor(AbstractToolExecutor):
         self,
         calls: Sequence[Action],
         *,
-        batch_step_indices: Optional[Sequence[int]] = None,
+        step: Optional[int] = None,
+        call_indices: Optional[Sequence[int]] = None,
         original_batch_size: Optional[int] = None,
     ) -> List[ToolCallResult]:
         """Schedule a turn's tool calls by side-effect class, preserving order.
@@ -216,24 +234,36 @@ class ToolExecutor(AbstractToolExecutor):
         and a failed call is a ToolCallResult with succeeded False - it never
         aborts a sibling. With parallel_read_only False every call is a barrier,
         which yields identical ordered results, just sequentially.
+
+        The step keyword is the agent loop step the batch belongs to; it is
+        stamped on every event this dispatch emits. None means a direct
+        drive outside any agent loop, and events carry step None verbatim.
+
+        call_indices, when provided, must match len(calls) and supplies each
+        call's original index within the turn's batch for the events'
+        call_index field - the caller passes it when a lifecycle-hook veto
+        filtered the batch, so surviving calls keep their original turn
+        positions. original_batch_size likewise reports the turn's true size
+        on the ToolBatchScheduledEvent.
         """
         calls = list(calls)
         if not calls:
             return []
-        if batch_step_indices is not None and len(batch_step_indices) != len(calls):
+        if call_indices is not None and len(call_indices) != len(calls):
             raise ConfigurationError(
-                "batch_step_indices must match the number of calls when provided."
+                "call_indices must match the number of calls when provided."
             )
-        event_steps = (
-            list(batch_step_indices)
-            if batch_step_indices is not None
+        event_indices = (
+            list(call_indices)
+            if call_indices is not None
             else list(range(len(calls)))
         )
 
         side_effects = [self._scheduling_side_effect(call) for call in calls]
         groups = self._group_calls(side_effects)
         self._emit_batch_scheduled(
-            calls, side_effects, groups, original_batch_size=original_batch_size
+            calls, side_effects, groups, step,
+            original_batch_size=original_batch_size,
         )
 
         results: List[Optional[ToolCallResult]] = [None] * len(calls)
@@ -243,7 +273,8 @@ class ToolExecutor(AbstractToolExecutor):
                 gathered = await asyncio.gather(
                     *(
                         self._dispatch_indexed(
-                            calls[i], side_effects[i], i, event_steps[i], semaphore
+                            calls[i], side_effects[i], event_indices[i],
+                            semaphore, step,
                         )
                         for i in indices
                     )
@@ -253,7 +284,8 @@ class ToolExecutor(AbstractToolExecutor):
             else:
                 for i in indices:
                     results[i] = await self._dispatch_indexed(
-                        calls[i], side_effects[i], i, event_steps[i], None
+                        calls[i], side_effects[i], event_indices[i],
+                        None, step,
                     )
         # Every index is assigned exactly once above; the filter is a type guard.
         return [result for result in results if result is not None]
@@ -262,23 +294,30 @@ class ToolExecutor(AbstractToolExecutor):
         self,
         action: Action,
         side_effect: SideEffect,
-        index: int,
-        event_step: int,
+        call_index: int,
         semaphore: Optional[asyncio.Semaphore],
+        step: Optional[int],
     ) -> ToolCallResult:
         """Run one batch member with its events, gated by the group semaphore.
 
-        The ToolCallPreEvent/ToolCallPostEvent step field carries event_step
-        (the call's original index within the turn's batch when provided by
-        the caller, otherwise its position in this dispatch list).
+        Events carry the caller's agent loop step and the call's original
+        batch index as call_index, so a call is addressable to its step and
+        its position in the turn at the same time. When the caller supplied
+        call_indices (a veto-filtered batch), call_index is the original
+        turn position rather than the position in this dispatch list.
         """
-        self._emit_tool_pre(action, event_step)
+        # The Pre event fires inside the semaphore gate, at actual call
+        # time: a call queued behind the parallelism cap has not started,
+        # and a subscriber using Pre events for in-flight accounting or
+        # timeout watchdogs must not see queued calls as running.
         if semaphore is not None:
             async with semaphore:
+                self._emit_tool_pre(action, call_index, step)
                 result = await self._arun_one(action, side_effect)
         else:
+            self._emit_tool_pre(action, call_index, step)
             result = await self._arun_one(action, side_effect)
-        self._emit_tool_post(action, event_step, result)
+        self._emit_tool_post(action, call_index, result, step)
         return result
 
     async def _arun_one(self, action: Action, side_effect: SideEffect) -> ToolCallResult:
@@ -412,6 +451,7 @@ class ToolExecutor(AbstractToolExecutor):
         calls: List[Action],
         side_effects: List[SideEffect],
         groups: List[Tuple[bool, List[int]]],
+        step: Optional[int],
         *,
         original_batch_size: Optional[int] = None,
     ) -> None:
@@ -433,35 +473,49 @@ class ToolExecutor(AbstractToolExecutor):
                 else len(calls),
                 max_parallel_tools=self._max_parallel_tools,
                 groups=scheduled,
+                step=step,
             )
         )
 
-    def _emit_tool_pre(self, action: Action, index: int) -> None:
+    def _emit_tool_pre(
+        self, action: Action, index: int, step: Optional[int]
+    ) -> None:
         """Emit a ToolCallPreEvent for one batch member, if a bus is set."""
         if self._events is None:
             return
         # Deep copy the input for the same reason the agent loop does: a frozen
         # event blocks rebinding but not in-place mutation of a mutable input,
         # and a subscriber must not reach back into the value being dispatched.
+        # Best effort: an uncopyable input is passed by reference, because an
+        # audit-payload copy failure must never raise across the batch
+        # boundary or orphan sibling calls in the same gather.
         self._events.emit(
             ToolCallPreEvent(
-                step=index,
+                step=step,
                 tool_name=action.tool_name,
-                tool_input=copy.deepcopy(action.tool_input),
+                tool_input=defensive_copy(action.tool_input),
+                call_index=index,
             )
         )
 
-    def _emit_tool_post(self, action: Action, index: int, result: ToolCallResult) -> None:
+    def _emit_tool_post(
+        self,
+        action: Action,
+        index: int,
+        result: ToolCallResult,
+        step: Optional[int],
+    ) -> None:
         """Emit a ToolCallPostEvent for one batch member, if a bus is set."""
         if self._events is None:
             return
         self._events.emit(
             ToolCallPostEvent(
-                step=index,
+                step=step,
                 tool_name=action.tool_name,
-                tool_input=copy.deepcopy(action.tool_input),
+                tool_input=defensive_copy(action.tool_input),
                 succeeded=result.succeeded,
                 observation=result.observation,
+                call_index=index,
                 error=result.error,
                 retryable=result.error.retryable if result.error is not None else None,
             )
@@ -556,7 +610,11 @@ class ToolExecutor(AbstractToolExecutor):
         if not stripped.startswith("{"):
             return None
         try:
-            parsed = json.loads(stripped)
+            # strict=False tolerates literal control characters (raw newlines,
+            # tabs) inside string values. Local models routinely emit those
+            # when a delegation payload inlines source code or other
+            # multi-line text; everything else about the parse stays strict.
+            parsed = json.loads(stripped, strict=False)
         except json.JSONDecodeError:
             return None
         return parsed if isinstance(parsed, dict) else None
