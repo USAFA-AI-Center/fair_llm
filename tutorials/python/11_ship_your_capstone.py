@@ -94,11 +94,26 @@ MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "Qwen/Qwen2.5-7B-Instruct")
 
 # %%
 def show_agent_mind(agent: SimpleAgent, max_chars: int = 400) -> None:
-    """Print the agent's working memory: every message, in order."""
-    for msg in agent.memory.get_history():
+    """Print the agent's working memory: every message, in order.
+
+    The banner lines are here on purpose: they fence the dump off from
+    whatever prints next, so the agent's mind never bleeds into the
+    following output or notebook cell.
+    """
+    history = agent.memory.get_history()
+    print("=" * 72)
+    print(f"AGENT MIND - {len(history)} messages in working memory")
+    print("=" * 72)
+    for msg in history:
         text = msg.content if isinstance(msg.content, str) else str(msg.content)
+        clipped = text[:max_chars]
+        if len(text) > max_chars:
+            clipped += f" ... [+{len(text) - max_chars} more chars]"
         print(f"--- {msg.role} " + "-" * (60 - len(msg.role)))
-        print(text[:max_chars])
+        print(clipped)
+    print("=" * 72)
+    print("END AGENT MIND")
+    print("=" * 72)
 
 # %% [markdown]
 # ### Step 1: one source of truth for configuration

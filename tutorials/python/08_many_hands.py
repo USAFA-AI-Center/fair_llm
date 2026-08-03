@@ -77,7 +77,9 @@ from pydantic import BaseModel, Field
 
 # fairlib imports run simplest to most complex - the order you meet them.
 from fairlib import (
+    RoleDefinition,
     FormatInstruction,
+    Example,
     SideEffect,
     ToolOutput,
     TextResult,
@@ -105,11 +107,26 @@ MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "Qwen/Qwen2.5-7B-Instruct")
 
 # %%
 def show_agent_mind(agent: SimpleAgent, max_chars: int = 400) -> None:
-    """Print the agent's working memory: every message, in order."""
-    for msg in agent.memory.get_history():
+    """Print the agent's working memory: every message, in order.
+
+    The banner lines are here on purpose: they fence the dump off from
+    whatever prints next, so the agent's mind never bleeds into the
+    following output or notebook cell.
+    """
+    history = agent.memory.get_history()
+    print("=" * 72)
+    print(f"AGENT MIND - {len(history)} messages in working memory")
+    print("=" * 72)
+    for msg in history:
         text = msg.content if isinstance(msg.content, str) else str(msg.content)
+        clipped = text[:max_chars]
+        if len(text) > max_chars:
+            clipped += f" ... [+{len(text) - max_chars} more chars]"
         print(f"--- {msg.role} " + "-" * (60 - len(msg.role)))
-        print(text[:max_chars])
+        print(clipped)
+    print("=" * 72)
+    print("END AGENT MIND")
+    print("=" * 72)
 
 # %% [markdown]
 # ### Step 1: from one hand to many
@@ -170,12 +187,15 @@ llm = HuggingFaceAdapter(MODEL_NAME, max_new_tokens=512)
 # which is what makes the parallel schedule visible as real overlap.
 
 # %%
+# The scratch directory this run writes into, and the file the mutating
+# containment tool will append to.
 TRIAGE_DIR = os.path.join(TUTORIALS_DIR, "_scratch", "08_triage")
 QUARANTINE_LOG = os.path.join(TRIAGE_DIR, "quarantine.log")
 os.makedirs(TRIAGE_DIR, exist_ok=True)
 
-# Canned telemetry. bravo-7 is staged as an obvious compromise; alpha-2
-# is a healthy control the model can ask about on a re-run.
+# Canned telemetry standing in for a real backend. Each table maps a host
+# to what a telemetry query would return. bravo-7 is staged as an obvious
+# compromise; alpha-2 is a healthy control you can ask about on a re-run.
 _PROCESS_TABLE = {
     "bravo-7": (
         "47 processes. NOTABLE: /tmp/.cache/kworkerd running as root, "
@@ -200,10 +220,22 @@ _AUTH_TABLE = {
     "alpha-2": "Routine logins by two known administrators during duty hours.",
 }
 
-# Concurrency tracker so the run can report whether checks overlapped.
+# A tiny shared counter so the run can report whether the checks actually
+# overlapped in time. Each check bumps "now" on entry and drops it on
+# exit, and we remember the high-water mark in "max". If the reads truly
+# ran in parallel, "max" ends the run greater than 1.
 _in_flight = {"now": 0, "max": 0}
 
+# %% [markdown]
+# Now the read-only telemetry tool. Look closely at its `__init__`: it
+# takes a `name`, a `description`, and a `table`. The *behavior* (look the
+# host up in a table, after a short simulated delay) is written once, but
+# the identity is supplied per instance. That is the trick step 3 uses to
+# turn this single class into three differently-named tools - one class,
+# many tools. And `side_effect = READ_ONLY` is the scheduling contract:
+# these are the calls the executor is allowed to fan out in parallel.
 
+# %%
 class HostInput(BaseModel):
     """The host a telemetry check inspects."""
 
@@ -211,13 +243,21 @@ class HostInput(BaseModel):
 
 
 class TelemetryLookupTool(AbstractTool):
-    """A read-only telemetry query answered from a canned lookup table."""
+    """A read-only telemetry query answered from a canned lookup table.
+
+    One class, many tools: the name, description, and lookup table are
+    supplied per instance through __init__, so each instance we build is
+    a distinct registered tool with its own identity.
+    """
 
     input_schema = HostInput
     output_schema = TextResult
     side_effect = SideEffect.READ_ONLY  # safe to fan out in parallel
 
     def __init__(self, name: str, description: str, table: dict) -> None:
+        # These three lines are what make one class into many tools: the
+        # framework identifies a tool by self.name, so every instance we
+        # build with a different name is, to the agent, a different tool.
         self.name = name
         self.description = description
         self._table = table
@@ -226,7 +266,7 @@ class TelemetryLookupTool(AbstractTool):
         _in_flight["now"] += 1
         _in_flight["max"] = max(_in_flight["max"], _in_flight["now"])
         try:
-            await asyncio.sleep(0.2)
+            await asyncio.sleep(0.2)  # simulate query latency so overlap is visible
             host = tool_input.host.strip().lower()
             report = self._table.get(
                 host, f"No telemetry on record for host '{host}'."
@@ -235,7 +275,15 @@ class TelemetryLookupTool(AbstractTool):
         finally:
             _in_flight["now"] -= 1
 
+# %% [markdown]
+# And the mutating containment tool. Unlike the reads, this one changes
+# the world - it appends to the quarantine log - so it declares
+# `side_effect = MUTATING`, which tells the executor to run it alone, as a
+# barrier, never overlapping anything. Its input schema requires a
+# `reason`, because a containment action with no recorded justification is
+# an audit finding waiting to happen.
 
+# %%
 class QuarantineInput(BaseModel):
     """The host to isolate, and the evidence justifying it."""
 
@@ -293,9 +341,21 @@ class QuarantineHostTool(AbstractTool):
 # multi-action planner, and a plain `SimpleAgent`. Nothing about the
 # agent itself changes - the planner produces batches, the executor
 # schedules them, and the agent loop stays the loop you already know.
+#
+# One thing to expect in the next cell, so it does not confuse you: we
+# call `TelemetryLookupTool(...)` **three times**. That is not a mistake
+# and it is not three copies of the code - it is the payoff of the "one
+# class, many tools" design from step 2. We wrote the lookup behavior once
+# and now stamp out three configured instances - `check_process_list`,
+# `check_open_ports`, `check_auth_log` - each with its own name,
+# description, and table. To the agent they are three distinct tools; to
+# you they are one class you maintain in one place. Write a tool family
+# once, register it as many named tools as your capstone needs.
 
 # %%
 registry = ToolRegistry()
+# Three instances of ONE class - each is a separate named tool the agent
+# can call, all sharing the single TelemetryLookupTool implementation.
 registry.register_tool(
     TelemetryLookupTool(
         "check_process_list",
@@ -342,6 +402,12 @@ bus.subscribe(ToolCallPostEvent, on_done)
 
 executor = ToolExecutor(registry, events=bus)
 planner = MultiActionReActPlanner(llm, registry)
+planner.prompt_builder.role_definition = RoleDefinition(
+    "You are a host-defense triage agent. Inspect a host with the "
+    "read-only telemetry tools, weigh the evidence, and quarantine the "
+    "host only if the evidence shows a compromise. Run independent checks "
+    "together in one turn, and issue final_answer alone once you decide."
+)
 # How final reports should read lives in a FormatInstruction (tutorial
 # 04's split), so the Output Format section has real content beyond the
 # mandatory JSON rules.
@@ -350,6 +416,25 @@ planner.prompt_builder.format_instructions.append(
         "The final_answer action's tool_input is a short plain-language "
         "triage report: what the evidence showed and what action, if any, "
         "was taken."
+    )
+)
+# A worked multi-action turn keeps a small local model's JSON format exact
+# (the lesson from tutorials 03/04, now for the batch format). It shows
+# two things the model gets wrong without it: independent checks batched
+# in one turn's actions array, and final_answer issued ALONE in its own
+# later turn, never in the same actions array as tool calls. The example
+# uses the healthy control host so it never leaks the bravo-7 conclusion.
+planner.prompt_builder.examples.append(
+    Example(
+        'Turn 1: {"thought": "The three checks are independent, so I run '
+        'them together in one batch.", "actions": ['
+        '{"tool_name": "check_process_list", "tool_input": {"host": "alpha-2"}}, '
+        '{"tool_name": "check_open_ports", "tool_input": {"host": "alpha-2"}}, '
+        '{"tool_name": "check_auth_log", "tool_input": {"host": "alpha-2"}}]}\n'
+        "Turn 2, after the three observations arrive: "
+        '{"thought": "The evidence is clean, so no containment is needed; '
+        'I report and stop.", "actions": [{"tool_name": "final_answer", '
+        '"tool_input": "alpha-2 shows no signs of compromise; no action taken."}]}'
     )
 )
 agent = SimpleAgent(llm, planner, executor, WorkingMemory(), events=bus)

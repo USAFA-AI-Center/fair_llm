@@ -93,17 +93,38 @@ llm = HuggingFaceAdapter(MODEL_NAME, max_new_tokens=512)
 
 # %%
 def show_agent_mind(agent: SimpleAgent, max_chars: int = 400) -> None:
-    """Print the agent's working memory: every message, in order."""
-    for msg in agent.memory.get_history():
+    """Print the agent's working memory: every message, in order.
+
+    The banner lines are here on purpose: they fence the dump off from
+    whatever prints next, so the agent's mind never bleeds into the
+    following output or notebook cell.
+    """
+    history = agent.memory.get_history()
+    print("=" * 72)
+    print(f"AGENT MIND - {len(history)} messages in working memory")
+    print("=" * 72)
+    for msg in history:
         text = msg.content if isinstance(msg.content, str) else str(msg.content)
+        clipped = text[:max_chars]
+        if len(text) > max_chars:
+            clipped += f" ... [+{len(text) - max_chars} more chars]"
         print(f"--- {msg.role} " + "-" * (60 - len(msg.role)))
-        print(text[:max_chars])
+        print(clipped)
+    print("=" * 72)
+    print("END AGENT MIND")
+    print("=" * 72)
 
 # %% [markdown]
 # ### Step 1: the anatomy of an agent
 #
 # An agent is five components, each swappable, each with one
-# responsibility:
+# responsibility. "Swappable" is meant literally: every one of these is
+# an interface (an abstract base class in `fairlib.core.interfaces`), and
+# fairlib ships a default implementation of each. If a default does not
+# fit your capstone - a planner with a different format, a memory that
+# persists to disk, a tool catalog of your own - you implement that one
+# interface and plug it in; nothing else has to change. You will see this
+# theme in every tutorial. Here are the five:
 #
 # - The **brain** is the model - the `HuggingFaceAdapter` from tutorial
 #   01 - which produces text.
@@ -116,11 +137,24 @@ def show_agent_mind(agent: SimpleAgent, max_chars: int = 400) -> None:
 # - The **memory** is `WorkingMemory`, which carries the conversation
 #   and the observations.
 #
-# The planner deserves a sentence. It wraps the model with the ReAct
-# format rules and a tool catalog generated from each tool's typed
-# schema - the same schema-to-prompt bridge you built by hand in
-# tutorial 02, except the framework does it for every registered tool.
-# It then parses the model's reply into a typed decision: either a tool
+# The planner deserves a paragraph, because it is the bridge straight
+# back to tutorial 02. Every planner owns a `PromptBuilder` - the very
+# class you used in tutorial 02 - as a member you reach through the
+# planner instance: `planner.prompt_builder`. You have two ways to set
+# its contents:
+#
+# - **Provide your own** builder when you construct the planner:
+#   `SimpleReActPlanner(llm, tools, prompt_builder=my_builder)`.
+# - **Use the default** the planner makes for you, and reach in to
+#   customize it - which is what we do below:
+#   `planner.prompt_builder.role_definition = ...`.
+#
+# Either way, the role, format rules, and examples are the same typed
+# parts from tutorial 02. On top of them the planner adds two things you
+# do not write: the parser-coupled ReAct format rules, and a tool catalog
+# generated from each tool's typed schema (the schema-to-prompt bridge
+# you built by hand in tutorial 02, now automatic for every registered
+# tool). It then parses the model's reply into a typed decision: a tool
 # call or a final answer.
 #
 # The next cell builds each component as its own named object, then
@@ -132,7 +166,11 @@ def show_agent_mind(agent: SimpleAgent, max_chars: int = 400) -> None:
 tools = ToolRegistry()
 tools.register_tool(SafeCalculatorTool())
 
-# The mind: wraps the model with ReAct rules plus the tool catalog.
+# The mind: wraps the model with ReAct rules plus the tool catalog. We
+# pass no prompt_builder, so the planner creates a default one; we then
+# reach through the planner instance - planner.prompt_builder - to set
+# the same typed parts (RoleDefinition, FormatInstruction, Example) you
+# met in tutorial 02.
 planner = SimpleReActPlanner(llm, tools)
 planner.prompt_builder.role_definition = RoleDefinition(
     "You are a precise operations assistant. Use your tools for any "
@@ -177,12 +215,30 @@ agent = SimpleAgent(
 )
 
 # %% [markdown]
-# The planner's system prompt is **assembled, not hand-written** - role
-# from you, format rules from the planner, tool catalog from the
-# schemas. Here is what the model will actually see (trimmed):
+# ### Read the assembled prompt: yours versus the framework's
+#
+# This is the payoff of tutorial 02's closing note. The planner's system
+# prompt is **assembled, not hand-written**, and you should read the
+# printout below as two layers stacked together:
+#
+# - **What you defined** (from your `prompt_builder`): the role text you
+#   wrote, your format instruction, and the worked `Example` - the same
+#   typed parts from tutorial 02, rendered into labeled sections.
+# - **What fairlib injected** (from the planner): the ReAct format rules
+#   that tell the model exactly how to emit a `tool_name`/`tool_input`
+#   action, and the **tool catalog**, a description of `safe_calculator`
+#   generated automatically from its typed schema. You never wrote that
+#   section; the planner did, from the tool you registered.
+#
+# Scan the whole thing and label each section in your head as *yours* or
+# *the framework's*. That split - your content wrapped in the planner's
+# scaffolding - is the entire idea of a planner, and it is why you never
+# hand-write an agent's prompt.
 
 # %%
-print(planner.render_system_prompt()[:1500], "...")
+# The full assembled prompt. Find your role/example (yours) and the ReAct
+# format block plus the tool catalog (injected by the planner).
+print(planner.render_system_prompt())
 
 # %% [markdown]
 # ### Step 2: the redemption run
@@ -228,6 +284,16 @@ async def follow_up() -> None:
     print("PYTHON SAYS:", round(a * b / 7, 2))
 
 asyncio.run(follow_up())
+
+# %% [markdown]
+# Open the mind once more and you can see continuity as data: the memory
+# now holds *both* exchanges in order - the original multiplication and
+# then the follow-up, whose "that result" only resolved because the
+# earlier turns were still there for the model to read. This is the
+# hand-rolled history replay of tutorial 01, now kept for you.
+
+# %%
+show_agent_mind(agent)
 
 # %% [markdown]
 # ### Step 5: the guardrails you already have

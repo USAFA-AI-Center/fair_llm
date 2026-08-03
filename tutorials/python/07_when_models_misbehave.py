@@ -70,6 +70,8 @@ except NameError:
 sys.path.insert(0, os.path.dirname(TUTORIALS_DIR))
 
 # %%
+from pydantic import BaseModel
+
 # fairlib imports run simplest to most complex - the order you meet them.
 from fairlib import (
     Message,
@@ -83,6 +85,12 @@ from fairlib import (
     BreakerState,
     CircuitBreakerRegistry,
     LoopGuardTrippedEvent,
+    MaxStepsExceeded,
+    SideEffect,
+    ToolOutput,
+    TextResult,
+    AbstractTool,
+    ToolInvocationError,
     SafeCalculatorTool,
     ToolRegistry,
     ToolExecutor,
@@ -103,11 +111,26 @@ MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "Qwen/Qwen2.5-7B-Instruct")
 
 # %%
 def show_agent_mind(agent: SimpleAgent, max_chars: int = 400) -> None:
-    """Print the agent's working memory: every message, in order."""
-    for msg in agent.memory.get_history():
+    """Print the agent's working memory: every message, in order.
+
+    The banner lines are here on purpose: they fence the dump off from
+    whatever prints next, so the agent's mind never bleeds into the
+    following output or notebook cell.
+    """
+    history = agent.memory.get_history()
+    print("=" * 72)
+    print(f"AGENT MIND - {len(history)} messages in working memory")
+    print("=" * 72)
+    for msg in history:
         text = msg.content if isinstance(msg.content, str) else str(msg.content)
+        clipped = text[:max_chars]
+        if len(text) > max_chars:
+            clipped += f" ... [+{len(text) - max_chars} more chars]"
         print(f"--- {msg.role} " + "-" * (60 - len(msg.role)))
-        print(text[:max_chars])
+        print(clipped)
+    print("=" * 72)
+    print("END AGENT MIND")
+    print("=" * 72)
 
 # %% [markdown]
 # ### Step 1: assemble the agent for hardening
@@ -236,10 +259,19 @@ show_agent_mind(agent)
 #
 # To see it, we harden the conditions on purpose: a validator that
 # rejects everything with feedback too vague to act on. Cornered like
-# this, the model tends to restate the same answer, exactly the spin
-# the detector exists to catch. The model is stochastic; if it happens
-# to vary its wording, the detector stays correctly silent, so run the
-# cell again.
+# this, the model stops giving new answers and starts rehashing the same
+# explanation over and over - exactly the spin the detector exists to
+# catch.
+#
+# Two settings make the demonstration reliable on a small local model.
+# First, we allow several retries (`max_retries=3`), because this model's
+# very first rewrite jumps from a terse "42" to a verbose explanation -
+# it is the *later* rewrites that rehash each other. Second, we pass
+# `similarity_threshold=0.8` rather than the 0.95 default: cornered, this
+# model repeats itself at roughly 80 percent similarity (it reshuffles a
+# few words each time) rather than character-for-character, and 0.8
+# reliably catches that rehash while still being a high bar. Both are
+# knobs you would tune to your own model in a real deployment.
 
 # %%
 def notice_spin(event: ResponseRepeatEvent) -> None:
@@ -261,7 +293,12 @@ async def spin_mission() -> None:
     question = "What is 19 + 23?"
     print(f"You: {question}")
     try:
-        await agent.arun(question, validator=impossible_standard, max_retries=1)
+        await agent.arun(
+            question,
+            validator=impossible_standard,
+            max_retries=3,
+            similarity_threshold=0.8,
+        )
     except ValidatorRejectedError as exc:
         print(
             f"Exhausted as expected after {exc.attempt_count} attempts - "
@@ -292,19 +329,37 @@ agent.events.unsubscribe(spin_handle)
 # adapters do.
 
 # %%
+# These two classes are STAND-INS for real errors. When you call a hosted
+# provider (OpenAI, Anthropic, an Ollama server), its SDK raises its own
+# exception types on failure - a throttling error, an oversized-prompt
+# error, and so on. We do not want to trigger a real outage just to see
+# those, so we define two fake ones that carry the same tell-tale fields
+# a real SDK error would (an HTTP status_code, and for throttling a
+# retry_after hint). They are ordinary Exception subclasses; the only
+# thing that matters is the data attached to them.
 class RelayRateLimitError(Exception):
-    """Mimics a provider SDK throttling error (HTTP 429)."""
+    """Stand-in for a provider SDK throttling error (HTTP 429: too many
+    requests). Real 429s usually tell you how long to wait, so this one
+    carries a retry_after."""
 
     status_code = 429
     retry_after = 2.0
 
 
 class RelayContextError(Exception):
-    """Mimics a provider rejecting an oversized prompt (HTTP 400)."""
+    """Stand-in for a provider rejecting an oversized prompt (HTTP 400):
+    the conversation grew past the model's context window."""
 
     status_code = 400
 
 
+# DegradedResponse.classify is what the real adapters call: hand it a raw
+# provider exception and it reads those fields and returns a typed
+# DegradedResponse whose policy fields (kind, retryable, should_compress,
+# retry_after) tell your code what to do - without your code ever parsing
+# an error message. Watch each raw error map to a different recovery
+# policy: the 429 becomes retryable with a wait, the 400 becomes a
+# compress-then-retry.
 synthetic_failures = [
     RelayRateLimitError("slow down"),
     RelayContextError("maximum context length is 8192 tokens"),
@@ -330,30 +385,52 @@ print(
 # The timeout story. Every adapter accepts `timeout=` (seconds) at
 # construction, as in `HuggingFaceAdapter(MODEL_NAME, timeout=30.0)`.
 # When a call blows the deadline, the adapter stops waiting and raises
-# `DegradedResponse` with `kind=TIMEOUT` and `retryable=True`, the
-# third row above. A hung provider costs you the deadline, never the
-# evening.
+# `DegradedResponse` with `kind=TIMEOUT` and `retryable=True`, the third
+# row above. A hung provider costs you the deadline, never the evening.
 #
-# We will not stage a live hang here, since deliberately stalling the
-# GPU to prove a point is a poor trade; the type is the lesson. What
-# matters is the shape of the calling code: wrap provider calls in
-# `except DegradedResponse` and branch on the policy fields. On a
-# healthy call the guard costs nothing, which is what you should see
-# now.
+# We will not stall the GPU for real - that is a poor trade - so the next
+# cell shows the calling shape two ways with the SAME recovery function.
+# First it wraps a genuine, healthy call in `except DegradedResponse`: the
+# call succeeds, so the guard costs nothing and the except body never
+# runs. Then it hands that same recovery logic a `DegradedResponse` we
+# raise on purpose, so you can watch the except branch actually fire and
+# choose a recovery. That second block is the one that answers "does this
+# except ever catch anything?" - yes, and here it is doing it.
 
 # %%
+def recover_from(exc: DegradedResponse) -> None:
+    """Decide what to do about a degraded call, branching only on the
+    typed policy fields - never on the error text."""
+    if exc.should_compress:
+        print(f"  recovery: degraded ({exc.kind.value}) -> compress the context, then retry")
+    elif exc.retryable:
+        wait = exc.retry_after or "a moment"
+        print(f"  recovery: degraded ({exc.kind.value}) -> wait {wait} and retry")
+    else:
+        print(f"  recovery: degraded ({exc.kind.value}) -> not recoverable, escalate")
+
+
+# 1. Healthy path: a real call that succeeds. The guard costs nothing and
+# the except body does not run.
+print("Healthy call (except body should NOT run):")
 try:
     reply = llm.invoke([Message(role="user", content="Radio check. Answer in five words or fewer.")])
-    print("Reply:", reply.content)
+    print("  reply:", reply.content)
 except DegradedResponse as exc:
-    # The recovery branch, driven entirely by typed fields. On a
-    # timeout this path would report kind=timeout, retryable=True.
-    if exc.should_compress:
-        print(f"degraded ({exc.kind.value}): compress the context, then retry")
-    elif exc.retryable:
-        print(f"degraded ({exc.kind.value}): wait {exc.retry_after or 'a moment'} and retry")
-    else:
-        print(f"degraded ({exc.kind.value}): not recoverable, escalate")
+    recover_from(exc)
+
+# 2. Degraded path, made real: we raise the exact object a timed-out
+# adapter would raise and let the same handler catch it, so the recovery
+# branch genuinely executes this time.
+print("\nSimulated timeout (except body SHOULD run):")
+try:
+    raise DegradedResponse.for_kind(
+        DegradedResponse.Kind.TIMEOUT,
+        "no reply within the deadline",
+        provider="field-relay",
+    )
+except DegradedResponse as exc:
+    recover_from(exc)
 
 # %% [markdown]
 # ### Step 5: the circuit breaker
@@ -433,25 +510,53 @@ asyncio.run(breaker_drill())
 # %% [markdown]
 # ### Step 6: loop guards - the agent watching itself
 #
-# The last defense lives inside the agent loop. Two counters run on
-# every `SimpleAgent`, configured at construction in step 1:
+# The last defense lives inside the agent loop. Two counters run on every
+# `SimpleAgent`, set at construction (step 1 configured them on the main
+# agent):
 #
 # - `repeat_signature_threshold` counts how many consecutive steps the
 #   planner emitted the same (tool_name, tool_input) pair.
-# - `consecutive_error_threshold` counts how many consecutive times
-#   tool dispatch failed.
+# - `consecutive_error_threshold` counts how many consecutive times tool
+#   dispatch failed.
 #
 # Crossing either fires a `LoopGuardTrippedEvent`. Detection only, like
 # every signal in this tutorial: the loop is not aborted, `max_steps`
-# remains the hard backstop, but your subscriber hears the early
-# warning before the ceiling hits.
+# remains the hard backstop, but your subscriber hears the early warning
+# before the ceiling hits.
 #
-# We subscribe and run a normal two-tool task. On a good run the guard
-# stays silent, and that silence is fine; it is the sound of an agent
-# making progress. You wire the alarm anyway, because the run that
-# needs it will not announce itself in advance.
+# To watch a guard actually trip, we stage a stuck agent on purpose. Its
+# one tool, `sensor_read`, always fails, and its role tells it to keep
+# retrying the same call rather than give up or invent a value - so it
+# loops on a failing action, exactly the situation the guards exist to
+# catch. We set both thresholds to 2, so the alarm fires after only two
+# repeats, and you should see both guards trip (the repeated identical
+# call and the repeated failure), followed by `max_steps` as the hard
+# backstop that finally ends the run. On a healthy agent - every other
+# run in this series - these same guards stay silent, which is the sound
+# of progress; you wire the alarm anyway, because the run that needs it
+# will not announce itself in advance.
 
 # %%
+class StuckSensorInput(BaseModel):
+    """The telemetry channel to read."""
+
+    channel: str
+
+
+class BrokenSensorTool(AbstractTool):
+    """A tool that always fails - a stand-in for a dead backend, so we can
+    watch the loop guards react to an agent stuck retrying it."""
+
+    name = "sensor_read"
+    description = "Read a telemetry sensor channel and return its value."
+    input_schema = StuckSensorInput
+    output_schema = TextResult
+    side_effect = SideEffect.READ_ONLY
+
+    async def acall(self, tool_input: StuckSensorInput) -> ToolOutput:
+        raise ToolInvocationError("sensor bus offline", tool_name=self.name)
+
+
 def notice_loop_guard(event: LoopGuardTrippedEvent) -> None:
     print(
         f"  [guard] {event.guard_type.value} tripped at step {event.step} "
@@ -459,18 +564,66 @@ def notice_loop_guard(event: LoopGuardTrippedEvent) -> None:
     )
 
 
-agent.events.subscribe(LoopGuardTrippedEvent, notice_loop_guard)
+stuck_tools = ToolRegistry()
+stuck_tools.register_tool(BrokenSensorTool())
+stuck_planner = SimpleReActPlanner(llm, stuck_tools)
+stuck_planner.prompt_builder.role_definition = RoleDefinition(
+    "You are a telemetry assistant. To read a value you MUST call the "
+    "sensor_read tool. If the call fails, immediately try the exact same "
+    "sensor_read call again - never invent a value and never answer from "
+    "your own knowledge, because only the tool can give the reading."
+)
+stuck_planner.prompt_builder.format_instructions.append(
+    FormatInstruction("Report the sensor value once you have it.")
+)
+stuck_planner.prompt_builder.examples.append(
+    Example(
+        "User: Read channel A.\n"
+        "Thought: Only the sensor tool can read it.\n"
+        "Action:\n"
+        "tool_name: sensor_read\n"
+        'tool_input: {"channel": "A"}'
+    )
+)
+
+# Thresholds of 2 so the guard fires after two repeats, before max_steps.
+stuck_agent = SimpleAgent(
+    llm=llm,
+    planner=stuck_planner,
+    tool_executor=ToolExecutor(stuck_tools),
+    memory=WorkingMemory(),
+    max_steps=6,
+    repeat_signature_threshold=2,
+    consecutive_error_threshold=2,
+)
+stuck_agent.events.subscribe(LoopGuardTrippedEvent, notice_loop_guard)
 
 
-async def guarded_mission() -> None:
-    question = "Use the calculator to compute 19 * 21 and 23 * 27, then report both results."
+async def stuck_mission() -> None:
+    question = "Read telemetry channel THRUST-1 and report its value."
     print(f"You: {question}")
-    answer = await agent.arun(question)
-    print(f"Agent: {answer}")
-    print("(no [guard] line above means neither guard tripped - a healthy run)")
+    try:
+        answer = await stuck_agent.arun(question)
+        # If the model gives up and answers anyway, the guards still
+        # warned above; the run simply ended before max_steps.
+        print(f"Agent: {answer}")
+    except MaxStepsExceeded:
+        print(
+            "\nThe guards warned early (the [guard] lines above), and "
+            "max_steps was the hard backstop that finally ended the stuck "
+            "run - detection plus a ceiling, working together."
+        )
 
 
-asyncio.run(guarded_mission())
+asyncio.run(stuck_mission())
+
+# %% [markdown]
+# Open the stuck agent's mind to see what "stuck" looks like as data: the
+# same `sensor_read` call and the same failure observation, over and over.
+# That visible repetition is exactly the signature the loop guards counted.
+
+# %%
+show_agent_mind(stuck_agent)
 
 # %% [markdown]
 # ### Debrief: what this means for your capstone

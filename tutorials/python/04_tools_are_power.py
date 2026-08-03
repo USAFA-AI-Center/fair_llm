@@ -101,11 +101,26 @@ MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "Qwen/Qwen2.5-7B-Instruct")
 
 # %%
 def show_agent_mind(agent: SimpleAgent, max_chars: int = 400) -> None:
-    """Print the agent's working memory: every message, in order."""
-    for msg in agent.memory.get_history():
+    """Print the agent's working memory: every message, in order.
+
+    The banner lines are here on purpose: they fence the dump off from
+    whatever prints next, so the agent's mind never bleeds into the
+    following output or notebook cell.
+    """
+    history = agent.memory.get_history()
+    print("=" * 72)
+    print(f"AGENT MIND - {len(history)} messages in working memory")
+    print("=" * 72)
+    for msg in history:
         text = msg.content if isinstance(msg.content, str) else str(msg.content)
+        clipped = text[:max_chars]
+        if len(text) > max_chars:
+            clipped += f" ... [+{len(text) - max_chars} more chars]"
         print(f"--- {msg.role} " + "-" * (60 - len(msg.role)))
-        print(text[:max_chars])
+        print(clipped)
+    print("=" * 72)
+    print("END AGENT MIND")
+    print("=" * 72)
 
 # %% [markdown]
 # ### Step 1: load the model
@@ -306,6 +321,27 @@ async def ask_wind_question() -> None:
 asyncio.run(ask_wind_question())
 
 # %% [markdown]
+# The one-line answer above is only the surface. Open the agent's mind
+# and read the loop that produced it - this is the first of several mind
+# dumps in this tutorial, and there are four specific things worth
+# finding in this one:
+#
+# 1. A **Thought** where the model decides the question needs the tool
+#    rather than a guess - the reliability win from tutorial 03, now on
+#    your own tool.
+# 2. The **Action**, whose `tool_input` is a JSON object using your
+#    schema's exact field names (`runway_heading_deg`, `wind_dir_deg`,
+#    `wind_speed_kt`). The model learned those names from the generated
+#    catalog, not from you writing them into the prompt.
+# 3. The **Observation** - the deterministic string your `acall` returned.
+#    Every number in the final answer traces back to it, not to the model.
+# 4. The **final answer**, phrased in the plain radio style your
+#    `FormatInstruction` demanded.
+
+# %%
+show_agent_mind(agent)
+
+# %% [markdown]
 # ### Step 5: typed lookups for your own code
 #
 # The model dispatches tools by name, but your application code around
@@ -408,10 +444,14 @@ clerk_planner.prompt_builder.role_definition = RoleDefinition(
     "You are an airfield records clerk. Answer questions strictly from "
     "the airfield record files, never from memory. Work the records: "
     "list the files to see what exists, grep to find which files mention "
-    "a phrase, and read a file for its full contents. Always grep with "
-    "ignore_case true, because the records are inconsistent about "
-    "capitalization. Never claim the records do not mention something "
-    "unless a case-insensitive grep for it returned zero matches."
+    "a phrase, and read a file for its full contents.\n"
+    "CRITICAL SEARCH RULE: every single grep call MUST include "
+    "ignore_case: true. The records mix capitalization (for example the "
+    "files write 'Fuel pit 2' with a capital F), so a case-sensitive "
+    "grep will miss real matches and make you wrongly report that "
+    "nothing exists. Never omit ignore_case, and never claim the records "
+    "do not mention something unless a grep with ignore_case: true "
+    "returned zero matches."
 )
 clerk_planner.prompt_builder.format_instructions.append(
     FormatInstruction(
@@ -434,7 +474,8 @@ clerk_planner.prompt_builder.examples.append(
         "tool_name: list_dir\n"
         'tool_input: {"path": ""}\n'
         "(the observation lists the record files)\n"
-        "Thought: Search all file contents for the phrase, ignoring case.\n"
+        "Thought: Search all file contents for the phrase, with "
+        "ignore_case true so different capitalization still matches.\n"
         "Action:\n"
         "tool_name: grep\n"
         'tool_input: {"pattern": "bird activity", "ignore_case": true}\n'
@@ -522,9 +563,13 @@ async def ask_fuel_pit_question() -> None:
 
 asyncio.run(ask_fuel_pit_question())
 
-# The history now holds both taskings. Scroll past the first one and
-# check which route the clerk took this time - and that every claim in
-# its briefing traces to an observation.
+# The clerk's answer printed above. Below is its full mind for this
+# tasking - the AGENT MIND banner marks where the answer ends and the
+# memory dump begins, so the two never run together. The history now
+# holds both taskings; scroll past the first one and check which route
+# the clerk took this time, and that every claim in its briefing traces
+# to an observation.
+print("\n(the agent's full working memory follows)\n")
 show_agent_mind(records_clerk)
 
 # %% [markdown]
@@ -579,15 +624,24 @@ asyncio.run(show_typed_rejection())
 #   `get_by_name`, and `ToolNotFoundError` give your application code
 #   the same contract discipline the agent has.
 #
-# **Capstone connection.** The agent-based SAST capstone uses the
-# shipped file-tool library and its least-privilege groups almost
-# verbatim: a scanner agent rooted at the repo under audit, read-only.
-# Neural Shields is custom-tool territory, with telemetry readers as
-# `READ_ONLY` tools and containment actions as `MUTATING` ones, so the
-# dispatcher treats them with the caution they deserve. The ICS and
-# offensive-security capstones point typed tools at real targets, where
-# the input-schema contract is the difference between a controlled
-# action and an unvalidated string hitting live equipment.
+# **Capstone connection.** Whatever your project touches, it reaches it
+# through tools, and the patterns here carry over directly:
+#
+# - A project that audits or searches a body of files - a codebase, a
+#   log store, a document set - gets there with the shipped file-tool
+#   library rooted at the target and left read-only: an agent that can
+#   look but not change.
+# - A project that reads sensors and can also act on them models the
+#   readers as `READ_ONLY` tools and the actions as `MUTATING` ones, so
+#   the framework runs the safe reads in parallel and treats the actions
+#   with the caution they deserve.
+# - A project that points a tool at real equipment or a live service
+#   leans on the input-schema contract as the line between a validated,
+#   controlled action and an unvalidated string reaching something that
+#   matters.
+#
+# The through-line for every one of them: each capability your agent has
+# is a typed tool you granted on purpose, and each one is attack surface.
 #
 # **Next:** tutorial `05_memory_that_survives` covers what happens when
 # the conversation outgrows the context window, and how an agent knows

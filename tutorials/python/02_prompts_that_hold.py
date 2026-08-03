@@ -84,10 +84,10 @@ llm = HuggingFaceAdapter(MODEL_NAME, max_new_tokens=384)
 
 # %%
 RADIO_REPORT = (
-    "uh center, this is REEF 41, flight of one F-16, we're uh, three "
-    "point five hours of fuel remaining, four souls on board - correction, "
-    "one soul on board, single seat - negative emergency at this time, "
-    "requesting flight following to Bravo sector."
+    "uh center, this is REEF 41, single F-16, we're showing twenty-five "
+    "hundred pounds of fuel, call it three and a half hours remaining, "
+    "three souls on board - correction, two souls on board - negative "
+    "emergency at this time, requesting flight following to Bravo sector."
 )
 print(RADIO_REPORT)
 
@@ -127,6 +127,14 @@ print(casual.content)
 # tutorial 11 you will save and reload them as files. This same builder
 # is what fairlib's agents use internally, so everything you learn here
 # transfers directly.
+#
+# Read the printout below carefully: every line of it is something *you*
+# defined - your role, your rule, your example, and nothing else. That
+# matters because in tutorial 03 you will hand this same builder to an
+# agent's planner, print the full prompt again, and see fairlib wrap your
+# text with extra sections it injects (the tool catalog, the ReAct
+# format). Knowing what is yours here makes it obvious what the framework
+# adds there.
 
 # %%
 builder = PromptBuilder()
@@ -144,10 +152,12 @@ builder.format_instructions.append(
 )
 builder.examples.append(
     Example(
-        'Report: "center, HAWK 22, two F-15s, five hours fuel, two souls '
-        'each, no emergency"\n'
+        'Report: "center, HAWK 22, single F-15, eight thousand pounds of '
+        'fuel, about five hours remaining, two souls on board, no '
+        'emergency"\n'
         'Record: {"callsign": "HAWK 22", "aircraft_type": "F-15", '
-        '"souls_on_board": 4, "fuel_hours": 5.0, "emergency": false}'
+        '"souls_on_board": 2, "fuel_pounds": 8000.0, '
+        '"crew_estimated_fuel_hours": 5.0, "emergency": false}'
     )
 )
 
@@ -171,8 +181,11 @@ class FlightRecord(BaseModel):
     callsign: str = Field(description="The flight's callsign, e.g. REEF 41")
     aircraft_type: str = Field(description="Airframe, e.g. F-16")
     souls_on_board: int = Field(description="Total persons aboard the flight")
-    fuel_hours: float = Field(description="Hours of fuel remaining")
-    emergency: bool = Field(description="True only if an emergency is declared")
+    fuel_pounds: float = Field(description="Pounds of fuel remaining, as reported")
+    crew_estimated_fuel_hours: float = Field(
+        description="Hours of fuel remaining, as ESTIMATED by the crew"
+    )
+    emergency: bool = Field(description="True only if the crew declared an emergency")
 
 
 print(json.dumps(FlightRecord.model_json_schema(), indent=2))
@@ -240,19 +253,57 @@ if record is None:
     raise ValueError("no valid record after 3 attempts - rerun the cell")
 
 # %% [markdown]
-# ### Step 6: the reward - typed fields, real code
+# ### Step 6: the reward - typed fields catch a life-safety error
 #
 # `record` is not text anymore. It is a validated Python object whose
-# fields your program can trust: no parsing, no guessing, and arithmetic
-# on the values just works.
+# fields your program can trust - and that is what lets your code do
+# something the crew could not do in their heads under stress: check
+# their math.
+#
+# The crew *estimated* three and a half hours of fuel. But endurance is
+# not a guess; it is fuel quantity divided by burn rate. An F-16 at
+# cruise burns on the order of 2,000 pounds per hour, and the crew
+# reported 2,500 pounds remaining. Run the numbers on the typed fields
+# and the real endurance is about **1.25 hours** - a fraction of what
+# they think they have. That is below the reserve needed to divert
+# safely, so this flight has a fuel emergency the crew has *not*
+# declared.
+#
+# This is the whole point of the tutorial in one cell: the model turned
+# messy radio prose into trustworthy fields, and then ordinary Python -
+# not the model - did the safety-critical arithmetic and caught the
+# discrepancy. You would never trust a hallucination-prone model to do
+# this math (tutorial 01); you trust your own code, running on fields the
+# model was forced to extract cleanly.
 
 # %%
+# Known airframe performance - this lives in YOUR code, not the model.
+BURN_RATE_LB_PER_HOUR = 2000.0
+# Minimum endurance to reach a divert field with legal reserves.
+RESERVE_HOURS = 1.5
+
 print(record)
-print(
-    "souls * fuel_hours =",
-    record.souls_on_board * record.fuel_hours,
-    " <- real typed fields, real code",
-)
+print()
+
+# The math the crew did in their heads - now done on trustworthy fields.
+actual_endurance_hours = record.fuel_pounds / BURN_RATE_LB_PER_HOUR
+print(f"Crew estimated:   {record.crew_estimated_fuel_hours:.2f} hours")
+print(f"Actual endurance: {actual_endurance_hours:.2f} hours "
+      f"({record.fuel_pounds:.0f} lb / {BURN_RATE_LB_PER_HOUR:.0f} lb/hr)")
+print(f"Discrepancy:      {record.crew_estimated_fuel_hours - actual_endurance_hours:.2f} "
+      "hours the crew THINKS it has but does not")
+print()
+
+# Your code, not the model, makes the safety call.
+emergency_by_the_numbers = actual_endurance_hours < RESERVE_HOURS
+if emergency_by_the_numbers and not record.emergency:
+    print("VERDICT: FUEL EMERGENCY - actual endurance is below the "
+          f"{RESERVE_HOURS:.2f} hour reserve, but the crew declared none.")
+    print("A human missed this. Your code did not.")
+elif record.emergency:
+    print("VERDICT: crew already declared an emergency.")
+else:
+    print("VERDICT: endurance is within reserve; no emergency.")
 
 # %% [markdown]
 # ### Debrief: what this means for your capstone
@@ -262,8 +313,11 @@ print(
 # - **Structured output is a contract:** the schema is shown to the
 #   model, a validator enforces it, and error-driven retry closes the
 #   loop.
-# - Note what the model did with "four souls - correction, one soul":
-#   the composed rules told it how to handle corrections.
+# - **The model extracts; your code decides.** Step 6's fuel-emergency
+#   catch came from ordinary Python doing safety-critical math on typed
+#   fields - never from trusting the model to reason about numbers.
+# - Note what the model did with "three souls - correction, two souls":
+#   the composed rules told it how to handle a mid-report correction.
 #
 # Keep the shape of that loop in mind - schema in the prompt, validation
 # on the reply, evidence-driven retry on failure - because it is exactly

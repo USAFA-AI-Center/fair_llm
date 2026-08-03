@@ -104,11 +104,26 @@ MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "Qwen/Qwen2.5-7B-Instruct")
 
 # %%
 def show_agent_mind(agent: SimpleAgent, max_chars: int = 400) -> None:
-    """Print the agent's working memory: every message, in order."""
-    for msg in agent.memory.get_history():
+    """Print the agent's working memory: every message, in order.
+
+    The banner lines are here on purpose: they fence the dump off from
+    whatever prints next, so the agent's mind never bleeds into the
+    following output or notebook cell.
+    """
+    history = agent.memory.get_history()
+    print("=" * 72)
+    print(f"AGENT MIND - {len(history)} messages in working memory")
+    print("=" * 72)
+    for msg in history:
         text = msg.content if isinstance(msg.content, str) else str(msg.content)
+        clipped = text[:max_chars]
+        if len(text) > max_chars:
+            clipped += f" ... [+{len(text) - max_chars} more chars]"
         print(f"--- {msg.role} " + "-" * (60 - len(msg.role)))
-        print(text[:max_chars])
+        print(clipped)
+    print("=" * 72)
+    print("END AGENT MIND")
+    print("=" * 72)
 
 # %% [markdown]
 # ### Step 1: assemble the agent, with one new part
@@ -176,27 +191,35 @@ print("Agent assembled. The bus is our window into it.")
 # payloads - so a consumer reads fields, never parses log strings.
 #
 # We subscribe three callbacks that each print one compact telemetry
-# line, then fly a question that needs several steps. Watch the loop
-# happen: step markers, each tool call going out, each observation
-# coming back.
+# line, then fly a question that needs several steps. Each line begins
+# with the name of the event that triggered it - `AgentStepEvent`,
+# `ToolCallPreEvent`, or `ToolCallPostEvent` - so you can read the loop
+# as a sequence of typed events: step markers, each tool call going out,
+# each observation coming back.
 
 # %%
+# Each callback leads with type(event).__name__ - the name of the event
+# that triggered it - so you can watch the mapping from event type to
+# handler directly in the output.
 def on_step(event: AgentStepEvent) -> None:
     print(
-        f"  [step {event.step}] of max {event.max_steps} "
+        f"  [{type(event).__name__}] step {event.step} of max {event.max_steps} "
         f"(history: {event.history_length} messages)"
     )
 
 
 def on_tool_pre(event: ToolCallPreEvent) -> None:
-    print(f"  [step {event.step}] -> tool={event.tool_name} input={event.tool_input!r}")
+    print(
+        f"  [{type(event).__name__}] step {event.step} -> "
+        f"tool={event.tool_name} input={event.tool_input!r}"
+    )
 
 
 def on_tool_post(event: ToolCallPostEvent) -> None:
     outcome = "ok" if event.succeeded else f"FAILED: {event.error}"
     print(
-        f"  [step {event.step}] <- tool={event.tool_name} {outcome}, "
-        f"observation={event.observation[:60]!r}"
+        f"  [{type(event).__name__}] step {event.step} <- "
+        f"tool={event.tool_name} {outcome}, observation={event.observation[:60]!r}"
     )
 
 
@@ -331,25 +354,19 @@ print(f"\nTrace saved to {saved}")
 # - the **planner** gets `stream=True` so its model calls stream;
 # - the **agent** gets `stream=True` so its own calls stream too.
 #
-# The model is not reloaded; the same `llm` instance serves both
-# agents. We first detach the step 2 ticker - handle hygiene for real
-# this time - so the token feed prints clean.
+# The model is not reloaded; the same `llm` instance serves both agents.
 #
-# Two consumers subscribe to the same stream. The raw feed prints every
-# `ModelStreamChunkEvent` delta: the whole completion, Thought and
-# Action scaffolding included, the way a debugging surface watches it.
-# The chat surface routes the same deltas through a
-# `KVFinalAnswerStreamFilter` to keep only the final-answer text. One
-# filter instance serves exactly one stream, so we key filters by
-# `stream_id`. Route by `event.source`: PLANNER streams carry the
-# planner wire format and get filtered; a VALIDATOR_REWRITE stream (you
-# will meet validators in tutorial 07) is already plain answer text and
-# must pass through unfiltered.
-#
-# Chunk callbacks run on the model-consumption hot path: print or
-# enqueue and return; do slow I/O elsewhere.
+# We build this up one cell at a time, on purpose, so setup and execution
+# stay separate: first the streaming agent, then two consumers of the
+# same stream (a raw debugging feed and a filtered chat surface), and
+# finally the mission run in its own cell. Each of the next cells explains
+# its own part as you reach it, so you can run them one at a time and see
+# what each adds before anything streams.
 
 # %%
+# Setup, part 1: detach the step 2 telemetry (handle hygiene, for real
+# this time) and build a streaming agent. The model is not reloaded - the
+# same llm instance serves both agents.
 for handle in telemetry_handles:
     bus.unsubscribe(handle)
 
@@ -371,8 +388,15 @@ stream_agent = SimpleAgent(
     events=bus,
     stream=True,
 )
+print("Streaming agent assembled. Next, wire the two consumers.")
 
-# Consumer 1: the raw feed.
+# %% [markdown]
+# Setup, part 2: **consumer one, the raw feed.** It prints every
+# `ModelStreamChunkEvent` delta as it arrives - the whole completion,
+# Thought and Action scaffolding included - the way a debugging surface
+# watches generation. Run this cell to register it; nothing streams yet.
+
+# %%
 def raw_on_start(event: ModelStreamStartEvent) -> None:
     print(f"\n--- stream {event.stream_id} ({event.source.value}, step={event.step}) ---")
     print("raw feed: ", end="", flush=True)
@@ -392,8 +416,19 @@ def raw_on_end(event: ModelStreamEndEvent) -> None:
 bus.subscribe(ModelStreamStartEvent, raw_on_start)
 bus.subscribe(ModelStreamChunkEvent, raw_on_chunk)
 bus.subscribe(ModelStreamEndEvent, raw_on_end)
+print("Consumer 1 (raw feed) subscribed.")
 
-# Consumer 2: the chat surface - one filter per PLANNER stream.
+# %% [markdown]
+# Setup, part 3: **consumer two, the chat surface.** It routes the same
+# deltas through a `KVFinalAnswerStreamFilter` to keep only the clean
+# final-answer text. One filter instance serves exactly one stream, so we
+# key filters by `stream_id`. Route by `event.source`: PLANNER streams
+# carry the planner wire format and get filtered; a VALIDATOR_REWRITE
+# stream (you will meet validators in tutorial 07) is already plain answer
+# text and passes through unfiltered. Chunk callbacks run on the hot path,
+# so they only print or append and return.
+
+# %%
 filters: dict[int, KVFinalAnswerStreamFilter] = {}
 answer_parts: list[str] = []
 
@@ -422,8 +457,15 @@ def chat_on_end(event: ModelStreamEndEvent) -> None:
 bus.subscribe(ModelStreamStartEvent, chat_on_start)
 bus.subscribe(ModelStreamChunkEvent, chat_on_chunk)
 bus.subscribe(ModelStreamEndEvent, chat_on_end)
+print("Consumer 2 (chat surface) subscribed.")
 
+# %% [markdown]
+# With the streaming agent built and both consumers listening, run the
+# mission in its own cell and watch the tokens form. The raw feed prints
+# the whole completion live; the filtered feed collects only the final
+# answer.
 
+# %%
 async def streamed_mission() -> None:
     question = "What is 6 times 7? Use the calculator, then answer in one sentence."
     print(f"You: {question}")

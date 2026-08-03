@@ -108,11 +108,26 @@ MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "Qwen/Qwen2.5-7B-Instruct")
 
 # %%
 def show_agent_mind(agent: SimpleAgent, max_chars: int = 400) -> None:
-    """Print the agent's working memory: every message, in order."""
-    for msg in agent.memory.get_history():
+    """Print the agent's working memory: every message, in order.
+
+    The banner lines are here on purpose: they fence the dump off from
+    whatever prints next, so the agent's mind never bleeds into the
+    following output or notebook cell.
+    """
+    history = agent.memory.get_history()
+    print("=" * 72)
+    print(f"AGENT MIND - {len(history)} messages in working memory")
+    print("=" * 72)
+    for msg in history:
         text = msg.content if isinstance(msg.content, str) else str(msg.content)
+        clipped = text[:max_chars]
+        if len(text) > max_chars:
+            clipped += f" ... [+{len(text) - max_chars} more chars]"
         print(f"--- {msg.role} " + "-" * (60 - len(msg.role)))
-        print(text[:max_chars])
+        print(clipped)
+    print("=" * 72)
+    print("END AGENT MIND")
+    print("=" * 72)
 
 # %% [markdown]
 # ### Step 1: why teams, and when not
@@ -136,7 +151,18 @@ def show_agent_mind(agent: SimpleAgent, max_chars: int = 400) -> None:
 # showcase.**
 #
 # One model load serves the whole cell - the manager and both workers
-# share the same underlying `llm` instance.
+# all share the same underlying `llm` instance. Why is that safe, when
+# they are three logically separate agents? Because of tutorial 01's very
+# first lesson: the model is **stateless**. A `HuggingFaceAdapter` holds
+# only the weights; it remembers nothing between calls, and every
+# `invoke` is answered purely from the message list handed to it that
+# turn. The per-agent state - who each agent is and what it has seen -
+# does not live in the model; it lives in each agent's own planner and
+# memory. So one set of weights (the expensive thing to put on the GPU)
+# can back any number of agents at once without them bleeding into each
+# other. You load the model once and reuse the instance everywhere; a
+# second `HuggingFaceAdapter` would just be a duplicate copy of the same
+# weights eating more VRAM for nothing.
 
 # %%
 print(f"Loading {MODEL_NAME} (first run downloads the weights)...")
@@ -260,8 +286,12 @@ analyst = build_specialist(
 # %% [markdown]
 # ### Step 3: a worker is a tool
 #
-# Here is the composition trick. `WorkerAgentTool` adapts any agent
-# into an ordinary typed tool:
+# Here is the composition trick. `WorkerAgentTool` takes a **full agent**
+# - one of the complete `SimpleAgent` specialists you built in step 2,
+# ReAct loop and all - and adapts it into an ordinary typed tool. Note
+# what its first constructor argument is not: not a model, not a prompt,
+# not a function. It is an entire working agent, wrapped so a manager can
+# call it like any other tool:
 #
 # - Its input schema is `WorkerSubtaskInput`, whose one required field,
 #   `subtask`, carries the complete, self-contained task for the
@@ -290,9 +320,13 @@ analyst = build_specialist(
 #   `ToolInvocationError` instead of recursing forever.
 
 # %%
+# The first argument to WorkerAgentTool is a FULL AGENT: `records` and
+# `analyst` below are the complete SimpleAgent specialists from step 2,
+# each with its own planner, tools, memory, and ReAct loop. We are not
+# passing a model or a function here - we are wrapping whole agents.
 worker_tools = [
     WorkerAgentTool(
-        records,
+        records,  # <- a full SimpleAgent from step 2, not a model
         name="records",
         description=(
             "Delegate an archive-lookup subtask, phrased as a complete "
@@ -322,11 +356,15 @@ for tool in worker_tools:
 # %% [markdown]
 # ### Step 4: assemble the cell
 #
-# `build_worker_manager` is pure wiring, and by now you can name every
-# part it wires: a `MultiActionReActPlanner` from tutorial 08 over a
-# fresh registry holding the worker tools, a `ToolExecutor`, a
-# `WorkingMemory`, and one shared event bus, returned as a plain
-# `SimpleAgent`. The manager is not a special orchestrator class; it is
+# `build_worker_manager` is a fully implemented fairlib function - you do
+# not write it, you call it. You hand it the parts (the shared model, the
+# list of worker tools, and optionally a `prompt_builder` and an event
+# bus) and it hands back a ready-to-run manager. Under the hood it is
+# pure wiring, and by now you can name every part it assembles for you: a
+# `MultiActionReActPlanner` from tutorial 08 over a fresh registry
+# holding the worker tools, a `ToolExecutor`, a `WorkingMemory`, and one
+# shared event bus, returned as a plain `SimpleAgent`. The manager is not
+# a special orchestrator class; it is
 # the same agent loop you have run since tutorial 03, whose tools
 # happen to contain agents. It is itself a `BaseAgent`, so a bigger
 # mission could wrap it in a `WorkerAgentTool` - composition all the
@@ -404,6 +442,9 @@ manager_prompts.examples.append(
     )
 )
 
+# build_worker_manager is the fairlib library function - we only pass
+# parameters: the shared model, the worker tools, our prompt builder, and
+# the event bus. It returns a ready SimpleAgent; we implement none of it.
 manager = build_worker_manager(
     llm, worker_tools, prompt_builder=manager_prompts, events=bus
 )
