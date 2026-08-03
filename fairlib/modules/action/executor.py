@@ -53,10 +53,12 @@ class ToolExecutor(AbstractToolExecutor):
     each tool's declared side-effect class to schedule the batch: contiguous
     READ_ONLY and EXTERNAL_READ calls run concurrently (bounded by
     max_parallel_tools), while MUTATING and EXTERNAL calls run as sequential
-    barriers. Results come back in
-    the original call order regardless of how they were scheduled, and a failed
-    call is a typed result rather than an exception across the batch boundary.
+    barriers. Results come back in the original call order regardless of how
+    they were scheduled, and a failed call is a typed result rather than an
+    exception across the batch boundary.
     """
+    _PARALLEL_SAFE = frozenset({SideEffect.READ_ONLY, SideEffect.EXTERNAL_READ})
+
     def __init__(
         self,
         tool_registry: AbstractToolRegistry,
@@ -227,8 +229,7 @@ class ToolExecutor(AbstractToolExecutor):
 
         Contiguous READ_ONLY or EXTERNAL_READ calls form a parallel group
         (bounded by max_parallel_tools); each MUTATING or EXTERNAL call is a
-        sequential
-        barrier that runs alone. Groups run strictly in input order, so a
+        sequential barrier that runs alone. Groups run strictly in input order, so a
         barrier observes everything before it and is observed by everything
         after it. The returned list is aligned 1:1 with calls in original order,
         and a failed call is a ToolCallResult with succeeded False - it never
@@ -373,8 +374,6 @@ class ToolExecutor(AbstractToolExecutor):
         except ToolNotFoundError:
             return SideEffect.MUTATING
         return getattr(tool, "side_effect", SideEffect.MUTATING)
-
-    _PARALLEL_SAFE = frozenset({SideEffect.READ_ONLY, SideEffect.EXTERNAL_READ})
 
     def _is_parallel_safe(self, side_effect: SideEffect) -> bool:
         return side_effect in self._PARALLEL_SAFE

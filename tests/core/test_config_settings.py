@@ -48,3 +48,10 @@ def test_load_settings_empty_file_raises(tmp_path: Path) -> None:
     empty.write_text("", encoding="utf-8")
     with pytest.raises(ConfigurationError, match="empty"):
         load_settings(path=empty)
+
+
+def test_load_settings_invalid_yaml_raises(tmp_path: Path) -> None:
+    bad = tmp_path / "bad.yml"
+    bad.write_text("api_keys: [unclosed", encoding="utf-8")
+    with pytest.raises(ConfigurationError, match="Invalid YAML"):
+        load_settings(path=bad)

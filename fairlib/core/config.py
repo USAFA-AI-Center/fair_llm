@@ -38,6 +38,10 @@ def load_settings(path: Optional[Path] = None) -> AppSettings:
     The module-level ``settings`` object is created at first import; changing
     FAIR_LLM_SETTINGS after import does not reload configuration.
 
+    Whoever controls the process environment controls which YAML file is
+    loaded, including any security-related fields (for example allowed egress).
+    Parsing uses yaml.safe_load only (no arbitrary object deserialization).
+
     Args:
         path: Optional explicit path to a settings YAML file.
 
@@ -52,8 +56,17 @@ def load_settings(path: Optional[Path] = None) -> AppSettings:
     if not config_path.exists():
         raise ConfigurationError(f"Configuration file not found at: {config_path}")
 
-    with open(config_path, "r", encoding="utf-8") as f:
-        config_data = yaml.safe_load(f)
+    try:
+        with open(config_path, "r", encoding="utf-8") as f:
+            config_data = yaml.safe_load(f)
+    except OSError as exc:
+        raise ConfigurationError(
+            f"Cannot read configuration file: {config_path}"
+        ) from exc
+    except yaml.YAMLError as exc:
+        raise ConfigurationError(
+            f"Invalid YAML in configuration file: {config_path}"
+        ) from exc
 
     if config_data is None:
         raise ConfigurationError(f"Configuration file is empty: {config_path}")
