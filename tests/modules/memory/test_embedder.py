@@ -45,9 +45,8 @@ async def test_dummy_embedder_async_methods_match_sync():
 
 def test_sentence_transformer_embedder_import_error_when_missing(monkeypatch):
     monkeypatch.setattr(embedder_mod, "SENTENCE_TRANSFORMERS_AVAILABLE", False, raising=True)
-    with pytest.raises(ImportError) as exc:
+    with pytest.raises(ImportError, match="fair-llm\\[rag\\]"):
         embedder_mod.SentenceTransformerEmbedder()
-    assert "sentence-transformers" in str(exc.value)
 
 
 class _FakeSentenceTransformer:
