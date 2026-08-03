@@ -97,6 +97,9 @@ class AbstractTool(ABC):
     output_schema: Type[ToolOutput]
     side_effect: SideEffect
     required_capability: Optional[str] = None
+    # Declared outbound targets for EXTERNAL / EXTERNAL_READ tools. The executor
+    # validates these tuples against the security manager before dispatch; tools
+    # must call validate_network_egress again inside acall for input-derived hosts.
     network_egress: Optional[Sequence[Tuple[str, int]]] = None
 
     @abstractmethod
@@ -124,17 +127,26 @@ class AbstractTool(ABC):
         ...
 
     async def invoke(self, tool_input: BaseModel) -> ToolOutput:
-        """Run acall with the executor's typed-error contract.
+        """Run acall with the executor's exception-wrapping contract.
 
         Re-raises ToolInvocationError unchanged and wraps any other exception
-        via ToolInvocationError.wrap, matching the agent/executor dispatch path.
+        via ToolInvocationError.wrap. This matches only the exception-wrapping
+        half of the executor dispatch path; it does not run input validation,
+        security scans, egress checks, or the ToolOutput isinstance guard.
         """
         try:
-            return await self.acall(tool_input)
+            result = await self.acall(tool_input)
         except ToolInvocationError:
             raise
         except Exception as exc:
             raise ToolInvocationError.wrap(self.name, exc) from exc
+        if not isinstance(result, ToolOutput):
+            raise ToolInvocationError(
+                f"Tool '{self.name}' returned non-ToolOutput: {type(result).__name__}",
+                tool_name=self.name,
+                raw_output=str(result),
+            )
+        return result
 
 
 _T = TypeVar("_T", bound=AbstractTool)

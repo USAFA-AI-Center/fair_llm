@@ -23,3 +23,20 @@ jobs:
 
       - name: Run test suite
         run: pytest tests/ -v
+
+  slim-install-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install slim core + test extras
+        run: pip install -e ".[test]"
+
+      - name: Run slim-install tests
+        run: pytest tests/test_optional_install.py tests/test_public_api_exports.py -v

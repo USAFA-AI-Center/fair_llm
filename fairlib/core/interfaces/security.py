@@ -81,6 +81,12 @@ class AbstractSecurityManager(abc.ABC):
         Raises NetworkEgressDeniedError when the egress is not allowed.
         The default implementation permits all egress so existing consumers
         are unchanged until they opt into an allowlist policy.
+
+        The executor calls this for each entry in a tool's static
+        network_egress declaration before dispatch. Tools that connect to
+        input-derived hosts must call this themselves inside acall with the
+        actual runtime target; declaration-time checks do not substitute for
+        that runtime validation.
         """
         return
 

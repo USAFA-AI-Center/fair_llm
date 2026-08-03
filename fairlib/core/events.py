@@ -450,7 +450,9 @@ class ScheduledGroup:
     parallel-safe call when parallelism is disabled).
 
     Attributes:
-        side_effect: The side-effect class that placed these calls together.
+        side_effect: The side-effect class of the first call in the group.
+            Mixed parallel groups (READ_ONLY with EXTERNAL_READ) report the
+            first member's class; inspect per-call events for each call's class.
         parallel: True iff the group's members run concurrently.
         tool_names: The tool names in the group, in original call order.
     """

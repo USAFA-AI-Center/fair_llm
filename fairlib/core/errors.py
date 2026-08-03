@@ -521,8 +521,13 @@ class ToolInvocationError(FairlibError):
             kind = cls.Kind.CONNECTION
         elif isinstance(exc, NetworkEgressDeniedError):
             kind = cls.Kind.EGRESS_DENIED
-        elif exc.__class__.__name__ == "ToolInputValidationError":
-            kind = cls.Kind.VALIDATION
+        else:
+            import httpx
+
+            if isinstance(exc, httpx.TimeoutException):
+                kind = cls.Kind.TIMEOUT
+            elif isinstance(exc, httpx.TransportError):
+                kind = cls.Kind.CONNECTION
 
         retryable = kind in cls._RETRYABLE_KINDS
         return cls(

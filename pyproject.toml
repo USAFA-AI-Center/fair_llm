@@ -173,6 +173,7 @@ huggingface = [
 ]
 rag = [
     "chromadb==1.0.13",
+    "faiss-cpu==1.11.0",
     "onnxruntime==1.22.0",
     "scikit-learn==1.7.0",
     "scipy==1.15.3",
@@ -181,6 +182,7 @@ rag = [
 all = [
     "accelerate==1.8.1",
     "chromadb==1.0.13",
+    "faiss-cpu==1.11.0",
     "datasets==3.6.0",
     "huggingface-hub==1.4.1",
     "onnxruntime==1.22.0",

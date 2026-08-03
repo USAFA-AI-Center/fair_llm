@@ -1,6 +1,7 @@
 """Slim core install does not require torch at import time (capstone #4)."""
 
 import importlib
+import sys
 
 
 def test_fairlib_core_imports_without_torch() -> None:
@@ -10,9 +11,9 @@ def test_fairlib_core_imports_without_torch() -> None:
 
 
 def test_huggingface_adapter_reports_missing_extra(monkeypatch) -> None:
-    import sys
-
+    monkeypatch.delitem(
+        sys.modules, "fairlib.modules.mal.huggingface_adapter", raising=False
+    )
     monkeypatch.setitem(sys.modules, "torch", None)
     mod = importlib.import_module("fairlib.modules.mal.huggingface_adapter")
-    # Module should load; runtime use of adapter checks torch availability separately.
-    assert mod is not None
+    assert mod.TORCH_INSTALLED is False

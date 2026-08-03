@@ -43,3 +43,23 @@ def test_classify_file_not_found_not_retryable() -> None:
 def test_asyncio_timeout_classified() -> None:
     err = ToolInvocationError.classify(asyncio.TimeoutError(), tool_name="probe")
     assert err.kind is ToolInvocationError.Kind.TIMEOUT
+
+
+def test_classify_httpx_timeout_is_retryable() -> None:
+    import httpx
+
+    err = ToolInvocationError.classify(
+        httpx.TimeoutException("timed out"), tool_name="probe"
+    )
+    assert err.kind is ToolInvocationError.Kind.TIMEOUT
+    assert err.retryable is True
+
+
+def test_classify_httpx_transport_is_retryable() -> None:
+    import httpx
+
+    err = ToolInvocationError.classify(
+        httpx.ConnectError("refused"), tool_name="probe"
+    )
+    assert err.kind is ToolInvocationError.Kind.CONNECTION
+    assert err.retryable is True

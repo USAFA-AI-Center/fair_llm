@@ -183,8 +183,10 @@ class SimpleAgent(BaseAgent):
                 ToolCallBatch producer, not only the planners this repo
                 ships; an oversized turn raises PlannerParseError on the
                 corrective re-prompt path.
-            max_parse_retries: How many consecutive PlannerParseError failures
-                the loop will re-prompt before propagating the error. Default 2.
+            max_parse_retries: Maximum consecutive PlannerParseError failures
+                allowed before propagating the error (not the number of
+                re-prompts). Default 2 means one re-prompt, then propagate on
+                the second consecutive failure.
             action_verifier: Optional post-action check run after each
                 successful tool dispatch, before the observation is
                 committed to memory. Accepts an AbstractActionVerifier
@@ -1408,6 +1410,11 @@ class SimpleAgent(BaseAgent):
                             succeeded=_tool_error is None,
                             observation=observation_str,
                             error=_tool_error,
+                            retryable=(
+                                _tool_error.retryable
+                                if _tool_error is not None
+                                else None
+                            ),
                         )
                     )
                     outcomes.append(
@@ -1568,6 +1575,9 @@ class SimpleAgent(BaseAgent):
                                 succeeded=succeeded,
                                 observation=observation_str,
                                 error=error,
+                                retryable=(
+                                    error.retryable if error is not None else None
+                                ),
                             )
                         )
                     outcomes.append(

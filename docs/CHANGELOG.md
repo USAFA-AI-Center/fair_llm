@@ -18,7 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `AbstractSecurityManager.validate_network_egress` and `BasicSecurityManager` allowlist.
   - `AbstractTool.invoke()` for unit tests matching executor typed-error contract.
   - `SimpleAgent.max_parse_retries` (default 2).
-  - Docs: PyPI `fair-llm` vs `import fairlib`; [Ollama + SimpleReActPlanner](docs/ollama_simple_react.md).
+  - Docs: PyPI `fair-llm` vs `import fairlib`; [Ollama + SimpleReActPlanner](ollama_simple_react.md).
 - Lifecycle hooks in `SimpleAgent` (#74): optional `lifecycle_hooks` at
   pre-model, pre-tool, and post-tool points where registered hooks may
   observe, modify, or veto actions. Distinct from the event bus

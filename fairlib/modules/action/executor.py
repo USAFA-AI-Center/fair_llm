@@ -341,7 +341,13 @@ class ToolExecutor(AbstractToolExecutor):
         return side_effect in self._PARALLEL_SAFE
 
     def _check_network_egress(self, tool: AbstractTool) -> None:
-        """Enforce declared egress against the security manager when wired."""
+        """Validate static network_egress declarations against the security manager.
+
+        This checks the tool's declared (host, port) tuples, not runtime
+        destinations derived from tool_input. Tools that connect to hosts named
+        in their input must call security_manager.validate_network_egress with
+        the actual target inside acall.
+        """
         if self.security_manager is None:
             return
         side_effect = getattr(tool, "side_effect", SideEffect.MUTATING)

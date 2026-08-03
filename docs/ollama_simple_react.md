@@ -23,9 +23,12 @@
 from fairlib import OllamaAdapter, SimpleAgent, SimpleReActPlanner
 
 agent = SimpleAgent(
-    llm=OllamaAdapter(model_name="llama3.2"),
-    planner=SimpleReActPlanner(...),
+    planner=SimpleReActPlanner(
+        llm=OllamaAdapter(model_name="llama3.2"),
+        tool_registry=registry,
+    ),
+    tool_executor=...,
+    memory=...,
     max_parse_retries=3,
-    ...
 )
 ```
