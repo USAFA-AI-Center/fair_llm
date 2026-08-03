@@ -75,10 +75,11 @@ class SentenceTransformerEmbedder(AbstractEmbedder):
         """
         # Before attempting to use the library, check if it was successfully imported.
         if not SENTENCE_TRANSFORMERS_AVAILABLE:
-            # Provide a helpful error message guiding the user on how to install the dependency.
-            raise ImportError(
-                "The 'sentence-transformers' library is not installed. "
-                "Please install it to use SentenceTransformerEmbedder by running: pip install sentence-transformers"
+            from fairlib.utils.optional_deps import missing_extra_error
+
+            missing_extra_error(
+                extra="rag",
+                purpose="SentenceTransformerEmbedder",
             )
 
         # Load the specified model from the Hugging Face Hub. This can take time on first run.

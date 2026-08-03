@@ -78,6 +78,11 @@ class AbstractSecurityManager(abc.ABC):
     def validate_network_egress(self, host: str, port: int) -> None:
         """Validate that outbound access to host:port is permitted.
 
+        WARNING: This is NOT a network sandbox. It validates declared
+        (host, port) tuples only; tools must call this again inside acall for
+        input-derived destinations. Default posture is permit-all until an
+        allowlist is configured via allowed_egress.
+
         Raises NetworkEgressDeniedError when the egress is not allowed.
         The default implementation permits all egress so existing consumers
         are unchanged until they opt into an allowlist policy.

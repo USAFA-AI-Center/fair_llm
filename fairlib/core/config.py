@@ -35,6 +35,9 @@ def load_settings(path: Optional[Path] = None) -> AppSettings:
     FAIR_LLM_SETTINGS to a project-local YAML, or construct adapters with
     explicit kwargs and avoid the module-level settings singleton.
 
+    The module-level ``settings`` object is created at first import; changing
+    FAIR_LLM_SETTINGS after import does not reload configuration.
+
     Args:
         path: Optional explicit path to a settings YAML file.
 
@@ -42,16 +45,18 @@ def load_settings(path: Optional[Path] = None) -> AppSettings:
         An instance of AppSettings containing the application configuration.
 
     Raises:
-        FileNotFoundError: If the settings file is not found.
-        ValidationError: If the settings file does not match the schema.
+        ConfigurationError: If the settings file is missing, empty, or invalid.
     """
     config_path = _resolve_config_path(path)
 
     if not config_path.exists():
-        raise FileNotFoundError(f"Configuration file not found at: {config_path}")
+        raise ConfigurationError(f"Configuration file not found at: {config_path}")
 
     with open(config_path, "r", encoding="utf-8") as f:
         config_data = yaml.safe_load(f)
+
+    if config_data is None:
+        raise ConfigurationError(f"Configuration file is empty: {config_path}")
 
     return AppSettings(**config_data)
 

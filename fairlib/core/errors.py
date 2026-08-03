@@ -509,13 +509,11 @@ class ToolInvocationError(FairlibError):
     @classmethod
     def classify(cls, exc: Exception, *, tool_name: str) -> "ToolInvocationError":
         """Turn a raw exception into a typed ToolInvocationError with policy fields."""
-        import asyncio
-
         if isinstance(exc, cls):
             return exc
 
         kind = cls.Kind.UNKNOWN
-        if isinstance(exc, (TimeoutError, asyncio.TimeoutError)):
+        if isinstance(exc, TimeoutError):
             kind = cls.Kind.TIMEOUT
         elif isinstance(exc, ConnectionError):
             kind = cls.Kind.CONNECTION

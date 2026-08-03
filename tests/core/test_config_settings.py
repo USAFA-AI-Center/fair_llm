@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from fairlib.core.config import load_settings
+from fairlib.core.errors import ConfigurationError
 
 
 _MINIMAL_SETTINGS = """\
@@ -38,5 +39,12 @@ def test_load_settings_explicit_path(tmp_path: Path) -> None:
 
 def test_load_settings_missing_file_raises(tmp_path: Path) -> None:
     missing = tmp_path / "missing.yml"
-    with pytest.raises(FileNotFoundError):
+    with pytest.raises(ConfigurationError, match="not found"):
         load_settings(path=missing)
+
+
+def test_load_settings_empty_file_raises(tmp_path: Path) -> None:
+    empty = tmp_path / "empty.yml"
+    empty.write_text("", encoding="utf-8")
+    with pytest.raises(ConfigurationError, match="empty"):
+        load_settings(path=empty)

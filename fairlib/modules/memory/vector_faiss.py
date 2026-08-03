@@ -43,7 +43,9 @@ class FaissVectorStore(AbstractVectorStore):
         batch_size: Optional[int] = None,
     ):
         if not _FAISS_AVAILABLE:
-            raise ImportError("faiss is not installed. Install faiss-cpu or faiss-gpu.")
+            from fairlib.utils.optional_deps import missing_extra_error
+
+            missing_extra_error(extra="rag", purpose="FaissVectorStore")
 
         self.embedder = embedder
         self.index_dir = index_dir
