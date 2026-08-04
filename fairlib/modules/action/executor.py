@@ -626,10 +626,12 @@ class ToolExecutor(AbstractToolExecutor):
         """Turn the planner's raw tool_input into an instance of the tool's input schema.
 
         The planner may hand over an already-built model, a dict, or a string.
-        A JSON object is validated against the schema directly (the structured
-        multi-field call). A string with a single target field - a schema with
-        one field, or one required field and the rest defaulted - is wrapped as
-        that field, which is the common free-text tool (a calculator
+        A schema with no required fields accepts None, {}, or a blank string
+        as a no-argument call, resolved to {} before any type-specific
+        handling runs. A JSON object is validated against the schema directly 
+        (the structured multi-field call). A string with a single target field - a 
+        schema with one field, or one required field and the rest defaulted - is 
+        wrapped as that field, which is the common free-text tool (a calculator
         expression, a search query, a blob the tool parses itself). When a JSON
         object does not fit the schema but the schema has a single text target,
         the original text is wrapped instead, so a tool that parses its own
@@ -638,6 +640,16 @@ class ToolExecutor(AbstractToolExecutor):
         schema is rejected here, before dispatch, as a ToolInputValidationError.
         """
         schema = tool.input_schema
+
+        # Check for an empty schema
+        if self._has_no_required_fields(schema) and (
+            tool_input is None
+            or tool_input == {}
+            or (isinstance(tool_input, str) and not tool_input.strip())
+        ):
+            return schema.model_validate({})
+
+
         try:
             if isinstance(tool_input, schema):
                 return tool_input
@@ -698,6 +710,18 @@ class ToolExecutor(AbstractToolExecutor):
         if len(required) == 1:
             return required[0]
         return None
+
+    @staticmethod
+    def _has_no_required_fields(schema: type) -> bool:
+        """Whether every field on schema is optional (has a default).
+
+        True for a genuinely empty schema (no fields at all) and for a
+        schema where every field is defaulted - both are safe to satisfy
+        with an empty `{}`.
+        """
+        return not any(
+            field.is_required() for field in schema.model_fields.values()
+        )
 
     @staticmethod
     def _maybe_json_object(text: str) -> Optional[dict]:
