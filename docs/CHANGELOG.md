@@ -89,7 +89,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     Tools must call `validate_network_egress` inside `acall` for input-derived hosts.
     Default posture permits all egress until an allowlist is configured.
   - `AbstractTool.invoke()` for unit tests matching executor typed-error contract.
-  - `SimpleAgent.max_parse_retries` (default 2).
+  - `SimpleAgent.max_parse_attempts` (default 2).
   - Docs: PyPI `fair-llm` vs `import fairlib`; [Ollama + SimpleReActPlanner](ollama_simple_react.md).
 
 - Stream responses end-to-end (#88): model calls in the agent loop can now be
