@@ -723,7 +723,9 @@ class WebDataExtractor(AbstractTool):
                     strategies_tried.append(f"Failed to extract from {url}")
             
             return self._format_results(all_extracted_data, strategies_tried)
-            
+
+        except ToolInvocationError:
+            raise
         except Exception as e:
             logger.error(f"WebDataExtractor error: {e}", exc_info=True)
             return json.dumps({"error": f"Data extraction failed: {str(e)}"})

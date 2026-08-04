@@ -495,9 +495,28 @@ class ToolExecutor(AbstractToolExecutor):
                 tool_name=tool.name,
                 kind=ToolInvocationError.Kind.EGRESS_DENIED,
             ) from exc
+        validate_egress = getattr(self.security_manager, "validate_network_egress", None)
+        if not callable(validate_egress):
+            logger.warning(
+                "security_manager %s does not implement validate_network_egress; "
+                "cannot validate declared egress for tool '%s'.",
+                type(self.security_manager).__name__,
+                tool.name,
+            )
+            self._emit_egress_denied(
+                tool,
+                reason="security_manager missing validate_network_egress",
+            )
+            raise ToolInvocationError(
+                f"security_manager {type(self.security_manager).__name__} does not "
+                f"implement validate_network_egress but tool '{tool.name}' declares "
+                "network_egress targets.",
+                tool_name=tool.name,
+                kind=ToolInvocationError.Kind.EGRESS_DENIED,
+            )
         for host, port in egress:
             try:
-                self.security_manager.validate_network_egress(host, port)
+                validate_egress(host, port)
             except (EgressPolicyDeniedError, NetworkEgressDeniedError) as exc:
                 if isinstance(exc, NetworkEgressDeniedError):
                     host = exc.host
@@ -633,8 +652,8 @@ class ToolExecutor(AbstractToolExecutor):
         A schema with no required fields accepts None, {}, or a blank string
         as a no-argument call, resolved to an empty dict before any type-specific
         handling runs. A JSON object is validated against the schema directly
-        (the structured multi-field call). A string with a single target field -a 
-        schema with one field, or one required field and the rest defaulted - is 
+        (the structured multi-field call). A string with a single target field - a
+        schema with one field, or one required field and the rest defaulted - is
         wrapped as that field, which is the common free-text tool (a calculator
         expression, a search query, a blob the tool parses itself). When a JSON
         object does not fit the schema but the schema has a single text target,

@@ -529,6 +529,25 @@ def test_duck_manager_still_denies_declared_off_allowlist_egress() -> None:
     assert ei.value.tool_name == "read_a"
 
 
+class _DuckNoValidateManager:
+    """Duck manager with policy hooks but no validate_network_egress."""
+
+    def validate_input(self, input_data, schema=None) -> bool:
+        return True
+
+    def requires_declared_egress(self) -> bool:
+        return True
+
+
+def test_duck_manager_missing_validate_network_egress_denies_declared() -> None:
+    registry = ToolRegistry()
+    registry.register_tool(_ExternalReadA())
+    ex = ToolExecutor(registry, security_manager=_DuckNoValidateManager())
+    with pytest.raises(ToolInvocationError) as ei:
+        asyncio.run(ex.aexecute("read_a", {"host": "x"}))
+    assert ei.value.kind is ToolInvocationError.Kind.EGRESS_DENIED
+
+
 def test_grading_tool_unrecognized_remote_adapter_denied_under_allowlist() -> None:
     from fairlib.modules.action.tools.grading_tool import GradeEssayFromRubricTool
 
@@ -575,6 +594,31 @@ def test_web_data_extractor_denied_without_static_declaration() -> None:
     with pytest.raises(ToolInvocationError) as ei:
         ex._check_network_egress(tool)
     assert ei.value.kind is ToolInvocationError.Kind.EGRESS_DENIED
+
+
+def test_web_data_extractor_acall_propagates_runtime_egress_denial() -> None:
+    from unittest.mock import MagicMock
+
+    from fairlib.modules.action.tools.builtin_tools.data_extractor import WebDataExtractor
+
+    llm = MagicMock()
+    mgr = BasicSecurityManager(allowed_egress=[("allowed.host", 443)])
+    tool = WebDataExtractor(
+        llm=llm,
+        security_manager=mgr,
+        network_egress=[("allowed.host", 443)],
+    )
+    registry = ToolRegistry()
+    registry.register_tool(tool)
+    ex = ToolExecutor(registry, security_manager=mgr)
+    with pytest.raises(NetworkEgressDeniedError) as ei:
+        asyncio.run(
+            ex.aexecute(
+                "web_data_extractor",
+                {"input": '{"urls": [{"url": "https://blocked.host/data.csv"}]}'},
+            )
+        )
+    assert ei.value.tool_name == "web_data_extractor"
 
 
 class _LegacyNetworkEgressManager(AbstractSecurityManager):
