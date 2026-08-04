@@ -184,13 +184,23 @@ class AbstractTool(ABC):
             The executor wraps untyped exceptions into ToolInvocationError on
             the agent path. Direct acall() calls in unit tests see raw
             exceptions. Use ToolExecutor for the full production contract
-            (input validation, security scans, egress checks). invoke() adds
-            only typed-error wrapping for test convenience.
+            (input validation, security scans, egress checks). When
+            reaches_network is False the executor skips static egress
+            enforcement entirely; acall() behavior is unchanged. Tools that
+            open sockets at runtime must call security_manager.validate_network_egress
+            inside acall for input-derived hosts. invoke() adds only typed-error
+            wrapping for test convenience.
         """
         ...
 
     async def invoke(self, tool_input: BaseModel) -> ToolOutput:
         """Run acall with a subset of the executor dispatch contract.
+
+        Use case: unit tests and tool authoring where you want typed
+        ToolInvocationError wrapping without standing up a full ToolExecutor,
+        security manager, or event bus. Example: assert that a stub tool's
+        ValueError becomes ToolInvocationError via invoke(), while acall()
+        would propagate the raw exception.
 
         This is a test and authoring convenience, not the production dispatch
         path. Use ToolExecutor (or the agent loop) for real tool calls.

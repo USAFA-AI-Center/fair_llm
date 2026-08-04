@@ -1,5 +1,7 @@
 # Ollama models and SimpleReActPlanner
 
+Reference documentation for capstone friction issue #7: which local Ollama models work with `SimpleReActPlanner`, and how to tune the parse-attempt budget on `SimpleAgent`. The Python block below is a copy-paste wiring example (not executable code in this file).
+
 `SimpleReActPlanner` uses a simplified key-value response format intended for smaller local models that struggle with strict JSON. The agent loop allows a limited number of consecutive `PlannerParseError` failures before propagating the error to the caller (default: 2 attempts, configurable via `SimpleAgent(max_parse_attempts=...)`). `max_parse_attempts` is the total parse tries before abort (not a count of retries after success).
 
 ## Known-good models (informal matrix)
