@@ -23,6 +23,7 @@ from fairlib.core.errors import (
     DocumentProcessingError,
     EgressPolicyDeniedError,
     NetworkEgressDeniedError,
+    ToolInvocationError,
 )
 from fairlib import Message
 
@@ -112,7 +113,7 @@ class ContentFetcher:
         max_size: int = 10 * 1024 * 1024,
         security_manager: Optional[AbstractSecurityManager] = None,
         *,
-        tool_name: str = "web_data_extractor",
+        tool_name: str = "",
     ) -> None:  # 10MB max
         self.timeout = timeout
         self.max_size = max_size
@@ -148,6 +149,13 @@ class ContentFetcher:
             response = self.session.get(
                 url, timeout=self.timeout, stream=True, allow_redirects=False
             )
+            if 300 <= response.status_code < 400:
+                raise ToolInvocationError(
+                    f"Redirect response ({response.status_code}) from {url}; "
+                    "redirects are disabled for egress safety.",
+                    tool_name=self.tool_name,
+                    kind=ToolInvocationError.Kind.CONNECTION,
+                )
             response.raise_for_status()
             
             # Check content size
@@ -649,7 +657,6 @@ class WebDataExtractor(AbstractTool):
     output_schema = TextResult
     # Fetches over the network and calls the LLM.
     side_effect = SideEffect.EXTERNAL
-    reaches_network = True
     required_capability = "network"
 
     def __init__(
@@ -664,6 +671,9 @@ class WebDataExtractor(AbstractTool):
         self.output_model = output_model
         if network_egress is not None:
             self.network_egress = network_egress
+            self.reaches_network = True
+        else:
+            self.reaches_network = False
         self.content_fetcher = ContentFetcher(
             security_manager=security_manager,
             tool_name=self.name,

@@ -69,7 +69,6 @@ class GradeEssayFromRubricTool(AbstractTool):
     output_schema = GradeResult
     # Calls the LLM to synthesize the grade.
     side_effect = SideEffect.EXTERNAL
-    reaches_network = True
 
     # This prompt is a carefully engineered instruction set for the LLM. It constrains
     # the model to act as a data-entry assistant, reducing the chance of creative
@@ -99,10 +98,14 @@ Your JSON Output:
         self.llm = llm
         if network_egress is not None:
             self.network_egress = network_egress
+            self.reaches_network = True
         else:
             derived = declared_egress_for_llm(llm)
             if derived is not None:
                 self.network_egress = derived
+                self.reaches_network = True
+            else:
+                self.reaches_network = False
 
     async def acall(self, tool_input: GradeEssayInput) -> ToolOutput:
         """
@@ -167,7 +170,6 @@ class GradeCodeFromRubricTool(AbstractTool):
     output_schema = GradeResult
     # Calls the LLM to synthesize the grade.
     side_effect = SideEffect.EXTERNAL
-    reaches_network = True
 
     EXTRACTION_PROMPT_TEMPLATE = """
 You are a teaching assistant filling out a JSON grading form for a programming assignment. Your response MUST be ONLY the JSON object.
@@ -194,10 +196,14 @@ Your JSON Output:
         self.llm = llm
         if network_egress is not None:
             self.network_egress = network_egress
+            self.reaches_network = True
         else:
             derived = declared_egress_for_llm(llm)
             if derived is not None:
                 self.network_egress = derived
+                self.reaches_network = True
+            else:
+                self.reaches_network = False
 
     async def acall(self, tool_input: GradeCodeInput) -> ToolOutput:
         """

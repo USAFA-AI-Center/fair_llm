@@ -22,4 +22,4 @@ def missing_extra_error(
     raise ImportError(
         f"{purpose} requires {requirement}{detail}. "
         f"Install with: {install_cmd}"
-    ) from None
+    )

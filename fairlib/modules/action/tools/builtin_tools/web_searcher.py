@@ -46,6 +46,7 @@ class GooglePSEProvider(SearchProvider):
         self.search_engine_id = search_engine_id
         self.base_url = "https://www.googleapis.com/customsearch/v1"
         self.session = requests.Session()
+        self._session_lock = threading.Lock()
         self.session.headers.update({'User-Agent': 'Mozilla/5.0 WebSearcherTool/1.0'})
         
     @property
@@ -69,11 +70,12 @@ class GooglePSEProvider(SearchProvider):
             params["siteSearchFilter"] = "i"
             
         try:
-            response = self.session.get(
-                self.base_url, 
-                params=params,
-                timeout=10
-            )
+            with self._session_lock:
+                response = self.session.get(
+                    self.base_url,
+                    params=params,
+                    timeout=10,
+                )
             
             if response.status_code == 200:
                 return self._parse_results(response.json(), query)

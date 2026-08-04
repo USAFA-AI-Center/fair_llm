@@ -28,7 +28,7 @@ def restore_settings() -> Iterator[None]:
     """Restore the process-wide settings singleton after configure_settings tests."""
     original = config_mod.settings.model_copy(deep=True)
     yield
-    for field_name in original.model_fields:
+    for field_name in type(original).model_fields:
         setattr(config_mod.settings, field_name, getattr(original, field_name))
 
 

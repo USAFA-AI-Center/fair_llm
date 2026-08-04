@@ -70,12 +70,16 @@ def _model_from_json_schema(model_name: str, schema: Dict[str, Any]) -> Type[Bas
 def _mcp_static_egress(mcp_client: "MCPClient") -> object:
     """Declare static SSE server host when known; stdio uses verified-no-TCP sentinel."""
     config = mcp_client.config
-    if getattr(config, "transport", None) == "sse" and config.url:
+    transport = getattr(config, "transport", None)
+    if transport == "stdio":
+        return VERIFIED_NO_AGENT_SIDE_EGRESS
+    if transport == "sse" and config.url:
         parsed = urlparse(config.url)
         if parsed.hostname:
             port = parsed.port or (443 if parsed.scheme == "https" else 80)
             return ((parsed.hostname, port),)
-    return VERIFIED_NO_AGENT_SIDE_EGRESS
+        return None
+    return None
 
 
 class MCPToolAdapter(AbstractTool):

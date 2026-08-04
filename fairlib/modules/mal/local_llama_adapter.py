@@ -62,7 +62,7 @@ class OllamaAdapter(AbstractChatModel):
             from fairlib.core.optional_deps import missing_extra_error
 
             missing_extra_error(
-                extra="local",
+                install="pip install httpx",
                 purpose="OllamaAdapter",
                 package="httpx",
             )

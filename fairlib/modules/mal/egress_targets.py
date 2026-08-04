@@ -8,12 +8,19 @@ from urllib.parse import urlparse
 from fairlib.core.interfaces.llm import AbstractChatModel
 
 
-def _host_port_from_url(url: str, default_port: int) -> Optional[Tuple[str, int]]:
+def _host_port_from_url(url: str, default_port: Optional[int] = None) -> Optional[Tuple[str, int]]:
     parsed = urlparse(url if "://" in url else f"http://{url}")
     host = parsed.hostname
     if not host:
         return None
-    port = parsed.port if parsed.port is not None else default_port
+    if parsed.port is not None:
+        port = parsed.port
+    elif parsed.scheme == "https":
+        port = 443
+    elif default_port is not None:
+        port = default_port
+    else:
+        port = 80
     return (host.lower(), port)
 
 
@@ -43,6 +50,6 @@ def declared_egress_for_llm(
     if isinstance(llm, LoadBalancerAdapter):
         base_url = getattr(llm, "base_url", None)
         if isinstance(base_url, str):
-            target = _host_port_from_url(base_url, 80)
+            target = _host_port_from_url(base_url)
             return (target,) if target is not None else None
     return None

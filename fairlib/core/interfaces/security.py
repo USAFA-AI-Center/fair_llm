@@ -84,7 +84,8 @@ class AbstractSecurityManager(abc.ABC):
         allowlist is configured via allowed_egress.
 
         Returns None when the egress is allowed. Denial is signaled by raising
-        NetworkEgressDeniedError, not by a return value.
+        EgressPolicyDeniedError (the executor relabels it with the dispatching
+        tool's name), not by a return value.
 
         The executor calls this for each entry in a tool's static
         network_egress declaration before dispatch. Tools that connect to

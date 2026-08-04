@@ -334,3 +334,51 @@ def test_helper_owned_kwargs_rejected_with_typed_error():
         build_worker_manager(llm, [_ro_tool("alpha")], planner=object())
     with pytest.raises(ConfigurationError, match="tool_executor"):
         build_worker_manager(llm, [_ro_tool("alpha")], tool_executor=object())
+
+
+def test_propagate_security_manager_skips_existing_manager() -> None:
+    from fairlib.modules.agent.worker_manager import _propagate_security_manager
+    from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+
+    restrictive = BasicSecurityManager(allowed_egress=[("leaf.local", 80)])
+    permissive = BasicSecurityManager(allowed_egress=[("mgr.local", 80)])
+    leaf_registry = ToolRegistry()
+    leaf_executor = ToolExecutor(leaf_registry, security_manager=restrictive)
+    leaf = SimpleAgent(
+        llm=MagicMock(spec=AbstractChatModel),
+        planner=MagicMock(),
+        tool_executor=leaf_executor,
+        memory=WorkingMemory(),
+        stateless=True,
+    )
+    tool = WorkerAgentTool(leaf, name="leaf", description="leaf worker")
+    _propagate_security_manager([tool], permissive)
+    assert leaf_executor.security_manager is restrictive
+
+
+def test_propagate_security_manager_cycle_guard() -> None:
+    from fairlib.modules.agent.worker_manager import _propagate_security_manager
+    from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+
+    mgr = BasicSecurityManager(allowed_egress=[("mgr.local", 80)])
+    reg_a = ToolRegistry()
+    reg_b = ToolRegistry()
+    worker_a = SimpleAgent(
+        llm=MagicMock(spec=AbstractChatModel),
+        planner=MagicMock(tool_registry=reg_b),
+        tool_executor=ToolExecutor(reg_a),
+        memory=WorkingMemory(),
+        stateless=True,
+    )
+    worker_b = SimpleAgent(
+        llm=MagicMock(spec=AbstractChatModel),
+        planner=MagicMock(tool_registry=reg_a),
+        tool_executor=ToolExecutor(reg_b),
+        memory=WorkingMemory(),
+        stateless=True,
+    )
+    tool_a = WorkerAgentTool(worker_b, name="b", description="worker b")
+    tool_b = WorkerAgentTool(worker_a, name="a", description="worker a")
+    reg_a.register_tool(tool_b)
+    reg_b.register_tool(tool_a)
+    _propagate_security_manager([tool_a], mgr)

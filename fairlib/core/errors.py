@@ -510,6 +510,14 @@ class ToolInvocationError(FairlibError):
                 return exc
             return exc.with_tool_name(tool_name)
 
+        if isinstance(exc, EgressPolicyDeniedError):
+            return NetworkEgressDeniedError(
+                str(exc),
+                host=exc.host,
+                port=exc.port,
+                tool_name=tool_name,
+            )
+
         kind = cls.Kind.UNKNOWN
         if isinstance(exc, TimeoutError):
             kind = cls.Kind.TIMEOUT
@@ -530,6 +538,7 @@ class ToolInvocationError(FairlibError):
                     if status == 429:
                         kind = cls.Kind.RATE_LIMIT
                     elif status == 503:
+                        # Treat 503 as retryable capacity pressure (same as 429).
                         kind = cls.Kind.RATE_LIMIT
                 elif isinstance(exc, httpx.TransportError):
                     kind = cls.Kind.CONNECTION
@@ -712,6 +721,15 @@ class ToolInputValidationError(ToolInvocationError):
         if self.schema_hint:
             text += f"\nExpected input for '{self.tool_name}':\n{self.schema_hint}"
         return text
+
+    @classmethod
+    def classify(cls, exc: Exception, *, tool_name: str) -> ToolInvocationError:
+        """Delegate to base; validation errors are constructed at dispatch."""
+        return ToolInvocationError.classify(exc, tool_name=tool_name)
+
+    @classmethod
+    def wrap(cls, tool_name: str, exc: Exception) -> ToolInvocationError:
+        return ToolInvocationError.wrap(tool_name, exc)
 
 
 class InvalidAgentInputError(FairlibError):

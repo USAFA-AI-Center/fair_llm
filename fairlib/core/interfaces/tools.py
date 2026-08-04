@@ -153,7 +153,8 @@ class AbstractTool(ABC):
     side_effect: SideEffect
     required_capability: Optional[str] = None
     # True when acall may open outbound network connections (independent of
-    # side_effect dispatch class). Local MUTATING tools stay False.
+    # side_effect dispatch class). Local MUTATING tools stay False. When False,
+    # the executor skips network egress enforcement for this tool entirely.
     reaches_network: bool = False
     # Declared outbound targets for network-reaching tools (any side_effect
     # class, including MUTATING when the tool opens sockets). The executor
@@ -195,8 +196,9 @@ class AbstractTool(ABC):
         path. Use ToolExecutor (or the agent loop) for real tool calls.
 
         Compared to ToolExecutor.aexecute, invoke skips input normalization,
-        security-manager input scans, network egress enforcement, and event
-        emission. It does apply ToolInvocationError.wrap and the ToolOutput
+        security-manager input scans, network egress enforcement (when
+        reaches_network is False the tool is exempt from egress checks), and
+        event emission. It does apply ToolInvocationError.wrap and the ToolOutput
         isinstance guard below.
         """
         try:

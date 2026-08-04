@@ -535,18 +535,22 @@ ax.grid(True, alpha=0.3, linestyle='--')
     
     def _generate_bar_plot_code(self, analysis: Dict[str, Any]) -> str:
         """Generate code for bar plots"""
-        columns = analysis.get("columns") or (
-            analysis["text_columns"] + analysis["numeric_columns"]
-        )
+        columns = analysis.get("text_columns", []) + analysis.get("numeric_columns", [])
+        if not columns:
+            columns = list(analysis.get("column_types", {}).keys())
         cat_col = (
             analysis["text_columns"][0]
             if analysis["text_columns"]
-            else columns[0]
+            else (columns[0] if columns else "index")
         )
         num_col = (
             analysis["numeric_columns"][0]
             if analysis["numeric_columns"]
-            else columns[min(1, len(columns) - 1)]
+            else (
+                columns[1]
+                if len(columns) > 1
+                else (columns[0] if columns else "value")
+            )
         )
         
         return f"""

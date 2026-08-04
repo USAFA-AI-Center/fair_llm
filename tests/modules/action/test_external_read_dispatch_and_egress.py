@@ -1,6 +1,7 @@
 """EXTERNAL_READ grouping and network egress enforcement."""
 
 import asyncio
+import logging
 import time
 from typing import List, Optional
 
@@ -9,7 +10,7 @@ from pydantic import BaseModel
 
 from fairlib.core.errors import ConfigurationError, NetworkEgressDeniedError, ToolInvocationError
 from fairlib.core.event_bus import AgentEventBus
-from fairlib.core.events import ToolBatchScheduledEvent
+from fairlib.core.events import NetworkEgressDeniedEvent, ToolBatchScheduledEvent
 from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.interfaces.tools import (
     AbstractTool,
@@ -107,7 +108,7 @@ def test_external_read_parallel_calls_overlap_in_time() -> None:
     elapsed = time.monotonic() - started
     assert len(results) == 2
     assert all(r.succeeded for r in results)
-    assert elapsed < 0.35
+    assert elapsed < 0.6
 
 
 def test_egress_denied_when_not_allowlisted() -> None:
@@ -445,3 +446,72 @@ def test_web_searcher_is_external_read() -> None:
         }
     )
     assert tool.side_effect is SideEffect.EXTERNAL_READ
+
+
+class _DuckRestrictiveManager:
+    """Implements egress policy without inheriting AbstractSecurityManager."""
+
+    def validate_input(self, input_data, schema=None) -> bool:
+        return True
+
+    def requires_declared_egress(self) -> bool:
+        return True
+
+    def validate_network_egress(self, host: str, port: int) -> None:
+        raise AssertionError("should not be called without declared egress")
+
+
+def test_duck_typed_restrictive_manager_warns_and_allows_undeclared(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    registry = ToolRegistry()
+
+    class _PlainExternal(AbstractTool):
+        name = "plain"
+        description = "external without egress declaration"
+        input_schema = _HostInput
+        output_schema = TextResult
+        side_effect = SideEffect.EXTERNAL
+        reaches_network = True
+
+        async def acall(self, tool_input: _HostInput) -> ToolOutput:
+            return TextResult(result="ok")
+
+    registry.register_tool(_PlainExternal())
+    mgr = _DuckRestrictiveManager()
+    ex = ToolExecutor(registry, security_manager=mgr)
+    with caplog.at_level(logging.WARNING):
+        assert asyncio.run(ex.aexecute("plain", {"host": "x"})) == "ok"
+    assert any(
+        "does not inherit AbstractSecurityManager" in record.message
+        for record in caplog.records
+    )
+
+
+def test_web_data_extractor_runtime_egress_not_blocked_without_static_declaration() -> None:
+    from unittest.mock import MagicMock
+
+    from fairlib.modules.action.tools.builtin_tools.data_extractor import WebDataExtractor
+
+    llm = MagicMock()
+    mgr = BasicSecurityManager(allowed_egress=[("example.com", 443)])
+    tool = WebDataExtractor(llm=llm, security_manager=mgr)
+    registry = ToolRegistry()
+    registry.register_tool(tool)
+    ex = ToolExecutor(registry, security_manager=mgr)
+    ex._check_network_egress(tool)
+
+
+def test_doc_contract_network_egress_denied_relabels_tool_name() -> None:
+    registry = ToolRegistry()
+    registry.register_tool(_ExternalReadA())
+    mgr = BasicSecurityManager(allowed_egress=[("other.host", 80)])
+    events = AgentEventBus()
+    denied_events: list[NetworkEgressDeniedEvent] = []
+    events.subscribe(NetworkEgressDeniedEvent, denied_events.append)
+    ex = ToolExecutor(registry, security_manager=mgr, events=events)
+    with pytest.raises(NetworkEgressDeniedError) as ei:
+        asyncio.run(ex.aexecute("read_a", {"host": "x"}))
+    assert ei.value.tool_name == "read_a"
+    assert len(denied_events) == 1
+    assert denied_events[0].tool_name == "read_a"

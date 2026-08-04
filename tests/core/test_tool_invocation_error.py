@@ -90,6 +90,27 @@ def test_network_egress_denied_classify_does_not_raise() -> None:
     assert err.tool_name == "probe"
 
 
+def test_validation_error_classify_delegates_to_base() -> None:
+    err = ToolInputValidationError.classify(TimeoutError("timed out"), tool_name="probe")
+    assert type(err) is ToolInvocationError
+    assert not isinstance(err, ToolInputValidationError)
+    assert err.kind is ToolInvocationError.Kind.TIMEOUT
+    assert err.retryable is True
+
+
+def test_egress_policy_denied_classifies_as_egress_denied() -> None:
+    from fairlib.core.errors import EgressPolicyDeniedError
+
+    err = ToolInvocationError.classify(
+        EgressPolicyDeniedError("denied", host="plc.local", port=502),
+        tool_name="probe",
+    )
+    assert isinstance(err, NetworkEgressDeniedError)
+    assert err.kind is ToolInvocationError.Kind.EGRESS_DENIED
+    assert err.host == "plc.local"
+    assert err.port == 502
+
+
 def test_classify_file_not_found_not_retryable() -> None:
     err = ToolInvocationError.classify(FileNotFoundError("missing"), tool_name="probe")
     assert err.kind is ToolInvocationError.Kind.UNKNOWN

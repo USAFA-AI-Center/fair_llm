@@ -134,7 +134,7 @@ class WorkerAgentTool(AbstractTool):
         side_effect: SideEffect = SideEffect.EXTERNAL,
         input_schema: Type[BaseModel] = WorkerSubtaskInput,
         network_egress: Optional[Sequence[Tuple[str, int]]] = None,
-    ):
+    ) -> None:
         """Wrap a worker agent as a tool.
 
         Args:

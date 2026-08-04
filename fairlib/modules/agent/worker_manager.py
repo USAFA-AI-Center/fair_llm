@@ -16,6 +16,7 @@ stateless construction transform with no state or polymorphism to earn a
 class.
 """
 
+import logging
 from typing import Any, Optional, Sequence
 
 from fairlib.core.errors import ConfigurationError
@@ -37,20 +38,38 @@ from fairlib.modules.planning.multi_action_planner import MultiActionReActPlanne
 # would otherwise surface as a raw TypeError from an internal frame.
 _HELPER_OWNED_KWARGS = ("llm", "planner", "tool_executor", "memory")
 
+logger = logging.getLogger(__name__)
+
 
 def _propagate_security_manager(
     worker_tools: Sequence[AbstractTool],
     security_manager: Optional[AbstractSecurityManager],
+    *,
+    visited: Optional[set[int]] = None,
 ) -> None:
     """Forward egress policy to nested worker agents' executors (recursive)."""
     if security_manager is None:
         return
+    if visited is None:
+        visited = set()
     for tool in worker_tools:
         if not isinstance(tool, WorkerAgentTool):
             continue
+        worker_id = id(tool.worker)
+        if worker_id in visited:
+            continue
+        visited.add(worker_id)
         executor = getattr(tool.worker, "tool_executor", None)
         if executor is not None:
-            executor.security_manager = security_manager
+            existing = executor.security_manager
+            if existing is not None:
+                logger.warning(
+                    "Skipping security_manager propagation for worker tool '%s': "
+                    "executor already has a security manager.",
+                    tool.name,
+                )
+            else:
+                executor.security_manager = security_manager
         nested: list[AbstractTool] = []
         worker_planner = getattr(tool.worker, "planner", None)
         tool_registry = getattr(worker_planner, "tool_registry", None)
@@ -59,7 +78,7 @@ def _propagate_security_manager(
                 if isinstance(nested_tool, WorkerAgentTool):
                     nested.append(nested_tool)
         if nested:
-            _propagate_security_manager(nested, security_manager)
+            _propagate_security_manager(nested, security_manager, visited=visited)
 
 
 def build_worker_manager(

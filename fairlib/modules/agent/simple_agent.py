@@ -27,7 +27,6 @@ validator feedback is ephemeral retry context, not session state.
 import dataclasses
 import difflib
 import logging
-import warnings
 from typing import List, NamedTuple, Optional, Tuple, Union
 
 from fairlib.core.base_agent import BaseAgent
@@ -148,7 +147,6 @@ class SimpleAgent(BaseAgent):
         consecutive_error_threshold: int = 3,
         max_actions_per_turn: Optional[int] = None,
         max_parse_attempts: int = 2,
-        max_parse_retries: Optional[int] = None,
         action_verifier: Optional[Union[AbstractActionVerifier, ActionVerifier]] = None,
         lifecycle_hooks: Optional[AbstractLifecycleHooks] = None,
         stream: Optional[bool] = None,
@@ -203,9 +201,7 @@ class SimpleAgent(BaseAgent):
             max_parse_attempts: Maximum planner parse attempts before
                 propagating PlannerParseError (includes the first try).
                 Default 2 means one failure is tolerated, then propagate on
-                the second consecutive failure. Deprecated alias:
-                max_parse_retries.
-            max_parse_retries: Deprecated alias for max_parse_attempts.
+                the second consecutive failure.
             action_verifier: Optional post-action check run after each
                 successful tool dispatch, before the observation is
                 committed to memory. Accepts an AbstractActionVerifier
@@ -324,13 +320,6 @@ class SimpleAgent(BaseAgent):
             required=True,
         )
         self._max_actions_per_turn = max(1, int(max_actions_per_turn))
-        if max_parse_retries is not None:
-            warnings.warn(
-                "max_parse_retries is deprecated; use max_parse_attempts instead.",
-                DeprecationWarning,
-                stacklevel=2,
-            )
-            max_parse_attempts = max_parse_retries
         self._max_parse_attempts = max(1, int(max_parse_attempts))
         self._stream = bool(
             resolve_setting(stream, "streaming", "enabled", required=True)

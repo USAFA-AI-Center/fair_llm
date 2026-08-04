@@ -20,15 +20,24 @@ def _normalize_allowed_egress(
         return None
     normalized: list[Tuple[str, int]] = []
     for idx, item in enumerate(allowed_egress):
-        try:
-            if not isinstance(item, (list, tuple)) or len(item) != 2:
-                raise ValueError("expected (host, port)")
-            host, port = item
-            normalized.append((str(host).lower(), int(port)))
-        except (TypeError, ValueError) as exc:
+        if not isinstance(item, (list, tuple)) or len(item) != 2:
             raise ConfigurationError(
                 f"allowed_egress[{idx}] must be (host: str, port: int); got {item!r}"
-            ) from exc
+            )
+        host, port = item
+        if not isinstance(host, str):
+            raise ConfigurationError(
+                f"allowed_egress[{idx}] host must be str; got {type(host).__name__}"
+            )
+        if not isinstance(port, int) or isinstance(port, bool):
+            raise ConfigurationError(
+                f"allowed_egress[{idx}] port must be int; got {type(port).__name__}"
+            )
+        if not (0 <= port <= 65535):
+            raise ConfigurationError(
+                f"allowed_egress[{idx}] port must be in 0..65535; got {port}"
+            )
+        normalized.append((host.lower(), port))
     return frozenset(normalized)
 
 
@@ -54,7 +63,7 @@ class BasicSecurityManager(AbstractSecurityManager):
         patterns: Optional[List[Pattern]] = None,
         *,
         allowed_egress: Optional[Sequence[Tuple[str, int]]] = None,
-    ):
+    ) -> None:
         """
         Initializes the BasicSecurityManager.
 

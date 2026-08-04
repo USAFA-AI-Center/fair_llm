@@ -157,6 +157,7 @@ class ToolExecutor(AbstractToolExecutor):
                 normalization failure, or a failure inside the tool.
         """
         action = Action(tool_name=tool_name, tool_input=tool_input)
+        side_effect = self._scheduling_side_effect(action)
         self._emit_tool_pre(action, 0, None)
         try:
             observation = await self._run_to_observation(action)
@@ -168,7 +169,7 @@ class ToolExecutor(AbstractToolExecutor):
                     tool_name=tool_name,
                     observation=exc.render_observation(),
                     succeeded=False,
-                    side_effect=SideEffect.MUTATING,
+                    side_effect=side_effect,
                     error=exc,
                 ),
                 None,
@@ -181,7 +182,7 @@ class ToolExecutor(AbstractToolExecutor):
                 tool_name=tool_name,
                 observation=observation,
                 succeeded=True,
-                side_effect=SideEffect.READ_ONLY,
+                side_effect=side_effect,
             ),
             None,
         )
@@ -442,6 +443,13 @@ class ToolExecutor(AbstractToolExecutor):
         """
         if self.security_manager is None:
             return
+        if not isinstance(self.security_manager, AbstractSecurityManager):
+            logger.warning(
+                "security_manager %s does not inherit AbstractSecurityManager; "
+                "egress policy will not be enforced.",
+                type(self.security_manager).__name__,
+            )
+            return
         reaches_network = getattr(tool, "reaches_network", False)
         egress = getattr(tool, "network_egress", None)
         if is_verified_no_agent_side_egress(egress):
@@ -451,10 +459,7 @@ class ToolExecutor(AbstractToolExecutor):
             )
             return
         if egress is None:
-            if isinstance(self.security_manager, AbstractSecurityManager):
-                requires_declared = self.security_manager.requires_declared_egress()
-            else:
-                requires_declared = False
+            requires_declared = self.security_manager.requires_declared_egress()
             if requires_declared and reaches_network:
                 logger.warning(
                     "Network egress denied: tool '%s' reaches the network but "
@@ -491,20 +496,30 @@ class ToolExecutor(AbstractToolExecutor):
         for host, port in egress:
             try:
                 self.security_manager.validate_network_egress(host, port)
-            except EgressPolicyDeniedError as exc:
+            except (EgressPolicyDeniedError, NetworkEgressDeniedError) as exc:
+                if isinstance(exc, NetworkEgressDeniedError):
+                    host = exc.host
+                    port = exc.port
+                    denied = (
+                        exc.with_tool_name(tool.name)
+                        if exc.tool_name != tool.name
+                        else exc
+                    )
+                else:
+                    denied = NetworkEgressDeniedError(
+                        str(exc),
+                        host=exc.host,
+                        port=exc.port,
+                        tool_name=tool.name,
+                    )
                 logger.warning(
                     "Network egress denied for tool '%s': %s:%d",
                     tool.name,
-                    exc.host,
-                    exc.port,
+                    host,
+                    port,
                 )
-                self._emit_egress_denied(tool, host=exc.host, port=exc.port)
-                raise NetworkEgressDeniedError(
-                    str(exc),
-                    host=exc.host,
-                    port=exc.port,
-                    tool_name=tool.name,
-                ) from exc
+                self._emit_egress_denied(tool, host=host, port=port)
+                raise denied from exc
 
     def _group_calls(
         self, side_effects: List[SideEffect]
