@@ -53,3 +53,10 @@ def declared_egress_for_llm(
             target = _host_port_from_url(base_url)
             return (target,) if target is not None else None
     return None
+
+
+def is_local_llm_adapter(llm: AbstractChatModel) -> bool:
+    """True when the adapter performs inference locally without remote API egress."""
+    from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
+
+    return isinstance(llm, HuggingFaceAdapter)

@@ -443,13 +443,14 @@ class ToolExecutor(AbstractToolExecutor):
         """
         if self.security_manager is None:
             return
-        if not isinstance(self.security_manager, AbstractSecurityManager):
+        duck_manager = not isinstance(self.security_manager, AbstractSecurityManager)
+        if duck_manager:
             logger.warning(
                 "security_manager %s does not inherit AbstractSecurityManager; "
-                "egress policy will not be enforced.",
+                "undeclared-egress policy checks are skipped; declared targets "
+                "are still validated.",
                 type(self.security_manager).__name__,
             )
-            return
         reaches_network = getattr(tool, "reaches_network", False)
         egress = getattr(tool, "network_egress", None)
         if is_verified_no_agent_side_egress(egress):
@@ -459,23 +460,24 @@ class ToolExecutor(AbstractToolExecutor):
             )
             return
         if egress is None:
-            requires_declared = self.security_manager.requires_declared_egress()
-            if requires_declared and reaches_network:
-                logger.warning(
-                    "Network egress denied: tool '%s' reaches the network but "
-                    "declares no network_egress while egress policy is restrictive.",
-                    tool.name,
-                )
-                self._emit_egress_denied(
-                    tool,
-                    reason="undeclared network_egress under restrictive policy",
-                )
-                raise ToolInvocationError(
-                    f"Tool '{tool.name}' reaches the network but declares no "
-                    "network_egress targets while egress policy is restrictive.",
-                    tool_name=tool.name,
-                    kind=ToolInvocationError.Kind.EGRESS_DENIED,
-                )
+            if not duck_manager:
+                requires_declared = self.security_manager.requires_declared_egress()
+                if requires_declared and reaches_network:
+                    logger.warning(
+                        "Network egress denied: tool '%s' reaches the network but "
+                        "declares no network_egress while egress policy is restrictive.",
+                        tool.name,
+                    )
+                    self._emit_egress_denied(
+                        tool,
+                        reason="undeclared network_egress under restrictive policy",
+                    )
+                    raise ToolInvocationError(
+                        f"Tool '{tool.name}' reaches the network but declares no "
+                        "network_egress targets while egress policy is restrictive.",
+                        tool_name=tool.name,
+                        kind=ToolInvocationError.Kind.EGRESS_DENIED,
+                    )
             return
         if isinstance(egress, (list, tuple)) and len(egress) == 0:
             self._emit_egress_denied(tool, reason="empty network_egress declaration")
@@ -519,6 +521,8 @@ class ToolExecutor(AbstractToolExecutor):
                     port,
                 )
                 self._emit_egress_denied(tool, host=host, port=port)
+                if denied is exc:
+                    raise denied
                 raise denied from exc
 
     def _group_calls(
@@ -627,9 +631,9 @@ class ToolExecutor(AbstractToolExecutor):
 
         The planner may hand over an already-built model, a dict, or a string.
         A schema with no required fields accepts None, {}, or a blank string
-        as a no-argument call, resolved to {} before any type-specific
-        handling runs. A JSON object is validated against the schema directly 
-        (the structured multi-field call). A string with a single target field - a 
+        as a no-argument call, resolved to an empty dict before any type-specific
+        handling runs. A JSON object is validated against the schema directly
+        (the structured multi-field call). A string with a single target field -a 
         schema with one field, or one required field and the rest defaulted - is 
         wrapped as that field, which is the common free-text tool (a calculator
         expression, a search query, a blob the tool parses itself). When a JSON
@@ -648,7 +652,6 @@ class ToolExecutor(AbstractToolExecutor):
             or (isinstance(tool_input, str) and not tool_input.strip())
         ):
             return schema.model_validate({})
-
 
         try:
             if isinstance(tool_input, schema):
@@ -717,7 +720,7 @@ class ToolExecutor(AbstractToolExecutor):
 
         True for a genuinely empty schema (no fields at all) and for a
         schema where every field is defaulted - both are safe to satisfy
-        with an empty `{}`.
+        with an empty dict input.
         """
         return not any(
             field.is_required() for field in schema.model_fields.values()

@@ -62,7 +62,7 @@ def _propagate_security_manager(
         executor = getattr(tool.worker, "tool_executor", None)
         if executor is not None:
             existing = executor.security_manager
-            if existing is not None:
+            if existing is not None and existing is not security_manager:
                 logger.warning(
                     "Skipping security_manager propagation for worker tool '%s': "
                     "executor already has a security manager.",

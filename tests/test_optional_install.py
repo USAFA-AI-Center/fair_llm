@@ -84,3 +84,22 @@ def test_restore_sys_modules_restores_package_attribute(
     poisoned = importlib.import_module(adapter_key)
     assert poisoned.TORCH_INSTALLED is False
     assert mal_pkg.huggingface_adapter.TORCH_INSTALLED is False
+
+
+def test_restore_sys_modules_restores_torch_installed(
+    monkeypatch: pytest.MonkeyPatch,
+    restore_sys_modules: None,
+) -> None:
+    adapter_key = "fairlib.modules.mal.huggingface_adapter"
+    saved_torch = sys.modules.get("torch")
+    monkeypatch.delitem(sys.modules, adapter_key, raising=False)
+    monkeypatch.setitem(sys.modules, "torch", None)
+    mod = importlib.import_module(adapter_key)
+    assert mod.TORCH_INSTALLED is False
+    sys.modules.pop(adapter_key, None)
+    if saved_torch is None:
+        sys.modules.pop("torch", None)
+    else:
+        sys.modules["torch"] = saved_torch
+    restored = importlib.import_module(adapter_key)
+    assert restored.TORCH_INSTALLED is (saved_torch is not None)

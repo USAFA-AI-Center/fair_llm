@@ -113,7 +113,7 @@ class ContentFetcher:
         max_size: int = 10 * 1024 * 1024,
         security_manager: Optional[AbstractSecurityManager] = None,
         *,
-        tool_name: str = "",
+        tool_name: str,
     ) -> None:  # 10MB max
         self.timeout = timeout
         self.max_size = max_size
@@ -154,7 +154,8 @@ class ContentFetcher:
                     f"Redirect response ({response.status_code}) from {url}; "
                     "redirects are disabled for egress safety.",
                     tool_name=self.tool_name,
-                    kind=ToolInvocationError.Kind.CONNECTION,
+                    kind=ToolInvocationError.Kind.EGRESS_DENIED,
+                    retryable=False,
                 )
             response.raise_for_status()
             
@@ -183,7 +184,9 @@ class ContentFetcher:
             }
             
             return content_bytes, content_type, metadata
-            
+
+        except ToolInvocationError:
+            raise
         except Exception as e:
             logger.error(f"Failed to fetch {url}: {str(e)}")
             return None, None, {'error': str(e)}
@@ -657,6 +660,7 @@ class WebDataExtractor(AbstractTool):
     output_schema = TextResult
     # Fetches over the network and calls the LLM.
     side_effect = SideEffect.EXTERNAL
+    reaches_network = True
     required_capability = "network"
 
     def __init__(
@@ -671,9 +675,6 @@ class WebDataExtractor(AbstractTool):
         self.output_model = output_model
         if network_egress is not None:
             self.network_egress = network_egress
-            self.reaches_network = True
-        else:
-            self.reaches_network = False
         self.content_fetcher = ContentFetcher(
             security_manager=security_manager,
             tool_name=self.name,

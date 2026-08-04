@@ -66,9 +66,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `load_settings()` now raises `ConfigurationError` (not `FileNotFoundError`) for missing, empty, malformed, or schema-invalid YAML files.
 - Added `configure_settings(path=...)` to replace the module-level settings singleton read by `resolve_setting()`.
 - `ToolInvocationError.wrap` re-labels `tool_name` when wrapping an inner `ToolInvocationError` from a different tool.
-- `ToolExecutor` duck-types `requires_declared_egress` on security-manager stubs (defaults to permissive when absent).
+- `ToolExecutor` warns when a security manager does not inherit `AbstractSecurityManager`; undeclared-egress policy is skipped but declared targets are still validated.
 - `security.allowed_egress` in settings YAML; `SecuritySettings` rejects unknown keys (`extra="forbid"`).
-- `SimpleAgent.max_parse_retries` renamed to `max_parse_attempts` (alias removed; cadets start fresh).
+- `SimpleAgent.max_parse_retries` renamed to `max_parse_attempts`.
 - `EgressPolicyDeniedError` from `BasicSecurityManager`; executor attaches `tool_name` on `NetworkEgressDeniedError`.
 - `ToolInvocationError.classify` handles HTTP 429/503 with `retry_after`; `aexecute` emits tool events when a bus is wired.
 - `NetworkEgressDeniedEvent` on egress denials; `ToolCallPostEvent.retryable` removed (read `error.retryable`).

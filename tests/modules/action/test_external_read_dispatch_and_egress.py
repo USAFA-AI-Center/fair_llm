@@ -8,7 +8,7 @@ from typing import List, Optional
 import pytest
 from pydantic import BaseModel
 
-from fairlib.core.errors import ConfigurationError, NetworkEgressDeniedError, ToolInvocationError
+from fairlib.core.errors import ConfigurationError, EgressPolicyDeniedError, NetworkEgressDeniedError, ToolInvocationError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import NetworkEgressDeniedEvent, ToolBatchScheduledEvent
 from fairlib.core.interfaces.security import AbstractSecurityManager
@@ -398,9 +398,22 @@ def test_verified_no_agent_side_egress_allowed_under_allowlist() -> None:
 
 def test_content_fetcher_denies_off_allowlist_host() -> None:
     mgr = BasicSecurityManager(allowed_egress=[("allowed.host", 443)])
-    fetcher = ContentFetcher(security_manager=mgr)
+    fetcher = ContentFetcher(security_manager=mgr, tool_name="content_fetcher")
     with pytest.raises(NetworkEgressDeniedError):
         fetcher.fetch("https://blocked.host/path")
+
+
+def test_content_fetcher_redirect_raises_typed_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import MagicMock
+
+    fetcher = ContentFetcher(tool_name="content_fetcher")
+    resp = MagicMock()
+    resp.status_code = 302
+    monkeypatch.setattr(fetcher.session, "get", lambda *a, **k: resp)
+    with pytest.raises(ToolInvocationError) as ei:
+        fetcher.fetch("https://example.com/redirect")
+    assert ei.value.kind is ToolInvocationError.Kind.EGRESS_DENIED
+    assert ei.value.retryable is False
 
 
 def test_string_side_effect_rejected_at_registration() -> None:
@@ -488,7 +501,67 @@ def test_duck_typed_restrictive_manager_warns_and_allows_undeclared(
     )
 
 
-def test_web_data_extractor_runtime_egress_not_blocked_without_static_declaration() -> None:
+class _DuckDenyingManager:
+    """Duck manager that denies declared egress targets off its allowlist."""
+
+    def validate_input(self, input_data, schema=None) -> bool:
+        return True
+
+    def requires_declared_egress(self) -> bool:
+        return True
+
+    def validate_network_egress(self, host: str, port: int) -> None:
+        if (host.lower(), port) != ("allowed.host", 443):
+            raise EgressPolicyDeniedError(
+                f"Network egress to {host}:{port} is not allowed.",
+                host=host,
+                port=port,
+            )
+
+
+def test_duck_manager_still_denies_declared_off_allowlist_egress() -> None:
+    registry = ToolRegistry()
+    registry.register_tool(_ExternalReadA())
+    mgr = _DuckDenyingManager()
+    ex = ToolExecutor(registry, security_manager=mgr)
+    with pytest.raises(NetworkEgressDeniedError) as ei:
+        asyncio.run(ex.aexecute("read_a", {"host": "x"}))
+    assert ei.value.tool_name == "read_a"
+
+
+def test_grading_tool_unrecognized_remote_adapter_denied_under_allowlist() -> None:
+    from fairlib.modules.action.tools.grading_tool import GradeEssayFromRubricTool
+
+    class _UnknownRemoteLLM:
+        def chat(self, messages):
+            return "{}"
+
+    registry = ToolRegistry()
+    tool = GradeEssayFromRubricTool(_UnknownRemoteLLM())
+    registry.register_tool(tool)
+    mgr = BasicSecurityManager(allowed_egress=[("api.openai.com", 443)])
+    ex = ToolExecutor(registry, security_manager=mgr)
+    with pytest.raises(ToolInvocationError) as ei:
+        ex._check_network_egress(tool)
+    assert ei.value.kind is ToolInvocationError.Kind.EGRESS_DENIED
+
+
+def test_grading_tool_huggingface_adapter_allowed_under_allowlist() -> None:
+    from fairlib.core.interfaces.tools import VERIFIED_NO_AGENT_SIDE_EGRESS
+    from fairlib.modules.action.tools.grading_tool import GradeEssayFromRubricTool
+    from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
+
+    llm = object.__new__(HuggingFaceAdapter)
+    registry = ToolRegistry()
+    tool = GradeEssayFromRubricTool(llm)
+    assert tool.network_egress == VERIFIED_NO_AGENT_SIDE_EGRESS
+    registry.register_tool(tool)
+    mgr = BasicSecurityManager(allowed_egress=[("api.openai.com", 443)])
+    ex = ToolExecutor(registry, security_manager=mgr)
+    ex._check_network_egress(tool)
+
+
+def test_web_data_extractor_denied_without_static_declaration() -> None:
     from unittest.mock import MagicMock
 
     from fairlib.modules.action.tools.builtin_tools.data_extractor import WebDataExtractor
@@ -499,7 +572,43 @@ def test_web_data_extractor_runtime_egress_not_blocked_without_static_declaratio
     registry = ToolRegistry()
     registry.register_tool(tool)
     ex = ToolExecutor(registry, security_manager=mgr)
-    ex._check_network_egress(tool)
+    with pytest.raises(ToolInvocationError) as ei:
+        ex._check_network_egress(tool)
+    assert ei.value.kind is ToolInvocationError.Kind.EGRESS_DENIED
+
+
+class _LegacyNetworkEgressManager(AbstractSecurityManager):
+    def validate_input(self, input_data, schema: Optional[dict] = None) -> bool:
+        return True
+
+    def sandbox_code_execution(self, code: str, language: str = "python"):
+        raise NotImplementedError
+
+    async def asandbox_code_execution(self, code: str, language: str = "python"):
+        raise NotImplementedError
+
+    def validate_network_egress(self, host: str, port: int) -> None:
+        raise NetworkEgressDeniedError(
+            f"Network egress to {host}:{port} is not allowed.",
+            host=host,
+            port=port,
+        )
+
+
+def test_legacy_network_egress_denied_error_relabels_tool_name() -> None:
+    registry = ToolRegistry()
+    registry.register_tool(_ExternalReadA())
+    events = AgentEventBus()
+    denied_events: list[NetworkEgressDeniedEvent] = []
+    events.subscribe(NetworkEgressDeniedEvent, denied_events.append)
+    ex = ToolExecutor(registry, security_manager=_LegacyNetworkEgressManager(), events=events)
+    with pytest.raises(NetworkEgressDeniedError) as ei:
+        asyncio.run(ex.aexecute("read_a", {"host": "x"}))
+    assert ei.value.tool_name == "read_a"
+    assert ei.value.host == "plc.local"
+    assert ei.value.port == 502
+    assert len(denied_events) == 1
+    assert denied_events[0].tool_name == "read_a"
 
 
 def test_doc_contract_network_egress_denied_relabels_tool_name() -> None:
