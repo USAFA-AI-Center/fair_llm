@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-08-04
+
 ### Breaking
 
 - Batch-only planner contract + unified dispatch (#113, the task 9.5 D0 reversal; ADR-0007).
