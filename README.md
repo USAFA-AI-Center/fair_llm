@@ -98,7 +98,17 @@ The framework uses a centralized YAML configuration file for API keys and model 
 2.  Add your API keys (e.g., for OpenAI or Anthropic).
 3.  Review the model definitions and other settings (RAG paths, cache, security, MCP) to suit your environment.
 
-For local Ollama models with `SimpleReActPlanner`, see [docs/ollama_simple_react.md](docs/ollama_simple_react.md).
+#### Local Ollama + SimpleReActPlanner (capstone friction #7)
+
+`SimpleReActPlanner` uses a simplified key-value response format for smaller local models that struggle with strict JSON. The agent loop tolerates consecutive `PlannerParseError` failures up to `SimpleAgent(max_parse_attempts=...)` (default 2 total parse tries before abort).
+
+| Model | Typical outcome with SimpleReActPlanner |
+|-------|----------------------------------------|
+| `llama3.2` (3B) | Usually completes turns; occasional malformed KV fields |
+| `llama3.2:1b` | Often fails after 2 parse attempts on chat-path runs |
+| `deepseek-r1:7b` | Generally usable when Ollama serves the model reliably |
+
+Recommendations: prefer **3B+** models for interactive agent chat; use **`ReActPlanner` (JSON)** with cloud models when format compliance is critical; increase `max_parse_attempts` if you accept longer re-prompt loops on tiny models. Tool-only smoke tests (`tool.acall` / `tool.invoke` / executor path) do not exercise planner compliance — validate chat separately.
 
 ### 4\. Run Your First Agent
 

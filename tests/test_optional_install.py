@@ -78,13 +78,9 @@ def test_restore_sys_modules_restores_package_attribute(
     monkeypatch: pytest.MonkeyPatch,
     restore_sys_modules: None,
 ) -> None:
-    from fairlib.modules.mal import huggingface_adapter
-
     adapter_key = "fairlib.modules.mal.huggingface_adapter"
-    before = huggingface_adapter.TORCH_INSTALLED
     monkeypatch.delitem(sys.modules, adapter_key, raising=False)
     monkeypatch.setitem(sys.modules, "torch", None)
     poisoned = importlib.import_module(adapter_key)
     assert poisoned.TORCH_INSTALLED is False
     assert mal_pkg.huggingface_adapter.TORCH_INSTALLED is False
-    # restore_sys_modules fixture teardown restores parent-package attribute
