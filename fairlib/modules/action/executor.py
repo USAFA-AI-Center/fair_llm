@@ -2,17 +2,21 @@
 
 import asyncio
 import json
+import logging
 from typing import List, Optional, Sequence, Tuple
 
 from pydantic import BaseModel, ValidationError
 
 from fairlib.core.errors import (
     ConfigurationError,
+    EgressPolicyDeniedError,
+    NetworkEgressDeniedError,
     ToolInputValidationError,
     ToolInvocationError,
     ToolNotFoundError,
 )
 from fairlib.core.events import (
+    NetworkEgressDeniedEvent,
     ScheduledGroup,
     ToolBatchScheduledEvent,
     ToolCallPostEvent,
@@ -27,10 +31,14 @@ from fairlib.core.interfaces.tools import (
     AbstractToolRegistry,
     SideEffect,
     ToolOutput,
+    is_verified_no_agent_side_egress,
+    validate_network_egress_declaration,
 )
 from fairlib.core.message import Action
 from fairlib.core.prompts.schema_render import render_schema_hint
 from fairlib.core.tool_observations import synthetic_tool_observation
+
+logger = logging.getLogger(__name__)
 
 
 class ToolExecutor(AbstractToolExecutor):
@@ -50,11 +58,14 @@ class ToolExecutor(AbstractToolExecutor):
 
     A turn's batch of tool calls is dispatched through aexecute_batch, which reads
     each tool's declared side-effect class to schedule the batch: contiguous
-    READ_ONLY calls run concurrently (bounded by max_parallel_tools), while
-    MUTATING and EXTERNAL calls run as sequential barriers. Results come back in
-    the original call order regardless of how they were scheduled, and a failed
-    call is a typed result rather than an exception across the batch boundary.
+    READ_ONLY and EXTERNAL_READ calls run concurrently (bounded by
+    max_parallel_tools), while MUTATING and EXTERNAL calls run as sequential
+    barriers. Results come back in the original call order regardless of how
+    they were scheduled, and a failed call is a typed result rather than an
+    exception across the batch boundary.
     """
+    _PARALLEL_SAFE = frozenset({SideEffect.READ_ONLY, SideEffect.EXTERNAL_READ})
+
     def __init__(
         self,
         tool_registry: AbstractToolRegistry,
@@ -145,9 +156,37 @@ class ToolExecutor(AbstractToolExecutor):
             ToolInvocationError: on a missing tool, rejected input, a
                 normalization failure, or a failure inside the tool.
         """
-        return await self._run_to_observation(
-            Action(tool_name=tool_name, tool_input=tool_input)
+        action = Action(tool_name=tool_name, tool_input=tool_input)
+        side_effect = self._scheduling_side_effect(action)
+        self._emit_tool_pre(action, 0, None)
+        try:
+            observation = await self._run_to_observation(action)
+        except ToolInvocationError as exc:
+            self._emit_tool_post(
+                action,
+                0,
+                ToolCallResult(
+                    tool_name=tool_name,
+                    observation=exc.render_observation(),
+                    succeeded=False,
+                    side_effect=side_effect,
+                    error=exc,
+                ),
+                None,
+            )
+            raise
+        self._emit_tool_post(
+            action,
+            0,
+            ToolCallResult(
+                tool_name=tool_name,
+                observation=observation,
+                succeeded=True,
+                side_effect=side_effect,
+            ),
+            None,
         )
+        return observation
 
     async def _run_to_observation(self, action: Action) -> str:
         """The single-call path: find, normalize, validate, run, render.
@@ -167,6 +206,7 @@ class ToolExecutor(AbstractToolExecutor):
             raise ToolInvocationError(
                 f"Tool '{tool_name}' not found.",
                 tool_name=tool_name,
+                kind=ToolInvocationError.Kind.TOOL_NOT_FOUND,
             ) from exc
 
         model = self._normalize_input(tool, tool_input)
@@ -181,6 +221,8 @@ class ToolExecutor(AbstractToolExecutor):
                 tool_name=tool_name,
             )
 
+        self._check_network_egress(tool)
+
         try:
             result = await tool.acall(model)
         except ToolInvocationError:
@@ -188,13 +230,7 @@ class ToolExecutor(AbstractToolExecutor):
             # so its tool_name and raw_output survive.
             raise
         except Exception as exc:
-            # Any other exception from inside the tool becomes a typed failure
-            # carrying the tool name, so the loop never sees a bare exception.
-            raise ToolInvocationError(
-                f"Tool '{tool_name}' raised during execution: {exc}",
-                tool_name=tool_name,
-                raw_output=str(exc),
-            ) from exc
+            raise ToolInvocationError.wrap(tool_name, exc) from exc
 
         if not isinstance(result, ToolOutput):
             # A tool that returns something other than its declared output
@@ -227,9 +263,9 @@ class ToolExecutor(AbstractToolExecutor):
     ) -> List[ToolCallResult]:
         """Schedule a turn's tool calls by side-effect class, preserving order.
 
-        Contiguous READ_ONLY calls form a parallel group (bounded by
-        max_parallel_tools); each MUTATING or EXTERNAL call is a sequential
-        barrier that runs alone. Groups run strictly in input order, so a
+        Contiguous READ_ONLY or EXTERNAL_READ calls form a parallel group
+        (bounded by max_parallel_tools); each MUTATING or EXTERNAL call is a
+        sequential barrier that runs alone. Groups run strictly in input order, so a
         barrier observes everything before it and is observed by everything
         after it. The returned list is aligned 1:1 with calls in original order,
         and a failed call is a ToolCallResult with succeeded False - it never
@@ -375,15 +411,148 @@ class ToolExecutor(AbstractToolExecutor):
             return SideEffect.MUTATING
         return getattr(tool, "side_effect", SideEffect.MUTATING)
 
+    def _is_parallel_safe(self, side_effect: SideEffect) -> bool:
+        return side_effect in self._PARALLEL_SAFE
+
+    def _emit_egress_denied(
+        self,
+        tool: AbstractTool,
+        *,
+        host: Optional[str] = None,
+        port: Optional[int] = None,
+        reason: str = "",
+    ) -> None:
+        if self._events is None:
+            return
+        self._events.emit(
+            NetworkEgressDeniedEvent(
+                tool_name=tool.name,
+                host=host,
+                port=port,
+                reason=reason,
+            )
+        )
+
+    def _check_network_egress(self, tool: AbstractTool) -> None:
+        """Validate static network_egress declarations against the security manager.
+
+        This checks the tool's declared (host, port) tuples, not runtime
+        destinations derived from tool_input. Tools that connect to hosts named
+        in their input must call security_manager.validate_network_egress with
+        the actual target inside acall.
+        """
+        if self.security_manager is None:
+            return
+        duck_manager = not isinstance(self.security_manager, AbstractSecurityManager)
+        if duck_manager:
+            logger.warning(
+                "security_manager %s does not inherit AbstractSecurityManager; "
+                "undeclared-egress policy checks are skipped; declared targets "
+                "are still validated.",
+                type(self.security_manager).__name__,
+            )
+        reaches_network = getattr(tool, "reaches_network", False)
+        egress = getattr(tool, "network_egress", None)
+        if is_verified_no_agent_side_egress(egress):
+            logger.info(
+                "Network egress: tool '%s' verified no agent-side TCP (stdio MCP).",
+                tool.name,
+            )
+            return
+        if egress is None:
+            if not duck_manager:
+                requires_declared = self.security_manager.requires_declared_egress()
+                if requires_declared and reaches_network:
+                    logger.warning(
+                        "Network egress denied: tool '%s' reaches the network but "
+                        "declares no network_egress while egress policy is restrictive.",
+                        tool.name,
+                    )
+                    self._emit_egress_denied(
+                        tool,
+                        reason="undeclared network_egress under restrictive policy",
+                    )
+                    raise ToolInvocationError(
+                        f"Tool '{tool.name}' reaches the network but declares no "
+                        "network_egress targets while egress policy is restrictive.",
+                        tool_name=tool.name,
+                        kind=ToolInvocationError.Kind.EGRESS_DENIED,
+                    )
+            return
+        if isinstance(egress, (list, tuple)) and len(egress) == 0:
+            self._emit_egress_denied(tool, reason="empty network_egress declaration")
+            raise ToolInvocationError(
+                f"Tool '{tool.name}' declares empty network_egress; use "
+                "VERIFIED_NO_AGENT_SIDE_EGRESS for verified no agent-side TCP.",
+                tool_name=tool.name,
+                kind=ToolInvocationError.Kind.EGRESS_DENIED,
+            )
+        try:
+            validate_network_egress_declaration(egress, tool_name=tool.name)
+        except ConfigurationError as exc:
+            raise ToolInvocationError(
+                str(exc),
+                tool_name=tool.name,
+                kind=ToolInvocationError.Kind.EGRESS_DENIED,
+            ) from exc
+        validate_egress = getattr(self.security_manager, "validate_network_egress", None)
+        if not callable(validate_egress):
+            logger.warning(
+                "security_manager %s does not implement validate_network_egress; "
+                "cannot validate declared egress for tool '%s'.",
+                type(self.security_manager).__name__,
+                tool.name,
+            )
+            self._emit_egress_denied(
+                tool,
+                reason="security_manager missing validate_network_egress",
+            )
+            raise ToolInvocationError(
+                f"security_manager {type(self.security_manager).__name__} does not "
+                f"implement validate_network_egress but tool '{tool.name}' declares "
+                "network_egress targets.",
+                tool_name=tool.name,
+                kind=ToolInvocationError.Kind.EGRESS_DENIED,
+            )
+        for host, port in egress:
+            try:
+                validate_egress(host, port)
+            except (EgressPolicyDeniedError, NetworkEgressDeniedError) as exc:
+                if isinstance(exc, NetworkEgressDeniedError):
+                    host = exc.host
+                    port = exc.port
+                    denied = (
+                        exc.with_tool_name(tool.name)
+                        if exc.tool_name != tool.name
+                        else exc
+                    )
+                else:
+                    denied = NetworkEgressDeniedError(
+                        str(exc),
+                        host=exc.host,
+                        port=exc.port,
+                        tool_name=tool.name,
+                    )
+                logger.warning(
+                    "Network egress denied for tool '%s': %s:%d",
+                    tool.name,
+                    host,
+                    port,
+                )
+                self._emit_egress_denied(tool, host=host, port=port)
+                if denied is exc:
+                    raise denied
+                raise denied from exc
+
     def _group_calls(
         self, side_effects: List[SideEffect]
     ) -> List[Tuple[bool, List[int]]]:
         """Partition call indices into ordered scheduling groups.
 
-        Each group is (parallel, indices). A maximal contiguous run of READ_ONLY
-        calls is one parallel group; every other call is its own sequential
-        barrier. With parallel_read_only disabled, every call is a singleton
-        barrier, so the batch runs fully sequentially.
+        Each group is (parallel, indices). A maximal contiguous run of
+        READ_ONLY or EXTERNAL_READ calls is one parallel group; every other
+        call is its own sequential barrier. With parallel_read_only disabled,
+        every call is a singleton barrier, so the batch runs fully sequentially.
         """
         n = len(side_effects)
         if not self._parallel_read_only:
@@ -391,9 +560,9 @@ class ToolExecutor(AbstractToolExecutor):
         groups: List[Tuple[bool, List[int]]] = []
         i = 0
         while i < n:
-            if side_effects[i] == SideEffect.READ_ONLY:
+            if self._is_parallel_safe(side_effects[i]):
                 j = i
-                while j < n and side_effects[j] == SideEffect.READ_ONLY:
+                while j < n and self._is_parallel_safe(side_effects[j]):
                     j += 1
                 groups.append((True, list(range(i, j))))
                 i = j
@@ -481,10 +650,10 @@ class ToolExecutor(AbstractToolExecutor):
 
         The planner may hand over an already-built model, a dict, or a string.
         A schema with no required fields accepts None, {}, or a blank string
-        as a no-argument call, resolved to {} before any type-specific
-        handling runs. A JSON object is validated against the schema directly 
-        (the structured multi-field call). A string with a single target field - a 
-        schema with one field, or one required field and the rest defaulted - is 
+        as a no-argument call, resolved to an empty dict before any type-specific
+        handling runs. A JSON object is validated against the schema directly
+        (the structured multi-field call). A string with a single target field - a
+        schema with one field, or one required field and the rest defaulted - is
         wrapped as that field, which is the common free-text tool (a calculator
         expression, a search query, a blob the tool parses itself). When a JSON
         object does not fit the schema but the schema has a single text target,
@@ -502,7 +671,6 @@ class ToolExecutor(AbstractToolExecutor):
             or (isinstance(tool_input, str) and not tool_input.strip())
         ):
             return schema.model_validate({})
-
 
         try:
             if isinstance(tool_input, schema):
@@ -571,7 +739,7 @@ class ToolExecutor(AbstractToolExecutor):
 
         True for a genuinely empty schema (no fields at all) and for a
         schema where every field is defaulted - both are safe to satisfy
-        with an empty `{}`.
+        with an empty dict input.
         """
         return not any(
             field.is_required() for field in schema.model_fields.values()

@@ -13,6 +13,12 @@ from typing import Any, List, Mapping, Optional
 
 from fairlib.core.interfaces.memory import AbstractEmbedder, AbstractVectorStore
 from fairlib.core.types import Document
+from fairlib.core.optional_deps import missing_extra_error
+
+try:
+    import chromadb  # noqa: F401
+except ImportError:
+    chromadb = None
 
 
 class ChromaDBVectorStore(AbstractVectorStore):
@@ -40,10 +46,10 @@ class ChromaDBVectorStore(AbstractVectorStore):
             client: A ChromaDB client object (typically from chromadb.Client()).
             collection_name: Name of the ChromaDB collection to use or create.
         """
-        try:
-            import chromadb  # noqa: F401  # imported only to confirm the optional backend is installed
-        except ImportError:
-            raise ImportError("ChromaDB is not installed. Run `pip install chromadb` to use this backend.")
+        if chromadb is None:
+            missing_extra_error(
+                extra="rag", purpose="ChromaDBVectorStore", package="chromadb"
+            )
 
         self.embedder = embedder
         self.client = client

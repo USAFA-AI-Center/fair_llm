@@ -135,7 +135,8 @@ def test_google_pse_non_200_error(monkeypatch):
 def test_google_pse_timeout_and_network(monkeypatch):
     prov = ws.GooglePSEProvider("KEY", "CX")
 
-    class _Timeout(Exception): pass
+    class _Timeout(Exception):
+        pass
     # emulate requests.Timeout & RequestException branches
     monkeypatch.setattr(ws.requests, "Timeout", _Timeout)
     monkeypatch.setattr(ws.requests, "RequestException", Exception)

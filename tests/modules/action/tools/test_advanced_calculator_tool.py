@@ -1,7 +1,6 @@
 import asyncio
 
-import pytest
-from sympy import simplify, expand, symbols
+from sympy import simplify, expand
 from fairlib.modules.action.tools.advanced_calculus_tool import AdvancedCalculusTool, CalculusInput
 
 
@@ -29,7 +28,6 @@ class TestAdvancedCalculusTool:
         """Compare two symbolic expressions for equality."""
         try:
             result_expr = self._extract_expression(result)
-            x = symbols('x')
             # Convert to SymPy expressions and simplify
             result_sympy = simplify(result_expr)
             expected_sympy = simplify(expected)
@@ -37,7 +35,7 @@ class TestAdvancedCalculusTool:
             result_expanded = expand(result_sympy)
             expected_expanded = expand(expected_sympy)
             return result_expanded == expected_expanded
-        except:
+        except Exception:
             # If parsing fails, fall back to string comparison
             return expected in result
 

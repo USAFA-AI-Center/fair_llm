@@ -56,9 +56,12 @@ class AnthropicAdapter(AbstractChatModel):
                                 deadline.
         """
         if not ANTHROPIC_INSTALLED:
-            raise ImportError(
-                "The 'anthropic' library is not installed. "
-                "Please install it with `pip install anthropic` to use this adapter."
+            from fairlib.core.optional_deps import missing_extra_error
+
+            missing_extra_error(
+                purpose="AnthropicAdapter",
+                package="anthropic",
+                install="pip install anthropic",
             )
 
         resolved_api_key = api_key or os.getenv("ANTHROPIC_API_KEY")

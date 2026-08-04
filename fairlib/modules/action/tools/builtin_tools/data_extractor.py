@@ -2,7 +2,7 @@ import json
 import logging
 import re
 import requests
-from typing import List, Dict, Any, Optional, Tuple
+from typing import List, Dict, Any, Optional, Tuple, Sequence
 from pydantic import BaseModel, Field
 from bs4 import BeautifulSoup
 import pandas as pd
@@ -16,9 +16,15 @@ except ImportError:  # pragma: no cover - compatibility fallback for environment
 from urllib.parse import urlunparse
 
 from fairlib.core.interfaces.llm import AbstractChatModel
+from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.interfaces.tools import AbstractTool, SideEffect, StringInput, TextResult, ToolOutput
 from fairlib.core.prompts import DateContextMixin
-from fairlib.core.errors import DocumentProcessingError
+from fairlib.core.errors import (
+    DocumentProcessingError,
+    EgressPolicyDeniedError,
+    NetworkEgressDeniedError,
+    ToolInvocationError,
+)
 from fairlib import Message
 
 logger = logging.getLogger(__name__)
@@ -101,9 +107,18 @@ class URLCleaner:
 class ContentFetcher:
     """Fetches content from URLs with proper error handling"""
     
-    def __init__(self, timeout: int = 15, max_size: int = 10 * 1024 * 1024):  # 10MB max
+    def __init__(
+        self,
+        timeout: int = 15,
+        max_size: int = 10 * 1024 * 1024,
+        security_manager: Optional[AbstractSecurityManager] = None,
+        *,
+        tool_name: str,
+    ) -> None:  # 10MB max
         self.timeout = timeout
         self.max_size = max_size
+        self.security_manager = security_manager
+        self.tool_name = tool_name
         self.session = requests.Session()
         self.session.headers.update({
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
@@ -114,8 +129,34 @@ class ContentFetcher:
         Fetch content from URL
         Returns: (content_bytes, content_type, metadata)
         """
+        if self.security_manager is not None:
+            parsed = urlparse(url)
+            host = parsed.hostname
+            if host:
+                port = parsed.port
+                if port is None:
+                    port = 443 if parsed.scheme == "https" else 80
+                try:
+                    self.security_manager.validate_network_egress(host, port)
+                except EgressPolicyDeniedError as exc:
+                    raise NetworkEgressDeniedError(
+                        str(exc),
+                        host=exc.host,
+                        port=exc.port,
+                        tool_name=self.tool_name,
+                    ) from exc
         try:
-            response = self.session.get(url, timeout=self.timeout, stream=True)
+            response = self.session.get(
+                url, timeout=self.timeout, stream=True, allow_redirects=False
+            )
+            if 300 <= response.status_code < 400:
+                raise ToolInvocationError(
+                    f"Redirect response ({response.status_code}) from {url}; "
+                    "redirects are disabled for egress safety.",
+                    tool_name=self.tool_name,
+                    kind=ToolInvocationError.Kind.EGRESS_DENIED,
+                    retryable=False,
+                )
             response.raise_for_status()
             
             # Check content size
@@ -143,7 +184,9 @@ class ContentFetcher:
             }
             
             return content_bytes, content_type, metadata
-            
+
+        except ToolInvocationError:
+            raise
         except Exception as e:
             logger.error(f"Failed to fetch {url}: {str(e)}")
             return None, None, {'error': str(e)}
@@ -617,12 +660,25 @@ class WebDataExtractor(AbstractTool):
     output_schema = TextResult
     # Fetches over the network and calls the LLM.
     side_effect = SideEffect.EXTERNAL
+    reaches_network = True
     required_capability = "network"
 
-    def __init__(self, llm: AbstractChatModel, output_model: BaseModel = ExtractedData):
+    def __init__(
+        self,
+        llm: AbstractChatModel,
+        output_model: BaseModel = ExtractedData,
+        *,
+        security_manager: Optional[AbstractSecurityManager] = None,
+        network_egress: Optional[Sequence[Tuple[str, int]]] = None,
+    ) -> None:
         self.llm = llm
         self.output_model = output_model
-        self.content_fetcher = ContentFetcher()
+        if network_egress is not None:
+            self.network_egress = network_egress
+        self.content_fetcher = ContentFetcher(
+            security_manager=security_manager,
+            tool_name=self.name,
+        )
         self.html_parser = HTMLDataParser()
         self.csv_parser = CSVDataParser()
         self.json_parser = JSONDataParser()
@@ -667,7 +723,9 @@ class WebDataExtractor(AbstractTool):
                     strategies_tried.append(f"Failed to extract from {url}")
             
             return self._format_results(all_extracted_data, strategies_tried)
-            
+
+        except ToolInvocationError:
+            raise
         except Exception as e:
             logger.error(f"WebDataExtractor error: {e}", exc_info=True)
             return json.dumps({"error": f"Data extraction failed: {str(e)}"})

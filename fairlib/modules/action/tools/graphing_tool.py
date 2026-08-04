@@ -289,7 +289,7 @@ class GraphingTool(AbstractTool):
             values_lower = values.astype(str).str.lower()
             if all(v in months for v in values_lower):
                 return True
-        except:
+        except Exception:
             pass
         
         return False
@@ -316,7 +316,7 @@ class GraphingTool(AbstractTool):
     def _suggest_plot_type(self, analysis: Dict[str, Any], df: pd.DataFrame) -> str:
         """Suggest the best plot type based on data characteristics"""
         num_numeric = len(analysis['numeric_columns'])
-        num_date = len(analysis['date_columns'])
+        _num_date = len(analysis['date_columns'])
         num_text = len(analysis['text_columns'])
         num_rows = analysis['num_rows']
         
@@ -535,9 +535,23 @@ ax.grid(True, alpha=0.3, linestyle='--')
     
     def _generate_bar_plot_code(self, analysis: Dict[str, Any]) -> str:
         """Generate code for bar plots"""
-        # Find categorical and numeric columns
-        cat_col = analysis['text_columns'][0] if analysis['text_columns'] else df.columns[0]
-        num_col = analysis['numeric_columns'][0] if analysis['numeric_columns'] else df.columns[1]
+        columns = analysis.get("text_columns", []) + analysis.get("numeric_columns", [])
+        if not columns:
+            columns = list(analysis.get("column_types", {}).keys())
+        cat_col = (
+            analysis["text_columns"][0]
+            if analysis["text_columns"]
+            else (columns[0] if columns else "index")
+        )
+        num_col = (
+            analysis["numeric_columns"][0]
+            if analysis["numeric_columns"]
+            else (
+                columns[1]
+                if len(columns) > 1
+                else (columns[0] if columns else "value")
+            )
+        )
         
         return f"""
 # Bar plot
@@ -574,7 +588,11 @@ ax.legend()
     
     def _generate_histogram_code(self, analysis: Dict[str, Any]) -> str:
         """Generate code for histograms"""
-        num_col = analysis['numeric_columns'][0] if analysis['numeric_columns'] else df.columns[0]
+        num_col = (
+            analysis["numeric_columns"][0]
+            if analysis["numeric_columns"]
+            else (analysis.get("columns") or ["value"])[0]
+        )
         
         return f"""
 # Histogram

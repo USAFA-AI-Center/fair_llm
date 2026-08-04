@@ -16,6 +16,7 @@ stateless construction transform with no state or polymorphism to earn a
 class.
 """
 
+import logging
 from typing import Any, Optional, Sequence
 
 from fairlib.core.errors import ConfigurationError
@@ -29,12 +30,55 @@ from fairlib.core.prompts import PromptBuilder
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.agent.simple_agent import SimpleAgent
+from fairlib.modules.agent.worker_tool import WorkerAgentTool
 from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.planning.multi_action_planner import MultiActionReActPlanner
 
 # Components the helper constructs itself; forwarding one via agent_kwargs
 # would otherwise surface as a raw TypeError from an internal frame.
 _HELPER_OWNED_KWARGS = ("llm", "planner", "tool_executor", "memory")
+
+logger = logging.getLogger(__name__)
+
+
+def _propagate_security_manager(
+    worker_tools: Sequence[AbstractTool],
+    security_manager: Optional[AbstractSecurityManager],
+    *,
+    visited: Optional[set[int]] = None,
+) -> None:
+    """Forward egress policy to nested worker agents' executors (recursive)."""
+    if security_manager is None:
+        return
+    if visited is None:
+        visited = set()
+    for tool in worker_tools:
+        if not isinstance(tool, WorkerAgentTool):
+            continue
+        worker_id = id(tool.worker)
+        if worker_id in visited:
+            continue
+        visited.add(worker_id)
+        executor = getattr(tool.worker, "tool_executor", None)
+        if executor is not None:
+            existing = executor.security_manager
+            if existing is not None and existing is not security_manager:
+                logger.warning(
+                    "Skipping security_manager propagation for worker tool '%s': "
+                    "executor already has a security manager.",
+                    tool.name,
+                )
+            else:
+                executor.security_manager = security_manager
+        nested: list[AbstractTool] = []
+        worker_planner = getattr(tool.worker, "planner", None)
+        tool_registry = getattr(worker_planner, "tool_registry", None)
+        if tool_registry is not None:
+            for nested_tool in tool_registry.get_all_tools().values():
+                if isinstance(nested_tool, WorkerAgentTool):
+                    nested.append(nested_tool)
+        if nested:
+            _propagate_security_manager(nested, security_manager, visited=visited)
 
 
 def build_worker_manager(
@@ -83,7 +127,10 @@ def build_worker_manager(
         events: An event bus shared by the manager and its executor.
         security_manager: Optional security component forwarded to the
             executor, which then screens every delegation's validated
-            input before dispatch.
+            input before dispatch. The same manager is also applied to each
+            nested worker agent's ToolExecutor so egress policy is enforced at
+            every delegation level (set security_manager on each agent if you
+            build workers outside this helper).
         max_steps: The manager's step ceiling.
         max_actions_per_turn: Per-turn delegation ceiling, applied to both
             the planner's parser and the agent's dispatch boundary. None
@@ -119,6 +166,7 @@ def build_worker_manager(
         max_actions_per_turn=max_actions_per_turn,
     )
     executor = ToolExecutor(registry, security_manager, events=bus)
+    _propagate_security_manager(tools, security_manager)
     manager_memory = memory if memory is not None else WorkingMemory()
     return SimpleAgent(
         llm=llm,

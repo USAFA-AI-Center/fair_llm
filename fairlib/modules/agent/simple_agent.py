@@ -146,6 +146,7 @@ class SimpleAgent(BaseAgent):
         repeat_signature_threshold: int = 3,
         consecutive_error_threshold: int = 3,
         max_actions_per_turn: Optional[int] = None,
+        max_parse_attempts: int = 2,
         action_verifier: Optional[Union[AbstractActionVerifier, ActionVerifier]] = None,
         lifecycle_hooks: Optional[AbstractLifecycleHooks] = None,
         stream: Optional[bool] = None,
@@ -197,6 +198,10 @@ class SimpleAgent(BaseAgent):
                 ToolCallBatch producer, not only the planners this repo
                 ships; an oversized turn raises PlannerParseError on the
                 corrective re-prompt path.
+            max_parse_attempts: Maximum planner parse attempts before
+                propagating PlannerParseError (includes the first try).
+                Default 2 means one failure is tolerated, then propagate on
+                the second consecutive failure.
             action_verifier: Optional post-action check run after each
                 successful tool dispatch, before the observation is
                 committed to memory. Accepts an AbstractActionVerifier
@@ -315,6 +320,7 @@ class SimpleAgent(BaseAgent):
             required=True,
         )
         self._max_actions_per_turn = max(1, int(max_actions_per_turn))
+        self._max_parse_attempts = max(1, int(max_parse_attempts))
         self._stream = bool(
             resolve_setting(stream, "streaming", "enabled", required=True)
         )
@@ -666,7 +672,9 @@ class SimpleAgent(BaseAgent):
                 # will_retry on the budget alone would promise a replan
                 # the loop cannot honor, so the event also checks that a
                 # step remains.
-                retry_budget_remaining = _consecutive_parse_failures < 2
+                retry_budget_remaining = (
+                    _consecutive_parse_failures < self._max_parse_attempts
+                )
                 will_retry = retry_budget_remaining and step < self.max_steps - 1
                 raw_output = getattr(exc, "raw_output", None)
                 if raw_output is not None and len(raw_output) > _RAW_OUTPUT_EVENT_MAX:

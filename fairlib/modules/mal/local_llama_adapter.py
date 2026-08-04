@@ -59,9 +59,12 @@ class OllamaAdapter(AbstractChatModel):
                                 deadline.
         """
         if not HTTPX_INSTALLED:
-            raise ImportError(
-                "The 'httpx' library is not installed. "
-                "Please install it to use OllamaAdapter by running: pip install httpx"
+            from fairlib.core.optional_deps import missing_extra_error
+
+            missing_extra_error(
+                install="pip install httpx",
+                purpose="OllamaAdapter",
+                package="httpx",
             )
         self.model_name = model_name
         self.api_url = f"{host.strip('/')}/api/chat"

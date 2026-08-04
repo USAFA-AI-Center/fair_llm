@@ -1,6 +1,6 @@
 # **FAIR-LLM: A Flexible, Agnostic, and Interoperable Reasoning Framework**
 
-FAIR-LLM is a Python framework designed to accelerate the development of powerful, consistent, and modular agentic applications. It provides a structured, interface-driven architecture that allows developers to easily build and customize agents with sophisticated reasoning capabilities, long-term memory, and collaborative multi-agent systems. Crafted to help engineers build powerful AI systems—without vendor lock-in.
+FAIR-LLM is a Python framework designed to accelerate the development of powerful, consistent, and modular agentic applications. It provides a structured, interface-driven architecture that allows developers to easily build and customize agents with sophisticated reasoning capabilities, long-term memory, and collaborative multi-agent systems. Crafted to help engineers build powerful AI systems without vendor lock-in.
 
 ## **Core Principles**
 
@@ -36,6 +36,10 @@ Follow these steps to get your first agent running.
 
 ### 2\. Installation
 
+**Package name vs import name:** install with `pip install fair-llm` (hyphen). Import in Python as `import fairlib`. The unrelated PyPI package `fairlib` (0.1.0) is not this framework; pin `fair-llm==0.5.0` (or your target version) in `constraints.txt` to avoid the footgun.
+
+The slim core install ships `anthropic` and `httpx` as first-class dependencies so OpenAI, Anthropic, and Ollama adapters work without optional extras.
+
 Clone the repository and install the required dependencies. It is highly recommended to use a virtual environment.
 
 ```bash
@@ -44,15 +48,67 @@ cd fair_llm
 pip install -e .
 ```
 
-A `requirements.txt` is provided in the repository root. Core dependencies include: `openai`, `anthropic`, `pydantic`, `pyyaml`, `sentence-transformers`, `faiss-cpu` (or `faiss-gpu`), `chromadb`, `torch`, `transformers`, `httpx`, `sympy`, `python-docx`, `pypdf`.
+For the **default slim install** (OpenAI, Anthropic, Ollama adapters without local torch/RAG), use:
+
+```bash
+pip install -e .
+```
+
+For **local HuggingFace models** (torch, transformers):
+
+```bash
+pip install -e ".[local]"
+```
+
+For **RAG** (chromadb, sentence-transformers, faiss):
+
+```bash
+pip install -e ".[rag]"
+```
+
+For the **full stack** (local HuggingFace models plus RAG; `[all]` adds `faiss-cpu` on top of `[local]`; `anthropic` is in the base install):
+
+```bash
+pip install -e ".[all]"
+```
+
+**Network egress allowlist:** `BasicSecurityManager(allowed_egress=...)` and tool
+`network_egress` declarations validate declared targets only. This is NOT a network
+sandbox: tools must call `validate_network_egress` inside `acall` for input-derived
+hosts, and the default posture permits all egress until you opt into an allowlist.
+
+Configure the allowlist in YAML (`security.allowed_egress`) or at construction:
+
+```python
+from fairlib import settings
+from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+
+security = BasicSecurityManager.from_settings(settings)
+```
+
+Or pass `allowed_egress=settings.security.allowed_egress` explicitly.
+
+A `requirements.txt` is provided in the repository root for development installs with the full dependency set.
 
 ### 3\. Configuration
 
 The framework uses a centralized YAML configuration file for API keys and model settings.
 
-1.  Navigate to `fairlib/config/`.
-2.  Open `settings.yml` and add your API keys (e.g., for OpenAI or Anthropic).
+1.  Either edit the packaged file at `fairlib/config/settings.yml`, **or** set `FAIR_LLM_SETTINGS` to a consumer-owned YAML path, **or** call `configure_settings(path=...)` to replace the module singleton, **or** pass explicit kwargs when constructing adapters. Whoever controls the process environment controls which YAML is loaded (including security-related fields); parsing uses `yaml.safe_load` only.
+2.  Add your API keys (e.g., for OpenAI or Anthropic).
 3.  Review the model definitions and other settings (RAG paths, cache, security, MCP) to suit your environment.
+
+#### Local Ollama + SimpleReActPlanner
+
+`SimpleReActPlanner` uses a simplified key-value response format for smaller local models that struggle with strict JSON. The agent loop tolerates consecutive `PlannerParseError` failures up to `SimpleAgent(max_parse_attempts=...)` (default 2 total parse tries before abort).
+
+| Model | Typical outcome with SimpleReActPlanner |
+|-------|----------------------------------------|
+| `llama3.2` (3B) | Usually completes turns; occasional malformed KV fields |
+| `llama3.2:1b` | Often fails after 2 parse attempts on chat-path runs |
+| `deepseek-r1:7b` | Generally usable when Ollama serves the model reliably |
+
+Recommendations: prefer **3B+** models for interactive agent chat; use **`ReActPlanner` (JSON)** with cloud models when format compliance is critical; increase `max_parse_attempts` if you accept longer re-prompt loops on tiny models. Tool-only smoke tests (`tool.acall` / `tool.invoke` / executor path) do not exercise planner compliance - validate chat separately.
 
 ### 4\. Run Your First Agent
 
@@ -123,6 +179,40 @@ Run the agent from your terminal:
 ```bash
 python main.py
 ```
+
+## Security
+
+Network egress policy is opt-in and layered; it is **not** a sandbox.
+
+**What the allowlist checks:** static `network_egress` tuples declared on each tool
+at registration time (when `reaches_network=True`), plus any runtime
+`validate_network_egress` calls tools make for input-derived hosts inside `acall`.
+
+**`SideEffect.EXTERNAL_READ`:** idempotent network reads (`WebSearcherTool`, etc.)
+may run concurrently when `tool_dispatch.parallel_read_only` is enabled. Tools must
+use async I/O (or `asyncio.to_thread` for blocking clients) or parallelism only
+schedules overlap without speeding up blocking calls.
+
+**Shipped tools:** `WebSearcherTool` declares Google PSE egress; grading tools derive
+egress from the injected MAL adapter; `WebDataExtractor` validates fetch URLs at
+runtime; `WorkerAgentTool` is in-process by default (`reaches_network=False`);
+MCP SSE adapters declare transport hosts (stdio MCP uses
+`VERIFIED_NO_AGENT_SIDE_EGRESS`).
+
+**Compensating controls you still need:** OS/network firewalls, secret management,
+MCP server trust boundaries, sandboxed code execution (the shipped
+`BasicSecurityManager.asandbox_code_execution` is a demo stub), and reviewing tool
+implementations for undeclared outbound calls. Multi-agent setups must set
+`security_manager` on each agent level (`build_worker_manager` forwards the
+manager's policy recursively to nested worker executors).
+
+Point the framework at your own config instead of the packaged `settings.yml`:
+
+```bash
+export FAIR_LLM_SETTINGS=/path/to/your/settings.yml
+```
+
+Or construct adapters with explicit kwargs and skip the `fairlib.settings` singleton.
 
 ## Learn with Demos
 
