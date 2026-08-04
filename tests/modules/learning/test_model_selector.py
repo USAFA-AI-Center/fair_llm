@@ -1,4 +1,3 @@
-import pytest
 from fairlib.modules.learning.model_selector import ModelSelector
 
 

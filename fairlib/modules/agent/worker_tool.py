@@ -29,7 +29,7 @@ scheduling, events, and error handling apply to delegations unchanged.
 import asyncio
 import logging
 from contextvars import ContextVar
-from typing import FrozenSet, Type
+from typing import FrozenSet, Optional, Sequence, Tuple, Type
 from weakref import WeakKeyDictionary
 
 from pydantic import BaseModel, Field
@@ -121,6 +121,9 @@ class WorkerAgentTool(AbstractTool):
     """
 
     output_schema = TextResult
+    # Sub-agent delegation is in-process; the worker's own executor handles
+    # its LLM egress when the worker runs tools.
+    reaches_network = False
 
     def __init__(
         self,
@@ -130,7 +133,8 @@ class WorkerAgentTool(AbstractTool):
         description: str,
         side_effect: SideEffect = SideEffect.EXTERNAL,
         input_schema: Type[BaseModel] = WorkerSubtaskInput,
-    ):
+        network_egress: Optional[Sequence[Tuple[str, int]]] = None,
+    ) -> None:
         """Wrap a worker agent as a tool.
 
         Args:
@@ -151,6 +155,10 @@ class WorkerAgentTool(AbstractTool):
                 so the executor's bare-string normalization keeps working;
                 construction rejects anything else. Extra fields reach the
                 worker only through a _compose_task override.
+            network_egress: Optional static egress declaration override.
+                Delegation is in-process by default (reaches_network=False);
+                pass this only when the wrapped worker's network targets must
+                be declared at the manager boundary.
         """
         if not isinstance(worker, BaseAgent):
             raise ConfigurationError(
@@ -180,6 +188,9 @@ class WorkerAgentTool(AbstractTool):
         self.description = description
         self.side_effect = side_effect
         self.input_schema = input_schema
+        if network_egress is not None:
+            self.network_egress = network_egress
+            self.reaches_network = True
         # Serializes delegations to this WORKER: one agent instance means
         # one memory and one loop, which two concurrent aruns would
         # corrupt. The lock is keyed on the worker agent, not on this

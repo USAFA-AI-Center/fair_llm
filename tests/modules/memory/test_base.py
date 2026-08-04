@@ -1,7 +1,6 @@
 # tests/modules/memory/test_base.py
 import pytest
-import asyncio
-from unittest.mock import MagicMock, AsyncMock, patch
+from unittest.mock import MagicMock
 
 from fairlib.modules.memory.base import WorkingMemory, LongTermMemory
 

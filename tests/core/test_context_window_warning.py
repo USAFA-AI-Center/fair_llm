@@ -1,9 +1,8 @@
 """Tests for AbstractChatModel context window usage warning."""
 
 import logging
-from typing import Any, Dict, Generator, AsyncGenerator, List
+from typing import Any, Dict, Generator, AsyncGenerator
 
-import pytest
 
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import Message

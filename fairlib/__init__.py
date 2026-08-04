@@ -41,7 +41,7 @@ from typing import TYPE_CHECKING
 # These are the absolute fairlib.core. lightweight data structures that are fundamental
 # to nearly every agentic process and have no heavy dependencies. They are
 # imported directly at startup for immediate availability.
-from fairlib.core.config import settings
+from fairlib.core.config import configure_settings, load_settings, settings
 from fairlib.core.types import Document
 from fairlib.core.message import (
     Message,
@@ -62,6 +62,8 @@ from fairlib.core.errors import (
     MCPError,
     ToolInvocationError,
     ToolInputValidationError,
+    NetworkEgressDeniedError,
+    EgressPolicyDeniedError,
     MaxStepsExceeded,
     InvalidAgentInputError,
     ValidatorRejectedError,
@@ -97,6 +99,7 @@ from fairlib.core.events import (
     StreamSource,
     SummarizationReason,
     ToolBatchScheduledEvent,
+    NetworkEgressDeniedEvent,
     ToolCallPostEvent,
     ToolCallPreEvent,
     UnverifiedCompletionEvent,
@@ -158,6 +161,9 @@ _LAZY_LOAD_MAP = {
     "AbstractStreamFilter": "fairlib.core.interfaces.streaming",
     "AbstractTool": "fairlib.core.interfaces.tools",
     "AbstractToolRegistry": "fairlib.core.interfaces.tools",
+    "ToolOutput": "fairlib.core.interfaces.tools",
+    "TextResult": "fairlib.core.interfaces.tools",
+    "StringInput": "fairlib.core.interfaces.tools",
     "AbstractMemory": "fairlib.core.interfaces.memory",
     "AbstractVectorStore": "fairlib.core.interfaces.memory",
     "AbstractRetriever": "fairlib.core.interfaces.memory",
@@ -271,6 +277,8 @@ _LAZY_LOAD_MAP = {
 __all__ = [
     # Eagerly loaded components
     "settings",
+    "configure_settings",
+    "load_settings",
     "Document",
     "Message",
     "Thought",
@@ -281,6 +289,9 @@ __all__ = [
     "OBSERVATION_MARKER_KEY",
     "OBSERVATION_PREFIX",
     "SideEffect",
+    "ToolOutput",
+    "TextResult",
+    "StringInput",
     "FairlibError",
     "PlannerParseError",
     "AdapterError",
@@ -288,6 +299,8 @@ __all__ = [
     "MCPError",
     "ToolInvocationError",
     "ToolInputValidationError",
+    "NetworkEgressDeniedError",
+    "EgressPolicyDeniedError",
     "MaxStepsExceeded",
     "InvalidAgentInputError",
     "ValidatorRejectedError",
@@ -322,6 +335,7 @@ __all__ = [
     "SummarizationReason",
     "ToolBatchScheduledEvent",
     "ToolCallPostEvent",
+    "NetworkEgressDeniedEvent",
     "ToolCallPreEvent",
     "UnverifiedCompletionEvent",
     "Validator",
@@ -509,6 +523,7 @@ if TYPE_CHECKING:
     from fairlib.core.interfaces.planner import AbstractPlanner
     from fairlib.core.interfaces.streaming import AbstractStreamFilter
     from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry
+    from fairlib.core.interfaces.tools import StringInput, TextResult, ToolOutput
     from fairlib.core.interfaces.memory import (
         AbstractMemory, AbstractVectorStore, AbstractRetriever
     )

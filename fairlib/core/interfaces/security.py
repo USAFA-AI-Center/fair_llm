@@ -74,3 +74,27 @@ class AbstractSecurityManager(abc.ABC):
             True if the input is valid and safe, False otherwise.
         """
         ...
+
+    def validate_network_egress(self, host: str, port: int) -> None:
+        """Validate that outbound access to host:port is permitted.
+
+        WARNING: This is NOT a network sandbox. It validates declared
+        (host, port) tuples only; tools must call this again inside acall for
+        input-derived destinations. Default posture is permit-all until an
+        allowlist is configured via allowed_egress.
+
+        Returns None when the egress is allowed. Denial is signaled by raising
+        EgressPolicyDeniedError (the executor relabels it with the dispatching
+        tool's name), not by a return value.
+
+        The executor calls this for each entry in a tool's static
+        network_egress declaration before dispatch. Tools that connect to
+        input-derived hosts must call this themselves inside acall with the
+        actual runtime target; declaration-time checks do not substitute for
+        that runtime validation.
+        """
+        return
+
+    def requires_declared_egress(self) -> bool:
+        """True when EXTERNAL tools must declare network_egress before dispatch."""
+        return False

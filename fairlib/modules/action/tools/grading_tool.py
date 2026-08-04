@@ -19,12 +19,15 @@ This module contains two distinct tools:
 """
 import json
 import logging
+from typing import Optional, Sequence, Tuple
+
 from pydantic import BaseModel, Field, ValidationError
 from fairlib import AbstractTool, FinalGrade
 from fairlib.core.errors import ToolInvocationError
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.tools import SideEffect, ToolOutput
 from fairlib.core.message import Message
+from fairlib.modules.mal.egress_targets import declared_egress_for_llm, is_local_llm_adapter
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +58,26 @@ class GradeCodeInput(BaseModel):
     logic_review: str = Field(description="The logic and efficiency review of the submission.")
     code: str = Field(description="The full code submission to grade.")
 
+
+def _wire_grading_network_egress(
+    tool: AbstractTool,
+    llm: AbstractChatModel,
+    *,
+    network_egress: Optional[Sequence[Tuple[str, int]]] = None,
+) -> None:
+    """Set static egress for grading tools: derived, local sentinel, or fail-closed."""
+    from fairlib.core.interfaces.tools import VERIFIED_NO_AGENT_SIDE_EGRESS
+
+    if network_egress is not None:
+        tool.network_egress = network_egress
+        return
+    derived = declared_egress_for_llm(llm)
+    if derived is not None:
+        tool.network_egress = derived
+    elif is_local_llm_adapter(llm):
+        tool.network_egress = VERIFIED_NO_AGENT_SIDE_EGRESS
+
+
 class GradeEssayFromRubricTool(AbstractTool):
     """
     A tool to generate a structured JSON grade for a written essay by synthesizing
@@ -66,6 +89,7 @@ class GradeEssayFromRubricTool(AbstractTool):
     output_schema = GradeResult
     # Calls the LLM to synthesize the grade.
     side_effect = SideEffect.EXTERNAL
+    reaches_network = True
 
     # This prompt is a carefully engineered instruction set for the LLM. It constrains
     # the model to act as a data-entry assistant, reducing the chance of creative
@@ -86,8 +110,14 @@ You are a meticulous teaching assistant filling out a JSON grading form for an e
 ---
 Your JSON Output:
 """
-    def __init__(self, llm: AbstractChatModel):
+    def __init__(
+        self,
+        llm: AbstractChatModel,
+        *,
+        network_egress: Optional[Sequence[Tuple[str, int]]] = None,
+    ) -> None:
         self.llm = llm
+        _wire_grading_network_egress(self, llm, network_egress=network_egress)
 
     async def acall(self, tool_input: GradeEssayInput) -> ToolOutput:
         """
@@ -152,6 +182,7 @@ class GradeCodeFromRubricTool(AbstractTool):
     output_schema = GradeResult
     # Calls the LLM to synthesize the grade.
     side_effect = SideEffect.EXTERNAL
+    reaches_network = True
 
     EXTRACTION_PROMPT_TEMPLATE = """
 You are a teaching assistant filling out a JSON grading form for a programming assignment. Your response MUST be ONLY the JSON object.
@@ -169,8 +200,14 @@ You are a teaching assistant filling out a JSON grading form for a programming a
 ---
 Your JSON Output:
 """
-    def __init__(self, llm: AbstractChatModel):
+    def __init__(
+        self,
+        llm: AbstractChatModel,
+        *,
+        network_egress: Optional[Sequence[Tuple[str, int]]] = None,
+    ) -> None:
         self.llm = llm
+        _wire_grading_network_egress(self, llm, network_egress=network_egress)
 
     async def acall(self, tool_input: GradeCodeInput) -> ToolOutput:
         """

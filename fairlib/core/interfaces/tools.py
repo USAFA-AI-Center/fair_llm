@@ -12,11 +12,16 @@ strings themselves and never hand-format error strings.
 
 from abc import ABC, abstractmethod
 from enum import Enum
-from typing import Dict, List, Optional, Type, TypeVar, cast
+from typing import Dict, List, Optional, Sequence, Tuple, Type, TypeVar, Union, cast
 
 from pydantic import BaseModel
 
-from fairlib.core.errors import AmbiguousToolError, ToolNotFoundError
+from fairlib.core.errors import (
+    AmbiguousToolError,
+    ConfigurationError,
+    ToolInvocationError,
+    ToolNotFoundError,
+)
 
 
 class SideEffect(str, Enum):
@@ -25,19 +30,26 @@ class SideEffect(str, Enum):
     A tool declares exactly one value: the most restrictive that applies. The
     value is the dispatch-safety summary, not an enumeration of everything the
     tool touches (which resources it reaches is the domain of
-    required_capability). READ_ONLY is the privileged class - it is the only
-    one safe to run in parallel and to cache. MUTATING and EXTERNAL are both
+    required_capability). READ_ONLY and EXTERNAL_READ are safe to run in
+    parallel; only READ_ONLY may be cached. MUTATING and EXTERNAL are both
     run sequentially and never cached; they differ only in whether the effect
     lands on local state or on a remote/non-deterministic service, which
     informs capability and security reasoning rather than dispatch.
+    EXTERNAL_READ reaches the network like EXTERNAL but is idempotent, so
+    independent reads may run concurrently when policy allows. Session-stateful
+    device tools (for example a PLC connection that mutates remote state across
+    calls) should use EXTERNAL, not EXTERNAL_READ, even when individual calls look
+    like reads.
 
     The rule for picking a value: if the tool mutates local state at all it is
-    MUTATING; otherwise if it only reaches outward (network, an LLM, an
-    external service) it is EXTERNAL; otherwise it is READ_ONLY.
+    MUTATING; otherwise if it reaches outward and is idempotent read-only it
+    is EXTERNAL_READ; otherwise if it only reaches outward (network, an LLM,
+    an external service) it is EXTERNAL; otherwise it is READ_ONLY.
     """
     READ_ONLY = "read_only"
     MUTATING = "mutating"
     EXTERNAL = "external"
+    EXTERNAL_READ = "external_read"
 
 
 class ToolOutput(BaseModel):
@@ -77,15 +89,62 @@ class StringInput(BaseModel):
     input: str
 
 
+# Distinct marker: tool verified to make no agent-side TCP connections (stdio MCP).
+VERIFIED_NO_AGENT_SIDE_EGRESS = object()
+
+
+def is_verified_no_agent_side_egress(egress: object) -> bool:
+    """True when egress is the verified-no-TCP sentinel (not an empty sequence)."""
+    return egress is VERIFIED_NO_AGENT_SIDE_EGRESS
+
+
+def validate_network_egress_declaration(
+    egress: Optional[Union[Sequence[Tuple[str, int]], object]],
+    *,
+    tool_name: str,
+) -> None:
+    """Validate a tool's network_egress class attribute at registration time."""
+    if egress is None or is_verified_no_agent_side_egress(egress):
+        return
+    if not isinstance(egress, (list, tuple)):
+        raise ConfigurationError(
+            f"Tool '{tool_name}' network_egress must be a sequence of "
+            f"(host, port) pairs, got {type(egress).__name__}"
+        )
+    if len(egress) == 0:
+        raise ConfigurationError(
+            f"Tool '{tool_name}' network_egress must not be empty; use "
+            f"VERIFIED_NO_AGENT_SIDE_EGRESS for verified no agent-side TCP."
+        )
+    for idx, item in enumerate(egress):
+        if not isinstance(item, (list, tuple)) or len(item) != 2:
+            raise ConfigurationError(
+                f"Tool '{tool_name}' network_egress[{idx}] must be "
+                f"(host: str, port: int); expected Sequence[Tuple[str, int]]"
+            )
+        host, port = item
+        if not isinstance(host, str) or not isinstance(port, int) or isinstance(port, bool):
+            raise ConfigurationError(
+                f"Tool '{tool_name}' network_egress[{idx}] must be "
+                f"(host: str, port: int)"
+            )
+        if not (0 <= port <= 65535):
+            raise ConfigurationError(
+                f"Tool '{tool_name}' network_egress[{idx}] port must be "
+                f"in range 0..65535, got {port}"
+            )
+
+
 class AbstractTool(ABC):
     """The abstract base class for all tools.
 
-    A concrete tool declares the four contract attributes below as class
+    A concrete tool declares the six contract attributes below as class
     attributes (a tool whose schema is fixed) or sets them per instance (a
     tool that is built dynamically, such as one adapting an MCP server's
-    schema), and implements acall. The executor is the only caller of acall;
-    it passes a validated instance of input_schema and renders the returned
-    output, so a tool never sees a raw string and never returns one.
+    schema), and implements acall. The executor is the only caller of acall
+    in production; it passes a validated instance of input_schema and
+    renders the returned output, so a tool never sees a raw string and never
+    returns one.
     """
     name: str
     description: str
@@ -93,6 +152,16 @@ class AbstractTool(ABC):
     output_schema: Type[ToolOutput]
     side_effect: SideEffect
     required_capability: Optional[str] = None
+    # True when acall may open outbound network connections (independent of
+    # side_effect dispatch class). Local MUTATING tools stay False. When False,
+    # the executor skips network egress enforcement for this tool entirely.
+    reaches_network: bool = False
+    # Declared outbound targets for network-reaching tools (any side_effect
+    # class, including MUTATING when the tool opens sockets). The executor
+    # validates these tuples against the security manager before dispatch;
+    # tools must call validate_network_egress again inside acall for
+    # input-derived hosts. Use VERIFIED_NO_AGENT_SIDE_EGRESS for stdio MCP.
+    network_egress: Optional[Union[Sequence[Tuple[str, int]], object]] = None
 
     @abstractmethod
     async def acall(self, tool_input: BaseModel) -> ToolOutput:
@@ -110,8 +179,51 @@ class AbstractTool(ABC):
             ToolInvocationError: when the tool cannot complete. Tools raise the
                 typed error rather than returning a formatted error string, so
                 the failure travels on the typed channel the agent loop reads.
+
+        Note:
+            The executor wraps untyped exceptions into ToolInvocationError on
+            the agent path. Direct acall() calls in unit tests see raw
+            exceptions. Use ToolExecutor for the full production contract
+            (input validation, security scans, egress checks). When
+            reaches_network is False the executor skips static egress
+            enforcement entirely; acall() behavior is unchanged. Tools that
+            open sockets at runtime must call security_manager.validate_network_egress
+            inside acall for input-derived hosts. invoke() adds only typed-error
+            wrapping for test convenience.
         """
         ...
+
+    async def invoke(self, tool_input: BaseModel) -> ToolOutput:
+        """Run acall with a subset of the executor dispatch contract.
+
+        Use case: unit tests and tool authoring where you want typed
+        ToolInvocationError wrapping without standing up a full ToolExecutor,
+        security manager, or event bus. Example: assert that a stub tool's
+        ValueError becomes ToolInvocationError via invoke(), while acall()
+        would propagate the raw exception.
+
+        This is a test and authoring convenience, not the production dispatch
+        path. Use ToolExecutor (or the agent loop) for real tool calls.
+
+        Compared to ToolExecutor.aexecute, invoke skips input normalization,
+        security-manager input scans, network egress enforcement (when
+        reaches_network is False the tool is exempt from egress checks), and
+        event emission. It does apply ToolInvocationError.wrap and the ToolOutput
+        isinstance guard below.
+        """
+        try:
+            result = await self.acall(tool_input)
+        except ToolInvocationError:
+            raise
+        except Exception as exc:
+            raise ToolInvocationError.wrap(self.name, exc) from exc
+        if not isinstance(result, ToolOutput):
+            raise ToolInvocationError(
+                f"Tool '{self.name}' returned non-ToolOutput: {type(result).__name__}",
+                tool_name=self.name,
+                raw_output=str(result),
+            )
+        return result
 
 
 _T = TypeVar("_T", bound=AbstractTool)

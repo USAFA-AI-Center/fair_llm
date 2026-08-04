@@ -1,6 +1,6 @@
 # core/config_schemas.py
-from pydantic import BaseModel, Field
-from typing import Optional, Dict, List, Literal
+from pydantic import BaseModel, Field, ConfigDict
+from typing import Optional, Dict, List, Literal, Tuple
 
 """
 This module defines the canonical Pydantic schemas for the application's configuration.
@@ -62,11 +62,21 @@ class SecuritySettings(BaseModel):
     """
     Schema for configuring the framework's security features.
     """
+    model_config = ConfigDict(extra="forbid")
+
     enable_input_validation: bool = True
     """If True, the input validator will scan user prompts for malicious patterns."""
     
     max_input_length: int = 10000
     """Maximum allowed length for user inputs."""
+
+    allowed_egress: Optional[List[Tuple[str, int]]] = None
+    """Optional allowlist of (host, port) tuples for network egress policy.
+
+    When set, BasicSecurityManager rejects outbound connections to hosts not
+    on this list and requires EXTERNAL / EXTERNAL_READ / MUTATING tools to
+    declare matching network_egress targets.
+    """
 
 
 # RAG System Configuration Classes
@@ -247,16 +257,16 @@ class ToolDispatchSettings(BaseModel):
     """Schema for how a batch of tool calls is scheduled in one agent turn.
 
     These knobs drive the executor's side-effect-aware batch dispatch: whether
-    independent (READ_ONLY) calls may run concurrently, and the ceiling on how
-    many run at once. Mutating and external calls always run sequentially
-    regardless of these settings.
+    independent READ_ONLY and EXTERNAL_READ calls may run concurrently, and the
+    ceiling on how many run at once. MUTATING and EXTERNAL calls always run as
+    sequential barriers regardless of these settings.
     """
 
     parallel_read_only: bool = True
-    """If True, contiguous read-only tool calls in a batch run concurrently."""
+    """If True, contiguous READ_ONLY and EXTERNAL_READ tool calls in a batch run concurrently."""
 
     max_parallel_tools: int = Field(default=8, ge=1)
-    """Maximum read-only tool calls to run at once within a parallel group."""
+    """Maximum parallel-safe tool calls to run at once within a parallel group."""
 
     max_actions_per_turn: int = Field(default=16, ge=1)
     """Upper bound on how many actions one planner turn may issue.

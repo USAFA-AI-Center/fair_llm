@@ -34,6 +34,10 @@ from fairlib.core.interfaces.tools import SideEffect
 from fairlib.core.message import OBSERVATION_PREFIX, Message
 from fairlib.modules.agent.worker_manager import build_worker_manager
 from fairlib.modules.agent.worker_tool import WorkerAgentTool
+from fairlib.modules.agent.simple_agent import SimpleAgent
+from fairlib.modules.action.executor import ToolExecutor
+from fairlib.modules.action.tools.registry import ToolRegistry
+from fairlib.modules.memory.base import WorkingMemory
 
 
 def _scripted_llm(*json_payloads):
@@ -300,6 +304,27 @@ def test_security_manager_forwarded_to_executor():
     assert manager.tool_executor.security_manager is security
 
 
+def test_security_manager_forwarded_to_worker_executors():
+    llm = MagicMock(spec=AbstractChatModel)
+    security = MagicMock()
+    planner = MagicMock()
+    worker = SimpleAgent(
+        llm=llm,
+        planner=planner,
+        tool_executor=ToolExecutor(ToolRegistry()),
+        memory=WorkingMemory(),
+        stateless=True,
+    )
+    worker_tool = WorkerAgentTool(
+        worker, name="alpha", description="Worker alpha.", side_effect=SideEffect.READ_ONLY
+    )
+    manager = build_worker_manager(
+        llm, [worker_tool], security_manager=security
+    )
+    assert worker.tool_executor.security_manager is security
+    assert manager.tool_executor.security_manager is security
+
+
 def test_helper_owned_kwargs_rejected_with_typed_error():
     # planner= and tool_executor= are constructed by the helper; forwarding
     # them must fail with the framework's typed error, not a raw TypeError
@@ -309,3 +334,51 @@ def test_helper_owned_kwargs_rejected_with_typed_error():
         build_worker_manager(llm, [_ro_tool("alpha")], planner=object())
     with pytest.raises(ConfigurationError, match="tool_executor"):
         build_worker_manager(llm, [_ro_tool("alpha")], tool_executor=object())
+
+
+def test_propagate_security_manager_skips_existing_manager() -> None:
+    from fairlib.modules.agent.worker_manager import _propagate_security_manager
+    from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+
+    restrictive = BasicSecurityManager(allowed_egress=[("leaf.local", 80)])
+    permissive = BasicSecurityManager(allowed_egress=[("mgr.local", 80)])
+    leaf_registry = ToolRegistry()
+    leaf_executor = ToolExecutor(leaf_registry, security_manager=restrictive)
+    leaf = SimpleAgent(
+        llm=MagicMock(spec=AbstractChatModel),
+        planner=MagicMock(),
+        tool_executor=leaf_executor,
+        memory=WorkingMemory(),
+        stateless=True,
+    )
+    tool = WorkerAgentTool(leaf, name="leaf", description="leaf worker")
+    _propagate_security_manager([tool], permissive)
+    assert leaf_executor.security_manager is restrictive
+
+
+def test_propagate_security_manager_cycle_guard() -> None:
+    from fairlib.modules.agent.worker_manager import _propagate_security_manager
+    from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+
+    mgr = BasicSecurityManager(allowed_egress=[("mgr.local", 80)])
+    reg_a = ToolRegistry()
+    reg_b = ToolRegistry()
+    worker_a = SimpleAgent(
+        llm=MagicMock(spec=AbstractChatModel),
+        planner=MagicMock(tool_registry=reg_b),
+        tool_executor=ToolExecutor(reg_a),
+        memory=WorkingMemory(),
+        stateless=True,
+    )
+    worker_b = SimpleAgent(
+        llm=MagicMock(spec=AbstractChatModel),
+        planner=MagicMock(tool_registry=reg_a),
+        tool_executor=ToolExecutor(reg_b),
+        memory=WorkingMemory(),
+        stateless=True,
+    )
+    tool_a = WorkerAgentTool(worker_b, name="b", description="worker b")
+    tool_b = WorkerAgentTool(worker_a, name="a", description="worker a")
+    reg_a.register_tool(tool_b)
+    reg_b.register_tool(tool_a)
+    _propagate_security_manager([tool_a], mgr)

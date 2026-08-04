@@ -1,4 +1,3 @@
-from pathlib import Path
 
 from fairlib.core.checkpoint import AgentCheckpoint
 from fairlib.core.message import Message

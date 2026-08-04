@@ -43,7 +43,11 @@ class FaissVectorStore(AbstractVectorStore):
         batch_size: Optional[int] = None,
     ):
         if not _FAISS_AVAILABLE:
-            raise ImportError("faiss is not installed. Install faiss-cpu or faiss-gpu.")
+            from fairlib.core.optional_deps import missing_extra_error
+
+            missing_extra_error(
+                extra="rag", purpose="FaissVectorStore", package="faiss-cpu"
+            )
 
         self.embedder = embedder
         self.index_dir = index_dir
@@ -101,10 +105,10 @@ class FaissVectorStore(AbstractVectorStore):
             search_k = min(fetch_k or self.ntotal, self.ntotal)
         else:
             search_k = min(fetch_k or k, self.ntotal)
-        _, I = search_index.search(q, search_k)
+        _, indices = search_index.search(q, search_k)
 
         hits: List[Document] = []
-        for idx in I[0]:
+        for idx in indices[0]:
             if 0 <= idx < len(self._documents):
                 doc = self._documents[idx]
                 if metadata_matches(doc.metadata, metadata_filter):

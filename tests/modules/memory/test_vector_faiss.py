@@ -4,7 +4,8 @@ import pickle
 import types
 import numpy as np
 import pytest
-import importlib, sys, types
+import importlib
+import sys
 
 import fairlib.modules.memory.vector_faiss as vf_mod
 from fairlib.core.errors import ConfigurationError
@@ -65,9 +66,9 @@ class _FakeIndexIDMap:
         sims = self.base._vecs @ q[0].astype(np.float32)
         # top-k indices in descending order
         order = np.argsort(-sims)[:k]
-        I = self._ids[order][None, :]  # shape (1, k)
+        indices = self._ids[order][None, :]  # shape (1, k)
         D = sims[order][None, :].astype(np.float32)
-        return D, I
+        return D, indices
 
 def _normalize_L2(arr: np.ndarray):
     # Normalize each row to unit L2 norm (in place)

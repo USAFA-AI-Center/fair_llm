@@ -1,4 +1,5 @@
 import hashlib
+import asyncio
 import json
 import threading
 import requests
@@ -45,6 +46,7 @@ class GooglePSEProvider(SearchProvider):
         self.search_engine_id = search_engine_id
         self.base_url = "https://www.googleapis.com/customsearch/v1"
         self.session = requests.Session()
+        self._session_lock = threading.Lock()
         self.session.headers.update({'User-Agent': 'Mozilla/5.0 WebSearcherTool/1.0'})
         
     @property
@@ -68,11 +70,12 @@ class GooglePSEProvider(SearchProvider):
             params["siteSearchFilter"] = "i"
             
         try:
-            response = self.session.get(
-                self.base_url, 
-                params=params,
-                timeout=10
-            )
+            with self._session_lock:
+                response = self.session.get(
+                    self.base_url,
+                    params=params,
+                    timeout=10,
+                )
             
             if response.status_code == 200:
                 return self._parse_results(response.json(), query)
@@ -179,8 +182,10 @@ class WebSearcherTool(AbstractTool):
     )
     input_schema = WebSearchInput
     output_schema = TextResult
-    # Reaches out to a search provider over the network.
-    side_effect = SideEffect.EXTERNAL
+    # Idempotent read against a search provider over the network.
+    side_effect = SideEffect.EXTERNAL_READ
+    reaches_network = True
+    network_egress = (("www.googleapis.com", 443),)
     required_capability = "network"
 
     def __init__(self, config: Dict[str, Any]):
@@ -219,7 +224,8 @@ class WebSearcherTool(AbstractTool):
         Returns a TextResult carrying the JSON results string, the same
         observation the tool produced before the typed contract.
         """
-        result = self._search(
+        result = await asyncio.to_thread(
+            self._search,
             tool_input.query,
             search_type=tool_input.search_type,
             extract_content=tool_input.extract_content,

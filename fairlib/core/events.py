@@ -48,6 +48,7 @@ __all__ = [
     "StreamSource",
     "SummarizationReason",
     "ToolBatchScheduledEvent",
+    "NetworkEgressDeniedEvent",
     "ToolCallPostEvent",
     "ToolCallPreEvent",
     "UnverifiedCompletionEvent",
@@ -547,6 +548,16 @@ class ModelStreamEndEvent(FairlibEvent):
 
 
 @dataclass(frozen=True)
+class NetworkEgressDeniedEvent(FairlibEvent):
+    """Emitted when the executor or security manager denies network egress."""
+
+    tool_name: str
+    host: Optional[str] = None
+    port: Optional[int] = None
+    reason: str = ""
+
+
+@dataclass(frozen=True)
 class ToolCallPreEvent(FairlibEvent):
     """Payload fired immediately before a tool is dispatched.
 
@@ -631,12 +642,14 @@ class ToolCallPostEvent(FairlibEvent):
 class ScheduledGroup:
     """One scheduling group within a tool batch.
 
-    A group is either a parallel run of contiguous READ_ONLY calls or a single
-    sequential barrier (a MUTATING or EXTERNAL call, or a lone READ_ONLY call
-    when parallelism is disabled).
+    A group is either a parallel run of contiguous READ_ONLY / EXTERNAL_READ
+    calls or a single sequential barrier (a MUTATING or EXTERNAL call, or a lone
+    parallel-safe call when parallelism is disabled).
 
     Attributes:
-        side_effect: The side-effect class that placed these calls together.
+        side_effect: The side-effect class of the first call in the group.
+            Mixed parallel groups (READ_ONLY with EXTERNAL_READ) report the
+            first member's class; inspect per-call events for each call's class.
         parallel: True iff the group's members run concurrently.
         tool_names: The tool names in the group, in original call order.
     """

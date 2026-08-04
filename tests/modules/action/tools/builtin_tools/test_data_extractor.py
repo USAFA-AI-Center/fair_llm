@@ -7,7 +7,7 @@ import pandas as pd
 # Stub PyPDF2 before the SUT is imported, so no real module is loaded
 sys.modules.setdefault("PyPDF2", types.SimpleNamespace(PdfReader=None))
 
-import fairlib.modules.action.tools.builtin_tools.data_extractor as de_mod
+import fairlib.modules.action.tools.builtin_tools.data_extractor as de_mod  # noqa: E402
 
 
 class FakeLLM:
@@ -66,7 +66,7 @@ def test_urlcleaner_clean_and_extract():
 
 
 def test_contentfetcher_fetch_ok(monkeypatch):
-    cf = de_mod.ContentFetcher(timeout=5, max_size=1024 * 1024)
+    cf = de_mod.ContentFetcher(timeout=5, max_size=1024 * 1024, tool_name="test_fetch")
     # Patch the instance session.get
     body = b"<html><body>ok</body></html>"
     resp = FakeResp(body, headers={"Content-Type": "text/html; charset=utf-8"}, url="https://site/page")
@@ -80,7 +80,7 @@ def test_contentfetcher_fetch_ok(monkeypatch):
 
 
 def test_contentfetcher_size_limit(monkeypatch):
-    cf = de_mod.ContentFetcher(timeout=5, max_size=10)
+    cf = de_mod.ContentFetcher(timeout=5, max_size=10, tool_name="test_fetch")
     big = b"x" * 50
     # stream that exceeds size
     resp = FakeResp(big, headers={"Content-Type": "text/plain", "Content-Length": f"{len(big)}"}, url="https://x")
@@ -92,7 +92,7 @@ def test_contentfetcher_size_limit(monkeypatch):
 
 
 def test_contentfetcher_http_error(monkeypatch):
-    cf = de_mod.ContentFetcher()
+    cf = de_mod.ContentFetcher(tool_name="test_fetch")
     resp = FakeResp(b"oops", status=500, raise_for_status_ok=False)
     monkeypatch.setattr(cf.session, "get", lambda *a, **k: resp)
     content, ctype, meta = cf.fetch("https://err")

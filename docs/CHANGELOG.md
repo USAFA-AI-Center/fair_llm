@@ -61,7 +61,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     as the continuation sentinel. A REPL loop that forwards raw `input()` must guard
     blank lines (`if not user_input.strip(): continue`) or catch `FairlibError`.
 
+### Changed
+
+- `load_settings()` now raises `ConfigurationError` (not `FileNotFoundError`) for missing, empty, malformed, or schema-invalid YAML files.
+- Added `configure_settings(path=...)` to replace the module-level settings singleton read by `resolve_setting()`.
+- `ToolInvocationError.wrap` re-labels `tool_name` when wrapping an inner `ToolInvocationError` from a different tool.
+- `ToolExecutor` warns when a security manager does not inherit `AbstractSecurityManager`; undeclared-egress policy is skipped but declared targets are still validated.
+- `security.allowed_egress` in settings YAML; `SecuritySettings` rejects unknown keys (`extra="forbid"`).
+- `SimpleAgent.max_parse_retries` renamed to `max_parse_attempts`.
+- `EgressPolicyDeniedError` from `BasicSecurityManager`; executor attaches `tool_name` on `NetworkEgressDeniedError`.
+- `ToolInvocationError.classify` handles HTTP 429/503 with `retry_after`; `aexecute` emits tool events when a bus is wired.
+- `NetworkEgressDeniedEvent` on egress denials; `ToolCallPostEvent.retryable` removed (read `error.retryable`).
+- Full-tree `ruff check` in CI; `ruff==0.15.20` added to `[test]` extra.
+- MAL `declared_egress_for_llm()` derives grading-tool egress from the injected adapter.
+- **Breaking (install):** `pip install fair-llm` no longer pulls torch/chromadb by default. Use `fair-llm[all]` for the previous full dependency set.
+
 ### Added
+
+- Capstone ICS exploitation friction fixes (templates #2 - #10):
+  - Top-level `fairlib` exports: `SideEffect`, `ToolOutput`, `TextResult`, `StringInput`.
+  - `FAIR_LLM_SETTINGS` env var, `load_settings(path=...)`, and `configure_settings(path=...)` for consumer-owned YAML.
+  - Optional install extras: `fair-llm[local]`, `[huggingface]`, `[rag]`, `[all]` - default core install is slim (API/Ollama path).
+  - `ToolInvocationError.Kind`, `classify()`, `retryable`, and `retry_after` for tool failure recovery policy.
+  - `SideEffect.EXTERNAL_READ` for idempotent network reads (parallel-safe, never cached).
+  - `AbstractSecurityManager.validate_network_egress` and `BasicSecurityManager` allowlist.
+    WARNING: egress policy validates declared targets only; it is NOT a network sandbox.
+    Tools must call `validate_network_egress` inside `acall` for input-derived hosts.
+    Default posture permits all egress until an allowlist is configured.
+  - `AbstractTool.invoke()` for unit tests matching executor typed-error contract.
+  - `SimpleAgent.max_parse_attempts` (default 2).
+  - Docs: PyPI `fair-llm` vs `import fairlib`; Ollama + SimpleReActPlanner model matrix in README.
 
 - Stream responses end-to-end (#88): model calls in the agent loop can now be
   consumed via the adapters' `astream` and observed as typed events on the
