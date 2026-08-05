@@ -90,6 +90,72 @@ def test_agent_does_not_retry_non_retryable_failure(mock_components, build_agent
     assert mock_components["tool_executor"].aexecute_batch.await_count == 1
 
 
+def test_agent_does_not_retry_mutating_side_effect(mock_components, build_agent):
+    agent = build_agent(mock_components, max_tool_retries=1)
+    action = Action(tool_name="write", tool_input={"path": "x"})
+    error = ToolInvocationError(
+        "timed out",
+        tool_name="write",
+        kind=ToolInvocationError.Kind.TIMEOUT,
+    )
+    fail_result = ToolCallResult(
+        tool_name="write",
+        observation=error.render_observation(),
+        succeeded=False,
+        side_effect=SideEffect.MUTATING,
+        error=error,
+    )
+
+    mock_components["planner"].aplan = AsyncMock(
+        side_effect=[
+            ToolCallBatch(thought=Thought(text="try"), actions=(action,)),
+            FinalAnswer(text="done"),
+        ]
+    )
+    mock_components["tool_executor"].aexecute_batch = AsyncMock(
+        return_value=[fail_result]
+    )
+
+    result = asyncio.run(agent.arun("go"))
+
+    assert result == "done"
+    assert mock_components["tool_executor"].aexecute_batch.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_agent_retry_preserves_call_index_in_multi_action_turn(
+    real_memory_components, build_agent
+):
+    retry_events: List[ToolCallRetryEvent] = []
+    agent = build_agent(real_memory_components, max_tool_retries=1)
+    agent.events.subscribe(ToolCallRetryEvent, retry_events.append)
+
+    ok_action = Action(tool_name="lookup", tool_input="a")
+    flaky_action = Action(tool_name="flaky", tool_input="b")
+    real_memory_components["planner"].aplan = AsyncMock(
+        side_effect=[
+            ToolCallBatch(
+                thought=Thought(text="try"),
+                actions=(ok_action, flaky_action),
+            ),
+            FinalAnswer(text="done"),
+        ]
+    )
+    real_memory_components["tool_executor"].aexecute_batch = AsyncMock(
+        side_effect=[
+            [_success("lookup"), _retryable_failure("flaky")],
+            [_success("flaky")],
+        ]
+    )
+
+    await agent.arun("go")
+
+    assert len(retry_events) == 1
+    assert retry_events[0].call_index == 1
+    retry_call = real_memory_components["tool_executor"].aexecute_batch.await_args_list[1]
+    assert retry_call.kwargs["call_indices"] == [1]
+
+
 @pytest.mark.asyncio
 async def test_agent_emits_tool_call_retry_event(real_memory_components, build_agent):
     events: List[ToolCallRetryEvent] = []

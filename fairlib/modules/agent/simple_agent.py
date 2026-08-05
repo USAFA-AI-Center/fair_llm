@@ -86,6 +86,7 @@ from fairlib.core.interfaces.executor import (
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.interfaces.planner import AbstractPlanner
+from fairlib.core.interfaces.tools import SideEffect
 from fairlib.core.message import Action, FinalAnswer, Message, Thought, ToolCallBatch
 from fairlib.core.streaming import consume_model_stream
 from fairlib.core.capabilities import AgentCapability
@@ -100,6 +101,9 @@ logger = logging.getLogger(__name__)
 # output remains on the raised PlannerParseError for in-process handling.
 _RAW_OUTPUT_EVENT_MAX = 500
 _VERIFICATION_FEEDBACK_EVENT_MAX = 500
+_RETRYABLE_SIDE_EFFECTS = frozenset(
+    {SideEffect.READ_ONLY, SideEffect.EXTERNAL_READ}
+)
 
 
 class _ToolCallScreeningOutcome(NamedTuple):
@@ -1260,6 +1264,7 @@ class SimpleAgent(BaseAgent):
                     result.succeeded
                     or result.error is None
                     or not result.error.retryable
+                    or result.side_effect not in _RETRYABLE_SIDE_EFFECTS
                 ):
                     continue
                 pending.append((pos, action))
@@ -1285,9 +1290,7 @@ class SimpleAgent(BaseAgent):
             retry_results = await self.tool_executor.aexecute_batch(
                 retry_actions,
                 step=step,
-                call_indices=(
-                    retry_call_indices if veto_by_index else None
-                ),
+                call_indices=retry_call_indices,
                 original_batch_size=(
                     original_batch_size if veto_by_index else None
                 ),
