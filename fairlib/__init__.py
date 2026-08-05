@@ -36,8 +36,6 @@ good developer experience in modern IDEs.
 """
 import importlib
 from typing import TYPE_CHECKING
-
-# --- Eagerly Loaded Components ---
 # These are the absolute fairlib.core. lightweight data structures that are fundamental
 # to nearly every agentic process and have no heavy dependencies. They are
 # imported directly at startup for immediate availability.
@@ -102,6 +100,7 @@ from fairlib.core.events import (
     NetworkEgressDeniedEvent,
     ToolCallPostEvent,
     ToolCallPreEvent,
+    ToolCallRetryEvent,
     UnverifiedCompletionEvent,
     Validator,
     Verdict,
@@ -330,6 +329,7 @@ __all__ = [
     "ToolCallPostEvent",
     "NetworkEgressDeniedEvent",
     "ToolCallPreEvent",
+    "ToolCallRetryEvent",
     "UnverifiedCompletionEvent",
     "Validator",
     "Verdict",
@@ -663,3 +663,6 @@ def __dir__():
     that all lazily-loaded components are discoverable by developer tools.
     """
     return __all__
+
+
+importlib.import_module("fairlib._pypi_guard").warn_if_wrong_fairlib_distribution()

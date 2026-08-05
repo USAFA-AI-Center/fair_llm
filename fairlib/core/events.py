@@ -639,6 +639,18 @@ class ToolCallPostEvent(FairlibEvent):
 
 
 @dataclass(frozen=True)
+class ToolCallRetryEvent(FairlibEvent):
+    """Emitted when the agent re-dispatches a retryable tool failure."""
+
+    step: int
+    tool_name: str
+    tool_input: object
+    call_index: int
+    retry_attempt: int
+    max_tool_retries: int
+
+
+@dataclass(frozen=True)
 class ScheduledGroup:
     """One scheduling group within a tool batch.
 

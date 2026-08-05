@@ -55,6 +55,7 @@ from fairlib.core.events import (
     PlannerParseErrorEvent,
     ResponseRepeatEvent,
     StreamSource,
+    ToolCallRetryEvent,
     UnverifiedCompletionEvent,
     Validator,
     Verdict,
@@ -147,6 +148,7 @@ class SimpleAgent(BaseAgent):
         consecutive_error_threshold: int = 3,
         max_actions_per_turn: Optional[int] = None,
         max_parse_attempts: int = 2,
+        max_tool_retries: int = 1,
         action_verifier: Optional[Union[AbstractActionVerifier, ActionVerifier]] = None,
         lifecycle_hooks: Optional[AbstractLifecycleHooks] = None,
         stream: Optional[bool] = None,
@@ -202,6 +204,13 @@ class SimpleAgent(BaseAgent):
                 propagating PlannerParseError (includes the first try).
                 Default 2 means one failure is tolerated, then propagate on
                 the second consecutive failure.
+            max_tool_retries: Opt-in automatic re-dispatch budget for
+                retryable tool failures within a single planner turn.
+                Default 1 retries each failed call whose
+                ToolInvocationError.retryable is True once after the
+                initial batch dispatch. Set to 0 to disable. Retries emit
+                ToolCallRetryEvent and re-enter aexecute_batch so
+                ToolCallPreEvent/PostEvent pairs remain observable.
             action_verifier: Optional post-action check run after each
                 successful tool dispatch, before the observation is
                 committed to memory. Accepts an AbstractActionVerifier
@@ -321,6 +330,7 @@ class SimpleAgent(BaseAgent):
         )
         self._max_actions_per_turn = max(1, int(max_actions_per_turn))
         self._max_parse_attempts = max(1, int(max_parse_attempts))
+        self.max_tool_retries = max(0, int(max_tool_retries))
         self._stream = bool(
             resolve_setting(stream, "streaming", "enabled", required=True)
         )
@@ -875,6 +885,15 @@ class SimpleAgent(BaseAgent):
                     "Tool executor raised an untyped error during batch "
                     f"dispatch: {dispatch_failure}"
                 ) from dispatch_failure
+            if self.max_tool_retries > 0 and dispatch_actions:
+                results = await self._retry_retryable_tool_failures(
+                    dispatch_actions=dispatch_actions,
+                    dispatch_indices=dispatch_indices,
+                    results=results,
+                    step=step,
+                    veto_by_index=veto_by_index,
+                    original_batch_size=len(actions),
+                )
             # Normalize each call into a _ToolCallScreeningOutcome in original turn
             # order: a hook-vetoed call becomes a synthetic failed outcome
             # (dispatched False), a missing observation becomes a
@@ -1219,6 +1238,69 @@ class SimpleAgent(BaseAgent):
                 )
             return result.override_request, None
         return current_request, None
+
+    async def _retry_retryable_tool_failures(
+        self,
+        *,
+        dispatch_actions: List[Action],
+        dispatch_indices: List[int],
+        results: List[ToolCallResult],
+        step: int,
+        veto_by_index: dict[int, str],
+        original_batch_size: int,
+    ) -> List[ToolCallResult]:
+        """Re-dispatch retryable tool failures up to max_tool_retries."""
+        updated = list(results)
+        for retry_attempt in range(1, self.max_tool_retries + 1):
+            pending: List[Tuple[int, Action]] = []
+            for pos, (action, result) in enumerate(
+                zip(dispatch_actions, updated)
+            ):
+                if (
+                    result.succeeded
+                    or result.error is None
+                    or not result.error.retryable
+                ):
+                    continue
+                pending.append((pos, action))
+            if not pending:
+                break
+
+            retry_actions = [action for _, action in pending]
+            retry_call_indices = [
+                dispatch_indices[pos] for pos, _ in pending
+            ]
+            for (pos, action), call_index in zip(pending, retry_call_indices):
+                self.events.emit(
+                    ToolCallRetryEvent(
+                        step=step,
+                        tool_name=action.tool_name,
+                        tool_input=defensive_copy(action.tool_input),
+                        call_index=call_index,
+                        retry_attempt=retry_attempt,
+                        max_tool_retries=self.max_tool_retries,
+                    )
+                )
+
+            retry_results = await self.tool_executor.aexecute_batch(
+                retry_actions,
+                step=step,
+                call_indices=(
+                    retry_call_indices if veto_by_index else None
+                ),
+                original_batch_size=(
+                    original_batch_size if veto_by_index else None
+                ),
+            )
+            if len(retry_results) != len(retry_actions):
+                raise ConfigurationError(
+                    f"Tool executor returned {len(retry_results)} results for "
+                    f"{len(retry_actions)} retry actions; aexecute_batch must "
+                    "return exactly one result per action, in order."
+                )
+            for (pos, _), new_result in zip(pending, retry_results):
+                updated[pos] = new_result
+        return updated
 
     async def _run_pre_tool_hook(
         self,

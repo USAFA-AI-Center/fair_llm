@@ -1,0 +1,115 @@
+"""Opt-in retry of retryable tool failures within a planner turn."""
+
+import asyncio
+from typing import List
+
+import pytest
+from unittest.mock import AsyncMock
+
+from fairlib.core.errors import ToolInvocationError
+from fairlib.core.events import ToolCallRetryEvent
+from fairlib.core.interfaces.executor import ToolCallResult
+from fairlib.core.interfaces.tools import SideEffect
+from fairlib.core.message import Action, FinalAnswer, Thought, ToolCallBatch
+
+
+def _retryable_failure(tool_name: str = "flaky") -> ToolCallResult:
+    error = ToolInvocationError(
+        "timed out",
+        tool_name=tool_name,
+        kind=ToolInvocationError.Kind.TIMEOUT,
+    )
+    return ToolCallResult(
+        tool_name=tool_name,
+        observation=error.render_observation(),
+        succeeded=False,
+        side_effect=SideEffect.READ_ONLY,
+        error=error,
+    )
+
+
+def _success(tool_name: str = "flaky", observation: str = "ok") -> ToolCallResult:
+    return ToolCallResult(
+        tool_name=tool_name,
+        observation=observation,
+        succeeded=True,
+        side_effect=SideEffect.READ_ONLY,
+    )
+
+
+def test_agent_retries_retryable_tool_failure_once(mock_components, build_agent):
+    agent = build_agent(mock_components, max_tool_retries=1)
+    action = Action(tool_name="flaky", tool_input="x")
+
+    mock_components["planner"].aplan = AsyncMock(
+        side_effect=[
+            ToolCallBatch(thought=Thought(text="try"), actions=(action,)),
+            FinalAnswer(text="done"),
+        ]
+    )
+    mock_components["tool_executor"].aexecute_batch = AsyncMock(
+        side_effect=[[_retryable_failure()], [_success()]]
+    )
+
+    result = asyncio.run(agent.arun("go"))
+
+    assert result == "done"
+    assert mock_components["tool_executor"].aexecute_batch.await_count == 2
+
+
+def test_agent_does_not_retry_non_retryable_failure(mock_components, build_agent):
+    agent = build_agent(mock_components, max_tool_retries=1)
+    action = Action(tool_name="calc", tool_input="bad")
+    error = ToolInvocationError(
+        "invalid input",
+        tool_name="calc",
+        kind=ToolInvocationError.Kind.VALIDATION,
+        retryable=False,
+    )
+    fail_result = ToolCallResult(
+        tool_name="calc",
+        observation=error.render_observation(),
+        succeeded=False,
+        side_effect=SideEffect.READ_ONLY,
+        error=error,
+    )
+
+    mock_components["planner"].aplan = AsyncMock(
+        side_effect=[
+            ToolCallBatch(thought=Thought(text="try"), actions=(action,)),
+            FinalAnswer(text="done"),
+        ]
+    )
+    mock_components["tool_executor"].aexecute_batch = AsyncMock(
+        return_value=[fail_result]
+    )
+
+    result = asyncio.run(agent.arun("go"))
+
+    assert result == "done"
+    assert mock_components["tool_executor"].aexecute_batch.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_agent_emits_tool_call_retry_event(real_memory_components, build_agent):
+    events: List[ToolCallRetryEvent] = []
+    agent = build_agent(real_memory_components, max_tool_retries=1)
+    agent.events.subscribe(ToolCallRetryEvent, events.append)
+
+    action = Action(tool_name="flaky", tool_input="x")
+    real_memory_components["planner"].aplan = AsyncMock(
+        side_effect=[
+            ToolCallBatch(thought=Thought(text="try"), actions=(action,)),
+            FinalAnswer(text="done"),
+        ]
+    )
+    real_memory_components["tool_executor"].aexecute_batch = AsyncMock(
+        side_effect=[[_retryable_failure()], [_success()]]
+    )
+
+    await agent.arun("go")
+
+    assert len(events) == 1
+    assert events[0].tool_name == "flaky"
+    assert events[0].retry_attempt == 1
+    assert events[0].max_tool_retries == 1
