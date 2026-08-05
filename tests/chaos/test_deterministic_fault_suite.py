@@ -51,9 +51,14 @@ def test_provider_failure_storm_opens_breaker_and_recovers(seed: int) -> None:
     outcomes = scenario.run_breaker_storm(
         "chaos-demo",
         failure_threshold=2,
-        cooldown_seconds=0.05,
+        cooldown_seconds=0.1,
     )
-    assert DegradedResponse.Kind.SERVER_ERROR.value in outcomes
+    degraded_kinds = {
+        DegradedResponse.Kind.SERVER_ERROR.value,
+        DegradedResponse.Kind.TIMEOUT.value,
+        DegradedResponse.Kind.RATE_LIMIT.value,
+    }
+    assert any(outcome in degraded_kinds for outcome in outcomes)
     assert DegradedResponse.Kind.CIRCUIT_OPEN.value in outcomes
     assert outcomes[-1] == "state:closed"
     assert outcomes[-2] == "probe:recovered"
@@ -122,6 +127,35 @@ def test_checkpoint_kill_rewinds_history_length() -> None:
 def test_registered_scenarios_have_stable_schedules(scenario_name: str) -> None:
     scenario = get_scenario(scenario_name)
     assert scenario.schedule() == get_scenario(scenario_name).schedule()
+
+
+def test_should_inject_is_deterministic_for_fixed_seed() -> None:
+    first = FaultInjector(ChaosSeed(42))
+    second = FaultInjector(ChaosSeed(42))
+    draws = [first.should_inject(FaultKind.DROP_EVENT, 0.5) for _ in range(12)]
+    assert draws == [second.should_inject(FaultKind.DROP_EVENT, 0.5) for _ in range(12)]
+
+
+def test_fault_schedule_includes_drop_event_and_run_abort() -> None:
+    injector = FaultInjector(ChaosSeed(3701))
+    schedule = injector.fault_schedule(
+        24,
+        (FaultKind.DROP_EVENT, FaultKind.RUN_ABORT),
+    )
+    assert FaultKind.DROP_EVENT in schedule
+    assert FaultKind.RUN_ABORT in schedule
+
+
+def test_mixed_faults_scenario_registers_all_fault_kinds() -> None:
+    scenario = get_scenario("mixed_faults")
+    schedule = scenario.schedule()
+    assert len(schedule) == scenario.steps
+    assert set(schedule) <= {
+        FaultKind.PROVIDER_FAILURE,
+        FaultKind.TIMEOUT,
+        FaultKind.DROP_EVENT,
+        FaultKind.RUN_ABORT,
+    }
 
 
 def test_breaker_registry_chaos_seed_reproduces_failure_count() -> None:

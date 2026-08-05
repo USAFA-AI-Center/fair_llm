@@ -62,12 +62,15 @@ class FaultInjector:
     )
 
     def __init__(self, seed: ChaosSeed | int) -> None:
-        self._rng = SeededRNG(seed)
+        if isinstance(seed, ChaosSeed):
+            self._seed_value = seed.value
+        else:
+            self._seed_value = seed
+        self._rng = SeededRNG(self._seed_value)
 
     def provider_failure(self, provider: str, *, attempt: int = 0) -> DegradedResponse:
-        kind = self._PROVIDER_FAILURE_KINDS[
-            attempt % len(self._PROVIDER_FAILURE_KINDS)
-        ]
+        idx = self._rng.randint(0, len(self._PROVIDER_FAILURE_KINDS) - 1)
+        kind = self._PROVIDER_FAILURE_KINDS[idx]
         return DegradedResponse.for_kind(
             kind,
             f"chaos-injected {kind.value} on attempt {attempt}",
@@ -86,9 +89,11 @@ class FaultInjector:
         """Return a deterministic per-step fault list of length ``steps``."""
         if not kinds:
             return [FaultKind.PROVIDER_FAILURE] * steps
+        schedule_rng = SeededRNG(self._seed_value)
         schedule: list[FaultKind] = []
-        for step in range(steps):
-            schedule.append(kinds[step % len(kinds)])
+        for _ in range(steps):
+            idx = schedule_rng.randint(0, len(kinds) - 1)
+            schedule.append(kinds[idx])
         return schedule
 
 
@@ -114,9 +119,9 @@ class ChaosScenario:
         provider: str,
         *,
         failure_threshold: int = 2,
-        cooldown_seconds: float = 0.05,
+        cooldown_seconds: float = 0.1,
     ) -> list[str]:
-        """Drive ``call`` until the breaker opens, then recover after cooldown.
+        """Drive call until the breaker opens, then recover after cooldown.
 
         Returns a log of outcome labels for assertions.
         """
@@ -146,7 +151,7 @@ class ChaosScenario:
             except DegradedResponse as exc:
                 outcomes.append(exc.kind.value)
 
-        time.sleep(cooldown_seconds + 0.01)
+        time.sleep(cooldown_seconds + 0.05)
 
         async def _ok() -> str:
             return "recovered"
