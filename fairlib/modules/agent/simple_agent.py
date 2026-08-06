@@ -28,6 +28,7 @@ import asyncio
 import dataclasses
 import difflib
 import logging
+import math
 from typing import List, NamedTuple, Optional, Tuple, Union
 
 from fairlib.core.base_agent import BaseAgent
@@ -102,9 +103,19 @@ logger = logging.getLogger(__name__)
 # output remains on the raised PlannerParseError for in-process handling.
 _RAW_OUTPUT_EVENT_MAX = 500
 _VERIFICATION_FEEDBACK_EVENT_MAX = 500
+_MAX_TOOL_RETRY_AFTER_SECONDS = 60.0
 _RETRYABLE_SIDE_EFFECTS = frozenset(
     {SideEffect.READ_ONLY, SideEffect.EXTERNAL_READ}
 )
+_BARRIER_SIDE_EFFECTS = frozenset({SideEffect.MUTATING, SideEffect.EXTERNAL})
+
+
+def _clamp_tool_retry_after(retry_after: Optional[float]) -> Optional[float]:
+    if retry_after is None:
+        return None
+    if not math.isfinite(retry_after) or retry_after <= 0:
+        return None
+    return min(retry_after, _MAX_TOOL_RETRY_AFTER_SECONDS)
 
 
 class _ToolCallScreeningOutcome(NamedTuple):
@@ -218,9 +229,9 @@ class SimpleAgent(BaseAgent):
                 batch dispatch. Retries trust the executor-reported
                 side_effect and the tool-declared retryable flag; they
                 bypass pre_tool lifecycle hooks (no second veto or
-                rewrite). Retries emit ToolCallRetryEvent and re-enter
-                aexecute_batch so ToolCallPreEvent/PostEvent pairs
-                remain observable.
+                rewrite). Retries are skipped when a MUTATING or EXTERNAL
+                call later in the same turn already ran. Retries emit
+                ToolCallRetryEvent and re-enter aexecute_batch so
             action_verifier: Optional post-action check run after each
                 successful tool dispatch, before the observation is
                 committed to memory. Accepts an AbstractActionVerifier
@@ -1273,6 +1284,11 @@ class SimpleAgent(BaseAgent):
                     or result.side_effect not in _RETRYABLE_SIDE_EFFECTS
                 ):
                     continue
+                if any(
+                    later.side_effect in _BARRIER_SIDE_EFFECTS
+                    for later in updated[pos + 1 :]
+                ):
+                    continue
                 pending.append((pos, action))
             if not pending:
                 break
@@ -1281,6 +1297,16 @@ class SimpleAgent(BaseAgent):
             retry_call_indices = [
                 dispatch_indices[pos] for pos, _ in pending
             ]
+            raw_retry_after = max(
+                (
+                    updated[pos].error.retry_after
+                    for pos, _ in pending
+                    if updated[pos].error is not None
+                    and updated[pos].error.retry_after is not None
+                ),
+                default=None,
+            )
+            clamped_retry_after = _clamp_tool_retry_after(raw_retry_after)
             for (pos, action), call_index in zip(pending, retry_call_indices):
                 self.events.emit(
                     ToolCallRetryEvent(
@@ -1290,27 +1316,27 @@ class SimpleAgent(BaseAgent):
                         call_index=call_index,
                         retry_attempt=retry_attempt,
                         max_tool_retries=self.max_tool_retries,
+                        retry_after=clamped_retry_after,
                     )
                 )
 
-            retry_after = max(
-                (
-                    updated[pos].error.retry_after
-                    for pos, _ in pending
-                    if updated[pos].error is not None
-                    and updated[pos].error.retry_after is not None
-                ),
-                default=None,
-            )
-            if retry_after is not None and retry_after > 0:
-                await asyncio.sleep(retry_after)
+            if clamped_retry_after is not None:
+                await asyncio.sleep(clamped_retry_after)
 
             try:
                 retry_results = await self.tool_executor.aexecute_batch(
                     retry_actions,
                     step=step,
                     call_indices=retry_call_indices,
-                    original_batch_size=original_batch_size,
+                    # Full turn size only when hooks vetoed calls or this retry
+                    # is a strict subset; otherwise let the executor report
+                    # len(retry_actions) so batch_size stays truthful.
+                    original_batch_size=(
+                        original_batch_size
+                        if veto_by_index
+                        or len(retry_actions) < original_batch_size
+                        else None
+                    ),
                 )
             except Exception as exc:
                 if isinstance(exc, FairlibError):

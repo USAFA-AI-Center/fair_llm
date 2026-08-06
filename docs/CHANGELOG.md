@@ -11,7 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `SimpleAgent(max_tool_retries=0)` — opt-in automatic re-dispatch budget for
   retryable `READ_ONLY` / `EXTERNAL_READ` tool failures within a single planner
-  turn; emits `ToolCallRetryEvent` (now exported and traced).
+  turn; emits `ToolCallRetryEvent` (now exported and traced). Constructor-only
+  for this release; centralized `tool_dispatch.max_tool_retries` config deferred.
 - README install warning for `fair-llm` (PyPI) vs unrelated `fairlib` package
   (docs-only; no runtime import guard).
 

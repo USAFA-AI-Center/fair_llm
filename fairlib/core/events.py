@@ -653,6 +653,8 @@ class ToolCallRetryEvent(FairlibEvent):
         call_index: The call's position within its turn's batch.
         retry_attempt: 1-based retry attempt number for this call.
         max_tool_retries: The agent's configured retry budget.
+        retry_after: Clamped back-off seconds before this retry dispatch,
+            when the failed call carried a server-suggested delay.
     """
 
     step: int
@@ -661,6 +663,7 @@ class ToolCallRetryEvent(FairlibEvent):
     call_index: int
     retry_attempt: int
     max_tool_retries: int
+    retry_after: Optional[float] = None
 
 
 @dataclass(frozen=True)
@@ -686,10 +689,12 @@ class ScheduledGroup:
 
 @dataclass(frozen=True)
 class ToolBatchScheduledEvent(FairlibEvent):
-    """Payload fired once when a batch of tool calls is scheduled.
+    """Payload fired when a batch of tool calls is scheduled.
 
-    Makes the parallel-versus-sequential decision observable directly rather
-    than inferred: a subscriber sees how the turn's calls were grouped before
+    Emitted once per dispatch, including automatic tool retries when
+    max_tool_retries is enabled (up to 1 + max_tool_retries schedules
+    per agent step). Makes the parallel-versus-sequential decision observable
+    directly rather than inferred: a subscriber sees how the turn's calls were
     any of them run. Per-call execution still rides the ToolCallPreEvent and
     ToolCallPostEvent pair, so a failed or degraded member is observed there.
 

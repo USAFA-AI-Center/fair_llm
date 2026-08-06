@@ -19,6 +19,7 @@ def test_tool_call_retry_event_is_traced():
             call_index=0,
             retry_attempt=1,
             max_tool_retries=1,
+            retry_after=1.5,
         )
     )
     trace = recorder.finish(input_text="go")

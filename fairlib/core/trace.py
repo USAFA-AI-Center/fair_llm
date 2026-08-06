@@ -47,8 +47,10 @@ _TRACE_EVENT_TYPES: tuple[type[FairlibEvent], ...] = (
     LoopGuardTrippedEvent,
     ResponseRepeatEvent,
     MemorySummarizedEvent,
-    # Stream start/end give the trace per-call stream accounting (counts,
-    # finish reason) without duplicating model output; the per-token
+    # ToolCallRetryEvent may fire multiple times per (step, call_index)
+    # when max_tool_retries is enabled; pair with retry_attempt to
+    # disambiguate. Stream start/end give the trace per-call stream accounting
+    # (counts, finish reason) without duplicating model output; the per-token
     # ModelStreamChunkEvent is deliberately NOT traced - a long session
     # would multiply the trace by thousands of records of sensitive text
     # the trace already carries once via the committed messages.
