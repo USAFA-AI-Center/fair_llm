@@ -102,7 +102,7 @@ The framework uses a centralized YAML configuration file for API keys and model 
 
 #### Local Ollama + SimpleReActPlanner
 
-`SimpleReActPlanner` uses a simplified key-value response format for smaller local models that struggle with strict JSON. The agent loop tolerates consecutive `PlannerParseError` failures up to `SimpleAgent(max_parse_attempts=...)` (default 2 total parse tries before abort). Retryable transient tool failures can be retried within a turn via `SimpleAgent(max_tool_retries=...)` (default 1; set `0` to disable).
+`SimpleReActPlanner` uses a simplified key-value response format for smaller local models that struggle with strict JSON. The agent loop tolerates consecutive `PlannerParseError` failures up to `SimpleAgent(max_parse_attempts=...)` (default 2 total parse tries before abort). Retryable transient tool failures can be retried within a turn via `SimpleAgent(max_tool_retries=...)` (default 0; set to a positive value to enable).
 
 | Model | Typical outcome with SimpleReActPlanner |
 |-------|----------------------------------------|
