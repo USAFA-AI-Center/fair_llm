@@ -663,6 +663,3 @@ def __dir__():
     that all lazily-loaded components are discoverable by developer tools.
     """
     return __all__
-
-
-importlib.import_module("fairlib._pypi_guard").warn_if_wrong_fairlib_distribution()

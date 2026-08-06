@@ -37,6 +37,110 @@ def _success(tool_name: str = "flaky", observation: str = "ok") -> ToolCallResul
     )
 
 
+def test_agent_default_max_tool_retries_disables_retry(mock_components, build_agent):
+    agent = build_agent(mock_components)
+    assert agent.max_tool_retries == 0
+
+    action = Action(tool_name="flaky", tool_input="x")
+    mock_components["planner"].aplan = AsyncMock(
+        side_effect=[
+            ToolCallBatch(thought=Thought(text="try"), actions=(action,)),
+            FinalAnswer(text="done"),
+        ]
+    )
+    mock_components["tool_executor"].aexecute_batch = AsyncMock(
+        return_value=[_retryable_failure()]
+    )
+
+    result = asyncio.run(agent.arun("go"))
+
+    assert result == "done"
+    assert mock_components["tool_executor"].aexecute_batch.await_count == 1
+
+
+def test_agent_retry_exhaustion_keeps_final_failure(mock_components, build_agent):
+    agent = build_agent(mock_components, max_tool_retries=1)
+    action = Action(tool_name="flaky", tool_input="x")
+
+    mock_components["planner"].aplan = AsyncMock(
+        side_effect=[
+            ToolCallBatch(thought=Thought(text="try"), actions=(action,)),
+            FinalAnswer(text="done"),
+        ]
+    )
+    mock_components["tool_executor"].aexecute_batch = AsyncMock(
+        side_effect=[[_retryable_failure()], [_retryable_failure()]]
+    )
+
+    result = asyncio.run(agent.arun("go"))
+
+    assert result == "done"
+    assert mock_components["tool_executor"].aexecute_batch.await_count == 2
+
+
+def test_agent_retries_external_read_side_effect(mock_components, build_agent):
+    agent = build_agent(mock_components, max_tool_retries=1)
+    action = Action(tool_name="fetch", tool_input="https://example.com")
+    error = ToolInvocationError(
+        "timed out",
+        tool_name="fetch",
+        kind=ToolInvocationError.Kind.TIMEOUT,
+    )
+    fail_result = ToolCallResult(
+        tool_name="fetch",
+        observation=error.render_observation(),
+        succeeded=False,
+        side_effect=SideEffect.EXTERNAL_READ,
+        error=error,
+    )
+
+    mock_components["planner"].aplan = AsyncMock(
+        side_effect=[
+            ToolCallBatch(thought=Thought(text="try"), actions=(action,)),
+            FinalAnswer(text="done"),
+        ]
+    )
+    mock_components["tool_executor"].aexecute_batch = AsyncMock(
+        side_effect=[[fail_result], [_success("fetch")]]
+    )
+
+    result = asyncio.run(agent.arun("go"))
+
+    assert result == "done"
+    assert mock_components["tool_executor"].aexecute_batch.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_agent_honors_retry_after_before_redispatch(
+    real_memory_components, build_agent, monkeypatch
+):
+    sleeps: list[float] = []
+
+    async def fake_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+
+    monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+
+    agent = build_agent(real_memory_components, max_tool_retries=1)
+    action = Action(tool_name="flaky", tool_input="x")
+    failure = _retryable_failure()
+    failure.error.retry_after = 0.25
+
+    real_memory_components["planner"].aplan = AsyncMock(
+        side_effect=[
+            ToolCallBatch(thought=Thought(text="try"), actions=(action,)),
+            FinalAnswer(text="done"),
+        ]
+    )
+    real_memory_components["tool_executor"].aexecute_batch = AsyncMock(
+        side_effect=[[failure], [_success()]]
+    )
+
+    await agent.arun("go")
+
+    assert sleeps == [0.25]
+
+
 def test_agent_retries_retryable_tool_failure_once(mock_components, build_agent):
     agent = build_agent(mock_components, max_tool_retries=1)
     action = Action(tool_name="flaky", tool_input="x")

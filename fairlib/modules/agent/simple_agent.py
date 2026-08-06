@@ -24,6 +24,7 @@ needs to change." Rejected responses are never committed to memory;
 validator feedback is ephemeral retry context, not session state.
 """
 
+import asyncio
 import dataclasses
 import difflib
 import logging
@@ -152,7 +153,7 @@ class SimpleAgent(BaseAgent):
         consecutive_error_threshold: int = 3,
         max_actions_per_turn: Optional[int] = None,
         max_parse_attempts: int = 2,
-        max_tool_retries: int = 1,
+        max_tool_retries: int = 0,
         action_verifier: Optional[Union[AbstractActionVerifier, ActionVerifier]] = None,
         lifecycle_hooks: Optional[AbstractLifecycleHooks] = None,
         stream: Optional[bool] = None,
@@ -210,11 +211,16 @@ class SimpleAgent(BaseAgent):
                 the second consecutive failure.
             max_tool_retries: Opt-in automatic re-dispatch budget for
                 retryable tool failures within a single planner turn.
-                Default 1 retries each failed call whose
-                ToolInvocationError.retryable is True once after the
-                initial batch dispatch. Set to 0 to disable. Retries emit
-                ToolCallRetryEvent and re-enter aexecute_batch so
-                ToolCallPreEvent/PostEvent pairs remain observable.
+                Default 0 disables retries. When > 0, each failed call
+                whose ToolInvocationError.retryable is True and whose
+                side_effect is READ_ONLY or EXTERNAL_READ may be
+                re-dispatched up to this many times after the initial
+                batch dispatch. Retries trust the executor-reported
+                side_effect and the tool-declared retryable flag; they
+                bypass pre_tool lifecycle hooks (no second veto or
+                rewrite). Retries emit ToolCallRetryEvent and re-enter
+                aexecute_batch so ToolCallPreEvent/PostEvent pairs
+                remain observable.
             action_verifier: Optional post-action check run after each
                 successful tool dispatch, before the observation is
                 committed to memory. Accepts an AbstractActionVerifier
@@ -1287,14 +1293,32 @@ class SimpleAgent(BaseAgent):
                     )
                 )
 
-            retry_results = await self.tool_executor.aexecute_batch(
-                retry_actions,
-                step=step,
-                call_indices=retry_call_indices,
-                original_batch_size=(
-                    original_batch_size if veto_by_index else None
+            retry_after = max(
+                (
+                    updated[pos].error.retry_after
+                    for pos, _ in pending
+                    if updated[pos].error is not None
+                    and updated[pos].error.retry_after is not None
                 ),
+                default=None,
             )
+            if retry_after is not None and retry_after > 0:
+                await asyncio.sleep(retry_after)
+
+            try:
+                retry_results = await self.tool_executor.aexecute_batch(
+                    retry_actions,
+                    step=step,
+                    call_indices=retry_call_indices,
+                    original_batch_size=original_batch_size,
+                )
+            except Exception as exc:
+                if isinstance(exc, FairlibError):
+                    raise
+                raise ConfigurationError(
+                    "Tool executor raised an untyped error during batch "
+                    f"dispatch: {exc}"
+                ) from exc
             if len(retry_results) != len(retry_actions):
                 raise ConfigurationError(
                     f"Tool executor returned {len(retry_results)} results for "

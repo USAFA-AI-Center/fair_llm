@@ -581,8 +581,10 @@ class ToolCallPreEvent(FairlibEvent):
         call_index: The call's position within its turn's batch, in
             original call order. Emitters must stamp it explicitly;
             together (step, call_index) addresses a call uniquely within
-            a run, which (step, tool_name) cannot when a turn calls the
-            same tool twice.
+            a run when max_tool_retries is 0. When max_tool_retries > 0,
+            the same (step, call_index) may appear on multiple dispatch
+            attempts; pair with ToolCallRetryEvent.retry_attempt to
+            disambiguate retries from the initial call.
     """
 
     step: Optional[int]
@@ -624,7 +626,9 @@ class ToolCallPostEvent(FairlibEvent):
             Observation: ... message for the next planner step (or the
             dispatch failure text on the batch-abort path above).
         call_index: The call's position within its turn's batch, matching
-            the paired ToolCallPreEvent.call_index.
+            the paired ToolCallPreEvent.call_index. When max_tool_retries > 0,
+            the same (step, call_index) may appear on multiple attempts;
+            pair with ToolCallRetryEvent.retry_attempt to disambiguate.
         error: The typed ToolInvocationError when succeeded=False,
             None on success and on the batch-abort path above.
     """
@@ -640,7 +644,16 @@ class ToolCallPostEvent(FairlibEvent):
 
 @dataclass(frozen=True)
 class ToolCallRetryEvent(FairlibEvent):
-    """Emitted when the agent re-dispatches a retryable tool failure."""
+    """Emitted when the agent re-dispatches a retryable tool failure.
+
+    Attributes:
+        step: The agent loop step for the retried call.
+        tool_name: The tool's registered name.
+        tool_input: The input being re-dispatched (defensive copy).
+        call_index: The call's position within its turn's batch.
+        retry_attempt: 1-based retry attempt number for this call.
+        max_tool_retries: The agent's configured retry budget.
+    """
 
     step: int
     tool_name: str

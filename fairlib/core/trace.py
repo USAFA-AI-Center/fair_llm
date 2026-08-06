@@ -21,6 +21,7 @@ from fairlib.core.events import (
     ToolBatchScheduledEvent,
     ToolCallPostEvent,
     ToolCallPreEvent,
+    ToolCallRetryEvent,
 )
 from fairlib.core.interfaces.event_bus import AbstractEventBus, SubscriptionHandle
 from fairlib.core.interfaces.trace import (
@@ -41,6 +42,7 @@ _TRACE_EVENT_TYPES: tuple[type[FairlibEvent], ...] = (
     PlannerParseErrorEvent,
     ToolCallPreEvent,
     ToolCallPostEvent,
+    ToolCallRetryEvent,
     ToolBatchScheduledEvent,
     LoopGuardTrippedEvent,
     ResponseRepeatEvent,
