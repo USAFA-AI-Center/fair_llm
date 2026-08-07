@@ -695,8 +695,8 @@ class ToolBatchScheduledEvent(FairlibEvent):
     max_tool_retries is enabled (up to 1 + max_tool_retries schedules
     per agent step). Makes the parallel-versus-sequential decision observable
     directly rather than inferred: a subscriber sees how the turn's calls were
-    any of them run. Per-call execution still rides the ToolCallPreEvent and
-    ToolCallPostEvent pair, so a failed or degraded member is observed there.
+    grouped before any of them run. Per-call execution still rides the
+    ToolCallPreEvent and ToolCallPostEvent pair, so a failed or degraded
 
     Emitted only by a bus-bearing executor: the payload is the executor's
     own scheduling decision. An agent binds its bus into the executor at

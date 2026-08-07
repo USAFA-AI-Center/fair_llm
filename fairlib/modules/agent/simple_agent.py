@@ -232,6 +232,7 @@ class SimpleAgent(BaseAgent):
                 rewrite). Retries are skipped when a MUTATING or EXTERNAL
                 call later in the same turn already ran. Retries emit
                 ToolCallRetryEvent and re-enter aexecute_batch so
+                ToolCallPreEvent/PostEvent pairs remain observable.
             action_verifier: Optional post-action check run after each
                 successful tool dispatch, before the observation is
                 committed to memory. Accepts an AbstractActionVerifier
@@ -1285,6 +1286,9 @@ class SimpleAgent(BaseAgent):
                 ):
                     continue
                 if any(
+                    # side_effect only: a failed barrier may still have
+                    # partially mutated state, so retrying an earlier read
+                    # would reorder relative to that barrier.
                     later.side_effect in _BARRIER_SIDE_EFFECTS
                     for later in updated[pos + 1 :]
                 ):
@@ -1308,6 +1312,11 @@ class SimpleAgent(BaseAgent):
             )
             clamped_retry_after = _clamp_tool_retry_after(raw_retry_after)
             for (pos, action), call_index in zip(pending, retry_call_indices):
+                per_call_retry_after = _clamp_tool_retry_after(
+                    updated[pos].error.retry_after
+                    if updated[pos].error is not None
+                    else None
+                )
                 self.events.emit(
                     ToolCallRetryEvent(
                         step=step,
@@ -1316,7 +1325,7 @@ class SimpleAgent(BaseAgent):
                         call_index=call_index,
                         retry_attempt=retry_attempt,
                         max_tool_retries=self.max_tool_retries,
-                        retry_after=clamped_retry_after,
+                        retry_after=per_call_retry_after,
                     )
                 )
 
@@ -1328,15 +1337,7 @@ class SimpleAgent(BaseAgent):
                     retry_actions,
                     step=step,
                     call_indices=retry_call_indices,
-                    # Full turn size only when hooks vetoed calls or this retry
-                    # is a strict subset; otherwise let the executor report
-                    # len(retry_actions) so batch_size stays truthful.
-                    original_batch_size=(
-                        original_batch_size
-                        if veto_by_index
-                        or len(retry_actions) < original_batch_size
-                        else None
-                    ),
+                    original_batch_size=original_batch_size,
                 )
             except Exception as exc:
                 if isinstance(exc, FairlibError):

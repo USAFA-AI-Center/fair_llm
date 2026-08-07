@@ -7,11 +7,55 @@ import pytest
 from unittest.mock import AsyncMock
 
 from fairlib.core.errors import ToolInvocationError
-from fairlib.core.events import ToolCallRetryEvent
+from fairlib.core.event_bus import AgentEventBus
+from fairlib.core.events import ToolBatchScheduledEvent, ToolCallRetryEvent
 from fairlib.core.interfaces.executor import ToolCallResult
-from fairlib.core.interfaces.tools import SideEffect
+from fairlib.core.interfaces.tools import (
+    AbstractTool,
+    SideEffect,
+    StringInput,
+    TextResult,
+    ToolOutput,
+)
 from fairlib.core.message import Action, FinalAnswer, Thought, ToolCallBatch
+from fairlib.modules.action.executor import ToolExecutor
+from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.agent.simple_agent import _MAX_TOOL_RETRY_AFTER_SECONDS
+
+
+def _make_flaky_tool(tool_name: str, attempts: dict[str, int]) -> AbstractTool:
+    class _FlakyTool(AbstractTool):
+        name = tool_name
+        description = f"flaky read tool {tool_name}"
+        input_schema = StringInput
+        output_schema = TextResult
+        side_effect = SideEffect.READ_ONLY
+
+        async def acall(self, tool_input: StringInput) -> ToolOutput:
+            attempts[tool_name] = attempts.get(tool_name, 0) + 1
+            if attempts[tool_name] == 1:
+                raise ToolInvocationError(
+                    "timed out",
+                    tool_name=tool_name,
+                    kind=ToolInvocationError.Kind.TIMEOUT,
+                )
+            return TextResult(result=f"ok-{tool_name}")
+
+    return _FlakyTool()
+
+
+def _make_ok_tool(tool_name: str) -> AbstractTool:
+    class _OkTool(AbstractTool):
+        name = tool_name
+        description = f"ok read tool {tool_name}"
+        input_schema = StringInput
+        output_schema = TextResult
+        side_effect = SideEffect.READ_ONLY
+
+        async def acall(self, tool_input: StringInput) -> ToolOutput:
+            return TextResult(result=f"ok-{tool_name}")
+
+    return _OkTool()
 
 
 def _retryable_failure(tool_name: str = "flaky") -> ToolCallResult:
@@ -220,32 +264,107 @@ async def test_agent_ignores_non_finite_retry_after(
 
 
 @pytest.mark.asyncio
-async def test_retry_dispatch_omits_original_batch_size_for_full_turn_retry(
-    mock_components, build_agent
+async def test_retry_event_stamps_per_call_retry_after(
+    real_memory_components, build_agent
 ):
-    agent = build_agent(mock_components, max_tool_retries=1)
+    retry_events: List[ToolCallRetryEvent] = []
+    agent = build_agent(real_memory_components, max_tool_retries=1)
+    agent.events.subscribe(ToolCallRetryEvent, retry_events.append)
+
+    quiet = Action(tool_name="quiet", tool_input="a")
+    loud = Action(tool_name="loud", tool_input="b")
+    quiet_error = ToolInvocationError(
+        "timed out",
+        tool_name="quiet",
+        kind=ToolInvocationError.Kind.TIMEOUT,
+    )
+    loud_error = ToolInvocationError(
+        "timed out",
+        tool_name="loud",
+        kind=ToolInvocationError.Kind.TIMEOUT,
+        retry_after=45.0,
+    )
+    quiet_fail = ToolCallResult(
+        tool_name="quiet",
+        observation=quiet_error.render_observation(),
+        succeeded=False,
+        side_effect=SideEffect.READ_ONLY,
+        error=quiet_error,
+    )
+    loud_fail = ToolCallResult(
+        tool_name="loud",
+        observation=loud_error.render_observation(),
+        succeeded=False,
+        side_effect=SideEffect.READ_ONLY,
+        error=loud_error,
+    )
+
+    real_memory_components["planner"].aplan = AsyncMock(
+        side_effect=[
+            ToolCallBatch(thought=Thought(text="try"), actions=(quiet, loud)),
+            FinalAnswer(text="done"),
+        ]
+    )
+    real_memory_components["tool_executor"].aexecute_batch = AsyncMock(
+        side_effect=[
+            [quiet_fail, loud_fail],
+            [_success("quiet"), _success("loud")],
+        ]
+    )
+
+    await agent.arun("go")
+
+    assert len(retry_events) == 2
+    by_tool = {event.tool_name: event for event in retry_events}
+    assert by_tool["quiet"].retry_after is None
+    assert by_tool["loud"].retry_after == 45.0
+
+
+@pytest.mark.asyncio
+async def test_retry_scheduled_event_reports_turn_batch_size_single_action(
+    real_memory_components, build_agent
+):
+    attempts: dict[str, int] = {}
+    bus = AgentEventBus()
+    scheduled: List[ToolBatchScheduledEvent] = []
+    bus.subscribe(ToolBatchScheduledEvent, scheduled.append)
+
+    registry = ToolRegistry()
+    registry.register_tool(_make_flaky_tool("flaky", attempts))
+    executor = ToolExecutor(registry)
+    real_memory_components["tool_executor"] = executor
+
+    agent = build_agent(real_memory_components, max_tool_retries=1, events=bus)
     action = Action(tool_name="flaky", tool_input="x")
-    mock_components["planner"].aplan = AsyncMock(
+    real_memory_components["planner"].aplan = AsyncMock(
         side_effect=[
             ToolCallBatch(thought=Thought(text="try"), actions=(action,)),
             FinalAnswer(text="done"),
         ]
     )
-    mock_components["tool_executor"].aexecute_batch = AsyncMock(
-        side_effect=[[_retryable_failure()], [_success()]]
-    )
 
     await agent.arun("go")
 
-    retry_call = mock_components["tool_executor"].aexecute_batch.await_args_list[1]
-    assert retry_call.kwargs.get("original_batch_size") is None
+    assert len(scheduled) == 2
+    assert [event.batch_size for event in scheduled] == [1, 1]
 
 
 @pytest.mark.asyncio
-async def test_retry_dispatch_preserves_original_batch_size_for_partial_retry(
+async def test_retry_scheduled_event_reports_turn_batch_size_partial_retry(
     real_memory_components, build_agent
 ):
-    agent = build_agent(real_memory_components, max_tool_retries=1)
+    attempts: dict[str, int] = {}
+    bus = AgentEventBus()
+    scheduled: List[ToolBatchScheduledEvent] = []
+    bus.subscribe(ToolBatchScheduledEvent, scheduled.append)
+
+    registry = ToolRegistry()
+    registry.register_tool(_make_ok_tool("lookup"))
+    registry.register_tool(_make_flaky_tool("flaky", attempts))
+    executor = ToolExecutor(registry)
+    real_memory_components["tool_executor"] = executor
+
+    agent = build_agent(real_memory_components, max_tool_retries=1, events=bus)
     ok_action = Action(tool_name="lookup", tool_input="a")
     flaky_action = Action(tool_name="flaky", tool_input="b")
     real_memory_components["planner"].aplan = AsyncMock(
@@ -257,17 +376,38 @@ async def test_retry_dispatch_preserves_original_batch_size_for_partial_retry(
             FinalAnswer(text="done"),
         ]
     )
-    real_memory_components["tool_executor"].aexecute_batch = AsyncMock(
-        side_effect=[
-            [_success("lookup"), _retryable_failure("flaky")],
-            [_success("flaky")],
-        ]
-    )
 
     await agent.arun("go")
 
-    retry_call = real_memory_components["tool_executor"].aexecute_batch.await_args_list[1]
-    assert retry_call.kwargs["original_batch_size"] == 2
+    assert len(scheduled) == 2
+    assert scheduled[0].batch_size == 2
+    assert scheduled[1].batch_size == 2
+
+
+def test_agent_exhausts_max_tool_retries_over_multiple_rounds(
+    mock_components, build_agent
+):
+    agent = build_agent(mock_components, max_tool_retries=2)
+    action = Action(tool_name="flaky", tool_input="x")
+
+    mock_components["planner"].aplan = AsyncMock(
+        side_effect=[
+            ToolCallBatch(thought=Thought(text="try"), actions=(action,)),
+            FinalAnswer(text="done"),
+        ]
+    )
+    mock_components["tool_executor"].aexecute_batch = AsyncMock(
+        side_effect=[
+            [_retryable_failure()],
+            [_retryable_failure()],
+            [_retryable_failure()],
+        ]
+    )
+
+    result = asyncio.run(agent.arun("go"))
+
+    assert result == "done"
+    assert mock_components["tool_executor"].aexecute_batch.await_count == 3
 
 
 def test_agent_retries_retryable_tool_failure_once(mock_components, build_agent):
