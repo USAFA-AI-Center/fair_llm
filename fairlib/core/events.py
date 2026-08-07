@@ -653,8 +653,11 @@ class ToolCallRetryEvent(FairlibEvent):
         call_index: The call's position within its turn's batch.
         retry_attempt: 1-based retry attempt number for this call.
         max_tool_retries: The agent's configured retry budget.
-        retry_after: Clamped back-off seconds before this retry dispatch,
-            when the failed call carried a server-suggested delay.
+        retry_after: Clamped back-off seconds attributed to this call's
+            server-suggested delay, when present. The pre-dispatch sleep for
+            a retry round uses the maximum across that round's pending calls,
+            so a call stamped None may still be delayed by a sibling's
+            back-off.
     """
 
     step: int
@@ -697,6 +700,7 @@ class ToolBatchScheduledEvent(FairlibEvent):
     directly rather than inferred: a subscriber sees how the turn's calls were
     grouped before any of them run. Per-call execution still rides the
     ToolCallPreEvent and ToolCallPostEvent pair, so a failed or degraded
+    member is observed there.
 
     Emitted only by a bus-bearing executor: the payload is the executor's
     own scheduling decision. An agent binds its bus into the executor at
@@ -706,7 +710,9 @@ class ToolBatchScheduledEvent(FairlibEvent):
     silent and never fires it.
 
     Attributes:
-        batch_size: The number of tool calls in the batch.
+        batch_size: The number of tool calls in the batch. On a partial-retry
+            dispatch this reports the turn's true size while groups may sum
+            to fewer calls.
         max_parallel_tools: The concurrency ceiling applied to parallel groups.
         groups: The scheduling groups, in execution (original call) order.
         step: The agent loop step that dispatched the batch, or None for

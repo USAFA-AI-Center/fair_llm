@@ -264,6 +264,65 @@ async def test_agent_ignores_non_finite_retry_after(
 
 
 @pytest.mark.asyncio
+async def test_agent_clamps_retry_after_before_round_max(
+    real_memory_components, build_agent, monkeypatch
+):
+    sleeps: list[float] = []
+
+    async def fake_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+
+    monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+
+    agent = build_agent(real_memory_components, max_tool_retries=1)
+    bad = Action(tool_name="bad", tool_input="a")
+    good = Action(tool_name="good", tool_input="b")
+    bad_error = ToolInvocationError(
+        "rate limited",
+        tool_name="bad",
+        kind=ToolInvocationError.Kind.RATE_LIMIT,
+        retry_after=float("inf"),
+    )
+    good_error = ToolInvocationError(
+        "rate limited",
+        tool_name="good",
+        kind=ToolInvocationError.Kind.RATE_LIMIT,
+        retry_after=0.25,
+    )
+    bad_fail = ToolCallResult(
+        tool_name="bad",
+        observation=bad_error.render_observation(),
+        succeeded=False,
+        side_effect=SideEffect.READ_ONLY,
+        error=bad_error,
+    )
+    good_fail = ToolCallResult(
+        tool_name="good",
+        observation=good_error.render_observation(),
+        succeeded=False,
+        side_effect=SideEffect.READ_ONLY,
+        error=good_error,
+    )
+
+    real_memory_components["planner"].aplan = AsyncMock(
+        side_effect=[
+            ToolCallBatch(thought=Thought(text="try"), actions=(bad, good)),
+            FinalAnswer(text="done"),
+        ]
+    )
+    real_memory_components["tool_executor"].aexecute_batch = AsyncMock(
+        side_effect=[
+            [bad_fail, good_fail],
+            [_success(tool_name="bad"), _success(tool_name="good")],
+        ]
+    )
+
+    await agent.arun("go")
+
+    assert sleeps == [0.25]
+
+
+@pytest.mark.asyncio
 async def test_retry_event_stamps_per_call_retry_after(
     real_memory_components, build_agent
 ):

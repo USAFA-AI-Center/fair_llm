@@ -913,7 +913,6 @@ class SimpleAgent(BaseAgent):
                     dispatch_indices=dispatch_indices,
                     results=results,
                     step=step,
-                    veto_by_index=veto_by_index,
                     original_batch_size=len(actions),
                 )
             # Normalize each call into a _ToolCallScreeningOutcome in original turn
@@ -1268,7 +1267,6 @@ class SimpleAgent(BaseAgent):
         dispatch_indices: List[int],
         results: List[ToolCallResult],
         step: int,
-        veto_by_index: dict[int, str],
         original_batch_size: int,
     ) -> List[ToolCallResult]:
         """Re-dispatch retryable tool failures up to max_tool_retries."""
@@ -1301,22 +1299,21 @@ class SimpleAgent(BaseAgent):
             retry_call_indices = [
                 dispatch_indices[pos] for pos, _ in pending
             ]
-            raw_retry_after = max(
-                (
-                    updated[pos].error.retry_after
-                    for pos, _ in pending
-                    if updated[pos].error is not None
-                    and updated[pos].error.retry_after is not None
-                ),
-                default=None,
-            )
-            clamped_retry_after = _clamp_tool_retry_after(raw_retry_after)
-            for (pos, action), call_index in zip(pending, retry_call_indices):
-                per_call_retry_after = _clamp_tool_retry_after(
+            per_call_retry_afters = [
+                _clamp_tool_retry_after(
                     updated[pos].error.retry_after
                     if updated[pos].error is not None
                     else None
                 )
+                for pos, _ in pending
+            ]
+            clamped_retry_after = max(
+                (value for value in per_call_retry_afters if value is not None),
+                default=None,
+            )
+            for (pos, action), call_index, per_call_retry_after in zip(
+                pending, retry_call_indices, per_call_retry_afters
+            ):
                 self.events.emit(
                     ToolCallRetryEvent(
                         step=step,
