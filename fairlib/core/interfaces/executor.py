@@ -169,6 +169,8 @@ class AbstractToolExecutor(ABC):
         filtered the batch before dispatch (a lifecycle-hook veto), so
         surviving calls keep their original positions. original_batch_size
         likewise overrides the ToolBatchScheduledEvent batch_size to the
-        turn's true size when some calls were vetoed before dispatch.
+        turn's true size when some calls were vetoed before dispatch or when
+        a partial-retry dispatch reports fewer calls than the turn started
+        with.
         """
         ...

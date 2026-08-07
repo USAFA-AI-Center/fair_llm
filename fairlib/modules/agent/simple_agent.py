@@ -24,9 +24,11 @@ needs to change." Rejected responses are never committed to memory;
 validator feedback is ephemeral retry context, not session state.
 """
 
+import asyncio
 import dataclasses
 import difflib
 import logging
+import math
 from typing import List, NamedTuple, Optional, Tuple, Union
 
 from fairlib.core.base_agent import BaseAgent
@@ -55,6 +57,7 @@ from fairlib.core.events import (
     PlannerParseErrorEvent,
     ResponseRepeatEvent,
     StreamSource,
+    ToolCallRetryEvent,
     UnverifiedCompletionEvent,
     Validator,
     Verdict,
@@ -85,6 +88,7 @@ from fairlib.core.interfaces.executor import (
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.interfaces.planner import AbstractPlanner
+from fairlib.core.interfaces.tools import SideEffect
 from fairlib.core.message import Action, FinalAnswer, Message, Thought, ToolCallBatch
 from fairlib.core.streaming import consume_model_stream
 from fairlib.core.capabilities import AgentCapability
@@ -99,6 +103,19 @@ logger = logging.getLogger(__name__)
 # output remains on the raised PlannerParseError for in-process handling.
 _RAW_OUTPUT_EVENT_MAX = 500
 _VERIFICATION_FEEDBACK_EVENT_MAX = 500
+_MAX_TOOL_RETRY_AFTER_SECONDS = 60.0
+_RETRYABLE_SIDE_EFFECTS = frozenset(
+    {SideEffect.READ_ONLY, SideEffect.EXTERNAL_READ}
+)
+_BARRIER_SIDE_EFFECTS = frozenset({SideEffect.MUTATING, SideEffect.EXTERNAL})
+
+
+def _clamp_tool_retry_after(retry_after: Optional[float]) -> Optional[float]:
+    if retry_after is None:
+        return None
+    if not math.isfinite(retry_after) or retry_after <= 0:
+        return None
+    return min(retry_after, _MAX_TOOL_RETRY_AFTER_SECONDS)
 
 
 class _ToolCallScreeningOutcome(NamedTuple):
@@ -147,6 +164,7 @@ class SimpleAgent(BaseAgent):
         consecutive_error_threshold: int = 3,
         max_actions_per_turn: Optional[int] = None,
         max_parse_attempts: int = 2,
+        max_tool_retries: int = 0,
         action_verifier: Optional[Union[AbstractActionVerifier, ActionVerifier]] = None,
         lifecycle_hooks: Optional[AbstractLifecycleHooks] = None,
         stream: Optional[bool] = None,
@@ -202,6 +220,19 @@ class SimpleAgent(BaseAgent):
                 propagating PlannerParseError (includes the first try).
                 Default 2 means one failure is tolerated, then propagate on
                 the second consecutive failure.
+            max_tool_retries: Opt-in automatic re-dispatch budget for
+                retryable tool failures within a single planner turn.
+                Default 0 disables retries. When > 0, each failed call
+                whose ToolInvocationError.retryable is True and whose
+                side_effect is READ_ONLY or EXTERNAL_READ may be
+                re-dispatched up to this many times after the initial
+                batch dispatch. Retries trust the executor-reported
+                side_effect and the tool-declared retryable flag; they
+                bypass pre_tool lifecycle hooks (no second veto or
+                rewrite). Retries are skipped when a MUTATING or EXTERNAL
+                call later in the same turn already ran. Retries emit
+                ToolCallRetryEvent and re-enter aexecute_batch so
+                ToolCallPreEvent/PostEvent pairs remain observable.
             action_verifier: Optional post-action check run after each
                 successful tool dispatch, before the observation is
                 committed to memory. Accepts an AbstractActionVerifier
@@ -321,6 +352,7 @@ class SimpleAgent(BaseAgent):
         )
         self._max_actions_per_turn = max(1, int(max_actions_per_turn))
         self._max_parse_attempts = max(1, int(max_parse_attempts))
+        self.max_tool_retries = max(0, int(max_tool_retries))
         self._stream = bool(
             resolve_setting(stream, "streaming", "enabled", required=True)
         )
@@ -875,6 +907,14 @@ class SimpleAgent(BaseAgent):
                     "Tool executor raised an untyped error during batch "
                     f"dispatch: {dispatch_failure}"
                 ) from dispatch_failure
+            if self.max_tool_retries > 0 and dispatch_actions:
+                results = await self._retry_retryable_tool_failures(
+                    dispatch_actions=dispatch_actions,
+                    dispatch_indices=dispatch_indices,
+                    results=results,
+                    step=step,
+                    original_batch_size=len(actions),
+                )
             # Normalize each call into a _ToolCallScreeningOutcome in original turn
             # order: a hook-vetoed call becomes a synthetic failed outcome
             # (dispatched False), a missing observation becomes a
@@ -1219,6 +1259,99 @@ class SimpleAgent(BaseAgent):
                 )
             return result.override_request, None
         return current_request, None
+
+    async def _retry_retryable_tool_failures(
+        self,
+        *,
+        dispatch_actions: List[Action],
+        dispatch_indices: List[int],
+        results: List[ToolCallResult],
+        step: int,
+        original_batch_size: int,
+    ) -> List[ToolCallResult]:
+        """Re-dispatch retryable tool failures up to max_tool_retries."""
+        updated = list(results)
+        for retry_attempt in range(1, self.max_tool_retries + 1):
+            pending: List[Tuple[int, Action]] = []
+            for pos, (action, result) in enumerate(
+                zip(dispatch_actions, updated)
+            ):
+                if (
+                    result.succeeded
+                    or result.error is None
+                    or not result.error.retryable
+                    or result.side_effect not in _RETRYABLE_SIDE_EFFECTS
+                ):
+                    continue
+                if any(
+                    # side_effect only: a failed barrier may still have
+                    # partially mutated state, so retrying an earlier read
+                    # would reorder relative to that barrier.
+                    later.side_effect in _BARRIER_SIDE_EFFECTS
+                    for later in updated[pos + 1 :]
+                ):
+                    continue
+                pending.append((pos, action))
+            if not pending:
+                break
+
+            retry_actions = [action for _, action in pending]
+            retry_call_indices = [
+                dispatch_indices[pos] for pos, _ in pending
+            ]
+            per_call_retry_afters = [
+                _clamp_tool_retry_after(
+                    updated[pos].error.retry_after
+                    if updated[pos].error is not None
+                    else None
+                )
+                for pos, _ in pending
+            ]
+            clamped_retry_after = max(
+                (value for value in per_call_retry_afters if value is not None),
+                default=None,
+            )
+            for (pos, action), call_index, per_call_retry_after in zip(
+                pending, retry_call_indices, per_call_retry_afters
+            ):
+                self.events.emit(
+                    ToolCallRetryEvent(
+                        step=step,
+                        tool_name=action.tool_name,
+                        tool_input=defensive_copy(action.tool_input),
+                        call_index=call_index,
+                        retry_attempt=retry_attempt,
+                        max_tool_retries=self.max_tool_retries,
+                        retry_after=per_call_retry_after,
+                    )
+                )
+
+            if clamped_retry_after is not None:
+                await asyncio.sleep(clamped_retry_after)
+
+            try:
+                retry_results = await self.tool_executor.aexecute_batch(
+                    retry_actions,
+                    step=step,
+                    call_indices=retry_call_indices,
+                    original_batch_size=original_batch_size,
+                )
+            except Exception as exc:
+                if isinstance(exc, FairlibError):
+                    raise
+                raise ConfigurationError(
+                    "Tool executor raised an untyped error during batch "
+                    f"dispatch: {exc}"
+                ) from exc
+            if len(retry_results) != len(retry_actions):
+                raise ConfigurationError(
+                    f"Tool executor returned {len(retry_results)} results for "
+                    f"{len(retry_actions)} retry actions; aexecute_batch must "
+                    "return exactly one result per action, in order."
+                )
+            for (pos, _), new_result in zip(pending, retry_results):
+                updated[pos] = new_result
+        return updated
 
     async def _run_pre_tool_hook(
         self,
