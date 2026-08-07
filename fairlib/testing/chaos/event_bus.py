@@ -2,12 +2,23 @@
 
 from __future__ import annotations
 
-from fairlib.core.event_bus import AgentEventBus
+import logging
+from typing import Callable, TypeVar
+
+from fairlib.core.event_bus import AgentEventBus, SubscriptionHandle
 from fairlib.core.events import FairlibEvent
+from fairlib.core.interfaces.event_bus import AbstractEventBus
+
+E = TypeVar("E", bound=FairlibEvent)
+
+_logger = logging.getLogger(__name__)
 
 
-class ChaosEventBus:
-    """AgentEventBus wrapper that can drop the next emit on schedule."""
+class ChaosEventBus(AbstractEventBus):
+    """Test-support bus wrapper that can drop the next emit on schedule.
+
+    Drops defeat audit logging guarantees - use only in chaos/resilience tests.
+    """
 
     def __init__(self, inner: AgentEventBus | None = None) -> None:
         self._inner = inner or AgentEventBus()
@@ -18,10 +29,12 @@ class ChaosEventBus:
     def inner(self) -> AgentEventBus:
         return self._inner
 
-    def subscribe(self, event_type, callback):
+    def subscribe(
+        self, event_type: type[E], callback: Callable[[E], None]
+    ) -> SubscriptionHandle:
         return self._inner.subscribe(event_type, callback)
 
-    def unsubscribe(self, handle) -> None:
+    def unsubscribe(self, handle: SubscriptionHandle) -> None:
         self._inner.unsubscribe(handle)
 
     def arm_drop_next_emit(self) -> None:
@@ -32,5 +45,10 @@ class ChaosEventBus:
         if self._drop_next:
             self._drop_next = False
             self.dropped_events.append(event)
+            _logger.warning(
+                "ChaosEventBus dropped %s (test-support only; audit subscribers "
+                "will not see this event).",
+                type(event).__name__,
+            )
             return
         self._inner.emit(event)

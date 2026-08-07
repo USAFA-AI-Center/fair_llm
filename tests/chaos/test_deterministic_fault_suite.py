@@ -11,12 +11,20 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from fairlib import Verdict
-from fairlib.core.base_agent import BaseAgent
 from fairlib.core.errors import ConfigurationError, DegradedResponse
 from fairlib.core.event_bus import AgentEventBus
-from fairlib.core.events import ToolCallPostEvent
-from fairlib.core.message import FinalAnswer, Message
+from fairlib.core.events import ToolCallPostEvent, ToolCallPreEvent
+from fairlib.core.interfaces.tools import (
+    AbstractTool,
+    SideEffect,
+    StringInput,
+    TextResult,
+    ToolOutput,
+)
+from fairlib.core.message import Action, FinalAnswer, Message, Thought, ToolCallBatch
 from fairlib.core.session import JsonSessionStore
+from fairlib.modules.action.executor import ToolExecutor
+from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.mal.circuit_breaker import CircuitBreakerRegistry
 from fairlib.modules.mal.resilience import Resilience
 from fairlib.modules.memory.base import WorkingMemory
@@ -29,13 +37,47 @@ from fairlib.testing.chaos import (
     FaultKind,
     get_scenario,
 )
+from fairlib.testing.chaos.harness import _DEGRADED_PROVIDER_OUTCOMES, _DEFAULT_TIMEOUT_SECONDS
 
 pytest_plugins = ["tests.modules.agent.conftest"]
 
 
-class _CheckpointAgent(BaseAgent):
-    async def arun(self, user_input):
-        return str(user_input)
+def _format_turn_for_memory(step):
+    if isinstance(step, FinalAnswer):
+        return Message(role="assistant", content=step.text)
+    return Message(role="assistant", content=step.thought.text)
+
+
+def _make_ok_tool(tool_name: str = "chaos_ok") -> AbstractTool:
+    class _OkTool(AbstractTool):
+        name = tool_name
+        description = "chaos ok tool"
+        input_schema = StringInput
+        output_schema = TextResult
+        side_effect = SideEffect.READ_ONLY
+
+        async def acall(self, tool_input: StringInput) -> ToolOutput:
+            return TextResult(result=f"ok-{tool_input.input}")
+
+    return _OkTool()
+
+
+def _make_abort_tool() -> AbstractTool:
+    class _AbortTool(AbstractTool):
+        name = "chaos_abort"
+        description = "chaos abort tool"
+        input_schema = StringInput
+        output_schema = TextResult
+        side_effect = SideEffect.READ_ONLY
+
+        async def acall(self, tool_input: StringInput) -> ToolOutput:
+            raise ChaosRunAbortError(
+                "chaos tool abort",
+                step=0,
+                partial_results=(),
+            )
+
+    return _AbortTool()
 
 
 @pytest.mark.parametrize("seed", [71, 3701, 9001])
@@ -64,7 +106,6 @@ def test_provider_failure_storm_opens_breaker_and_recovers(seed: int) -> None:
         scenario.arun_breaker_storm(
             "chaos-demo",
             failure_threshold=2,
-            cooldown_seconds=0.1,
         )
     )
     degraded_kinds = {
@@ -120,22 +161,95 @@ def test_event_bus_subscriber_fault_does_not_stop_dispatch() -> None:
     assert seen == ["chaos_tool"]
 
 
-def test_session_restore_resumes_killed_agent(tmp_path) -> None:
-    store = JsonSessionStore(tmp_path)
-    agent = _CheckpointAgent()
-    agent.memory = WorkingMemory(max_size=10)
-    agent.memory.add_message(Message(role="user", content="before-kill"))
+@pytest.mark.asyncio
+async def test_run_abort_faulting_arun_restores_session(tmp_path, real_memory_components, build_agent):
+    registry = ToolRegistry()
+    registry.register_tool(_make_ok_tool())
+    registry.register_tool(_make_abort_tool())
+    bus = ChaosEventBus()
+    executor = ToolExecutor(registry, events=bus)
+    real_memory_components["tool_executor"] = executor
+    agent = build_agent(real_memory_components, events=bus)
+
+    ok_action = Action(tool_name="chaos_ok", tool_input="seed")
+    real_memory_components["planner"].aplan = AsyncMock(
+        side_effect=[
+            ToolCallBatch(thought=Thought(text="record"), actions=(ok_action,)),
+            FinalAnswer(text="checkpoint"),
+        ]
+    )
+    real_memory_components["planner"].format_turn_for_memory = MagicMock(
+        side_effect=_format_turn_for_memory
+    )
+
+    await agent.arun("before-kill")
     checkpoint = agent.save_state(metadata={"phase": "mid-run"})
 
+    store = JsonSessionStore(tmp_path)
     store.save_agent("chaos-session", agent, metadata={"scenario": "kill"})
 
-    recovered = _CheckpointAgent()
-    recovered.memory = WorkingMemory(max_size=10)
+    recovered_memory = WorkingMemory(max_size=10)
+    recovered_components = {
+        **real_memory_components,
+        "memory": recovered_memory,
+        "tool_executor": executor,
+    }
+    recovered = build_agent(recovered_components, events=bus)
     record = store.restore_agent("chaos-session", recovered)
 
     assert record.metadata == {"scenario": "kill"}
-    assert [message.content for message in recovered.memory.history] == ["before-kill"]
+    assert recovered.memory.history[0].content == "before-kill"
+    assert any(message.content == "checkpoint" for message in recovered.memory.history)
+    assert recovered._checkpoints[0].checkpoint_id == checkpoint.checkpoint_id
     assert record.checkpoints[0].checkpoint_id == checkpoint.checkpoint_id
+
+    abort_action = Action(tool_name="chaos_abort", tool_input="kill")
+    real_memory_components["planner"].aplan = AsyncMock(
+        side_effect=[
+            ToolCallBatch(thought=Thought(text="abort"), actions=(abort_action,)),
+            FinalAnswer(text="after-abort"),
+        ]
+    )
+    result = await recovered.arun("trigger-abort")
+    assert result == "after-abort"
+    history = [message.content for message in recovered.memory.history]
+    assert "trigger-abort" in history
+
+
+@pytest.mark.asyncio
+async def test_drop_event_hides_executor_tool_post_event(
+    real_memory_components,
+    build_agent,
+):
+    registry = ToolRegistry()
+    registry.register_tool(_make_ok_tool())
+    bus = ChaosEventBus()
+    seen_posts: list[str] = []
+
+    def _arm_drop_on_pre(_event: ToolCallPreEvent) -> None:
+        bus.arm_drop_next_emit()
+
+    bus.subscribe(ToolCallPreEvent, _arm_drop_on_pre)
+    bus.subscribe(ToolCallPostEvent, lambda event: seen_posts.append(event.tool_name))
+
+    executor = ToolExecutor(registry, events=bus)
+    real_memory_components["tool_executor"] = executor
+    agent = build_agent(real_memory_components, events=bus)
+    action = Action(tool_name="chaos_ok", tool_input="x")
+    real_memory_components["planner"].aplan = AsyncMock(
+        side_effect=[
+            ToolCallBatch(thought=Thought(text="try"), actions=(action,)),
+            FinalAnswer(text="done"),
+        ]
+    )
+    real_memory_components["planner"].format_turn_for_memory = MagicMock(
+        side_effect=_format_turn_for_memory
+    )
+
+    await agent.arun("go")
+
+    assert seen_posts == []
+    assert any(isinstance(event, ToolCallPostEvent) for event in bus.dropped_events)
 
 
 @pytest.mark.parametrize(
@@ -147,18 +261,19 @@ def test_registered_scenarios_have_stable_schedules(scenario_name: str) -> None:
     assert scenario.schedule() == get_scenario(scenario_name).schedule()
 
 
-def test_should_inject_is_deterministic_for_fixed_seed() -> None:
-    first = FaultInjector(ChaosSeed(42))
-    second = FaultInjector(ChaosSeed(42))
-    draws = [first.should_inject(FaultKind.DROP_EVENT, 0.5) for _ in range(12)]
-    assert draws == [second.should_inject(FaultKind.DROP_EVENT, 0.5) for _ in range(12)]
+def test_should_inject_varies_by_step_for_same_seed() -> None:
+    injector = FaultInjector(ChaosSeed(42))
+    first = [injector.should_inject(FaultKind.DROP_EVENT, 0.5, step=i) for i in range(8)]
+    second = [injector.should_inject(FaultKind.DROP_EVENT, 0.5, step=i) for i in range(8)]
+    assert first == second
+    assert len(set(first)) > 1
 
 
 def test_provider_failure_is_independent_of_should_inject_order() -> None:
     injector_a = FaultInjector(ChaosSeed(71))
     injector_b = FaultInjector(ChaosSeed(71))
     alone = injector_a.provider_failure("p", attempt=0).kind
-    injector_b.should_inject(FaultKind.DROP_EVENT, 0.5)
+    injector_b.should_inject(FaultKind.DROP_EVENT, 0.5, step=0)
     after = injector_b.provider_failure("p", attempt=0).kind
     assert alone == after
 
@@ -177,6 +292,7 @@ def test_mixed_faults_scenario_registers_all_fault_kinds() -> None:
     scenario = get_scenario("mixed_faults")
     schedule = scenario.schedule()
     assert len(schedule) == scenario.steps
+    assert schedule[0] is not FaultKind.RUN_ABORT
     assert set(schedule) == {
         FaultKind.PROVIDER_FAILURE,
         FaultKind.TIMEOUT,
@@ -247,19 +363,21 @@ async def test_run_scheduled_injects_drop_event_from_schedule() -> None:
     )
     results = await scenario.run_scheduled()
     assert results[0].kind is FaultKind.DROP_EVENT
-    assert results[0].outcome.startswith("dropped:1:seen:kept")
+    assert results[0].outcome == "dropped:1:seen:kept"
 
 
 @pytest.mark.asyncio
-async def test_run_scheduled_aborts_on_run_abort_kind() -> None:
+async def test_run_scheduled_aborts_with_partial_results() -> None:
     scenario = ChaosScenario(
         name="abort_only",
         seed=13,
         steps=1,
         fault_kinds=(FaultKind.RUN_ABORT,),
     )
-    with pytest.raises(ChaosRunAbortError):
+    with pytest.raises(ChaosRunAbortError) as exc_info:
         await scenario.run_scheduled()
+    assert exc_info.value.step == 0
+    assert exc_info.value.partial_results == ()
 
 
 @pytest.mark.asyncio
@@ -276,7 +394,30 @@ async def test_run_scheduled_walks_full_schedule_without_abort() -> None:
     )
     results = await scenario.run_scheduled()
     assert [result.kind for result in results] == scenario.schedule()
-    assert all(result.outcome for result in results)
+    for result in results:
+        if result.kind is FaultKind.PROVIDER_FAILURE:
+            assert result.outcome in _DEGRADED_PROVIDER_OUTCOMES
+        elif result.kind is FaultKind.TIMEOUT:
+            assert result.outcome == DegradedResponse.Kind.TIMEOUT.value
+        elif result.kind is FaultKind.DROP_EVENT:
+            assert result.outcome == "dropped:1:seen:kept"
+
+
+@pytest.mark.asyncio
+async def test_mixed_faults_run_scheduled_returns_partial_results_before_abort() -> None:
+    scenario = get_scenario("mixed_faults")
+    with pytest.raises(ChaosRunAbortError) as exc_info:
+        await scenario.run_scheduled()
+    assert exc_info.value.partial_results
+    assert exc_info.value.partial_results[-1].kind is not FaultKind.RUN_ABORT
+
+
+def test_chaos_scenario_bind_event_bus_forwards_to_resilience() -> None:
+    scenario = get_scenario("timeout_focus")
+    bus = AgentEventBus()
+    scenario.bind_event_bus(bus)
+    resilience = scenario._timeout_resilience(_DEFAULT_TIMEOUT_SECONDS)
+    assert bus in resilience._bound_buses
 
 
 def test_get_scenario_unknown_raises_configuration_error() -> None:
@@ -285,7 +426,7 @@ def test_get_scenario_unknown_raises_configuration_error() -> None:
 
 
 @pytest.mark.asyncio
-async def test_validator_retry_recovers_under_chaos_seed(
+async def test_validator_retry_recovers_after_rejection(
     real_memory_components,
     build_agent,
 ) -> None:
@@ -295,24 +436,19 @@ async def test_validator_retry_recovers_under_chaos_seed(
     async def _validator(output: str) -> Verdict:
         attempts["count"] += 1
         if attempts["count"] == 1:
-            return Verdict.reject("chaos-seeded rejection")
+            return Verdict.reject("validator rejection")
         return Verdict.approve()
 
     async def _aplan(history, current_request, **kwargs):
-        return FinalAnswer(text="recovered answer")
+        return FinalAnswer(text="planner answer")
 
     real_memory_components["planner"].aplan = AsyncMock(side_effect=_aplan)
     real_memory_components["planner"].format_turn_for_memory = MagicMock(
-        side_effect=lambda step: Message(role="assistant", content=step.text)
+        side_effect=_format_turn_for_memory
     )
     real_memory_components["llm"].ainvoke = AsyncMock(
         return_value=Message(role="assistant", content="retry answer")
     )
-
-    injector = FaultInjector(ChaosSeed(9001))
-    assert injector.fault_schedule(1, (FaultKind.PROVIDER_FAILURE,)) == [
-        FaultKind.PROVIDER_FAILURE
-    ]
 
     result = await agent.arun("hello", validator=_validator, max_retries=1)
     assert result == "retry answer"

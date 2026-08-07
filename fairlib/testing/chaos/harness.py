@@ -9,16 +9,20 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import random
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from typing import Iterator, Mapping, Sequence
 
 from fairlib.core.errors import ConfigurationError, DegradedResponse, FairlibError
 from fairlib.core.events import ToolCallPostEvent
+from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.message import Message
 from fairlib.modules.mal.circuit_breaker import CircuitBreakerRegistry
 from fairlib.modules.mal.resilience import Resilience
 from fairlib.testing.chaos.event_bus import ChaosEventBus
+
+_DEFAULT_BREAKER_COOLDOWN_SECONDS = 2.0
+_DEFAULT_TIMEOUT_SECONDS = 0.15
 
 
 class FaultKind(str, Enum):
@@ -30,8 +34,29 @@ class FaultKind(str, Enum):
     RUN_ABORT = "run_abort"
 
 
+_DEGRADED_PROVIDER_OUTCOMES = frozenset(
+    {
+        DegradedResponse.Kind.SERVER_ERROR.value,
+        DegradedResponse.Kind.TIMEOUT.value,
+        DegradedResponse.Kind.RATE_LIMIT.value,
+        DegradedResponse.Kind.CIRCUIT_OPEN.value,
+    }
+)
+
+
 class ChaosRunAbortError(FairlibError):
     """Raised when the chaos harness aborts a run on schedule."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        step: int,
+        partial_results: Sequence["ScheduledStepResult"] = (),
+    ) -> None:
+        super().__init__(message)
+        self.step = step
+        self.partial_results = tuple(partial_results)
 
 
 @dataclass(frozen=True)
@@ -96,12 +121,18 @@ class FaultInjector:
             provider=provider,
         )
 
-    def should_inject(self, kind: FaultKind, probability: float) -> bool:
+    def should_inject(
+        self,
+        kind: FaultKind,
+        probability: float,
+        *,
+        step: int = 0,
+    ) -> bool:
         if probability <= 0:
             return False
         if probability >= 1:
             return True
-        rng = self._rng_for(f"should_inject:{kind.value}")
+        rng = self._rng_for(f"should_inject:{kind.value}:{step}")
         draw = rng.uniform(0.0, 1.0)
         return draw < probability
 
@@ -126,7 +157,7 @@ class ScheduledStepResult:
     outcome: str
 
 
-@dataclass(frozen=True)
+@dataclass
 class ChaosScenario:
     """Named scenario with a fixed seed and step count."""
 
@@ -138,6 +169,20 @@ class ChaosScenario:
         FaultKind.TIMEOUT,
         FaultKind.DROP_EVENT,
     )
+    _bound_bus: AbstractEventBus | None = field(default=None, init=False, repr=False)
+
+    def bind_event_bus(self, bus: AbstractEventBus) -> None:
+        """Forward breaker/resilience observability events to a consumer bus."""
+        self._bound_bus = bus
+
+    def _timeout_resilience(self, timeout_seconds: float) -> Resilience:
+        resilience = Resilience(
+            f"chaos-{self.name}",
+            timeout=timeout_seconds,
+        )
+        if self._bound_bus is not None:
+            resilience.bind_event_bus(self._bound_bus)
+        return resilience
 
     def schedule(self) -> list[FaultKind]:
         injector = FaultInjector(ChaosSeed(self.seed))
@@ -148,7 +193,7 @@ class ChaosScenario:
         provider: str,
         *,
         failure_threshold: int = 2,
-        cooldown_seconds: float = 0.1,
+        cooldown_seconds: float = _DEFAULT_BREAKER_COOLDOWN_SECONDS,
     ) -> list[str]:
         """Drive the scenario schedule through a breaker until recovery.
 
@@ -176,7 +221,7 @@ class ChaosScenario:
             except DegradedResponse as exc:
                 outcomes.append(exc.kind.value)
 
-        await asyncio.sleep(cooldown_seconds + 0.05)
+        await asyncio.sleep(cooldown_seconds + 0.25)
 
         async def _ok() -> str:
             return "recovered"
@@ -191,7 +236,7 @@ class ChaosScenario:
         provider: str,
         *,
         failure_threshold: int = 2,
-        cooldown_seconds: float = 0.1,
+        cooldown_seconds: float = _DEFAULT_BREAKER_COOLDOWN_SECONDS,
     ) -> list[str]:
         """Synchronous wrapper around arun_breaker_storm for legacy callers."""
         return asyncio.run(
@@ -207,8 +252,8 @@ class ChaosScenario:
         *,
         provider: str = "chaos-provider",
         failure_threshold: int = 2,
-        cooldown_seconds: float = 0.1,
-        timeout_seconds: float = 0.15,
+        cooldown_seconds: float = _DEFAULT_BREAKER_COOLDOWN_SECONDS,
+        timeout_seconds: float = _DEFAULT_TIMEOUT_SECONDS,
     ) -> list[ScheduledStepResult]:
         """Walk the scenario schedule and inject each scheduled fault."""
         injector = FaultInjector(ChaosSeed(self.seed))
@@ -217,7 +262,7 @@ class ChaosScenario:
             failure_threshold=failure_threshold,
             cooldown_seconds=cooldown_seconds,
         )
-        resilience = Resilience("chaos-timeout", timeout=timeout_seconds)
+        resilience = self._timeout_resilience(timeout_seconds)
         results: list[ScheduledStepResult] = []
 
         for step, kind in enumerate(self.schedule()):
@@ -276,7 +321,9 @@ class ChaosScenario:
                 )
             elif kind is FaultKind.RUN_ABORT:
                 raise ChaosRunAbortError(
-                    f"chaos schedule step {step} requested run abort"
+                    f"chaos schedule step {step} requested run abort",
+                    step=step,
+                    partial_results=tuple(results),
                 )
             else:
                 outcome = f"unknown:{kind.value}"
@@ -295,7 +342,7 @@ _SCENARIOS: Mapping[str, ChaosScenario] = {
     ),
     "mixed_faults": ChaosScenario(
         name="mixed_faults",
-        seed=3701,
+        seed=4242,
         steps=48,
         fault_kinds=(
             FaultKind.PROVIDER_FAILURE,
