@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `fairlib.testing.chaos` - seeded fault-injection helpers (`FaultInjector`,
+  `ChaosScenario`, `ChaosEventBus`) for reproducible resilience tests and demos.
+  Scenarios walk a deterministic schedule that dispatches provider failures and
+  timeouts through real MAL paths; harness-level `RUN_ABORT` aborts `run_scheduled`
+  with partial results; `DROP_EVENT` exercises real `ToolExecutor` post-tool
+  dispatch through `ChaosEventBus`; tool-raised chaos errors are absorbed by
+  standard tool-error isolation (demonstrated); session save/restore is exercised
+  via `JsonSessionStore` against a real agent.
+
 ## [0.6.1] - 2026-08-10
 
 ### Added
