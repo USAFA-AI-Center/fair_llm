@@ -398,13 +398,14 @@ print("Provider swap is one line; the agent config does not change.")
 # never edit fairlib**. Your repo holds your tools, your hooks, your
 # config files; the framework stays pristine underneath.
 #
-# **Next:** your semester. You now know what the framework can do, so
-# go spend your capstone on the mission: the threat model, the
-# telescope, the language curriculum, the thing only your team can
-# build. And when the framework fights you - an interface that will not
-# stretch, a seam that is not there - that friction is not your
-# failure. It is a finding. Write it in your project's FINDINGS.md;
-# your instructors want it, and it is how fairlib gets better. The
-# series will grow with the framework - sandboxed execution, evaluation
-# harnesses, and MCP tool servers next; see "Where the series goes
-# next" in the series README for the current ladder.
+# **Next:** tutorial 12, The Academy Archivist - one agent composing
+# everything this series taught over a real scanned-document corpus:
+# OCR ingestion, RAG, structured extraction, a tool served over MCP,
+# and a pinned standing order. It is the capstone shape end to end,
+# and the last rung before your semester. And when the framework
+# fights you - an interface that will not stretch, a seam that is not
+# there - that friction is not your failure. It is a finding. Write it
+# in your project's FINDINGS.md; your instructors want it, and it is
+# how fairlib gets better. The series will grow with the framework -
+# sandboxed execution and evaluation harnesses next; see "Where the
+# series goes next" in the series README for the current ladder.

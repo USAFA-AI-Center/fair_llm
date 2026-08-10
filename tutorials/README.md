@@ -15,12 +15,12 @@ fairlib piece my capstone needs" - one runnable scenario at a time.**
 
 Every tutorial exists in two forms, and they are generated from one
 source so they never drift. Choose the track you like and walk it in
-numbered order - the two folders hold the same eleven tutorials:
+numbered order - the two folders hold the same twelve tutorials:
 
 ```
 tutorials/
-  python/      01_meet_the_model.py    ...  11_ship_your_capstone.py
-  notebooks/   01_meet_the_model.ipynb ...  11_ship_your_capstone.ipynb
+  python/      01_meet_the_model.py    ...  12_the_academy_archivist.py
+  notebooks/   01_meet_the_model.ipynb ...  12_the_academy_archivist.ipynb
 ```
 
 | Track | Folder | Best for |
@@ -54,6 +54,12 @@ component*.
 
   A smaller model makes every tutorial faster and *more* fallible -
   which makes the reliability tutorials more vivid, not less.
+- Tutorial 05 onward uses `sentence-transformers` (installed with the
+  `[rag]` extra). Tutorial 12 additionally needs PDF ingestion and MCP:
+  `pip install pdfplumber pdf2image pytesseract mcp` plus the
+  `tesseract` and `poppler` system packages (`tesseract-ocr` and
+  `poppler-utils` on Debian/Ubuntu), and a folder of real PDFs -
+  see the tutorial's Step 1 for where to put them.
 
 ```bash
 # script track
@@ -82,6 +88,7 @@ connection** telling you which capstone seams it just unlocked.
 | 09 | A Team of Agents | workers-as-tools: `WorkerAgentTool`, `build_worker_manager`, manager/specialist fan-out | multi-domain AI proof of concept (orchestration) |
 | 10 | Trust Nothing | prompt injection (direct and indirect), `BasicSecurityManager`, lifecycle-hook screening, action verification | enterprise GenAI security, and every project that executes anything |
 | 11 | Ship Your Capstone | central config, agent export/load, checkpoint/resume, provider swap, load balancing | every project (hand-off day) |
+| 12 | The Academy Archivist | `DocumentProcessor` PDF ingestion with OCR, RAG over a real noisy corpus, deterministic extraction into SQLite, serving a tool over MCP (`create_mcp_enhanced_registry`), pinned standing orders - all composed in one expert agent | every project (this rung is the capstone shape end to end) |
 
 Climb in order. Each rung assumes the ones below it and *only* the ones
 below it.
@@ -90,8 +97,8 @@ below it.
 
 The series tracks the framework. Rungs planned once the remaining
 pre-capstone work lands (see the workplan): sandboxed execution for
-offensive-security workloads, evaluation harnesses (judging your own
-agent), and MCP tool servers. The numbering above will not change.
+offensive-security workloads and evaluation harnesses (judging your
+own agent). The numbering above will not change.
 
 ## For contributors
 

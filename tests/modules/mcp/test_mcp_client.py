@@ -274,6 +274,43 @@ class TestMCPToolAdapter:
         except ImportError:
             pytest.skip("MCP library not installed")
 
+    def test_adapter_input_model_carries_property_descriptions(self):
+        """Schema property descriptions must survive into the input model,
+        so the rendered tool catalog shows real parameter guidance instead
+        of a 'no description' placeholder for every MCP tool field."""
+        try:
+            from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter
+            from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED
+            if not MCP_INSTALLED:
+                pytest.skip("MCP library not installed")
+
+            mock_client = MagicMock()
+            tool_info = {
+                "name": "course_search",
+                "description": "Search the catalog",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "keyword": {
+                            "type": "string",
+                            "description": "Substring to match in the title",
+                        },
+                        "catalog_year": {"type": "string"},
+                    },
+                    "required": ["keyword"],
+                },
+            }
+
+            adapter = MCPToolAdapter(mock_client, tool_info, name_prefix="mcp_")
+            fields = adapter.input_schema.model_fields
+            assert fields["keyword"].description == "Substring to match in the title"
+            assert fields["keyword"].is_required()
+            assert fields["catalog_year"].description is None
+            assert not fields["catalog_year"].is_required()
+
+        except ImportError:
+            pytest.skip("MCP library not installed")
+
 
 class TestMCPToolRegistry:
     """Tests for MCP tool registry."""

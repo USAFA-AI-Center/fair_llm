@@ -171,9 +171,6 @@ _LAZY_LOAD_MAP = {
     "AbstractStreamFilter": "fairlib.core.interfaces.streaming",
     "AbstractTool": "fairlib.core.interfaces.tools",
     "AbstractToolRegistry": "fairlib.core.interfaces.tools",
-    "ToolOutput": "fairlib.core.interfaces.tools",
-    "TextResult": "fairlib.core.interfaces.tools",
-    "StringInput": "fairlib.core.interfaces.tools",
     "AbstractMemory": "fairlib.core.interfaces.memory",
     "AbstractVectorStore": "fairlib.core.interfaces.memory",
     "AbstractRetriever": "fairlib.core.interfaces.memory",
@@ -277,6 +274,10 @@ _LAZY_LOAD_MAP = {
     # MCP Configuration Schemas
     "MCPServerConfig": "fairlib.core.config_schemas",
     "MCPSettings": "fairlib.core.config_schemas",
+
+    # Document ingestion and MCP registry assembly
+    "DocumentProcessor": "fairlib.utils.document_processor",
+    "create_mcp_enhanced_registry": "fairlib.modules.mcp",
 }
 
 # The public API exposed by this module. Used by tab-completion, IDE
@@ -458,9 +459,6 @@ __all__ = [
     "ToolRegistry",
     "ToolExecutor",
     "ToolCallResult",
-    "ToolOutput",
-    "TextResult",
-    "StringInput",
 
     # Built-in Tools
     "SafeCalculatorTool",
@@ -502,6 +500,9 @@ __all__ = [
     # MCP Configuration Schemas
     "MCPServerConfig",
     "MCPSettings",
+    # Document ingestion and MCP registry assembly
+    "DocumentProcessor",
+    "create_mcp_enhanced_registry",
 ]
 
 
@@ -607,7 +608,6 @@ if TYPE_CHECKING:
 
     # Tool Components
     from fairlib.core.interfaces.executor import ToolCallResult
-    from fairlib.core.interfaces.tools import StringInput, TextResult, ToolOutput
     from fairlib.modules.action.executor import ToolExecutor
     from fairlib.modules.action.tools.registry import ToolRegistry
     
@@ -648,6 +648,10 @@ if TYPE_CHECKING:
 
     # MCP Configuration Schemas
     from fairlib.core.config_schemas import MCPServerConfig, MCPSettings
+
+    # Document ingestion and MCP registry assembly
+    from fairlib.utils.document_processor import DocumentProcessor
+    from fairlib.modules.mcp import create_mcp_enhanced_registry
 
 # --- Runtime Lazy Loading Mechanism ---
 

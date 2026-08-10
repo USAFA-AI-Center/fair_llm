@@ -13,7 +13,7 @@ back into the MCP arguments dict, and calls the server.
 from typing import Any, Dict, Optional, Type, TYPE_CHECKING
 from urllib.parse import urlparse
 
-from pydantic import BaseModel, ConfigDict, create_model
+from pydantic import BaseModel, ConfigDict, Field, create_model
 
 from fairlib.core.errors import ToolInvocationError
 from fairlib.core.interfaces.tools import (
@@ -58,10 +58,14 @@ def _model_from_json_schema(model_name: str, schema: Dict[str, Any]) -> Type[Bas
         fields: Dict[str, Any] = {}
         for prop_name, prop_def in properties.items():
             py_type = _JSON_TYPE_MAP.get((prop_def or {}).get("type"), Any)
+            description = (prop_def or {}).get("description")
             if prop_name in required:
-                fields[prop_name] = (py_type, ...)
+                fields[prop_name] = (py_type, Field(..., description=description))
             else:
-                fields[prop_name] = (Optional[py_type], None)
+                fields[prop_name] = (
+                    Optional[py_type],
+                    Field(None, description=description),
+                )
         return create_model(model_name, __config__=config, **fields)
     except Exception:
         return create_model(model_name, __config__=config)

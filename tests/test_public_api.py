@@ -19,6 +19,8 @@ PROMOTED_NAMES = [
     "CircuitBreakerRegistry",
     "load_agent",
     "save_agent_config",
+    "DocumentProcessor",
+    "create_mcp_enhanced_registry",
 ]
 
 

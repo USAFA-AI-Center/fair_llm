@@ -1,6 +1,6 @@
 # Tutorial-series findings against fairlib
 
-Authoring and live-running the 11-tutorial series (every script driven by a
+Authoring and live-running the 12-tutorial series (every script driven by a
 real local Qwen2.5-7B model) surfaced the friction below. These are the same
 "the framework made me work around it" signals the capstone-templates repo is
 designed to collect, found here from the second-consumer seat. None blocked a
@@ -98,3 +98,71 @@ tutorial; each is a candidate v1.0 backlog item.
     de-duplicate repeated keys, in the KV parser. Behavior change to the
     parser, so eval-gated, not a drive-by edit. Tutorial 04 mitigates with
     a one-action-per-turn role rule plus quieting the recovered-error log.
+
+## Ingestion / MCP (tutorial 12)
+
+13. DocumentProcessor's PDF path depends on pdfplumber, pdf2image, and
+    pytesseract, none of which are declared in any pyproject extra - and
+    when they are absent, process_file returns an EMPTY list with only a
+    log warning. Hit live building tutorial 12 in a fresh venv: two real
+    PDFs in, zero chunks out, no error. A corpus that silently fails to
+    ingest is a corpus the expert silently does not know, which is the
+    same "degrade quietly" failure the no-silent-fallback rule exists to
+    prevent. The tutorial mitigates by documenting the pip install (plus
+    tesseract/poppler system packages) in the series README. Candidate: a
+    [documents] extra declaring the three packages, and a
+    missing_extra_error raise instead of the empty return - the exact
+    pattern FaissVectorStore already uses for faiss.
+
+14. RESOLVED (2026-08-10, tutorial 12 build). DocumentProcessor and
+    create_mcp_enhanced_registry were not importable from the fairlib
+    package root - both had to be deep-imported, against the series'
+    top-level-import rule (and create_mcp_enhanced_registry is the MCP
+    module's own docstring-documented recommended setup path). Promoted in
+    fairlib/__init__.py and locked in tests/test_public_api.py.
+
+15. create_mcp_enhanced_registry degrades QUIETLY when an MCP server
+    fails to connect: the exception is caught, a warning is logged, and
+    the returned registry simply lacks the remote tools - so an agent
+    discovers the missing capability mid-conversation, as a tool-not-
+    found error the model then reasons around. Tutorial 12 counters by
+    counting the mcp_-prefixed tools immediately after assembly and
+    printing a loud warning when none arrived. Candidate: a strict flag
+    (raise MCPError on any enabled server that fails) or a returned
+    connection report the caller can check, so missing capability is a
+    construction-time fact instead of a runtime surprise.
+
+16. KnowledgeBaseQueryTool.name is hardcoded to "course_knowledge_query".
+    Tutorial 12's domain happens to literally be courses, so the name
+    reads perfectly there - but every other consumer (the telescope ops
+    library in tutorial 05 included) presents the model a course-flavored
+    tool name for a corpus that has nothing to do with courses, and there
+    is no constructor override. Candidate: name and description
+    constructor parameters defaulting to the current values.
+
+17. RESOLVED (2026-08-10, tutorial 12 build). MCPToolAdapter dropped the
+    per-property descriptions from an MCP tool's inputSchema when building
+    the Pydantic input model, so the rendered tool catalog showed
+    "no description" for every parameter of every MCP tool - the model
+    got named, typed parameters with zero guidance about what any of
+    them meant. Hit live: the archives server declares descriptions for
+    all four search parameters and the agent saw none of them. Fixed by
+    carrying the description through to each generated Field; locked by
+    test_adapter_input_model_carries_property_descriptions.
+
+18. Small models write key: value text where an MCP tool needs a JSON
+    object. SimpleReActPlanner's KV format teaches "tool_input: bare
+    text", which fits single-string local tools - but an MCP tool with a
+    multi-field object schema rejects that text at validation
+    ("Invalid JSON: expected value at line 1"), the call fails, and on
+    Qwen2.5-7B the failure observation's example did not reliably steer
+    the retry. Worse, a failed lookup invites fabrication: in one run
+    the archivist invented plausible course numbers for a question whose
+    tool calls had all FAILED - visible only in the event trail. Hit
+    live on tutorial 12's first full run (4 of 4 database calls failed).
+    Tutorial mitigates with a worked Example showing a JSON tool_input
+    for the database tool next to a bare-text one for retrieval.
+    Candidate: when a tool's input_schema is a multi-field object and
+    the model supplies non-JSON text, coerce simple "key: value" lines
+    into a dict before validation - planner behavior change, so
+    eval-gated, not a drive-by edit.
