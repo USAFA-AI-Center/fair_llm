@@ -7,6 +7,8 @@ authors = [
     {name=" Chad M", email="Chad.Mello@afacademy.af.edu"}
 ]
 license = "MIT"
+description = "Modular multi-agent AI framework with provider-agnostic LLM adapters, typed tools, ReAct planning, RAG-backed memory, and MCP support (USAFA FAIR Lab)"
+readme = "README.md"
 version = "0.6.0"
 requires-python = ">=3.11"
 dependencies = [

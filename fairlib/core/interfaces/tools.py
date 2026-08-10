@@ -45,6 +45,14 @@ class SideEffect(str, Enum):
     MUTATING; otherwise if it reaches outward and is idempotent read-only it
     is EXTERNAL_READ; otherwise if it only reaches outward (network, an LLM,
     an external service) it is EXTERNAL; otherwise it is READ_ONLY.
+
+    Parallel dispatch is cooperative: the executor gathers a READ_ONLY or
+    EXTERNAL_READ group on one event loop, so an acall that blocks (time.sleep,
+    subprocess calls, synchronous HTTP or file I/O) holds the loop and the
+    group degrades to sequential cost with no error and no event to say so -
+    the scheduling event still reports the group as concurrent. A tool whose
+    body blocks must hand the blocking work to a thread (asyncio.to_thread)
+    to actually run in parallel with its siblings.
     """
     READ_ONLY = "read_only"
     MUTATING = "mutating"

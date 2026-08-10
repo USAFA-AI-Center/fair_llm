@@ -35,6 +35,12 @@ class ToolCallResult:
     ToolInvocationError, so one call's failure can never abort another and the
     returned list stays aligned 1:1 with the input calls.
 
+    The observation is the RENDERED string, not the tool's typed output model:
+    the executor renders each output before building the result, exactly as a
+    single aexecute does. A caller that needs the structured output back from
+    a batch calls the tool's acall directly and renders on its own side, or
+    subscribes to ToolCallPostEvent and correlates by call_index.
+
     Attributes:
         tool_name: The registered name of the tool this result is for.
         observation: The rendered observation string - the tool's output on

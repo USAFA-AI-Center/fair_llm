@@ -20,3 +20,14 @@ def test_tool_primitives_importable_from_fairlib() -> None:
     assert issubclass(NetworkEgressDeniedError, ToolInvocationError)
     assert callable(configure_settings)
     assert callable(load_settings)
+
+
+def test_version_importable_from_fairlib() -> None:
+    import importlib.metadata
+
+    import fairlib
+
+    assert isinstance(fairlib.__version__, str)
+    assert fairlib.__version__
+    assert "__version__" in fairlib.__all__
+    assert fairlib.__version__ == importlib.metadata.version("fair-llm")
