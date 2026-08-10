@@ -37,9 +37,10 @@ class ToolCallResult:
 
     The observation is the RENDERED string, not the tool's typed output model:
     the executor renders each output before building the result, exactly as a
-    single aexecute does. A caller that needs the structured output back from
-    a batch calls the tool's acall directly and renders on its own side, or
-    subscribes to ToolCallPostEvent and correlates by call_index.
+    single aexecute does. ToolCallPostEvent carries the same rendered string,
+    so subscribing does not recover the typed model either. A caller that
+    needs the structured output calls the tool's acall directly and renders
+    on its own side.
 
     Attributes:
         tool_name: The registered name of the tool this result is for.

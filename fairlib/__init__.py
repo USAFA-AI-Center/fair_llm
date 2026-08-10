@@ -46,6 +46,7 @@ try:
     __version__ = _distribution_version("fair-llm")
 except PackageNotFoundError:
     __version__ = "0.0.0"
+
 # These are the absolute fairlib.core. lightweight data structures that are fundamental
 # to nearly every agentic process and have no heavy dependencies. They are
 # imported directly at startup for immediate availability.

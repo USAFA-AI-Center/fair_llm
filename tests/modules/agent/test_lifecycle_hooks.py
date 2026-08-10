@@ -1,3 +1,4 @@
+import logging
 from typing import List
 from unittest.mock import AsyncMock, MagicMock
 
@@ -1036,8 +1037,6 @@ class _RealPostToolHooks(AbstractLifecycleHooks):
 
 
 def test_inert_hooks_warn_at_construction(agent_components, caplog):
-    import logging
-
     hooks = _MisnamedAsyncHooks()
     assert hooks.registered_points() == frozenset()
     with caplog.at_level(logging.WARNING):
@@ -1053,8 +1052,6 @@ def test_inert_hooks_warn_at_construction(agent_components, caplog):
 
 
 def test_registered_hooks_do_not_warn(agent_components, caplog):
-    import logging
-
     with caplog.at_level(logging.WARNING):
         _build_agent(agent_components, lifecycle_hooks=_RealPostToolHooks())
     assert not [
@@ -1063,8 +1060,6 @@ def test_registered_hooks_do_not_warn(agent_components, caplog):
 
 
 def test_no_hooks_does_not_warn(agent_components, caplog):
-    import logging
-
     with caplog.at_level(logging.WARNING):
         _build_agent(agent_components)
     assert not [
@@ -1074,8 +1069,6 @@ def test_no_hooks_does_not_warn(agent_components, caplog):
 
 @pytest.mark.asyncio
 async def test_inert_hooks_warn_on_per_call_arun(agent_components, caplog):
-    import logging
-
     agent = _build_agent(agent_components)
     agent_components["planner"].aplan = AsyncMock(
         return_value=FinalAnswer(text="done")
