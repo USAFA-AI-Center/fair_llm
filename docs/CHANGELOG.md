@@ -19,6 +19,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   standard tool-error isolation (demonstrated); session save/restore is exercised
   via `JsonSessionStore` against a real agent.
 
+### Changed
+
+- `SimpleAgent(max_tool_retries=...)` - retryable `EXTERNAL` tool failures
+  (TIMEOUT / CONNECTION / RATE_LIMIT) within a turn when `max_tool_retries > 0`.
+  `MUTATING` failures remain non-retryable; barrier ordering unchanged.
+- `SimpleReActPlanner` - repairs comma-separated `key=value` `tool_input` blobs
+  (for example `host=slow-plc, port=502, timeout_s=0.4`) into structured dicts
+  before dispatch; mandatory format instructions include a negative packed-field
+  example.
+- README - install troubleshooting (`pip show fair-llm` verification) and updated
+  local-model guidance for 1B parse-retry behavior and KV repair.
+
 ## [0.6.1] - 2026-08-10
 
 ### Added

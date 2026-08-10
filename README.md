@@ -92,6 +92,22 @@ Or pass `allowed_egress=settings.security.allowed_egress` explicitly.
 
 A `requirements.txt` is provided in the repository root for development installs with the full dependency set.
 
+#### Install troubleshooting
+
+If `import fairlib` fails or imports an unexpected API, verify you installed the **correct PyPI distribution**:
+
+```bash
+pip show fair-llm    # must show Name: fair-llm and your pinned version
+python -c "import fairlib; print(fairlib.__version__)"
+```
+
+Common mistakes:
+
+- `pip install fairlib` installs an **unrelated** 0.1.0 project on PyPI — not this framework.
+- Installing from a capstone repo without `-c constraints.txt` can miss the shared `fair-llm` pin.
+
+Downstream apps (for example the [2026 fall capstone templates](https://github.com/USAFA-AI-Center/2026-fall-capstone-templates)) pin `fair-llm==0.6.x` in a root `constraints.txt`; always use `pip install -r requirements.txt` so the constraint file is honored.
+
 ### 3\. Configuration
 
 The framework uses a centralized YAML configuration file for API keys and model settings.
@@ -109,12 +125,12 @@ The framework uses a centralized YAML configuration file for API keys and model 
 | `qwen2.5:14b` | Reliable KV compliance; completes chat turns and invokes tools correctly |
 | `llama3.2` (3B) | Usually completes turns; occasional malformed KV fields |
 | `llama3:8b`, `llama3.1:8b` | **Not supported** for interactive agent chat — exhaust `max_parse_attempts` and abort on typical first messages; format compliance tracks the model's instruction tuning, not its parameter count |
-| `llama3.2:1b` | **Not supported** for interactive agent chat — hard-fails after `max_parse_attempts` on most chat-path runs |
+| `llama3.2:1b` | **Not recommended** — often fails KV parse on first attempt; may recover on parse retry but remains unreliable for capstone agent chat |
 | `deepseek-r1:7b` | Generally usable when Ollama serves the model reliably |
 
-**1B models:** Do not use `llama3.2:1b` (or similar 1B checkpoints) with `SimpleReActPlanner` for capstone-style agent chat. They lack reliable KV compliance. Prefer **3B+** for local agent loops, or switch to **`ReActPlanner` (JSON)** with a cloud model when format compliance is critical. If you must experiment with 1B, raise `max_parse_attempts` and expect frequent aborts — that is a degrade path, not a supported configuration.
+**1B models:** Do not rely on `llama3.2:1b` (or similar 1B checkpoints) with `SimpleReActPlanner` for capstone-style agent chat. They lack reliable KV compliance; a parse retry may recover on attempt 2 but aborts are still common. Prefer **3B+** for local agent loops, or switch to **`ReActPlanner` (JSON)** with a cloud model when format compliance is critical.
 
-**3B tool_input mangling:** Executor smoke tests (`tool.acall` / `tool.invoke` / direct `ToolExecutor` calls) validate tool wiring only; they do **not** exercise planner format compliance on the chat path. When `tool_input` arrives malformed from the model, use `ReActPlanner` (JSON) or a larger local model rather than trusting executor-only tests.
+**3B tool_input mangling:** Small models sometimes pack several schema fields into one `tool_input` line (`host=ok-plc, port=502`). `SimpleReActPlanner` repairs common comma-separated `key=value` blobs into a dict before dispatch. Executor smoke tests (`tool.invoke`) still do not exercise the chat path — validate with a live model when format matters.
 
 Recommendations: prefer **3B+** models for interactive agent chat; use **`ReActPlanner` (JSON)** with cloud models when format compliance is critical; increase `max_parse_attempts` if you accept longer re-prompt loops on borderline models. Validate chat-path behavior separately from tool-only smoke tests.
 

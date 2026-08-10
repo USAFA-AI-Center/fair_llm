@@ -35,6 +35,33 @@ from fairlib.modules.planning.parse_helpers import load_json_with_degenerate_fal
 
 logger = logging.getLogger(__name__)
 
+# Small local models sometimes pack several schema fields into one
+# tool_input line (host=foo, port=502). Require >=2 pairs before repair.
+_KV_FRAGMENT_RE = re.compile(r"(\w+)\s*=\s*([^,]+?)(?=,\s*\w+\s*=|$)")
+
+
+def _coerce_kv_scalar(value: str) -> Union[str, int, float]:
+    cleaned = value.strip().strip("'\"")
+    try:
+        if "." in cleaned:
+            return float(cleaned)
+        return int(cleaned)
+    except ValueError:
+        return cleaned
+
+
+def repair_mangled_kv_tool_input(tool_input: object) -> object:
+    """Parse comma-separated key=value blobs into a dict when unambiguous."""
+    if not isinstance(tool_input, str):
+        return tool_input
+    stripped = tool_input.strip()
+    if not stripped or "=" not in stripped:
+        return tool_input
+    pairs = _KV_FRAGMENT_RE.findall(stripped)
+    if len(pairs) < 2:
+        return tool_input
+    return {key: _coerce_kv_scalar(val) for key, val in pairs}
+
 
 class SimpleReActPlanner(BaseTextPlanner):
     """
@@ -93,6 +120,10 @@ class SimpleReActPlanner(BaseTextPlanner):
                 "then the 'tool_input:' line - and nothing else. Never write the tool "
                 "name and its input together on one line, and never add extra lines "
                 "inside the Action block.\n\n"
+                "WRONG (packed schema fields on one line):\n"
+                "tool_input: host=ok-plc, port=502\n"
+                "RIGHT (one scalar value, or use JSON for structured tools):\n"
+                "tool_input: {\"host\": \"ok-plc\", \"port\": 502}\n\n"
                 "==> IMPORTANT: Your response MUST end immediately after the 'tool_input:' line."
             )
         ]
@@ -266,6 +297,7 @@ class SimpleReActPlanner(BaseTextPlanner):
         tool_name = str(tool_name).strip()
         if isinstance(tool_input, str):
             tool_input = tool_input.strip()
+            tool_input = repair_mangled_kv_tool_input(tool_input)
 
         if not tool_name:
             raise PlannerParseError(

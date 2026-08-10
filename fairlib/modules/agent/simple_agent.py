@@ -105,7 +105,7 @@ _RAW_OUTPUT_EVENT_MAX = 500
 _VERIFICATION_FEEDBACK_EVENT_MAX = 500
 _MAX_TOOL_RETRY_AFTER_SECONDS = 60.0
 _RETRYABLE_SIDE_EFFECTS = frozenset(
-    {SideEffect.READ_ONLY, SideEffect.EXTERNAL_READ}
+    {SideEffect.READ_ONLY, SideEffect.EXTERNAL_READ, SideEffect.EXTERNAL}
 )
 _BARRIER_SIDE_EFFECTS = frozenset({SideEffect.MUTATING, SideEffect.EXTERNAL})
 
@@ -243,13 +243,14 @@ class SimpleAgent(BaseAgent):
                 retryable tool failures within a single planner turn.
                 Default 0 disables retries. When > 0, each failed call
                 whose ToolInvocationError.retryable is True and whose
-                side_effect is READ_ONLY or EXTERNAL_READ may be
-                re-dispatched up to this many times after the initial
+                side_effect is READ_ONLY, EXTERNAL_READ, or EXTERNAL may
+                be re-dispatched up to this many times after the initial
                 batch dispatch. Retries trust the executor-reported
                 side_effect and the tool-declared retryable flag; they
                 bypass pre_tool lifecycle hooks (no second veto or
                 rewrite). Retries are skipped when a MUTATING or EXTERNAL
-                call later in the same turn already ran. Retries emit
+                call later in the same turn already ran (barrier ordering).
+                MUTATING failures are never retried. Retries emit
                 ToolCallRetryEvent and re-enter aexecute_batch so
                 ToolCallPreEvent/PostEvent pairs remain observable.
             action_verifier: Optional post-action check run after each
