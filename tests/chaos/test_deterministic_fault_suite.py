@@ -1,4 +1,4 @@
-"""Deterministic chaos-fault suite (issue #71).
+"""Deterministic chaos-fault suite.
 
 Seeded schedules prove circuit-breaker, timeout, checkpoint/resume, and
 event-bus isolation under reproducible fault injection.

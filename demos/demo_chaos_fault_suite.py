@@ -1,4 +1,4 @@
-"""Demo: deterministic chaos-fault suite (issue #71).
+"""Demo: deterministic chaos-fault suite.
 
 Runs seeded breaker-recovery and session-restore scenarios without GPU or
 network access. Mirrors the acceptance demo for the chaos harness.
