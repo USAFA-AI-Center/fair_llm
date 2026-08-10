@@ -158,10 +158,9 @@ class ChaosScenario:
         default=None, init=False, repr=False, compare=False
     )
 
-    def bind_event_bus(self, bus: AbstractEventBus) -> ChaosScenario:
+    def bind_event_bus(self, bus: AbstractEventBus) -> None:
         """Forward breaker/resilience observability events to a consumer bus."""
         self._bound_bus = bus
-        return self
 
     def _breaker_registry(
         self,

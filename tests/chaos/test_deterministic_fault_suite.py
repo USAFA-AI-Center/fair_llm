@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from fairlib import Verdict
-from fairlib.core.errors import ConfigurationError, DegradedResponse, MaxStepsExceeded
+from fairlib.core.errors import ConfigurationError, DegradedResponse, EventBusError, MaxStepsExceeded
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import BreakerStateChangeEvent, ToolCallPostEvent, ToolCallPreEvent
 from fairlib.core.interfaces.tools import (
@@ -235,7 +235,7 @@ async def test_chaos_abort_tool_isolated_by_executor(
 
 
 @pytest.mark.asyncio
-async def test_arun_kill_via_max_steps_then_session_restore(
+async def test_session_restore_then_arun_kill_via_max_steps(
     tmp_path, real_memory_components, build_agent
 ):
     registry = ToolRegistry()
@@ -453,6 +453,13 @@ def test_drop_event_suppresses_scheduled_emit() -> None:
 
     assert len(bus.dropped_events) == 1
     assert seen == ["kept"]
+
+
+def test_chaos_event_bus_rejects_malformed_emit_when_armed() -> None:
+    bus = ChaosEventBus()
+    bus.arm_drop_next_emit()
+    with pytest.raises(EventBusError):
+        bus.emit("not-an-event")  # type: ignore[arg-type]
 
 
 @pytest.mark.asyncio

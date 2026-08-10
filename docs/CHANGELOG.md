@@ -13,8 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ChaosScenario`, `ChaosEventBus`) for reproducible resilience tests and demos.
   Scenarios walk a deterministic schedule that dispatches provider failures and
   timeouts through real MAL paths; harness-level `RUN_ABORT` aborts `run_scheduled`
-  with partial results; `DROP_EVENT` exercises real `ToolExecutor` post-tool
-  dispatch through `ChaosEventBus`; tool-raised chaos errors are absorbed by
+  with partial results; `DROP_EVENT` is proven against a real `ToolExecutor` in
+  `test_drop_event_hides_executor_tool_post_event` (not the synthetic schedule walk);
+  tool-raised chaos errors are absorbed by
   standard tool-error isolation (demonstrated); session save/restore is exercised
   via `JsonSessionStore` against a real agent.
 

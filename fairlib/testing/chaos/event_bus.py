@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from typing import Callable, TypeVar
 
+from fairlib.core.errors import EventBusError
 from fairlib.core.event_bus import AgentEventBus, SubscriptionHandle
 from fairlib.core.events import FairlibEvent
 from fairlib.core.interfaces.event_bus import AbstractEventBus
@@ -18,8 +19,7 @@ class ChaosEventBus(AbstractEventBus):
     """Test-support bus wrapper that can drop the next emit on schedule.
 
     Drops defeat audit logging guarantees - use only in chaos/resilience tests.
-    Type conformance with AbstractEventBus is not a safety boundary; this bus
-    can silently suppress audit events when armed.
+    This bus can silently suppress audit events when armed.
     """
 
     def __init__(self, inner: AgentEventBus | None = None) -> None:
@@ -44,6 +44,10 @@ class ChaosEventBus(AbstractEventBus):
         self._drop_next = True
 
     def emit(self, event: FairlibEvent) -> None:
+        if not isinstance(event, FairlibEvent):
+            raise EventBusError(
+                f"emit() requires a FairlibEvent instance; got {type(event).__name__}."
+            )
         if self._drop_next:
             self._drop_next = False
             self.dropped_events.append(event)
