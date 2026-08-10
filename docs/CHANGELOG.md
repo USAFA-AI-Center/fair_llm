@@ -7,6 +7,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-08-10
+
+### Added
+
+- `SimpleAgent(max_tool_retries=0)` - opt-in automatic re-dispatch budget for
+  retryable `READ_ONLY` / `EXTERNAL_READ` tool failures within a single planner
+  turn; emits `ToolCallRetryEvent` (now exported and traced). Retries are
+  suppressed when a trailing `MUTATING` or `EXTERNAL` call in the same turn
+  already ran. Constructor-only for this release; centralized
+  `tool_dispatch.max_tool_retries` config deferred.
+- README install warning for `fair-llm` (PyPI) vs unrelated `fairlib` package
+  (docs-only; no runtime import guard).
+- `fairlib.__version__` - module-level version string sourced from the
+  installed distribution metadata; reports `0.0.0` on an uninstalled source
+  tree.
+- `SimpleAgent` warns at construction (and on a per-call `arun` override) when
+  a `lifecycle_hooks` object registers zero hook points - the silent-inert-hook
+  trap where an `apost_tool`-style override never fires. The warning names the
+  real method names (`pre_model`, `pre_tool`, `post_tool`).
+
+### Changed
+
+- Wheel metadata now carries a one-line Summary and the README as long
+  description (`pyproject.toml` `description`/`readme`).
+- README local-model table adds `qwen2.5:14b` (reliable) and the 8B-class
+  rows (`llama3:8b`, `llama3.1:8b` - not supported for agent chat; format
+  compliance tracks instruction tuning, not parameter count).
+- `ToolCallResult` docs state that batch observations are rendered strings and
+  how to recover structured output; `SideEffect` docs state that parallel
+  dispatch is cooperative and blocking `acall` bodies must hand off to a
+  thread (`asyncio.to_thread`) or the parallel group silently runs at
+  sequential cost.
+
+## [0.6.0] - 2026-08-04
+
 ### Breaking
 
 - Batch-only planner contract + unified dispatch (#113, the task 9.5 D0 reversal; ADR-0007).

@@ -21,6 +21,7 @@ from fairlib.core.events import (
     ToolBatchScheduledEvent,
     ToolCallPostEvent,
     ToolCallPreEvent,
+    ToolCallRetryEvent,
 )
 from fairlib.core.interfaces.event_bus import AbstractEventBus, SubscriptionHandle
 from fairlib.core.interfaces.trace import (
@@ -41,12 +42,15 @@ _TRACE_EVENT_TYPES: tuple[type[FairlibEvent], ...] = (
     PlannerParseErrorEvent,
     ToolCallPreEvent,
     ToolCallPostEvent,
+    ToolCallRetryEvent,
     ToolBatchScheduledEvent,
     LoopGuardTrippedEvent,
     ResponseRepeatEvent,
     MemorySummarizedEvent,
-    # Stream start/end give the trace per-call stream accounting (counts,
-    # finish reason) without duplicating model output; the per-token
+    # ToolCallRetryEvent may fire multiple times per (step, call_index)
+    # when max_tool_retries is enabled; pair with retry_attempt to
+    # disambiguate. Stream start/end give the trace per-call stream accounting
+    # (counts, finish reason) without duplicating model output; the per-token
     # ModelStreamChunkEvent is deliberately NOT traced - a long session
     # would multiply the trace by thousands of records of sensitive text
     # the trace already carries once via the committed messages.

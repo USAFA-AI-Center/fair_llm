@@ -35,6 +35,13 @@ class ToolCallResult:
     ToolInvocationError, so one call's failure can never abort another and the
     returned list stays aligned 1:1 with the input calls.
 
+    The observation is the RENDERED string, not the tool's typed output model:
+    the executor renders each output before building the result, exactly as a
+    single aexecute does. ToolCallPostEvent carries the same rendered string,
+    so subscribing does not recover the typed model either. A caller that
+    needs the structured output calls the tool's acall directly and renders
+    on its own side.
+
     Attributes:
         tool_name: The registered name of the tool this result is for.
         observation: The rendered observation string - the tool's output on
@@ -169,6 +176,8 @@ class AbstractToolExecutor(ABC):
         filtered the batch before dispatch (a lifecycle-hook veto), so
         surviving calls keep their original positions. original_batch_size
         likewise overrides the ToolBatchScheduledEvent batch_size to the
-        turn's true size when some calls were vetoed before dispatch.
+        turn's true size when some calls were vetoed before dispatch or when
+        a partial-retry dispatch reports fewer calls than the turn started
+        with.
         """
         ...

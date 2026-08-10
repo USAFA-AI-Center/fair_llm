@@ -581,8 +581,10 @@ class ToolCallPreEvent(FairlibEvent):
         call_index: The call's position within its turn's batch, in
             original call order. Emitters must stamp it explicitly;
             together (step, call_index) addresses a call uniquely within
-            a run, which (step, tool_name) cannot when a turn calls the
-            same tool twice.
+            a run when max_tool_retries is 0. When max_tool_retries > 0,
+            the same (step, call_index) may appear on multiple dispatch
+            attempts; pair with ToolCallRetryEvent.retry_attempt to
+            disambiguate retries from the initial call.
     """
 
     step: Optional[int]
@@ -624,7 +626,9 @@ class ToolCallPostEvent(FairlibEvent):
             Observation: ... message for the next planner step (or the
             dispatch failure text on the batch-abort path above).
         call_index: The call's position within its turn's batch, matching
-            the paired ToolCallPreEvent.call_index.
+            the paired ToolCallPreEvent.call_index. When max_tool_retries > 0,
+            the same (step, call_index) may appear on multiple attempts;
+            pair with ToolCallRetryEvent.retry_attempt to disambiguate.
         error: The typed ToolInvocationError when succeeded=False,
             None on success and on the batch-abort path above.
     """
@@ -636,6 +640,33 @@ class ToolCallPostEvent(FairlibEvent):
     observation: str
     call_index: int
     error: Optional[FairlibError] = None
+
+
+@dataclass(frozen=True)
+class ToolCallRetryEvent(FairlibEvent):
+    """Emitted when the agent re-dispatches a retryable tool failure.
+
+    Attributes:
+        step: The agent loop step for the retried call.
+        tool_name: The tool's registered name.
+        tool_input: The input being re-dispatched (defensive copy).
+        call_index: The call's position within its turn's batch.
+        retry_attempt: 1-based retry attempt number for this call.
+        max_tool_retries: The agent's configured retry budget.
+        retry_after: Clamped back-off seconds attributed to this call's
+            server-suggested delay, when present. The pre-dispatch sleep for
+            a retry round uses the maximum across that round's pending calls,
+            so a call stamped None may still be delayed by a sibling's
+            back-off.
+    """
+
+    step: int
+    tool_name: str
+    tool_input: object
+    call_index: int
+    retry_attempt: int
+    max_tool_retries: int
+    retry_after: Optional[float] = None
 
 
 @dataclass(frozen=True)
@@ -661,12 +692,15 @@ class ScheduledGroup:
 
 @dataclass(frozen=True)
 class ToolBatchScheduledEvent(FairlibEvent):
-    """Payload fired once when a batch of tool calls is scheduled.
+    """Payload fired when a batch of tool calls is scheduled.
 
-    Makes the parallel-versus-sequential decision observable directly rather
-    than inferred: a subscriber sees how the turn's calls were grouped before
-    any of them run. Per-call execution still rides the ToolCallPreEvent and
-    ToolCallPostEvent pair, so a failed or degraded member is observed there.
+    Emitted once per dispatch, including automatic tool retries when
+    max_tool_retries is enabled (up to 1 + max_tool_retries schedules
+    per agent step). Makes the parallel-versus-sequential decision observable
+    directly rather than inferred: a subscriber sees how the turn's calls were
+    grouped before any of them run. Per-call execution still rides the
+    ToolCallPreEvent and ToolCallPostEvent pair, so a failed or degraded
+    member is observed there.
 
     Emitted only by a bus-bearing executor: the payload is the executor's
     own scheduling decision. An agent binds its bus into the executor at
@@ -676,7 +710,9 @@ class ToolBatchScheduledEvent(FairlibEvent):
     silent and never fires it.
 
     Attributes:
-        batch_size: The number of tool calls in the batch.
+        batch_size: The number of tool calls in the batch. On a partial-retry
+            dispatch this reports the turn's true size while groups may sum
+            to fewer calls.
         max_parallel_tools: The concurrency ceiling applied to parallel groups.
         groups: The scheduling groups, in execution (original call) order.
         step: The agent loop step that dispatched the batch, or None for

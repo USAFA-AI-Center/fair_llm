@@ -1,3 +1,4 @@
+import logging
 from typing import List
 from unittest.mock import AsyncMock, MagicMock
 
@@ -1021,3 +1022,62 @@ async def test_uncopyable_override_tool_input_does_not_abort_the_run(
     batch_calls = agent_components["tool_executor"].aexecute_batch.await_args_list
     dispatched = batch_calls[0].args[0][0]
     assert dispatched.tool_input is payload
+
+
+class _MisnamedAsyncHooks(AbstractLifecycleHooks):
+    """Overrides an a-prefixed guess instead of the real hook names."""
+
+    async def apost_tool(self, context: PostToolHookContext) -> HookResult:
+        return HookResult.veto("never reached")
+
+
+class _RealPostToolHooks(AbstractLifecycleHooks):
+    async def post_tool(self, context: PostToolHookContext) -> HookResult:
+        return HookResult.proceed_default()
+
+
+def test_inert_hooks_warn_at_construction(agent_components, caplog):
+    hooks = _MisnamedAsyncHooks()
+    assert hooks.registered_points() == frozenset()
+    with caplog.at_level(logging.WARNING):
+        _build_agent(agent_components, lifecycle_hooks=hooks)
+    warnings = [
+        r.getMessage()
+        for r in caplog.records
+        if "registers no hook points" in r.getMessage()
+    ]
+    assert len(warnings) == 1
+    assert "_MisnamedAsyncHooks" in warnings[0]
+    assert "post_tool" in warnings[0]
+
+
+def test_registered_hooks_do_not_warn(agent_components, caplog):
+    with caplog.at_level(logging.WARNING):
+        _build_agent(agent_components, lifecycle_hooks=_RealPostToolHooks())
+    assert not [
+        r for r in caplog.records if "registers no hook points" in r.getMessage()
+    ]
+
+
+def test_no_hooks_does_not_warn(agent_components, caplog):
+    with caplog.at_level(logging.WARNING):
+        _build_agent(agent_components)
+    assert not [
+        r for r in caplog.records if "registers no hook points" in r.getMessage()
+    ]
+
+
+@pytest.mark.asyncio
+async def test_inert_hooks_warn_on_per_call_arun(agent_components, caplog):
+    agent = _build_agent(agent_components)
+    agent_components["planner"].aplan = AsyncMock(
+        return_value=FinalAnswer(text="done")
+    )
+    agent_components["planner"].format_turn_for_memory = MagicMock(
+        return_value=Message(role="assistant", content="turn")
+    )
+    with caplog.at_level(logging.WARNING):
+        await agent.arun("go", lifecycle_hooks=_MisnamedAsyncHooks())
+    assert [
+        r for r in caplog.records if "registers no hook points" in r.getMessage()
+    ]
