@@ -106,7 +106,9 @@ The framework uses a centralized YAML configuration file for API keys and model 
 
 | Model | Typical outcome with SimpleReActPlanner |
 |-------|----------------------------------------|
+| `qwen2.5:14b` | Reliable KV compliance; completes chat turns and invokes tools correctly |
 | `llama3.2` (3B) | Usually completes turns; occasional malformed KV fields |
+| `llama3:8b`, `llama3.1:8b` | **Not supported** for interactive agent chat — exhaust `max_parse_attempts` and abort on typical first messages; format compliance tracks the model's instruction tuning, not its parameter count |
 | `llama3.2:1b` | **Not supported** for interactive agent chat — hard-fails after `max_parse_attempts` on most chat-path runs |
 | `deepseek-r1:7b` | Generally usable when Ollama serves the model reliably |
 

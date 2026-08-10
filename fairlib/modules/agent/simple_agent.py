@@ -118,6 +118,25 @@ def _clamp_tool_retry_after(retry_after: Optional[float]) -> Optional[float]:
     return min(retry_after, _MAX_TOOL_RETRY_AFTER_SECONDS)
 
 
+def _warn_if_hooks_register_no_points(
+    hooks: Optional[AbstractLifecycleHooks],
+) -> None:
+    # A hooks object that registers no points is silently inert: the agent
+    # skips unregistered points entirely, so a policy or security hook that
+    # never registered is indistinguishable from a working one. The usual
+    # cause is overriding an a-prefixed method name (apost_tool) when the
+    # interface names are pre_model, pre_tool, and post_tool.
+    if hooks is None or hooks.registered_points():
+        return
+    logger.warning(
+        "Lifecycle hooks object %s registers no hook points, so it will "
+        "never be invoked. The hook method names are pre_model, pre_tool, "
+        "and post_tool (no 'a' prefix). Override those exact names, or "
+        "override registered_points() if the object dispatches dynamically.",
+        type(hooks).__name__,
+    )
+
+
 class _ToolCallScreeningOutcome(NamedTuple):
     """One tool call's outcome in the shape the screening pipeline consumes.
 
@@ -357,6 +376,7 @@ class SimpleAgent(BaseAgent):
             resolve_setting(stream, "streaming", "enabled", required=True)
         )
         self._action_verifier = self._coerce_action_verifier(action_verifier)
+        _warn_if_hooks_register_no_points(lifecycle_hooks)
         self._lifecycle_hooks = lifecycle_hooks
         self._checkpoints = []
 
@@ -484,6 +504,8 @@ class SimpleAgent(BaseAgent):
         active_hooks = lifecycle_hooks
         if active_hooks is None:
             active_hooks = self._lifecycle_hooks
+        else:
+            _warn_if_hooks_register_no_points(active_hooks)
 
         # Fast path: no validator.
         if validator is None:
