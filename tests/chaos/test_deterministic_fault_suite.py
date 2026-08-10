@@ -460,6 +460,20 @@ def test_chaos_event_bus_rejects_malformed_emit_when_armed() -> None:
     bus.arm_drop_next_emit()
     with pytest.raises(EventBusError):
         bus.emit("not-an-event")  # type: ignore[arg-type]
+    assert not bus._drop_next
+    seen: list[str] = []
+    bus.subscribe(ToolCallPostEvent, lambda event: seen.append(event.tool_name))
+    bus.emit(
+        ToolCallPostEvent(
+            step=0,
+            tool_name="kept",
+            tool_input={},
+            succeeded=True,
+            observation="ok",
+            call_index=0,
+        )
+    )
+    assert seen == ["kept"]
 
 
 @pytest.mark.asyncio
@@ -515,10 +529,17 @@ async def test_run_scheduled_walks_full_schedule_without_abort() -> None:
 @pytest.mark.asyncio
 async def test_mixed_faults_run_scheduled_returns_partial_results_before_abort() -> None:
     scenario = get_scenario("mixed_faults")
+    schedule = scenario.schedule()
+    abort_step = next(
+        index for index, kind in enumerate(schedule) if kind is FaultKind.RUN_ABORT
+    )
     with pytest.raises(ChaosRunAbortError) as exc_info:
         await scenario.run_scheduled()
-    assert exc_info.value.partial_results
-    assert exc_info.value.partial_results[-1].kind is not FaultKind.RUN_ABORT
+    assert exc_info.value.step == abort_step
+    assert len(exc_info.value.partial_results) == abort_step
+    assert [result.kind for result in exc_info.value.partial_results] == schedule[
+        :abort_step
+    ]
 
 
 def test_chaos_scenario_bind_event_bus_forwards_to_resilience() -> None:

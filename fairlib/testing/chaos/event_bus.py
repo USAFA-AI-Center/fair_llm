@@ -45,6 +45,8 @@ class ChaosEventBus(AbstractEventBus):
 
     def emit(self, event: FairlibEvent) -> None:
         if not isinstance(event, FairlibEvent):
+            if self._drop_next:
+                self._drop_next = False
             raise EventBusError(
                 f"emit() requires a FairlibEvent instance; got {type(event).__name__}."
             )
