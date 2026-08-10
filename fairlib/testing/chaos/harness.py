@@ -9,12 +9,12 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import random
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import Iterator, Mapping, Sequence
 
 from fairlib.core.errors import ConfigurationError, DegradedResponse, FairlibError
-from fairlib.core.events import ToolCallPostEvent
+from fairlib.core.events import BreakerStateChangeEvent, ToolCallPostEvent
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.message import Message
 from fairlib.modules.mal.circuit_breaker import CircuitBreakerRegistry
@@ -121,21 +121,6 @@ class FaultInjector:
             provider=provider,
         )
 
-    def should_inject(
-        self,
-        kind: FaultKind,
-        probability: float,
-        *,
-        step: int = 0,
-    ) -> bool:
-        if probability <= 0:
-            return False
-        if probability >= 1:
-            return True
-        rng = self._rng_for(f"should_inject:{kind.value}:{step}")
-        draw = rng.uniform(0.0, 1.0)
-        return draw < probability
-
     def fault_schedule(self, steps: int, kinds: Sequence[FaultKind]) -> list[FaultKind]:
         """Return a deterministic per-step fault list of length steps."""
         if not kinds:
@@ -169,11 +154,45 @@ class ChaosScenario:
         FaultKind.TIMEOUT,
         FaultKind.DROP_EVENT,
     )
-    _bound_bus: AbstractEventBus | None = field(default=None, init=False, repr=False)
+    _bound_bus: AbstractEventBus | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
 
-    def bind_event_bus(self, bus: AbstractEventBus) -> None:
+    def bind_event_bus(self, bus: AbstractEventBus) -> ChaosScenario:
         """Forward breaker/resilience observability events to a consumer bus."""
         self._bound_bus = bus
+        return self
+
+    def _breaker_registry(
+        self,
+        *,
+        failure_threshold: int,
+        cooldown_seconds: float,
+    ) -> CircuitBreakerRegistry:
+        registry = CircuitBreakerRegistry(
+            enabled=True,
+            failure_threshold=failure_threshold,
+            cooldown_seconds=cooldown_seconds,
+        )
+        if self._bound_bus is not None:
+
+            def _listener(
+                provider: str,
+                old_state,
+                new_state,
+                failure_count: int,
+            ) -> None:
+                self._bound_bus.emit(
+                    BreakerStateChangeEvent(
+                        provider=provider,
+                        old_state=old_state.value,
+                        new_state=new_state.value,
+                        failure_count=failure_count,
+                    )
+                )
+
+            registry.add_state_change_listener(_listener)
+        return registry
 
     def _timeout_resilience(self, timeout_seconds: float) -> Resilience:
         resilience = Resilience(
@@ -199,8 +218,7 @@ class ChaosScenario:
 
         Returns a log of outcome labels for assertions.
         """
-        registry = CircuitBreakerRegistry(
-            enabled=True,
+        registry = self._breaker_registry(
             failure_threshold=failure_threshold,
             cooldown_seconds=cooldown_seconds,
         )
@@ -231,22 +249,6 @@ class ChaosScenario:
         outcomes.append(f"state:{registry.state_of(provider).value}")
         return outcomes
 
-    def run_breaker_storm(
-        self,
-        provider: str,
-        *,
-        failure_threshold: int = 2,
-        cooldown_seconds: float = _DEFAULT_BREAKER_COOLDOWN_SECONDS,
-    ) -> list[str]:
-        """Synchronous wrapper around arun_breaker_storm for legacy callers."""
-        return asyncio.run(
-            self.arun_breaker_storm(
-                provider,
-                failure_threshold=failure_threshold,
-                cooldown_seconds=cooldown_seconds,
-            )
-        )
-
     async def run_scheduled(
         self,
         *,
@@ -257,8 +259,7 @@ class ChaosScenario:
     ) -> list[ScheduledStepResult]:
         """Walk the scenario schedule and inject each scheduled fault."""
         injector = FaultInjector(ChaosSeed(self.seed))
-        registry = CircuitBreakerRegistry(
-            enabled=True,
+        registry = self._breaker_registry(
             failure_threshold=failure_threshold,
             cooldown_seconds=cooldown_seconds,
         )
@@ -361,13 +362,14 @@ _SCENARIOS: Mapping[str, ChaosScenario] = {
 
 
 def get_scenario(name: str) -> ChaosScenario:
-    """Return a registered scenario by name."""
+    """Return a fresh copy of a registered scenario by name."""
     try:
-        return _SCENARIOS[name]
+        return replace(_SCENARIOS[name])
     except KeyError as exc:
         raise ConfigurationError(f"Unknown chaos scenario: {name!r}") from exc
 
 
 def registered_scenarios() -> Iterator[ChaosScenario]:
-    """Iterate all built-in scenario definitions."""
-    return iter(_SCENARIOS.values())
+    """Iterate fresh copies of all built-in scenario definitions."""
+    for scenario in _SCENARIOS.values():
+        yield replace(scenario)

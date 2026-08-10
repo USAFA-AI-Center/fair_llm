@@ -18,16 +18,18 @@ class ChaosEventBus(AbstractEventBus):
     """Test-support bus wrapper that can drop the next emit on schedule.
 
     Drops defeat audit logging guarantees - use only in chaos/resilience tests.
+    Type conformance with AbstractEventBus is not a safety boundary; this bus
+    can silently suppress audit events when armed.
     """
 
     def __init__(self, inner: AgentEventBus | None = None) -> None:
         self._inner = inner or AgentEventBus()
         self._drop_next = False
         self.dropped_events: list[FairlibEvent] = []
-
-    @property
-    def inner(self) -> AgentEventBus:
-        return self._inner
+        _logger.warning(
+            "ChaosEventBus constructed (test-support only; can defeat audit "
+            "logging when armed to drop emits)."
+        )
 
     def subscribe(
         self, event_type: type[E], callback: Callable[[E], None]

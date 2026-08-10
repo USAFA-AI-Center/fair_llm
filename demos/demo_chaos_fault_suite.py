@@ -10,6 +10,8 @@ import asyncio
 import tempfile
 
 from fairlib.core.base_agent import BaseAgent
+from fairlib.core.event_bus import AgentEventBus
+from fairlib.core.events import BreakerStateChangeEvent
 from fairlib.core.message import Message
 from fairlib.core.session import JsonSessionStore
 from fairlib.modules.memory.base import WorkingMemory
@@ -26,6 +28,15 @@ async def _breaker_demo() -> None:
     schedule = scenario.schedule()
     print(f"Scenario {scenario.name} seed={scenario.seed} schedule={schedule}")
 
+    bus = AgentEventBus()
+    transitions: list[str] = []
+
+    def _capture(event: BreakerStateChangeEvent) -> None:
+        transitions.append(event.new_state)
+
+    bus.subscribe(BreakerStateChangeEvent, _capture)
+    scenario.bind_event_bus(bus)
+
     outcomes = await scenario.arun_breaker_storm(
         "demo-provider",
         failure_threshold=2,
@@ -34,6 +45,7 @@ async def _breaker_demo() -> None:
         print(f"  step {step} ({kind.value}): {outcome}")
     print(f"  {outcomes[-2]}")
     print(f"  {outcomes[-1]}")
+    print(f"  breaker transitions observed: {transitions}")
 
 
 def _checkpoint_demo() -> None:
@@ -49,10 +61,13 @@ def _checkpoint_demo() -> None:
 
         recovered = _CheckpointAgent()
         recovered.memory = WorkingMemory(max_size=10)
+        recovered._checkpoints = []
         record = store.restore_agent("demo-session", recovered)
         print(f"  restored history: {len(recovered.memory.history)} messages")
         print(f"  surviving content: {recovered.memory.history[0].content!r}")
         print(f"  session metadata: {record.metadata}")
+        if recovered._checkpoints:
+            print(f"  restored checkpoints: {len(recovered._checkpoints)}")
 
 
 async def _scheduled_demo() -> None:

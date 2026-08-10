@@ -11,9 +11,9 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from fairlib import Verdict
-from fairlib.core.errors import ConfigurationError, DegradedResponse
+from fairlib.core.errors import ConfigurationError, DegradedResponse, MaxStepsExceeded
 from fairlib.core.event_bus import AgentEventBus
-from fairlib.core.events import ToolCallPostEvent, ToolCallPreEvent
+from fairlib.core.events import BreakerStateChangeEvent, ToolCallPostEvent, ToolCallPreEvent
 from fairlib.core.interfaces.tools import (
     AbstractTool,
     SideEffect,
@@ -38,8 +38,6 @@ from fairlib.testing.chaos import (
     get_scenario,
 )
 from fairlib.testing.chaos.harness import _DEGRADED_PROVIDER_OUTCOMES, _DEFAULT_TIMEOUT_SECONDS
-
-pytest_plugins = ["tests.modules.agent.conftest"]
 
 
 def _format_turn_for_memory(step):
@@ -162,10 +160,11 @@ def test_event_bus_subscriber_fault_does_not_stop_dispatch() -> None:
 
 
 @pytest.mark.asyncio
-async def test_run_abort_faulting_arun_restores_session(tmp_path, real_memory_components, build_agent):
+async def test_session_restore_preserves_agent_checkpoints(
+    tmp_path, real_memory_components, build_agent
+):
     registry = ToolRegistry()
     registry.register_tool(_make_ok_tool())
-    registry.register_tool(_make_abort_tool())
     bus = ChaosEventBus()
     executor = ToolExecutor(registry, events=bus)
     real_memory_components["tool_executor"] = executor
@@ -203,6 +202,20 @@ async def test_run_abort_faulting_arun_restores_session(tmp_path, real_memory_co
     assert recovered._checkpoints[0].checkpoint_id == checkpoint.checkpoint_id
     assert record.checkpoints[0].checkpoint_id == checkpoint.checkpoint_id
 
+
+@pytest.mark.asyncio
+async def test_chaos_abort_tool_isolated_by_executor(
+    real_memory_components,
+    build_agent,
+):
+    registry = ToolRegistry()
+    registry.register_tool(_make_ok_tool())
+    registry.register_tool(_make_abort_tool())
+    bus = ChaosEventBus()
+    executor = ToolExecutor(registry, events=bus)
+    real_memory_components["tool_executor"] = executor
+    agent = build_agent(real_memory_components, events=bus)
+
     abort_action = Action(tool_name="chaos_abort", tool_input="kill")
     real_memory_components["planner"].aplan = AsyncMock(
         side_effect=[
@@ -210,10 +223,68 @@ async def test_run_abort_faulting_arun_restores_session(tmp_path, real_memory_co
             FinalAnswer(text="after-abort"),
         ]
     )
-    result = await recovered.arun("trigger-abort")
+    real_memory_components["planner"].format_turn_for_memory = MagicMock(
+        side_effect=_format_turn_for_memory
+    )
+
+    result = await agent.arun("trigger-abort")
     assert result == "after-abort"
-    history = [message.content for message in recovered.memory.history]
+    history = [message.content for message in agent.memory.history]
     assert "trigger-abort" in history
+    assert any("chaos_abort" in message.content for message in agent.memory.history)
+
+
+@pytest.mark.asyncio
+async def test_arun_kill_via_max_steps_then_session_restore(
+    tmp_path, real_memory_components, build_agent
+):
+    registry = ToolRegistry()
+    registry.register_tool(_make_ok_tool())
+    bus = ChaosEventBus()
+    executor = ToolExecutor(registry, events=bus)
+    real_memory_components["tool_executor"] = executor
+    agent = build_agent(real_memory_components, events=bus)
+
+    ok_action = Action(tool_name="chaos_ok", tool_input="seed")
+    real_memory_components["planner"].aplan = AsyncMock(
+        side_effect=[
+            ToolCallBatch(thought=Thought(text="record"), actions=(ok_action,)),
+            FinalAnswer(text="checkpoint"),
+        ]
+    )
+    real_memory_components["planner"].format_turn_for_memory = MagicMock(
+        side_effect=_format_turn_for_memory
+    )
+
+    await agent.arun("before-kill")
+    checkpoint = agent.save_state(metadata={"phase": "mid-run"})
+
+    store = JsonSessionStore(tmp_path)
+    store.save_agent("chaos-session", agent, metadata={"scenario": "kill"})
+
+    recovered_memory = WorkingMemory(max_size=10)
+    recovered_components = {
+        **real_memory_components,
+        "memory": recovered_memory,
+        "tool_executor": executor,
+    }
+    recovered = build_agent(recovered_components, events=bus, max_steps=2)
+    record = store.restore_agent("chaos-session", recovered)
+
+    assert recovered._checkpoints[0].checkpoint_id == checkpoint.checkpoint_id
+    assert record.checkpoints[0].checkpoint_id == checkpoint.checkpoint_id
+
+    loop_action = Action(tool_name="chaos_ok", tool_input="loop")
+    real_memory_components["planner"].aplan = AsyncMock(
+        return_value=ToolCallBatch(
+            thought=Thought(text="loop"),
+            actions=(loop_action,),
+        )
+    )
+
+    with pytest.raises(MaxStepsExceeded) as exc_info:
+        await recovered.arun("trigger-kill")
+    assert exc_info.value.max_steps == 2
 
 
 @pytest.mark.asyncio
@@ -261,21 +332,52 @@ def test_registered_scenarios_have_stable_schedules(scenario_name: str) -> None:
     assert scenario.schedule() == get_scenario(scenario_name).schedule()
 
 
-def test_should_inject_varies_by_step_for_same_seed() -> None:
-    injector = FaultInjector(ChaosSeed(42))
-    first = [injector.should_inject(FaultKind.DROP_EVENT, 0.5, step=i) for i in range(8)]
-    second = [injector.should_inject(FaultKind.DROP_EVENT, 0.5, step=i) for i in range(8)]
-    assert first == second
-    assert len(set(first)) > 1
+def test_get_scenario_bind_does_not_leak_to_other_callers() -> None:
+    first = get_scenario("timeout_focus")
+    first.bind_event_bus(AgentEventBus())
+    second = get_scenario("timeout_focus")
+    assert second._bound_bus is None
 
 
-def test_provider_failure_is_independent_of_should_inject_order() -> None:
-    injector_a = FaultInjector(ChaosSeed(71))
-    injector_b = FaultInjector(ChaosSeed(71))
-    alone = injector_a.provider_failure("p", attempt=0).kind
-    injector_b.should_inject(FaultKind.DROP_EVENT, 0.5, step=0)
-    after = injector_b.provider_failure("p", attempt=0).kind
-    assert alone == after
+@pytest.mark.asyncio
+async def test_arun_breaker_storm_emits_state_change_on_bound_bus() -> None:
+    bus = AgentEventBus()
+    transitions: list[str] = []
+
+    def _capture(event: BreakerStateChangeEvent) -> None:
+        transitions.append(event.new_state)
+
+    bus.subscribe(BreakerStateChangeEvent, _capture)
+    scenario = ChaosScenario(
+        name="breaker_bus",
+        seed=71,
+        steps=4,
+        fault_kinds=(FaultKind.PROVIDER_FAILURE,),
+    )
+    scenario.bind_event_bus(bus)
+    await scenario.arun_breaker_storm("chaos-demo", failure_threshold=2)
+    assert "open" in transitions
+
+
+@pytest.mark.asyncio
+async def test_run_scheduled_provider_failure_outcome() -> None:
+    bus = AgentEventBus()
+    transitions: list[str] = []
+
+    def _capture(event: BreakerStateChangeEvent) -> None:
+        transitions.append(event.new_state)
+
+    bus.subscribe(BreakerStateChangeEvent, _capture)
+    scenario = ChaosScenario(
+        name="provider_only",
+        seed=71,
+        steps=2,
+        fault_kinds=(FaultKind.PROVIDER_FAILURE,),
+    )
+    scenario.bind_event_bus(bus)
+    results = await scenario.run_scheduled(failure_threshold=1)
+    assert all(result.outcome in _DEGRADED_PROVIDER_OUTCOMES for result in results)
+    assert "open" in transitions
 
 
 def test_fault_schedule_includes_drop_event_and_run_abort() -> None:
