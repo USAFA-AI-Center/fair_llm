@@ -38,16 +38,29 @@ logger = logging.getLogger(__name__)
 # Small local models sometimes pack several schema fields into one
 # tool_input line (host=foo, port=502). Require >=2 pairs before repair.
 _KV_FRAGMENT_RE = re.compile(r"(\w+)\s*=\s*([^,]+?)(?=,\s*\w+\s*=|$)")
+_NUMERIC_SCALAR_RE = re.compile(r"^-?\d+(\.\d+)?$")
+
+
+def _strip_wrapping_quotes(value: str) -> str:
+    return value.strip().strip("'\"")
+
+
+def _normalize_kv_value(key: str, value: str) -> str:
+    """Drop a redundant key= prefix models sometimes nest inside values."""
+    cleaned = _strip_wrapping_quotes(value)
+    prefix = f"{key}="
+    if cleaned.lower().startswith(prefix.lower()):
+        return _strip_wrapping_quotes(cleaned[len(prefix) :])
+    return cleaned
 
 
 def _coerce_kv_scalar(value: str) -> Union[str, int, float]:
-    cleaned = value.strip().strip("'\"")
-    try:
-        if "." in cleaned:
-            return float(cleaned)
-        return int(cleaned)
-    except ValueError:
+    cleaned = _strip_wrapping_quotes(value)
+    if not _NUMERIC_SCALAR_RE.match(cleaned):
         return cleaned
+    if "." in cleaned:
+        return float(cleaned)
+    return int(cleaned)
 
 
 def repair_mangled_kv_tool_input(tool_input: object) -> object:
@@ -60,7 +73,10 @@ def repair_mangled_kv_tool_input(tool_input: object) -> object:
     pairs = _KV_FRAGMENT_RE.findall(stripped)
     if len(pairs) < 2:
         return tool_input
-    return {key: _coerce_kv_scalar(val) for key, val in pairs}
+    return {
+        key: _coerce_kv_scalar(_normalize_kv_value(key, val))
+        for key, val in pairs
+    }
 
 
 class SimpleReActPlanner(BaseTextPlanner):
@@ -297,7 +313,8 @@ class SimpleReActPlanner(BaseTextPlanner):
         tool_name = str(tool_name).strip()
         if isinstance(tool_input, str):
             tool_input = tool_input.strip()
-            tool_input = repair_mangled_kv_tool_input(tool_input)
+            if not self._is_final_answer_name(tool_name):
+                tool_input = repair_mangled_kv_tool_input(tool_input)
 
         if not tool_name:
             raise PlannerParseError(

@@ -587,6 +587,51 @@ def test_agent_does_not_retry_mutating_side_effect(mock_components, build_agent)
 
 
 @pytest.mark.asyncio
+async def test_agent_does_not_retry_when_external_sibling_already_ran(
+    mock_components, build_agent
+):
+    agent = build_agent(mock_components, max_tool_retries=1)
+    probe_action = Action(tool_name="probe_a", tool_input={"host": "slow-plc"})
+    later_action = Action(tool_name="probe_b", tool_input={"host": "ok-plc"})
+    probe_error = ToolInvocationError(
+        "timed out",
+        tool_name="probe_a",
+        kind=ToolInvocationError.Kind.TIMEOUT,
+    )
+    probe_fail = ToolCallResult(
+        tool_name="probe_a",
+        observation=probe_error.render_observation(),
+        succeeded=False,
+        side_effect=SideEffect.EXTERNAL,
+        error=probe_error,
+    )
+    later_ok = ToolCallResult(
+        tool_name="probe_b",
+        observation="open",
+        succeeded=True,
+        side_effect=SideEffect.EXTERNAL,
+    )
+
+    mock_components["planner"].aplan = AsyncMock(
+        side_effect=[
+            ToolCallBatch(
+                thought=Thought(text="try"),
+                actions=(probe_action, later_action),
+            ),
+            FinalAnswer(text="done"),
+        ]
+    )
+    mock_components["tool_executor"].aexecute_batch = AsyncMock(
+        return_value=[probe_fail, later_ok]
+    )
+
+    result = await agent.arun("go")
+
+    assert result == "done"
+    assert mock_components["tool_executor"].aexecute_batch.await_count == 1
+
+
+@pytest.mark.asyncio
 async def test_agent_does_not_retry_when_mutating_sibling_already_ran(
     mock_components, build_agent
 ):
