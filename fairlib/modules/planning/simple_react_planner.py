@@ -31,52 +31,12 @@ from fairlib.core.prompts import FormatInstruction, PromptBuilder, ToolInstructi
 from fairlib.modules.planning.base_text_planner import (
     BaseTextPlanner,
 )
-from fairlib.modules.planning.parse_helpers import load_json_with_degenerate_fallback
+from fairlib.modules.planning.parse_helpers import (
+    load_json_with_degenerate_fallback,
+    repair_mangled_kv_tool_input,
+)
 
 logger = logging.getLogger(__name__)
-
-# Small local models sometimes pack several schema fields into one
-# tool_input line (host=foo, port=502). Require >=2 pairs before repair.
-_KV_FRAGMENT_RE = re.compile(r"(\w+)\s*=\s*([^,]+?)(?=,\s*\w+\s*=|$)")
-_NUMERIC_SCALAR_RE = re.compile(r"^-?\d+(\.\d+)?$")
-
-
-def _strip_wrapping_quotes(value: str) -> str:
-    return value.strip().strip("'\"")
-
-
-def _normalize_kv_value(key: str, value: str) -> str:
-    """Drop a redundant key= prefix models sometimes nest inside values."""
-    cleaned = _strip_wrapping_quotes(value)
-    prefix = f"{key}="
-    if cleaned.lower().startswith(prefix.lower()):
-        return _strip_wrapping_quotes(cleaned[len(prefix) :])
-    return cleaned
-
-
-def _coerce_kv_scalar(value: str) -> Union[str, int, float]:
-    cleaned = _strip_wrapping_quotes(value)
-    if not _NUMERIC_SCALAR_RE.match(cleaned):
-        return cleaned
-    if "." in cleaned:
-        return float(cleaned)
-    return int(cleaned)
-
-
-def repair_mangled_kv_tool_input(tool_input: object) -> object:
-    """Parse comma-separated key=value blobs into a dict when unambiguous."""
-    if not isinstance(tool_input, str):
-        return tool_input
-    stripped = tool_input.strip()
-    if not stripped or "=" not in stripped:
-        return tool_input
-    pairs = _KV_FRAGMENT_RE.findall(stripped)
-    if len(pairs) < 2:
-        return tool_input
-    return {
-        key: _coerce_kv_scalar(_normalize_kv_value(key, val))
-        for key, val in pairs
-    }
 
 
 class SimpleReActPlanner(BaseTextPlanner):

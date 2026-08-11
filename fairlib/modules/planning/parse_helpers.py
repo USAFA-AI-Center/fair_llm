@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import json
-from typing import TYPE_CHECKING, Any, Optional
+import re
+from typing import TYPE_CHECKING, Any, Optional, Union
 
 from fairlib.core.events import (
     DegenerateOutputTrimmedEvent,
@@ -24,6 +25,54 @@ _ADAPTER_PROVIDER_NAMES = {
 }
 
 _EVENT_TEXT_MAX = 500
+
+# Small local models sometimes pack several schema fields into one
+# tool_input line (host=foo, port=502). Require >=2 pairs before repair.
+_KV_FRAGMENT_RE = re.compile(r"(\w+)\s*=\s*([^,]+?)(?=,\s*\w+\s*=|$)")
+_NUMERIC_SCALAR_RE = re.compile(r"^-?\d+(\.\d+)?$")
+
+
+def _strip_wrapping_quotes(value: str) -> str:
+    return value.strip().strip("'\"")
+
+
+def _normalize_kv_value(key: str, value: str) -> str:
+    """Drop a redundant key= prefix models sometimes nest inside values."""
+    cleaned = _strip_wrapping_quotes(value)
+    prefix = f"{key}="
+    if cleaned.lower().startswith(prefix.lower()):
+        return _strip_wrapping_quotes(cleaned[len(prefix) :])
+    return cleaned
+
+
+def _coerce_kv_scalar(value: str) -> Union[str, int, float]:
+    cleaned = _strip_wrapping_quotes(value)
+    if not _NUMERIC_SCALAR_RE.match(cleaned):
+        return cleaned
+    if "." in cleaned:
+        return float(cleaned)
+    return int(cleaned)
+
+
+def repair_mangled_kv_tool_input(tool_input: object) -> object:
+    """Parse comma-separated key=value blobs into a dict when unambiguous.
+
+    Intended for ICS-style scalar fields (host, port, timeout_s). Values that
+    contain commas are not reliably recoverable — fields whose values include
+    commas may be dropped silently rather than erroring.
+    """
+    if not isinstance(tool_input, str):
+        return tool_input
+    stripped = tool_input.strip()
+    if not stripped or "=" not in stripped:
+        return tool_input
+    pairs = _KV_FRAGMENT_RE.findall(stripped)
+    if len(pairs) < 2:
+        return tool_input
+    return {
+        key: _coerce_kv_scalar(_normalize_kv_value(key, val))
+        for key, val in pairs
+    }
 
 
 def strip_markdown_fence(text: str) -> str:

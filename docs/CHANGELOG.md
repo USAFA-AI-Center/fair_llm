@@ -34,6 +34,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   example.
 - README - install troubleshooting (`pip show fair-llm` verification) and updated
   local-model guidance for 1B parse-retry behavior and KV repair.
+- Relocated KV `tool_input` repair helpers to `parse_helpers.py`; schema gate
+  remains on `SimpleReActPlanner` only. Added planner-scope investigation tests.
 
 ## [0.6.1] - 2026-08-10
 

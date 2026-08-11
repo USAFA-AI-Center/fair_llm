@@ -10,10 +10,8 @@ from fairlib.core.interfaces.tools import (
     ToolOutput,
 )
 from fairlib.modules.action.tools.registry import ToolRegistry
-from fairlib.modules.planning.simple_react_planner import (
-    SimpleReActPlanner,
-    repair_mangled_kv_tool_input,
-)
+from fairlib.modules.planning.parse_helpers import repair_mangled_kv_tool_input
+from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
 
 
 class _ProbeInput(BaseModel):
@@ -70,6 +68,15 @@ def test_repair_mangled_kv_tool_input_preserves_dotted_hostnames():
 def test_repair_mangled_kv_tool_input_strips_nested_key_prefix():
     repaired = repair_mangled_kv_tool_input("host=host=slow-plc, port=502")
     assert repaired == {"host": "slow-plc", "port": 502}
+
+
+def test_repair_mangled_kv_tool_input_comma_in_value_drops_field():
+    """Accepted limitation: comma-containing values are not recoverable."""
+    repaired = repair_mangled_kv_tool_input(
+        "name=John Doe, notes=hello, world, active=true"
+    )
+    assert repaired == {"name": "John Doe", "active": "true"}
+    assert "notes" not in repaired
 
 
 def test_parse_simplified_response_repairs_mangled_tool_input():
