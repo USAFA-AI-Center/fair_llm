@@ -198,6 +198,11 @@ class DocumentProcessor:
             segments = method(file_path, filename)
             self.stats["files_processed"] += 1
             return segments
+        except ImportError:
+            # Missing optional dependency: an install problem, not a bad file.
+            # Silently returning [] here would make the corpus quietly
+            # unknowable, so the missing-extra guidance must reach the caller.
+            raise
         except Exception:
             logger.error(f"Error extracting text from {filename}: {traceback.format_exc()}")
             self.stats["extraction_errors"] += 1
@@ -206,8 +211,13 @@ class DocumentProcessor:
     def _extract_pdf(self, file_path: str, filename: str) -> List[Dict[str, Any]]:
         """Extract text from PDF files"""
         if not PDF_LIBS_AVAILABLE:
-            logger.warning("PDF processing libraries not available. Skipping PDF.")
-            return []
+            from fairlib.core.optional_deps import missing_extra_error
+
+            missing_extra_error(
+                extra="documents",
+                purpose="PDF ingestion (DocumentProcessor)",
+                package="pdfplumber, pdf2image, pytesseract",
+            )
         
         segments = []
         

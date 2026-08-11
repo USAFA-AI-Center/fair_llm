@@ -30,8 +30,12 @@ tutorial; each is a candidate v1.0 backlog item.
 
 4. SummarizingMemory.get_history (sync) does not honor pinning and returns a
    placeholder layout; only aget_history summarizes. A sync caller silently
-   loses pinned messages. Candidate: make the sync path either delegate or
-   raise, rather than returning a lossy placeholder.
+   loses pinned messages. Hit live in tutorial 05's memory inspection: the
+   money-shot cell printed a history with no [pinned] row while the agent,
+   on the async path, still knew the constraint; the tutorial now inspects
+   via aget_history. Candidate: make the sync path a thin wrapper over the
+   async one, or make it raise rather than return a lossy placeholder - a
+   silently pin-less history is worse than no answer.
 
 5. SummarizingMemory always keeps history[0] verbatim, so a pin placed first
    proves nothing. Minor, but the pinning contract reads as "position 0 is
@@ -73,16 +77,9 @@ tutorial; each is a candidate v1.0 backlog item.
     mandatory content exists). Prompt bytes change for every consumer, so
     this needs its own eval-gated PR, not a drive-by edit.
 
-11. SummarizingMemory.get_history() (sync) returns a placeholder layout
-    once the history is over limit: it warns, does not honor pinning, and
-    the pinned message is simply absent from the returned view even though
-    aget_history preserves it. Tutorial 05's memory inspection hit this
-    live - the money-shot cell printed a history with no [pinned] row
-    while the agent, on the async path, still knew the constraint. The
-    tutorial now inspects via aget_history. Candidate: implement the sync
-    path as a thin wrapper over the async one, or make it raise instead of
-    returning a wrong view - a silently pin-less history is worse than no
-    answer.
+11. (Folded into finding 4 - same sync get_history pin-dropping defect,
+    recorded twice during different tutorial rounds. Number kept so later
+    references stay stable.)
 
 12. SimpleReActPlanner's key-value parser mangles a tool name when a small
     model stutters the action block - repeating the "tool_name:" line
@@ -101,18 +98,19 @@ tutorial; each is a candidate v1.0 backlog item.
 
 ## Ingestion / MCP (tutorial 12)
 
-13. DocumentProcessor's PDF path depends on pdfplumber, pdf2image, and
-    pytesseract, none of which are declared in any pyproject extra - and
-    when they are absent, process_file returns an EMPTY list with only a
-    log warning. Hit live building tutorial 12 in a fresh venv: two real
-    PDFs in, zero chunks out, no error. A corpus that silently fails to
-    ingest is a corpus the expert silently does not know, which is the
-    same "degrade quietly" failure the no-silent-fallback rule exists to
-    prevent. The tutorial mitigates by documenting the pip install (plus
-    tesseract/poppler system packages) in the series README. Candidate: a
+13. RESOLVED (2026-08-11, pre-merge review round). DocumentProcessor's
+    PDF path depended on pdfplumber, pdf2image, and pytesseract, none
+    declared in any pyproject extra - and when absent, process_file
+    returned an EMPTY list with only a log warning. Hit live building
+    tutorial 12 in a fresh venv: two real PDFs in, zero chunks out, no
+    error - the "degrade quietly" failure the no-silent-fallback rule
+    exists to prevent, made worse once DocumentProcessor was promoted
+    to the public root. Fixed with the FaissVectorStore pattern: a
     [documents] extra declaring the three packages, and a
-    missing_extra_error raise instead of the empty return - the exact
-    pattern FaissVectorStore already uses for faiss.
+    missing_extra_error raise from the PDF path (ImportError now
+    propagates out of process_file instead of being swallowed into the
+    extraction-error fallback). Python-side only; tesseract and poppler
+    system packages still install via the OS, per the README.
 
 14. RESOLVED (2026-08-10, tutorial 12 build). DocumentProcessor and
     create_mcp_enhanced_registry were not importable from the fairlib
@@ -166,3 +164,62 @@ tutorial; each is a candidate v1.0 backlog item.
     the model supplies non-JSON text, coerce simple "key: value" lines
     into a dict before validation - planner behavior change, so
     eval-gated, not a drive-by edit.
+
+## Adapter loading (hardware study, 2026-08-11)
+
+19. HuggingFaceAdapter(quantized=True) transiently allocates the FULL
+    unquantized model on the GPU during load before settling at the
+    4-bit size. Measured on Qwen2.5-7B: 14.3 GB peak allocated during
+    load, 5.9 GB steady state after. The consequence is that 4-bit
+    quantization cannot rescue exactly the GPUs it exists for - an
+    8 GB laptop card OOMs at load on a model whose quantized steady
+    state would fit twice over. Likely cause: the adapter's loading
+    path materializes weights at full precision before bitsandbytes
+    quantizes, instead of letting bnb quantize module-by-module as it
+    loads. Found while measuring the tutorial series' minimum
+    hardware (tutorials/HARDWARE.md). Candidate: pass the
+    quantization_config so weights quantize on the fly during
+    materialization, keeping load peak near steady state.
+
+## Pre-merge review round (2026-08-11)
+
+20. RESOLVED (2026-08-11). KnowledgeBaseQueryTool dropped every chunk's
+    source metadata when formatting its observation - page_content only -
+    so an agent asked to cite sources could only hallucinate the
+    citations, while the chunks carried a ready-made human-readable
+    metadata["source"] label the whole time. Found by review of tutorial
+    12, whose pinned standing order demands file citations. Fixed: the
+    tool now prefixes each retrieved chunk with "[source: ...]" when the
+    label exists, so citations trace to real observation text.
+
+21. A consumer that needs both RAG chunks and full text from the same
+    file pays the extraction stack twice: process_file and
+    read_file_text each run the full extractor path (including per-page
+    OCR) with no cache between them, and get_stats double-counts the
+    files. Tutorial 12 does exactly this - Step 2 chunks the corpus for
+    the vector store, Step 4 re-extracts the same PDFs for deterministic
+    course extraction - which doubles the multi-minute OCR cost on a
+    laptop. Kept as-is in the tutorial: deriving full text by joining
+    chunks would tie correctness to chunk-boundary behavior. Candidate:
+    an extraction cache keyed on file content, or a process_file variant
+    returning chunks and the joined full text from one pass.
+
+22. Untrusted text reaches prompts as inline interpolation, not as
+    delimited data. Two seams hit in review: MCP servers' schema
+    descriptions render into the tool catalog (system prompt), and
+    retrieval source labels render into tool observations. Both now
+    collapse control characters and cap length at the seam (2026-08-11
+    security round), which blocks multi-line instruction smuggling but
+    is mitigation, not architecture. Candidate: a prompt-renderer
+    convention that visibly fences server- and document-derived text as
+    data ("untrusted metadata" blocks), so consumers get the delimiting
+    for free instead of per-seam sanitizers.
+
+23. LongTermMemory.add_document is per-document only: there is no
+    batch path that carries per-document metadata, so a consumer
+    ingesting N documents triggers N embed passes and N full index
+    persists (FaissVectorStore persists on every add_documents call).
+    Tutorial 05 wears this visibly for its six-section manual and now
+    points readers at the store-level batch instead. Candidate: a
+    LongTermMemory.add_documents(texts_with_metadata) that batches into
+    one embed-and-persist.

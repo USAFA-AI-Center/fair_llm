@@ -252,17 +252,17 @@ records = build_specialist(
     "facts, separate them with semicolons on that line.",
     [ReadFileTool(OPS_DIR), ListDirTool(OPS_DIR), GrepTool(OPS_DIR)],
     Example(
-        "User: Which memos mention the checkpoint?\n"
+        "User: Which memos mention convoy movement?\n"
         "Thought: Search the archive; a multi-field tool takes a JSON "
         "object with the schema's fields.\n"
         "Action:\n"
         "tool_name: grep\n"
-        'tool_input: {"pattern": "checkpoint"}\n'
+        'tool_input: {"pattern": "convoy"}\n'
         "(after the observation arrives)\n"
         "Thought: The matches name the memos; answer in plain text.\n"
         "Action:\n"
         "tool_name: final_answer\n"
-        "tool_input: The checkpoint is mentioned in memo_north.txt."
+        "tool_input: Convoy movement appears in memo_midweek.txt."
     ),
 )
 

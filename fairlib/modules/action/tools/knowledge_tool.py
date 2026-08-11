@@ -89,13 +89,24 @@ class KnowledgeBaseQueryTool(AbstractTool):
                 result="Observation: No relevant information was found in the knowledge base for this query."
             )
 
-        # Normalize results to strings for consistent formatting
+        # Normalize results to strings for consistent formatting. A chunk
+        # that knows where it came from says so: retrieval without the
+        # source label makes any citation the model produces unverifiable.
         normalized_chunks = []
         for item in results:
             if isinstance(item, str):
                 normalized_chunks.append(item)
             elif isinstance(item, Document):
-                normalized_chunks.append(item.page_content or "")
+                source = (item.metadata or {}).get("source")
+                content = item.page_content or ""
+                if source:
+                    # The label comes from ingested filenames - untrusted
+                    # input on its way into a prompt. One line, capped, so
+                    # a crafted filename cannot open an instruction block.
+                    label = " ".join(str(source).split())[:200]
+                    normalized_chunks.append(f"[source: {label}]\n{content}")
+                else:
+                    normalized_chunks.append(content)
             else:
                 normalized_chunks.append(str(item))
 

@@ -312,7 +312,10 @@ class QuarantineHostTool(AbstractTool):
     async def acall(self, tool_input: QuarantineInput) -> ToolOutput:
         try:
             with open(QUARANTINE_LOG, "a", encoding="utf-8") as log:
-                log.write(f"QUARANTINED {tool_input.host}: {tool_input.reason}\n")
+                # One log line per action: a model-supplied reason with a
+                # newline in it must not be able to forge extra entries.
+                reason = " ".join(tool_input.reason.split())
+                log.write(f"QUARANTINED {tool_input.host}: {reason}\n")
         except OSError as exc:
             raise ToolInvocationError(
                 f"Could not write the quarantine log: {exc}",

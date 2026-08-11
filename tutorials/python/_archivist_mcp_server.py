@@ -8,6 +8,11 @@ data through a tool that lives in a different process. The underscore
 prefix keeps this file out of the notebook build; it is a server script,
 not a tutorial rung.
 
+This server is deliberately written against the mcp SDK directly, not
+fairlib's MCPServer: it stands in for the third-party server a capstone
+does not control (a lab's database service, a vendor API), which is why
+the tutorial's agent must discover its tools rather than import them.
+
 Usage:
     python _archivist_mcp_server.py /path/to/courses.db
 
@@ -15,8 +20,10 @@ Both tools run parameterized queries against a read-only connection; no
 caller-supplied text is ever interpolated into SQL.
 """
 import asyncio
+import os
 import sqlite3
 import sys
+import urllib.parse
 from typing import Any
 
 from mcp.server import Server
@@ -37,7 +44,11 @@ def create_archives_server(db_path: str) -> Server:
     server = Server("usafa-archives")
 
     def query(sql: str, params: tuple) -> list[sqlite3.Row]:
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        # quote() keeps path characters like ? and # from being read as
+        # URI query syntax, so mode=ro cannot be accidentally overridden.
+        conn = sqlite3.connect(
+            f"file:{urllib.parse.quote(db_path)}?mode=ro", uri=True
+        )
         conn.row_factory = sqlite3.Row
         try:
             return conn.execute(sql, params).fetchall()
@@ -90,7 +101,9 @@ def create_archives_server(db_path: str) -> Server:
         ]
 
     @server.call_tool()
-    async def call_tool(name: str, arguments: Any) -> list[TextContent]:
+    async def call_tool(
+        name: str, arguments: dict[str, Any] | None
+    ) -> list[TextContent]:
         arguments = arguments or {}
         if name == "course_search":
             clauses = []
@@ -151,7 +164,11 @@ async def main() -> None:
     if len(sys.argv) != 2:
         print("Usage: python _archivist_mcp_server.py /path/to/courses.db", file=sys.stderr)
         sys.exit(1)
-    server = create_archives_server(sys.argv[1])
+    db_arg = sys.argv[1]
+    if not os.path.isfile(db_arg):
+        print(f"Database file not found: {db_arg}", file=sys.stderr)
+        sys.exit(1)
+    server = create_archives_server(db_arg)
     async with stdio_server() as (read_stream, write_stream):
         await server.run(read_stream, write_stream, server.create_initialization_options())
 

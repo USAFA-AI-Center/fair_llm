@@ -52,18 +52,6 @@ import math
 import os
 import sys
 
-# A small local model occasionally fumbles a tool call mid-loop (names a
-# tool that does not exist, or guesses a filename before listing). The
-# agent recovers - it hands the mistake back to the model as an
-# observation and the next turn corrects course - but fairlib also logs
-# each recovered fumble at ERROR level, which clutters this teaching
-# notebook. We raise the agent logger's level so those recovered-error
-# lines stay quiet; you still see any fumble-and-recovery in the agent's
-# own memory via show_agent_mind, and tutorial 06 shows how to observe
-# them properly on the event bus. This hides nothing that was not already
-# recovered from.
-logging.getLogger("fairlib.modules.agent.simple_agent").setLevel(logging.CRITICAL)
-
 try:
     # Running as a script: tutorials/ is this file's parent's parent.
     TUTORIALS_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -104,6 +92,18 @@ from fairlib import (
 )
 
 MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "Qwen/Qwen2.5-7B-Instruct")
+
+# A small local model occasionally fumbles a tool call mid-loop (names a
+# tool that does not exist, or guesses a filename before listing). The
+# agent recovers - it hands the mistake back to the model as an
+# observation and the next turn corrects course - but fairlib also logs
+# each recovered fumble at ERROR level, which clutters this teaching
+# notebook. We raise the agent logger's level so those recovered-error
+# lines stay quiet; you still see any fumble-and-recovery in the agent's
+# own memory via show_agent_mind, and tutorial 06 shows how to observe
+# them properly on the event bus. This hides nothing that was not already
+# recovered from.
+logging.getLogger("fairlib.modules.agent.simple_agent").setLevel(logging.CRITICAL)
 
 # %% [markdown]
 # ### A window into the agent's head
@@ -301,7 +301,7 @@ planner.prompt_builder.examples.append(
         "Action:\n"
         "tool_name: final_answer\n"
         "tool_input: Runway 08 has a 7.7 knot headwind and a 6.4 knot "
-        "crosswind from the left."
+        "crosswind from the right."
     )
 )
 
@@ -421,7 +421,9 @@ airfield_files = {
     ),
 }
 for filename, content in airfield_files.items():
-    with open(os.path.join(AIRFIELD_DIR, filename), "w") as handle:
+    with open(
+        os.path.join(AIRFIELD_DIR, filename), "w", encoding="utf-8"
+    ) as handle:
         handle.write(content)
 print(f"Wrote {len(airfield_files)} airfield records to {AIRFIELD_DIR}")
 
@@ -517,7 +519,10 @@ records_clerk = SimpleAgent(
     planner=clerk_planner,
     tool_executor=ToolExecutor(ops_registry),
     memory=WorkingMemory(),
-    max_steps=8,
+    # The fuel-pit tasking below needs about six clean steps (list, grep,
+    # read two or three files, answer); the budget leaves room for the
+    # occasional recovered fumble on top of that.
+    max_steps=12,
 )
 
 

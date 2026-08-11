@@ -99,13 +99,15 @@ def test_process_file_builds_documents_and_metadata(tmp_path):
     assert "segment_index" in m and "chunk_index" in m and "source" in m
 
 
-def test_pdf_without_libs_returns_empty(tmp_path, monkeypatch):
+def test_pdf_without_libs_raises_missing_extra(tmp_path, monkeypatch):
     tool = _mk_proc(tmp_path, exts=[".pdf"])
     # Force PDF libs unavailable
     monkeypatch.setattr(dp_mod, "PDF_LIBS_AVAILABLE", False)
     p = _write(tmp_path, "files/x.pdf", b"%PDF-1.4 fake")
-    segs = tool.extract_text_with_fallback(p)
-    assert segs == []
+    # A missing optional dependency must surface as the actionable
+    # ImportError, not degrade quietly to zero segments.
+    with pytest.raises(ImportError, match="documents"):
+        tool.extract_text_with_fallback(p)
 
 
 def test_pdf_with_ocr_fallback(monkeypatch, tmp_path):

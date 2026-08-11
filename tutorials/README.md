@@ -53,13 +53,17 @@ component*.
   ```
 
   A smaller model makes every tutorial faster and *more* fallible -
-  which makes the reliability tutorials more vivid, not less.
+  which makes the reliability tutorials more vivid, not less. For
+  measured requirements per model size (laptop CPU-only included) and
+  which rungs each size can complete, see
+  [HARDWARE.md](HARDWARE.md).
 - Tutorial 05 onward uses `sentence-transformers` (installed with the
   `[rag]` extra). Tutorial 12 additionally needs PDF ingestion and MCP:
-  `pip install pdfplumber pdf2image pytesseract mcp` plus the
-  `tesseract` and `poppler` system packages (`tesseract-ocr` and
-  `poppler-utils` on Debian/Ubuntu), and a folder of real PDFs -
-  see the tutorial's Step 1 for where to put them.
+  `pip install "fair-llm[documents]" mcp` (or `pip install -e
+  ".[documents]"` from a checkout) plus the `tesseract` and `poppler`
+  system packages (`tesseract-ocr` and `poppler-utils` on
+  Debian/Ubuntu), and a folder of real PDFs - see the tutorial's
+  Step 1 for where to put them.
 
 ```bash
 # script track

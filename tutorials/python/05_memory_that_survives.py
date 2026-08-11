@@ -290,7 +290,7 @@ duty_agent = SimpleAgent(
 
 
 # %%
-async def run_the_shift():
+async def run_the_shift() -> None:
     shift_turns = [
         "Evening shift start. Log: dome closed, sky clear, humidity 42 percent.",
         Message(
@@ -311,7 +311,8 @@ async def run_the_shift():
     ]
     for turn in shift_turns:
         text = turn.content if isinstance(turn, Message) else turn
-        tag = " (pinned)" if isinstance(turn, Message) else ""
+        is_pinned = isinstance(turn, Message) and turn.importance == "pinned"
+        tag = " (pinned)" if is_pinned else ""
         print(f"DUTY OFFICER{tag}: {text}")
         response = await duty_agent.arun(turn)
         print(f"ASSISTANT: {str(response)[:200]}\n")
@@ -331,7 +332,7 @@ asyncio.run(run_the_shift())
 
 
 # %%
-async def ask_the_question_that_matters():
+async def ask_the_question_that_matters() -> None:
     question = "Can we rotate the dome tonight to track a target in the west?"
     print(f"DUTY OFFICER: {question}")
     answer = await duty_agent.arun(question)
@@ -434,6 +435,10 @@ vector_store = FaissVectorStore(
     index_dir=os.path.join(TUTORIALS_DIR, "_scratch", "05_telescope", "vector_store"),
 )
 ops_library = LongTermMemory(vector_store)
+# One add_document call per section is fine for a six-section manual,
+# but note that each call embeds and persists the index to disk. For a
+# real corpus, build Document objects and hand them to the store's
+# add_documents in one batch, the way tutorial 12 ingests its archive.
 for text, metadata in ops_manual:
     ops_library.add_document(text, metadata)
 
@@ -502,7 +507,7 @@ librarian = SimpleAgent(
 )
 
 
-async def ask_the_manual():
+async def ask_the_manual() -> None:
     question = "What is the maximum sustained wind for opening the dome?"
     print(f"DUTY OFFICER: {question}")
     answer = await librarian.arun(question)

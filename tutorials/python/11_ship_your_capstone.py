@@ -1,7 +1,7 @@
 # tutorials/11_ship_your_capstone.py
 """Tutorial 11 - Ship Your Capstone.
 
-Eleventh and final rung of the fairlib tutorial series: centralized
+Eleventh rung of the fairlib tutorial series: centralized
 configuration, the agent as a JSON artifact, conversation checkpoints,
 and provider portability - hand-off day for your capstone. Setup and
 how to run: tutorials/README.md.
@@ -30,8 +30,8 @@ how to run: tutorials/README.md.
 # - How provider portability lets one agent config run behind any
 #   adapter.
 #
-# It closes with the series debrief: all eleven rungs, mapped to your
-# capstone.
+# It closes with a debrief of rungs 01-11, mapped to your capstone;
+# tutorial 12 then composes them into one end-to-end expert agent.
 #
 # *Requirements: a local HuggingFace model (torch plus transformers; a
 # GPU is recommended). Set `FAIR_LLM_DEMO_MODEL` to choose a different
@@ -234,6 +234,15 @@ print(json.dumps(config, indent=2))
 #   which is exactly what your capstone repo's entry point should be.
 # - **Conversation state.** Memory is runtime state, not
 #   configuration; checkpoints handle it, two sections down.
+#
+# And one limitation that is a current gap, not a design choice: the
+# loader's tool factory only knows the built-in `safe_calculator` -
+# other tool names in a config are skipped with a log warning, so a
+# loaded agent is missing them (tutorials/FINDINGS.md item 6). That is
+# why this export deliberately scopes the demo agent to the
+# calculator. For your capstone, treat the config as the record and
+# your build script as the authority: register your tools in code
+# after loading.
 
 # %% [markdown]
 # ### Step 4: load it back, your teammate's first run
@@ -356,7 +365,7 @@ print("Provider swap is one line; the agent config does not change.")
 # between a notebook that worked once and an application a teammate
 # runs tomorrow.
 #
-# The series debrief. Eleven rungs, and for each one the fairlib
+# The debrief so far. Rungs 01-11, and for each one the fairlib
 # surface it taught and the capstone seam it unlocked:
 #
 # - **01, Meet the Model:** `Message`, adapters, statelessness, and

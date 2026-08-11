@@ -40,6 +40,25 @@ _JSON_TYPE_MAP: Dict[str, type] = {
 }
 
 
+# Server-declared text is untrusted input on its way into a system prompt:
+# an MCP server's schema descriptions render into the tool catalog every
+# conversation sees. Collapsing control characters and capping length keeps
+# a hostile server from smuggling multi-line instruction blocks through
+# tool metadata. Data, not instructions - the delimiting side of that rule
+# lives with the prompt renderer.
+_MAX_SCHEMA_TEXT_CHARS = 300
+
+
+def _clean_schema_text(text: Optional[str]) -> Optional[str]:
+    """Collapse whitespace/control characters and cap server-declared text."""
+    if not text:
+        return text
+    cleaned = " ".join(str(text).split())
+    if len(cleaned) > _MAX_SCHEMA_TEXT_CHARS:
+        cleaned = cleaned[: _MAX_SCHEMA_TEXT_CHARS - 3] + "..."
+    return cleaned
+
+
 def _model_from_json_schema(model_name: str, schema: Dict[str, Any]) -> Type[BaseModel]:
     """Synthesize a Pydantic model from an MCP tool's JSON input schema.
 
@@ -58,7 +77,7 @@ def _model_from_json_schema(model_name: str, schema: Dict[str, Any]) -> Type[Bas
         fields: Dict[str, Any] = {}
         for prop_name, prop_def in properties.items():
             py_type = _JSON_TYPE_MAP.get((prop_def or {}).get("type"), Any)
-            description = (prop_def or {}).get("description")
+            description = _clean_schema_text((prop_def or {}).get("description"))
             if prop_name in required:
                 fields[prop_name] = (py_type, Field(..., description=description))
             else:
@@ -130,7 +149,10 @@ class MCPToolAdapter(AbstractTool):
 
     def _build_description(self, tool_definition: Dict[str, Any]) -> str:
         """Build a rich description including schema info."""
-        base_desc = tool_definition.get("description", "No description available.")
+        base_desc = (
+            _clean_schema_text(tool_definition.get("description"))
+            or "No description available."
+        )
 
         # Add input schema info for better LLM understanding
         schema = tool_definition.get("inputSchema", {})
@@ -142,7 +164,7 @@ class MCPToolAdapter(AbstractTool):
             for prop_name, prop_def in props.items():
                 req = " (required)" if prop_name in required else " (optional)"
                 prop_type = prop_def.get("type", "any")
-                prop_desc = prop_def.get("description", "")
+                prop_desc = _clean_schema_text(prop_def.get("description")) or ""
                 params_desc.append(f"  - {prop_name}{req}: {prop_type}. {prop_desc}")
 
             if params_desc:

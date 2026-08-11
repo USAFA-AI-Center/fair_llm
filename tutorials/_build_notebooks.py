@@ -36,44 +36,36 @@ import json
 import re
 import sys
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import List, Optional
 
 _HERE = Path(__file__).resolve().parent
 SCRIPTS_DIR = _HERE / "python"
 NOTEBOOKS_DIR = _HERE / "notebooks"
 
-_MARKER_RE = re.compile(r"^# %%( \[markdown\])?\s*(.*)$")
+_MARKER_RE = re.compile(r"^# %%( \[markdown\])?\s*.*$")
 _ASYNCIO_RUN_RE = re.compile(r"^(\s*)asyncio\.run\((.+)\)\s*$")
 
 
-def _split_docstring(lines: List[str]) -> Tuple[Optional[str], int]:
-    """Return (docstring text, index of first line after it).
+def _docstring_end(lines: List[str]) -> int:
+    """Return the index of the first line after the module docstring.
 
     Only a docstring that opens the file (comments and blank lines may
-    precede it) is recognized; anything else returns (None, 0).
+    precede it) is recognized; anything else returns 0.
     """
     i = 0
     while i < len(lines) and (not lines[i].strip() or lines[i].lstrip().startswith("#")):
         i += 1
     if i >= len(lines) or not lines[i].lstrip().startswith('"""'):
-        return None, 0
-    opener = lines[i].lstrip()
-    body: List[str] = []
-    first = opener[3:]
+        return 0
+    first = lines[i].lstrip()[3:]
     if first.rstrip().endswith('"""') and len(first.rstrip()) >= 3:
-        return first.rstrip()[:-3].strip(), i + 1
-    if first.strip():
-        body.append(first)
+        return i + 1
     i += 1
     while i < len(lines):
         if lines[i].rstrip().endswith('"""'):
-            tail = lines[i].rstrip()[:-3]
-            if tail.strip():
-                body.append(tail)
-            return "\n".join(body).strip("\n"), i + 1
-        body.append(lines[i])
+            return i + 1
         i += 1
-    return None, 0
+    return 0
 
 
 def _cell(cell_type: str, source_lines: List[str], index: int) -> dict:
@@ -107,12 +99,12 @@ def _transform_code_line(line: str) -> str:
 
 def build_notebook(py_path: Path) -> dict:
     """Parse one percent-format tutorial script into a notebook dict."""
-    lines = py_path.read_text().splitlines()
+    lines = py_path.read_text(encoding="utf-8").splitlines()
     cells: List[dict] = []
 
     # The module docstring is the script track's header only; skipping it
     # here keeps the notebook to a single opening markdown cell.
-    _, start = _split_docstring(lines)
+    start = _docstring_end(lines)
 
     current_type: Optional[str] = None
     current: List[str] = []
@@ -171,7 +163,10 @@ def build_notebook(py_path: Path) -> dict:
 
 def main(argv: List[str]) -> int:
     check_only = "--check" in argv
-    selectors = [a for a in argv if a != "--check"]
+    # A bare number selects by two-digit rung: '1' means 01, not 10-12.
+    selectors = [
+        a.zfill(2) if a.isdigit() else a for a in argv if a != "--check"
+    ]
     scripts = sorted(
         p
         for p in SCRIPTS_DIR.glob("[0-9][0-9]_*.py")
@@ -187,10 +182,10 @@ def main(argv: List[str]) -> int:
         rendered = json.dumps(notebook, indent=1, ensure_ascii=False) + "\n"
         target = NOTEBOOKS_DIR / (script.stem + ".ipynb")
         if check_only:
-            if not target.exists() or target.read_text() != rendered:
+            if not target.exists() or target.read_text(encoding="utf-8") != rendered:
                 stale.append(target.name)
             continue
-        target.write_text(rendered)
+        target.write_text(rendered, encoding="utf-8")
         print(f"wrote {target.name}: {len(notebook['cells'])} cells")
     if stale:
         print("STALE (rerun _build_notebooks.py): " + ", ".join(stale))

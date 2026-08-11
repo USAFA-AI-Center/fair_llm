@@ -171,7 +171,12 @@ rag = [
     "scipy==1.15.3",
     "sentence-transformers==5.2.2",
 ]
-all = ["fair-llm[local,rag]"]
+documents = [
+    "pdfplumber==0.11.10",
+    "pdf2image==1.17.0",
+    "pytesseract==0.3.13",
+]
+all = ["fair-llm[local,rag,documents]"]
 test = ["pytest>=8.0", "pytest-asyncio>=0.23", "ruff==0.15.20"]
 
 [tool.coverage.run]

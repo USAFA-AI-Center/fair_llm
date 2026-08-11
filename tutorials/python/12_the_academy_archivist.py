@@ -128,12 +128,15 @@ pdf_names = sorted(
     name for name in os.listdir(ARCHIVE_DIR) if name.lower().endswith(".pdf")
 )
 if not pdf_names:
-    raise SystemExit(
+    print(
         f"No PDFs found in {ARCHIVE_DIR}.\n"
         "Drop one or two PDF documents there (course catalogs, policy\n"
         "documents, any real scanned material) and run this cell again,\n"
         "or set FAIR_LLM_ARCHIVE_DIR to a folder that has some."
     )
+    # Stop here with the guidance above as the last visible output; the
+    # nonzero exit keeps script runners honest about the no-op.
+    raise SystemExit(1)
 print(f"Archive folder: {ARCHIVE_DIR}")
 for name in pdf_names:
     print(f"  {name}")
@@ -202,17 +205,29 @@ if archive_chunks:
 # The wiring is exactly tutorial 05's, at corpus scale: an embedder, a
 # FAISS store that persists itself to disk, a retriever over the store,
 # and the retriever wrapped as a tool the agent can call. On a re-run
-# the store loads from disk instead of re-embedding - delete the
-# `vector_store` folder under `_scratch/12_archivist/` to start fresh.
+# the store loads from disk instead of re-embedding, but only after
+# checking that the persisted chunk count still matches what the
+# corpus yields - an index built from an older corpus would silently
+# not know your new files. Delete the `vector_store` folder under
+# `_scratch/12_archivist/` to force a clean rebuild.
 
 # %%
 embedder = SentenceTransformerEmbedder()
 vector_store = FaissVectorStore(
     embedder, index_dir=os.path.join(SCRATCH_DIR, "vector_store")
 )
-if vector_store.load() and vector_store.ntotal > 0:
+if vector_store.load() and vector_store.ntotal == len(archive_chunks):
     print(f"Loaded persisted index: {vector_store.ntotal} chunks")
 else:
+    # Either no persisted index, or the corpus changed since it was
+    # built (chunk counts disagree) - serving the stale index would
+    # silently pretend the changed files do not exist, so rebuild.
+    if vector_store.ntotal > 0:
+        print(
+            f"Persisted index has {vector_store.ntotal} chunks but the "
+            f"corpus now yields {len(archive_chunks)}; rebuilding."
+        )
+        vector_store.clear()
     print(f"Embedding {len(archive_chunks)} chunks (first run takes a minute)...")
     vector_store.add_documents(archive_chunks)
     print(f"Indexed {vector_store.ntotal} chunks")
@@ -298,8 +313,11 @@ connection.close()
 #
 # `tutorials/python/_archivist_mcp_server.py` is a small stdio MCP
 # server that opens the SQLite file read-only and exposes two tools,
-# `course_search` and `catalog_summary`. Both run parameterized
-# queries - no text from the model is ever pasted into SQL. The agent
+# `course_search` and `catalog_summary`. It is written against the MCP
+# SDK directly, not fairlib's MCPServer, on purpose: it plays the
+# third-party server your capstone does not control. Both tools run
+# parameterized queries - no text from the model is ever pasted into
+# SQL. The agent
 # side needs only a config saying how to launch it;
 # `create_mcp_enhanced_registry` starts the server, discovers its
 # tools, and merges them with the local registry under an `mcp_`
@@ -383,7 +401,7 @@ QUESTIONS = [
 ]
 
 
-async def staff_the_archivist_desk():
+async def staff_the_archivist_desk() -> None:
     registry = await create_mcp_enhanced_registry(
         local_registry, mcp_configs=mcp_configs, tool_prefix="mcp"
     )
