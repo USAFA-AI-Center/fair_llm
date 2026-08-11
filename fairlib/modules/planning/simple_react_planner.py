@@ -18,7 +18,7 @@ from typing import List, Optional, Union
 
 from fairlib.core.errors import PlannerParseError
 from fairlib.core.interfaces.llm import AbstractChatModel
-from fairlib.core.interfaces.tools import AbstractToolRegistry
+from fairlib.core.interfaces.tools import AbstractToolRegistry, StringInput
 from fairlib.core.message import (
     FINAL_ANSWER_TOOL,
     Action,
@@ -115,6 +115,19 @@ class SimpleReActPlanner(BaseTextPlanner):
             provider=provider,
             stream=stream,
         )
+
+    def _should_repair_kv_tool_input(self, tool_name: str) -> bool:
+        """Only repair KV blobs for tools with multi-field structured schemas."""
+        registry = getattr(self, "_tool_registry", None)
+        if registry is None:
+            return True
+        tool = registry.get_all_tools().get(tool_name)
+        if tool is None:
+            return False
+        if tool.input_schema is StringInput:
+            return False
+        fields = getattr(tool.input_schema, "model_fields", None)
+        return bool(fields and len(fields) >= 2)
 
     def _mandatory_instructions(self) -> List[FormatInstruction]:
         """The format rules _parse_simplified_response depends on.
@@ -313,7 +326,10 @@ class SimpleReActPlanner(BaseTextPlanner):
         tool_name = str(tool_name).strip()
         if isinstance(tool_input, str):
             tool_input = tool_input.strip()
-            if not self._is_final_answer_name(tool_name):
+            if (
+                not self._is_final_answer_name(tool_name)
+                and self._should_repair_kv_tool_input(tool_name)
+            ):
                 tool_input = repair_mangled_kv_tool_input(tool_input)
 
         if not tool_name:

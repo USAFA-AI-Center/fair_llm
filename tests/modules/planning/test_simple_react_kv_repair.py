@@ -1,9 +1,46 @@
 """Repair comma-separated key=value tool_input blobs from small local models."""
 
+from pydantic import BaseModel, Field
+
+from fairlib.core.interfaces.tools import (
+    AbstractTool,
+    SideEffect,
+    StringInput,
+    TextResult,
+    ToolOutput,
+)
+from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.planning.simple_react_planner import (
     SimpleReActPlanner,
     repair_mangled_kv_tool_input,
 )
+
+
+class _ProbeInput(BaseModel):
+    host: str = Field(description="Target host.")
+    port: int = Field(description="Target port.")
+
+
+class _ProbeTool(AbstractTool):
+    name = "ics_port_probe"
+    description = "Probe a Modbus port."
+    input_schema = _ProbeInput
+    output_schema = TextResult
+    side_effect = SideEffect.EXTERNAL
+
+    async def acall(self, tool_input: _ProbeInput) -> ToolOutput:
+        return TextResult(result=f"{tool_input.host}:{tool_input.port}")
+
+
+class _EchoTool(AbstractTool):
+    name = "echo_tool"
+    description = "Echoes the input string."
+    input_schema = StringInput
+    output_schema = TextResult
+    side_effect = SideEffect.READ_ONLY
+
+    async def acall(self, tool_input: StringInput) -> ToolOutput:
+        return TextResult(result=tool_input.input)
 
 
 def test_repair_mangled_kv_tool_input_parses_multi_field_blob():
@@ -66,3 +103,35 @@ def test_parse_simplified_response_skips_kv_repair_for_final_answer():
     )
     result = planner._parse_simplified_response(text)
     assert result.text == answer
+
+
+def test_parse_simplified_response_skips_kv_repair_for_string_input_tool():
+    registry = ToolRegistry()
+    registry.register_tool(_EchoTool())
+    planner = SimpleReActPlanner(llm=None, tool_registry=registry)
+    blob = "host=10.0.0.5, port=502"
+    text = (
+        "Thought: echo kv-like text\n"
+        "Action:\n"
+        "tool_name: echo_tool\n"
+        f"tool_input: {blob}"
+    )
+    result = planner._parse_simplified_response(text)
+    action = result.actions[0]
+    assert action.tool_name == "echo_tool"
+    assert action.tool_input == blob
+
+
+def test_parse_simplified_response_repairs_structured_tool_with_registry():
+    registry = ToolRegistry()
+    registry.register_tool(_ProbeTool())
+    planner = SimpleReActPlanner(llm=None, tool_registry=registry)
+    text = (
+        "Thought: probe slow host\n"
+        "Action:\n"
+        "tool_name: ics_port_probe\n"
+        "tool_input: host=slow-plc, port=502"
+    )
+    result = planner._parse_simplified_response(text)
+    action = result.actions[0]
+    assert action.tool_input == {"host": "slow-plc", "port": 502}

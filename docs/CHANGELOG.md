@@ -24,10 +24,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `SimpleAgent(max_tool_retries=...)` - retryable `EXTERNAL` tool failures
   (TIMEOUT / CONNECTION / RATE_LIMIT) within a turn when `max_tool_retries > 0`.
   `MUTATING` failures remain non-retryable; barrier ordering unchanged.
+  Opt-in only (default 0); non-idempotent `EXTERNAL` tools should keep
+  `max_tool_retries=0` unless retry safety is verified per tool.
 - `SimpleReActPlanner` - repairs comma-separated `key=value` `tool_input` blobs
   (for example `host=slow-plc, port=502, timeout_s=0.4`) into structured dicts
-  before dispatch; preserves dotted hostnames/IPs and strips nested `key=` prefixes;
-  mandatory format instructions include a negative packed-field example.
+  before dispatch for multi-field tool schemas only; preserves dotted hostnames/IPs
+  and strips nested `key=` prefixes; skips repair for `StringInput` tools and
+  `final_answer`; mandatory format instructions include a negative packed-field
+  example.
 - README - install troubleshooting (`pip show fair-llm` verification) and updated
   local-model guidance for 1B parse-retry behavior and KV repair.
 
