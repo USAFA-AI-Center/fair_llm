@@ -32,10 +32,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and strips nested `key=` prefixes; skips repair for `StringInput` tools and
   `final_answer`; mandatory format instructions include a negative packed-field
   example.
+- `ReActPlanner` - JSON-first parse with SimpleReAct-style KV resilience fallback
+  when local models ignore the JSON contract; applies the same gated comma-KV
+  `tool_input` repair on both the JSON and KV paths. Shared JSON load strips
+  leading chat role labels (e.g. Ollama ``assistant``) and uses `raw_decode` so
+  a trailing sibling object does not fail the turn. `MultiActionReActPlanner`
+  stays strict JSON (no KV fallback) but shares role-prefix recovery via
+  `load_json_with_degenerate_fallback`.
 - README - install troubleshooting (`pip show fair-llm` verification) and updated
   local-model guidance for 1B parse-retry behavior and KV repair.
-- Relocated KV `tool_input` repair helpers to `parse_helpers.py`; schema gate
-  remains on `SimpleReActPlanner` only. Added planner-scope investigation tests.
+- Relocated KV `tool_input` repair helpers to `parse_helpers.py` (`match_simple_react_kv`,
+  `should_repair_kv_tool_input`, `repair_mangled_kv_tool_input`); schema gate shared
+  by SimpleReAct and ReAct. Added planner-scope investigation tests.
 
 ## [0.6.1] - 2026-08-10
 

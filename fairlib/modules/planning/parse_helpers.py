@@ -4,17 +4,19 @@ from __future__ import annotations
 
 import json
 import re
-from typing import TYPE_CHECKING, Any, Optional, Union
+from typing import TYPE_CHECKING, Any, Optional, Tuple, Union
 
 from fairlib.core.events import (
     DegenerateOutputTrimmedEvent,
     MarkdownFenceStrippedEvent,
 )
 from fairlib.core.interfaces.event_bus import AbstractEventBus
+from fairlib.core.interfaces.tools import StringInput
 from fairlib.modules.mal.degenerate_output import sanitize_degenerate_output
 
 if TYPE_CHECKING:
     from fairlib.core.interfaces.llm import AbstractChatModel
+    from fairlib.core.interfaces.tools import AbstractToolRegistry
 
 _ADAPTER_PROVIDER_NAMES = {
     "OllamaAdapter": "ollama",
@@ -31,6 +33,12 @@ _EVENT_TEXT_MAX = 500
 _KV_FRAGMENT_RE = re.compile(r"(\w+)\s*=\s*([^,]+?)(?=,\s*\w+\s*=|$)")
 _NUMERIC_SCALAR_RE = re.compile(r"^-?\d+(\.\d+)?$")
 
+# Non-greedy tool_input so it stops at end-of-line and does not
+# consume hallucinated continuations.
+_SIMPLE_REACT_KV_RE = re.compile(
+    r"Thought:(.*?)(?=Action:|$).*?Action:\s*tool_name:\s*(.*?)\s*tool_input:\s*([^\n]*)",
+    re.DOTALL | re.IGNORECASE,
+)
 
 def _strip_wrapping_quotes(value: str) -> str:
     return value.strip().strip("'\"")
@@ -75,6 +83,37 @@ def repair_mangled_kv_tool_input(tool_input: object) -> object:
     }
 
 
+def match_simple_react_kv(
+    response_text: str,
+) -> Optional[Tuple[str, str, str]]:
+    """Match Thought/Action/tool_name/tool_input KV lines.
+
+    Returns (thought, tool_name, tool_input) strings when the SimpleReAct
+    wire format is present; None when it is not. Raises TypeError when
+    response_text is not a string (callers map that to PlannerParseError).
+    """
+    match = _SIMPLE_REACT_KV_RE.search(response_text)
+    if match is None:
+        return None
+    thought_text, tool_name, tool_input = match.groups()
+    return thought_text, tool_name, tool_input
+
+
+def should_repair_kv_tool_input(
+    tool_name: str,
+    tool_registry: Optional[AbstractToolRegistry],
+) -> bool:
+    """Only repair KV blobs for tools with multi-field structured schemas."""
+    if tool_registry is None:
+        return True
+    tool = tool_registry.get_all_tools().get(tool_name)
+    if tool is None:
+        return False
+    if tool.input_schema is StringInput:
+        return False
+    fields = getattr(tool.input_schema, "model_fields", None)
+    return bool(fields and len(fields) >= 2)
+
 def strip_markdown_fence(text: str) -> str:
     """Unwrap a response that is a single markdown code fence.
 
@@ -100,6 +139,25 @@ def strip_markdown_fence(text: str) -> str:
     return inner[first_newline + 1 :]
 
 
+_CHAT_ROLE_PREFIX_RE = re.compile(
+    r"(?is)^(?:\s|assistant|user|system|tool|:|\*)+\n+"
+)
+
+
+def strip_chat_role_prefix(text: str) -> str:
+    """Drop leading chat role labels some local adapters echo into content.
+
+    Ollama completions frequently start with a bare ``assistant`` line before
+    the planner JSON object. Only prefixes made of role tokens / whitespace
+    are removed so mid-response prose is left alone.
+    """
+    stripped = text.lstrip()
+    match = _CHAT_ROLE_PREFIX_RE.match(stripped)
+    if match is None:
+        return text
+    return stripped[match.end() :]
+
+
 def load_json_with_degenerate_fallback(
     response_text: str,
     *,
@@ -109,37 +167,73 @@ def load_json_with_degenerate_fallback(
 ) -> Any:
     """Parse JSON from planner text, optionally retrying after degenerate trim.
 
-    Raw text is parsed first. Only on JSONDecodeError, and only when the
-    sanitizer is enabled, a trimmed copy is attempted. Successful recovery
-    emits DegenerateOutputTrimmedEvent so the intervention is auditable.
-    A response that is one markdown-fenced block is unwrapped before either
-    attempt (see strip_markdown_fence); when the unwrap changed the text,
-    MarkdownFenceStrippedEvent fires so that rewrite is auditable too.
+    Raw text is parsed first. On JSONDecodeError, a leading chat role prefix
+    (e.g. ``assistant``) is stripped and ``JSONDecoder.raw_decode`` recovers
+    the first JSON value so trailing sibling objects are ignored. Only when
+    that still fails, and only when the sanitizer is enabled, a trimmed copy
+    is attempted. Successful recovery emits DegenerateOutputTrimmedEvent so
+    the intervention is auditable. A response that is one markdown-fenced
+    block is unwrapped before either attempt (see strip_markdown_fence);
+    when the unwrap changed the text, MarkdownFenceStrippedEvent fires so
+    that rewrite is auditable too.
     """
     from fairlib.core.json_utils import safe_json_loads
 
     unfenced = strip_markdown_fence(response_text)
+    original_error: Optional[json.JSONDecodeError] = None
+
+    def _loads(candidate: str) -> Any:
+        return safe_json_loads(candidate.strip())
+
+    def _loads_first_value(candidate: str) -> Any:
+        """Parse the first JSON value; ignore trailing siblings."""
+        text = candidate.strip()
+        try:
+            return safe_json_loads(text)
+        except json.JSONDecodeError:
+            decoder = json.JSONDecoder()
+            data, _end = decoder.raw_decode(text)
+            return data
+
     try:
-        data = safe_json_loads(unfenced.strip())
-    except json.JSONDecodeError:
-        if not sanitizer_enabled:
-            raise
+        data = _loads(unfenced)
+    except json.JSONDecodeError as exc:
+        original_error = exc
+        data = None
+        role_stripped = strip_chat_role_prefix(unfenced).strip()
+        # Only the role-prefix path uses raw_decode: that recovers Ollama's
+        # ``assistant\\n\\n{...}`` (and optional trailing sibling) without
+        # accepting JSON buried in prose or short-circuiting the sanitizer's
+        # auditable recovery for bare duplicated objects.
+        if role_stripped != unfenced.strip() and (
+            role_stripped.startswith("{") or role_stripped.startswith("[")
+        ):
+            try:
+                data = _loads_first_value(role_stripped)
+            except (json.JSONDecodeError, ValueError):
+                data = None
 
-        cleaned = sanitize_degenerate_output(unfenced)
-        if cleaned == unfenced:
-            raise
+        if data is None:
+            if not sanitizer_enabled:
+                raise original_error
+            cleaned = sanitize_degenerate_output(unfenced)
+            if cleaned == unfenced:
+                raise original_error
+            try:
+                cleaned_role = strip_chat_role_prefix(cleaned).strip()
+                data = _loads_first_value(cleaned_role)
+            except (json.JSONDecodeError, ValueError):
+                raise original_error
 
-        data = safe_json_loads(cleaned.strip())
-
-        if event_bus is not None:
-            event_bus.emit(
-                DegenerateOutputTrimmedEvent(
-                    provider=provider,
-                    original_length=len(unfenced),
-                    retained_length=len(cleaned),
-                    original_text=unfenced[:_EVENT_TEXT_MAX],
+            if event_bus is not None:
+                event_bus.emit(
+                    DegenerateOutputTrimmedEvent(
+                        provider=provider,
+                        original_length=len(unfenced),
+                        retained_length=len(cleaned),
+                        original_text=unfenced[:_EVENT_TEXT_MAX],
+                    )
                 )
-            )
 
     # Fired only on a successful parse: a fenced response that still fails
     # surfaces through the parse error itself, but a turn rescued by the

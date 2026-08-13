@@ -8,6 +8,13 @@ reliably adhere to complex formatting rules; smaller or local models are
 better served by SimpleReActPlanner (fairlib.modules.planning
 .simple_react_planner), which asks for a forgiving key-value format instead.
 
+When a weak local model ignores the JSON contract and emits SimpleReAct-style
+Thought/Action key-value text instead, this planner accepts that shape as a
+resilience fallback after JSON parse fails (and applies the same gated
+comma-KV tool_input repair used by SimpleReActPlanner). Shared JSON loading
+also extracts the first balanced object so role prefixes (e.g. ``assistant``)
+and trailing sibling objects from local chat models still parse.
+
 fairlib ships no prompt content for this planner: applications supply role,
 examples, and workflow text through prompt_builder. Only the parser-coupled
 mandatory format rules live here,
@@ -32,7 +39,12 @@ from fairlib.core.prompts import FormatInstruction, PromptBuilder
 from fairlib.modules.planning.base_text_planner import (
     BaseTextPlanner,
 )
-from fairlib.modules.planning.parse_helpers import load_json_with_degenerate_fallback
+from fairlib.modules.planning.parse_helpers import (
+    load_json_with_degenerate_fallback,
+    match_simple_react_kv,
+    repair_mangled_kv_tool_input,
+    should_repair_kv_tool_input,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +57,9 @@ class ReActPlanner(BaseTextPlanner):
     The class shell (builder property, mandatory-instruction merge, plan/
     aplan shim, parse preamble, prompt cache) lives on BaseTextPlanner;
     this class supplies the JSON prompt content and parser.
+
+    Primary contract is JSON. As a resilience fallback for weak local models,
+    SimpleReAct-style KV blocks are accepted when JSON parsing fails.
 
     Note: If you provide a custom prompt_builder, the mandatory JSON format
     instructions will be automatically merged to ensure parser compatibility.
@@ -75,6 +90,23 @@ class ReActPlanner(BaseTextPlanner):
             provider=provider,
             stream=stream,
         )
+
+    def _should_repair_kv_tool_input(self, tool_name: str) -> bool:
+        """Only repair KV blobs for tools with multi-field structured schemas."""
+        return should_repair_kv_tool_input(
+            tool_name, getattr(self, "_tool_registry", None)
+        )
+
+    def _maybe_repair_tool_input(self, tool_name: str, tool_input: object) -> object:
+        if not isinstance(tool_input, str):
+            return tool_input
+        tool_input = tool_input.strip()
+        if (
+            not self._is_final_answer_name(tool_name)
+            and self._should_repair_kv_tool_input(tool_name)
+        ):
+            return repair_mangled_kv_tool_input(tool_input)
+        return tool_input
 
     def _mandatory_instructions(self) -> List[FormatInstruction]:
         """The format rules _parse_json_response depends on.
@@ -144,20 +176,49 @@ class ReActPlanner(BaseTextPlanner):
             }
         return self._dump_turn(payload)
 
+    def _parse_kv_fallback(
+        self, response_text: str
+    ) -> Optional[Union[FinalAnswer, ToolCallBatch]]:
+        """Accept SimpleReAct KV when the model ignored the JSON contract."""
+        try:
+            kv_match = match_simple_react_kv(response_text)
+        except TypeError:
+            return None
+        if kv_match is None:
+            return None
+        thought_text, tool_name, tool_input = kv_match
+        thought_text = str(thought_text).strip()
+        tool_name = str(tool_name).strip()
+        if not tool_name:
+            return None
+        tool_input = self._maybe_repair_tool_input(tool_name, tool_input)
+        logger.info(
+            "ReActPlanner: accepted SimpleReAct-style KV fallback after JSON failure."
+        )
+        if self._is_final_answer_name(tool_name):
+            return FinalAnswer(
+                text=tool_input if isinstance(tool_input, str) else str(tool_input)
+            )
+        return ToolCallBatch(
+            thought=Thought(text=thought_text),
+            actions=(Action(tool_name=tool_name, tool_input=tool_input),),
+        )
+
     def _parse_json_response(self, response_text: str) -> Union[FinalAnswer, ToolCallBatch]:
-        """Parse the JSON response under the strict ReAct contract.
+        """Parse the JSON response under the ReAct contract.
 
         Expects a single JSON object with a top-level 'thought' string and
-        an 'action' object containing 'tool_name' and 'tool_input'. Any
-        deviation raises PlannerParseError so the agent's retry loop can
-        re-prompt the model rather than silently treating malformed output
-        as an answer.
+        an 'action' object containing 'tool_name' and 'tool_input'. When the
+        response is not valid JSON, a SimpleReAct-style KV block is accepted
+        as a resilience fallback. Any other deviation raises PlannerParseError
+        so the agent's retry loop can re-prompt the model.
 
         Raises:
-            PlannerParseError: when the response is not valid JSON, is not
-                a JSON object, or is missing required keys. The response
-                text rides on the error's raw_output attribute (capped at
-                PLANNER_RAW_OUTPUT_MAX by the error type).
+            PlannerParseError: when the response is not valid JSON (and not
+                recoverable as KV), is not a JSON object, or is missing
+                required keys. The response text rides on the error's
+                raw_output attribute (capped at PLANNER_RAW_OUTPUT_MAX by
+                the error type).
         """
         try:
             response_data = load_json_with_degenerate_fallback(
@@ -191,6 +252,7 @@ class ReActPlanner(BaseTextPlanner):
             # " Final_Answer " finishes cleanly - a padded tool name must
             # dispatch equally cleanly instead of missing the registry.
             tool_name = str(tool_name).strip()
+            tool_input = self._maybe_repair_tool_input(tool_name, tool_input)
 
             if self._is_final_answer_name(tool_name):
                 return FinalAnswer(text=str(tool_input))
@@ -201,6 +263,9 @@ class ReActPlanner(BaseTextPlanner):
             )
 
         except json.JSONDecodeError as e:
+            kv_step = self._parse_kv_fallback(response_text)
+            if kv_step is not None:
+                return kv_step
             logger.warning("ReActPlanner: LLM response was not valid JSON.")
             raise PlannerParseError(
                 "ReActPlanner: LLM response was not valid JSON. The planner "

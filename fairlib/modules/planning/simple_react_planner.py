@@ -13,12 +13,11 @@ next to the parser that depends on them.
 """
 import json
 import logging
-import re
 from typing import List, Optional, Union
 
 from fairlib.core.errors import PlannerParseError
 from fairlib.core.interfaces.llm import AbstractChatModel
-from fairlib.core.interfaces.tools import AbstractToolRegistry, StringInput
+from fairlib.core.interfaces.tools import AbstractToolRegistry
 from fairlib.core.message import (
     FINAL_ANSWER_TOOL,
     Action,
@@ -33,9 +32,10 @@ from fairlib.modules.planning.base_text_planner import (
 )
 from fairlib.modules.planning.parse_helpers import (
     load_json_with_degenerate_fallback,
+    match_simple_react_kv,
     repair_mangled_kv_tool_input,
+    should_repair_kv_tool_input,
 )
-
 logger = logging.getLogger(__name__)
 
 
@@ -78,17 +78,9 @@ class SimpleReActPlanner(BaseTextPlanner):
 
     def _should_repair_kv_tool_input(self, tool_name: str) -> bool:
         """Only repair KV blobs for tools with multi-field structured schemas."""
-        registry = getattr(self, "_tool_registry", None)
-        if registry is None:
-            return True
-        tool = registry.get_all_tools().get(tool_name)
-        if tool is None:
-            return False
-        if tool.input_schema is StringInput:
-            return False
-        fields = getattr(tool.input_schema, "model_fields", None)
-        return bool(fields and len(fields) >= 2)
-
+        return should_repair_kv_tool_input(
+            tool_name, getattr(self, "_tool_registry", None)
+        )
     def _mandatory_instructions(self) -> List[FormatInstruction]:
         """The format rules _parse_simplified_response depends on.
 
@@ -232,9 +224,8 @@ class SimpleReActPlanner(BaseTextPlanner):
         """
         # Non-greedy tool_input so it stops at end-of-line and does not
         # consume hallucinated continuations.
-        pattern = r"Thought:(.*?)(?=Action:|$).*?Action:\s*tool_name:\s*(.*?)\s*tool_input:\s*([^\n]*)"
         try:
-            match = re.search(pattern, response_text, re.DOTALL | re.IGNORECASE)
+            kv_match = match_simple_react_kv(response_text)
         except TypeError as exc:
             # A non-string reached the parser directly (the base preamble
             # guards the plan path, not direct callers). Typed, so the
@@ -244,8 +235,8 @@ class SimpleReActPlanner(BaseTextPlanner):
                 raw_output=repr(response_text),
             ) from exc
 
-        if match:
-            thought_text, tool_name, tool_input = match.groups()
+        if kv_match is not None:
+            thought_text, tool_name, tool_input = kv_match
         else:
             # Secondary accepted shape: JSON object.
             try:

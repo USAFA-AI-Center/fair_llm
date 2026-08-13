@@ -1,7 +1,8 @@
 """Planner-scope investigation tests for ICS capstone (auswein7 / PR #135).
 
-Documents parse-path differences between SimpleReActPlanner (KV + repair) and
-JSON planners (ReActPlanner, MultiActionReActPlanner) on ICS-shaped tool_input.
+Documents parse-path differences between SimpleReActPlanner (KV + repair),
+ReActPlanner (JSON-first with KV resilience fallback + gated repair), and
+MultiActionReActPlanner (strict JSON, no KV repair) on ICS-shaped tool_input.
 """
 
 from __future__ import annotations
@@ -53,13 +54,16 @@ class _EchoTool(AbstractTool):
         return TextResult(result=tool_input.input)
 
 
-def _bare_react_planner():
+def _bare_react_planner(*, registry: ToolRegistry | None = None):
     from fairlib.modules.planning.react_planner import ReActPlanner
 
+    if registry is not None:
+        return ReActPlanner(llm=None, tool_registry=registry)
     planner = ReActPlanner.__new__(ReActPlanner)
     planner._sanitizer_enabled = False
     planner._provider = "mal"
     planner._event_bus = None
+    planner._tool_registry = None
     return planner
 
 
@@ -117,7 +121,7 @@ def test_s1_react_planner_valid_json_tool_call():
     assert step.actions[0].tool_input == {"host": "ok-plc", "port": 502}
 
 
-# --- C1 S2: ICS mangling — KV repair vs JSON no-repair ---
+# --- C1 S2: ICS mangling — gated repair on Simple + ReAct; MultiAction no-repair ---
 
 
 def test_s2_simple_react_repairs_comma_kv_mangling():
@@ -134,8 +138,10 @@ def test_s2_simple_react_repairs_comma_kv_mangling():
     assert step.actions[0].tool_input == {"host": "ok-plc", "port": 502}
 
 
-def test_s2_react_planner_keeps_comma_kv_string_unrepaired():
-    planner = _bare_react_planner()
+def test_s2_react_planner_repairs_comma_kv_string_in_json():
+    registry = ToolRegistry()
+    registry.register_tool(_ProbeTool())
+    planner = _bare_react_planner(registry=registry)
     payload = json.dumps(
         {
             "thought": "probe",
@@ -147,7 +153,7 @@ def test_s2_react_planner_keeps_comma_kv_string_unrepaired():
     )
     step = planner._parse_response(payload)
     assert isinstance(step, ToolCallBatch)
-    assert step.actions[0].tool_input == "host=ok-plc, port=502"
+    assert step.actions[0].tool_input == {"host": "ok-plc", "port": 502}
 
 
 def test_s2_multi_action_keeps_comma_kv_string_unrepaired():
@@ -168,15 +174,44 @@ def test_s2_multi_action_keeps_comma_kv_string_unrepaired():
     assert step.actions[0].tool_input == "host=ok-plc, port=502"
 
 
-def test_s2_react_planner_malformed_comma_kv_outside_json_fails():
+def test_s2_react_planner_kv_outside_json_fallback_repairs():
+    registry = ToolRegistry()
+    registry.register_tool(_ProbeTool())
+    planner = _bare_react_planner(registry=registry)
+    step = planner._parse_response(
+        "Thought: probe\n"
+        "Action:\n"
+        "tool_name: ics_port_probe\n"
+        "tool_input: host=ok-plc, port=502"
+    )
+    assert isinstance(step, ToolCallBatch)
+    assert step.actions[0].tool_name == "ics_port_probe"
+    assert step.actions[0].tool_input == {"host": "ok-plc", "port": 502}
+
+
+def test_s2_react_planner_json_path_used_when_response_is_valid_json():
+    """JSON-first: a contract-conformant object never depends on KV fallback."""
+    planner = _bare_react_planner()
+    payload = json.dumps(
+        {
+            "thought": "from json",
+            "action": {
+                "tool_name": "ics_port_probe",
+                "tool_input": {"host": "ok-plc", "port": 502},
+            },
+        }
+    )
+    step = planner._parse_response(payload)
+    assert isinstance(step, ToolCallBatch)
+    assert step.thought.text == "from json"
+    assert step.actions[0].tool_name == "ics_port_probe"
+    assert step.actions[0].tool_input == {"host": "ok-plc", "port": 502}
+
+
+def test_s2_react_planner_non_kv_garbage_still_fails():
     planner = _bare_react_planner()
     with pytest.raises(PlannerParseError):
-        planner._parse_response(
-            "Thought: probe\n"
-            "Action:\n"
-            "tool_name: ics_port_probe\n"
-            "tool_input: host=ok-plc, port=502"
-        )
+        planner._parse_response("not json and not a Thought/Action block")
 
 
 # --- C1 S3: nested key prefix ---
@@ -208,8 +243,10 @@ def test_s4_simple_react_repairs_whole_blob_in_tool_input():
     }
 
 
-def test_s4_react_planner_json_string_blob_not_repaired():
-    planner = _bare_react_planner()
+def test_s4_react_planner_json_string_blob_repaired():
+    registry = ToolRegistry()
+    registry.register_tool(_ProbeTool())
+    planner = _bare_react_planner(registry=registry)
     blob = "host=slow-plc, port=502, timeout_s=0.4"
     payload = json.dumps(
         {
@@ -218,7 +255,11 @@ def test_s4_react_planner_json_string_blob_not_repaired():
         }
     )
     step = planner._parse_response(payload)
-    assert step.actions[0].tool_input == blob
+    assert step.actions[0].tool_input == {
+        "host": "slow-plc",
+        "port": 502,
+        "timeout_s": 0.4,
+    }
 
 
 # --- C1 S5: final_answer sentinel ---
@@ -250,6 +291,19 @@ def test_s5_react_planner_final_answer_json():
     assert step.text == "Probe complete."
 
 
+def test_s5_react_planner_final_answer_kv_fallback():
+    planner = _bare_react_planner()
+    text = (
+        "Thought: done\n"
+        "Action:\n"
+        "tool_name: final_answer\n"
+        "tool_input: Probe complete."
+    )
+    step = planner._parse_response(text)
+    assert isinstance(step, FinalAnswer)
+    assert step.text == "Probe complete."
+
+
 # --- C1 S6: markdown-fenced JSON ---
 
 
@@ -267,6 +321,26 @@ def test_s6_react_planner_accepts_fenced_json():
     fenced = f"```json\n{inner}\n```"
     step = planner._parse_response(fenced)
     assert isinstance(step, ToolCallBatch)
+
+
+def test_s6_react_planner_strips_assistant_prefix_and_trailing_sibling():
+    planner = _bare_react_planner()
+    first = json.dumps(
+        {
+            "thought": "calc",
+            "action": {"tool_name": "safe_calculator", "tool_input": "2 + 2"},
+        },
+        indent=4,
+    )
+    sibling = json.dumps(
+        {"result": 4, "thought": "done", "action": None},
+        indent=4,
+    )
+    raw = f"assistant\n\n{first}\n{sibling}"
+    step = planner._parse_response(raw)
+    assert isinstance(step, ToolCallBatch)
+    assert step.actions[0].tool_name == "safe_calculator"
+    assert step.actions[0].tool_input == "2 + 2"
 
 
 def test_s6_simple_react_json_fallback_accepts_fenced_json():
@@ -300,6 +374,21 @@ def test_schema_gate_skips_repair_for_string_input_tool():
         f"tool_input: {blob}"
     )
     step = planner._parse_simplified_response(text)
+    assert step.actions[0].tool_input == blob
+
+
+def test_react_schema_gate_skips_repair_for_string_input_tool():
+    registry = ToolRegistry()
+    registry.register_tool(_EchoTool())
+    planner = _bare_react_planner(registry=registry)
+    blob = "host=10.0.0.5, port=502"
+    payload = json.dumps(
+        {
+            "thought": "echo",
+            "action": {"tool_name": "echo_tool", "tool_input": blob},
+        }
+    )
+    step = planner._parse_response(payload)
     assert step.actions[0].tool_input == blob
 
 
