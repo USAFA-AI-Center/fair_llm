@@ -77,7 +77,7 @@ dependencies = [
     "overrides==7.7.0",
     "packaging==25.0",
     "pandas==2.3.0",
-    "pillow==11.2.1",
+    "pillow==12.3.0",
     "posthog==5.4.0",
     "propcache==0.3.2",
     "protobuf==5.29.5",
