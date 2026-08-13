@@ -44,6 +44,7 @@ from fairlib.modules.planning.parse_helpers import (
     match_simple_react_kv,
     repair_mangled_kv_tool_input,
     should_repair_kv_tool_input,
+    try_load_leading_json_value,
 )
 
 logger = logging.getLogger(__name__)
@@ -204,21 +205,68 @@ class ReActPlanner(BaseTextPlanner):
             actions=(Action(tool_name=tool_name, tool_input=tool_input),),
         )
 
+    def _step_from_react_json_data(
+        self, response_data: object, response_text: str
+    ) -> Union[FinalAnswer, ToolCallBatch]:
+        """Build a plan step from a parsed ReAct JSON object (shared paths)."""
+        if not isinstance(response_data, dict):
+            raise PlannerParseError(
+                "ReActPlanner: LLM response was valid JSON but not an object. "
+                "The planner contract requires a JSON object with top-level "
+                "'thought' and 'action' keys.",
+                raw_output=response_text,
+            )
+        thought_text = response_data.get("thought")
+        action_data = response_data.get("action")
+
+        # Only a MISSING thought is a contract violation; an empty
+        # thought string is accepted, matching MultiActionReActPlanner.
+        if thought_text is None or not action_data:
+            raise PlannerParseError(
+                "The JSON response is missing 'thought' or 'action' keys.",
+                raw_output=response_text,
+            )
+
+        tool_name = action_data.get("tool_name")
+        tool_input = action_data.get("tool_input")
+
+        if not tool_name or tool_input is None:
+            raise PlannerParseError(
+                "The 'action' object is missing 'tool_name' or 'tool_input' keys.",
+                raw_output=response_text,
+            )
+
+        thought = Thought(text=str(thought_text))
+        # Strip tool_name whitespace: the sentinel comparison strips, so
+        # " Final_Answer " finishes cleanly - a padded tool name must
+        # dispatch equally cleanly instead of missing the registry.
+        tool_name = str(tool_name).strip()
+        tool_input = self._maybe_repair_tool_input(tool_name, tool_input)
+
+        if self._is_final_answer_name(tool_name):
+            return FinalAnswer(text=str(tool_input))
+
+        return ToolCallBatch(
+            thought=thought,
+            actions=(Action(tool_name=tool_name, tool_input=tool_input),),
+        )
+
     def _parse_json_response(self, response_text: str) -> Union[FinalAnswer, ToolCallBatch]:
         """Parse the JSON response under the ReAct contract.
 
         Expects a single JSON object with a top-level 'thought' string and
         an 'action' object containing 'tool_name' and 'tool_input'. When the
-        response is not valid JSON, a SimpleReAct-style KV block is accepted
-        as a resilience fallback. Any other deviation raises PlannerParseError
-        so the agent's retry loop can re-prompt the model.
+        full string is not valid JSON, a leading JSON object is recovered
+        before SimpleReAct-style KV fallback (so trailing KV cannot hijack a
+        valid leading ReAct object). Any other deviation raises
+        PlannerParseError so the agent's retry loop can re-prompt the model.
 
         Raises:
             PlannerParseError: when the response is not valid JSON (and not
-                recoverable as KV), is not a JSON object, or is missing
-                required keys. The response text rides on the error's
-                raw_output attribute (capped at PLANNER_RAW_OUTPUT_MAX by
-                the error type).
+                recoverable as leading JSON or KV), is not a JSON object, or
+                is missing required keys. The response text rides on the
+                error's raw_output attribute (capped at PLANNER_RAW_OUTPUT_MAX
+                by the error type).
         """
         try:
             response_data = load_json_with_degenerate_fallback(
@@ -227,42 +275,18 @@ class ReActPlanner(BaseTextPlanner):
                 provider=getattr(self, "_provider", "mal"),
                 event_bus=getattr(self, "_event_bus", None),
             )
-            thought_text = response_data.get("thought")
-            action_data = response_data.get("action")
-
-            # Only a MISSING thought is a contract violation; an empty
-            # thought string is accepted, matching MultiActionReActPlanner.
-            if thought_text is None or not action_data:
-                raise PlannerParseError(
-                    "The JSON response is missing 'thought' or 'action' keys.",
-                    raw_output=response_text,
-                )
-
-            tool_name = action_data.get("tool_name")
-            tool_input = action_data.get("tool_input")
-
-            if not tool_name or tool_input is None:
-                raise PlannerParseError(
-                    "The 'action' object is missing 'tool_name' or 'tool_input' keys.",
-                    raw_output=response_text,
-                )
-
-            thought = Thought(text=str(thought_text))
-            # Strip tool_name whitespace: the sentinel comparison strips, so
-            # " Final_Answer " finishes cleanly - a padded tool name must
-            # dispatch equally cleanly instead of missing the registry.
-            tool_name = str(tool_name).strip()
-            tool_input = self._maybe_repair_tool_input(tool_name, tool_input)
-
-            if self._is_final_answer_name(tool_name):
-                return FinalAnswer(text=str(tool_input))
-
-            return ToolCallBatch(
-                thought=thought,
-                actions=(Action(tool_name=tool_name, tool_input=tool_input),),
-            )
+            return self._step_from_react_json_data(response_data, response_text)
 
         except json.JSONDecodeError as e:
+            # Prefer a leading JSON object over KV when both appear: otherwise
+            # trailing Thought/Action scaffolding hijacks the intended action.
+            leading = try_load_leading_json_value(response_text)
+            if leading is not None:
+                try:
+                    return self._step_from_react_json_data(leading, response_text)
+                except (PlannerParseError, KeyError, TypeError, AttributeError):
+                    # Leading value was not a usable ReAct object; fall through.
+                    pass
             kv_step = self._parse_kv_fallback(response_text)
             if kv_step is not None:
                 return kv_step

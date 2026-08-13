@@ -158,6 +158,32 @@ def strip_chat_role_prefix(text: str) -> str:
     return stripped[match.end() :]
 
 
+def try_load_leading_json_value(response_text: str) -> Optional[Any]:
+    """Parse the first JSON value when the payload starts with ``{`` or ``[``.
+
+    Used by ReActPlanner after a full-string JSON failure so a valid leading
+    object is preferred over a trailing SimpleReAct KV block (which would
+    otherwise hijack the turn via KV fallback). Returns None when the text
+    does not begin with a JSON value or the leading value cannot be decoded.
+    Does not invoke the sanitizer path — callers that want auditable
+    degenerate trim should keep using load_json_with_degenerate_fallback.
+    """
+    from fairlib.core.json_utils import safe_json_loads
+
+    unfenced = strip_markdown_fence(response_text)
+    candidate = strip_chat_role_prefix(unfenced).strip()
+    if not (candidate.startswith("{") or candidate.startswith("[")):
+        return None
+    try:
+        return safe_json_loads(candidate)
+    except json.JSONDecodeError:
+        try:
+            data, _end = json.JSONDecoder().raw_decode(candidate)
+            return data
+        except (json.JSONDecodeError, ValueError):
+            return None
+
+
 def load_json_with_degenerate_fallback(
     response_text: str,
     *,
