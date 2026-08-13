@@ -12,7 +12,7 @@ When a weak local model ignores the JSON contract and emits SimpleReAct-style
 Thought/Action key-value text instead, this planner accepts that shape as a
 resilience fallback after JSON parse fails (and applies the same gated
 comma-KV tool_input repair used by SimpleReActPlanner). Shared JSON loading
-also extracts the first balanced object so role prefixes (e.g. ``assistant``)
+also extracts the first balanced object so role prefixes (e.g. 'assistant')
 and trailing sibling objects from local chat models still parse.
 
 fairlib ships no prompt content for this planner: applications supply role,
@@ -20,11 +20,13 @@ examples, and workflow text through prompt_builder. Only the parser-coupled
 mandatory format rules live here,
 next to the parser that depends on them.
 """
+
 import json
 import logging
 from typing import List, Optional, Union
 
 from fairlib.core.errors import PlannerParseError
+from fairlib.core.events import PlannerKvFallbackEvent
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.tools import AbstractToolRegistry
 from fairlib.core.message import (
@@ -44,6 +46,7 @@ from fairlib.modules.planning.parse_helpers import (
     match_simple_react_kv,
     repair_mangled_kv_tool_input,
     should_repair_kv_tool_input,
+    simple_react_kv_tool_input_remainder,
     try_load_leading_json_value,
 )
 
@@ -102,11 +105,15 @@ class ReActPlanner(BaseTextPlanner):
         if not isinstance(tool_input, str):
             return tool_input
         tool_input = tool_input.strip()
-        if (
-            not self._is_final_answer_name(tool_name)
-            and self._should_repair_kv_tool_input(tool_name)
-        ):
-            return repair_mangled_kv_tool_input(tool_input)
+        if not self._is_final_answer_name(
+            tool_name
+        ) and self._should_repair_kv_tool_input(tool_name):
+            return repair_mangled_kv_tool_input(
+                tool_input,
+                event_bus=getattr(self, "_event_bus", None),
+                provider=getattr(self, "_provider", "mal"),
+                tool_name=tool_name,
+            )
         return tool_input
 
     def _mandatory_instructions(self) -> List[FormatInstruction]:
@@ -141,9 +148,7 @@ class ReActPlanner(BaseTextPlanner):
             ),
         ]
 
-    def _parse_response(
-        self, response_text: str
-    ) -> Union[FinalAnswer, ToolCallBatch]:
+    def _parse_response(self, response_text: str) -> Union[FinalAnswer, ToolCallBatch]:
         return self._parse_json_response(response_text)
 
     def format_turn_for_memory(
@@ -180,9 +185,14 @@ class ReActPlanner(BaseTextPlanner):
     def _parse_kv_fallback(
         self, response_text: str
     ) -> Optional[Union[FinalAnswer, ToolCallBatch]]:
-        """Accept SimpleReAct KV when the model ignored the JSON contract."""
+        """Accept SimpleReAct KV when the model ignored the JSON contract.
+
+        Anchored at response start (after an optional chat role prefix) so a
+        mid-prose description of the format cannot dispatch a tool. Emits
+        PlannerKvFallbackEvent when acceptance succeeds.
+        """
         try:
-            kv_match = match_simple_react_kv(response_text)
+            kv_match = match_simple_react_kv(response_text, anchored=True)
         except TypeError:
             return None
         if kv_match is None:
@@ -192,13 +202,40 @@ class ReActPlanner(BaseTextPlanner):
         tool_name = str(tool_name).strip()
         if not tool_name:
             return None
-        tool_input = self._maybe_repair_tool_input(tool_name, tool_input)
-        logger.info(
-            "ReActPlanner: accepted SimpleReAct-style KV fallback after JSON failure."
-        )
         if self._is_final_answer_name(tool_name):
+            # Multi-line final answers: keep everything after tool_input:.
+            remainder = simple_react_kv_tool_input_remainder(
+                response_text, anchored=True
+            )
+            if remainder is not None:
+                tool_input = remainder
+            event_bus = getattr(self, "_event_bus", None)
+            if event_bus is not None:
+                event_bus.emit(
+                    PlannerKvFallbackEvent(
+                        provider=getattr(self, "_provider", "mal"),
+                        original_length=len(response_text),
+                        tool_name=tool_name,
+                        original_text=response_text[:500],
+                    )
+                )
             return FinalAnswer(
                 text=tool_input if isinstance(tool_input, str) else str(tool_input)
+            )
+        tool_input = self._maybe_repair_tool_input(tool_name, tool_input)
+        event_bus = getattr(self, "_event_bus", None)
+        if event_bus is not None:
+            event_bus.emit(
+                PlannerKvFallbackEvent(
+                    provider=getattr(self, "_provider", "mal"),
+                    original_length=len(response_text),
+                    tool_name=tool_name,
+                    original_text=response_text[:500],
+                )
+            )
+        else:
+            logger.info(
+                "ReActPlanner: accepted SimpleReAct-style KV fallback after JSON failure."
             )
         return ToolCallBatch(
             thought=Thought(text=thought_text),
@@ -251,7 +288,9 @@ class ReActPlanner(BaseTextPlanner):
             actions=(Action(tool_name=tool_name, tool_input=tool_input),),
         )
 
-    def _parse_json_response(self, response_text: str) -> Union[FinalAnswer, ToolCallBatch]:
+    def _parse_json_response(
+        self, response_text: str
+    ) -> Union[FinalAnswer, ToolCallBatch]:
         """Parse the JSON response under the ReAct contract.
 
         Expects a single JSON object with a top-level 'thought' string and
@@ -280,7 +319,11 @@ class ReActPlanner(BaseTextPlanner):
         except json.JSONDecodeError as e:
             # Prefer a leading JSON object over KV when both appear: otherwise
             # trailing Thought/Action scaffolding hijacks the intended action.
-            leading = try_load_leading_json_value(response_text)
+            leading = try_load_leading_json_value(
+                response_text,
+                event_bus=getattr(self, "_event_bus", None),
+                provider=getattr(self, "_provider", "mal"),
+            )
             if leading is not None:
                 try:
                     return self._step_from_react_json_data(leading, response_text)

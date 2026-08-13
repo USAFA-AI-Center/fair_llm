@@ -11,6 +11,7 @@ examples, and workflow text through prompt_builder. Only the parser-coupled
 mandatory format rules live here,
 next to the parser that depends on them.
 """
+
 import json
 import logging
 from typing import List, Optional, Union
@@ -36,6 +37,7 @@ from fairlib.modules.planning.parse_helpers import (
     repair_mangled_kv_tool_input,
     should_repair_kv_tool_input,
 )
+
 logger = logging.getLogger(__name__)
 
 
@@ -81,6 +83,7 @@ class SimpleReActPlanner(BaseTextPlanner):
         return should_repair_kv_tool_input(
             tool_name, getattr(self, "_tool_registry", None)
         )
+
     def _mandatory_instructions(self) -> List[FormatInstruction]:
         """The format rules _parse_simplified_response depends on.
 
@@ -104,7 +107,7 @@ class SimpleReActPlanner(BaseTextPlanner):
                 "WRONG (packed schema fields on one line):\n"
                 "tool_input: host=ok-plc, port=502\n"
                 "RIGHT (one scalar value, or use JSON for structured tools):\n"
-                "tool_input: {\"host\": \"ok-plc\", \"port\": 502}\n\n"
+                'tool_input: {"host": "ok-plc", "port": 502}\n\n'
                 "==> IMPORTANT: Your response MUST end immediately after the 'tool_input:' line."
             )
         ]
@@ -132,9 +135,7 @@ class SimpleReActPlanner(BaseTextPlanner):
             )
         return user_input
 
-    def _parse_response(
-        self, response_text: str
-    ) -> Union[FinalAnswer, ToolCallBatch]:
+    def _parse_response(self, response_text: str) -> Union[FinalAnswer, ToolCallBatch]:
         return self._parse_simplified_response(response_text)
 
     def format_turn_for_memory(
@@ -205,8 +206,9 @@ class SimpleReActPlanner(BaseTextPlanner):
             ),
         )
 
-    def _parse_simplified_response(self,
-                                   response_text: str) -> Union[FinalAnswer, ToolCallBatch]:
+    def _parse_simplified_response(
+        self, response_text: str
+    ) -> Union[FinalAnswer, ToolCallBatch]:
         """Parse the simplified key-value response under the strict contract.
 
         Expects 'Thought:', 'Action:', 'tool_name:', and 'tool_input:' lines,
@@ -250,7 +252,9 @@ class SimpleReActPlanner(BaseTextPlanner):
                 action_data = response_data.get("action") or {}
                 tool_name = action_data.get("tool_name")
                 tool_input = action_data.get("tool_input")
-                if not all([thought_text, action_data, tool_name, tool_input is not None]):
+                if not all(
+                    [thought_text, action_data, tool_name, tool_input is not None]
+                ):
                     raise PlannerParseError(
                         "JSON response is missing required keys.",
                         raw_output=response_text,
@@ -277,11 +281,15 @@ class SimpleReActPlanner(BaseTextPlanner):
         tool_name = str(tool_name).strip()
         if isinstance(tool_input, str):
             tool_input = tool_input.strip()
-            if (
-                not self._is_final_answer_name(tool_name)
-                and self._should_repair_kv_tool_input(tool_name)
-            ):
-                tool_input = repair_mangled_kv_tool_input(tool_input)
+            if not self._is_final_answer_name(
+                tool_name
+            ) and self._should_repair_kv_tool_input(tool_name):
+                tool_input = repair_mangled_kv_tool_input(
+                    tool_input,
+                    event_bus=getattr(self, "_event_bus", None),
+                    provider=getattr(self, "_provider", "mal"),
+                    tool_name=tool_name,
+                )
 
         if not tool_name:
             raise PlannerParseError(

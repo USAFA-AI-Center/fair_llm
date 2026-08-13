@@ -43,12 +43,12 @@ from enum import Enum, auto
 from fairlib.core.interfaces.streaming import AbstractStreamFilter
 from fairlib.core.message import FINAL_ANSWER_TOOL
 
-# The parser's marker literals (simple_react_planner regex), matched with
-# its IGNORECASE flag and nothing wider: no whitespace before a colon.
-# Leading whitespace before tool_name/tool_input mirrors the regex's \s*
-# BETWEEN markers, which crosses line boundaries.
-_THOUGHT_RE = re.compile(r"thought:", re.IGNORECASE)
+# Marker literals aligned with parse_helpers.match_simple_react_kv:
+# Thought:/Action: at line start (optional indent); tool_name/tool_input
+# may follow across whitespace. Case-insensitive; no space before the colon.
+_THOUGHT_RE = re.compile(r"^\s*thought:", re.IGNORECASE)
 _ACTION_RE = re.compile(r"action:", re.IGNORECASE)
+_ACTION_LINE_RE = re.compile(r"^\s*action:", re.IGNORECASE)
 _TOOL_NAME_START_RE = re.compile(r"\s*tool_name:", re.IGNORECASE)
 _TOOL_INPUT_START_RE = re.compile(r"\s*tool_input:", re.IGNORECASE)
 _TOOL_INPUT_ANY_RE = re.compile(r"tool_input:", re.IGNORECASE)
@@ -63,13 +63,13 @@ _MAX_HELD = 65536
 
 
 class _FilterState(Enum):
-    PRE_THOUGHT = auto()   # waiting for the Thought: anchor
-    SCANNING = auto()      # anchored; waiting for a binding Action:
-    ACTIONED = auto()      # saw Action:; tool_name must bind across whitespace
+    PRE_THOUGHT = auto()  # waiting for the Thought: anchor
+    SCANNING = auto()  # anchored; waiting for a binding Action:
+    ACTIONED = auto()  # saw Action:; tool_name must bind across whitespace
     NAME_PENDING = auto()  # tool_name: seen with no name text yet
-    ARMED = auto()         # bound name is the sentinel; waiting for tool_input
-    STREAMING = auto()     # inside the answer text, until its first newline
-    DONE = auto()          # answer complete or turn is not a KV final answer
+    ARMED = auto()  # bound name is the sentinel; waiting for tool_input
+    STREAMING = auto()  # inside the answer text, until its first newline
+    DONE = auto()  # answer complete or turn is not a KV final answer
 
 
 class KVFinalAnswerStreamFilter(AbstractStreamFilter):
@@ -112,7 +112,7 @@ class KVFinalAnswerStreamFilter(AbstractStreamFilter):
                 if self._state is _FilterState.ARMED:
                     match = _TOOL_INPUT_START_RE.match(self._buffer)
                     if match:
-                        self._buffer = self._buffer[match.end():]
+                        self._buffer = self._buffer[match.end() :]
                         self._state = _FilterState.STREAMING
                         continue
                 if len(self._buffer) > _MAX_HELD:
@@ -122,7 +122,7 @@ class KVFinalAnswerStreamFilter(AbstractStreamFilter):
                     self._state = _FilterState.DONE
                 break
 
-            line, self._buffer = self._buffer[:newline], self._buffer[newline + 1:]
+            line, self._buffer = self._buffer[:newline], self._buffer[newline + 1 :]
             self._consume_line(line, out)
         return "".join(out)
 
@@ -163,7 +163,7 @@ class KVFinalAnswerStreamFilter(AbstractStreamFilter):
         if newline == -1:
             combined = self._held_whitespace + self._buffer
             kept = combined.rstrip()
-            self._held_whitespace = combined[len(kept):]
+            self._held_whitespace = combined[len(kept) :]
             self._buffer = ""
             if len(self._held_whitespace) > _MAX_HELD:
                 # A whitespace flood is not answer text; drop it and end
@@ -184,15 +184,20 @@ class KVFinalAnswerStreamFilter(AbstractStreamFilter):
     def _consume_line(self, line: str, out: list[str]) -> None:
         """Advance the state machine over one complete line."""
         if self._state is _FilterState.PRE_THOUGHT:
-            match = _THOUGHT_RE.search(line)
+            match = _THOUGHT_RE.match(line)
             if match is None:
                 return
             self._state = _FilterState.SCANNING
-            # The anchor and a binding Action: may share a line.
-            self._scan_for_action(line[match.end():], out)
+            # Action: must begin a later line (optional indent), matching
+            # parse_helpers._find_line_label - do not bind Action: embedded
+            # in the Thought text on this same line.
             return
         if self._state is _FilterState.SCANNING:
-            self._scan_for_action(line, out)
+            # New lines must present Action: at line start (optional indent),
+            # matching parse_helpers._find_line_label.
+            line_match = _ACTION_LINE_RE.match(line)
+            if line_match is not None:
+                self._scan_for_action(line[line_match.start() :], out)
             return
         if self._state is _FilterState.ACTIONED:
             if not line.strip():
@@ -204,7 +209,7 @@ class KVFinalAnswerStreamFilter(AbstractStreamFilter):
                 self._state = _FilterState.SCANNING
                 self._consume_line(line, out)
                 return
-            self._bind_name_text(line[match.end():], out)
+            self._bind_name_text(line[match.end() :], out)
             return
         if self._state is _FilterState.NAME_PENDING:
             if not line.strip():
@@ -218,7 +223,7 @@ class KVFinalAnswerStreamFilter(AbstractStreamFilter):
                 return
             match = _TOOL_INPUT_START_RE.match(line)
             if match is not None:
-                self._resolve_input_text(line[match.end():], out)
+                self._resolve_input_text(line[match.end() :], out)
                 return
             # A non-whitespace line here joins the parser's captured
             # name, so the committed name is no longer the bare
@@ -227,29 +232,27 @@ class KVFinalAnswerStreamFilter(AbstractStreamFilter):
             return
 
     def _scan_for_action(self, text: str, out: list[str]) -> None:
-        """Look for a binding Action: in one line's text.
+        """Bind one Action: at the start of text.
 
-        A non-binding occurrence does not end the search: the parser's
-        regex advances past it, so a later Action: on the same line may
-        still bind. The loop mirrors that advance.
+        A non-binding Action: does not hunt for a later Action: on the same
+        line: parse_helpers likewise refuses
+        'Action: junk Action: tool_name: ...'.
         """
-        while True:
-            match = _ACTION_RE.search(text)
-            if match is None:
-                return
-            remainder = text[match.end():]
-            if not remainder.strip():
-                self._state = _FilterState.ACTIONED
-                return
-            # The parser allows only whitespace between Action: and
-            # tool_name:, so a same-line remainder must BE the tool_name
-            # clause or this Action: does not bind.
-            name_match = _TOOL_NAME_START_RE.match(remainder)
-            if name_match is not None:
-                self._bind_name_text(remainder[name_match.end():], out)
-                return
-            self._state = _FilterState.SCANNING
-            text = remainder
+        match = _ACTION_LINE_RE.match(text)
+        if match is None:
+            match = _ACTION_RE.match(text)
+        if match is None:
+            return
+        remainder = text[match.end() :]
+        if not remainder.strip():
+            self._state = _FilterState.ACTIONED
+            return
+        name_match = _TOOL_NAME_START_RE.match(remainder)
+        if name_match is not None:
+            self._bind_name_text(remainder[name_match.end() :], out)
+            return
+        self._state = _FilterState.SCANNING
+        return
 
     def _bind_name_text(self, name_text: str, out: list[str]) -> None:
         """Consume text following a bound tool_name: marker.
@@ -263,7 +266,7 @@ class KVFinalAnswerStreamFilter(AbstractStreamFilter):
         if input_match is not None:
             name = name_text[: input_match.start()].strip().lower()
             if name == FINAL_ANSWER_TOOL:
-                self._resolve_input_text(name_text[input_match.end():], out)
+                self._resolve_input_text(name_text[input_match.end() :], out)
             else:
                 self._state = _FilterState.DONE
             return

@@ -123,7 +123,8 @@ def test_agent_retry_exhaustion_keeps_final_failure(mock_components, build_agent
     assert mock_components["tool_executor"].aexecute_batch.await_count == 2
 
 
-def test_agent_retries_external_side_effect(mock_components, build_agent):
+def test_agent_does_not_retry_external_side_effect(mock_components, build_agent):
+    """EXTERNAL is outcome-unknown on timeout; never auto-re-dispatch."""
     agent = build_agent(mock_components, max_tool_retries=1)
     action = Action(tool_name="probe", tool_input={"host": "slow-plc"})
     error = ToolInvocationError(
@@ -146,13 +147,13 @@ def test_agent_retries_external_side_effect(mock_components, build_agent):
         ]
     )
     mock_components["tool_executor"].aexecute_batch = AsyncMock(
-        side_effect=[[fail_result], [_success("probe")]]
+        return_value=[fail_result]
     )
 
     result = asyncio.run(agent.arun("go"))
 
     assert result == "done"
-    assert mock_components["tool_executor"].aexecute_batch.await_count == 2
+    assert mock_components["tool_executor"].aexecute_batch.await_count == 1
 
 
 def test_agent_retries_external_read_side_effect(mock_components, build_agent):
@@ -706,7 +707,9 @@ async def test_agent_retry_preserves_call_index_in_multi_action_turn(
 
     assert len(retry_events) == 1
     assert retry_events[0].call_index == 1
-    retry_call = real_memory_components["tool_executor"].aexecute_batch.await_args_list[1]
+    retry_call = real_memory_components["tool_executor"].aexecute_batch.await_args_list[
+        1
+    ]
     assert retry_call.kwargs["call_indices"] == [1]
 
 

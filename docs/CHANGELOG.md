@@ -21,15 +21,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- `SimpleAgent(max_tool_retries=...)` - retryable `EXTERNAL` tool failures
-  (TIMEOUT / CONNECTION / RATE_LIMIT) within a turn when `max_tool_retries > 0`.
-  `MUTATING` failures remain non-retryable; barrier ordering unchanged.
-  Opt-in only (default 0); non-idempotent `EXTERNAL` tools should keep
-  `max_tool_retries=0` unless retry safety is verified per tool.
+- `SimpleAgent(max_tool_retries=...)` - documents that retries remain limited
+  to `READ_ONLY` / `EXTERNAL_READ` (TIMEOUT / CONNECTION / RATE_LIMIT kinds).
+  `EXTERNAL` is never auto-retried: timeouts are outcome-unknown and re-fire
+  risks duplicate actuation. Idempotent network tools should declare
+  `EXTERNAL_READ`. `MUTATING` stays non-retryable; barrier ordering unchanged.
+  Opt-in only (default 0). Per-tool retry-safety declarations remain #133.
 - `SimpleReActPlanner` - repairs comma-separated `key=value` `tool_input` blobs
   (for example `host=slow-plc, port=502, timeout_s=0.4`) into structured dicts
-  before dispatch for multi-field tool schemas only; preserves dotted hostnames/IPs
-  and strips nested `key=` prefixes; skips repair for `StringInput` tools and
+  before dispatch for tools with >=2 required schema fields; preserves dotted
+  hostnames/IPs and strips nested `key=` prefixes; leaves values as strings for
+  Pydantic coercion; refuses repair when fragment coverage is incomplete;
+  emits `ToolInputRepairedEvent`; skips repair for `StringInput` tools and
   `final_answer`; mandatory format instructions include a negative packed-field
   example.
 - `ReActPlanner` - JSON-first parse with SimpleReAct-style KV resilience fallback
@@ -46,7 +49,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Relocated KV `tool_input` repair helpers to `parse_helpers.py` (`match_simple_react_kv`,
   `should_repair_kv_tool_input`, `repair_mangled_kv_tool_input`,
   `extract_leading_markdown_fence`, `try_load_leading_json_value`); schema gate
-  shared by SimpleReAct and ReAct. Added planner-scope investigation tests.
+  shared by SimpleReAct and ReAct. Added planner parse-path matrix tests.
+  Repair refuses incomplete coverage (no silent field drop), leaves scalars as
+  strings, emits `ToolInputRepairedEvent`, and gates on >=2 required schema
+  fields. ReAct KV fallback is start-anchored and emits `PlannerKvFallbackEvent`;
+  leading-JSON recovery emits `LeadingJsonRecoveredEvent`.
 
 ## [0.6.1] - 2026-08-10
 

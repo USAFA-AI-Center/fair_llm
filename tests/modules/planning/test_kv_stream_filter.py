@@ -108,14 +108,16 @@ DOUBLE_ACTION_TURN = (
 )
 
 
-def test_second_action_on_same_line_binds_like_the_parser():
-    assert run_filter([DOUBLE_ACTION_TURN]) == ANSWER
+def test_second_action_on_same_line_does_not_bind():
+    # Parser requires tool_name: across whitespace-only after the first
+    # Action:; 'Action: sidebar Action: tool_name: ...' does not bind.
+    assert run_filter([DOUBLE_ACTION_TURN]) == ""
 
 
 @pytest.mark.parametrize("split_at", range(len(DOUBLE_ACTION_TURN) + 1))
-def test_double_action_every_split_point_yields_exact_answer(split_at):
+def test_double_action_every_split_point_yields_nothing(split_at):
     chunks = [DOUBLE_ACTION_TURN[:split_at], DOUBLE_ACTION_TURN[split_at:]]
-    assert run_filter(chunks) == ANSWER
+    assert run_filter(chunks) == ""
 
 
 def test_second_action_binding_a_tool_call_yields_nothing():

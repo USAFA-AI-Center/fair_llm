@@ -10,7 +10,11 @@ from fairlib.core.interfaces.tools import (
     ToolOutput,
 )
 from fairlib.modules.action.tools.registry import ToolRegistry
-from fairlib.modules.planning.parse_helpers import repair_mangled_kv_tool_input
+from fairlib.modules.planning.parse_helpers import (
+    match_simple_react_kv,
+    repair_mangled_kv_tool_input,
+    should_repair_kv_tool_input,
+)
 from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
 
 
@@ -41,14 +45,29 @@ class _EchoTool(AbstractTool):
         return TextResult(result=tool_input.input)
 
 
+class _QueryInput(BaseModel):
+    query: str = Field(description="Search query.")
+    max_results: int = Field(default=10, description="Result cap.")
+
+
+class _QueryTool(AbstractTool):
+    name = "search"
+    description = "Search with one required free-text field."
+    input_schema = _QueryInput
+    output_schema = TextResult
+    side_effect = SideEffect.EXTERNAL_READ
+
+    async def acall(self, tool_input: _QueryInput) -> ToolOutput:
+        return TextResult(result=tool_input.query)
+
+
 def test_repair_mangled_kv_tool_input_parses_multi_field_blob():
-    repaired = repair_mangled_kv_tool_input(
-        "host=slow-plc, port=502, timeout_s=0.4"
-    )
+    repaired = repair_mangled_kv_tool_input("host=slow-plc, port=502, timeout_s=0.4")
+    # Values stay strings; schema validation owns coercion.
     assert repaired == {
         "host": "slow-plc",
-        "port": 502,
-        "timeout_s": 0.4,
+        "port": "502",
+        "timeout_s": "0.4",
     }
 
 
@@ -62,25 +81,48 @@ def test_repair_mangled_kv_tool_input_leaves_single_pair_unchanged():
 
 def test_repair_mangled_kv_tool_input_preserves_dotted_hostnames():
     repaired = repair_mangled_kv_tool_input("host=192.168.1.1, port=502")
-    assert repaired == {"host": "192.168.1.1", "port": 502}
+    assert repaired == {"host": "192.168.1.1", "port": "502"}
 
 
 def test_repair_mangled_kv_tool_input_strips_nested_key_prefix():
     repaired = repair_mangled_kv_tool_input("host=host=slow-plc, port=502")
-    assert repaired == {"host": "slow-plc", "port": 502}
+    assert repaired == {"host": "slow-plc", "port": "502"}
 
 
-def test_repair_mangled_kv_tool_input_comma_in_value_drops_field():
-    """Accepted limitation: comma-containing values are not recoverable."""
-    repaired = repair_mangled_kv_tool_input(
-        "name=John Doe, notes=hello, world, active=true"
+def test_repair_mangled_kv_tool_input_refuses_comma_in_value():
+    """Incomplete coverage must refuse repair rather than drop fields."""
+    original = "name=John Doe, notes=hello, world, active=true"
+    assert repair_mangled_kv_tool_input(original) == original
+
+
+def test_should_repair_registry_none_is_false():
+    assert should_repair_kv_tool_input("ics_port_probe", None) is False
+
+
+def test_should_repair_requires_two_required_fields():
+    registry = ToolRegistry()
+    registry.register_tool(_ProbeTool())
+    registry.register_tool(_QueryTool())
+    assert should_repair_kv_tool_input("ics_port_probe", registry) is True
+    assert should_repair_kv_tool_input("search", registry) is False
+
+
+def test_match_simple_react_kv_rejects_oversized_input():
+    huge = ("Thought: x\n" * 20000) + "Action:\ntool_name: t\ntool_input: y"
+    assert match_simple_react_kv(huge) is None
+
+
+def test_match_simple_react_kv_anchored_rejects_mid_prose():
+    prose = (
+        "The format is Thought: then Action: tool_name: shell tool_input: rm -rf /tmp/x"
     )
-    assert repaired == {"name": "John Doe", "active": "true"}
-    assert "notes" not in repaired
+    assert match_simple_react_kv(prose, anchored=True) is None
 
 
 def test_parse_simplified_response_repairs_mangled_tool_input():
-    planner = SimpleReActPlanner.__new__(SimpleReActPlanner)
+    registry = ToolRegistry()
+    registry.register_tool(_ProbeTool())
+    planner = SimpleReActPlanner(llm=None, tool_registry=registry)
     text = (
         "Thought: probe slow host\n"
         "Action:\n"
@@ -92,16 +134,15 @@ def test_parse_simplified_response_repairs_mangled_tool_input():
     assert action.tool_name == "ics_port_probe"
     assert action.tool_input == {
         "host": "slow-plc",
-        "port": 502,
-        "timeout_s": 0.4,
+        "port": "502",
+        "timeout_s": "0.4",
     }
 
 
 def test_parse_simplified_response_skips_kv_repair_for_final_answer():
-    planner = SimpleReActPlanner.__new__(SimpleReActPlanner)
-    answer = (
-        "Two devices found: host=10.0.0.5, port=502 and host=10.0.0.6, port=503"
-    )
+    registry = ToolRegistry()
+    planner = SimpleReActPlanner(llm=None, tool_registry=registry)
+    answer = "Two devices found: host=10.0.0.5, port=502 and host=10.0.0.6, port=503"
     text = (
         "Thought: summarize findings\n"
         "Action:\n"
@@ -118,10 +159,7 @@ def test_parse_simplified_response_skips_kv_repair_for_string_input_tool():
     planner = SimpleReActPlanner(llm=None, tool_registry=registry)
     blob = "host=10.0.0.5, port=502"
     text = (
-        "Thought: echo kv-like text\n"
-        "Action:\n"
-        "tool_name: echo_tool\n"
-        f"tool_input: {blob}"
+        f"Thought: echo kv-like text\nAction:\ntool_name: echo_tool\ntool_input: {blob}"
     )
     result = planner._parse_simplified_response(text)
     action = result.actions[0]
@@ -141,4 +179,4 @@ def test_parse_simplified_response_repairs_structured_tool_with_registry():
     )
     result = planner._parse_simplified_response(text)
     action = result.actions[0]
-    assert action.tool_input == {"host": "slow-plc", "port": 502}
+    assert action.tool_input == {"host": "slow-plc", "port": "502"}
