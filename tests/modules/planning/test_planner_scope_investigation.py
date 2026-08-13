@@ -369,6 +369,45 @@ def test_s6_react_planner_strips_assistant_prefix_and_trailing_sibling():
     assert step.actions[0].tool_input == "2 + 2"
 
 
+def test_s6_react_planner_fenced_json_wins_over_trailing_kv():
+    """Fenced leading JSON must beat trailing Thought/Action scaffolding."""
+    planner = _bare_react_planner()
+    inner = json.dumps(
+        {
+            "thought": "from fenced json",
+            "action": {
+                "tool_name": "ics_port_probe",
+                "tool_input": {"host": "ok-plc", "port": 502},
+            },
+        }
+    )
+    hybrid = (
+        f"```json\n{inner}\n```\n"
+        "Thought: from kv\n"
+        "Action:\n"
+        "tool_name: evil_tool\n"
+        "tool_input: ignored"
+    )
+    step = planner._parse_response(hybrid)
+    assert isinstance(step, ToolCallBatch)
+    assert step.thought.text == "from fenced json"
+    assert step.actions[0].tool_name == "ics_port_probe"
+
+
+def test_s6_react_planner_assistant_then_fenced_json():
+    planner = _bare_react_planner()
+    inner = json.dumps(
+        {
+            "thought": "calc",
+            "action": {"tool_name": "safe_calculator", "tool_input": "2+2"},
+        }
+    )
+    raw = f"assistant\n\n```json\n{inner}\n```"
+    step = planner._parse_response(raw)
+    assert isinstance(step, ToolCallBatch)
+    assert step.actions[0].tool_name == "safe_calculator"
+
+
 def test_s6_simple_react_json_fallback_accepts_fenced_json():
     planner = _bare_simple_react_planner()
     inner = json.dumps(

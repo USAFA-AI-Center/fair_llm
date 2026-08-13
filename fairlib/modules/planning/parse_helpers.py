@@ -142,6 +142,9 @@ def strip_markdown_fence(text: str) -> str:
 _CHAT_ROLE_PREFIX_RE = re.compile(
     r"(?is)^(?:\s|assistant|user|system|tool|:|\*)+\n+"
 )
+# Leading fence only (opening line + body + closing fence). Trailing text after
+# the close fence is ignored so ReAct can prefer fenced JSON over trailing KV.
+_LEADING_FENCE_RE = re.compile(r"^```[^\n]*\n(.*?)```", re.DOTALL)
 
 
 def strip_chat_role_prefix(text: str) -> str:
@@ -158,20 +161,44 @@ def strip_chat_role_prefix(text: str) -> str:
     return stripped[match.end() :]
 
 
+def extract_leading_markdown_fence(text: str) -> Optional[str]:
+    """Return inner text of a leading markdown fence, else None.
+
+    Unlike strip_markdown_fence, allows trailing content after the closing
+    fence so a fenced ReAct JSON object is recoverable when the model also
+    appends SimpleReAct KV scaffolding.
+    """
+    match = _LEADING_FENCE_RE.match(text.strip())
+    if match is None:
+        return None
+    return match.group(1)
+
+
 def try_load_leading_json_value(response_text: str) -> Optional[Any]:
-    """Parse the first JSON value when the payload starts with ``{`` or ``[``.
+    """Parse the first JSON value from a leading object/array or leading fence.
 
     Used by ReActPlanner after a full-string JSON failure so a valid leading
     object is preferred over a trailing SimpleReAct KV block (which would
-    otherwise hijack the turn via KV fallback). Returns None when the text
-    does not begin with a JSON value or the leading value cannot be decoded.
-    Does not invoke the sanitizer path — callers that want auditable
-    degenerate trim should keep using load_json_with_degenerate_fallback.
+    otherwise hijack the turn via KV fallback). Handles:
+    - bare ``{...}`` / ``[...]`` (with optional trailing siblings via raw_decode)
+    - leading `` ```json `` fence even when trailing text follows the close fence
+    - optional leading chat role label before either shape
+
+    Returns None when no leading JSON value can be decoded. Does not invoke
+    the sanitizer path.
     """
     from fairlib.core.json_utils import safe_json_loads
 
-    unfenced = strip_markdown_fence(response_text)
-    candidate = strip_chat_role_prefix(unfenced).strip()
+    candidate = strip_chat_role_prefix(response_text).strip()
+    fenced_inner = extract_leading_markdown_fence(candidate)
+    if fenced_inner is not None:
+        candidate = fenced_inner.strip()
+    else:
+        # Whole-response fence (no trailing text) — same as strip_markdown_fence.
+        whole = strip_markdown_fence(candidate)
+        if whole != candidate:
+            candidate = whole.strip()
+
     if not (candidate.startswith("{") or candidate.startswith("[")):
         return None
     try:
@@ -194,19 +221,20 @@ def load_json_with_degenerate_fallback(
     """Parse JSON from planner text, optionally retrying after degenerate trim.
 
     Raw text is parsed first. On JSONDecodeError, a leading chat role prefix
-    (e.g. ``assistant``) is stripped and ``JSONDecoder.raw_decode`` recovers
-    the first JSON value so trailing sibling objects are ignored. Only when
-    that still fails, and only when the sanitizer is enabled, a trimmed copy
-    is attempted. Successful recovery emits DegenerateOutputTrimmedEvent so
-    the intervention is auditable. A response that is one markdown-fenced
-    block is unwrapped before either attempt (see strip_markdown_fence);
-    when the unwrap changed the text, MarkdownFenceStrippedEvent fires so
-    that rewrite is auditable too.
+    (e.g. ``assistant``) is stripped and then a whole-response markdown fence
+    is unwrapped so ``assistant`` + fenced JSON recovers. ``JSONDecoder.raw_decode``
+    recovers the first JSON value so trailing sibling objects are ignored.
+    Only when that still fails, and only when the sanitizer is enabled, a
+    trimmed copy is attempted. Successful recovery emits
+    DegenerateOutputTrimmedEvent so the intervention is auditable. When a
+    whole-response fence unwrap changed the text, MarkdownFenceStrippedEvent
+    fires so that rewrite is auditable too.
     """
     from fairlib.core.json_utils import safe_json_loads
 
     unfenced = strip_markdown_fence(response_text)
     original_error: Optional[json.JSONDecodeError] = None
+    fence_source_for_event = response_text
 
     def _loads(candidate: str) -> Any:
         return safe_json_loads(candidate.strip())
@@ -226,18 +254,39 @@ def load_json_with_degenerate_fallback(
     except json.JSONDecodeError as exc:
         original_error = exc
         data = None
-        role_stripped = strip_chat_role_prefix(unfenced).strip()
-        # Only the role-prefix path uses raw_decode: that recovers Ollama's
-        # ``assistant\\n\\n{...}`` (and optional trailing sibling) without
-        # accepting JSON buried in prose or short-circuiting the sanitizer's
-        # auditable recovery for bare duplicated objects.
-        if role_stripped != unfenced.strip() and (
-            role_stripped.startswith("{") or role_stripped.startswith("[")
-        ):
+
+        # Role prefix first, then whole-response fence: Ollama often emits
+        # ``assistant\\n\\n```json\\n{...}\\n``` `` which does not start with
+        # backticks until the role line is dropped.
+        # raw_decode is only used after a real role-prefix strip so bare
+        # fenced duplicates still reach the sanitizer (auditable trim).
+        role_stripped = strip_chat_role_prefix(response_text).strip()
+        role_changed = role_stripped != response_text.strip()
+        if role_changed:
+            role_unfenced = strip_markdown_fence(role_stripped)
+            if role_unfenced != role_stripped:
+                fence_source_for_event = role_stripped
+                unfenced = role_unfenced
             try:
-                data = _loads_first_value(role_stripped)
+                if role_unfenced.strip().startswith("{") or role_unfenced.strip().startswith(
+                    "["
+                ):
+                    data = _loads_first_value(role_unfenced)
+                    unfenced = role_unfenced
             except (json.JSONDecodeError, ValueError):
                 data = None
+        else:
+            # Fence already unwrapped from the raw text; try role strip on it
+            # (no-op when none). Do not raw_decode here — that would bypass
+            # sanitizer recovery for duplicated objects inside one fence.
+            role_on_unfenced = strip_chat_role_prefix(unfenced).strip()
+            if role_on_unfenced != unfenced.strip() and (
+                role_on_unfenced.startswith("{") or role_on_unfenced.startswith("[")
+            ):
+                try:
+                    data = _loads_first_value(role_on_unfenced)
+                except (json.JSONDecodeError, ValueError):
+                    data = None
 
         if data is None:
             if not sanitizer_enabled:
@@ -247,7 +296,8 @@ def load_json_with_degenerate_fallback(
                 raise original_error
             try:
                 cleaned_role = strip_chat_role_prefix(cleaned).strip()
-                data = _loads_first_value(cleaned_role)
+                cleaned_unfenced = strip_markdown_fence(cleaned_role)
+                data = _loads_first_value(cleaned_unfenced)
             except (json.JSONDecodeError, ValueError):
                 raise original_error
 
@@ -264,13 +314,13 @@ def load_json_with_degenerate_fallback(
     # Fired only on a successful parse: a fenced response that still fails
     # surfaces through the parse error itself, but a turn rescued by the
     # unwrap must stay visible in the event stream.
-    if unfenced != response_text and event_bus is not None:
+    if unfenced != fence_source_for_event and event_bus is not None:
         event_bus.emit(
             MarkdownFenceStrippedEvent(
                 provider=provider,
-                original_length=len(response_text),
+                original_length=len(fence_source_for_event),
                 retained_length=len(unfenced),
-                original_text=response_text[:_EVENT_TEXT_MAX],
+                original_text=fence_source_for_event[:_EVENT_TEXT_MAX],
             )
         )
     return data
