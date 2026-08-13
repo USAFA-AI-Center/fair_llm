@@ -172,8 +172,8 @@ rag = [
     "sentence-transformers==5.2.2",
 ]
 documents = [
-    "pdfplumber==0.11.10",
     "pdf2image==1.17.0",
+    "pdfplumber==0.11.10",
     "pytesseract==0.3.13",
 ]
 all = ["fair-llm[local,rag,documents]"]

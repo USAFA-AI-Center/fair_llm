@@ -237,6 +237,38 @@ def test_load_documents_from_folder_uses_process_file_and_progress(tmp_path, mon
     # progress called and final one reaches 1.0
     assert calls and any(abs(p - 1.0) < 1e-9 for p, _ in calls)
 
+
+def test_load_documents_from_folder_mixed_missing_extra_keeps_batch(tmp_path, monkeypatch, caplog):
+    # One PDF in a mixed folder without the documents extra must not lose
+    # the rest of the corpus: the PDF is skipped with the install guidance
+    # logged, and the text files still load.
+    tool = _mk_proc(tmp_path, exts=[".txt", ".pdf"])
+    monkeypatch.setattr(dp_mod, "PDF_LIBS_AVAILABLE", False)
+
+    _write(tmp_path, "files/a.txt", b"alpha body")
+    _write(tmp_path, "files/b.pdf", b"%PDF-1.4 fake")
+    _write(tmp_path, "files/c.txt", b"gamma body")
+
+    with caplog.at_level("WARNING"):
+        docs = tool.load_documents_from_folder()
+
+    sources = {d.metadata["source"] for d in docs}
+    assert sources == {"a.txt", "c.txt"}
+    # The actionable missing-extra guidance surfaced in the log.
+    assert any("documents" in rec.message for rec in caplog.records)
+
+
+def test_load_whole_documents_mixed_missing_extra_keeps_batch(tmp_path, monkeypatch):
+    tool = _mk_proc(tmp_path, exts=[".txt", ".pdf"])
+    monkeypatch.setattr(dp_mod, "PDF_LIBS_AVAILABLE", False)
+
+    _write(tmp_path, "files/real.txt", b"content")
+    _write(tmp_path, "files/locked.pdf", b"%PDF-1.4 fake")
+
+    (doc,) = tool.load_whole_documents(str(tmp_path / "files"))
+
+    assert doc.metadata["source"] == "real.txt"
+
 # ---- whole-document loading -------------------------------------------------
 # process_file/load_documents_from_folder chunk for RAG; consumers like the
 # autograders read whole files back through the same extractor stack.

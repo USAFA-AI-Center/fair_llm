@@ -102,8 +102,13 @@ class KnowledgeBaseQueryTool(AbstractTool):
                 if source:
                     # The label comes from ingested filenames - untrusted
                     # input on its way into a prompt. One line, capped, so
-                    # a crafted filename cannot open an instruction block.
-                    label = " ".join(str(source).split())[:200]
+                    # a crafted filename cannot span multiple lines; a
+                    # single-line filename can still read as text, so the
+                    # label is framed as data, never trusted as an
+                    # instruction.
+                    label = " ".join(str(source).split())
+                    if len(label) > 200:
+                        label = label[:197] + "..."
                     normalized_chunks.append(f"[source: {label}]\n{content}")
                 else:
                     normalized_chunks.append(content)

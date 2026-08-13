@@ -10,6 +10,7 @@ than in process. The executor owns input normalization, so this adapter no longe
 parses raw strings itself; acall receives the validated input model, turns it
 back into the MCP arguments dict, and calls the server.
 """
+import unicodedata
 from typing import Any, Dict, Optional, Type, TYPE_CHECKING
 from urllib.parse import urlparse
 
@@ -42,18 +43,24 @@ _JSON_TYPE_MAP: Dict[str, type] = {
 
 # Server-declared text is untrusted input on its way into a system prompt:
 # an MCP server's schema descriptions render into the tool catalog every
-# conversation sees. Collapsing control characters and capping length keeps
-# a hostile server from smuggling multi-line instruction blocks through
-# tool metadata. Data, not instructions - the delimiting side of that rule
+# conversation sees. Collapsing whitespace, stripping control and format
+# characters, and capping length keeps a hostile server from smuggling
+# multi-line instruction blocks through tool metadata, and keeps invisible
+# characters (zero-width, bidi overrides, escape bytes) out of the catalog
+# and its logs. Data, not instructions - the delimiting side of that rule
 # lives with the prompt renderer.
 _MAX_SCHEMA_TEXT_CHARS = 300
 
 
 def _clean_schema_text(text: Optional[str]) -> Optional[str]:
-    """Collapse whitespace/control characters and cap server-declared text."""
+    """Collapse whitespace, strip control and format characters, and cap
+    server-declared text."""
     if not text:
         return text
-    cleaned = " ".join(str(text).split())
+    collapsed = " ".join(str(text).split())
+    cleaned = "".join(
+        ch for ch in collapsed if unicodedata.category(ch) not in ("Cc", "Cf")
+    )
     if len(cleaned) > _MAX_SCHEMA_TEXT_CHARS:
         cleaned = cleaned[: _MAX_SCHEMA_TEXT_CHARS - 3] + "..."
     return cleaned

@@ -68,7 +68,17 @@ For **RAG** (chromadb, sentence-transformers, faiss):
 pip install -e ".[rag]"
 ```
 
-For the **full stack** (local HuggingFace models plus RAG; `[all]` adds `faiss-cpu` on top of `[local]`; `anthropic` is in the base install):
+For **document ingestion** (pdfplumber, pdf2image, pytesseract for PDF text and OCR):
+
+```bash
+pip install -e ".[documents]"
+```
+
+Note: `pdf2image` and `pytesseract` also need the `poppler` and `tesseract`
+system binaries, which pip cannot install (for example
+`apt install poppler-utils tesseract-ocr`).
+
+For the **full stack** (local HuggingFace models plus RAG and document ingestion; `[all]` adds `faiss-cpu` on top of `[local]`; `anthropic` is in the base install):
 
 ```bash
 pip install -e ".[all]"

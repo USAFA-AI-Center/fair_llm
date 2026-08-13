@@ -484,6 +484,8 @@ class DocumentProcessor:
 
         logger.info(f"Found {len(paths)} files to process, total size {total_size_bytes/1e6:.2f} MB")
 
+        skipped_missing_extra = 0
+        missing_extra_guidance = ""
         for i, p in enumerate(paths):
             logger.info(f"Processing file {i+1}/{len(paths)}: {p}")
             if progress_callback:
@@ -491,8 +493,23 @@ class DocumentProcessor:
                 status = f"Processing {os.path.basename(p)}..."
                 progress_callback(progress, status)
 
-            docs = self.process_file(p)
+            try:
+                docs = self.process_file(p)
+            except ImportError as e:
+                # A missing optional extra is an install problem, not a bad
+                # file. Skip the file so the rest of the corpus still loads,
+                # and surface the install guidance once after the walk.
+                skipped_missing_extra += 1
+                missing_extra_guidance = str(e)
+                logger.warning(f"Skipping {p}: missing optional dependency")
+                continue
             all_docs.extend(docs)
+
+        if skipped_missing_extra:
+            logger.warning(
+                f"Skipped {skipped_missing_extra} file(s) because an optional "
+                f"dependency is not installed: {missing_extra_guidance}"
+            )
 
         logger.info(f"Loaded {len(all_docs)} chunks as Document objects")
         if progress_callback:
@@ -556,12 +573,20 @@ class DocumentProcessor:
         The counterpart of load_documents_from_folder for consumers that
         judge a file whole and key their output by file, such as graders:
         one Document per file, full text as page_content, and the plain
-        filename as the source. Files that yield no content are skipped.
+        filename as the source. Files that yield no content are skipped, as
+        are files whose extractor needs an optional extra that is not
+        installed; the missing-extra guidance is logged per skipped file.
         """
         folder_path = folder_path or self.files_directory
         documents: List[Document] = []
         for path in self._find_supported_files(folder_path):
-            text = self.read_file_text(path)
+            try:
+                text = self.read_file_text(path)
+            except ImportError as e:
+                # Same isolation as load_documents_from_folder: one file
+                # needing a missing extra must not lose the whole corpus.
+                logger.warning(f"Skipping {path}: {e}")
+                continue
             if not text:
                 continue
             documents.append(
