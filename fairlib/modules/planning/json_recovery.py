@@ -158,7 +158,7 @@ def load_json_with_degenerate_fallback(
 
     Returns (data, leading_retained). leading_retained is the literal
     substring used when role-prefix strip or raw_decode discarded trailing
-    content; otherwise None. This helper does **not** emit
+    content; otherwise None. This helper does not emit
     LeadingJsonRecoveredEvent - callers that may still reject the value on
     shape checks must emit only after accepting it as a plan step (same
     contract as try_load_leading_json_value(emit_events=False)).

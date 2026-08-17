@@ -344,9 +344,7 @@ class ReActPlanner(BaseTextPlanner):
                     # Object-shaped leading JSON: surface the specific
                     # contract error rather than claiming "not valid JSON".
                     try:
-                        step = self._step_from_react_json_data(
-                            leading, response_text
-                        )
+                        step = self._step_from_react_json_data(leading, response_text)
                     except PlannerParseError:
                         raise
                     except (KeyError, TypeError, AttributeError) as shape_err:

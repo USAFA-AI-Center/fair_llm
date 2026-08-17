@@ -25,6 +25,7 @@ examples, and workflow text through prompt_builder. Only the parser-coupled
 mandatory format rules live here,
 next to the parser that depends on them.
 """
+
 import json
 import logging
 from typing import List, Optional, Union
@@ -149,9 +150,7 @@ class MultiActionReActPlanner(BaseTextPlanner):
         if isinstance(step, FinalAnswer):
             payload = {
                 "thought": "(final answer)",
-                "actions": [
-                    {"tool_name": FINAL_ANSWER_TOOL, "tool_input": step.text}
-                ],
+                "actions": [{"tool_name": FINAL_ANSWER_TOOL, "tool_input": step.text}],
             }
         else:
             payload = {
@@ -182,9 +181,7 @@ class MultiActionReActPlanner(BaseTextPlanner):
             metadata={OBSERVATION_MARKER_KEY: True},
         )
 
-    def _parse_response(
-        self, response_text: str
-    ) -> Union[FinalAnswer, ToolCallBatch]:
+    def _parse_response(self, response_text: str) -> Union[FinalAnswer, ToolCallBatch]:
         """Parse the JSON multi-action response under the strict contract.
 
         Expects a single JSON object with a 'thought' string and a non-empty
@@ -231,7 +228,11 @@ class MultiActionReActPlanner(BaseTextPlanner):
         actions_data = data.get("actions")
         # An empty thought string is a usable turn; only a missing thought is a
         # contract violation, matching the tool_input is-None rule below.
-        if thought_text is None or not isinstance(actions_data, list) or not actions_data:
+        if (
+            thought_text is None
+            or not isinstance(actions_data, list)
+            or not actions_data
+        ):
             raise PlannerParseError(
                 "MultiActionReActPlanner: response is missing 'thought' or a "
                 "non-empty 'actions' array.",
@@ -277,9 +278,7 @@ class MultiActionReActPlanner(BaseTextPlanner):
 
         thought = Thought(text=str(thought_text))
 
-        final_answers = [
-            a for a in parsed if self._is_final_answer_name(a.tool_name)
-        ]
+        final_answers = [a for a in parsed if self._is_final_answer_name(a.tool_name)]
         if final_answers:
             if len(parsed) != 1:
                 raise PlannerParseError(

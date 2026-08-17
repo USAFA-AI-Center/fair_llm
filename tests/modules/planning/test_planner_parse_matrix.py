@@ -229,6 +229,31 @@ def test_react_planner_leading_json_wins_over_trailing_kv():
     assert step.actions[0].tool_input == {"host": "ok-plc", "port": 502}
 
 
+def test_simple_react_planner_leading_json_wins_over_trailing_kv():
+    planner = _simple_react_planner(registry=_probe_registry())
+    payload = json.dumps(
+        {
+            "thought": "from json",
+            "action": {
+                "tool_name": "ics_port_probe",
+                "tool_input": {"host": "ok-plc", "port": 502},
+            },
+        }
+    )
+    hybrid = (
+        payload
+        + "\nThought: from kv\n"
+        + "Action:\n"
+        + "tool_name: other_tool\n"
+        + "tool_input: ignored"
+    )
+    step = planner._parse_response(hybrid)
+    assert isinstance(step, ToolCallBatch)
+    assert step.thought.text == "from json"
+    assert step.actions[0].tool_name == "ics_port_probe"
+    assert step.actions[0].tool_input == {"host": "ok-plc", "port": 502}
+
+
 def test_react_planner_leading_json_wrong_shape_names_missing_action():
     planner = _react_planner()
     with pytest.raises(PlannerParseError, match="thought.*action|action") as exc_info:
