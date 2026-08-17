@@ -347,7 +347,11 @@ async def main(essays_dir, rubric_path, output_dir, materials_dir):
     # The prompt needs the rubric as one plain-text block, and grading
     # judges each essay whole with one report per student, so both loads
     # use the processor's whole-file surface rather than its RAG chunking.
-    rubric_content = doc_proc.read_file_text(str(Path(rubric_path)))
+    try:
+        rubric_content = doc_proc.read_file_text(str(Path(rubric_path)))
+    except ImportError as e:
+        logger.critical(f"Could not load rubric from '{rubric_path}': {e}. Exiting.")
+        return
     if not rubric_content:
         logger.critical(f"Could not load rubric from '{rubric_path}'. Exiting.")
         return

@@ -14,13 +14,14 @@ into a clear Observation for the calling agent to use in its reasoning process.
 This tool is the key component that enables the FactChecker agent.
 """
 import logging
+import re
 
 from pydantic import BaseModel, Field
 
 from fairlib import AbstractRetriever, AbstractTool
 from fairlib.core.errors import ToolInvocationError
 from fairlib.core.interfaces.tools import SideEffect, TextResult, ToolOutput
-from fairlib.core.text_hygiene import collapse_untrusted_text
+from fairlib.core.text_hygiene import collapse_untrusted_text, strip_invisible_text
 from fairlib.core.types import Document
 
 # Configure a logger for this specific module
@@ -29,6 +30,23 @@ logger = logging.getLogger(__name__)
 # Source labels ride inside a single observation line; anything longer
 # than this is a pathological filename, not a citation.
 _MAX_SOURCE_LABEL_CHARS = 200
+
+
+# Matches any spelling of the source banner: case variants and interior
+# whitespace. Invisible characters are stripped before this runs, so a
+# zero-width character inside the token cannot dodge the match.
+_FORGED_BANNER = re.compile(r"(?i)\[\s*source\s*:")
+
+
+def _neutralize_forged_banners(text: str) -> str:
+    """Rewrite in-text source banners so retrieved content cannot forge
+    provenance. Only the tool writes a bare "[source:" banner; a chunk
+    whose body carries one (however it got there) has it visibly marked
+    as quoted text, so a fabricated chunk can never render identical to
+    a genuinely labeled one. Runs strip_invisible_text first, both to
+    keep the banner match honest and to keep zero-width and bidi
+    characters in retrieved content out of the prompt."""
+    return _FORGED_BANNER.sub("[source (quoted):", strip_invisible_text(text))
 
 
 class KnowledgeQueryInput(BaseModel):
@@ -100,22 +118,28 @@ class KnowledgeBaseQueryTool(AbstractTool):
         normalized_chunks = []
         for item in results:
             if isinstance(item, str):
-                normalized_chunks.append(item)
+                normalized_chunks.append(_neutralize_forged_banners(item))
             elif isinstance(item, Document):
                 source = (item.metadata or {}).get("source")
-                content = item.page_content or ""
+                content = _neutralize_forged_banners(item.page_content or "")
+                # The label comes from ingested filenames - untrusted
+                # input on its way into a prompt. Collapsed to one
+                # bounded, visible line; a single-line filename can
+                # still read as text, so the label is framed as data,
+                # never trusted as an instruction. Cleaning runs BEFORE
+                # the emptiness check so a whitespace-only or
+                # invisible-only source never renders an empty banner.
+                label = ""
                 if source:
-                    # The label comes from ingested filenames - untrusted
-                    # input on its way into a prompt. Collapsed to one
-                    # bounded, visible line; a single-line filename can
-                    # still read as text, so the label is framed as data,
-                    # never trusted as an instruction.
-                    label = collapse_untrusted_text(str(source), _MAX_SOURCE_LABEL_CHARS)
+                    label = _neutralize_forged_banners(
+                        collapse_untrusted_text(str(source), _MAX_SOURCE_LABEL_CHARS)
+                    )
+                if label:
                     normalized_chunks.append(f"[source: {label}]\n{content}")
                 else:
                     normalized_chunks.append(content)
             else:
-                normalized_chunks.append(str(item))
+                normalized_chunks.append(_neutralize_forged_banners(str(item)))
 
         formatted_results = "\n---\n".join(normalized_chunks)
         return TextResult(result=f"Observation: The following information was found:\n{formatted_results}")

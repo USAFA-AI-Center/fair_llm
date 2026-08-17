@@ -269,6 +269,22 @@ def test_load_whole_documents_mixed_missing_extra_keeps_batch(tmp_path, monkeypa
 
     assert doc.metadata["source"] == "real.txt"
 
+
+def test_missing_extra_skips_are_counted_in_stats(tmp_path, monkeypatch):
+    # Skipped files must land in a stats bucket so get_stats() accounts
+    # for every attempted file, not silently under-report.
+    tool = _mk_proc(tmp_path, exts=[".txt", ".pdf"])
+    monkeypatch.setattr(dp_mod, "PDF_LIBS_AVAILABLE", False)
+
+    _write(tmp_path, "files/a.txt", b"alpha")
+    _write(tmp_path, "files/b.pdf", b"%PDF-1.4 fake")
+    _write(tmp_path, "files/c.pdf", b"%PDF-1.4 fake")
+
+    tool.load_documents_from_folder()
+
+    assert tool.stats["files_skipped_missing_deps"] == 2
+    assert tool.stats["files_processed"] == 1
+
 # ---- whole-document loading -------------------------------------------------
 # process_file/load_documents_from_folder chunk for RAG; consumers like the
 # autograders read whole files back through the same extractor stack.

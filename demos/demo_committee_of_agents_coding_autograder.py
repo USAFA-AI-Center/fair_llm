@@ -370,7 +370,11 @@ async def main(submissions_dir, rubric_path, output_dir, tests_path=None, run_te
     # judges each submission whole with one report per student, so these
     # loads use the processor's whole-file surface rather than its RAG
     # chunking.
-    rubric_content = doc_proc.read_file_text(str(Path(rubric_path)))
+    try:
+        rubric_content = doc_proc.read_file_text(str(Path(rubric_path)))
+    except ImportError as e:
+        logger.critical(f"Could not load rubric from '{rubric_path}': {e}. Exiting.")
+        return
     if not rubric_content:
         logger.critical(f"Could not load rubric from '{rubric_path}'. Exiting.")
         return
@@ -380,7 +384,11 @@ async def main(submissions_dir, rubric_path, output_dir, tests_path=None, run_te
         if not tests_path:
             logger.critical("--tests argument is required when running with execution. Exiting.")
             return
-        test_code_content = doc_proc.read_file_text(str(Path(tests_path)))
+        try:
+            test_code_content = doc_proc.read_file_text(str(Path(tests_path)))
+        except ImportError as e:
+            logger.critical(f"Could not load unit tests from '{tests_path}': {e}. Exiting.")
+            return
         if not test_code_content:
             logger.critical(f"Could not load unit tests from '{tests_path}'. Exiting.")
             return

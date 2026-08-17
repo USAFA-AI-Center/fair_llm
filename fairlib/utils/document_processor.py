@@ -5,7 +5,7 @@ Document Processor
 import os
 import io
 import zipfile
-from typing import List, Dict, Any, Optional, Callable
+from typing import List, Dict, Any, Optional, Callable, TypeVar
 from PIL import Image
 import traceback
 import logging
@@ -28,6 +28,8 @@ import pandas as pd
 from fairlib.core.errors import DocumentProcessingError
 from fairlib.core.types import Document
 from fairlib.utils.chunking import ChunkingStrategy, resolve_chunking_strategy
+
+_T = TypeVar("_T")
 
 logger = logging.getLogger(__name__)
 
@@ -108,6 +110,7 @@ class DocumentProcessor:
         self.stats = {
             "files_processed": 0,
             "extraction_errors": 0,
+            "files_skipped_missing_deps": 0,
             "total_chunks": 0,
             "ocr_attempts": 0,
             "ocr_successes": 0
@@ -484,32 +487,20 @@ class DocumentProcessor:
 
         logger.info(f"Found {len(paths)} files to process, total size {total_size_bytes/1e6:.2f} MB")
 
-        skipped_missing_extra = 0
-        missing_extra_guidance = ""
-        for i, p in enumerate(paths):
-            logger.info(f"Processing file {i+1}/{len(paths)}: {p}")
+        progressed = {"count": 0}
+
+        def load_one(p: str) -> List[Document]:
+            progressed["count"] += 1
+            i = progressed["count"]
+            logger.info(f"Processing file {i}/{len(paths)}: {p}")
             if progress_callback:
-                progress = (i + 1) / len(paths)
-                status = f"Processing {os.path.basename(p)}..."
-                progress_callback(progress, status)
+                progress_callback(
+                    i / len(paths), f"Processing {os.path.basename(p)}..."
+                )
+            return self.process_file(p)
 
-            try:
-                docs = self.process_file(p)
-            except ImportError as e:
-                # A missing optional extra is an install problem, not a bad
-                # file. Skip the file so the rest of the corpus still loads,
-                # and surface the install guidance once after the walk.
-                skipped_missing_extra += 1
-                missing_extra_guidance = str(e)
-                logger.warning(f"Skipping {p}: missing optional dependency")
-                continue
+        for docs in self._map_files_guarding_missing_extras(paths, load_one):
             all_docs.extend(docs)
-
-        if skipped_missing_extra:
-            logger.warning(
-                f"Skipped {skipped_missing_extra} file(s) because an optional "
-                f"dependency is not installed: {missing_extra_guidance}"
-            )
 
         logger.info(f"Loaded {len(all_docs)} chunks as Document objects")
         if progress_callback:
@@ -560,6 +551,9 @@ class DocumentProcessor:
         but the segments are joined instead of split into RAG-sized
         chunks; prompt construction wants the file as one plain-text
         block. Returns an empty string when the file yields no content.
+        Raises ImportError when the file's extractor needs an optional
+        extra that is not installed; callers walking a folder get the
+        skip-and-continue treatment from load_whole_documents instead.
         """
         segments = self.extract_text_with_fallback(file_path)
         texts = (seg["text"].strip() for seg in segments)
@@ -573,29 +567,57 @@ class DocumentProcessor:
         The counterpart of load_documents_from_folder for consumers that
         judge a file whole and key their output by file, such as graders:
         one Document per file, full text as page_content, and the plain
-        filename as the source. Files that yield no content are skipped, as
-        are files whose extractor needs an optional extra that is not
-        installed; the missing-extra guidance is logged per skipped file.
+        filename as the source. Files that yield no content are skipped,
+        as are files whose extractor needs an optional extra that is not
+        installed; distinct install guidance is logged after the walk.
         """
         folder_path = folder_path or self.files_directory
-        documents: List[Document] = []
-        for path in self._find_supported_files(folder_path):
-            try:
-                text = self.read_file_text(path)
-            except ImportError as e:
-                # Same isolation as load_documents_from_folder: one file
-                # needing a missing extra must not lose the whole corpus.
-                logger.warning(f"Skipping {path}: {e}")
-                continue
+
+        def read_one(path: str) -> Optional[Document]:
+            text = self.read_file_text(path)
             if not text:
-                continue
-            documents.append(
-                Document(
-                    page_content=text,
-                    metadata={"source": os.path.basename(path)},
-                )
+                return None
+            return Document(
+                page_content=text,
+                metadata={"source": os.path.basename(path)},
             )
-        return documents
+
+        maybe_docs = self._map_files_guarding_missing_extras(
+            self._find_supported_files(folder_path), read_one
+        )
+        return [doc for doc in maybe_docs if doc is not None]
+
+    def _map_files_guarding_missing_extras(
+        self, paths: List[str], per_file: Callable[[str], _T]
+    ) -> List[_T]:
+        """Apply per_file to each path, skipping files whose extractor
+        raises the optional-dependency ImportError.
+
+        One file needing a missing extra must not lose the corpus: each
+        skipped file is logged and counted in stats under
+        files_skipped_missing_deps, and every distinct install guidance
+        is logged once after the walk. This is the single home of the
+        skip policy for every folder-walking loader.
+        """
+        results: List[_T] = []
+        skipped = 0
+        guidance: set[str] = set()
+        for path in paths:
+            try:
+                results.append(per_file(path))
+            except ImportError as e:
+                skipped += 1
+                guidance.add(str(e))
+                self.stats["files_skipped_missing_deps"] += 1
+                logger.warning(f"Skipping {path}: {e}")
+        if skipped:
+            logger.warning(
+                f"Skipped {skipped} file(s) because an optional dependency "
+                f"is not installed:"
+            )
+            for message in sorted(guidance):
+                logger.warning(message)
+        return results
 
     def _find_supported_files(self, folder_path: str) -> List[str]:
         """Walk a folder and return paths with supported extensions."""
@@ -616,6 +638,7 @@ class DocumentProcessor:
         self.stats = {
             "files_processed": 0,
             "extraction_errors": 0,
+            "files_skipped_missing_deps": 0,
             "total_chunks": 0,
             "ocr_attempts": 0,
             "ocr_successes": 0

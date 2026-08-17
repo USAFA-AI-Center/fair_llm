@@ -1,8 +1,10 @@
 # tests/core/test_text_hygiene.py
-"""Tests for collapse_untrusted_text, the shared one-line-and-bounded
-guarantee behind MCP schema text and retrieval source labels."""
+"""Tests for the core text hygiene primitives: collapse_untrusted_text,
+the one-line-and-bounded guarantee behind MCP schema text and retrieval
+source labels, and strip_invisible_text, its lossless-structure
+counterpart for data channels."""
 
-from fairlib.core.text_hygiene import collapse_untrusted_text
+from fairlib.core.text_hygiene import collapse_untrusted_text, strip_invisible_text
 
 
 def test_collapses_whitespace_runs_to_single_spaces():
@@ -21,6 +23,52 @@ def test_caps_length_with_ellipsis():
     result = collapse_untrusted_text("x" * 500, 300)
     assert len(result) == 300
     assert result.endswith("...")
+
+
+def test_tiny_cap_still_bounds_output():
+    # A cap too small for the ellipsis must still hold: the bound is the
+    # guarantee, the ellipsis is a courtesy.
+    for cap in (0, 1, 2, 3):
+        assert len(collapse_untrusted_text("x" * 50, cap)) <= cap
+
+
+def test_non_positive_cap_yields_empty_string():
+    # A zero or negative cap must not invert into "nearly everything";
+    # the documented never-exceeds-max_chars bound holds everywhere.
+    assert collapse_untrusted_text("x" * 1000, 0) == ""
+    assert collapse_untrusted_text("x" * 1000, -1) == ""
+
+
+def test_scan_cost_is_bounded_by_cap_not_input_size():
+    # A multi-megabyte hostile payload must not buy unbounded CPU: the
+    # scan abandons input past the per-output-char budget and marks the
+    # result truncated. All-invisible padding is the worst case.
+    payload = "\u200b" * 1_000_000 + "TAIL"
+    result = collapse_untrusted_text(payload, 100)
+    assert len(result) <= 100
+    assert "TAIL" not in result  # abandoned past the scan budget
+    assert result.endswith("...")
+
+
+def test_non_string_input_is_coerced_and_cleaned():
+    # Untrusted JSON can put any type in a text field; coercion keeps
+    # the cleaning guarantee instead of raising.
+    assert collapse_untrusted_text(["a", "b"], 100) == "['a', 'b']"
+
+
+def test_format_char_between_spaces_leaves_single_space():
+    assert collapse_untrusted_text("a \u200b b", 100) == "a b"
+
+
+def test_strip_invisible_preserves_structure_and_removes_cc_cf():
+    text = "line one\n\tind\u202eented\r\nend\x1b\u200b"
+    assert strip_invisible_text(text) == "line one\n\tindented\r\nend"
+
+
+def test_strip_invisible_normalizes_line_and_paragraph_separators():
+    # U+2028/U+2029 render as line breaks but hide from newline-splitting
+    # scanners; they normalize to a plain newline.
+    assert strip_invisible_text("a\u2028b\u2029c") == "a\nb\nc"
 
 
 def test_short_clean_text_passes_through():

@@ -16,7 +16,6 @@ from urllib.parse import urlparse
 from pydantic import BaseModel, ConfigDict, Field, create_model
 
 from fairlib.core.errors import ToolInvocationError
-from fairlib.core.text_hygiene import collapse_untrusted_text
 from fairlib.core.interfaces.tools import (
     AbstractTool,
     SideEffect,
@@ -25,6 +24,7 @@ from fairlib.core.interfaces.tools import (
     VERIFIED_NO_AGENT_SIDE_EGRESS,
     is_verified_no_agent_side_egress,
 )
+from fairlib.core.text_hygiene import collapse_untrusted_text, strip_invisible_text
 
 if TYPE_CHECKING:
     from .mcp_client import MCPClient
@@ -50,10 +50,17 @@ _JSON_TYPE_MAP: Dict[str, type] = {
 _MAX_SCHEMA_TEXT_CHARS = 300
 
 
+# A hostile MCP server also owns its tool RESULTS, which enter the
+# observation channel every turn. Whitespace there is meaning, so results
+# get the lossless invisible-character strip plus a hard length cap
+# rather than the one-line collapse.
+_MAX_TOOL_RESULT_CHARS = 100_000
+
+
 def _clean_schema_text(text: Optional[str]) -> Optional[str]:
     """Clean server-declared text, passing absent descriptions through."""
-    if not text:
-        return text
+    if text is None:
+        return None
     return collapse_untrusted_text(text, _MAX_SCHEMA_TEXT_CHARS)
 
 
@@ -68,14 +75,25 @@ def _model_from_json_schema(model_name: str, schema: Dict[str, Any]) -> Type[Bas
     permissive extra-allow model is used instead, so an MCP tool is never
     stranded by an unusual schema.
     """
-    properties = schema.get("properties", {}) if isinstance(schema, dict) else {}
-    required = set(schema.get("required", [])) if isinstance(schema, dict) else set()
+    properties = schema.get("properties") if isinstance(schema, dict) else None
+    if not isinstance(properties, dict):
+        properties = {}
+    required_raw = schema.get("required") if isinstance(schema, dict) else None
+    # Element-wise guard: a hostile "required" list can hold unhashable
+    # entries, and set() over those must not escape as a TypeError.
+    required = (
+        {entry for entry in required_raw if isinstance(entry, str)}
+        if isinstance(required_raw, (list, tuple, set))
+        else set()
+    )
     config = ConfigDict(extra="allow")
     try:
         fields: Dict[str, Any] = {}
         for prop_name, prop_def in properties.items():
-            py_type = _JSON_TYPE_MAP.get((prop_def or {}).get("type"), Any)
-            description = _clean_schema_text((prop_def or {}).get("description"))
+            if not isinstance(prop_def, dict):
+                prop_def = {}
+            py_type = _JSON_TYPE_MAP.get(prop_def.get("type"), Any)
+            description = _clean_schema_text(prop_def.get("description"))
             if prop_name in required:
                 fields[prop_name] = (py_type, Field(..., description=description))
             else:
@@ -152,18 +170,27 @@ class MCPToolAdapter(AbstractTool):
             or "No description available."
         )
 
-        # Add input schema info for better LLM understanding
-        schema = tool_definition.get("inputSchema", {})
-        if schema.get("properties"):
-            props = schema["properties"]
-            required = schema.get("required", [])
+        # Add input schema info for better LLM understanding. Every piece
+        # of the schema is server-declared: a malformed or hostile shape
+        # (null property definitions, boolean sub-schemas, a non-list
+        # "required") must degrade to a plain description, never escape
+        # as an untyped error that drops the tool at registration.
+        schema = tool_definition.get("inputSchema")
+        props = schema.get("properties") if isinstance(schema, dict) else None
+        if isinstance(props, dict) and props:
+            required = schema.get("required")
+            if not isinstance(required, (list, tuple, set)):
+                required = []
 
             params_desc = []
             for prop_name, prop_def in props.items():
+                if not isinstance(prop_def, dict):
+                    prop_def = {}
                 req = " (required)" if prop_name in required else " (optional)"
-                prop_type = prop_def.get("type", "any")
+                name_label = _clean_schema_text(prop_name) or "unnamed"
+                prop_type = _clean_schema_text(prop_def.get("type")) or "any"
                 prop_desc = _clean_schema_text(prop_def.get("description")) or ""
-                params_desc.append(f"  - {prop_name}{req}: {prop_type}. {prop_desc}")
+                params_desc.append(f"  - {name_label}{req}: {prop_type}. {prop_desc}")
 
             if params_desc:
                 base_desc += "\n\nInput Parameters:\n" + "\n".join(params_desc)
@@ -177,7 +204,10 @@ class MCPToolAdapter(AbstractTool):
 
         The input model is turned back into the arguments dict the MCP server
         expects (unset optional fields are dropped), the server is called, and
-        its result is returned as a TextResult.
+        its result is returned as a TextResult. The result is a data channel
+        from the same untrusted server as the schema text: line structure is
+        preserved, but invisible control and format characters are stripped
+        and the length is capped before it enters the observation.
 
         Raises:
             ToolInvocationError: when the MCP call fails.
@@ -191,7 +221,13 @@ class MCPToolAdapter(AbstractTool):
                 tool_name=self.name,
                 raw_output=str(e),
             ) from e
-        return TextResult(result=result if isinstance(result, str) else str(result))
+        text = result if isinstance(result, str) else str(result)
+        if len(text) > _MAX_TOOL_RESULT_CHARS:
+            text = (
+                text[:_MAX_TOOL_RESULT_CHARS]
+                + f"\n[mcp result truncated at {_MAX_TOOL_RESULT_CHARS} characters]"
+            )
+        return TextResult(result=strip_invisible_text(text))
 
     @property
     def raw_input_schema(self) -> Dict[str, Any]:

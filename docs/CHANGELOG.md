@@ -16,18 +16,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `documents` optional extra (`pdfplumber`, `pdf2image`, `pytesseract`) for
   `DocumentProcessor` PDF ingestion; `[all]` includes it. The README notes the
   `poppler`/`tesseract` system binaries pip cannot install.
-- `fairlib.core.text_hygiene.collapse_untrusted_text` - shared cleanup that
-  renders untrusted text as one bounded, visible line (whitespace collapsed,
-  control/format characters stripped, length capped) before it enters a
-  prompt.
+- `fairlib.core.text_hygiene` - shared prompt-hygiene primitives:
+  `collapse_untrusted_text` renders untrusted text as one bounded, visible
+  line (whitespace collapsed, control/format characters stripped, length
+  capped, scan cost bounded by the cap rather than input size);
+  `strip_invisible_text` is the lossless-structure counterpart for data
+  channels (removes control/format characters, keeps newlines and tabs).
 - `KnowledgeBaseQueryTool` prefixes retrieved chunks with a `[source: ...]`
   label when chunk metadata carries a source, cleaned via
   `collapse_untrusted_text` so a crafted filename cannot span lines in the
   observation.
 - MCP tool adapter: schema property descriptions now survive into the
   synthesized Pydantic input model (rendered parameter guidance instead of a
-  placeholder), and all server-declared descriptions pass through
-  `collapse_untrusted_text` before reaching the tool catalog.
+  placeholder), and all server-declared schema text (descriptions, property
+  names, types) passes through `collapse_untrusted_text` before reaching the
+  tool catalog. Malformed or hostile schema shapes (null property
+  definitions, boolean sub-schemas, a non-list `required`) degrade to a
+  plain description instead of dropping the tool at registration. Tool
+  RESULTS are treated as the same trust boundary: invisible control/format
+  characters are stripped losslessly (line structure preserved) and results
+  are capped at 100,000 characters with an explicit truncation marker.
+- `DocumentProcessor.stats` gains `files_skipped_missing_deps`, counting
+  files skipped by the folder loaders because an optional extra is not
+  installed, so stats account for every attempted file.
 
 ### Changed
 
@@ -35,7 +46,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   now surfaces the actionable `ImportError` instead of silently yielding zero
   segments; the folder loaders skip such files, keep the rest of the corpus,
   and log the install guidance.
-- `pillow` 11.2.1 -> 12.3.0.
+- `pillow` 11.2.1 -> 12.3.0, in both `pyproject.toml` and the development
+  `requirements.txt`; `requirements.txt` also gains the `documents` extra
+  packages so the README's full-dependency dev flow covers PDF ingestion.
 - `demos/demo_huggingface_v5.py` renamed to `demos/demo_huggingface.py`; it is
   the single HuggingFace adapter walkthrough for the pinned transformers 5.x.
 
