@@ -31,12 +31,14 @@ from fairlib.core.prompts import FormatInstruction, PromptBuilder, ToolInstructi
 from fairlib.modules.planning.base_text_planner import (
     BaseTextPlanner,
 )
-from fairlib.modules.planning.parse_helpers import (
-    load_json_with_degenerate_fallback,
-    match_simple_react_kv,
+from fairlib.modules.planning.json_recovery import load_json_with_degenerate_fallback
+from fairlib.modules.planning.kv_repair import (
+    allowed_keys_for_tool,
+    filter_tool_input_to_schema,
     repair_mangled_kv_tool_input,
     should_repair_kv_tool_input,
 )
+from fairlib.modules.planning.simple_react_kv import match_simple_react_kv
 
 logger = logging.getLogger(__name__)
 
@@ -226,16 +228,15 @@ class SimpleReActPlanner(BaseTextPlanner):
         """
         # Non-greedy tool_input so it stops at end-of-line and does not
         # consume hallucinated continuations.
-        try:
-            kv_match = match_simple_react_kv(response_text)
-        except TypeError as exc:
+        if not isinstance(response_text, str):
             # A non-string reached the parser directly (the base preamble
             # guards the plan path, not direct callers). Typed, so the
             # retry loop still routes it.
             raise PlannerParseError(
                 "SimpleReActPlanner: the completion was not text.",
                 raw_output=repr(response_text),
-            ) from exc
+            )
+        kv_match = match_simple_react_kv(response_text)
 
         if kv_match is not None:
             thought_text, tool_name, tool_input = kv_match
@@ -284,12 +285,20 @@ class SimpleReActPlanner(BaseTextPlanner):
             if not self._is_final_answer_name(
                 tool_name
             ) and self._should_repair_kv_tool_input(tool_name):
+                registry = getattr(self, "_tool_registry", None)
                 tool_input = repair_mangled_kv_tool_input(
                     tool_input,
                     event_bus=getattr(self, "_event_bus", None),
                     provider=getattr(self, "_provider", "mal"),
                     tool_name=tool_name,
+                    allowed_keys=allowed_keys_for_tool(tool_name, registry),
                 )
+        elif isinstance(tool_input, dict) and not self._is_final_answer_name(tool_name):
+            registry = getattr(self, "_tool_registry", None)
+            tool_input = filter_tool_input_to_schema(
+                tool_input,
+                allowed_keys_for_tool(tool_name, registry),
+            )
 
         if not tool_name:
             raise PlannerParseError(

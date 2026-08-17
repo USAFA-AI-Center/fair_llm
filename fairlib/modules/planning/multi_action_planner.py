@@ -46,7 +46,7 @@ from fairlib.core.prompts import FormatInstruction, PromptBuilder, ToolInstructi
 from fairlib.modules.planning.base_text_planner import (
     BaseTextPlanner,
 )
-from fairlib.modules.planning.parse_helpers import load_json_with_degenerate_fallback
+from fairlib.modules.planning.json_recovery import load_json_with_degenerate_fallback
 
 logger = logging.getLogger(__name__)
 

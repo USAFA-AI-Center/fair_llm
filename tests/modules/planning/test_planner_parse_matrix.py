@@ -30,10 +30,8 @@ from fairlib.core.interfaces.tools import (
 from fairlib.core.message import Action, FinalAnswer, Thought, ToolCallBatch
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.planning.multi_action_planner import MultiActionReActPlanner
-from fairlib.modules.planning.parse_helpers import (
-    match_simple_react_kv,
-    repair_mangled_kv_tool_input,
-)
+from fairlib.modules.planning.kv_repair import repair_mangled_kv_tool_input
+from fairlib.modules.planning.simple_react_kv import match_simple_react_kv
 from fairlib.modules.planning.react_planner import ReActPlanner
 from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
 

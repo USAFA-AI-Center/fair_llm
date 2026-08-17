@@ -43,7 +43,7 @@ from enum import Enum, auto
 from fairlib.core.interfaces.streaming import AbstractStreamFilter
 from fairlib.core.message import FINAL_ANSWER_TOOL
 
-# Marker literals aligned with parse_helpers.match_simple_react_kv:
+# Marker literals aligned with simple_react_kv.match_simple_react_kv:
 # Thought:/Action: at line start (optional indent); tool_name/tool_input
 # may follow across whitespace. Case-insensitive; no space before the colon.
 _THOUGHT_RE = re.compile(r"^\s*thought:", re.IGNORECASE)

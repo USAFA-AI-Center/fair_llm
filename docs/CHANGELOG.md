@@ -43,17 +43,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   leading ```json fence with trailing Thought/Action text) wins over trailing
   KV so mixed outputs are not hijacked. `MultiActionReActPlanner` stays strict
   JSON (no KV fallback) but shares role-prefix and leading-fence recovery via
-  `load_json_with_degenerate_fallback` / `try_load_leading_json_value`.
+  `load_json_with_degenerate_fallback` (MultiAction has no KV fallback).
 - README - install troubleshooting (`pip show fair-llm` verification) and updated
   local-model guidance for 1B parse-retry behavior and KV repair.
-- Relocated KV `tool_input` repair helpers to `parse_helpers.py` (`match_simple_react_kv`,
-  `should_repair_kv_tool_input`, `repair_mangled_kv_tool_input`,
-  `extract_leading_markdown_fence`, `try_load_leading_json_value`); schema gate
-  shared by SimpleReAct and ReAct. Added planner parse-path matrix tests.
+- Split planner parse helpers out of `parse_helpers.py` into `kv_repair.py`
+  (`repair_mangled_kv_tool_input`, `should_repair_kv_tool_input`,
+  `allowed_keys_for_tool`, `filter_tool_input_to_schema`), `simple_react_kv.py`
+  (`match_simple_react_kv`, role/label finds), and `json_recovery.py`
+  (fence/role/`raw_decode` / `try_load_leading_json_value`). `parse_helpers.py`
+  keeps provider/sanitizer settings helpers only. Schema gate shared by
+  SimpleReAct and ReAct. Added planner parse-path matrix tests.
   Repair refuses incomplete coverage (no silent field drop), leaves scalars as
-  strings, emits `ToolInputRepairedEvent`, and gates on >=2 required schema
-  fields. ReAct KV fallback is start-anchored and emits `PlannerKvFallbackEvent`;
-  leading-JSON recovery emits `LeadingJsonRecoveredEvent`.
+  strings, emits `ToolInputRepairedEvent`, gates on >=2 required schema
+  fields, and whitelists keys to `model_fields` (JSON dict inputs filtered the
+  same way). ReAct KV fallback is start-anchored and emits `PlannerKvFallbackEvent`;
+  leading-JSON recovery emits `LeadingJsonRecoveredEvent` only after the value
+  is accepted as a plan step. MCP `acall` drops undeclared keys before
+  `call_tool`.
 
 ## [0.6.1] - 2026-08-10
 

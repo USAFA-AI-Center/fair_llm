@@ -19,7 +19,7 @@ from fairlib.core.events import (
 )
 from fairlib.core.message import FinalAnswer, ToolCallBatch
 from fairlib.modules.planning.multi_action_planner import MultiActionReActPlanner
-from fairlib.modules.planning.parse_helpers import (
+from fairlib.modules.planning.json_recovery import (
     load_json_with_degenerate_fallback,
     strip_markdown_fence,
 )

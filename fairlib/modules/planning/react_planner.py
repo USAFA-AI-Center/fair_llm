@@ -26,7 +26,7 @@ import logging
 from typing import List, Optional, Union
 
 from fairlib.core.errors import PlannerParseError
-from fairlib.core.events import PlannerKvFallbackEvent
+from fairlib.core.events import LeadingJsonRecoveredEvent, PlannerKvFallbackEvent
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.tools import AbstractToolRegistry
 from fairlib.core.message import (
@@ -41,13 +41,19 @@ from fairlib.core.prompts import FormatInstruction, PromptBuilder
 from fairlib.modules.planning.base_text_planner import (
     BaseTextPlanner,
 )
-from fairlib.modules.planning.parse_helpers import (
+from fairlib.modules.planning.json_recovery import (
     load_json_with_degenerate_fallback,
-    match_simple_react_kv,
+    try_load_leading_json_value,
+)
+from fairlib.modules.planning.kv_repair import (
+    allowed_keys_for_tool,
+    filter_tool_input_to_schema,
     repair_mangled_kv_tool_input,
     should_repair_kv_tool_input,
+)
+from fairlib.modules.planning.simple_react_kv import (
+    match_simple_react_kv,
     simple_react_kv_tool_input_remainder,
-    try_load_leading_json_value,
 )
 
 logger = logging.getLogger(__name__)
@@ -102,17 +108,22 @@ class ReActPlanner(BaseTextPlanner):
         )
 
     def _maybe_repair_tool_input(self, tool_name: str, tool_input: object) -> object:
+        if self._is_final_answer_name(tool_name):
+            return tool_input
+        registry = getattr(self, "_tool_registry", None)
+        allowed = allowed_keys_for_tool(tool_name, registry)
+        if isinstance(tool_input, dict):
+            return filter_tool_input_to_schema(tool_input, allowed)
         if not isinstance(tool_input, str):
             return tool_input
         tool_input = tool_input.strip()
-        if not self._is_final_answer_name(
-            tool_name
-        ) and self._should_repair_kv_tool_input(tool_name):
+        if self._should_repair_kv_tool_input(tool_name):
             return repair_mangled_kv_tool_input(
                 tool_input,
                 event_bus=getattr(self, "_event_bus", None),
                 provider=getattr(self, "_provider", "mal"),
                 tool_name=tool_name,
+                allowed_keys=allowed,
             )
         return tool_input
 
@@ -191,10 +202,7 @@ class ReActPlanner(BaseTextPlanner):
         mid-prose description of the format cannot dispatch a tool. Emits
         PlannerKvFallbackEvent when acceptance succeeds.
         """
-        try:
-            kv_match = match_simple_react_kv(response_text, anchored=True)
-        except TypeError:
-            return None
+        kv_match = match_simple_react_kv(response_text, anchored=True)
         if kv_match is None:
             return None
         thought_text, tool_name, tool_input = kv_match
@@ -218,6 +226,11 @@ class ReActPlanner(BaseTextPlanner):
                         tool_name=tool_name,
                         original_text=response_text[:500],
                     )
+                )
+            else:
+                logger.info(
+                    "ReActPlanner: accepted SimpleReAct-style KV fallback "
+                    "after JSON failure (final_answer)."
                 )
             return FinalAnswer(
                 text=tool_input if isinstance(tool_input, str) else str(tool_input)
@@ -319,17 +332,32 @@ class ReActPlanner(BaseTextPlanner):
         except json.JSONDecodeError as e:
             # Prefer a leading JSON object over KV when both appear: otherwise
             # trailing Thought/Action scaffolding hijacks the intended action.
-            leading = try_load_leading_json_value(
+            leading_loaded = try_load_leading_json_value(
                 response_text,
                 event_bus=getattr(self, "_event_bus", None),
                 provider=getattr(self, "_provider", "mal"),
+                emit_events=False,
             )
-            if leading is not None:
+            if leading_loaded is not None:
+                leading, retained_text = leading_loaded
                 try:
-                    return self._step_from_react_json_data(leading, response_text)
+                    step = self._step_from_react_json_data(leading, response_text)
                 except (PlannerParseError, KeyError, TypeError, AttributeError):
-                    # Leading value was not a usable ReAct object; fall through.
+                    # Leading value was not a usable ReAct object; fall through
+                    # without claiming recovery in the event stream.
                     pass
+                else:
+                    event_bus = getattr(self, "_event_bus", None)
+                    if event_bus is not None and retained_text != response_text:
+                        event_bus.emit(
+                            LeadingJsonRecoveredEvent(
+                                provider=getattr(self, "_provider", "mal"),
+                                original_length=len(response_text),
+                                retained_length=len(retained_text),
+                                original_text=response_text[:500],
+                            )
+                        )
+                    return step
             kv_step = self._parse_kv_fallback(response_text)
             if kv_step is not None:
                 return kv_step
