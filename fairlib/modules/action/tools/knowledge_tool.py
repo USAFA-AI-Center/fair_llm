@@ -20,10 +20,15 @@ from pydantic import BaseModel, Field
 from fairlib import AbstractRetriever, AbstractTool
 from fairlib.core.errors import ToolInvocationError
 from fairlib.core.interfaces.tools import SideEffect, TextResult, ToolOutput
+from fairlib.core.text_hygiene import collapse_untrusted_text
 from fairlib.core.types import Document
 
 # Configure a logger for this specific module
 logger = logging.getLogger(__name__)
+
+# Source labels ride inside a single observation line; anything longer
+# than this is a pathological filename, not a citation.
+_MAX_SOURCE_LABEL_CHARS = 200
 
 
 class KnowledgeQueryInput(BaseModel):
@@ -101,14 +106,11 @@ class KnowledgeBaseQueryTool(AbstractTool):
                 content = item.page_content or ""
                 if source:
                     # The label comes from ingested filenames - untrusted
-                    # input on its way into a prompt. One line, capped, so
-                    # a crafted filename cannot span multiple lines; a
-                    # single-line filename can still read as text, so the
-                    # label is framed as data, never trusted as an
-                    # instruction.
-                    label = " ".join(str(source).split())
-                    if len(label) > 200:
-                        label = label[:197] + "..."
+                    # input on its way into a prompt. Collapsed to one
+                    # bounded, visible line; a single-line filename can
+                    # still read as text, so the label is framed as data,
+                    # never trusted as an instruction.
+                    label = collapse_untrusted_text(str(source), _MAX_SOURCE_LABEL_CHARS)
                     normalized_chunks.append(f"[source: {label}]\n{content}")
                 else:
                     normalized_chunks.append(content)

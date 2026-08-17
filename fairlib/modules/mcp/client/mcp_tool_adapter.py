@@ -10,13 +10,13 @@ than in process. The executor owns input normalization, so this adapter no longe
 parses raw strings itself; acall receives the validated input model, turns it
 back into the MCP arguments dict, and calls the server.
 """
-import unicodedata
 from typing import Any, Dict, Optional, Type, TYPE_CHECKING
 from urllib.parse import urlparse
 
 from pydantic import BaseModel, ConfigDict, Field, create_model
 
 from fairlib.core.errors import ToolInvocationError
+from fairlib.core.text_hygiene import collapse_untrusted_text
 from fairlib.core.interfaces.tools import (
     AbstractTool,
     SideEffect,
@@ -43,27 +43,18 @@ _JSON_TYPE_MAP: Dict[str, type] = {
 
 # Server-declared text is untrusted input on its way into a system prompt:
 # an MCP server's schema descriptions render into the tool catalog every
-# conversation sees. Collapsing whitespace, stripping control and format
-# characters, and capping length keeps a hostile server from smuggling
-# multi-line instruction blocks through tool metadata, and keeps invisible
-# characters (zero-width, bidi overrides, escape bytes) out of the catalog
-# and its logs. Data, not instructions - the delimiting side of that rule
-# lives with the prompt renderer.
+# conversation sees. Collapsing it to one bounded, visible line keeps a
+# hostile server from smuggling multi-line instruction blocks or invisible
+# characters through tool metadata. Data, not instructions - the delimiting
+# side of that rule lives with the prompt renderer.
 _MAX_SCHEMA_TEXT_CHARS = 300
 
 
 def _clean_schema_text(text: Optional[str]) -> Optional[str]:
-    """Collapse whitespace, strip control and format characters, and cap
-    server-declared text."""
+    """Clean server-declared text, passing absent descriptions through."""
     if not text:
         return text
-    collapsed = " ".join(str(text).split())
-    cleaned = "".join(
-        ch for ch in collapsed if unicodedata.category(ch) not in ("Cc", "Cf")
-    )
-    if len(cleaned) > _MAX_SCHEMA_TEXT_CHARS:
-        cleaned = cleaned[: _MAX_SCHEMA_TEXT_CHARS - 3] + "..."
-    return cleaned
+    return collapse_untrusted_text(text, _MAX_SCHEMA_TEXT_CHARS)
 
 
 def _model_from_json_schema(model_name: str, schema: Dict[str, Any]) -> Type[BaseModel]:

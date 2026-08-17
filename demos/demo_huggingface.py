@@ -1,20 +1,18 @@
-# demo_huggingface_v5.py
+# demo_huggingface.py
 import asyncio
 
 """
-This script demonstrates the v5-specific features of the HuggingFace adapter.
+This script demonstrates the HuggingFace adapter.
 
-When transformers v5 is installed, the adapter automatically:
+On transformers v5 (the pinned version), the adapter automatically:
   1. Detects the version and sets the TRANSFORMERS_V5 flag
   2. Passes attn_implementation="sdpa" for faster inference
   3. Uses AsyncTextIteratorStreamer for true async streaming
   4. Handles BatchEncoding returns from apply_chat_template
 
-This demo walks through all adapter methods with v5-aware commentary, then
-drops you into an interactive chat loop. It works on v4 too — you will just
+This demo walks through all adapter methods, then drops you into an
+interactive chat loop. It works on transformers v4 too - you will just
 see the v4 fallback behavior instead.
-
-For the v4-focused walkthrough, see demo_huggingface_v4.py.
 """
 
 # --- Step 1: Import the necessary components ---
@@ -28,11 +26,11 @@ from fairlib.core.message import Message
 
 async def main():
     """
-    The main function to demonstrate v5-specific HuggingFace adapter features.
+    The main function to demonstrate the HuggingFace adapter.
     """
 
     # --- Step 2: Show version detection ---
-    print("=== HuggingFace Adapter Demo (v5 Features) ===\n")
+    print("=== HuggingFace Adapter Demo ===\n")
 
     try:
         import transformers

@@ -7,6 +7,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Root-level exports: `load_agent`, `save_agent_config`, `BreakerState`,
+  `CircuitBreakerRegistry`, `DocumentProcessor`, and
+  `create_mcp_enhanced_registry` now resolve from the package root and are
+  listed in `__all__`, locked by `tests/test_public_api.py`.
+- `documents` optional extra (`pdfplumber`, `pdf2image`, `pytesseract`) for
+  `DocumentProcessor` PDF ingestion; `[all]` includes it. The README notes the
+  `poppler`/`tesseract` system binaries pip cannot install.
+- `fairlib.core.text_hygiene.collapse_untrusted_text` - shared cleanup that
+  renders untrusted text as one bounded, visible line (whitespace collapsed,
+  control/format characters stripped, length capped) before it enters a
+  prompt.
+- `KnowledgeBaseQueryTool` prefixes retrieved chunks with a `[source: ...]`
+  label when chunk metadata carries a source, cleaned via
+  `collapse_untrusted_text` so a crafted filename cannot span lines in the
+  observation.
+- MCP tool adapter: schema property descriptions now survive into the
+  synthesized Pydantic input model (rendered parameter guidance instead of a
+  placeholder), and all server-declared descriptions pass through
+  `collapse_untrusted_text` before reaching the tool catalog.
+
+### Changed
+
+- `DocumentProcessor`: a file whose extractor needs a missing optional extra
+  now surfaces the actionable `ImportError` instead of silently yielding zero
+  segments; the folder loaders skip such files, keep the rest of the corpus,
+  and log the install guidance.
+- `pillow` 11.2.1 -> 12.3.0.
+- `demos/demo_huggingface_v5.py` renamed to `demos/demo_huggingface.py`; it is
+  the single HuggingFace adapter walkthrough for the pinned transformers 5.x.
+
+### Removed
+
+- Demos that drove no real model or duplicated another demo's scenario:
+  `demo_synthetic_tool_result.py`, `demo_circuit_breaker.py`, and
+  `demo_degenerate_output_sanitizer.py` (no LLM; unit-test material),
+  `demo_degraded_response.py` (a scripted FakeProvider stood in for a real
+  model), `demo_single_agent_calculator_load_balancer.py` (variant of
+  `demo_single_agent_calculator.py`; the load balancer scenario lives in
+  `demo_multi_agent_load_balancer.py`), and `demo_huggingface_v4.py`
+  (documented transformers v4 paths the pinned 5.1.0 environment cannot
+  exercise).
+
 ## [0.6.1] - 2026-08-10
 
 ### Added

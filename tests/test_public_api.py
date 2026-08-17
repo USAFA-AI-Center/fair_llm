@@ -1,10 +1,9 @@
 # tests/test_public_api.py
 """Guards for the fairlib top-level API surface.
 
-The tutorial series imports everything it teaches from the fairlib
-package root, so symbols promoted to the root for that purpose are
-locked here: each must resolve through the lazy loader and be listed
-in __all__.
+Downstream consumers import public symbols from the fairlib package
+root, so symbols promoted to the root are locked here: each must
+resolve through the lazy loader and be listed in __all__.
 """
 
 import pytest
