@@ -58,8 +58,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fields, and whitelists keys to `model_fields` (JSON dict inputs filtered the
   same way). ReAct KV fallback is start-anchored and emits `PlannerKvFallbackEvent`;
   leading-JSON recovery emits `LeadingJsonRecoveredEvent` only after the value
-  is accepted as a plan step. MCP `acall` drops undeclared keys before
-  `call_tool`.
+  is accepted as a plan step (`load_json_with_degenerate_fallback` returns
+  retained text and does not emit that event itself). MCP `acall` drops undeclared keys before
+  `call_tool`. ReActPlanner re-raises the specific `PlannerParseError` when
+  a recovered leading JSON object fails the shape check (it no longer
+  claims "not valid JSON"). `KVFinalAnswerStreamFilter(anchored=True)`
+  mirrors ReAct KV fallback so a prose-prefixed final-answer echo is not
+  streamed, and keeps multi-line `tool_input` bodies the way
+  `simple_react_kv_tool_input_remainder` does. Fence and leading-JSON recovery events share `original_length`
+  against the raw completion.
 
 ## [0.6.1] - 2026-08-10
 

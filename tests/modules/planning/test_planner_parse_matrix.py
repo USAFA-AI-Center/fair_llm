@@ -229,10 +229,24 @@ def test_react_planner_leading_json_wins_over_trailing_kv():
     assert step.actions[0].tool_input == {"host": "ok-plc", "port": 502}
 
 
-def test_react_planner_non_kv_garbage_still_fails():
+def test_react_planner_leading_json_wrong_shape_names_missing_action():
     planner = _react_planner()
+    with pytest.raises(PlannerParseError, match="thought.*action|action") as exc_info:
+        planner._parse_response('{"thought":"hi"}\ntrailing junk')
+    message = str(exc_info.value).lower()
+    assert "not valid json" not in message
+    assert "action" in message
+
+
+def test_react_planner_shape_failure_emits_no_leading_json_event():
+    bus = AgentEventBus()
+    recovered: list[LeadingJsonRecoveredEvent] = []
+    bus.subscribe(LeadingJsonRecoveredEvent, recovered.append)
+    planner = _react_planner()
+    planner.bind_event_bus(bus)
     with pytest.raises(PlannerParseError):
-        planner._parse_response("not json and not a Thought/Action block")
+        planner._parse_response('assistant\n\n{"thought":"hi"}\ntrailing junk')
+    assert recovered == []
 
 
 def test_react_planner_anchored_kv_rejects_mid_prose_format_description():

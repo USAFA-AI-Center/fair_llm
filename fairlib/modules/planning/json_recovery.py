@@ -60,7 +60,7 @@ def extract_leading_markdown_fence(text: str) -> Optional[str]:
     return match.group(1)
 
 
-def _emit_leading_json_recovered(
+def emit_leading_json_recovered(
     event_bus: Optional[AbstractEventBus],
     *,
     provider: str,
@@ -120,7 +120,7 @@ def try_load_leading_json_value(
     try:
         data = safe_json_loads(candidate)
         if emit_events:
-            _emit_leading_json_recovered(
+            emit_leading_json_recovered(
                 event_bus, provider=provider, original=original, retained=candidate
             )
         return data, candidate
@@ -129,7 +129,7 @@ def try_load_leading_json_value(
             data, end = json.JSONDecoder().raw_decode(candidate)
             retained = candidate[:end]
             if emit_events:
-                _emit_leading_json_recovered(
+                emit_leading_json_recovered(
                     event_bus, provider=provider, original=original, retained=retained
                 )
             return data, retained
@@ -143,7 +143,7 @@ def load_json_with_degenerate_fallback(
     sanitizer_enabled: bool,
     provider: str = "mal",
     event_bus: Optional[AbstractEventBus] = None,
-) -> Any:
+) -> Tuple[Any, Optional[str]]:
     """Parse JSON from planner text, optionally retrying after degenerate trim.
 
     Raw text is parsed first. On JSONDecodeError, a leading chat role prefix
@@ -154,14 +154,19 @@ def load_json_with_degenerate_fallback(
     trimmed copy is attempted. Successful recovery emits
     DegenerateOutputTrimmedEvent so the intervention is auditable. When a
     whole-response fence unwrap changed the text, MarkdownFenceStrippedEvent
-    fires so that rewrite is auditable too. LeadingJsonRecoveredEvent fires
-    when role-prefix strip or raw_decode discards trailing content.
+    fires so that rewrite is auditable too.
+
+    Returns (data, leading_retained). leading_retained is the literal
+    substring used when role-prefix strip or raw_decode discarded trailing
+    content; otherwise None. This helper does **not** emit
+    LeadingJsonRecoveredEvent - callers that may still reject the value on
+    shape checks must emit only after accepting it as a plan step (same
+    contract as try_load_leading_json_value(emit_events=False)).
     """
     from fairlib.core.json_utils import safe_json_loads
 
     unfenced = strip_markdown_fence(response_text)
     original_error: Optional[json.JSONDecodeError] = None
-    fence_source_for_event = response_text
     fence_changed = unfenced != response_text
     recovered_retained: Optional[str] = None
 
@@ -193,16 +198,16 @@ def load_json_with_degenerate_fallback(
         role_changed = role_stripped != response_text.strip()
         if role_changed:
             role_unfenced = strip_markdown_fence(role_stripped)
+            # Always drop the role prefix from unfenced so a later sanitizer
+            # bisection is not shifted by a stale assistant/user/system line.
+            unfenced = role_unfenced
             if role_unfenced != role_stripped:
-                fence_source_for_event = role_stripped
-                unfenced = role_unfenced
                 fence_changed = True
             try:
                 if role_unfenced.strip().startswith(
                     "{"
                 ) or role_unfenced.strip().startswith("["):
                     data, recovered_retained = _loads_first_value(role_unfenced)
-                    unfenced = role_unfenced
             except (json.JSONDecodeError, ValueError):
                 data = None
         else:
@@ -228,7 +233,6 @@ def load_json_with_degenerate_fallback(
                 cleaned_role = strip_chat_role_prefix(cleaned).strip()
                 cleaned_unfenced = strip_markdown_fence(cleaned_role)
                 if cleaned_unfenced != cleaned_role:
-                    fence_source_for_event = cleaned_role
                     fence_changed = True
                 data, recovered_retained = _loads_first_value(cleaned_unfenced)
             except (json.JSONDecodeError, ValueError):
@@ -244,22 +248,14 @@ def load_json_with_degenerate_fallback(
                     )
                 )
 
-    if recovered_retained is not None:
-        _emit_leading_json_recovered(
-            event_bus,
-            provider=provider,
-            original=response_text,
-            retained=recovered_retained,
-        )
-
     # Fired only when a fence unwrap actually changed the parse text.
     if fence_changed and event_bus is not None:
         event_bus.emit(
             MarkdownFenceStrippedEvent(
                 provider=provider,
-                original_length=len(fence_source_for_event),
+                original_length=len(response_text),
                 retained_length=len(unfenced),
-                original_text=fence_source_for_event[:_EVENT_TEXT_MAX],
+                original_text=response_text[:_EVENT_TEXT_MAX],
             )
         )
-    return data
+    return data, recovered_retained

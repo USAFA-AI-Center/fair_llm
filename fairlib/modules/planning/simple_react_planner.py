@@ -31,7 +31,10 @@ from fairlib.core.prompts import FormatInstruction, PromptBuilder, ToolInstructi
 from fairlib.modules.planning.base_text_planner import (
     BaseTextPlanner,
 )
-from fairlib.modules.planning.json_recovery import load_json_with_degenerate_fallback
+from fairlib.modules.planning.json_recovery import (
+    emit_leading_json_recovered,
+    load_json_with_degenerate_fallback,
+)
 from fairlib.modules.planning.kv_repair import (
     allowed_keys_for_tool,
     filter_tool_input_to_schema,
@@ -243,7 +246,7 @@ class SimpleReActPlanner(BaseTextPlanner):
         else:
             # Secondary accepted shape: JSON object.
             try:
-                response_data = load_json_with_degenerate_fallback(
+                response_data, leading_retained = load_json_with_degenerate_fallback(
                     response_text,
                     sanitizer_enabled=getattr(self, "_sanitizer_enabled", False),
                     provider=getattr(self, "_provider", "mal"),
@@ -260,6 +263,12 @@ class SimpleReActPlanner(BaseTextPlanner):
                         "JSON response is missing required keys.",
                         raw_output=response_text,
                     )
+                emit_leading_json_recovered(
+                    getattr(self, "_event_bus", None),
+                    provider=getattr(self, "_provider", "mal"),
+                    original=response_text,
+                    retained=leading_retained or response_text,
+                )
             except (json.JSONDecodeError, KeyError, ValueError, AttributeError) as e:
                 logger.warning(
                     "SimpleReActPlanner: response did not match KV or JSON shape."

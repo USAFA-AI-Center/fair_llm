@@ -25,8 +25,8 @@ TOOL_TURN = (
 )
 
 
-def run_filter(chunks) -> str:
-    stream_filter = KVFinalAnswerStreamFilter()
+def run_filter(chunks, *, anchored: bool = False) -> str:
+    stream_filter = KVFinalAnswerStreamFilter(anchored=anchored)
     parts = [stream_filter.feed(chunk) for chunk in chunks]
     parts.append(stream_filter.finish())
     return "".join(parts)
@@ -293,3 +293,60 @@ def test_used_filter_is_inert():
     stream_filter.feed(FINAL_TURN)
     stream_filter.finish()
     assert stream_filter.feed("tool_input: again\n") == ""
+
+
+PROSE_PREFIXED_FINAL = (
+    "Here is my plan:\n"
+    "Thought: I will answer directly.\n"
+    "Action:\n"
+    "tool_name: final_answer\n"
+    "tool_input: Paris is the capital of France."
+)
+
+
+def test_unanchored_filter_streams_prose_prefixed_final_answer():
+    assert run_filter([PROSE_PREFIXED_FINAL]) == "Paris is the capital of France."
+
+
+def test_anchored_filter_rejects_prose_prefixed_final_answer():
+    assert run_filter([PROSE_PREFIXED_FINAL], anchored=True) == ""
+    assert run_filter(list(PROSE_PREFIXED_FINAL), anchored=True) == ""
+
+
+def test_anchored_filter_accepts_role_prefixed_final_answer():
+    completion = "assistant\n\n" + FINAL_TURN
+    assert run_filter([completion], anchored=True) == ANSWER
+    assert run_filter(list(completion), anchored=True) == ANSWER
+
+
+MULTILINE_FINAL = (
+    "Thought: done\n"
+    "Action:\n"
+    "tool_name: final_answer\n"
+    "tool_input: Line one of answer\n"
+    "Line two of answer"
+)
+MULTILINE_ANSWER = "Line one of answer\nLine two of answer"
+
+
+def test_unanchored_filter_stops_at_first_answer_newline():
+    assert run_filter([MULTILINE_FINAL]) == "Line one of answer"
+
+
+def test_anchored_filter_keeps_multiline_final_answer_body():
+    assert run_filter([MULTILINE_FINAL], anchored=True) == MULTILINE_ANSWER
+    assert run_filter(list(MULTILINE_FINAL), anchored=True) == MULTILINE_ANSWER
+
+
+def test_anchored_filter_preserves_indented_remainder_body():
+    completion = (
+        "Thought: done\n"
+        "Action:\n"
+        "tool_name: final_answer\n"
+        "tool_input:\n"
+        "  def foo():\n"
+        "    return 1"
+    )
+    expected = "  def foo():\n    return 1"
+    assert run_filter([completion], anchored=True) == expected
+    assert run_filter(list(completion), anchored=True) == expected

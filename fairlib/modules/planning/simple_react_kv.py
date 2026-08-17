@@ -82,23 +82,15 @@ def _find_tool_input_label(text: str, start: int) -> int:
         pos = idx + 1
 
 
-def match_simple_react_kv(
+def _locate_kv_fields(
     response_text: str,
     *,
     anchored: bool = False,
-) -> Optional[Tuple[str, str, str]]:
-    """Match Thought/Action/tool_name/tool_input KV lines via linear finds.
+) -> Optional[Tuple[str, int, int, int, int]]:
+    """Locate Thought/Action/tool_name/tool_input offsets in KV text.
 
-    Returns (thought, tool_name, tool_input) strings when the SimpleReAct
-    wire format is present; None when it is not or response_text is not a
-    string.
-
-    Thought: and Action: must begin a line (optional indent). tool_name:
-    may follow Action: across whitespace (including same-line). tool_input:
-    follows the tool name on the next line or the same line. When anchored
-    is True, a leading chat role prefix is stripped and the remaining text
-    must start with Thought: so mid-prose format descriptions cannot
-    dispatch tools.
+    Returns (text, after_thought, action_at, after_tool_name, tool_input_at)
+    after optional role-prefix strip, or None when the shape is absent.
     """
     if not isinstance(response_text, str):
         return None
@@ -118,8 +110,6 @@ def match_simple_react_kv(
     action_at = _find_line_label(text, "Action:", after_thought)
     if action_at < 0:
         return None
-    thought_text = text[after_thought:action_at].strip()
-
     after_action = action_at + len("Action:")
     tool_name_at = _find_label_after_ws(text, "tool_name:", after_action)
     if tool_name_at < 0:
@@ -128,9 +118,34 @@ def match_simple_react_kv(
     tool_input_at = _find_tool_input_label(text, after_tool_name)
     if tool_input_at < 0:
         return None
+    return text, after_thought, action_at, after_tool_name, tool_input_at
+
+
+def match_simple_react_kv(
+    response_text: str,
+    *,
+    anchored: bool = False,
+) -> Optional[Tuple[str, str, str]]:
+    """Match Thought/Action/tool_name/tool_input KV lines via linear finds.
+
+    Returns (thought, tool_name, tool_input) strings when the SimpleReAct
+    wire format is present; None when it is not or response_text is not a
+    string.
+
+    Thought: and Action: must begin a line (optional indent). tool_name:
+    may follow Action: across whitespace (including same-line). tool_input:
+    follows the tool name on the next line or the same line. When anchored
+    is True, a leading chat role prefix is stripped and the remaining text
+    must start with Thought: so mid-prose format descriptions cannot
+    dispatch tools.
+    """
+    located = _locate_kv_fields(response_text, anchored=anchored)
+    if located is None:
+        return None
+    text, after_thought, action_at, after_tool_name, tool_input_at = located
+    thought_text = text[after_thought:action_at].strip()
     tool_name = text[after_tool_name:tool_input_at].strip()
-    after_tool_input = tool_input_at + len("tool_input:")
-    rest = text[after_tool_input:]
+    rest = text[tool_input_at + len("tool_input:") :]
     if rest.startswith(" "):
         rest = rest[1:]
     newline = rest.find("\n")
@@ -144,30 +159,10 @@ def simple_react_kv_tool_input_remainder(
     anchored: bool = False,
 ) -> Optional[str]:
     """Return all text after tool_input: (for multi-line final_answer bodies)."""
-    if not isinstance(response_text, str):
+    located = _locate_kv_fields(response_text, anchored=anchored)
+    if located is None:
         return None
-    if len(response_text) > _SIMPLE_REACT_KV_MAX_CHARS:
-        return None
-    text = response_text
-    if anchored:
-        text = strip_chat_role_prefix(response_text).lstrip()
-        if not text.lower().startswith("thought:"):
-            return None
-    thought_at = 0 if anchored else _find_line_label(text, "Thought:")
-    if thought_at < 0:
-        return None
-    after_thought = thought_at + len("Thought:")
-    action_at = _find_line_label(text, "Action:", after_thought)
-    if action_at < 0:
-        return None
-    after_action = action_at + len("Action:")
-    tool_name_at = _find_label_after_ws(text, "tool_name:", after_action)
-    if tool_name_at < 0:
-        return None
-    after_tool_name = tool_name_at + len("tool_name:")
-    tool_input_at = _find_tool_input_label(text, after_tool_name)
-    if tool_input_at < 0:
-        return None
+    text, _after_thought, _action_at, _after_tool_name, tool_input_at = located
     rest = text[tool_input_at + len("tool_input:") :]
     if rest.startswith(" "):
         rest = rest[1:]
