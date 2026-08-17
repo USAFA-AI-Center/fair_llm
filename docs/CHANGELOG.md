@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `fairlib.testing.chaos` - seeded fault-injection helpers (`FaultInjector`,
+  `ChaosScenario`, `ChaosEventBus`) for reproducible resilience tests.
+  Scenarios walk a deterministic schedule that dispatches provider failures and
+  timeouts through real MAL paths; harness-level `RUN_ABORT` aborts `run_scheduled`
+  with partial results; `DROP_EVENT` is proven against a real `ToolExecutor` in
+  `test_drop_event_hides_executor_tool_post_event` (not the synthetic schedule walk);
+  tool-raised chaos errors are absorbed by
+  standard tool-error isolation (demonstrated); session save/restore is exercised
+  via `JsonSessionStore` against a real agent.
 - Root-level exports: `load_agent`, `save_agent_config`, `BreakerState`,
   `CircuitBreakerRegistry`, `DocumentProcessor`, and
   `create_mcp_enhanced_registry` now resolve from the package root and are
@@ -60,9 +69,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `demo_degraded_response.py` (a scripted FakeProvider stood in for a real
   model), `demo_single_agent_calculator_load_balancer.py` (variant of
   `demo_single_agent_calculator.py`; the load balancer scenario lives in
-  `demo_multi_agent_load_balancer.py`), and `demo_huggingface_v4.py`
+  `demo_multi_agent_load_balancer.py`), `demo_huggingface_v4.py`
   (documented transformers v4 paths the pinned 5.1.0 environment cannot
-  exercise).
+  exercise), and `demo_chaos_fault_suite.py` (drove a stub echo agent, no
+  real model; the chaos scenarios stay fully exercised by `tests/chaos/`).
 
 ## [0.6.1] - 2026-08-10
 
