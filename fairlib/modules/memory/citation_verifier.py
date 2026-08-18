@@ -5,7 +5,12 @@ from __future__ import annotations
 import logging
 from typing import Optional
 
-from fairlib.core.errors import CitationVerificationError, FairlibError
+from fairlib.core.errors import (
+    CitationVerificationError,
+    EgressPolicyDeniedError,
+    FairlibError,
+    NetworkEgressDeniedError,
+)
 from fairlib.core.events import CitationVerificationEvent
 from fairlib.core.grounding import (
     CitationCheck,
@@ -147,6 +152,11 @@ class CitationVerifier(AbstractCitationVerifier):
             return lookup.lookup(locator)
         except CitationVerificationError:
             raise
+        except (EgressPolicyDeniedError, NetworkEgressDeniedError) as exc:
+            return SourceLookupResult(
+                status=SourceLookupStatus.UNAVAILABLE,
+                detail=str(exc) or "Egress policy denied the lookup.",
+            )
         except FairlibError as exc:
             raise CitationVerificationError(
                 "Source lookup failed while verifying a citation."

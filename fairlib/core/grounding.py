@@ -24,6 +24,19 @@ _URL_RE = re.compile(r"https?://[^\s]+", re.IGNORECASE)
 _DOI_RE = re.compile(r"\b(?:doi:\s*)?(10\.\d{4,9}/[-._;()/:A-Z0-9]+)", re.IGNORECASE)
 
 _LOCATOR_KEYS = ("url", "uri", "href", "doi", "locator")
+_DOI_URL_PREFIXES = (
+    "https://doi.org/",
+    "http://doi.org/",
+    "https://dx.doi.org/",
+    "http://dx.doi.org/",
+    "doi:",
+)
+# Longer tokens first so END_SOURCE does not split END_GROUNDED_SOURCES.
+_DELIMITER_ESCAPES = (
+    ("BEGIN_GROUNDED_SOURCES", "BEGIN-GROUNDED-SOURCES"),
+    ("END_GROUNDED_SOURCES", "END-GROUNDED-SOURCES"),
+    ("END_SOURCE", "END-SOURCE"),
+)
 
 
 class CitationCheckStatus(str, Enum):
@@ -84,11 +97,11 @@ class GroundedContext:
 
     def source_by_locator(self, locator: str) -> Optional[GroundedSource]:
         """Return the first source whose locator equals locator, or None."""
-        needle = locator.strip()
+        needle = normalize_locator(locator)
         if not needle:
             return None
         for source in self.sources:
-            if source.locator and source.locator.strip() == needle:
+            if source.locator and normalize_locator(source.locator) == needle:
                 return source
         return None
 
@@ -166,6 +179,32 @@ def compute_fabrication_rate(checks: Sequence[CitationCheck]) -> Optional[float]
     return not_found / len(checkable)
 
 
+def normalize_locator(locator: str) -> str:
+    """Canonicalize a URL or DOI for allowed-set comparison.
+
+    Trailing slashes on http(s) locators and doi.org wrappers are treated
+    as the same source so equivalent citations are not scored as not_found.
+    """
+    stripped = locator.strip()
+    if not stripped:
+        return ""
+    lower = stripped.lower()
+    for prefix in _DOI_URL_PREFIXES:
+        if lower.startswith(prefix):
+            return stripped[len(prefix):].strip().rstrip("/").lower()
+    if lower.startswith("http://") or lower.startswith("https://"):
+        return stripped.rstrip("/")
+    return stripped
+
+
+def escape_grounding_delimiters(text: str) -> str:
+    """Break delimiter tokens inside untrusted retrieved text."""
+    escaped = text
+    for token, replacement in _DELIMITER_ESCAPES:
+        escaped = escaped.replace(token, replacement)
+    return escaped
+
+
 def locator_from_metadata(metadata: Optional[Mapping[str, object]]) -> Optional[str]:
     """Pull a URL or DOI from document metadata when present."""
     if not metadata:
@@ -216,15 +255,8 @@ def extract_citations(text: str) -> tuple[ExtractedCitation, ...]:
                 return True
         return False
 
-    for match in _MARKER_RE.finditer(text):
-        citation = ExtractedCitation(
-            text=match.group(0),
-            kind=CitationKind.MARKER,
-            marker_index=int(match.group(1)),
-        )
-        spans.append((match.start(), match.end(), citation))
-        occupied.append((match.start(), match.end()))
-
+    # Occupy URL spans first so a marker token inside a path is not
+    # counted as an independent citation.
     for match in _URL_RE.finditer(text):
         raw = match.group(0).rstrip(_URL_TRAIL)
         end = match.start() + len(raw)
@@ -237,6 +269,17 @@ def extract_citations(text: str) -> tuple[ExtractedCitation, ...]:
         )
         spans.append((match.start(), end, citation))
         occupied.append((match.start(), end))
+
+    for match in _MARKER_RE.finditer(text):
+        if _overlaps(match.start(), match.end()):
+            continue
+        citation = ExtractedCitation(
+            text=match.group(0),
+            kind=CitationKind.MARKER,
+            marker_index=int(match.group(1)),
+        )
+        spans.append((match.start(), match.end(), citation))
+        occupied.append((match.start(), match.end()))
 
     for match in _DOI_RE.finditer(text):
         doi = match.group(1).rstrip(".,;:)]}>'\"")

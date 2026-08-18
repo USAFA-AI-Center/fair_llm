@@ -10,6 +10,7 @@ from fairlib.core.grounding import (
     GroundedContext,
     GroundedSource,
     documents_from_hits,
+    escape_grounding_delimiters,
     locator_from_metadata,
 )
 from fairlib.core.interfaces.event_bus import AbstractEventBus
@@ -53,7 +54,7 @@ class GroundedContextBuilder(AbstractGroundedContextBuilder):
             )
             sources.append(source)
             body_lines.append(marker)
-            body_lines.append(content)
+            body_lines.append(escape_grounding_delimiters(content))
             body_lines.append("END_SOURCE")
         body_lines.append("END_GROUNDED_SOURCES")
         context = GroundedContext(

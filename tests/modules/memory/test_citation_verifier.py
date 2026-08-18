@@ -2,7 +2,7 @@
 
 import pytest
 
-from fairlib.core.errors import CitationVerificationError
+from fairlib.core.errors import CitationVerificationError, EgressPolicyDeniedError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import CitationVerificationEvent
 from fairlib.core.grounding import (
@@ -23,6 +23,11 @@ class _MapLookup(AbstractSourceLookup):
 
     def lookup(self, locator: str) -> SourceLookupResult:
         return self.mapping[locator]
+
+
+class _EgressDeniedLookup(AbstractSourceLookup):
+    def lookup(self, locator: str) -> SourceLookupResult:
+        raise EgressPolicyDeniedError("blocked", host="example.edu", port=443)
 
 
 class _BrokenLookup(AbstractSourceLookup):
@@ -132,6 +137,24 @@ def test_lookup_unavailable_is_could_not_check():
     assert report.fabrication_rate is None
 
 
+def test_marker_inside_url_is_not_extracted():
+    extracted = extract_citations("See https://example.edu/path/[S1]/page.")
+    kinds = [item.kind.value for item in extracted]
+    texts = [item.text for item in extracted]
+    assert "marker" not in kinds
+    assert kinds == ["url"]
+    assert texts[0].startswith("https://example.edu/path/")
+
+
+def test_trailing_slash_url_matches_injected_locator():
+    context = _context(
+        Document("Paper abstract.", {"url": "https://example.edu/paper"})
+    )
+    report = CitationVerifier().verify("See https://example.edu/paper/.", context)
+    assert report.checks[0].status is CitationCheckStatus.COULD_NOT_CHECK
+    assert report.checks[0].source_marker == "[S1]"
+
+
 def test_url_not_in_injected_set_is_not_found():
     context = _context(Document("Local chunk."))
     report = CitationVerifier().verify(
@@ -147,6 +170,17 @@ def test_broken_lookup_raises_citation_verification_error():
     )
     with pytest.raises(CitationVerificationError):
         CitationVerifier().verify("See [S1].", context, lookup=_BrokenLookup())
+
+
+def test_egress_denied_lookup_is_could_not_check():
+    context = _context(
+        Document("Paper abstract.", {"url": "https://example.edu/paper"})
+    )
+    report = CitationVerifier().verify(
+        "See [S1].", context, lookup=_EgressDeniedLookup()
+    )
+    assert report.checks[0].status is CitationCheckStatus.COULD_NOT_CHECK
+    assert report.fabrication_rate is None
 
 
 def test_no_citations_yields_none_rate():
