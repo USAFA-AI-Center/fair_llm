@@ -199,7 +199,7 @@ class KnowledgeBaseQueryTool(AbstractTool):
                     # Slicing cannot recreate a bare "[source:" because
                     # the rewrite inserts " (quoted)" before the colon.
                     label = _neutralize_forged_banners(
-                        collapse_untrusted_text(str(source), _MAX_SOURCE_LABEL_CHARS)
+                        collapse_untrusted_text(source, _MAX_SOURCE_LABEL_CHARS)
                     )[:_MAX_SOURCE_LABEL_CHARS]
                 if label:
                     normalized_chunks.append(f"[source: {label}]\n{content}")
