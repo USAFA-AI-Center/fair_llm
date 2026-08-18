@@ -5,6 +5,16 @@ from __future__ import annotations
 from typing import NoReturn
 
 
+class MissingExtraError(ImportError):
+    """The deliberate missing-optional-dependency signal.
+
+    Raised only by missing_extra_error, so callers that skip files or
+    degrade features on a missing extra can catch this subclass without
+    also swallowing unrelated ImportErrors from inside third-party
+    libraries.
+    """
+
+
 def missing_extra_error(
     *,
     purpose: str,
@@ -19,7 +29,7 @@ def missing_extra_error(
         requirement = f"the '{extra}' optional dependency"
     else:
         requirement = "an additional package"
-    raise ImportError(
+    raise MissingExtraError(
         f"{purpose} requires {requirement}{detail}. "
         f"Install with: {install_cmd}"
     )

@@ -57,8 +57,12 @@ _MAX_SCHEMA_TEXT_CHARS = 300
 _MAX_TOOL_RESULT_CHARS = 100_000
 
 
-def _clean_schema_text(text: Optional[str]) -> Optional[str]:
-    """Clean server-declared text, passing absent descriptions through."""
+def _clean_schema_text(text: object) -> Optional[str]:
+    """Clean server-declared text, passing absent descriptions through.
+
+    Accepts any JSON value because a hostile schema may put a non-string
+    where a string belongs; collapse_untrusted_text coerces with str().
+    """
     if text is None:
         return None
     return collapse_untrusted_text(text, _MAX_SCHEMA_TEXT_CHARS)

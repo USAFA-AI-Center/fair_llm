@@ -26,6 +26,7 @@ from pptx.enum.shapes import MSO_SHAPE_TYPE
 import pandas as pd
 
 from fairlib.core.errors import DocumentProcessingError
+from fairlib.core.optional_deps import MissingExtraError
 from fairlib.core.types import Document
 from fairlib.utils.chunking import ChunkingStrategy, resolve_chunking_strategy
 
@@ -201,10 +202,13 @@ class DocumentProcessor:
             segments = method(file_path, filename)
             self.stats["files_processed"] += 1
             return segments
-        except ImportError:
+        except MissingExtraError:
             # Missing optional dependency: an install problem, not a bad file.
             # Silently returning [] here would make the corpus quietly
             # unknowable, so the missing-extra guidance must reach the caller.
+            # Only the deliberate signal passes; an unrelated ImportError from
+            # inside an extractor library falls through to the generic handler
+            # below and is counted as an extraction error with its traceback.
             raise
         except Exception:
             logger.error(f"Error extracting text from {filename}: {traceback.format_exc()}")
@@ -487,11 +491,12 @@ class DocumentProcessor:
 
         logger.info(f"Found {len(paths)} files to process, total size {total_size_bytes/1e6:.2f} MB")
 
-        progressed = {"count": 0}
+        progressed = 0
 
         def load_one(p: str) -> List[Document]:
-            progressed["count"] += 1
-            i = progressed["count"]
+            nonlocal progressed
+            progressed += 1
+            i = progressed
             logger.info(f"Processing file {i}/{len(paths)}: {p}")
             if progress_callback:
                 progress_callback(
@@ -591,7 +596,7 @@ class DocumentProcessor:
         self, paths: List[str], per_file: Callable[[str], _T]
     ) -> List[_T]:
         """Apply per_file to each path, skipping files whose extractor
-        raises the optional-dependency ImportError.
+        raises the deliberate MissingExtraError signal.
 
         One file needing a missing extra must not lose the corpus: each
         skipped file is logged and counted in stats under
@@ -605,7 +610,7 @@ class DocumentProcessor:
         for path in paths:
             try:
                 results.append(per_file(path))
-            except ImportError as e:
+            except MissingExtraError as e:
                 skipped += 1
                 guidance.add(str(e))
                 self.stats["files_skipped_missing_deps"] += 1
@@ -633,7 +638,7 @@ class DocumentProcessor:
         """Get processing statistics"""
         return self.stats.copy()
 
-    def reset_stats(self):
+    def reset_stats(self) -> None:
         """Reset processing statistics"""
         self.stats = {
             "files_processed": 0,

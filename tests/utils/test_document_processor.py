@@ -285,6 +285,24 @@ def test_missing_extra_skips_are_counted_in_stats(tmp_path, monkeypatch):
     assert tool.stats["files_skipped_missing_deps"] == 2
     assert tool.stats["files_processed"] == 1
 
+
+def test_unrelated_importerror_is_extraction_error_not_skip(tmp_path, monkeypatch):
+    # Only the deliberate MissingExtraError signal is skippable. A stray
+    # ImportError from deep inside an extractor library is a real failure
+    # and must land in extraction_errors, not be mislabeled as a missing
+    # optional dependency.
+    tool = _mk_proc(tmp_path, exts=[".txt"])
+
+    def broken(path, filename):
+        raise ImportError("broken lazy import inside a library")
+
+    monkeypatch.setattr(tool, "_extract_text", broken)
+    p = _write(tmp_path, "files/a.txt", b"alpha")
+
+    assert tool.extract_text_with_fallback(p) == []
+    assert tool.stats["extraction_errors"] == 1
+    assert tool.stats["files_skipped_missing_deps"] == 0
+
 # ---- whole-document loading -------------------------------------------------
 # process_file/load_documents_from_folder chunk for RAG; consumers like the
 # autograders read whole files back through the same extractor stack.
