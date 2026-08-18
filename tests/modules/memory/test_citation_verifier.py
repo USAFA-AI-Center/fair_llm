@@ -1,0 +1,167 @@
+"""Tests for CitationVerifier and citation extraction."""
+
+import pytest
+
+from fairlib.core.errors import CitationVerificationError
+from fairlib.core.event_bus import AgentEventBus
+from fairlib.core.events import CitationVerificationEvent
+from fairlib.core.grounding import (
+    CitationCheckStatus,
+    SourceLookupResult,
+    SourceLookupStatus,
+    extract_citations,
+)
+from fairlib.core.interfaces.grounding import AbstractSourceLookup
+from fairlib.core.types import Document
+from fairlib.modules.memory.citation_verifier import CitationVerifier
+from fairlib.modules.memory.grounding import GroundedContextBuilder
+
+
+class _MapLookup(AbstractSourceLookup):
+    def __init__(self, mapping):
+        self.mapping = mapping
+
+    def lookup(self, locator: str) -> SourceLookupResult:
+        return self.mapping[locator]
+
+
+class _BrokenLookup(AbstractSourceLookup):
+    def lookup(self, locator: str) -> SourceLookupResult:
+        raise RuntimeError("lookup exploded")
+
+
+def _context(*docs: Document):
+    return GroundedContextBuilder().build(list(docs))
+
+
+def test_extract_citations_finds_markers_urls_and_dois():
+    text = "See [S1] and https://example.edu/a plus doi 10.1234/abcd."
+    extracted = extract_citations(text)
+    kinds = [item.kind.value for item in extracted]
+    texts = [item.text for item in extracted]
+    assert "marker" in kinds
+    assert "url" in kinds
+    assert "doi" in kinds
+    assert "[S1]" in texts
+    assert "https://example.edu/a" in texts
+    assert "10.1234/abcd" in texts
+
+
+def test_marker_in_allowed_set_without_locator_is_verified():
+    context = _context(Document("Algebra studies symbols."))
+    report = CitationVerifier().verify("Algebra is about symbols [S1].", context)
+    assert report.checks[0].status is CitationCheckStatus.VERIFIED
+    assert report.fabrication_rate == 0.0
+    assert report.could_not_check_count == 0
+
+
+def test_invented_marker_is_not_found():
+    context = _context(Document("Algebra studies symbols."))
+    report = CitationVerifier().verify("Secret claim [S99].", context)
+    assert report.checks[0].status is CitationCheckStatus.NOT_FOUND
+    assert report.fabrication_rate == 1.0
+
+
+def test_locator_without_lookup_is_could_not_check():
+    context = _context(
+        Document("Paper abstract.", {"url": "https://example.edu/paper"})
+    )
+    report = CitationVerifier().verify("See the paper [S1].", context)
+    assert report.checks[0].status is CitationCheckStatus.COULD_NOT_CHECK
+    assert report.fabrication_rate is None
+
+
+def test_rate_excludes_could_not_check():
+    context = _context(
+        Document("Grounded chunk."),
+        Document("External paper.", {"url": "https://example.edu/paper"}),
+    )
+    report = CitationVerifier().verify("Good [S1] and unchecked [S2].", context)
+    statuses = [item.status for item in report.checks]
+    assert CitationCheckStatus.VERIFIED in statuses
+    assert CitationCheckStatus.COULD_NOT_CHECK in statuses
+    assert report.fabrication_rate == 0.0
+
+
+def test_lookup_found_is_verified():
+    context = _context(
+        Document("Paper abstract.", {"url": "https://example.edu/paper"})
+    )
+    lookup = _MapLookup(
+        {
+            "https://example.edu/paper": SourceLookupResult(
+                status=SourceLookupStatus.FOUND
+            )
+        }
+    )
+    report = CitationVerifier().verify("See [S1].", context, lookup=lookup)
+    assert report.checks[0].status is CitationCheckStatus.VERIFIED
+    assert report.fabrication_rate == 0.0
+
+
+def test_lookup_absent_is_not_found():
+    context = _context(
+        Document("Paper abstract.", {"url": "https://example.edu/missing"})
+    )
+    lookup = _MapLookup(
+        {
+            "https://example.edu/missing": SourceLookupResult(
+                status=SourceLookupStatus.ABSENT
+            )
+        }
+    )
+    report = CitationVerifier().verify("See [S1].", context, lookup=lookup)
+    assert report.checks[0].status is CitationCheckStatus.NOT_FOUND
+    assert report.fabrication_rate == 1.0
+
+
+def test_lookup_unavailable_is_could_not_check():
+    context = _context(
+        Document("Paper abstract.", {"url": "https://example.edu/timeout"})
+    )
+    lookup = _MapLookup(
+        {
+            "https://example.edu/timeout": SourceLookupResult(
+                status=SourceLookupStatus.UNAVAILABLE,
+                detail="timed out",
+            )
+        }
+    )
+    report = CitationVerifier().verify("See [S1].", context, lookup=lookup)
+    assert report.checks[0].status is CitationCheckStatus.COULD_NOT_CHECK
+    assert report.fabrication_rate is None
+
+
+def test_url_not_in_injected_set_is_not_found():
+    context = _context(Document("Local chunk."))
+    report = CitationVerifier().verify(
+        "See https://evil.example/made-up.", context
+    )
+    assert report.checks[0].status is CitationCheckStatus.NOT_FOUND
+    assert report.fabrication_rate == 1.0
+
+
+def test_broken_lookup_raises_citation_verification_error():
+    context = _context(
+        Document("Paper abstract.", {"url": "https://example.edu/paper"})
+    )
+    with pytest.raises(CitationVerificationError):
+        CitationVerifier().verify("See [S1].", context, lookup=_BrokenLookup())
+
+
+def test_no_citations_yields_none_rate():
+    context = _context(Document("Algebra studies symbols."))
+    report = CitationVerifier().verify("A claim with no citations.", context)
+    assert report.checks == ()
+    assert report.fabrication_rate is None
+
+
+def test_verifier_emits_event():
+    bus = AgentEventBus()
+    seen: list[CitationVerificationEvent] = []
+    bus.subscribe(CitationVerificationEvent, seen.append)
+    context = _context(Document("Algebra studies symbols."))
+    CitationVerifier(event_bus=bus).verify("Cited [S1].", context)
+    assert len(seen) == 1
+    assert seen[0].verified_count == 1
+    assert seen[0].fabrication_rate == 0.0

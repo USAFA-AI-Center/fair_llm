@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Two-sided RAG grounding (issue #64): `GroundedContextBuilder` numbers
+  retrieved hits as `[S1]..[Sn]` and injects a cite-only instruction;
+  `CitationVerifier` checks generated citations against that allowed set
+  (and an optional `AbstractSourceLookup`) and reports a fabrication rate
+  that excludes `could_not_check`. `KnowledgeBaseQueryTool` observations
+  use the numbered format. Demo: `demos/demo_two_sided_grounding.py`.
+
 - `fairlib.testing.chaos` - seeded fault-injection helpers (`FaultInjector`,
   `ChaosScenario`, `ChaosEventBus`) for reproducible resilience tests and demos.
   Scenarios walk a deterministic schedule that dispatches provider failures and

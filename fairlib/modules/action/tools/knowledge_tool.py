@@ -19,8 +19,11 @@ from pydantic import BaseModel, Field
 
 from fairlib import AbstractRetriever, AbstractTool
 from fairlib.core.errors import ToolInvocationError
+from fairlib.core.grounding import documents_from_hits
+from fairlib.core.interfaces.event_bus import AbstractEventBus
+from fairlib.core.interfaces.grounding import AbstractGroundedContextBuilder
 from fairlib.core.interfaces.tools import SideEffect, TextResult, ToolOutput
-from fairlib.core.types import Document
+from fairlib.modules.memory.grounding import GroundedContextBuilder
 
 # Configure a logger for this specific module
 logger = logging.getLogger(__name__)
@@ -39,24 +42,38 @@ class KnowledgeBaseQueryTool(AbstractTool):
     # The name the agent will use to call this tool.
     name = "course_knowledge_query"
     # The description helps the agent's planner understand when to use this tool.
-    description = "Queries course materials to verify claims or find information relevant to a topic."
+    description = (
+        "Queries course materials to verify claims or find information relevant "
+        "to a topic. Returned passages are numbered [S1], [S2], ...; cite only "
+        "those markers and do not invent sources."
+    )
     input_schema = KnowledgeQueryInput
     output_schema = TextResult
     # Retrieval reads from the vector store and mutates nothing.
     side_effect = SideEffect.READ_ONLY
 
-    def __init__(self, retriever: AbstractRetriever, top_k: int = 2):
+    def __init__(
+        self,
+        retriever: AbstractRetriever,
+        top_k: int = 2,
+        *,
+        grounder: AbstractGroundedContextBuilder | None = None,
+        event_bus: AbstractEventBus | None = None,
+    ):
         """
         Initializes the tool with a retriever instance. The retriever is the
         component that directly communicates with the vector store.
 
         Args:
             retriever: Any object implementing the AbstractRetriever interface.
-
             top_k: The number of results from the vector store to return.
+            grounder: Optional builder that numbers hits and adds a cite-only
+                instruction. Defaults to GroundedContextBuilder.
+            event_bus: Optional bus forwarded to the default grounder.
         """
         self.retriever = retriever
         self.top_k = top_k
+        self.grounder = grounder or GroundedContextBuilder(event_bus=event_bus)
     
     async def acall(self, tool_input: KnowledgeQueryInput) -> ToolOutput:
         """
@@ -89,15 +106,7 @@ class KnowledgeBaseQueryTool(AbstractTool):
                 result="Observation: No relevant information was found in the knowledge base for this query."
             )
 
-        # Normalize results to strings for consistent formatting
-        normalized_chunks = []
-        for item in results:
-            if isinstance(item, str):
-                normalized_chunks.append(item)
-            elif isinstance(item, Document):
-                normalized_chunks.append(item.page_content or "")
-            else:
-                normalized_chunks.append(str(item))
-
-        formatted_results = "\n---\n".join(normalized_chunks)
-        return TextResult(result=f"Observation: The following information was found:\n{formatted_results}")
+        context = self.grounder.build(documents_from_hits(results))
+        return TextResult(
+            result="Observation: The following information was found:\n" + context.prompt_block
+        )

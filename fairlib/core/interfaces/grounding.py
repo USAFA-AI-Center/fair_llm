@@ -1,0 +1,63 @@
+"""Contracts for two-sided RAG grounding and citation verification."""
+
+from __future__ import annotations
+
+import abc
+import asyncio
+from typing import Optional, Sequence
+
+from fairlib.core.grounding import (
+    CitationReport,
+    GroundedContext,
+    SourceLookupResult,
+)
+from fairlib.core.types import Document
+
+
+class AbstractGroundedContextBuilder(abc.ABC):
+    """Turn retrieved documents into numbered sources and a cite-only prompt."""
+
+    @abc.abstractmethod
+    def build(self, documents: Sequence[Document]) -> GroundedContext:
+        """Number documents as [S1]..[Sn] and return the injectable context."""
+
+
+class AbstractSourceLookup(abc.ABC):
+    """Look up an external locator (URL or DOI) without guessing existence."""
+
+    @abc.abstractmethod
+    def lookup(self, locator: str) -> SourceLookupResult:
+        """Check one locator.
+
+        found: the locator exists.
+        absent: the check ran and the locator does not exist.
+        unavailable: the check could not complete.
+        """
+
+    async def alookup(self, locator: str) -> SourceLookupResult:
+        """Async wrapper around lookup."""
+        return await asyncio.to_thread(self.lookup, locator)
+
+
+class AbstractCitationVerifier(abc.ABC):
+    """Verify citations in generated text against a grounded context."""
+
+    @abc.abstractmethod
+    def verify(
+        self,
+        text: str,
+        context: GroundedContext,
+        *,
+        lookup: Optional[AbstractSourceLookup] = None,
+    ) -> CitationReport:
+        """Check extracted citations; lookup is optional and may be omitted."""
+
+    async def averify(
+        self,
+        text: str,
+        context: GroundedContext,
+        *,
+        lookup: Optional[AbstractSourceLookup] = None,
+    ) -> CitationReport:
+        """Async wrapper around verify."""
+        return await asyncio.to_thread(self.verify, text, context, lookup=lookup)

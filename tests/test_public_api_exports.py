@@ -31,3 +31,19 @@ def test_version_importable_from_fairlib() -> None:
     assert fairlib.__version__
     assert "__version__" in fairlib.__all__
     assert fairlib.__version__ == importlib.metadata.version("fair-llm")
+
+
+def test_grounding_types_importable_from_fairlib() -> None:
+    from fairlib import (
+        CitationCheckStatus,
+        CitationVerifier,
+        CitationVerificationError,
+        GroundedContextBuilder,
+        extract_citations,
+    )
+
+    assert CitationCheckStatus.VERIFIED.value == "verified"
+    assert callable(extract_citations)
+    assert GroundedContextBuilder is not None
+    assert CitationVerifier is not None
+    assert issubclass(CitationVerificationError, Exception)

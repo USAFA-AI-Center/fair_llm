@@ -62,6 +62,10 @@ class TestKnowledgeBaseQueryToolTopK:
         assert "chunk A" in result
         assert "chunk B" in result
         assert result.startswith("Observation:")
+        assert "[S1]" in result
+        assert "[S2]" in result
+        assert "Cite only the sources listed below" in result
+        assert "BEGIN_GROUNDED_SOURCES" in result
 
     def test_use_returns_no_results_message_on_empty(self):
         retriever = _FakeRetriever(docs=[])

@@ -46,6 +46,9 @@ Hierarchy:
                                   key, an unreadable settings value)
         DocumentProcessingError - a document or its content could not be
                                   read, parsed, or extracted
+        CitationVerificationError - citation verifier or source lookup
+                                  infrastructure failed (distinct from a
+                                  could_not_check citation status)
         ToolLookupError         - a tool-registry lookup could not be
                                   satisfied
             ToolNotFoundError   - no registered tool matches the requested
@@ -80,6 +83,7 @@ __all__ = [
     "EventBusError",
     "ConfigurationError",
     "DocumentProcessingError",
+    "CitationVerificationError",
     "ToolLookupError",
     "ToolNotFoundError",
     "AmbiguousToolError",
@@ -900,6 +904,17 @@ class DocumentProcessingError(FairlibError):
     Examples: an unsupported file type, an unreadable or corrupt file, a
     parser that produced no usable text. Lets callers distinguish an
     input-document problem from a model or tool failure.
+    """
+
+
+class CitationVerificationError(FairlibError):
+    """Raised when citation verification infrastructure itself fails.
+
+    Distinct from CitationCheckStatus.could_not_check, which is a normal
+    per-citation outcome (timeout, missing lookup, egress denial). This
+    error means the verifier or lookup broke its contract: a bug, not a
+    check result. The original exception is preserved on __cause__ when
+    wrapped.
     """
 
 
