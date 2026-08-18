@@ -20,7 +20,7 @@ The FAIR framework is built on four core principles that guide its architecture 
   * **Modular & Extensible by Design**: Every core component (LLM, Memory, Tools, Planner) is defined by an `Abstract` base class in the `core/interfaces/` directory. This interface-driven design makes the framework easy to extend and customize.
   * **Prompt Engineering System**: A first-class prompt engineering system lives in `core/prompts/`, providing composable building blocks: `PromptBuilder`, `RoleDefinition`, `FormatInstruction`, `Example`, `ToolInstruction`, `WorkerInstruction`, and more. Planners merge their own mandatory format instructions with the application content these blocks provide, so prompt content and parse format cannot drift apart.
   * **MCP (Model Context Protocol) Integration**: A full `modules/mcp/` package provides first-class support for MCP tool servers. Agents can combine local FAIR tools with tools from any MCP-compatible server (stdio or SSE transport) using `MCPToolRegistry`, `CompositeToolRegistry`, and `create_mcp_enhanced_registry`. Configure MCP connections via `MCPServerConfig` in `settings.yml`.
-  * **Streaming Responses**: Opt-in end-to-end token streaming through the agent loop. Enable `streaming.enabled` (or pass `stream=True` to a planner or `SimpleAgent`) and every model call is consumed incrementally and published as typed events (`ModelStreamStartEvent`, `ModelStreamChunkEvent`, `ModelStreamEndEvent`) on the agent event bus, with `KVFinalAnswerStreamFilter` extracting just the final-answer text for chat surfaces. The run's return value is unchanged. See `demos/demo_streaming_agent.py`.
+  * **Streaming Responses**: Opt-in end-to-end token streaming through the agent loop. Enable `streaming.enabled` (or pass `stream=True` to a planner or `SimpleAgent`) and every model call is consumed incrementally and published as typed events (`ModelStreamStartEvent`, `ModelStreamChunkEvent`, `ModelStreamEndEvent`) on the agent event bus, with `KVFinalAnswerStreamFilter` extracting just the final-answer text for chat surfaces. SimpleReAct streams use the default unanchored filter; ReActPlanner chat surfaces must construct `KVFinalAnswerStreamFilter(anchored=True)` so a prose-prefixed format echo is not shown as a phantom final answer. The run's return value is unchanged. See `demos/demo_streaming_agent.py`.
   * **Secure by Design**: The framework includes foundational components for security, such as the `BasicSecurityManager` for input validation and explicit warnings and placeholders for sandboxed tool execution to mitigate risks.
   * **Reliable Structured Output**: Comes with patterns and demos (see `demo_structured_output.py`) for compelling LLMs to return clean, Pydantic-validated JSON, which is essential for reliable data extraction and tool integration.
   * **Agent Configuration Persistence**: Save and reload complete agent configurations — including prompt definitions, tool setup, and model settings — via utilities in `fairlib.modules.agent.factory`. Enables reproducible agent setups, team sharing, and prompt optimization workflows.
@@ -92,6 +92,22 @@ Or pass `allowed_egress=settings.security.allowed_egress` explicitly.
 
 A `requirements.txt` is provided in the repository root for development installs with the full dependency set.
 
+#### Install troubleshooting
+
+If `import fairlib` fails or imports an unexpected API, verify you installed the **correct PyPI distribution**:
+
+```bash
+pip show fair-llm    # must show Name: fair-llm and your pinned version
+python -c "import fairlib; print(fairlib.__version__)"
+```
+
+Common mistakes:
+
+- `pip install fairlib` installs an **unrelated** 0.1.0 project on PyPI — not this framework.
+- Installing from a capstone repo without `-c constraints.txt` can miss the shared `fair-llm` pin.
+
+Downstream apps (for example the [2026 fall capstone templates](https://github.com/USAFA-AI-Center/2026-fall-capstone-templates)) pin `fair-llm==0.6.x` in a root `constraints.txt`; always use `pip install -r requirements.txt` so the constraint file is honored.
+
 ### 3\. Configuration
 
 The framework uses a centralized YAML configuration file for API keys and model settings.
@@ -102,19 +118,19 @@ The framework uses a centralized YAML configuration file for API keys and model 
 
 #### Local Ollama + SimpleReActPlanner
 
-`SimpleReActPlanner` uses a simplified key-value response format for smaller local models that struggle with strict JSON. The agent loop tolerates consecutive `PlannerParseError` failures up to `SimpleAgent(max_parse_attempts=...)` (default 2 total parse tries before abort). Retryable transient tool failures can be retried within a turn via `SimpleAgent(max_tool_retries=...)` (default 0; set to a positive value to enable).
+`SimpleReActPlanner` uses a simplified key-value response format for smaller local models that struggle with strict JSON. The agent loop tolerates consecutive `PlannerParseError` failures up to `SimpleAgent(max_parse_attempts=...)` (default 2 total parse tries before abort). Retryable transient `READ_ONLY` / `EXTERNAL_READ` tool failures can be retried within a turn via `SimpleAgent(max_tool_retries=...)` (default 0; set to a positive value to enable). `EXTERNAL` failures are never auto-retried.
 
 | Model | Typical outcome with SimpleReActPlanner |
 |-------|----------------------------------------|
 | `qwen2.5:14b` | Reliable KV compliance; completes chat turns and invokes tools correctly |
 | `llama3.2` (3B) | Usually completes turns; occasional malformed KV fields |
 | `llama3:8b`, `llama3.1:8b` | **Not supported** for interactive agent chat — exhaust `max_parse_attempts` and abort on typical first messages; format compliance tracks the model's instruction tuning, not its parameter count |
-| `llama3.2:1b` | **Not supported** for interactive agent chat — hard-fails after `max_parse_attempts` on most chat-path runs |
+| `llama3.2:1b` | **Not recommended** — often fails KV parse on first attempt; may recover on parse retry but remains unreliable for capstone agent chat |
 | `deepseek-r1:7b` | Generally usable when Ollama serves the model reliably |
 
-**1B models:** Do not use `llama3.2:1b` (or similar 1B checkpoints) with `SimpleReActPlanner` for capstone-style agent chat. They lack reliable KV compliance. Prefer **3B+** for local agent loops, or switch to **`ReActPlanner` (JSON)** with a cloud model when format compliance is critical. If you must experiment with 1B, raise `max_parse_attempts` and expect frequent aborts — that is a degrade path, not a supported configuration.
+**1B models:** Do not rely on `llama3.2:1b` (or similar 1B checkpoints) with `SimpleReActPlanner` for capstone-style agent chat. They lack reliable KV compliance; a parse retry may recover on attempt 2 but aborts are still common. Prefer **3B+** for local agent loops, or switch to **`ReActPlanner` (JSON)** with a cloud model when format compliance is critical.
 
-**3B tool_input mangling:** Executor smoke tests (`tool.acall` / `tool.invoke` / direct `ToolExecutor` calls) validate tool wiring only; they do **not** exercise planner format compliance on the chat path. When `tool_input` arrives malformed from the model, use `ReActPlanner` (JSON) or a larger local model rather than trusting executor-only tests.
+**3B tool_input mangling:** Small models sometimes pack several schema fields into one `tool_input` line (`host=ok-plc, port=502`). `SimpleReActPlanner` repairs common comma-separated `key=value` blobs into a dict before dispatch. Executor smoke tests (`tool.invoke`) still do not exercise the chat path — validate with a live model when format matters.
 
 Recommendations: prefer **3B+** models for interactive agent chat; use **`ReActPlanner` (JSON)** with cloud models when format compliance is critical; increase `max_parse_attempts` if you accept longer re-prompt loops on borderline models. Validate chat-path behavior separately from tool-only smoke tests.
 

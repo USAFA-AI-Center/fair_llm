@@ -25,6 +25,7 @@ examples, and workflow text through prompt_builder. Only the parser-coupled
 mandatory format rules live here,
 next to the parser that depends on them.
 """
+
 import json
 import logging
 from typing import List, Optional, Union
@@ -46,7 +47,10 @@ from fairlib.core.prompts import FormatInstruction, PromptBuilder, ToolInstructi
 from fairlib.modules.planning.base_text_planner import (
     BaseTextPlanner,
 )
-from fairlib.modules.planning.parse_helpers import load_json_with_degenerate_fallback
+from fairlib.modules.planning.json_recovery import (
+    emit_leading_json_recovered,
+    load_json_with_degenerate_fallback,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -146,9 +150,7 @@ class MultiActionReActPlanner(BaseTextPlanner):
         if isinstance(step, FinalAnswer):
             payload = {
                 "thought": "(final answer)",
-                "actions": [
-                    {"tool_name": FINAL_ANSWER_TOOL, "tool_input": step.text}
-                ],
+                "actions": [{"tool_name": FINAL_ANSWER_TOOL, "tool_input": step.text}],
             }
         else:
             payload = {
@@ -179,9 +181,7 @@ class MultiActionReActPlanner(BaseTextPlanner):
             metadata={OBSERVATION_MARKER_KEY: True},
         )
 
-    def _parse_response(
-        self, response_text: str
-    ) -> Union[FinalAnswer, ToolCallBatch]:
+    def _parse_response(self, response_text: str) -> Union[FinalAnswer, ToolCallBatch]:
         """Parse the JSON multi-action response under the strict contract.
 
         Expects a single JSON object with a 'thought' string and a non-empty
@@ -198,7 +198,7 @@ class MultiActionReActPlanner(BaseTextPlanner):
                 text is preserved on raw_output (the error type caps it).
         """
         try:
-            data = load_json_with_degenerate_fallback(
+            data, leading_retained = load_json_with_degenerate_fallback(
                 response_text,
                 sanitizer_enabled=getattr(self, "_sanitizer_enabled", False),
                 provider=getattr(self, "_provider", "mal"),
@@ -228,7 +228,11 @@ class MultiActionReActPlanner(BaseTextPlanner):
         actions_data = data.get("actions")
         # An empty thought string is a usable turn; only a missing thought is a
         # contract violation, matching the tool_input is-None rule below.
-        if thought_text is None or not isinstance(actions_data, list) or not actions_data:
+        if (
+            thought_text is None
+            or not isinstance(actions_data, list)
+            or not actions_data
+        ):
             raise PlannerParseError(
                 "MultiActionReActPlanner: response is missing 'thought' or a "
                 "non-empty 'actions' array.",
@@ -274,9 +278,7 @@ class MultiActionReActPlanner(BaseTextPlanner):
 
         thought = Thought(text=str(thought_text))
 
-        final_answers = [
-            a for a in parsed if self._is_final_answer_name(a.tool_name)
-        ]
+        final_answers = [a for a in parsed if self._is_final_answer_name(a.tool_name)]
         if final_answers:
             if len(parsed) != 1:
                 raise PlannerParseError(
@@ -284,6 +286,18 @@ class MultiActionReActPlanner(BaseTextPlanner):
                     "action in the turn; it cannot be batched with tool calls.",
                     raw_output=response_text,
                 )
+            emit_leading_json_recovered(
+                getattr(self, "_event_bus", None),
+                provider=getattr(self, "_provider", "mal"),
+                original=response_text,
+                retained=leading_retained or response_text,
+            )
             return FinalAnswer(text=str(final_answers[0].tool_input))
 
+        emit_leading_json_recovered(
+            getattr(self, "_event_bus", None),
+            provider=getattr(self, "_provider", "mal"),
+            original=response_text,
+            retained=leading_retained or response_text,
+        )
         return ToolCallBatch(thought=thought, actions=tuple(parsed))

@@ -19,6 +19,11 @@ tool_input: [The input for that tool, or the complete final answer for the user.
 
 The Action block contains EXACTLY two lines - the 'tool_name:' line, then the 'tool_input:' line - and nothing else. Never write the tool name and its input together on one line, and never add extra lines inside the Action block.
 
+WRONG (packed schema fields on one line):
+tool_input: host=ok-plc, port=502
+RIGHT (one scalar value, or use JSON for structured tools):
+tool_input: {"host": "ok-plc", "port": 502}
+
 ==> IMPORTANT: Your response MUST end immediately after the 'tool_input:' line.
 
 # --- Current Date Information ---

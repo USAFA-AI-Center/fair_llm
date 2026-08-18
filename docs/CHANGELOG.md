@@ -19,6 +19,55 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   standard tool-error isolation (demonstrated); session save/restore is exercised
   via `JsonSessionStore` against a real agent.
 
+### Changed
+
+- `SimpleAgent(max_tool_retries=...)` - documents that retries remain limited
+  to `READ_ONLY` / `EXTERNAL_READ` (TIMEOUT / CONNECTION / RATE_LIMIT kinds).
+  `EXTERNAL` is never auto-retried: timeouts are outcome-unknown and re-fire
+  risks duplicate actuation. Idempotent network tools should declare
+  `EXTERNAL_READ`. `MUTATING` stays non-retryable; barrier ordering unchanged.
+  Opt-in only (default 0). Per-tool retry-safety declarations remain #133.
+- `SimpleReActPlanner` - repairs comma-separated `key=value` `tool_input` blobs
+  (for example `host=slow-plc, port=502, timeout_s=0.4`) into structured dicts
+  before dispatch for tools with >=2 required schema fields; preserves dotted
+  hostnames/IPs and strips nested `key=` prefixes; leaves values as strings for
+  Pydantic coercion; refuses repair when fragment coverage is incomplete;
+  emits `ToolInputRepairedEvent`; skips repair for `StringInput` tools and
+  `final_answer`; mandatory format instructions include a negative packed-field
+  example.
+- `ReActPlanner` - JSON-first parse with SimpleReAct-style KV resilience fallback
+  when local models ignore the JSON contract; applies the same gated comma-KV
+  `tool_input` repair on both the JSON and KV paths. Shared JSON load strips
+  leading chat role labels (e.g. Ollama ``assistant``) and uses `raw_decode` so
+  a trailing sibling object does not fail the turn. Leading JSON (including a
+  leading ```json fence with trailing Thought/Action text) wins over trailing
+  KV so mixed outputs are not hijacked. `MultiActionReActPlanner` stays strict
+  JSON (no KV fallback) but shares role-prefix and leading-fence recovery via
+  `load_json_with_degenerate_fallback` (MultiAction has no KV fallback).
+- README - install troubleshooting (`pip show fair-llm` verification) and updated
+  local-model guidance for 1B parse-retry behavior and KV repair.
+- Split planner parse helpers out of `parse_helpers.py` into `kv_repair.py`
+  (`repair_mangled_kv_tool_input`, `should_repair_kv_tool_input`,
+  `allowed_keys_for_tool`, `filter_tool_input_to_schema`), `simple_react_kv.py`
+  (`match_simple_react_kv`, role/label finds), and `json_recovery.py`
+  (fence/role/`raw_decode` / `try_load_leading_json_value`). `parse_helpers.py`
+  keeps provider/sanitizer settings helpers only. Schema gate shared by
+  SimpleReAct and ReAct. Added planner parse-path matrix tests.
+  Repair refuses incomplete coverage (no silent field drop), leaves scalars as
+  strings, emits `ToolInputRepairedEvent`, gates on >=2 required schema
+  fields, and whitelists keys to `model_fields` (JSON dict inputs filtered the
+  same way). ReAct KV fallback is start-anchored and emits `PlannerKvFallbackEvent`;
+  leading-JSON recovery emits `LeadingJsonRecoveredEvent` only after the value
+  is accepted as a plan step (`load_json_with_degenerate_fallback` returns
+  retained text and does not emit that event itself). MCP `acall` drops undeclared keys before
+  `call_tool`. ReActPlanner re-raises the specific `PlannerParseError` when
+  a recovered leading JSON object fails the shape check (it no longer
+  claims "not valid JSON"). `KVFinalAnswerStreamFilter(anchored=True)`
+  mirrors ReAct KV fallback so a prose-prefixed final-answer echo is not
+  streamed, and keeps multi-line `tool_input` bodies the way
+  `simple_react_kv_tool_input_remainder` does. Fence and leading-JSON recovery events share `original_length`
+  against the raw completion.
+
 ## [0.6.1] - 2026-08-10
 
 ### Added

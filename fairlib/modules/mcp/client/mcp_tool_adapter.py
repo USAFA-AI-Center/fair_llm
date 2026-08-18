@@ -10,8 +10,10 @@ than in process. The executor owns input normalization, so this adapter no longe
 parses raw strings itself; acall receives the validated input model, turns it
 back into the MCP arguments dict, and calls the server.
 """
+
 from typing import Any, Dict, Optional, Type, TYPE_CHECKING
 from urllib.parse import urlparse
+import logging
 
 from pydantic import BaseModel, ConfigDict, create_model
 
@@ -27,6 +29,8 @@ from fairlib.core.interfaces.tools import (
 
 if TYPE_CHECKING:
     from .mcp_client import MCPClient
+
+logger = logging.getLogger(__name__)
 
 
 # JSON-schema primitive types mapped to Python types for model synthesis.
@@ -98,9 +102,9 @@ class MCPToolAdapter(AbstractTool):
 
     def __init__(
         self,
-        mcp_client: 'MCPClient',
+        mcp_client: "MCPClient",
         tool_definition: Dict[str, Any],
-        name_prefix: str = ""
+        name_prefix: str = "",
     ):
         """
         Initialize the adapter.
@@ -115,7 +119,11 @@ class MCPToolAdapter(AbstractTool):
         self._raw_input_schema = tool_definition.get("inputSchema", {})
 
         # Set AbstractTool attributes
-        self.name = f"{name_prefix}{self._mcp_tool_name}" if name_prefix else self._mcp_tool_name
+        self.name = (
+            f"{name_prefix}{self._mcp_tool_name}"
+            if name_prefix
+            else self._mcp_tool_name
+        )
         self.description = self._build_description(tool_definition)
         # The typed input schema, synthesized from the server's JSON schema.
         self.input_schema = _model_from_json_schema(
@@ -152,13 +160,42 @@ class MCPToolAdapter(AbstractTool):
         Execute the MCP tool over the validated input model.
 
         The input model is turned back into the arguments dict the MCP server
-        expects (unset optional fields are dropped), the server is called, and
-        its result is returned as a TextResult.
+        expects (unset optional fields are dropped). Only keys declared on the
+        synthesized input schema (or, when synthesis produced an empty model,
+        on the original JSON-schema properties) are forwarded, so extra=allow
+        validation cannot smuggle undeclared attacker keys to the remote
+        server. If neither source declares fields but the dump still has keys,
+        the call is refused rather than forwarding an open bag. The server is
+        then called and its result is returned as a TextResult.
 
         Raises:
-            ToolInvocationError: when the MCP call fails.
+            ToolInvocationError: when the MCP call fails or undeclared
+                arguments would be forwarded for a schemaless tool.
         """
         arguments = tool_input.model_dump(exclude_none=True)
+        declared = frozenset(type(tool_input).model_fields)
+        raw_props = frozenset((self._raw_input_schema or {}).get("properties") or {})
+        allowlist = declared or raw_props
+        if allowlist:
+            filtered = {
+                key: value for key, value in arguments.items() if key in allowlist
+            }
+            dropped = sorted(set(arguments) - set(filtered))
+            if dropped:
+                # Key names only - values may be secrets.
+                logger.warning(
+                    "MCPToolAdapter: dropped undeclared argument keys for %s: %s",
+                    self.name,
+                    ", ".join(dropped),
+                )
+            arguments = filtered
+        elif arguments:
+            raise ToolInvocationError(
+                f"MCP tool '{self._mcp_tool_name}' has no declared input "
+                "fields; refusing to forward undeclared arguments.",
+                tool_name=self.name,
+                raw_output="undeclared keys present on schemaless tool",
+            )
         try:
             result = await self._client.call_tool(self._mcp_tool_name, arguments)
         except Exception as e:

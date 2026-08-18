@@ -11,10 +11,10 @@ examples, and workflow text through prompt_builder. Only the parser-coupled
 mandatory format rules live here,
 next to the parser that depends on them.
 """
+
 import json
 import logging
-import re
-from typing import List, Optional, Union
+from typing import List, Optional, Tuple, Union
 
 from fairlib.core.errors import PlannerParseError
 from fairlib.core.interfaces.llm import AbstractChatModel
@@ -31,7 +31,18 @@ from fairlib.core.prompts import FormatInstruction, PromptBuilder, ToolInstructi
 from fairlib.modules.planning.base_text_planner import (
     BaseTextPlanner,
 )
-from fairlib.modules.planning.parse_helpers import load_json_with_degenerate_fallback
+from fairlib.modules.planning.json_recovery import (
+    emit_leading_json_recovered,
+    load_json_with_degenerate_fallback,
+    try_load_leading_json_value,
+)
+from fairlib.modules.planning.kv_repair import (
+    allowed_keys_for_tool,
+    filter_tool_input_to_schema,
+    repair_mangled_kv_tool_input,
+    should_repair_kv_tool_input,
+)
+from fairlib.modules.planning.simple_react_kv import match_simple_react_kv
 
 logger = logging.getLogger(__name__)
 
@@ -73,6 +84,12 @@ class SimpleReActPlanner(BaseTextPlanner):
             stream=stream,
         )
 
+    def _should_repair_kv_tool_input(self, tool_name: str) -> bool:
+        """Only repair KV blobs for tools with multi-field structured schemas."""
+        return should_repair_kv_tool_input(
+            tool_name, getattr(self, "_tool_registry", None)
+        )
+
     def _mandatory_instructions(self) -> List[FormatInstruction]:
         """The format rules _parse_simplified_response depends on.
 
@@ -93,6 +110,10 @@ class SimpleReActPlanner(BaseTextPlanner):
                 "then the 'tool_input:' line - and nothing else. Never write the tool "
                 "name and its input together on one line, and never add extra lines "
                 "inside the Action block.\n\n"
+                "WRONG (packed schema fields on one line):\n"
+                "tool_input: host=ok-plc, port=502\n"
+                "RIGHT (one scalar value, or use JSON for structured tools):\n"
+                'tool_input: {"host": "ok-plc", "port": 502}\n\n'
                 "==> IMPORTANT: Your response MUST end immediately after the 'tool_input:' line."
             )
         ]
@@ -120,10 +141,36 @@ class SimpleReActPlanner(BaseTextPlanner):
             )
         return user_input
 
-    def _parse_response(
-        self, response_text: str
-    ) -> Union[FinalAnswer, ToolCallBatch]:
+    def _parse_response(self, response_text: str) -> Union[FinalAnswer, ToolCallBatch]:
         return self._parse_simplified_response(response_text)
+
+    def _fields_from_react_json_dict(
+        self,
+        response_data: dict,
+        response_text: str,
+        retained_text: Optional[str],
+    ) -> Tuple[object, object, object]:
+        """Extract thought/tool_name/tool_input from a ReAct JSON object.
+
+        Raises PlannerParseError when required keys are missing. Emits
+        LeadingJsonRecoveredEvent when retained text differs from the original.
+        """
+        thought_text = response_data.get("thought")
+        action_data = response_data.get("action") or {}
+        tool_name = action_data.get("tool_name")
+        tool_input = action_data.get("tool_input")
+        if not all([thought_text, action_data, tool_name, tool_input is not None]):
+            raise PlannerParseError(
+                "JSON response is missing required keys.",
+                raw_output=response_text,
+            )
+        emit_leading_json_recovered(
+            getattr(self, "_event_bus", None),
+            provider=getattr(self, "_provider", "mal"),
+            original=response_text,
+            retained=retained_text or response_text,
+        )
+        return thought_text, tool_name, tool_input
 
     def format_turn_for_memory(
         self, step: Union[ToolCallBatch, FinalAnswer]
@@ -193,8 +240,9 @@ class SimpleReActPlanner(BaseTextPlanner):
             ),
         )
 
-    def _parse_simplified_response(self,
-                                   response_text: str) -> Union[FinalAnswer, ToolCallBatch]:
+    def _parse_simplified_response(
+        self, response_text: str
+    ) -> Union[FinalAnswer, ToolCallBatch]:
         """Parse the simplified key-value response under the strict contract.
 
         Expects 'Thought:', 'Action:', 'tool_name:', and 'tool_input:' lines,
@@ -212,50 +260,88 @@ class SimpleReActPlanner(BaseTextPlanner):
         """
         # Non-greedy tool_input so it stops at end-of-line and does not
         # consume hallucinated continuations.
-        pattern = r"Thought:(.*?)(?=Action:|$).*?Action:\s*tool_name:\s*(.*?)\s*tool_input:\s*([^\n]*)"
-        try:
-            match = re.search(pattern, response_text, re.DOTALL | re.IGNORECASE)
-        except TypeError as exc:
+        if not isinstance(response_text, str):
             # A non-string reached the parser directly (the base preamble
             # guards the plan path, not direct callers). Typed, so the
             # retry loop still routes it.
             raise PlannerParseError(
                 "SimpleReActPlanner: the completion was not text.",
                 raw_output=repr(response_text),
-            ) from exc
+            )
 
-        if match:
-            thought_text, tool_name, tool_input = match.groups()
-        else:
-            # Secondary accepted shape: JSON object.
-            try:
-                response_data = load_json_with_degenerate_fallback(
-                    response_text,
-                    sanitizer_enabled=getattr(self, "_sanitizer_enabled", False),
-                    provider=getattr(self, "_provider", "mal"),
-                    event_bus=getattr(self, "_event_bus", None),
-                )
-                thought_text = response_data.get("thought")
-                action_data = response_data.get("action") or {}
-                tool_name = action_data.get("tool_name")
-                tool_input = action_data.get("tool_input")
-                if not all([thought_text, action_data, tool_name, tool_input is not None]):
-                    raise PlannerParseError(
-                        "JSON response is missing required keys.",
-                        raw_output=response_text,
+        thought_text: Optional[str] = None
+        tool_name: Optional[str] = None
+        tool_input: Optional[Union[str, dict]] = None
+
+        # Prefer a leading JSON object over trailing KV scaffolding (same
+        # hybrid guard as ReActPlanner) so a valid leading plan is not
+        # hijacked by later Thought/Action lines.
+        leading_loaded = try_load_leading_json_value(
+            response_text,
+            event_bus=getattr(self, "_event_bus", None),
+            provider=getattr(self, "_provider", "mal"),
+            emit_events=False,
+        )
+        if leading_loaded is not None:
+            leading, retained_text = leading_loaded
+            if isinstance(leading, dict):
+                try:
+                    thought_text, tool_name, tool_input = (
+                        self._fields_from_react_json_dict(
+                            leading, response_text, retained_text
+                        )
                     )
-            except (json.JSONDecodeError, KeyError, ValueError, AttributeError) as e:
-                logger.warning(
-                    "SimpleReActPlanner: response did not match KV or JSON shape."
-                )
-                raise PlannerParseError(
-                    "SimpleReActPlanner: LLM response did not match the "
-                    "required key-value format and was not parsable as "
-                    "JSON. The planner contract requires 'Thought:', "
-                    "'Action:', 'tool_name:', and 'tool_input:' lines, or "
-                    "a JSON object with 'thought' and 'action' keys.",
-                    raw_output=response_text,
-                ) from e
+                except PlannerParseError:
+                    raise
+                except (KeyError, ValueError, AttributeError) as e:
+                    raise PlannerParseError(
+                        "SimpleReActPlanner: LLM response was valid JSON but "
+                        "missing required keys. The planner contract requires "
+                        "top-level 'thought' and an 'action' object containing "
+                        "'tool_name' and 'tool_input'.",
+                        raw_output=response_text,
+                    ) from e
+
+        if thought_text is None:
+            kv_match = match_simple_react_kv(response_text)
+
+            if kv_match is not None:
+                thought_text, tool_name, tool_input = kv_match
+            else:
+                # Secondary accepted shape: JSON object.
+                try:
+                    response_data, leading_retained = (
+                        load_json_with_degenerate_fallback(
+                            response_text,
+                            sanitizer_enabled=getattr(
+                                self, "_sanitizer_enabled", False
+                            ),
+                            provider=getattr(self, "_provider", "mal"),
+                            event_bus=getattr(self, "_event_bus", None),
+                        )
+                    )
+                    thought_text, tool_name, tool_input = (
+                        self._fields_from_react_json_dict(
+                            response_data, response_text, leading_retained
+                        )
+                    )
+                except (
+                    json.JSONDecodeError,
+                    KeyError,
+                    ValueError,
+                    AttributeError,
+                ) as e:
+                    logger.warning(
+                        "SimpleReActPlanner: response did not match KV or JSON shape."
+                    )
+                    raise PlannerParseError(
+                        "SimpleReActPlanner: LLM response did not match the "
+                        "required key-value format and was not parsable as "
+                        "JSON. The planner contract requires 'Thought:', "
+                        "'Action:', 'tool_name:', and 'tool_input:' lines, or "
+                        "a JSON object with 'thought' and 'action' keys.",
+                        raw_output=response_text,
+                    ) from e
 
         # The KV regex always yields strings, but the JSON fallback may carry
         # non-string values (a numeric thought, a structured tool_input).
@@ -266,6 +352,23 @@ class SimpleReActPlanner(BaseTextPlanner):
         tool_name = str(tool_name).strip()
         if isinstance(tool_input, str):
             tool_input = tool_input.strip()
+            if not self._is_final_answer_name(
+                tool_name
+            ) and self._should_repair_kv_tool_input(tool_name):
+                registry = getattr(self, "_tool_registry", None)
+                tool_input = repair_mangled_kv_tool_input(
+                    tool_input,
+                    event_bus=getattr(self, "_event_bus", None),
+                    provider=getattr(self, "_provider", "mal"),
+                    tool_name=tool_name,
+                    allowed_keys=allowed_keys_for_tool(tool_name, registry),
+                )
+        elif isinstance(tool_input, dict) and not self._is_final_answer_name(tool_name):
+            registry = getattr(self, "_tool_registry", None)
+            tool_input = filter_tool_input_to_schema(
+                tool_input,
+                allowed_keys_for_tool(tool_name, registry),
+            )
 
         if not tool_name:
             raise PlannerParseError(
