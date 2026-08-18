@@ -18,10 +18,7 @@ FINAL_TURN = (
 ANSWER = "The answer is 42."
 
 TOOL_TURN = (
-    "Thought: I should calculate.\n"
-    "Action:\n"
-    "tool_name: calculator\n"
-    "tool_input: 6 * 7\n"
+    "Thought: I should calculate.\nAction:\ntool_name: calculator\ntool_input: 6 * 7\n"
 )
 
 
@@ -121,10 +118,7 @@ def test_double_action_every_split_point_yields_nothing(split_at):
 
 
 def test_second_action_binding_a_tool_call_yields_nothing():
-    turn = (
-        "Thought: x\n"
-        "Action: junk Action: tool_name: calculator tool_input: 6 * 7\n"
-    )
+    turn = "Thought: x\nAction: junk Action: tool_name: calculator tool_input: 6 * 7\n"
     assert run_filter([turn]) == ""
 
 
@@ -135,10 +129,7 @@ def test_text_after_answer_newline_is_ignored():
 
 def test_case_insensitive_markers():
     completion = (
-        "Thought: done\n"
-        "Action:\n"
-        "Tool_Name: Final_Answer\n"
-        "Tool_Input: ok then\n"
+        "Thought: done\nAction:\nTool_Name: Final_Answer\nTool_Input: ok then\n"
     )
     assert run_filter([completion]) == "ok then"
 
@@ -192,8 +183,7 @@ def test_garbage_between_tool_name_and_tool_input_streams_nothing():
 
 def test_one_line_action_name_input_clause():
     completion = (
-        "Thought: done\n"
-        "Action: tool_name: final_answer tool_input: compact one-liner\n"
+        "Thought: done\nAction: tool_name: final_answer tool_input: compact one-liner\n"
     )
     assert run_filter([completion]) == "compact one-liner"
 
@@ -267,9 +257,7 @@ def test_space_before_colon_does_not_bind():
 
 
 def test_unicode_whitespace_parity_is_chunking_independent():
-    completion = (
-        "Thought: x\nAction:\ntool_name: final_answer\ntool_input:\xa0hi\x0b\n"
-    )
+    completion = "Thought: x\nAction:\ntool_name: final_answer\ntool_input:\xa0hi\x0b\n"
     whole = run_filter([completion])
     charwise = run_filter(list(completion))
     assert whole == charwise == "hi"

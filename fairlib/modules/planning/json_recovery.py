@@ -67,7 +67,8 @@ def emit_leading_json_recovered(
     original: str,
     retained: str,
 ) -> None:
-    if event_bus is None or retained == original:
+    # Suppress whitespace-only deltas (e.g. trailing newline on pure JSON).
+    if event_bus is None or retained == original or retained == original.strip():
         return
     event_bus.emit(
         LeadingJsonRecoveredEvent(

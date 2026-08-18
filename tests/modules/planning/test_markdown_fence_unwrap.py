@@ -37,9 +37,7 @@ _SINGLE_TURN = {
 
 
 def _load(text: str):
-    data, _retained = load_json_with_degenerate_fallback(
-        text, sanitizer_enabled=False
-    )
+    data, _retained = load_json_with_degenerate_fallback(text, sanitizer_enabled=False)
     return data
 
 

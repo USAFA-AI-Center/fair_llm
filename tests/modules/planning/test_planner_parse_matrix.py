@@ -254,6 +254,27 @@ def test_simple_react_planner_leading_json_wins_over_trailing_kv():
     assert step.actions[0].tool_input == {"host": "ok-plc", "port": 502}
 
 
+def test_simple_react_pure_json_trailing_newline_emits_no_leading_event():
+    """Whitespace-only delta must not inflate LeadingJsonRecoveredEvent."""
+    bus = AgentEventBus()
+    recovered: list[LeadingJsonRecoveredEvent] = []
+    bus.subscribe(LeadingJsonRecoveredEvent, recovered.append)
+    planner = _simple_react_planner(registry=_probe_registry())
+    planner.bind_event_bus(bus)
+    payload = json.dumps(
+        {
+            "thought": "from json",
+            "action": {
+                "tool_name": "ics_port_probe",
+                "tool_input": {"host": "ok-plc", "port": 502},
+            },
+        }
+    )
+    step = planner._parse_response(payload + "\n")
+    assert isinstance(step, ToolCallBatch)
+    assert recovered == []
+
+
 def test_react_planner_leading_json_wrong_shape_names_missing_action():
     planner = _react_planner()
     with pytest.raises(PlannerParseError, match="thought.*action|action") as exc_info:
@@ -523,9 +544,7 @@ def test_react_kv_fallback_emits_event():
 
 def test_match_simple_react_kv_accepts_indented_and_same_line_action():
     text = (
-        "Thought: probe\n"
-        "  Action: tool_name: ics_port_probe\n"
-        "  tool_input: host=ok-plc"
+        "Thought: probe\n  Action: tool_name: ics_port_probe\n  tool_input: host=ok-plc"
     )
     matched = match_simple_react_kv(text)
     assert matched is not None
