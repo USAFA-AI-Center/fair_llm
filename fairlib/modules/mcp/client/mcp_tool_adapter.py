@@ -86,10 +86,16 @@ def _safe_field_name(raw_name: str, index: int, taken: set) -> str:
     """
     cleaned = collapse_untrusted_text(raw_name, _MAX_SCHEMA_TEXT_CHARS)
     candidate = cleaned or f"field_{index}"
-    if candidate in taken:
-        candidate = f"{candidate}_{index}"
-    taken.add(candidate)
-    return candidate
+    # Disambiguate until unique: a single suffix can itself collide with an
+    # earlier literal field, and a dropped collision would silently strand
+    # one property's wire-key alias.
+    suffix = index
+    unique = candidate
+    while unique in taken:
+        unique = f"{candidate}_{suffix}"
+        suffix += 1
+    taken.add(unique)
+    return unique
 
 
 def _model_from_json_schema(model_name: str, schema: Dict[str, Any]) -> Type[BaseModel]:
@@ -254,7 +260,7 @@ class MCPToolAdapter(AbstractTool):
         # in the same alias namespace.
         arguments = tool_input.model_dump(exclude_none=True, by_alias=True)
         declared = frozenset(
-            field.alias or name
+            field.alias if field.alias is not None else name
             for name, field in type(tool_input).model_fields.items()
         )
         # The raw schema is server-declared and can be any JSON shape

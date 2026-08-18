@@ -58,16 +58,21 @@ def collapse_untrusted_text(text: object, max_chars: int) -> str:
     the empty string. Trailing whitespace is stripped before the scan so
     padding cannot force a false truncation mark. When no visible
     character survives cleaning the result is the empty string, never a
-    bare ellipsis, so callers' emptiness guards hold. The scan is
-    incremental and stops once the cap is reached (or the scan budget is
-    exhausted), so cost is bounded by max_chars, not by the attacker's
-    input size. The result can still read as prose - a one-line
-    instruction survives - so callers must present it as data, never
-    execute it as an instruction.
+    bare ellipsis, so callers' emptiness guards hold. For a string input
+    the scan is incremental and stops once the cap is reached (or the scan
+    budget is exhausted), so scan cost is bounded by max_chars, not by the
+    input length. A non-string is first coerced with str(), whose cost is
+    proportional to the size of that already-materialized value (a parsed
+    JSON value is already in memory upstream); only the string path carries
+    the input-independent bound. The result can still read as prose - a
+    one-line instruction survives - so callers must present it as data,
+    never execute it as an instruction.
     """
     if max_chars <= 0:
         return ""
-    raw = str(text).rstrip()
+    # rstrip before the length check so trailing padding cannot force a
+    # false truncation mark; a str input skips a redundant re-coercion.
+    raw = (text if isinstance(text, str) else str(text)).rstrip()
     scan_budget = max_chars * _SCAN_CHARS_PER_OUTPUT_CHAR
     truncated = len(raw) > scan_budget
     out: list[str] = []

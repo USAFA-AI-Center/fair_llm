@@ -5,7 +5,7 @@ Document Processor
 import os
 import io
 import zipfile
-from typing import List, Dict, Any, Optional, Callable, TypeVar
+from typing import List, Dict, Any, Optional, Callable, Iterator, TypeVar
 from PIL import Image
 import traceback
 import logging
@@ -229,8 +229,6 @@ class DocumentProcessor:
     def _extract_pdf(self, file_path: str, filename: str) -> List[Dict[str, Any]]:
         """Extract text from PDF files"""
         if not PDF_LIBS_AVAILABLE:
-            from fairlib.core.optional_deps import missing_extra_error
-
             missing_extra_error(
                 extra="documents",
                 purpose="PDF ingestion (DocumentProcessor)",
@@ -605,27 +603,30 @@ class DocumentProcessor:
 
     def _map_files_guarding_missing_extras(
         self, paths: List[str], per_file: Callable[[str], _T]
-    ) -> List[_T]:
-        """Apply per_file to each path, skipping files whose extractor
+    ) -> Iterator[_T]:
+        """Yield per_file(path) for each path, skipping files whose extractor
         raises the deliberate MissingExtraError signal.
 
+        Yields incrementally so a caller can stream results into its own
+        accumulator without a second full copy of the corpus held at once.
         One file needing a missing extra must not lose the corpus: each
         skipped file is logged and counted in stats under
         files_skipped_missing_deps, and every distinct install guidance
         is logged once after the walk. This is the single home of the
         skip policy for every folder-walking loader.
         """
-        results: List[_T] = []
         skipped = 0
         guidance: set[str] = set()
         for path in paths:
             try:
-                results.append(per_file(path))
+                result = per_file(path)
             except MissingExtraError as e:
                 skipped += 1
                 guidance.add(str(e))
                 self.stats["files_skipped_missing_deps"] += 1
                 logger.warning(f"Skipping {path}: {e}")
+                continue
+            yield result
         if skipped:
             logger.warning(
                 f"Skipped {skipped} file(s) because an optional dependency "
@@ -633,7 +634,6 @@ class DocumentProcessor:
             )
             for message in sorted(guidance):
                 logger.warning(message)
-        return results
 
     def _find_supported_files(self, folder_path: str) -> List[str]:
         """Walk a folder and return paths with supported extensions."""

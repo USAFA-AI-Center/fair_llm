@@ -517,6 +517,77 @@ class TestMCPToolAdapter:
         except ImportError:
             pytest.skip("MCP library not installed")
 
+    def test_colliding_cleaned_property_names_keep_all_fields(self):
+        """When distinct raw property names clean to the same field name -
+        including a collision with an already-suffixed literal name - every
+        property must still map to a distinct field so no wire-key alias is
+        stranded."""
+        try:
+            from fairlib.modules.mcp.client.mcp_tool_adapter import (
+                _model_from_json_schema,
+            )
+            from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED
+            if not MCP_INSTALLED:
+                pytest.skip("MCP library not installed")
+
+            schema = {
+                "type": "object",
+                "properties": {
+                    "x": {"type": "string"},
+                    "x_2": {"type": "string"},
+                    "x\n": {"type": "string"},
+                },
+            }
+            model = _model_from_json_schema("m", schema)
+            assert len(model.model_fields) == 3
+            aliases = {
+                f.alias or n for n, f in model.model_fields.items()
+            }
+            # Each raw wire key is preserved on exactly one field.
+            assert {"x", "x_2", "x\n"} <= aliases
+
+        except ImportError:
+            pytest.skip("MCP library not installed")
+
+    def test_empty_raw_property_name_still_dispatched(self):
+        """A property whose raw name is the empty string gets a synthetic
+        field name but keeps "" as its alias; the allowlist must be built on
+        alias presence, not truthiness, or the value is silently dropped."""
+        try:
+            from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter
+            from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED
+            if not MCP_INSTALLED:
+                pytest.skip("MCP library not installed")
+
+            captured = {}
+
+            async def fake_call_tool(name, arguments):
+                captured["arguments"] = arguments
+                return "ok"
+
+            mock_client = MagicMock()
+            mock_client.name = "srv"
+            mock_client.call_tool = fake_call_tool
+            adapter = MCPToolAdapter(
+                mock_client,
+                {
+                    "name": "t",
+                    "description": "d",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {"": {"type": "string"}},
+                        "required": [""],
+                    },
+                },
+            )
+            field_name = next(iter(adapter.input_schema.model_fields))
+            model = adapter.input_schema(**{field_name: "hello"})
+            asyncio.run(adapter.acall(model))
+            assert captured["arguments"] == {"": "hello"}
+
+        except ImportError:
+            pytest.skip("MCP library not installed")
+
     def test_acall_survives_hostile_schema_shapes(self):
         """A schema shape that registration deliberately tolerates must not
         crash at call time with an untyped built-in error: the fallback
