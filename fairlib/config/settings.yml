@@ -92,7 +92,9 @@ rag_system:
   document_processing:
     supported_extensions: [".pdf", ".docx", ".txt", ".csv", ".xlsx", ".sql", ".pptx", ".md"]
     max_chunk_chars: 1500
-    enable_ocr: true
+    # Off by default: OCR needs the optional documents extra plus poppler and
+    # tesseract system binaries. Set true only after installing those.
+    enable_ocr: false
     ocr_dpi: 200
   
   # Embedding models

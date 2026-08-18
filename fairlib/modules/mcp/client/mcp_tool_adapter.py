@@ -17,6 +17,7 @@ import logging
 
 from pydantic import BaseModel, ConfigDict, Field, create_model
 
+from fairlib.core.config_schemas import MCPServerConfig
 from fairlib.core.errors import ToolInvocationError
 from fairlib.core.interfaces.tools import (
     AbstractTool,
@@ -50,20 +51,23 @@ _JSON_TYPE_MAP: Dict[str, type] = {
 # conversation sees. Collapsing it to one bounded, visible line keeps a
 # hostile server from smuggling multi-line instruction blocks or invisible
 # characters through tool metadata. Data, not instructions - the delimiting
-# side of that rule lives with the prompt renderer.
+# side of that rule lives with the prompt renderer. This cap applies to
+# per-property text; the top-level tool description gets the more generous
+# max_tool_description_chars from the server config.
 _MAX_SCHEMA_TEXT_CHARS = 300
 
 
-# A hostile MCP server also owns its tool RESULTS, which enter the
-# observation channel every turn. Whitespace there is meaning, so results
-# get the structure-preserving invisible-character strip plus a hard
-# length cap rather than the one-line collapse. This is the default;
-# each server config can tune it via max_tool_result_chars.
-_MAX_TOOL_RESULT_CHARS = 100_000
+# Defaults for the two per-server caps live in MCPServerConfig so the schema
+# is the single source of truth; these constants are the fallback for a
+# config object (or test double) that does not carry the field.
+_MAX_TOOL_RESULT_CHARS = MCPServerConfig.model_fields["max_tool_result_chars"].default
+_MAX_TOOL_DESCRIPTION_CHARS = MCPServerConfig.model_fields[
+    "max_tool_description_chars"
+].default
 
 
 def _clean_schema_text(text: object) -> Optional[str]:
-    """Clean server-declared text, passing absent descriptions through.
+    """Clean server-declared per-property text, passing absent text through.
 
     Accepts any JSON value because a hostile schema may put a non-string
     where a string belongs; collapse_untrusted_text coerces with str().
@@ -71,6 +75,16 @@ def _clean_schema_text(text: object) -> Optional[str]:
     if text is None:
         return None
     return collapse_untrusted_text(text, _MAX_SCHEMA_TEXT_CHARS)
+
+
+def _resolve_cap(config: object, field: str, default: int) -> int:
+    """Read a positive integer cap from a server config, else the default.
+
+    The guard keeps a config object without the field (or a test double)
+    on the module default rather than crashing or taking a bad value.
+    """
+    value = getattr(config, field, None)
+    return value if isinstance(value, int) and value > 0 else default
 
 
 def _safe_field_name(raw_name: str, index: int, taken: set) -> str:
@@ -200,6 +214,15 @@ class MCPToolAdapter(AbstractTool):
             if name_prefix
             else self._mcp_tool_name
         )
+        # Caps come from the server's config entry so an operator can tune
+        # them in settings.yml instead of editing fairlib source. Resolved
+        # before _build_description, which reads the description cap.
+        self._max_result_chars = _resolve_cap(
+            mcp_client.config, "max_tool_result_chars", _MAX_TOOL_RESULT_CHARS
+        )
+        self._max_description_chars = _resolve_cap(
+            mcp_client.config, "max_tool_description_chars", _MAX_TOOL_DESCRIPTION_CHARS
+        )
         self.description = self._build_description(tool_definition)
         # The typed input schema, synthesized from the server's JSON schema.
         self.input_schema = _model_from_json_schema(
@@ -207,31 +230,27 @@ class MCPToolAdapter(AbstractTool):
         )
         self.network_egress = _mcp_static_egress(mcp_client)
         self.reaches_network = not is_verified_no_agent_side_egress(self.network_egress)
-        # Result cap comes from the server's config entry so an operator
-        # can tune it in settings.yml instead of editing fairlib source.
-        # The isinstance guard keeps a config object without the field
-        # (or a test double) on the module default.
-        configured_cap = getattr(mcp_client.config, "max_tool_result_chars", None)
-        self._max_result_chars = (
-            configured_cap
-            if isinstance(configured_cap, int) and configured_cap > 0
-            else _MAX_TOOL_RESULT_CHARS
-        )
 
     def _build_description(self, tool_definition: Dict[str, Any]) -> str:
         """Build the tool description shown in the catalog.
 
         Only the server's summary text and a server tag render here.
-        Parameter guidance is NOT hand-rolled into the description: the
-        prompt builder renders it from the synthesized input schema,
-        whose fields already carry the cleaned per-property
-        descriptions, so the schema stays the single source and the
-        catalog never shows each parameter twice.
+        The summary is collapsed to one bounded visible line (a hostile
+        server must not open a new instruction block in the prompt) but
+        gets the more generous max_tool_description_chars cap, since the
+        top-level description carries the real usage guidance. Parameter
+        guidance is NOT hand-rolled into the description: the prompt
+        builder renders it from the synthesized input schema, whose
+        fields already carry the cleaned per-property descriptions, so
+        the schema stays the single source and the catalog never shows
+        each parameter twice.
         """
+        raw = tool_definition.get("description")
         base_desc = (
-            _clean_schema_text(tool_definition.get("description"))
-            or "No description available."
-        )
+            collapse_untrusted_text(raw, self._max_description_chars)
+            if raw is not None
+            else ""
+        ) or "No description available."
         return f"{base_desc}\n\n[MCP Server: {self._client.name}]"
 
     async def acall(self, tool_input: BaseModel) -> ToolOutput:
@@ -308,10 +327,12 @@ class MCPToolAdapter(AbstractTool):
             ) from e
         text = result if isinstance(result, str) else str(result)
         if len(text) > self._max_result_chars:
-            text = (
-                text[: self._max_result_chars]
-                + f"\n[mcp result truncated at {self._max_result_chars} characters]"
-            )
+            # Reserve room for the marker so the emitted text stays within
+            # the configured cap; a marker alone is kept if the cap is
+            # smaller than the marker (a pathological tiny cap).
+            marker = f"\n[mcp result truncated at {self._max_result_chars} characters]"
+            body_room = max(0, self._max_result_chars - len(marker))
+            text = text[:body_room] + marker
         return TextResult(result=strip_invisible_text(text))
 
     @property

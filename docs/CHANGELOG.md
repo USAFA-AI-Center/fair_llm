@@ -60,7 +60,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   characters are removed, including zero-width joiners, a deliberate
   security-over-fidelity tradeoff for joiner-dependent scripts) and results
   are capped with an explicit truncation marker (default 100,000 characters,
-  tunable per server via `max_tool_result_chars` in settings).
+  tunable per server via `max_tool_result_chars`; the marker counts toward
+  the cap, so the emitted text never exceeds it). The top-level tool
+  description is collapsed to one line but gets its own more generous cap,
+  `max_tool_description_chars` (default 1024), so verbose trusted-server
+  descriptions are not clipped to the tight per-property limit. Both cap
+  defaults live in `MCPServerConfig` as the single source of truth.
 - `DocumentProcessor.stats` gains `files_skipped_missing_deps`, counting
   files skipped by the folder loaders because an optional extra is not
   installed, so stats account for every attempted file.
@@ -71,6 +76,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   now surfaces the actionable `ImportError` instead of silently yielding zero
   segments; the folder loaders skip such files, keep the rest of the corpus,
   and log the install guidance.
+- `enable_ocr` now defaults to `False` (was `True`) in both the config schema
+  and `settings.yml`. OCR needs the optional `documents` extra plus the
+  poppler and tesseract system binaries that pip cannot install, so a base
+  install must not assume it. With the default off, a base install
+  constructs and ingests non-OCR formats without touching the extra; a user
+  who sets `enable_ocr: true` without the libs now gets a loud
+  `MissingExtraError` at construction (it reliably signals intent). Consumers
+  that relied on OCR-by-default must set `enable_ocr: true` explicitly.
 - `pillow` 11.2.1 -> 12.3.0, in both `pyproject.toml` and the development
   `requirements.txt`; `requirements.txt` also gains the `documents` extra
   packages so the README's full-dependency dev flow covers PDF ingestion.

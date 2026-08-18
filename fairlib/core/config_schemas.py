@@ -100,8 +100,14 @@ class DocumentProcessingSettings(BaseModel):
     max_chunk_chars: int = Field(default=1500, ge=100)
     """Maximum characters per chunk when splitting documents"""
     
-    enable_ocr: bool = True
-    """Enable OCR for image-based PDFs and images in documents"""
+    enable_ocr: bool = False
+    """Enable OCR for image-based PDFs and images in documents.
+
+    Off by default: OCR needs the optional 'documents' extra plus the poppler
+    and tesseract system binaries (which pip cannot install), so enabling it
+    is an explicit opt-in. When set True without those libs present, the
+    DocumentProcessor fails loudly at construction rather than silently
+    yielding image-only pages with zero text."""
     
     ocr_dpi: int = Field(default=200, ge=72, le=600)
     """DPI setting for OCR processing"""
@@ -231,8 +237,15 @@ class MCPServerConfig(BaseModel):
     """Whether this server is enabled."""
 
     max_tool_result_chars: int = Field(default=100_000, ge=1)
-    """Cap on characters of one tool result forwarded into the observation.
-    Longer results are truncated with a visible marker."""
+    """Cap on characters of one tool result forwarded into the observation,
+    counting the truncation marker. Longer results are truncated with a
+    visible marker."""
+
+    max_tool_description_chars: int = Field(default=1024, ge=1)
+    """Cap on characters of a server-declared tool description rendered into
+    the tool catalog. The description is always collapsed to one visible line
+    (a hostile server must not open a new instruction block in the prompt);
+    this bounds the length of that line."""
 
 
 class MCPSettings(BaseModel):

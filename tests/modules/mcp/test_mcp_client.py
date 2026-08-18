@@ -622,6 +622,47 @@ class TestMCPToolAdapter:
         except ImportError:
             pytest.skip("MCP library not installed")
 
+    def test_description_cap_is_configurable_and_defaults_from_schema(self):
+        """The top-level description is collapsed to one line but gets the
+        generous, per-server-tunable description cap, whose default is the
+        single source in MCPServerConfig - not a separately drifting
+        module constant."""
+        try:
+            from fairlib.modules.mcp.client.mcp_tool_adapter import (
+                MCPToolAdapter,
+                _MAX_TOOL_DESCRIPTION_CHARS,
+            )
+            from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED
+            from fairlib.core.config_schemas import MCPServerConfig
+            if not MCP_INSTALLED:
+                pytest.skip("MCP library not installed")
+
+            # Module fallback default derives from the schema field default.
+            assert (
+                _MAX_TOOL_DESCRIPTION_CHARS
+                == MCPServerConfig.model_fields["max_tool_description_chars"].default
+            )
+
+            long_desc = "para one.\n\npara two with more than three hundred " + (
+                "x" * 400
+            )
+            mock_client = MagicMock()
+            mock_client.name = "srv"
+            mock_client.config.max_tool_description_chars = 500
+            adapter = MCPToolAdapter(
+                mock_client,
+                {"name": "t", "description": long_desc, "inputSchema": {}},
+            )
+            first_line = adapter.description.splitlines()[0]
+            # Collapsed to one line (no smuggled newline) but not clipped to
+            # the tight 300-char per-property cap.
+            assert "\n" not in first_line
+            assert len(first_line) > 300
+            assert len(first_line) <= 500
+
+        except ImportError:
+            pytest.skip("MCP library not installed")
+
     def test_result_cap_is_configurable_per_server(self):
         """The result cap reads from the server's config entry so an
         operator tunes it in settings.yml, not by editing fairlib."""
@@ -631,9 +672,10 @@ class TestMCPToolAdapter:
             if not MCP_INSTALLED:
                 pytest.skip("MCP library not installed")
 
+            cap = 200
             mock_client = MagicMock()
             mock_client.name = "srv"
-            mock_client.config.max_tool_result_chars = 50
+            mock_client.config.max_tool_result_chars = cap
 
             async def fake_call_tool(name, arguments):
                 return "z" * 500
@@ -648,9 +690,10 @@ class TestMCPToolAdapter:
                 },
             )
             output = asyncio.run(adapter.acall(adapter.input_schema()))
-            assert output.result.startswith("z" * 50)
-            assert "z" * 51 not in output.result
-            assert "truncated at 50 characters" in output.result
+            # The emitted result, marker included, stays within the cap.
+            assert len(output.result) <= cap
+            assert output.result.startswith("z")
+            assert f"truncated at {cap} characters" in output.result
 
         except ImportError:
             pytest.skip("MCP library not installed")

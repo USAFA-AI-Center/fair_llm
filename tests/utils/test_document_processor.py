@@ -359,3 +359,12 @@ def test_enable_ocr_without_libs_raises_missing_extra(tmp_path, monkeypatch):
     monkeypatch.setattr(dp_mod, "PDF_LIBS_AVAILABLE", False)
     with pytest.raises(ImportError, match="documents"):
         _mk_proc(tmp_path, exts=[".txt"], enable_ocr=True)
+
+
+def test_base_install_default_config_constructs_without_ocr_libs(monkeypatch):
+    # A base install (no documents extra) using the shipped default config
+    # must construct fine: enable_ocr now defaults off, so a user who never
+    # asked for OCR is not blocked at construction.
+    monkeypatch.setattr(dp_mod, "PDF_LIBS_AVAILABLE", False)
+    tool = dp_mod.DocumentProcessor({"supported_extensions": [".txt"]})
+    assert tool.enable_ocr is False
