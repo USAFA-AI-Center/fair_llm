@@ -18,15 +18,12 @@ FINAL_TURN = (
 ANSWER = "The answer is 42."
 
 TOOL_TURN = (
-    "Thought: I should calculate.\n"
-    "Action:\n"
-    "tool_name: calculator\n"
-    "tool_input: 6 * 7\n"
+    "Thought: I should calculate.\nAction:\ntool_name: calculator\ntool_input: 6 * 7\n"
 )
 
 
-def run_filter(chunks) -> str:
-    stream_filter = KVFinalAnswerStreamFilter()
+def run_filter(chunks, *, anchored: bool = False) -> str:
+    stream_filter = KVFinalAnswerStreamFilter(anchored=anchored)
     parts = [stream_filter.feed(chunk) for chunk in chunks]
     parts.append(stream_filter.finish())
     return "".join(parts)
@@ -108,21 +105,20 @@ DOUBLE_ACTION_TURN = (
 )
 
 
-def test_second_action_on_same_line_binds_like_the_parser():
-    assert run_filter([DOUBLE_ACTION_TURN]) == ANSWER
+def test_second_action_on_same_line_does_not_bind():
+    # Parser requires tool_name: across whitespace-only after the first
+    # Action:; 'Action: sidebar Action: tool_name: ...' does not bind.
+    assert run_filter([DOUBLE_ACTION_TURN]) == ""
 
 
 @pytest.mark.parametrize("split_at", range(len(DOUBLE_ACTION_TURN) + 1))
-def test_double_action_every_split_point_yields_exact_answer(split_at):
+def test_double_action_every_split_point_yields_nothing(split_at):
     chunks = [DOUBLE_ACTION_TURN[:split_at], DOUBLE_ACTION_TURN[split_at:]]
-    assert run_filter(chunks) == ANSWER
+    assert run_filter(chunks) == ""
 
 
 def test_second_action_binding_a_tool_call_yields_nothing():
-    turn = (
-        "Thought: x\n"
-        "Action: junk Action: tool_name: calculator tool_input: 6 * 7\n"
-    )
+    turn = "Thought: x\nAction: junk Action: tool_name: calculator tool_input: 6 * 7\n"
     assert run_filter([turn]) == ""
 
 
@@ -133,10 +129,7 @@ def test_text_after_answer_newline_is_ignored():
 
 def test_case_insensitive_markers():
     completion = (
-        "Thought: done\n"
-        "Action:\n"
-        "Tool_Name: Final_Answer\n"
-        "Tool_Input: ok then\n"
+        "Thought: done\nAction:\nTool_Name: Final_Answer\nTool_Input: ok then\n"
     )
     assert run_filter([completion]) == "ok then"
 
@@ -190,8 +183,7 @@ def test_garbage_between_tool_name_and_tool_input_streams_nothing():
 
 def test_one_line_action_name_input_clause():
     completion = (
-        "Thought: done\n"
-        "Action: tool_name: final_answer tool_input: compact one-liner\n"
+        "Thought: done\nAction: tool_name: final_answer tool_input: compact one-liner\n"
     )
     assert run_filter([completion]) == "compact one-liner"
 
@@ -265,9 +257,7 @@ def test_space_before_colon_does_not_bind():
 
 
 def test_unicode_whitespace_parity_is_chunking_independent():
-    completion = (
-        "Thought: x\nAction:\ntool_name: final_answer\ntool_input:\xa0hi\x0b\n"
-    )
+    completion = "Thought: x\nAction:\ntool_name: final_answer\ntool_input:\xa0hi\x0b\n"
     whole = run_filter([completion])
     charwise = run_filter(list(completion))
     assert whole == charwise == "hi"
@@ -291,3 +281,60 @@ def test_used_filter_is_inert():
     stream_filter.feed(FINAL_TURN)
     stream_filter.finish()
     assert stream_filter.feed("tool_input: again\n") == ""
+
+
+PROSE_PREFIXED_FINAL = (
+    "Here is my plan:\n"
+    "Thought: I will answer directly.\n"
+    "Action:\n"
+    "tool_name: final_answer\n"
+    "tool_input: Paris is the capital of France."
+)
+
+
+def test_unanchored_filter_streams_prose_prefixed_final_answer():
+    assert run_filter([PROSE_PREFIXED_FINAL]) == "Paris is the capital of France."
+
+
+def test_anchored_filter_rejects_prose_prefixed_final_answer():
+    assert run_filter([PROSE_PREFIXED_FINAL], anchored=True) == ""
+    assert run_filter(list(PROSE_PREFIXED_FINAL), anchored=True) == ""
+
+
+def test_anchored_filter_accepts_role_prefixed_final_answer():
+    completion = "assistant\n\n" + FINAL_TURN
+    assert run_filter([completion], anchored=True) == ANSWER
+    assert run_filter(list(completion), anchored=True) == ANSWER
+
+
+MULTILINE_FINAL = (
+    "Thought: done\n"
+    "Action:\n"
+    "tool_name: final_answer\n"
+    "tool_input: Line one of answer\n"
+    "Line two of answer"
+)
+MULTILINE_ANSWER = "Line one of answer\nLine two of answer"
+
+
+def test_unanchored_filter_stops_at_first_answer_newline():
+    assert run_filter([MULTILINE_FINAL]) == "Line one of answer"
+
+
+def test_anchored_filter_keeps_multiline_final_answer_body():
+    assert run_filter([MULTILINE_FINAL], anchored=True) == MULTILINE_ANSWER
+    assert run_filter(list(MULTILINE_FINAL), anchored=True) == MULTILINE_ANSWER
+
+
+def test_anchored_filter_preserves_indented_remainder_body():
+    completion = (
+        "Thought: done\n"
+        "Action:\n"
+        "tool_name: final_answer\n"
+        "tool_input:\n"
+        "  def foo():\n"
+        "    return 1"
+    )
+    expected = "  def foo():\n    return 1"
+    assert run_filter([completion], anchored=True) == expected
+    assert run_filter(list(completion), anchored=True) == expected

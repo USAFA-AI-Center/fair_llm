@@ -35,9 +35,12 @@ __all__ = [
     "LifecycleHookEvent",
     "LifecycleHookPoint",
     "LoopGuardTrippedEvent",
+    "LeadingJsonRecoveredEvent",
     "MarkdownFenceStrippedEvent",
     "MemorySummarizedEvent",
     "DegenerateOutputTrimmedEvent",
+    "PlannerKvFallbackEvent",
+    "ToolInputRepairedEvent",
     "ModelStreamChunkEvent",
     "ModelStreamEndEvent",
     "ModelStreamStartEvent",
@@ -395,6 +398,65 @@ class MarkdownFenceStrippedEvent(FairlibEvent):
     provider: str
     original_length: int
     retained_length: int
+    original_text: str
+
+
+@dataclass(frozen=True)
+class LeadingJsonRecoveredEvent(FairlibEvent):
+    """Payload fired when a planner kept only the first JSON value.
+
+    Role-prefix strip, leading-fence unwrap, or raw_decode that discards a
+    trailing sibling object / prose must stay visible so a failed run is
+    reproducible from the event stream.
+
+    Attributes:
+        provider: Short adapter or provider label (e.g. ollama).
+        original_length: Character length of the raw completion.
+        retained_length: Character length of the text used for the parse.
+        original_text: Raw completion text (truncated for event fan-out).
+    """
+
+    provider: str
+    original_length: int
+    retained_length: int
+    original_text: str
+
+
+@dataclass(frozen=True)
+class ToolInputRepairedEvent(FairlibEvent):
+    """Payload fired when comma-KV tool_input text was rewritten to a dict.
+
+    Attributes:
+        provider: Short adapter or provider label (e.g. ollama).
+        tool_name: Tool whose input was repaired (may be empty when unknown).
+        original_text: Raw tool_input string before repair (truncated).
+        repaired_text: JSON serialization of the repaired dict (truncated).
+    """
+
+    provider: str
+    tool_name: str
+    original_text: str
+    repaired_text: str
+
+
+@dataclass(frozen=True)
+class PlannerKvFallbackEvent(FairlibEvent):
+    """Payload fired when ReActPlanner accepted SimpleReAct-style KV text.
+
+    Accepting a different wire format after JSON failure is a contract drift
+    signal; consumers monitoring format compliance need a typed event, not
+    only a log line.
+
+    Attributes:
+        provider: Short adapter or provider label (e.g. ollama).
+        original_length: Character length of the raw completion.
+        tool_name: Parsed tool_name from the KV block.
+        original_text: Raw completion text (truncated for event fan-out).
+    """
+
+    provider: str
+    original_length: int
+    tool_name: str
     original_text: str
 
 

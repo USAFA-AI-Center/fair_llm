@@ -104,9 +104,7 @@ logger = logging.getLogger(__name__)
 _RAW_OUTPUT_EVENT_MAX = 500
 _VERIFICATION_FEEDBACK_EVENT_MAX = 500
 _MAX_TOOL_RETRY_AFTER_SECONDS = 60.0
-_RETRYABLE_SIDE_EFFECTS = frozenset(
-    {SideEffect.READ_ONLY, SideEffect.EXTERNAL_READ}
-)
+_RETRYABLE_SIDE_EFFECTS = frozenset({SideEffect.READ_ONLY, SideEffect.EXTERNAL_READ})
 _BARRIER_SIDE_EFFECTS = frozenset({SideEffect.MUTATING, SideEffect.EXTERNAL})
 
 
@@ -163,6 +161,7 @@ class SimpleAgent(BaseAgent):
     configured to be stateful (for conversations) or stateless (for
     single-task execution as a worker).
     """
+
     # ======================================================================
     # Construction
     # ======================================================================
@@ -175,7 +174,7 @@ class SimpleAgent(BaseAgent):
         memory: AbstractMemory,
         max_steps: int = 10,
         stateless: bool = False,
-        capability: Optional['AgentCapability'] = None,
+        capability: Optional["AgentCapability"] = None,
         role_description: Optional[str] = None,
         *,
         events: Optional[AbstractEventBus] = None,
@@ -242,16 +241,22 @@ class SimpleAgent(BaseAgent):
             max_tool_retries: Opt-in automatic re-dispatch budget for
                 retryable tool failures within a single planner turn.
                 Default 0 disables retries. When > 0, each failed call
-                whose ToolInvocationError.retryable is True and whose
-                side_effect is READ_ONLY or EXTERNAL_READ may be
-                re-dispatched up to this many times after the initial
-                batch dispatch. Retries trust the executor-reported
-                side_effect and the tool-declared retryable flag; they
-                bypass pre_tool lifecycle hooks (no second veto or
-                rewrite). Retries are skipped when a MUTATING or EXTERNAL
-                call later in the same turn already ran. Retries emit
-                ToolCallRetryEvent and re-enter aexecute_batch so
-                ToolCallPreEvent/PostEvent pairs remain observable.
+                whose ToolInvocationError.retryable is True (derived from
+                exception kind TIMEOUT / CONNECTION / RATE_LIMIT, not a
+                tool-declared flag) and whose side_effect is READ_ONLY or
+                EXTERNAL_READ may be re-dispatched up to this many times
+                after the initial batch dispatch. EXTERNAL failures are
+                never auto-retried: a timeout on a non-idempotent remote
+                call is outcome-unknown, so re-firing risks duplicate
+                actuation. Idempotent network tools should declare
+                EXTERNAL_READ. Retries trust the executor-reported
+                side_effect; they bypass pre_tool lifecycle hooks (no
+                second veto or rewrite). Retries are skipped when a
+                MUTATING or EXTERNAL call later in the same turn already
+                ran (barrier ordering). MUTATING failures are never
+                retried. Retries emit ToolCallRetryEvent and re-enter
+                aexecute_batch so ToolCallPreEvent/PostEvent pairs remain
+                observable.
             action_verifier: Optional post-action check run after each
                 successful tool dispatch, before the observation is
                 committed to memory. Accepts an AbstractActionVerifier
@@ -307,7 +312,9 @@ class SimpleAgent(BaseAgent):
             if role_description is not None
             else "A helpful AI assistant."
         )
-        self.events: AbstractEventBus = events if events is not None else AgentEventBus()
+        self.events: AbstractEventBus = (
+            events if events is not None else AgentEventBus()
+        )
         # The agent owns event-bus wiring: it binds its bus into every
         # collaborator it drives (llm, planner, and the executor) so all of
         # them emit where this agent's subscribers listen. An executor wired
@@ -815,9 +822,7 @@ class SimpleAgent(BaseAgent):
             # guard is edge-triggered - it fires once on the step the counter
             # reaches the threshold, then stays armed but quiet on subsequent
             # repeats until the signature changes and resets.
-            current_signature = tuple(
-                (a.tool_name, a.tool_input) for a in actions
-            )
+            current_signature = tuple((a.tool_name, a.tool_input) for a in actions)
             if _last_action_signature == current_signature:
                 _repeat_signature_count += 1
             else:
@@ -842,9 +847,7 @@ class SimpleAgent(BaseAgent):
             # Memory format is owned by the planner - the agent hands the
             # ORIGINAL plan_result back to be serialized, so each planner
             # round-trips its native batch shape through its own parser.
-            turn_messages.append(
-                self.planner.format_turn_for_memory(plan_result)
-            )
+            turn_messages.append(self.planner.format_turn_for_memory(plan_result))
 
             # Pre-tool lifecycle hooks run over the whole turn before any
             # dispatch: a hook may rewrite a call's input (the modified
@@ -866,9 +869,7 @@ class SimpleAgent(BaseAgent):
                     veto_by_index[idx] = veto_observation
 
             dispatch_indices = [
-                idx
-                for idx in range(len(resolved_actions))
-                if idx not in veto_by_index
+                idx for idx in range(len(resolved_actions)) if idx not in veto_by_index
             ]
             dispatch_actions = [resolved_actions[idx] for idx in dispatch_indices]
 
@@ -896,12 +897,8 @@ class SimpleAgent(BaseAgent):
                     results = await self.tool_executor.aexecute_batch(
                         dispatch_actions,
                         step=step,
-                        call_indices=(
-                            dispatch_indices if veto_by_index else None
-                        ),
-                        original_batch_size=(
-                            len(actions) if veto_by_index else None
-                        ),
+                        call_indices=(dispatch_indices if veto_by_index else None),
+                        original_batch_size=(len(actions) if veto_by_index else None),
                     )
                 except Exception as exc:
                     # The batch contract says a call's failure becomes a
@@ -1011,12 +1008,10 @@ class SimpleAgent(BaseAgent):
                 if action_verifier is None:
                     observation, verification_failed = outcome.observation, False
                 else:
-                    observation, verification_failed = (
-                        await self._verify_observation(
-                            action_verifier=action_verifier,
-                            step=step,
-                            outcome=outcome,
-                        )
+                    observation, verification_failed = await self._verify_observation(
+                        action_verifier=action_verifier,
+                        step=step,
+                        outcome=outcome,
                     )
                 verification_failed_flags.append(verification_failed)
                 if outcome.succeeded and not verification_failed:
@@ -1240,10 +1235,7 @@ class SimpleAgent(BaseAgent):
         history: List[Message],
         current_request: Optional[str],
     ) -> Tuple[Optional[str], Optional[FinalAnswer]]:
-        if (
-            lifecycle_hooks is None
-            or LifecycleHookPoint.PRE_MODEL not in active_points
-        ):
+        if lifecycle_hooks is None or LifecycleHookPoint.PRE_MODEL not in active_points:
             return current_request, None
         context = PreModelHookContext(
             step=step,
@@ -1295,9 +1287,7 @@ class SimpleAgent(BaseAgent):
         updated = list(results)
         for retry_attempt in range(1, self.max_tool_retries + 1):
             pending: List[Tuple[int, Action]] = []
-            for pos, (action, result) in enumerate(
-                zip(dispatch_actions, updated)
-            ):
+            for pos, (action, result) in enumerate(zip(dispatch_actions, updated)):
                 if (
                     result.succeeded
                     or result.error is None
@@ -1318,9 +1308,7 @@ class SimpleAgent(BaseAgent):
                 break
 
             retry_actions = [action for _, action in pending]
-            retry_call_indices = [
-                dispatch_indices[pos] for pos, _ in pending
-            ]
+            retry_call_indices = [dispatch_indices[pos] for pos, _ in pending]
             per_call_retry_afters = [
                 _clamp_tool_retry_after(
                     updated[pos].error.retry_after
@@ -1385,10 +1373,7 @@ class SimpleAgent(BaseAgent):
         action: Action,
         batch_index: Optional[int] = None,
     ) -> Tuple[Action, Optional[str]]:
-        if (
-            lifecycle_hooks is None
-            or LifecycleHookPoint.PRE_TOOL not in active_points
-        ):
+        if lifecycle_hooks is None or LifecycleHookPoint.PRE_TOOL not in active_points:
             return action, None
         context = PreToolHookContext(
             step=step,
@@ -1429,10 +1414,7 @@ class SimpleAgent(BaseAgent):
         outcome: _ToolCallScreeningOutcome,
         batch_index: Optional[int] = None,
     ) -> _ToolCallScreeningOutcome:
-        if (
-            lifecycle_hooks is None
-            or LifecycleHookPoint.POST_TOOL not in active_points
-        ):
+        if lifecycle_hooks is None or LifecycleHookPoint.POST_TOOL not in active_points:
             return outcome
         context = PostToolHookContext(
             step=step,
@@ -1525,9 +1507,7 @@ class SimpleAgent(BaseAgent):
             call_id=outcome.call_id,
         )
         try:
-            result = await self._safe_action_verify(
-                action_verifier, context, step=step
-            )
+            result = await self._safe_action_verify(action_verifier, context, step=step)
         except Exception as exc:
             # Emit before raising so a trace can distinguish "verifier
             # rejected" from "verifier raised and killed the run."
@@ -1552,9 +1532,7 @@ class SimpleAgent(BaseAgent):
             )
         )
         if not result.passed:
-            observation = (
-                f"{observation}\n\nVerification failed: {feedback}"
-            )
+            observation = f"{observation}\n\nVerification failed: {feedback}"
             return observation, True
         return observation, False
 
