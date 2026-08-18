@@ -13,6 +13,7 @@ import re
 from dataclasses import dataclass
 from enum import Enum
 from typing import Mapping, Optional, Sequence
+from urllib.parse import urlparse, urlunparse
 
 from fairlib.core.types import Document
 
@@ -22,6 +23,8 @@ _URL_TRAIL = ".,;:)]}>'\""
 _MARKER_RE = re.compile(r"\[S(\d+)\]")
 _URL_RE = re.compile(r"https?://[^\s]+", re.IGNORECASE)
 _DOI_RE = re.compile(r"\b(?:doi:\s*)?(10\.\d{4,9}/[-._;()/:A-Z0-9]+)", re.IGNORECASE)
+_BARE_DOI_RE = re.compile(r"^10\.\d{4,9}/[-._;()/:A-Z0-9]+$", re.IGNORECASE)
+_MARKER_IN_CONTENT_RE = re.compile(r"\[S(\d+)\]")
 
 _LOCATOR_KEYS = ("url", "uri", "href", "doi", "locator")
 _DOI_URL_PREFIXES = (
@@ -182,8 +185,9 @@ def compute_fabrication_rate(checks: Sequence[CitationCheck]) -> Optional[float]
 def normalize_locator(locator: str) -> str:
     """Canonicalize a URL or DOI for allowed-set comparison.
 
-    Trailing slashes on http(s) locators and doi.org wrappers are treated
-    as the same source so equivalent citations are not scored as not_found.
+    Trailing slashes on http(s) locators, hostname case, and doi.org
+    wrappers are treated as the same source so equivalent citations are
+    not scored as not_found.
     """
     stripped = locator.strip()
     if not stripped:
@@ -192,17 +196,29 @@ def normalize_locator(locator: str) -> str:
     for prefix in _DOI_URL_PREFIXES:
         if lower.startswith(prefix):
             return stripped[len(prefix):].strip().rstrip("/").lower()
+    if _BARE_DOI_RE.match(stripped):
+        return stripped.rstrip("/").lower()
     if lower.startswith("http://") or lower.startswith("https://"):
-        return stripped.rstrip("/")
+        parsed = urlparse(stripped.rstrip("/"))
+        return urlunparse(
+            (
+                parsed.scheme.lower(),
+                parsed.netloc.lower(),
+                parsed.path,
+                parsed.params,
+                parsed.query,
+                parsed.fragment,
+            )
+        )
     return stripped
 
 
 def escape_grounding_delimiters(text: str) -> str:
-    """Break delimiter tokens inside untrusted retrieved text."""
+    """Break delimiter tokens and [S#] markers inside untrusted retrieved text."""
     escaped = text
     for token, replacement in _DELIMITER_ESCAPES:
         escaped = escaped.replace(token, replacement)
-    return escaped
+    return _MARKER_IN_CONTENT_RE.sub(r"[S-\1]", escaped)
 
 
 def locator_from_metadata(metadata: Optional[Mapping[str, object]]) -> Optional[str]:
@@ -219,7 +235,7 @@ def locator_from_metadata(metadata: Optional[Mapping[str, object]]) -> Optional[
         lower = stripped.lower()
         if lower.startswith("http://") or lower.startswith("https://"):
             return stripped
-        if lower.startswith("10."):
+        if _BARE_DOI_RE.match(stripped):
             return stripped
     return None
 

@@ -155,7 +155,43 @@ def test_trailing_slash_url_matches_injected_locator():
     assert report.checks[0].source_marker == "[S1]"
 
 
+def test_course_path_source_is_not_treated_as_doi():
+    context = _context(
+        Document("Lecture notes.", {"source": "10.2/week1/lecture.pdf"})
+    )
+    assert context.sources[0].locator is None
+    report = CitationVerifier().verify("See the notes [S1].", context)
+    assert report.checks[0].status is CitationCheckStatus.VERIFIED
+    assert report.fabrication_rate == 0.0
+
+
+def test_doi_case_and_doi_org_wrapper_match():
+    context = _context(
+        Document("Paper abstract.", {"doi": "10.1234/FooBar"})
+    )
+    report = CitationVerifier().verify(
+        "See https://doi.org/10.1234/foobar", context
+    )
+    assert report.checks[0].source_marker == "[S1]"
+    assert report.checks[0].status is CitationCheckStatus.COULD_NOT_CHECK
+
+
+def test_url_hostname_case_matches_injected_locator():
+    context = _context(
+        Document("Paper abstract.", {"url": "https://Example.EDU/paper"})
+    )
+    report = CitationVerifier().verify("See https://example.edu/paper", context)
+    assert report.checks[0].source_marker == "[S1]"
+    assert report.checks[0].status is CitationCheckStatus.COULD_NOT_CHECK
+
+
 def test_url_not_in_injected_set_is_not_found():
+    context = _context(Document("Local chunk."))
+    report = CitationVerifier().verify(
+        "See https://evil.example/made-up.", context
+    )
+    assert report.checks[0].status is CitationCheckStatus.NOT_FOUND
+    assert report.fabrication_rate == 1.0
     context = _context(Document("Local chunk."))
     report = CitationVerifier().verify(
         "See https://evil.example/made-up.", context
