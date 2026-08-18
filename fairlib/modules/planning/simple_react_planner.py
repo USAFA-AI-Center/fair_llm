@@ -14,7 +14,7 @@ next to the parser that depends on them.
 
 import json
 import logging
-from typing import List, Optional, Union
+from typing import List, Optional, Tuple, Union
 
 from fairlib.core.errors import PlannerParseError
 from fairlib.core.interfaces.llm import AbstractChatModel
@@ -144,6 +144,34 @@ class SimpleReActPlanner(BaseTextPlanner):
     def _parse_response(self, response_text: str) -> Union[FinalAnswer, ToolCallBatch]:
         return self._parse_simplified_response(response_text)
 
+    def _fields_from_react_json_dict(
+        self,
+        response_data: dict,
+        response_text: str,
+        retained_text: Optional[str],
+    ) -> Tuple[object, object, object]:
+        """Extract thought/tool_name/tool_input from a ReAct JSON object.
+
+        Raises PlannerParseError when required keys are missing. Emits
+        LeadingJsonRecoveredEvent when retained text differs from the original.
+        """
+        thought_text = response_data.get("thought")
+        action_data = response_data.get("action") or {}
+        tool_name = action_data.get("tool_name")
+        tool_input = action_data.get("tool_input")
+        if not all([thought_text, action_data, tool_name, tool_input is not None]):
+            raise PlannerParseError(
+                "JSON response is missing required keys.",
+                raw_output=response_text,
+            )
+        emit_leading_json_recovered(
+            getattr(self, "_event_bus", None),
+            provider=getattr(self, "_provider", "mal"),
+            original=response_text,
+            retained=retained_text or response_text,
+        )
+        return thought_text, tool_name, tool_input
+
     def format_turn_for_memory(
         self, step: Union[ToolCallBatch, FinalAnswer]
     ) -> Message:
@@ -258,22 +286,10 @@ class SimpleReActPlanner(BaseTextPlanner):
             leading, retained_text = leading_loaded
             if isinstance(leading, dict):
                 try:
-                    thought_text = leading.get("thought")
-                    action_data = leading.get("action") or {}
-                    tool_name = action_data.get("tool_name")
-                    tool_input = action_data.get("tool_input")
-                    if not all(
-                        [thought_text, action_data, tool_name, tool_input is not None]
-                    ):
-                        raise PlannerParseError(
-                            "JSON response is missing required keys.",
-                            raw_output=response_text,
+                    thought_text, tool_name, tool_input = (
+                        self._fields_from_react_json_dict(
+                            leading, response_text, retained_text
                         )
-                    emit_leading_json_recovered(
-                        getattr(self, "_event_bus", None),
-                        provider=getattr(self, "_provider", "mal"),
-                        original=response_text,
-                        retained=retained_text or response_text,
                     )
                 except PlannerParseError:
                     raise
@@ -304,22 +320,10 @@ class SimpleReActPlanner(BaseTextPlanner):
                             event_bus=getattr(self, "_event_bus", None),
                         )
                     )
-                    thought_text = response_data.get("thought")
-                    action_data = response_data.get("action") or {}
-                    tool_name = action_data.get("tool_name")
-                    tool_input = action_data.get("tool_input")
-                    if not all(
-                        [thought_text, action_data, tool_name, tool_input is not None]
-                    ):
-                        raise PlannerParseError(
-                            "JSON response is missing required keys.",
-                            raw_output=response_text,
+                    thought_text, tool_name, tool_input = (
+                        self._fields_from_react_json_dict(
+                            response_data, response_text, leading_retained
                         )
-                    emit_leading_json_recovered(
-                        getattr(self, "_event_bus", None),
-                        provider=getattr(self, "_provider", "mal"),
-                        original=response_text,
-                        retained=leading_retained or response_text,
                     )
                 except (
                     json.JSONDecodeError,
