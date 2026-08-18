@@ -15,9 +15,26 @@ client); modules may import only core. These are stateless transforms,
 so they are module functions, not a class.
 """
 
+import re
 import unicodedata
 
 __all__ = ["collapse_untrusted_text", "strip_invisible_text"]
+
+# Fast-path detector for strip_invisible_text: matches any character the
+# per-character loop below might act on (Cc other than newline, tab, and
+# carriage return; Cf; the Zl/Zp separators). The ranges are a deliberate
+# SUPERSET of those categories (unassigned neighbors included), so a miss
+# proves the text needs no work and skips the Python-level loop; a false
+# positive merely takes the slow path. An exhaustive conformance test
+# pins this superset against the running unicodedata tables.
+_ACTIONABLE_RE = re.compile(
+    "[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f"
+    "\u00ad\u0600-\u0605\u061c\u06dd\u070f\u0890-\u089f\u08e2"
+    "\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff"
+    "\ufff9-\ufffb"
+    "\U000110bd\U000110cd\U00013430-\U0001345f\U0001bca0-\U0001bcaf"
+    "\U0001d173-\U0001d17a\U000e0000-\U000e00ff]"
+)
 
 # Raw characters examined per output character allowed. Untrusted input
 # is scanned incrementally and abandoned past this budget, so a
@@ -38,15 +55,19 @@ def collapse_untrusted_text(text: object, max_chars: int) -> str:
     are removed, and output that would exceed max_chars is truncated,
     with a trailing ellipsis where max_chars leaves room for one. The
     result never exceeds max_chars, and a non-positive max_chars yields
-    the empty string. The scan is incremental and stops once the cap is
-    reached (or the scan budget is exhausted), so cost is bounded by
-    max_chars, not by the attacker's input size. The result can still
-    read as prose - a one-line instruction survives - so callers must
-    present it as data, never execute it as an instruction.
+    the empty string. Trailing whitespace is stripped before the scan so
+    padding cannot force a false truncation mark. When no visible
+    character survives cleaning the result is the empty string, never a
+    bare ellipsis, so callers' emptiness guards hold. The scan is
+    incremental and stops once the cap is reached (or the scan budget is
+    exhausted), so cost is bounded by max_chars, not by the attacker's
+    input size. The result can still read as prose - a one-line
+    instruction survives - so callers must present it as data, never
+    execute it as an instruction.
     """
     if max_chars <= 0:
         return ""
-    raw = str(text)
+    raw = str(text).rstrip()
     scan_budget = max_chars * _SCAN_CHARS_PER_OUTPUT_CHAR
     truncated = len(raw) > scan_budget
     out: list[str] = []
@@ -65,6 +86,10 @@ def collapse_untrusted_text(text: object, max_chars: int) -> str:
             truncated = True
             break
     cleaned = "".join(out)
+    if not cleaned:
+        # Nothing visible survived; an ellipsis alone would fabricate
+        # content and defeat downstream emptiness guards.
+        return ""
     if truncated or len(cleaned) > max_chars:
         if max_chars > 3:
             return cleaned[: max_chars - 3] + "..."
@@ -80,11 +105,20 @@ def strip_invisible_text(text: str) -> str:
     and all Cf characters (zero-width, bidi overrides) are removed, and
     the Unicode line and paragraph separators (Zl and Zp) are normalized
     to a plain newline so no line break invisible to newline-splitting
-    log scanners survives. No whitespace collapsing and no length cap -
-    this is the lossless-structure counterpart of collapse_untrusted_text
-    for data channels such as tool results, where newlines carry meaning.
+    log scanners survives. Removing ALL of Cf is a deliberate
+    security-over-fidelity tradeoff: it also drops the zero-width
+    joiner and non-joiner, degrading joiner-dependent scripts (Persian,
+    Arabic, Hindi) and ZWJ emoji sequences, because any allowlisted
+    invisible character could be planted inside a token to dodge
+    downstream pattern checks such as forged-banner detection. Line
+    structure is preserved but the transform is NOT lossless. No
+    whitespace collapsing and no length cap - this is the
+    structure-preserving counterpart of collapse_untrusted_text for
+    data channels such as tool results, where newlines carry meaning.
     Callers own any length bounding.
     """
+    if not _ACTIONABLE_RE.search(text):
+        return text
     out: list[str] = []
     for ch in text:
         if ch in "\u2028\u2029":

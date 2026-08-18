@@ -230,6 +230,10 @@ class MCPServerConfig(BaseModel):
     enabled: bool = True
     """Whether this server is enabled."""
 
+    max_tool_result_chars: int = Field(default=100_000, ge=1)
+    """Cap on characters of one tool result forwarded into the observation.
+    Longer results are truncated with a visible marker."""
+
 
 class MCPSettings(BaseModel):
     """

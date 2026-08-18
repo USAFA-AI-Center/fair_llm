@@ -350,3 +350,12 @@ def test_load_whole_documents_skips_empty_files(tmp_path):
     (doc,) = tool.load_whole_documents(str(tmp_path / "files"))
 
     assert doc.metadata["source"] == "real.txt"
+
+
+def test_enable_ocr_without_libs_raises_missing_extra(tmp_path, monkeypatch):
+    # OCR explicitly requested without the documents extra must fail
+    # loudly at construction, not silently disable itself and later
+    # yield image-only DOCX/PPTX pages with zero segments.
+    monkeypatch.setattr(dp_mod, "PDF_LIBS_AVAILABLE", False)
+    with pytest.raises(ImportError, match="documents"):
+        _mk_proc(tmp_path, exts=[".txt"], enable_ocr=True)

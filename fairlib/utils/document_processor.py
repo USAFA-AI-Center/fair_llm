@@ -26,7 +26,7 @@ from pptx.enum.shapes import MSO_SHAPE_TYPE
 import pandas as pd
 
 from fairlib.core.errors import DocumentProcessingError
-from fairlib.core.optional_deps import MissingExtraError
+from fairlib.core.optional_deps import MissingExtraError, missing_extra_error
 from fairlib.core.types import Document
 from fairlib.utils.chunking import ChunkingStrategy, resolve_chunking_strategy
 
@@ -64,7 +64,7 @@ class DocumentProcessor:
             {".pdf", ".docx", ".pptx", ".xlsx", ".txt", ".csv", ".sql"},
         )
         self.max_chunk_chars = self.config.get("max_chunk_chars", 1000)
-        self.enable_ocr = self.config.get("enable_ocr", False) and PDF_LIBS_AVAILABLE
+        self.enable_ocr = self.config.get("enable_ocr", False)
         self.ocr_dpi = self.config.get("ocr_dpi", 200)
         self.ocr_grayscale = self.config.get("ocr_grayscale", True)
         self.chunking_strategy: ChunkingStrategy = resolve_chunking_strategy(
@@ -95,7 +95,7 @@ class DocumentProcessor:
             # OCR configuration
             self.enable_ocr = self.config.get(
                 "enable_ocr",
-                rag_config.document_processing.enable_ocr and PDF_LIBS_AVAILABLE
+                rag_config.document_processing.enable_ocr
             )
             self.ocr_dpi = self.config.get(
                 "ocr_dpi",
@@ -103,6 +103,17 @@ class DocumentProcessor:
             )
             self.ocr_grayscale = self.config.get("ocr_grayscale", True)
         
+        # OCR requested without the extra must fail loudly here, not
+        # silently disable itself and yield image-only DOCX/PPTX pages
+        # with zero segments - the same quietly-unknowable-corpus defect
+        # the PDF extractor guard exists to prevent.
+        if self.enable_ocr and not PDF_LIBS_AVAILABLE:
+            missing_extra_error(
+                purpose="OCR text extraction (enable_ocr=True)",
+                package="pdfplumber, pdf2image, pytesseract",
+                extra="documents",
+            )
+
         # Ensure supported_extensions is a set
         if isinstance(self.supported_extensions, list):
             self.supported_extensions = set(self.supported_extensions)

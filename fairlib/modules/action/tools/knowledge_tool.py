@@ -14,7 +14,7 @@ into a clear Observation for the calling agent to use in its reasoning process.
 This tool is the key component that enables the FactChecker agent.
 """
 import logging
-import re
+import unicodedata
 
 from pydantic import BaseModel, Field
 
@@ -32,10 +32,52 @@ logger = logging.getLogger(__name__)
 _MAX_SOURCE_LABEL_CHARS = 200
 
 
-# Matches any spelling of the source banner: case variants and interior
-# whitespace. Invisible characters are stripped before this runs, so a
-# zero-width character inside the token cannot dodge the match.
-_FORGED_BANNER = re.compile(r"(?i)\[\s*source\s*:")
+# The bare token the genuine tool banner opens with. Any spelling of it
+# in retrieved content is rewritten to the quoted form below.
+_BANNER_WORD = "source"
+_BANNER_QUOTED = "[source (quoted):"
+
+
+def _fold_char(ch: str) -> str:
+    """NFKC-fold one character to lower case for banner matching.
+
+    Folding catches compatibility look-alikes (fullwidth 's', etc.) that a
+    literal match would miss. A fold that is not a single character (a rare
+    ligature) is treated as a non-match rather than guessed at.
+    """
+    folded = unicodedata.normalize("NFKC", ch).lower()
+    return folded if len(folded) == 1 else "\x00"
+
+
+def _match_banner_open(text: str, start: int) -> int:
+    """If a source-banner opener begins at text[start] == '[', return the
+    index just past its closing colon; otherwise return -1.
+
+    Tolerates combining marks (Unicode category M) interspersed anywhere in
+    the token, so a zero-width mark planted inside the word cannot dodge the
+    match, and folds compatibility homoglyphs. This is why the match runs as
+    a scan rather than a literal regex: a plain "[source:" regex is defeated
+    by a single combining grapheme joiner between two letters. Confusables
+    that are not compatibility-equivalent (for example Cyrillic look-alikes)
+    are out of scope here; they need a confusables table, not this scan.
+    """
+    i = start + 1
+    n = len(text)
+    while i < n and text[i].isspace():
+        i += 1
+    for want in _BANNER_WORD:
+        while i < n and unicodedata.category(text[i]).startswith("M"):
+            i += 1
+        if i >= n or _fold_char(text[i]) != want:
+            return -1
+        i += 1
+    while i < n and unicodedata.category(text[i]).startswith("M"):
+        i += 1
+    while i < n and text[i].isspace():
+        i += 1
+    if i < n and text[i] == ":":
+        return i + 1
+    return -1
 
 
 def _neutralize_forged_banners(text: str) -> str:
@@ -43,10 +85,30 @@ def _neutralize_forged_banners(text: str) -> str:
     provenance. Only the tool writes a bare "[source:" banner; a chunk
     whose body carries one (however it got there) has it visibly marked
     as quoted text, so a fabricated chunk can never render identical to
-    a genuinely labeled one. Runs strip_invisible_text first, both to
-    keep the banner match honest and to keep zero-width and bidi
-    characters in retrieved content out of the prompt."""
-    return _FORGED_BANNER.sub("[source (quoted):", strip_invisible_text(text))
+    a genuinely labeled one. Runs strip_invisible_text first to keep
+    zero-width and bidi characters in retrieved content out of the
+    prompt, then rewrites every banner opener the scan recognizes.
+    Combining marks elsewhere in the body are left intact, so legitimate
+    accented or joined scripts survive. No length cap here on purpose:
+    retrieved chunks are bounded by the chunking strategy at ingestion,
+    which is the implicit bound for this scan. A retriever that starts
+    returning unchunked whole documents must add its own cap first."""
+    cleaned = strip_invisible_text(text)
+    if "[" not in cleaned:
+        return cleaned
+    out: list[str] = []
+    i = 0
+    n = len(cleaned)
+    while i < n:
+        if cleaned[i] == "[":
+            end = _match_banner_open(cleaned, i)
+            if end != -1:
+                out.append(_BANNER_QUOTED)
+                i = end
+                continue
+        out.append(cleaned[i])
+        i += 1
+    return "".join(out)
 
 
 class KnowledgeQueryInput(BaseModel):
@@ -130,10 +192,15 @@ class KnowledgeBaseQueryTool(AbstractTool):
                 # the emptiness check so a whitespace-only or
                 # invisible-only source never renders an empty banner.
                 label = ""
-                if source:
+                if source is not None:
+                    # Neutralization rewrites each banner token into a
+                    # longer quoted form, so the cap is re-applied after
+                    # it or the label could exceed the documented bound.
+                    # Slicing cannot recreate a bare "[source:" because
+                    # the rewrite inserts " (quoted)" before the colon.
                     label = _neutralize_forged_banners(
                         collapse_untrusted_text(str(source), _MAX_SOURCE_LABEL_CHARS)
-                    )
+                    )[:_MAX_SOURCE_LABEL_CHARS]
                 if label:
                     normalized_chunks.append(f"[source: {label}]\n{content}")
                 else:

@@ -1,8 +1,8 @@
 # tests/core/test_text_hygiene.py
 """Tests for the core text hygiene primitives: collapse_untrusted_text,
 the one-line-and-bounded guarantee behind MCP schema text and retrieval
-source labels, and strip_invisible_text, its lossless-structure
-counterpart for data channels."""
+source labels, and strip_invisible_text, its
+structure-preserving counterpart for data channels."""
 
 from fairlib.core.text_hygiene import collapse_untrusted_text, strip_invisible_text
 
@@ -47,7 +47,12 @@ def test_scan_cost_is_bounded_by_cap_not_input_size():
     result = collapse_untrusted_text(payload, 100)
     assert len(result) <= 100
     assert "TAIL" not in result  # abandoned past the scan budget
-    assert result.endswith("...")
+    # Nothing visible survived, so the result is empty: a bare ellipsis
+    # would read as content and defeat downstream emptiness guards.
+    assert result == ""
+    # With visible text inside the budget, the truncation is marked.
+    marked = collapse_untrusted_text("HEAD " + payload, 100)
+    assert marked == "HEAD..."
 
 
 def test_non_string_input_is_coerced_and_cleaned():
@@ -73,3 +78,37 @@ def test_strip_invisible_normalizes_line_and_paragraph_separators():
 
 def test_short_clean_text_passes_through():
     assert collapse_untrusted_text("plain label", 100) == "plain label"
+
+
+def test_trailing_whitespace_padding_is_not_marked_truncated():
+    # Padding with trailing whitespace must not force a false truncation
+    # mark that mangles legitimate text within the cap.
+    assert collapse_untrusted_text("y" * 298 + " " * 40_000, 300) == "y" * 298
+    assert collapse_untrusted_text("hi" + " " * 40_000, 300) == "hi"
+
+
+def test_fast_path_detector_is_a_superset_of_actionable_categories():
+    # strip_invisible_text short-circuits on a precompiled detector; the
+    # detector must match every character the slow path would act on
+    # (Cc other than newline, tab, carriage return; Cf; Zl; Zp) under the
+    # running unicodedata tables, or a character could slip through the
+    # fast path unstripped.
+    import sys
+    import unicodedata
+
+    from fairlib.core.text_hygiene import _ACTIONABLE_RE
+
+    kept = {"\n", "\t", "\r"}
+    missed = [
+        cp
+        for cp in range(sys.maxunicode + 1)
+        if chr(cp) not in kept
+        and unicodedata.category(chr(cp)) in ("Cc", "Cf", "Zl", "Zp")
+        and not _ACTIONABLE_RE.search(chr(cp))
+    ]
+    assert not missed, [hex(cp) for cp in missed[:10]]
+
+
+def test_strip_invisible_fast_path_returns_clean_text_unchanged():
+    text = "plain multiline\ntext with tabs\tand a cafe label"
+    assert strip_invisible_text(text) is text

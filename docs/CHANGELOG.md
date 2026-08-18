@@ -29,22 +29,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `collapse_untrusted_text` renders untrusted text as one bounded, visible
   line (whitespace collapsed, control/format characters stripped, length
   capped, scan cost bounded by the cap rather than input size);
-  `strip_invisible_text` is the lossless-structure counterpart for data
+  `strip_invisible_text` is the structure-preserving counterpart for data
   channels (removes control/format characters, keeps newlines and tabs).
 - `KnowledgeBaseQueryTool` prefixes retrieved chunks with a `[source: ...]`
   label when chunk metadata carries a source, cleaned via
   `collapse_untrusted_text` so a crafted filename cannot span lines in the
-  observation.
+  observation. Any `[source:` banner inside retrieved content is rewritten to
+  `[source (quoted):` so a chunk cannot forge a genuine-looking citation; the
+  match is a scan that tolerates combining marks planted inside the token and
+  folds compatibility homoglyphs (fullwidth letters), while leaving
+  legitimate accented or joined scripts elsewhere in the body intact.
+  Confusables that are not compatibility-equivalent (for example Cyrillic
+  look-alikes) are out of scope for this scan.
 - MCP tool adapter: schema property descriptions now survive into the
   synthesized Pydantic input model (rendered parameter guidance instead of a
-  placeholder), and all server-declared schema text (descriptions, property
-  names, types) passes through `collapse_untrusted_text` before reaching the
-  tool catalog. Malformed or hostile schema shapes (null property
+  placeholder), and every piece of server-declared schema text that reaches
+  the tool catalog passes through `collapse_untrusted_text` - including
+  property NAMES, which become the synthesized field names the catalog
+  renders. The raw property name is preserved as the field alias so the
+  server still receives its exact wire key, while the catalog only ever sees
+  the cleaned one-line name (a name with an embedded newline can no longer
+  forge an instruction line in the prompt). The adapter no longer hand-rolls
+  an "Input Parameters" listing into the description; the prompt builder
+  renders parameter guidance from the synthesized schema, the single source.
+  Malformed or hostile schema shapes (null property
   definitions, boolean sub-schemas, a non-list `required`) degrade to a
   plain description instead of dropping the tool at registration. Tool
   RESULTS are treated as the same trust boundary: invisible control/format
-  characters are stripped losslessly (line structure preserved) and results
-  are capped at 100,000 characters with an explicit truncation marker.
+  characters are stripped with line structure preserved (all format
+  characters are removed, including zero-width joiners, a deliberate
+  security-over-fidelity tradeoff for joiner-dependent scripts) and results
+  are capped with an explicit truncation marker (default 100,000 characters,
+  tunable per server via `max_tool_result_chars` in settings).
 - `DocumentProcessor.stats` gains `files_skipped_missing_deps`, counting
   files skipped by the folder loaders because an optional extra is not
   installed, so stats account for every attempted file.
@@ -60,21 +76,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   packages so the README's full-dependency dev flow covers PDF ingestion.
 - `demos/demo_huggingface_v5.py` renamed to `demos/demo_huggingface.py`; it is
   the single HuggingFace adapter walkthrough for the pinned transformers 5.x.
-
-### Removed
-
-- Demos that drove no real model or duplicated another demo's scenario:
-  `demo_synthetic_tool_result.py`, `demo_circuit_breaker.py`, and
-  `demo_degenerate_output_sanitizer.py` (no LLM; unit-test material),
-  `demo_degraded_response.py` (a scripted FakeProvider stood in for a real
-  model), `demo_single_agent_calculator_load_balancer.py` (variant of
-  `demo_single_agent_calculator.py`; the load balancer scenario lives in
-  `demo_multi_agent_load_balancer.py`), `demo_huggingface_v4.py`
-  (documented transformers v4 paths the pinned 5.1.0 environment cannot
-  exercise), and `demo_chaos_fault_suite.py` (drove a stub echo agent, no
-  real model; the chaos scenarios stay fully exercised by `tests/chaos/`).
-
-### Changed
 
 - `SimpleAgent(max_tool_retries=...)` - documents that retries remain limited
   to `READ_ONLY` / `EXTERNAL_READ` (TIMEOUT / CONNECTION / RATE_LIMIT kinds).
@@ -122,6 +123,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   streamed, and keeps multi-line `tool_input` bodies the way
   `simple_react_kv_tool_input_remainder` does. Fence and leading-JSON recovery events share `original_length`
   against the raw completion.
+
+### Removed
+
+- Demos that drove no real model or duplicated another demo's scenario:
+  `demo_synthetic_tool_result.py`, `demo_circuit_breaker.py`, and
+  `demo_degenerate_output_sanitizer.py` (no LLM; unit-test material),
+  `demo_degraded_response.py` (a scripted FakeProvider stood in for a real
+  model), `demo_single_agent_calculator_load_balancer.py` (variant of
+  `demo_single_agent_calculator.py`; the load balancer scenario lives in
+  `demo_multi_agent_load_balancer.py`), `demo_huggingface_v4.py`
+  (documented transformers v4 paths the pinned 5.1.0 environment cannot
+  exercise), and `demo_chaos_fault_suite.py` (drove a stub echo agent, no
+  real model; the chaos scenarios stay fully exercised by `tests/chaos/`).
+
 
 ## [0.6.1] - 2026-08-10
 
