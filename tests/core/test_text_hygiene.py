@@ -165,3 +165,74 @@ def test_fast_path_detector_covers_default_ignorable():
 
     missed = [ch for ch in _DEFAULT_IGNORABLE if not _ACTIONABLE_RE.search(ch)]
     assert not missed, [hex(ord(ch)) for ch in missed[:10]]
+
+
+# The published Unicode Default_Ignorable_Code_Point property, as ranges.
+# Vendored from DerivedCoreProperties.txt so the completeness check below
+# pins _is_invisible against the actual Unicode property, not merely against
+# the module's own _DEFAULT_IGNORABLE (which the same author wrote). Includes
+# the reserved (category Cn) code points the property deliberately carves
+# out. Revisit when unicodedata.unidata_version advances past 15.x.
+_UNICODE_DEFAULT_IGNORABLE_RANGES = (
+    (0x00AD, 0x00AD),
+    (0x034F, 0x034F),
+    (0x061C, 0x061C),
+    (0x115F, 0x1160),
+    (0x17B4, 0x17B5),
+    (0x180B, 0x180F),
+    (0x200B, 0x200F),
+    (0x202A, 0x202E),
+    (0x2060, 0x206F),
+    (0x3164, 0x3164),
+    (0xFE00, 0xFE0F),
+    (0xFEFF, 0xFEFF),
+    (0xFFA0, 0xFFA0),
+    (0xFFF0, 0xFFF8),
+    (0x1BCA0, 0x1BCA3),
+    (0x1D173, 0x1D17A),
+    (0xE0000, 0xE0FFF),
+)
+
+
+def test_is_invisible_covers_full_unicode_default_ignorable_property():
+    # A hand-picked subset of Default_Ignorable reopens the smuggling
+    # channel through whatever it omits (round 8 found the reserved Cn code
+    # points slipped through). Assert every code point in the published
+    # property - reserved ones included - is removed by BOTH public helpers.
+    from fairlib.core.text_hygiene import _is_invisible
+
+    survivors = []
+    for lo, hi in _UNICODE_DEFAULT_IGNORABLE_RANGES:
+        for cp in range(lo, hi + 1):
+            ch = chr(cp)
+            if not _is_invisible(ch):
+                survivors.append(cp)
+                continue
+            if strip_invisible_text("a" + ch + "b") != "ab":
+                survivors.append(cp)
+            elif collapse_untrusted_text("a" + ch + "b", 100) != "ab":
+                survivors.append(cp)
+    assert not survivors, [hex(cp) for cp in survivors[:10]]
+
+
+def test_reserved_default_ignorable_code_points_are_stripped():
+    # Reserved (category Cn) code points inside Default_Ignorable blocks are
+    # invisible by the Unicode contract and were the round-8 bypass. A
+    # category check for Cc/Cf alone never fires for them.
+    import unicodedata
+
+    for cp in (0x2065, 0xFFF0, 0xE0000, 0xE0005, 0xE00FF, 0xE0FFF):
+        ch = chr(cp)
+        assert unicodedata.category(ch) == "Cn"
+        assert strip_invisible_text("x" + ch + "y") == "xy"
+        assert collapse_untrusted_text("x" + ch + "y", 100) == "xy"
+
+
+def test_real_content_past_whitespace_boundary_is_marked_truncated():
+    # Regression (round 7 -> round 8): when a whitespace run straddles the
+    # scan-budget boundary with real content after it, the dropped content
+    # must still raise a truncation mark rather than vanish silently.
+    scan_budget = 100 * 100  # max_chars=100 * _SCAN_CHARS_PER_OUTPUT_CHAR
+    source = "X" * 5 + " " * (scan_budget - 5) + "REAL CONTENT PAST THE BUDGET"
+    result = collapse_untrusted_text(source, 100)
+    assert result == "XXXXX..."

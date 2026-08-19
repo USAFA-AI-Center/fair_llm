@@ -33,34 +33,46 @@ _ACTIONABLE_RE = re.compile(
     "[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f"
     "\u00ad\u034f\u0600-\u0605\u061c\u06dd\u070f\u0890-\u089f\u08e2"
     "\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u2028-\u202e"
-    "\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff9-\ufffb"
+    "\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufffb"
     "\U000110bd\U000110cd\U00013430-\U0001345f\U0001bca0-\U0001bcaf"
-    "\U0001d173-\U0001d17a\U000e0000-\U000e01ef]"
+    "\U0001d173-\U0001d17a\U000e0000-\U000e0fff]"
 )
 
-# Default_Ignorable_Code_Point characters that Unicode classifies outside
-# Cc and Cf, so a category check alone misses them. They render to nothing
-# yet survive as bytes, which is exactly the smuggling channel the Cf strip
-# exists to close: the variation selectors (U+FE00-U+FE0F and the
-# U+E0100-U+E01EF supplement) are the documented alphabet of the Unicode
-# "invisible ink" byte-encoding technique, and the rest are equally
-# invisible joiners and fillers. These are stripped alongside Cc and Cf
-# rather than the whole Mn or Lo categories, so ordinary combining marks
-# and letters keep their fidelity. This extends the security-over-fidelity
-# stance the docstrings already take for the zero-width joiner and
-# non-joiner to every zero-width character, not just the Cf ones.
+# The complete Unicode Default_Ignorable_Code_Point property, as ranges.
+# These render to nothing yet survive as bytes, which is exactly the
+# smuggling channel this module closes: the variation selectors
+# (U+FE00-U+FE0F and the U+E0100-U+E01EF supplement) are the documented
+# alphabet of the "invisible ink" byte-encoding technique. The property is
+# deliberately taken WHOLE, including its reserved (unassigned, category Cn)
+# code points - U+2065, U+FFF0-U+FFF8, and the gaps in the U+E0000-U+E0FFF
+# tag/variation-selector plane - because Unicode reserves those ranges
+# precisely so any future assignment there is guaranteed zero-width; a
+# category check for Cc/Cf alone misses every Cn one and a hand-picked
+# subset misses the rest, both of which reopen the channel. Stripped
+# alongside Cc and Cf rather than the whole Mn/Lo/Cn categories, so ordinary
+# combining marks and assigned letters keep their fidelity. An exhaustive
+# test pins this set against the published property for the running Unicode
+# version. Update it when unicodedata.unidata_version advances.
 _DEFAULT_IGNORABLE = frozenset(
     chr(cp)
     for lo, hi in (
+        (0x00AD, 0x00AD),
         (0x034F, 0x034F),
+        (0x061C, 0x061C),
         (0x115F, 0x1160),
         (0x17B4, 0x17B5),
-        (0x180B, 0x180D),
-        (0x180F, 0x180F),
+        (0x180B, 0x180F),
+        (0x200B, 0x200F),
+        (0x202A, 0x202E),
+        (0x2060, 0x206F),
         (0x3164, 0x3164),
         (0xFE00, 0xFE0F),
+        (0xFEFF, 0xFEFF),
         (0xFFA0, 0xFFA0),
-        (0xE0100, 0xE01EF),
+        (0xFFF0, 0xFFF8),
+        (0x1BCA0, 0x1BCA3),
+        (0x1D173, 0x1D17A),
+        (0xE0000, 0xE0FFF),
     )
     for cp in range(lo, hi + 1)
 )
@@ -70,8 +82,9 @@ def _is_invisible(ch: str) -> bool:
     """Whether ch is an invisible character both public helpers remove: a
     Cc or Cf character, or a Default_Ignorable character that renders to
     nothing while being neither Cc nor Cf (a variation selector, the
-    combining grapheme joiner, a script filler). Newline, tab, and carriage
-    return are Cc but are kept by callers before this test is reached.
+    combining grapheme joiner, a script filler, or a reserved code point in
+    a Default_Ignorable block). Newline, tab, and carriage return are Cc but
+    are kept by callers before this test is reached.
     """
     return unicodedata.category(ch) in ("Cc", "Cf") or ch in _DEFAULT_IGNORABLE
 
@@ -97,7 +110,12 @@ def collapse_untrusted_text(text: object, max_chars: int) -> str:
     with a trailing ellipsis where max_chars leaves room for one. The
     result never exceeds max_chars, and a non-positive max_chars yields
     the empty string. Trailing whitespace is stripped before the scan so
-    padding cannot force a false truncation mark. When no visible
+    whitespace padding, however long, never forces a false truncation mark.
+    The truncation mark is best-effort under the CPU bound below: a scan
+    budget saturated by invisible-character padding is treated as truncated
+    even if nothing visible followed, and visible content buried past more
+    than a further budget of padding may go unmarked - correctness of the
+    mark is never bought at the cost of the length bound. When no visible
     character survives cleaning the result is the empty string, never a
     bare ellipsis, so callers' emptiness guards hold. For a string input
     the scan is incremental and stops once the cap is reached (or the scan
@@ -119,11 +137,20 @@ def collapse_untrusted_text(text: object, max_chars: int) -> str:
     # unbounded-CPU vector this budget exists to deny. Padding past the
     # budget is trailing whitespace this scan would collapse anyway.
     raw = source[:scan_budget].rstrip()
-    # A truncation mark is due only when real content is dropped: the input
-    # ran past the budget and the bounded prefix ended in content rather
-    # than the padding rstrip removed. Trailing whitespace shrinks raw below
-    # the budget, so it can never force a false mark.
-    truncated = len(source) > scan_budget and len(raw) == scan_budget
+    # Mark truncation when real content is abandoned past the budget. Two
+    # signals, both bounded: the prefix stayed full after its trailing
+    # whitespace was removed (len(raw) == scan_budget - it saturated the
+    # budget, so more follows), or a visible character survives in a bounded
+    # peek just past the budget. Pure trailing whitespace leaves both false,
+    # so padding never forces a mark. The within-budget overflow case is
+    # caught by the loop below. A payload that buries visible content beyond
+    # a further whole budget of padding is degenerate (>99 percent
+    # whitespace, which this function treats as illegitimate) and may
+    # under-mark; the length bound is never traded for that tail.
+    peek = source[scan_budget : scan_budget * 2]
+    truncated = len(raw) == scan_budget or any(
+        not ch.isspace() and not _is_invisible(ch) for ch in peek
+    )
     out: list[str] = []
     pending_space = False
     for ch in raw:
