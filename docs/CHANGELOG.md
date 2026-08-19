@@ -31,6 +31,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   capped, scan cost bounded by the cap rather than input size);
   `strip_invisible_text` is the structure-preserving counterpart for data
   channels (removes control/format characters, keeps newlines and tabs).
+  Both also remove the Default_Ignorable characters that fall outside the
+  Cc/Cf categories - variation selectors, the combining grapheme joiner,
+  and script fillers - so the Unicode "invisible ink" byte-encoding channel
+  cannot smuggle hidden payloads past the strip; ordinary combining accents
+  are preserved.
 - `KnowledgeBaseQueryTool` prefixes retrieved chunks with a `[source: ...]`
   label when chunk metadata carries a source, cleaned via
   `collapse_untrusted_text` so a crafted filename cannot span lines in the

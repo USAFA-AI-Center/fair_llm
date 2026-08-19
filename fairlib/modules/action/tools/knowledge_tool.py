@@ -49,6 +49,30 @@ def _fold_char(ch: str) -> str:
     return folded if len(folded) == 1 else "\x00"
 
 
+def _folds_to(ch: str, target: str) -> bool:
+    """Return whether ch is target or an NFKC compatibility look-alike of it.
+
+    target is a single ASCII delimiter ("[" or ":") that has no case fold, so
+    an ASCII character folds only to itself and takes the cheap path; only a
+    non-ASCII character (a fullwidth bracket or colon, for example) pays the
+    NFKC normalization. The delimiters must fold the same way the letters of
+    the banner word do, or a fullwidth bracket or colon would slip a forged
+    banner past the scan.
+    """
+    if ch == target:
+        return True
+    if ch.isascii():
+        return False
+    # Only a punctuation character can be a compatibility look-alike of an
+    # ASCII bracket or colon, so letters and marks - the bulk of a non-
+    # English corpus - skip the NFKC normalize they would otherwise pay on
+    # every character of every retrieved chunk. A confusable that is not
+    # compatibility-equivalent would not fold to target anyway.
+    if not unicodedata.category(ch).startswith("P"):
+        return False
+    return _fold_char(ch) == target
+
+
 def _match_banner_open(text: str, start: int) -> int:
     """If a source-banner opener begins at text[start] == '[', return the
     index just past its closing colon; otherwise return -1.
@@ -75,7 +99,7 @@ def _match_banner_open(text: str, start: int) -> int:
         i += 1
     while i < n and text[i].isspace():
         i += 1
-    if i < n and text[i] == ":":
+    if i < n and _folds_to(text[i], ":"):
         return i + 1
     return -1
 
@@ -94,13 +118,16 @@ def _neutralize_forged_banners(text: str) -> str:
     which is the implicit bound for this scan. A retriever that starts
     returning unchunked whole documents must add its own cap first."""
     cleaned = strip_invisible_text(text)
-    if "[" not in cleaned:
+    # Fast path only when there is no bracket to open a banner. An ASCII "["
+    # is the common opener; a non-ASCII string might carry a fullwidth
+    # bracket, so fall through to the scan rather than trust an ASCII check.
+    if "[" not in cleaned and cleaned.isascii():
         return cleaned
     out: list[str] = []
     i = 0
     n = len(cleaned)
     while i < n:
-        if cleaned[i] == "[":
+        if _folds_to(cleaned[i], "["):
             end = _match_banner_open(cleaned, i)
             if end != -1:
                 out.append(_BANNER_QUOTED)

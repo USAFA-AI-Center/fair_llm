@@ -87,7 +87,7 @@ def _resolve_cap(config: object, field: str, default: int) -> int:
     return value if isinstance(value, int) and value > 0 else default
 
 
-def _safe_field_name(raw_name: str, index: int, taken: set) -> str:
+def _safe_field_name(raw_name: str, index: int, taken: set[str]) -> str:
     """Return a rendered-safe field name for a server-declared property.
 
     The raw JSON property name is server-controlled and reaches the tool

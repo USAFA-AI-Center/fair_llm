@@ -204,6 +204,20 @@ def test_forged_banner_neutralized_despite_fullwidth_homoglyph():
     assert "[ｓource:" not in rendered
 
 
+def test_variation_selector_smuggled_content_is_stripped():
+    # Variation selectors (category Mn, not Cc/Cf) encode hidden bytes yet
+    # render invisibly. strip_invisible_text runs first in the neutralizer,
+    # so a payload smuggled after a visible carrier must not survive into
+    # the rendered observation.
+    from fairlib.modules.action.tools.knowledge_tool import (
+        _neutralize_forged_banners,
+    )
+
+    hidden = "".join(chr(0xFE00 + (b & 0x0F)) for b in b"exfil")
+    out = _neutralize_forged_banners("Photosynthesis notes." + hidden)
+    assert out == "Photosynthesis notes."
+
+
 def test_neutralizer_preserves_legitimate_combining_marks():
     # Combining marks outside a banner are legitimate content (accented
     # and joined scripts) and must survive the scan unchanged.
