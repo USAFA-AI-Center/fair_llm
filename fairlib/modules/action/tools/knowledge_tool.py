@@ -15,6 +15,7 @@ This tool is the key component that enables the FactChecker agent.
 """
 import logging
 import secrets
+import unicodedata
 
 from pydantic import BaseModel, Field
 
@@ -46,6 +47,31 @@ _FENCE_NONCE_BYTES = 8
 _FENCE_OPEN = "<<BEGIN UNTRUSTED DOCUMENT {nonce}>>"
 _FENCE_CLOSE = "<<END UNTRUSTED DOCUMENT {nonce}>>"
 
+# The observation grammar's structural characters. A source label renders
+# outside the fence, in the zone the preamble tells the model to trust for
+# provenance, so any of these surviving in label text would let a hostile
+# filename spell a fence marker or a citation of its own there. They are
+# removed from labels outright, along with any character whose NFKC form
+# contains one (fullwidth brackets and other compatibility spellings).
+_LABEL_STRUCTURAL_CHARS = frozenset("[]<>")
+
+
+def _strip_label_structure(label: str) -> str:
+    """Remove observation-grammar characters from a source label.
+
+    The nonce already keeps a forged citation from carrying the real id,
+    but that defense alone leaves the model to compare ids. Removing the
+    bracket and angle-bracket characters (and their NFKC compatibility
+    spellings) from the one untrusted string rendered outside the fence
+    means label text cannot spell the citation or fence syntax at all, so
+    nothing shaped like provenance can originate from a filename.
+    """
+    return "".join(
+        ch
+        for ch in label
+        if _LABEL_STRUCTURAL_CHARS.isdisjoint(unicodedata.normalize("NFKC", ch))
+    )
+
 
 def _make_fence_nonce(untrusted_text: str) -> str:
     """Return a hex nonce that does not occur in untrusted_text.
@@ -67,11 +93,12 @@ def _fence_block(label: str, body: str, nonce: str) -> str:
 
     Both the source label and the fence carry the nonce, so neither can be
     forged by a retrieved document, which never sees it. The label is one
-    collapsed line derived from an untrusted filename; binding the nonce to
-    it means a hostile filename cannot inject a second, trusted-looking
-    citation. The body sits inside the fence verbatim, where any citation it
-    spells is inert because the model is told to trust only nonce-tagged
-    text.
+    collapsed line derived from an untrusted filename, with the observation's
+    structural characters removed by _strip_label_structure before it gets
+    here; together those mean a hostile filename can neither carry the real
+    nonce nor spell the fence or citation syntax around a fake one. The body
+    sits inside the fence verbatim, where any citation it spells is inert
+    because the model is told to trust only nonce-tagged text.
     """
     fenced = "\n".join(
         (_FENCE_OPEN.format(nonce=nonce), body, _FENCE_CLOSE.format(nonce=nonce))
@@ -147,14 +174,18 @@ class KnowledgeBaseQueryTool(AbstractTool):
         payload smuggling that is orthogonal to provenance forgery). The
         label, present only for a Document that carries a source, comes from
         an ingested filename - untrusted input - so it is collapsed to one
-        bounded visible line. Cleaning runs before the emptiness check so a
-        whitespace-only or invisible-only source never renders an empty
+        bounded visible line and stripped of the observation's structural
+        characters, which would otherwise let it spell a fence marker or
+        citation outside the fence. Cleaning runs before the emptiness check
+        so a whitespace-only or invisible-only source never renders an empty
         label.
         """
         if isinstance(item, Document):
             source = (item.metadata or {}).get("source")
             label = (
-                collapse_untrusted_text(source, _MAX_SOURCE_LABEL_CHARS)
+                _strip_label_structure(
+                    collapse_untrusted_text(source, _MAX_SOURCE_LABEL_CHARS)
+                )
                 if source is not None
                 else ""
             )

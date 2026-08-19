@@ -63,12 +63,15 @@ _MAX_SCHEMA_TEXT_CHARS = 300
 _MAX_TOOL_NAME_CHARS = 128
 
 
-# Defaults for the two per-server caps live in MCPServerConfig so the schema
+# Defaults for the per-server caps live in MCPServerConfig so the schema
 # is the single source of truth; these constants are the fallback for a
 # config object (or test double) that does not carry the field.
 _MAX_TOOL_RESULT_CHARS = MCPServerConfig.model_fields["max_tool_result_chars"].default
 _MAX_TOOL_DESCRIPTION_CHARS = MCPServerConfig.model_fields[
     "max_tool_description_chars"
+].default
+_MAX_SCHEMA_PROPERTIES = MCPServerConfig.model_fields[
+    "max_tool_schema_properties"
 ].default
 
 
@@ -118,7 +121,11 @@ def _safe_field_name(raw_name: str, index: int, taken: set[str]) -> str:
     return unique
 
 
-def _model_from_json_schema(model_name: str, schema: Dict[str, Any]) -> Type[BaseModel]:
+def _model_from_json_schema(
+    model_name: str,
+    schema: Dict[str, Any],
+    max_properties: int = _MAX_SCHEMA_PROPERTIES,
+) -> Type[BaseModel]:
     """Synthesize a Pydantic model from an MCP tool's JSON input schema.
 
     Each declared property becomes a field; a property listed in required is a
@@ -129,12 +136,26 @@ def _model_from_json_schema(model_name: str, schema: Dict[str, Any]) -> Type[Bas
     property name is kept as the field alias so the exact wire key still
     reaches the server; populate_by_name lets the planner fill fields by the
     cleaned name it sees in the catalog. If the schema cannot be turned into a
-    model, a permissive extra-allow model is used instead, so an MCP tool is
-    never stranded by an unusual schema.
+    model, or declares more than max_properties properties (per-property
+    cleaning is bounded, so only a cardinality cap bounds the total synthesis
+    cost against a hostile server), a permissive extra-allow model is used
+    instead, so an MCP tool is never stranded by an unusual schema; acall's
+    allowlist still forwards keys the raw schema declares.
     """
     properties = schema.get("properties") if isinstance(schema, dict) else None
     if not isinstance(properties, dict):
         properties = {}
+    if len(properties) > max_properties:
+        logger.warning(
+            "MCP schema for %s declares %d properties (cap %d); using the "
+            "permissive input model.",
+            model_name,
+            len(properties),
+            max_properties,
+        )
+        return create_model(
+            model_name, __config__=ConfigDict(extra="allow", populate_by_name=True)
+        )
     required_raw = schema.get("required") if isinstance(schema, dict) else None
     # Element-wise guard: a hostile "required" list can hold unhashable
     # entries, and set() over those must not escape as a TypeError.
@@ -233,10 +254,15 @@ class MCPToolAdapter(AbstractTool):
         self._max_description_chars = _resolve_cap(
             mcp_client.config, "max_tool_description_chars", _MAX_TOOL_DESCRIPTION_CHARS
         )
+        self._max_schema_properties = _resolve_cap(
+            mcp_client.config, "max_tool_schema_properties", _MAX_SCHEMA_PROPERTIES
+        )
         self.description = self._build_description(tool_definition)
         # The typed input schema, synthesized from the server's JSON schema.
         self.input_schema = _model_from_json_schema(
-            f"MCPInput_{self.name}", self._raw_input_schema
+            f"MCPInput_{self.name}",
+            self._raw_input_schema,
+            max_properties=self._max_schema_properties,
         )
         self.network_egress = _mcp_static_egress(mcp_client)
         self.reaches_network = not is_verified_no_agent_side_egress(self.network_egress)

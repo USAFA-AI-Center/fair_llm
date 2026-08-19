@@ -53,8 +53,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cross-script confusable case for this tool). Passage bodies are still run
   through `strip_invisible_text`, and source labels through
   `collapse_untrusted_text`, so invisible-character smuggling and unbounded
-  filenames remain closed. The observation is now non-deterministic by design
-  (a fresh nonce per call); no code parses the format, which is LLM-facing.
+  filenames remain closed. Source labels - the one untrusted string rendered
+  outside the fence - additionally have the observation's structural
+  characters (`[`, `]`, `<`, `>`, and their NFKC compatibility spellings such
+  as fullwidth brackets) removed, so a hostile filename cannot spell a fence
+  marker or a citation of its own in the trusted zone; a legitimate filename
+  containing brackets loses them in the label. The observation is now
+  non-deterministic by design (a fresh nonce per call); no code parses the
+  format, which is LLM-facing.
 - MCP tool adapter: schema property descriptions now survive into the
   synthesized Pydantic input model (rendered parameter guidance instead of a
   placeholder), and every piece of server-declared schema text that reaches
@@ -80,8 +86,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the cap, so the emitted text never exceeds it). The top-level tool
   description is collapsed to one line but gets its own more generous cap,
   `max_tool_description_chars` (default 1024), so verbose trusted-server
-  descriptions are not clipped to the tight per-property limit. Both cap
-  defaults live in `MCPServerConfig` as the single source of truth.
+  descriptions are not clipped to the tight per-property limit. Schema
+  synthesis is also bounded in cardinality: per-property cleaning has a
+  length cap, so a schema declaring more properties than
+  `max_tool_schema_properties` (default 64) falls back to the permissive
+  extra-allow input model rather than letting a hostile server buy unbounded
+  CPU on the discovery path (the tool still dispatches, since the call-time
+  allowlist reads the raw schema's declared keys), and the registry
+  constructs adapters in a worker thread so schema cleaning never stalls the
+  shared event loop. All three cap defaults live in `MCPServerConfig` as the
+  single source of truth.
 - `DocumentProcessor.stats` gains `files_skipped_missing_deps`, counting
   files skipped by the folder loaders because an optional extra is not
   installed, so stats account for every attempted file.

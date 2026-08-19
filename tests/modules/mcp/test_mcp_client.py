@@ -732,6 +732,116 @@ class TestMCPToolAdapter:
         except ImportError:
             pytest.skip("MCP library not installed")
 
+    def test_schema_property_count_is_capped_per_server(self):
+        """Per-property cleaning is length-bounded, so only a cardinality
+        cap bounds total synthesis cost against a server declaring
+        thousands of properties. An over-cap schema falls back to the
+        permissive model instead of burning CPU on the discovery path,
+        and the cap is per-server-tunable with its default sourced from
+        MCPServerConfig."""
+        try:
+            from fairlib.modules.mcp.client.mcp_tool_adapter import (
+                MCPToolAdapter,
+                _MAX_SCHEMA_PROPERTIES,
+            )
+            from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED
+            from fairlib.core.config_schemas import MCPServerConfig
+            if not MCP_INSTALLED:
+                pytest.skip("MCP library not installed")
+
+            # Module fallback default derives from the schema field default.
+            assert (
+                _MAX_SCHEMA_PROPERTIES
+                == MCPServerConfig.model_fields["max_tool_schema_properties"].default
+            )
+
+            def schema_with(count):
+                return {
+                    "type": "object",
+                    "properties": {
+                        f"p{i}": {"type": "string", "description": "d" * 200}
+                        for i in range(count)
+                    },
+                }
+
+            mock_client = MagicMock()
+            mock_client.name = "srv"
+            over_cap = MCPToolAdapter(
+                mock_client,
+                {
+                    "name": "t",
+                    "description": "d",
+                    "inputSchema": schema_with(_MAX_SCHEMA_PROPERTIES + 1),
+                },
+            )
+            # Over the cap: no per-property fields are synthesized.
+            assert over_cap.input_schema.model_fields == {}
+
+            at_cap = MCPToolAdapter(
+                mock_client,
+                {
+                    "name": "t",
+                    "description": "d",
+                    "inputSchema": schema_with(_MAX_SCHEMA_PROPERTIES),
+                },
+            )
+            assert len(at_cap.input_schema.model_fields) == _MAX_SCHEMA_PROPERTIES
+
+            # The cap reads from the server's config entry.
+            mock_client.config.max_tool_schema_properties = 2
+            tuned = MCPToolAdapter(
+                mock_client,
+                {"name": "t", "description": "d", "inputSchema": schema_with(3)},
+            )
+            assert tuned.input_schema.model_fields == {}
+
+        except ImportError:
+            pytest.skip("MCP library not installed")
+
+    def test_over_cap_schema_tool_still_dispatches_declared_keys(self):
+        """The permissive fallback must not strand the tool: acall's
+        allowlist reads the raw schema's declared properties, so planner
+        arguments matching declared wire keys still reach the server while
+        undeclared keys are dropped."""
+        try:
+            from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter
+            from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED
+            if not MCP_INSTALLED:
+                pytest.skip("MCP library not installed")
+
+            mock_client = MagicMock()
+            mock_client.name = "srv"
+            mock_client.config.max_tool_schema_properties = 2
+            seen = {}
+
+            async def fake_call_tool(name, arguments):
+                seen["arguments"] = arguments
+                return "ok"
+
+            mock_client.call_tool = fake_call_tool
+            adapter = MCPToolAdapter(
+                mock_client,
+                {
+                    "name": "t",
+                    "description": "d",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "a": {"type": "string"},
+                            "b": {"type": "string"},
+                            "c": {"type": "string"},
+                        },
+                    },
+                },
+            )
+            tool_input = adapter.input_schema(a="1", c="3", smuggled="x")
+            output = asyncio.run(adapter.acall(tool_input))
+            assert output.result == "ok"
+            assert seen["arguments"] == {"a": "1", "c": "3"}
+
+        except ImportError:
+            pytest.skip("MCP library not installed")
+
 
 class TestMCPToolRegistry:
     """Tests for MCP tool registry."""

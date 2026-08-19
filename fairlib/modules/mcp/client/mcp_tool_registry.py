@@ -4,6 +4,7 @@ Tool registry that discovers and manages tools from MCP servers.
 
 Implements AbstractToolRegistry to integrate with existing code.
 """
+import asyncio
 import logging
 from typing import Dict, List, TYPE_CHECKING
 
@@ -81,7 +82,12 @@ class MCPToolRegistry(AbstractToolRegistry):
             server_prefix = f"{client.name}_"
 
         for tool_def in tools:
-            adapter = MCPToolAdapter(client, tool_def, name_prefix=server_prefix)
+            # Adapter construction cleans server-declared schema text, which
+            # is bounded but CPU-priced work on untrusted input; a thread
+            # keeps a hostile definition from stalling the shared event loop.
+            adapter = await asyncio.to_thread(
+                MCPToolAdapter, client, tool_def, name_prefix=server_prefix
+            )
             self._tools[adapter.name] = adapter
             logger.info(f"Registered MCP tool: {adapter.name}")
 

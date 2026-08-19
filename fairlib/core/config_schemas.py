@@ -247,6 +247,13 @@ class MCPServerConfig(BaseModel):
     (a hostile server must not open a new instruction block in the prompt);
     this bounds the length of that line."""
 
+    max_tool_schema_properties: int = Field(default=64, ge=1)
+    """Cap on the number of properties in a server-declared tool input
+    schema turned into typed fields. Each property costs a bounded
+    text-cleaning scan during model synthesis, so a per-property length cap
+    alone leaves total work proportional to the property count; a schema
+    past this cap falls back to the permissive input model instead."""
+
 
 class MCPSettings(BaseModel):
     """
