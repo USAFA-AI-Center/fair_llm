@@ -59,6 +59,50 @@ def test_save_uploaded_file_bad_base64_raises(tmp_path):
         tool.save_uploaded_file({"name": "x.txt", "content": "!!not-base64!!"})
 
 
+def test_save_uploaded_file_contains_absolute_path_traversal(tmp_path):
+    # The upload name is caller-supplied and untrusted; an absolute name
+    # must not let os.path.join escape files_directory. The name is reduced
+    # to its basename and written inside the upload dir, never at the target.
+    tool = _mk_proc(tmp_path, exts=[".txt"])
+    outside = tmp_path / "outside_via_absolute.txt"
+    saved = tool.save_uploaded_file({"name": str(outside), "content": b"PWNED"})
+    assert not outside.exists()
+    assert Path(saved).parent == Path(tool.files_directory)
+    assert Path(saved).read_bytes() == b"PWNED"
+
+
+def test_save_uploaded_file_contains_dotdot_traversal(tmp_path):
+    # A '..' name must not climb out of files_directory either; it lands
+    # inside on its basename, and the escaped target is never created.
+    tool = _mk_proc(tmp_path, exts=[".txt"])
+    outside = tmp_path / "outside_via_relative.txt"
+    saved = tool.save_uploaded_file(
+        {"name": "../outside_via_relative.txt", "content": b"PWNED"}
+    )
+    assert not outside.exists()
+    assert Path(saved).parent == Path(tool.files_directory)
+
+
+def test_save_uploaded_file_rejects_unusable_name(tmp_path):
+    # A name that reduces to nothing usable (bare '..') has no safe
+    # basename, so it is refused outright.
+    tool = _mk_proc(tmp_path, exts=[".txt"])
+    with pytest.raises(DocumentProcessingError):
+        tool.save_uploaded_file({"name": "..", "content": b"x"})
+
+
+def test_save_uploaded_file_strips_directory_components(tmp_path):
+    # A name carrying directory components is reduced to its basename and
+    # lands inside files_directory, not at the nested path.
+    tool = _mk_proc(tmp_path, exts=[".txt"])
+    saved = tool.save_uploaded_file(
+        {"name": "sub/dir/report.txt", "content": b"ok"}
+    )
+    assert Path(saved).parent == Path(tool.files_directory)
+    assert Path(saved).name == "report.txt"
+    assert Path(saved).read_text() == "ok"
+
+
 def test_extract_text_with_fallback_text_ok(tmp_path):
     tool = _mk_proc(tmp_path, exts=[".txt"])
     p = _write(tmp_path, "files/ok.txt", b"line1\n\nline2")

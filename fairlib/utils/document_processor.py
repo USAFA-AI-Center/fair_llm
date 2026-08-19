@@ -150,8 +150,20 @@ class DocumentProcessor:
             Path to the saved file
         """
         filename = file_data.get('name', 'unnamed_file')
-        file_path = os.path.join(self.files_directory, filename)
-        
+        # The name is caller-supplied (an upload's original filename in a
+        # downstream consumer), so it is untrusted: os.path.join silently
+        # discards the base directory for an absolute name and never strips
+        # a leading '..', so a raw join is an arbitrary-file-write traversal.
+        # Reduce to a bare basename, then confirm the resolved path stays
+        # under files_directory before opening it for write.
+        safe_name = os.path.basename(filename)
+        if not safe_name or safe_name in ('.', '..'):
+            raise DocumentProcessingError(f"Unsafe upload filename: {filename!r}")
+        base_dir = os.path.realpath(self.files_directory)
+        file_path = os.path.join(base_dir, safe_name)
+        if os.path.commonpath((base_dir, os.path.realpath(file_path))) != base_dir:
+            raise DocumentProcessingError(f"Unsafe upload filename: {filename!r}")
+
         # Get file content
         content = file_data.get('content') or file_data.get('data')
         

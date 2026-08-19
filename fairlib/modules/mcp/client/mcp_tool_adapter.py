@@ -136,27 +136,35 @@ def _model_from_json_schema(
     property name is kept as the field alias so the exact wire key still
     reaches the server; populate_by_name lets the planner fill fields by the
     cleaned name it sees in the catalog. If the schema cannot be turned into a
-    model, or declares more than max_properties properties (per-property
-    cleaning is bounded, so only a cardinality cap bounds the total synthesis
-    cost against a hostile server), a permissive extra-allow model is used
-    instead, so an MCP tool is never stranded by an unusual schema; acall's
-    allowlist still forwards keys the raw schema declares.
+    model, or declares more than max_properties properties or required
+    entries (per-property cleaning is bounded, so only a cardinality cap on
+    both server-declared collections bounds the total synthesis cost against
+    a hostile server), a permissive extra-allow model is used instead, so an
+    MCP tool is never stranded by an unusual schema; acall's allowlist still
+    forwards keys the raw schema declares.
     """
     properties = schema.get("properties") if isinstance(schema, dict) else None
     if not isinstance(properties, dict):
         properties = {}
-    if len(properties) > max_properties:
+    required_raw = schema.get("required") if isinstance(schema, dict) else None
+    # The required list is server-declared and capped alongside properties:
+    # a well-formed required is a subset of properties, so anything past the
+    # cap is a hostile oversize whose set() would cost unbounded CPU/memory
+    # even though only the (capped) properties can carry a required field.
+    # len() is O(1) on a sized collection, so this guard is cheap.
+    required_len = len(required_raw) if isinstance(required_raw, (list, tuple, set)) else 0
+    if len(properties) > max_properties or required_len > max_properties:
         logger.warning(
-            "MCP schema for %s declares %d properties (cap %d); using the "
-            "permissive input model.",
+            "MCP schema for %s declares %d properties / %d required entries "
+            "(cap %d); using the permissive input model.",
             model_name,
             len(properties),
+            required_len,
             max_properties,
         )
         return create_model(
             model_name, __config__=ConfigDict(extra="allow", populate_by_name=True)
         )
-    required_raw = schema.get("required") if isinstance(schema, dict) else None
     # Element-wise guard: a hostile "required" list can hold unhashable
     # entries, and set() over those must not escape as a TypeError.
     required = (

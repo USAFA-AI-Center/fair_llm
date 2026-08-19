@@ -252,7 +252,15 @@ class MCPServerConfig(BaseModel):
     schema turned into typed fields. Each property costs a bounded
     text-cleaning scan during model synthesis, so a per-property length cap
     alone leaves total work proportional to the property count; a schema
-    past this cap falls back to the permissive input model instead."""
+    past this cap falls back to the permissive input model instead. The same
+    cap bounds the schema's required list."""
+
+    max_tools_per_server: int = Field(default=256, ge=1)
+    """Cap on the number of tools registered from one server's discovery
+    response. Each tool costs a model synthesis and lives in the catalog
+    every prompt turn, so an uncapped tool count lets a hostile server buy
+    unbounded discovery-time work and prompt-token cost; tools past this cap
+    are dropped with a warning."""
 
 
 class MCPSettings(BaseModel):

@@ -92,16 +92,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `max_tool_schema_properties` (default 64) falls back to the permissive
   extra-allow input model rather than letting a hostile server buy unbounded
   CPU on the discovery path (the tool still dispatches, since the call-time
-  allowlist reads the raw schema's declared keys), and the registry
-  constructs adapters in a worker thread so schema cleaning never stalls the
-  shared event loop. All three cap defaults live in `MCPServerConfig` as the
-  single source of truth.
+  allowlist reads the raw schema's declared keys); the same cap bounds the
+  schema's `required` list, so an oversize `required` alongside a tiny
+  `properties` block cannot slip past it. The number of tools one server can
+  register is capped at `max_tools_per_server` (default 256; overflow tools
+  are dropped with a warning), so a hostile server cannot flood the catalog
+  or the discovery path. The registry constructs adapters in a worker thread
+  so schema cleaning never stalls the shared event loop. All cap defaults
+  live in `MCPServerConfig` as the single source of truth.
 - `DocumentProcessor.stats` gains `files_skipped_missing_deps`, counting
   files skipped by the folder loaders because an optional extra is not
   installed, so stats account for every attempted file.
 
 ### Changed
 
+- `DocumentProcessor.save_uploaded_file` now treats the caller-supplied file
+  name as untrusted: it reduces the name to a bare basename and verifies the
+  resolved path stays under `files_directory`, raising
+  `DocumentProcessingError` otherwise. Previously an absolute or `..`-bearing
+  name flowed straight into `os.path.join`, which discards the base directory
+  for an absolute path and never strips `..`, allowing an arbitrary-file
+  write outside the upload directory (path traversal).
 - `DocumentProcessor`: a file whose extractor needs a missing optional extra
   now surfaces the actionable `ImportError` instead of silently yielding zero
   segments; the folder loaders skip such files, keep the rest of the corpus,

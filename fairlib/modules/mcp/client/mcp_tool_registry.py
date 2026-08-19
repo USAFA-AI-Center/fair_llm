@@ -6,17 +6,31 @@ Implements AbstractToolRegistry to integrate with existing code.
 """
 import asyncio
 import logging
-from typing import Dict, List, TYPE_CHECKING
+from typing import Dict, List
 
+from fairlib.core.config_schemas import MCPServerConfig
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry
 from .mcp_client import MCPClient
 from .mcp_tool_adapter import MCPToolAdapter
 
-if TYPE_CHECKING:
-    from fairlib.core.config_schemas import MCPServerConfig
-
 logger = logging.getLogger(__name__)
+
+
+# Default cap on tools registered from one server lives in MCPServerConfig so
+# the schema is the single source of truth; this is the fallback for a config
+# object (or test double) that does not carry the field.
+_MAX_TOOLS_PER_SERVER = MCPServerConfig.model_fields["max_tools_per_server"].default
+
+
+def _resolve_tool_cap(config: object) -> int:
+    """Read a positive tool-count cap from a server config, else the default.
+
+    Keeps a config object without the field (or a test double) on the module
+    default rather than crashing or taking a bad value.
+    """
+    value = getattr(config, "max_tools_per_server", None)
+    return value if isinstance(value, int) and value > 0 else _MAX_TOOLS_PER_SERVER
 
 
 class MCPToolRegistry(AbstractToolRegistry):
@@ -74,6 +88,23 @@ class MCPToolRegistry(AbstractToolRegistry):
     async def _discover_server_tools(self, client: MCPClient) -> None:
         """Discover and register tools from a single server."""
         tools = await client.list_tools()
+
+        # The tool count is server-declared and otherwise unbounded: each tool
+        # costs a model synthesis and renders into the catalog every turn, so a
+        # hostile server returning a huge list buys unbounded discovery work and
+        # prompt-token cost. Drop the overflow with a warning rather than let it
+        # in.
+        tool_cap = _resolve_tool_cap(client.config)
+        if len(tools) > tool_cap:
+            logger.warning(
+                "MCP server %s declared %d tools (cap %d); registering the "
+                "first %d and dropping the rest.",
+                client.name,
+                len(tools),
+                tool_cap,
+                tool_cap,
+            )
+            tools = tools[:tool_cap]
 
         # Build prefix: mcp_servername_ or just servername_ if no global prefix
         if self._prefix:

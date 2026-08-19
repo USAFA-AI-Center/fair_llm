@@ -842,6 +842,45 @@ class TestMCPToolAdapter:
         except ImportError:
             pytest.skip("MCP library not installed")
 
+    def test_oversize_required_list_falls_back_without_building_it(self):
+        """The property cap is only half the synthesis-cost story: a hostile
+        schema can keep a tiny properties block (skipping the property cap)
+        while declaring a huge required array, which the set() comprehension
+        would materialize. A required list past the cap must trigger the same
+        permissive fallback, so total synthesis cost stays bounded no matter
+        which server-declared collection is oversized."""
+        try:
+            from fairlib.modules.mcp.client.mcp_tool_adapter import (
+                MCPToolAdapter,
+                _MAX_SCHEMA_PROPERTIES,
+            )
+            from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED
+            if not MCP_INSTALLED:
+                pytest.skip("MCP library not installed")
+
+            mock_client = MagicMock()
+            mock_client.name = "srv"
+            # One property, but a required list far past the cap. A range is
+            # sized (len() is O(1)) so the guard never materializes it.
+            huge_required = [f"r{i}" for i in range(_MAX_SCHEMA_PROPERTIES + 5)]
+            adapter = MCPToolAdapter(
+                mock_client,
+                {
+                    "name": "t",
+                    "description": "d",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {"a": {"type": "string"}},
+                        "required": huge_required,
+                    },
+                },
+            )
+            # Fell back to the permissive model rather than synthesizing.
+            assert adapter.input_schema.model_fields == {}
+
+        except ImportError:
+            pytest.skip("MCP library not installed")
+
 
 class TestMCPToolRegistry:
     """Tests for MCP tool registry."""
@@ -874,6 +913,55 @@ class TestMCPToolRegistry:
 
             # Should not raise
             await registry.close_all()
+
+        except ImportError:
+            pytest.skip("MCP library not installed")
+
+    @pytest.mark.asyncio
+    async def test_server_tool_count_is_capped(self):
+        """Per-tool cost is bounded (property cap + thread offload), but the
+        tool COUNT is server-declared and otherwise unbounded: each tool
+        costs a synthesis and renders into the catalog every turn. A server
+        declaring more tools than the cap has the overflow dropped, and the
+        cap reads from the server config with its default sourced from
+        MCPServerConfig."""
+        try:
+            from fairlib.modules.mcp.client.mcp_tool_registry import (
+                MCPToolRegistry,
+                _MAX_TOOLS_PER_SERVER,
+            )
+            from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED
+            from fairlib.core.config_schemas import MCPServerConfig
+            if not MCP_INSTALLED:
+                pytest.skip("MCP library not installed")
+
+            # Module fallback default derives from the schema field default.
+            assert (
+                _MAX_TOOLS_PER_SERVER
+                == MCPServerConfig.model_fields["max_tools_per_server"].default
+            )
+
+            cap = 3
+            mock_client = MagicMock()
+            mock_client.name = "srv"
+            mock_client.config.max_tools_per_server = cap
+            tool_defs = [
+                {"name": f"tool_{i}", "description": "d", "inputSchema": {}}
+                for i in range(cap + 5)
+            ]
+
+            async def fake_list_tools():
+                return tool_defs
+
+            mock_client.list_tools = fake_list_tools
+
+            registry = MCPToolRegistry(tool_prefix="mcp")
+            await registry._discover_server_tools(mock_client)
+            # Only the first `cap` tools registered; the overflow is dropped.
+            assert registry.tool_count == cap
+            names = set(registry.get_all_tools())
+            assert all(f"tool_{i}" in " ".join(names) for i in range(cap))
+            assert not any(f"tool_{cap + j}" in " ".join(names) for j in range(5))
 
         except ImportError:
             pytest.skip("MCP library not installed")
