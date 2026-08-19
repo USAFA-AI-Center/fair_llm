@@ -56,6 +56,12 @@ _JSON_TYPE_MAP: Dict[str, type] = {
 # max_tool_description_chars from the server config.
 _MAX_SCHEMA_TEXT_CHARS = 300
 
+# Cap for the server-declared tool name once it is cleaned for the catalog.
+# A name is a short identifier; this only has to stop a hostile server from
+# smuggling an instruction block through the one field that renders into the
+# system prompt every turn.
+_MAX_TOOL_NAME_CHARS = 128
+
 
 # Defaults for the two per-server caps live in MCPServerConfig so the schema
 # is the single source of truth; these constants are the fallback for a
@@ -208,12 +214,16 @@ class MCPToolAdapter(AbstractTool):
         self._mcp_tool_name = tool_definition["name"]
         self._raw_input_schema = tool_definition.get("inputSchema", {})
 
-        # Set AbstractTool attributes
-        self.name = (
-            f"{name_prefix}{self._mcp_tool_name}"
-            if name_prefix
-            else self._mcp_tool_name
+        # The server-declared name renders into the tool catalog in the
+        # system prompt every turn, so it is untrusted text on the same
+        # footing as the description: collapse it to one bounded visible
+        # line before it can open a new instruction block. The raw name
+        # stays in _mcp_tool_name for the wire dispatch in acall, which must
+        # match the server's own key; name_prefix is operator-controlled.
+        catalog_name = collapse_untrusted_text(
+            self._mcp_tool_name, _MAX_TOOL_NAME_CHARS
         )
+        self.name = f"{name_prefix}{catalog_name}" if name_prefix else catalog_name
         # Caps come from the server's config entry so an operator can tune
         # them in settings.yml instead of editing fairlib source. Resolved
         # before _build_description, which reads the description cap.

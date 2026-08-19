@@ -236,3 +236,18 @@ def test_real_content_past_whitespace_boundary_is_marked_truncated():
     source = "X" * 5 + " " * (scan_budget - 5) + "REAL CONTENT PAST THE BUDGET"
     result = collapse_untrusted_text(source, 100)
     assert result == "XXXXX..."
+
+
+def test_input_exactly_scan_budget_is_not_marked_truncated():
+    # Regression (round 8 -> round 9): an input whose length is exactly the
+    # scan budget has nothing beyond it to drop, so a prefix that saturates
+    # the budget must not fabricate a truncation ellipsis on complete
+    # content. The len(source) > scan_budget guard is what holds this.
+    max_chars = 10
+    scan_budget = max_chars * 100
+    # Invisible padding fills the budget so the loop emits only the final
+    # visible char; raw stays full-length because zero-width chars are not
+    # str.isspace(), which is exactly the case that used to false-mark.
+    source = chr(0x200B) * (scan_budget - 1) + "X"
+    assert len(source) == scan_budget
+    assert collapse_untrusted_text(source, max_chars) == "X"

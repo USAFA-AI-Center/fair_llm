@@ -37,6 +37,11 @@ _MAX_SOURCE_LABEL_CHARS = 200
 _BANNER_WORD = "source"
 _BANNER_QUOTED = "[source (quoted):"
 
+# U+2800 BRAILLE PATTERN BLANK: an empty glyph that is category So, so it
+# is not stripped as invisible yet can be planted inside the banner word to
+# forge a citation. Named as a constant so the source stays ASCII.
+_BRAILLE_BLANK = chr(0x2800)
+
 
 def _fold_char(ch: str) -> str:
     """NFKC-fold one character to lower case for banner matching.
@@ -73,29 +78,43 @@ def _folds_to(ch: str, target: str) -> bool:
     return _fold_char(ch) == target
 
 
+def _is_banner_noise(ch: str) -> bool:
+    """Whether ch is a zero-width or blank-glyph character tolerated between
+    the letters of the banner word.
+
+    Combining marks (category M) are zero-width by definition. U+2800
+    BRAILLE PATTERN BLANK renders as an empty glyph but is category So, so
+    it survives strip_invisible_text and would otherwise let a forged banner
+    ("[s<U+2800>ource:") dodge the scan the same way a planted combining
+    mark would. Whitespace is handled separately at the token boundaries.
+    """
+    return ch == _BRAILLE_BLANK or unicodedata.category(ch).startswith("M")
+
+
 def _match_banner_open(text: str, start: int) -> int:
     """If a source-banner opener begins at text[start] == '[', return the
     index just past its closing colon; otherwise return -1.
 
-    Tolerates combining marks (Unicode category M) interspersed anywhere in
-    the token, so a zero-width mark planted inside the word cannot dodge the
-    match, and folds compatibility homoglyphs. This is why the match runs as
-    a scan rather than a literal regex: a plain "[source:" regex is defeated
-    by a single combining grapheme joiner between two letters. Confusables
-    that are not compatibility-equivalent (for example Cyrillic look-alikes)
-    are out of scope here; they need a confusables table, not this scan.
+    Tolerates combining marks and blank-glyph noise (see _is_banner_noise)
+    interspersed anywhere in the token, so a zero-width mark or a Braille
+    blank planted inside the word cannot dodge the match, and folds
+    compatibility homoglyphs. This is why the match runs as a scan rather
+    than a literal regex: a plain "[source:" regex is defeated by a single
+    combining grapheme joiner between two letters. Confusables that are not
+    compatibility-equivalent (for example Cyrillic look-alikes) are out of
+    scope here; they need a confusables table, not this scan.
     """
     i = start + 1
     n = len(text)
     while i < n and text[i].isspace():
         i += 1
     for want in _BANNER_WORD:
-        while i < n and unicodedata.category(text[i]).startswith("M"):
+        while i < n and _is_banner_noise(text[i]):
             i += 1
         if i >= n or _fold_char(text[i]) != want:
             return -1
         i += 1
-    while i < n and unicodedata.category(text[i]).startswith("M"):
+    while i < n and _is_banner_noise(text[i]):
         i += 1
     while i < n and text[i].isspace():
         i += 1

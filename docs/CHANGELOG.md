@@ -41,20 +41,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `collapse_untrusted_text` so a crafted filename cannot span lines in the
   observation. Any `[source:` banner inside retrieved content is rewritten to
   `[source (quoted):` so a chunk cannot forge a genuine-looking citation; the
-  match is a scan that tolerates combining marks planted inside the token and
-  folds compatibility homoglyphs (fullwidth letters), while leaving
-  legitimate accented or joined scripts elsewhere in the body intact.
-  Confusables that are not compatibility-equivalent (for example Cyrillic
-  look-alikes) are out of scope for this scan.
+  match is a scan that tolerates combining marks and blank-glyph noise
+  (U+2800 BRAILLE PATTERN BLANK, which renders empty but is not stripped as
+  invisible) planted inside the token and folds compatibility homoglyphs
+  (fullwidth letters), while leaving legitimate accented or joined scripts
+  elsewhere in the body intact. Confusables that are not
+  compatibility-equivalent (for example Cyrillic look-alikes) are out of
+  scope for this scan.
 - MCP tool adapter: schema property descriptions now survive into the
   synthesized Pydantic input model (rendered parameter guidance instead of a
   placeholder), and every piece of server-declared schema text that reaches
   the tool catalog passes through `collapse_untrusted_text` - including
   property NAMES, which become the synthesized field names the catalog
-  renders. The raw property name is preserved as the field alias so the
-  server still receives its exact wire key, while the catalog only ever sees
-  the cleaned one-line name (a name with an embedded newline can no longer
-  forge an instruction line in the prompt). The adapter no longer hand-rolls
+  renders, and the tool NAME itself, which renders into the catalog every
+  turn. The raw property name is preserved as the field alias and the raw
+  tool name is preserved for wire dispatch, so the server still receives its
+  exact keys, while the catalog only ever sees the cleaned one-line forms (a
+  name with an embedded newline can no longer forge an instruction line in
+  the prompt). The adapter no longer hand-rolls
   an "Input Parameters" listing into the description; the prompt builder
   renders parameter guidance from the synthesized schema, the single source.
   Malformed or hostile schema shapes (null property

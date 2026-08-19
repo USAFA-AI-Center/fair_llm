@@ -138,17 +138,21 @@ def collapse_untrusted_text(text: object, max_chars: int) -> str:
     # budget is trailing whitespace this scan would collapse anyway.
     raw = source[:scan_budget].rstrip()
     # Mark truncation when real content is abandoned past the budget. Two
-    # signals, both bounded: the prefix stayed full after its trailing
-    # whitespace was removed (len(raw) == scan_budget - it saturated the
-    # budget, so more follows), or a visible character survives in a bounded
-    # peek just past the budget. Pure trailing whitespace leaves both false,
-    # so padding never forces a mark. The within-budget overflow case is
-    # caught by the loop below. A payload that buries visible content beyond
-    # a further whole budget of padding is degenerate (>99 percent
-    # whitespace, which this function treats as illegitimate) and may
-    # under-mark; the length bound is never traded for that tail.
+    # signals, both bounded: the input ran past the budget AND its prefix
+    # stayed full after trailing whitespace was removed (len(raw) ==
+    # scan_budget saturated the budget, so more follows), or a visible
+    # character survives in a bounded peek just past the budget. The
+    # len(source) > scan_budget guard is load-bearing: without it an input
+    # whose length is exactly the budget and ends in a visible character
+    # saturates raw and would fabricate an ellipsis on complete content.
+    # Pure trailing whitespace leaves both signals false, so padding never
+    # forces a mark. The within-budget overflow case is caught by the loop
+    # below. A payload that buries visible content beyond a further whole
+    # budget of padding is degenerate (>99 percent whitespace, which this
+    # function treats as illegitimate) and may under-mark; the length bound
+    # is never traded for that tail.
     peek = source[scan_budget : scan_budget * 2]
-    truncated = len(raw) == scan_budget or any(
+    truncated = (len(source) > scan_budget and len(raw) == scan_budget) or any(
         not ch.isspace() and not _is_invisible(ch) for ch in peek
     )
     out: list[str] = []
