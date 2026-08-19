@@ -956,6 +956,80 @@ class TestMCPToolRegistry:
             pytest.skip("MCP library not installed")
 
     @pytest.mark.asyncio
+    async def test_refresh_rediscovers_updated_tool_definitions(self):
+        """discover_tools(refresh=True) must pick up a server's updated tool
+        definition, not keep the stale one. The catalog-name-collision guard
+        must not treat a server's own prior tools as collisions on refresh:
+        each server's tools are dropped by prefix before re-registration, so
+        a re-declared tool is rebuilt from the current response."""
+        try:
+            from fairlib.modules.mcp.client.mcp_tool_registry import MCPToolRegistry
+            from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED
+            if not MCP_INSTALLED:
+                pytest.skip("MCP library not installed")
+
+            mock_client = MagicMock()
+            mock_client.name = "srv"
+            state = {"description": "first schema"}
+
+            async def fake_list_tools():
+                return [
+                    {
+                        "name": "search",
+                        "description": state["description"],
+                        "inputSchema": {},
+                    }
+                ]
+
+            mock_client.list_tools = fake_list_tools
+
+            registry = MCPToolRegistry(tool_prefix="mcp")
+            registry._clients["srv"] = mock_client
+            await registry.discover_tools()
+            (first,) = registry.get_all_tools().values()
+            assert first.description.splitlines()[0] == "first schema"
+
+            # The server now advertises an updated definition.
+            state["description"] = "second schema"
+            await registry.discover_tools(refresh=True)
+            assert registry.tool_count == 1
+            (refreshed,) = registry.get_all_tools().values()
+            assert refreshed.description.splitlines()[0] == "second schema"
+
+        except ImportError:
+            pytest.skip("MCP library not installed")
+
+    @pytest.mark.asyncio
+    async def test_discover_preserves_manually_registered_tools(self):
+        """A tool added via register_tool (a non-MCP-prefixed name) must
+        survive an MCP discovery pass: the per-server prefix drop only clears
+        the discovering server's own tools."""
+        try:
+            from fairlib.modules.mcp.client.mcp_tool_registry import MCPToolRegistry
+            from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED
+            from fairlib import SafeCalculatorTool
+            if not MCP_INSTALLED:
+                pytest.skip("MCP library not installed")
+
+            mock_client = MagicMock()
+            mock_client.name = "srv"
+
+            async def fake_list_tools():
+                return [{"name": "search", "description": "d", "inputSchema": {}}]
+
+            mock_client.list_tools = fake_list_tools
+
+            registry = MCPToolRegistry(tool_prefix="mcp")
+            registry._clients["srv"] = mock_client
+            registry.register_tool(SafeCalculatorTool())
+            await registry.discover_tools()
+            assert "safe_calculator" in registry.get_all_tools()
+            assert "mcp_srv_search" in registry.get_all_tools()
+
+        except ImportError:
+            pytest.skip("MCP library not installed")
+
+    @pytest.mark.asyncio
     async def test_server_tool_count_is_capped(self):
         """Per-tool cost is bounded (property cap + thread offload), but the
         tool COUNT is server-declared and otherwise unbounded: each tool

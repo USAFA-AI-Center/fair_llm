@@ -11,8 +11,9 @@ from typing import Dict, List
 from fairlib.core.config_schemas import MCPServerConfig
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry
+from ._caps import resolve_cap
 from .mcp_client import MCPClient
-from .mcp_tool_adapter import MCPToolAdapter, _resolve_cap
+from .mcp_tool_adapter import MCPToolAdapter
 
 logger = logging.getLogger(__name__)
 
@@ -21,7 +22,7 @@ logger = logging.getLogger(__name__)
 # the schema is the single source of truth; this is the fallback for a config
 # object (or test double) that does not carry the field. The positive-int
 # resolution against a config field is shared with the adapter's per-tool
-# caps (_resolve_cap), so the fallback rule stays in one place.
+# caps (resolve_cap in _caps), so the fallback rule stays in one place.
 _MAX_TOOLS_PER_SERVER = MCPServerConfig.model_fields["max_tools_per_server"].default
 
 
@@ -86,7 +87,7 @@ class MCPToolRegistry(AbstractToolRegistry):
         # hostile server returning a huge list buys unbounded discovery work and
         # prompt-token cost. Drop the overflow with a warning rather than let it
         # in.
-        tool_cap = _resolve_cap(
+        tool_cap = resolve_cap(
             client.config, "max_tools_per_server", _MAX_TOOLS_PER_SERVER
         )
         if len(tools) > tool_cap:
@@ -105,6 +106,19 @@ class MCPToolRegistry(AbstractToolRegistry):
             server_prefix = f"{self._prefix}_{client.name}_"
         else:
             server_prefix = f"{client.name}_"
+
+        # Drop this server's previously-registered tools before re-registering
+        # so a re-discovery (add_server then discover_tools, or
+        # discover_tools(refresh=True)) rebuilds the server's tools from its
+        # current response instead of keeping stale entries. Without this the
+        # collision guard below would treat the server's own prior tools as
+        # collisions and keep the stale versions. Scoped by prefix so other
+        # servers' tools and any manually registered tools are untouched.
+        self._tools = {
+            name: tool
+            for name, tool in self._tools.items()
+            if not name.startswith(server_prefix)
+        }
 
         for tool_def in tools:
             # Adapter construction cleans server-declared schema text, which

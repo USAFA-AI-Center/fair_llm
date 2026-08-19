@@ -29,6 +29,8 @@ from fairlib.core.interfaces.tools import (
 )
 from fairlib.core.text_hygiene import collapse_untrusted_text, strip_invisible_text
 
+from ._caps import resolve_cap
+
 if TYPE_CHECKING:
     from .mcp_client import MCPClient
 
@@ -84,16 +86,6 @@ def _clean_schema_text(text: object) -> Optional[str]:
     if text is None:
         return None
     return collapse_untrusted_text(text, _MAX_SCHEMA_TEXT_CHARS)
-
-
-def _resolve_cap(config: object, field: str, default: int) -> int:
-    """Read a positive integer cap from a server config, else the default.
-
-    The guard keeps a config object without the field (or a test double)
-    on the module default rather than crashing or taking a bad value.
-    """
-    value = getattr(config, field, None)
-    return value if isinstance(value, int) and value > 0 else default
 
 
 def _safe_field_name(raw_name: str, index: int, taken: set[str]) -> str:
@@ -256,13 +248,13 @@ class MCPToolAdapter(AbstractTool):
         # Caps come from the server's config entry so an operator can tune
         # them in settings.yml instead of editing fairlib source. Resolved
         # before _build_description, which reads the description cap.
-        self._max_result_chars = _resolve_cap(
+        self._max_result_chars = resolve_cap(
             mcp_client.config, "max_tool_result_chars", _MAX_TOOL_RESULT_CHARS
         )
-        self._max_description_chars = _resolve_cap(
+        self._max_description_chars = resolve_cap(
             mcp_client.config, "max_tool_description_chars", _MAX_TOOL_DESCRIPTION_CHARS
         )
-        self._max_schema_properties = _resolve_cap(
+        self._max_schema_properties = resolve_cap(
             mcp_client.config, "max_tool_schema_properties", _MAX_SCHEMA_PROPERTIES
         )
         self.description = self._build_description(tool_definition)
