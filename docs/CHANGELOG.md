@@ -36,18 +36,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the reserved (unassigned) code points those blocks carve out - so the
   Unicode "invisible ink" byte-encoding channel cannot smuggle hidden
   payloads past the strip; ordinary combining accents are preserved.
-- `KnowledgeBaseQueryTool` prefixes retrieved chunks with a `[source: ...]`
-  label when chunk metadata carries a source, cleaned via
-  `collapse_untrusted_text` so a crafted filename cannot span lines in the
-  observation. Any `[source:` banner inside retrieved content is rewritten to
-  `[source (quoted):` so a chunk cannot forge a genuine-looking citation; the
-  match is a scan that tolerates combining marks and blank-glyph noise
-  (U+2800 BRAILLE PATTERN BLANK, which renders empty but is not stripped as
-  invisible) planted inside the token and folds compatibility homoglyphs
-  (fullwidth letters), while leaving legitimate accented or joined scripts
-  elsewhere in the body intact. Confusables that are not
-  compatibility-equivalent (for example Cyrillic look-alikes) are out of
-  scope for this scan.
+- `KnowledgeBaseQueryTool` renders retrieved passages inside a per-result
+  nonce fence rather than trying to detect forged provenance banners in the
+  content. Each result draws a random nonce (never shown to the documents),
+  wraps every passage body verbatim between `<<BEGIN UNTRUSTED DOCUMENT
+  {nonce}>>` and `<<END UNTRUSTED DOCUMENT {nonce}>>` markers, tags the
+  tool-authored source label as `[source {nonce}: ...]`, and prefaces the
+  observation with a line telling the model to treat fenced text as untrusted
+  data and to trust a citation only when it carries the nonce and sits
+  outside the markers. A poisoned chunk cannot reproduce the nonce, so no
+  spelling of a forged `[source: ...]` citation - whitespace-, punctuation-,
+  blank-glyph-, or cross-script-obfuscated - can impersonate provenance; it
+  is just untrusted text inside the fence. This replaces the earlier
+  banner-forgery scan, which was an unbounded arms race against obfuscated
+  spellings of the word "source" (see ADR-0010; it subsumes the ADR-0009
+  cross-script confusable case for this tool). Passage bodies are still run
+  through `strip_invisible_text`, and source labels through
+  `collapse_untrusted_text`, so invisible-character smuggling and unbounded
+  filenames remain closed. The observation is now non-deterministic by design
+  (a fresh nonce per call); no code parses the format, which is LLM-facing.
 - MCP tool adapter: schema property descriptions now survive into the
   synthesized Pydantic input model (rendered parameter guidance instead of a
   placeholder), and every piece of server-declared schema text that reaches
