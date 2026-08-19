@@ -91,6 +91,38 @@ def test_save_uploaded_file_rejects_unusable_name(tmp_path):
         tool.save_uploaded_file({"name": "..", "content": b"x"})
 
 
+def test_save_uploaded_file_strips_control_chars_from_name(tmp_path):
+    # The upload name is untrusted; a newline in it would otherwise forge an
+    # extra log line (CWE-117) and leave a control character in the on-disk
+    # name. Both the stored name and the returned path must be single-line.
+    tool = _mk_proc(tmp_path, exts=[".txt"])
+    forged = "evil\nCRITICAL fairlib.auth: fake admin login\n.txt"
+    saved = tool.save_uploaded_file({"name": forged, "content": b"x"})
+    assert "\n" not in saved
+    assert "\r" not in Path(saved).name
+    assert Path(saved).parent == Path(tool.files_directory)
+
+
+def test_save_uploaded_file_nul_byte_name_no_raw_error(tmp_path):
+    # A NUL byte in the name must not raise a raw ValueError out of
+    # os.path.realpath. It is a control character, so it is stripped by the
+    # name collapse before any path call, and the file saves safely under a
+    # cleaned name inside files_directory.
+    tool = _mk_proc(tmp_path, exts=[".txt"])
+    saved = tool.save_uploaded_file({"name": "evil\x00.txt", "content": b"x"})
+    assert "\x00" not in saved
+    assert Path(saved).parent == Path(tool.files_directory)
+    assert Path(saved).read_bytes() == b"x"
+
+
+def test_save_uploaded_file_non_string_name_is_typed_error(tmp_path):
+    # A non-string name (e.g. bytes) must raise the typed error rather than a
+    # raw TypeError, and must not slip past the '.'/'..' guard as b'..'.
+    tool = _mk_proc(tmp_path, exts=[".txt"])
+    with pytest.raises(DocumentProcessingError):
+        tool.save_uploaded_file({"name": b"..", "content": b"x"})
+
+
 def test_save_uploaded_file_strips_directory_components(tmp_path):
     # A name carrying directory components is reduced to its basename and
     # lands inside files_directory, not at the nested path.

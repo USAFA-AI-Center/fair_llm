@@ -107,12 +107,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - `DocumentProcessor.save_uploaded_file` now treats the caller-supplied file
-  name as untrusted: it reduces the name to a bare basename and verifies the
-  resolved path stays under `files_directory`, raising
-  `DocumentProcessingError` otherwise. Previously an absolute or `..`-bearing
+  name as untrusted: it rejects a non-string name, collapses the name to one
+  bounded visible line (control, format, and invisible characters removed) so
+  it cannot forge a log record or leave control bytes in the on-disk name,
+  reduces it to a bare basename, and verifies the resolved path stays under
+  `files_directory`, raising `DocumentProcessingError` otherwise. Any
+  `ValueError`/`OSError` raised while normalizing a hostile name (an embedded
+  NUL, mixed separators) is converted to `DocumentProcessingError` so no
+  untyped error crosses the boundary. Previously an absolute or `..`-bearing
   name flowed straight into `os.path.join`, which discards the base directory
   for an absolute path and never strips `..`, allowing an arbitrary-file
-  write outside the upload directory (path traversal).
+  write outside the upload directory (path traversal), and a name carrying a
+  newline forged log lines (CWE-117).
 - `DocumentProcessor`: a file whose extractor needs a missing optional extra
   now surfaces the actionable `ImportError` instead of silently yielding zero
   segments; the folder loaders skip such files, keep the rest of the corpus,

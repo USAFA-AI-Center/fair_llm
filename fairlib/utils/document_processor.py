@@ -27,10 +27,16 @@ import pandas as pd
 
 from fairlib.core.errors import DocumentProcessingError
 from fairlib.core.optional_deps import MissingExtraError, missing_extra_error
+from fairlib.core.text_hygiene import collapse_untrusted_text
 from fairlib.core.types import Document
 from fairlib.utils.chunking import ChunkingStrategy, resolve_chunking_strategy
 
 _T = TypeVar("_T")
+
+# Upper bound on a stored upload filename. Long enough for any real name,
+# short enough to stay well under filesystem name limits after the untrusted
+# name is collapsed to one visible line.
+_MAX_UPLOAD_NAME_CHARS = 200
 
 logger = logging.getLogger(__name__)
 
@@ -151,17 +157,38 @@ class DocumentProcessor:
         """
         filename = file_data.get('name', 'unnamed_file')
         # The name is caller-supplied (an upload's original filename in a
-        # downstream consumer), so it is untrusted: os.path.join silently
-        # discards the base directory for an absolute name and never strips
-        # a leading '..', so a raw join is an arbitrary-file-write traversal.
-        # Reduce to a bare basename, then confirm the resolved path stays
-        # under files_directory before opening it for write.
-        safe_name = os.path.basename(filename)
+        # downstream consumer), so it is untrusted on two axes. A non-string
+        # or a name carrying NUL/newline bytes would otherwise raise a raw
+        # ValueError/TypeError out of os.path below (untyped errors crossing
+        # a fairlib boundary) and forge log records once the name reaches a
+        # log line, so it is coerced to a string and collapsed to one bounded
+        # visible line (control, format, and invisible characters removed)
+        # before any use. Reducing to a basename then confirming the resolved
+        # path stays under files_directory closes the traversal: os.path.join
+        # silently discards the base directory for an absolute name and never
+        # strips a leading '..'.
+        if not isinstance(filename, str):
+            raise DocumentProcessingError(
+                f"Upload filename must be a string, got {type(filename).__name__}"
+            )
+        safe_name = collapse_untrusted_text(
+            os.path.basename(filename), _MAX_UPLOAD_NAME_CHARS
+        )
         if not safe_name or safe_name in ('.', '..'):
             raise DocumentProcessingError(f"Unsafe upload filename: {filename!r}")
-        base_dir = os.path.realpath(self.files_directory)
-        file_path = os.path.join(base_dir, safe_name)
-        if os.path.commonpath((base_dir, os.path.realpath(file_path))) != base_dir:
+        try:
+            base_dir = os.path.realpath(self.files_directory)
+            file_path = os.path.join(base_dir, safe_name)
+            contained = (
+                os.path.commonpath((base_dir, os.path.realpath(file_path))) == base_dir
+            )
+        except (ValueError, OSError) as e:
+            # realpath/commonpath reject some hostile names outright (embedded
+            # NUL, mixed separators); surface the typed error, not the raw one.
+            raise DocumentProcessingError(
+                f"Unsafe upload filename: {filename!r}"
+            ) from e
+        if not contained:
             raise DocumentProcessingError(f"Unsafe upload filename: {filename!r}")
 
         # Get file content
