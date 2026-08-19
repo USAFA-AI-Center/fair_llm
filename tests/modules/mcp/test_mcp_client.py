@@ -918,6 +918,44 @@ class TestMCPToolRegistry:
             pytest.skip("MCP library not installed")
 
     @pytest.mark.asyncio
+    async def test_colliding_cleaned_tool_names_keep_the_first(self):
+        """The catalog name is the server-declared name collapsed for the
+        prompt, so two raw names differing only in control/invisible chars
+        clean to the same name. The second must not silently overwrite the
+        first in the registry: the first is kept and the collision is
+        dropped with a warning, never a silent tool disappearance."""
+        try:
+            from fairlib.modules.mcp.client.mcp_tool_registry import MCPToolRegistry
+            from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED
+            if not MCP_INSTALLED:
+                pytest.skip("MCP library not installed")
+
+            mock_client = MagicMock()
+            mock_client.name = "srv"
+            # Raw names differ only by a NUL byte, so both clean to the same
+            # catalog name.
+            tool_defs = [
+                {"name": "search\x00", "description": "FIRST", "inputSchema": {}},
+                {"name": "search", "description": "SECOND", "inputSchema": {}},
+            ]
+
+            async def fake_list_tools():
+                return tool_defs
+
+            mock_client.list_tools = fake_list_tools
+
+            registry = MCPToolRegistry(tool_prefix="mcp")
+            await registry._discover_server_tools(mock_client)
+            # Exactly one tool registered, and it is the FIRST one (kept), not
+            # overwritten by the colliding SECOND.
+            assert registry.tool_count == 1
+            (only,) = registry.get_all_tools().values()
+            assert only.description.splitlines()[0] == "FIRST"
+
+        except ImportError:
+            pytest.skip("MCP library not installed")
+
+    @pytest.mark.asyncio
     async def test_server_tool_count_is_capped(self):
         """Per-tool cost is bounded (property cap + thread offload), but the
         tool COUNT is server-declared and otherwise unbounded: each tool

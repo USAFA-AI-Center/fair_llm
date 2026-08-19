@@ -12,25 +12,17 @@ from fairlib.core.config_schemas import MCPServerConfig
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry
 from .mcp_client import MCPClient
-from .mcp_tool_adapter import MCPToolAdapter
+from .mcp_tool_adapter import MCPToolAdapter, _resolve_cap
 
 logger = logging.getLogger(__name__)
 
 
 # Default cap on tools registered from one server lives in MCPServerConfig so
 # the schema is the single source of truth; this is the fallback for a config
-# object (or test double) that does not carry the field.
+# object (or test double) that does not carry the field. The positive-int
+# resolution against a config field is shared with the adapter's per-tool
+# caps (_resolve_cap), so the fallback rule stays in one place.
 _MAX_TOOLS_PER_SERVER = MCPServerConfig.model_fields["max_tools_per_server"].default
-
-
-def _resolve_tool_cap(config: object) -> int:
-    """Read a positive tool-count cap from a server config, else the default.
-
-    Keeps a config object without the field (or a test double) on the module
-    default rather than crashing or taking a bad value.
-    """
-    value = getattr(config, "max_tools_per_server", None)
-    return value if isinstance(value, int) and value > 0 else _MAX_TOOLS_PER_SERVER
 
 
 class MCPToolRegistry(AbstractToolRegistry):
@@ -94,7 +86,9 @@ class MCPToolRegistry(AbstractToolRegistry):
         # hostile server returning a huge list buys unbounded discovery work and
         # prompt-token cost. Drop the overflow with a warning rather than let it
         # in.
-        tool_cap = _resolve_tool_cap(client.config)
+        tool_cap = _resolve_cap(
+            client.config, "max_tools_per_server", _MAX_TOOLS_PER_SERVER
+        )
         if len(tools) > tool_cap:
             logger.warning(
                 "MCP server %s declared %d tools (cap %d); registering the "
@@ -119,6 +113,22 @@ class MCPToolRegistry(AbstractToolRegistry):
             adapter = await asyncio.to_thread(
                 MCPToolAdapter, client, tool_def, name_prefix=server_prefix
             )
+            # The catalog name is the server-declared name collapsed for the
+            # prompt, so two raw names differing only in control/invisible
+            # characters (or truncated identically) can clean to the same
+            # name. Keep the first and drop the collision with a warning
+            # rather than let the second silently overwrite it - a silent
+            # overwrite would make a tool vanish from the registry, the same
+            # failure the local ToolRegistry refuses by raising on duplicates.
+            if adapter.name in self._tools:
+                logger.warning(
+                    "MCP server %s declared a tool whose catalog name %r "
+                    "collides with an already-registered tool; keeping the "
+                    "first and dropping this one.",
+                    client.name,
+                    adapter.name,
+                )
+                continue
             self._tools[adapter.name] = adapter
             logger.info(f"Registered MCP tool: {adapter.name}")
 

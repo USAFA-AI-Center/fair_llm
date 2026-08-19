@@ -175,7 +175,7 @@ def _model_from_json_schema(
     config = ConfigDict(extra="allow", populate_by_name=True)
     try:
         fields: Dict[str, Any] = {}
-        taken: set = set()
+        taken: set[str] = set()
         for index, (prop_name, prop_def) in enumerate(properties.items()):
             if not isinstance(prop_def, dict):
                 prop_def = {}

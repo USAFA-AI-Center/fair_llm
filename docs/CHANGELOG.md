@@ -71,7 +71,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   tool name is preserved for wire dispatch, so the server still receives its
   exact keys, while the catalog only ever sees the cleaned one-line forms (a
   name with an embedded newline can no longer forge an instruction line in
-  the prompt). The adapter no longer hand-rolls
+  the prompt). When two server-declared tool names collapse to the same
+  catalog name (they differ only in control/invisible characters, or truncate
+  identically), the registry keeps the first and drops the collision with a
+  warning rather than letting the second silently overwrite it. The adapter no longer hand-rolls
   an "Input Parameters" listing into the description; the prompt builder
   renders parameter guidance from the synthesized schema, the single source.
   Malformed or hostile schema shapes (null property
