@@ -27,6 +27,8 @@ from fairlib.core.message import Message
 __all__ = [
     "ActionVerificationEvent",
     "AgentStepEvent",
+    "CitationVerificationEvent",
+    "GroundingAppliedEvent",
     "BreakerStateChangeEvent",
     "DegradedResponseEvent",
     "FairlibEvent",
@@ -816,6 +818,43 @@ class LoopGuardTrippedEvent(FairlibEvent):
     count: int
     threshold: int
     step: int
+
+
+@dataclass(frozen=True)
+class GroundingAppliedEvent(FairlibEvent):
+    """Fired when retrieved hits are numbered and injected as cite-only context.
+
+    Attributes:
+        source_count: How many sources were numbered.
+        markers: The markers assigned, in order (for example S1, S2).
+    """
+
+    source_count: int
+    markers: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class CitationVerificationEvent(FairlibEvent):
+    """Fired after generated text is checked against a grounded context.
+
+    Attributes:
+        citation_count: How many citation spans were extracted.
+        verified_count: Citations with status verified.
+        not_found_count: Citations with status not_found.
+        could_not_check_count: Citations with status could_not_check.
+        source_unreachable_count: Citations whose injected source link
+            was looked up and does not exist.
+        fabrication_rate: not_found / (verified + not_found), or None
+            when nothing was checkable. Excludes could_not_check and
+            source_unreachable.
+    """
+
+    citation_count: int
+    verified_count: int
+    not_found_count: int
+    could_not_check_count: int
+    source_unreachable_count: int
+    fabrication_rate: Optional[float]
 
 
 @dataclass(frozen=True)

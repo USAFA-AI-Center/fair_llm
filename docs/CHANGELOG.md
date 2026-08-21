@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Two-sided RAG grounding (issue #64): `GroundedContextBuilder` numbers
+  retrieved hits as `[S1]..[Sn]` and injects a cite-only instruction;
+  `CitationVerifier` checks generated citations against that allowed set
+  (and an optional `AbstractSourceLookup`) and reports a fabrication rate
+  that excludes `could_not_check` and `source_unreachable`.
+  `KnowledgeBaseQueryTool` observations use the numbered format, accumulate
+  a session-scoped `grounded_context` across retrieves, and expose
+  `reset_grounding()`. External lookup is opt-in via `AbstractSourceLookup`
+  (no concrete HTTP lookup ships in this release). Demo:
+  `demos/demo_two_sided_grounding.py` (live local model by default).
+
 - `fairlib.testing.chaos` - seeded fault-injection helpers (`FaultInjector`,
   `ChaosScenario`, `ChaosEventBus`) for reproducible resilience tests.
   Scenarios walk a deterministic schedule that dispatches provider failures and
@@ -58,31 +69,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the reserved (unassigned) code points those blocks carve out - so the
   Unicode "invisible ink" byte-encoding channel cannot smuggle hidden
   payloads past the strip; ordinary combining accents are preserved.
-- `KnowledgeBaseQueryTool` renders retrieved passages inside a per-result
-  nonce fence rather than trying to detect forged provenance banners in the
-  content. Each result draws a random nonce (never shown to the documents),
-  wraps every passage body verbatim between `<<BEGIN UNTRUSTED DOCUMENT
-  {nonce}>>` and `<<END UNTRUSTED DOCUMENT {nonce}>>` markers, tags the
-  tool-authored source label as `[source {nonce}: ...]`, and prefaces the
-  observation with a line telling the model to treat fenced text as untrusted
-  data and to trust a citation only when it carries the nonce and sits
-  outside the markers. A poisoned chunk cannot reproduce the nonce, so no
-  spelling of a forged `[source: ...]` citation - whitespace-, punctuation-,
-  blank-glyph-, or cross-script-obfuscated - can impersonate provenance; it
-  is just untrusted text inside the fence. This replaces the earlier
-  banner-forgery scan, which was an unbounded arms race against obfuscated
-  spellings of the word "source" (the fence design subsumes that scan,
-  including its cross-script confusable case, for this tool). Passage
-  bodies are still run through `strip_invisible_text`, and source labels through
-  `collapse_untrusted_text`, so invisible-character smuggling and unbounded
-  filenames remain closed. Source labels - the one untrusted string rendered
-  outside the fence - additionally have the observation's structural
-  characters (`[`, `]`, `<`, `>`, and their NFKC compatibility spellings such
-  as fullwidth brackets) removed, so a hostile filename cannot spell a fence
-  marker or a citation of its own in the trusted zone; a legitimate filename
-  containing brackets loses them in the label. The observation is now
-  non-deterministic by design (a fresh nonce per call); no code parses the
-  format, which is LLM-facing.
+- `KnowledgeBaseQueryTool` invisible-strips each retrieved passage body
+  before it is numbered and framed by the grounder, so a poisoned document
+  cannot smuggle a hidden zero-width or bidi-override payload into the
+  grounded observation the model reads. The strip runs on the body sliced to
+  the length cap, so its scan cost is bounded by the cap rather than by the
+  size of an unbounded (whole-file) chunk; ordinary combining accents are
+  preserved.
 - MCP tool adapter: schema property descriptions now survive into the
   synthesized Pydantic input model (rendered parameter guidance instead of a
   placeholder), and every piece of server-declared schema text that reaches
@@ -163,10 +156,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   call sites so the security-relevant default cannot be silently flipped.
   `KnowledgeBaseQueryTool` caps each retrieved passage body (a `Document`'s
   `page_content` has no length ceiling upstream, so a single whole-file
-  chunk could otherwise flood the prompt), tunable via its `max_result_chars`
-  argument (default 50,000); bounding per body rather than the assembled
-  result keeps every provenance fence closed, and the body is sliced before
-  the invisible-character strip so the scan cost is bounded by the cap.
+  chunk could otherwise flood the prompt) before it is numbered and framed by
+  the grounder, tunable via its `max_result_chars` argument (default 50,000);
+  bounding per body keeps the total bounded by `top_k` times the cap, and the
+  body is sliced before the invisible-character strip so the scan cost is
+  bounded by the cap.
 - `autograder_utils.format_report` and `aggregate_and_format_report` now
   sanitize the untrusted grade file name and the grading model's output in
   the report string they return, not only in their log lines. This covers
