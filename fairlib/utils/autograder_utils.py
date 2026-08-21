@@ -123,7 +123,7 @@ def setup_knowledge_base(materials_path: str) -> Optional[LongTermMemory]:
 
         # 5) Wrap in LongTermMemory
         long_term_memory = LongTermMemory(vector_store)
-        logger.info("✅ Knowledge base created successfully with %d chunks.", len(docs))
+        logger.info("Knowledge base created successfully with %d chunks.", len(docs))
         return long_term_memory
 
     except Exception as e:
@@ -253,7 +253,7 @@ def format_report(grade_json_str: str, filename: str) -> str:
             "Could not validate the final JSON evaluation against schema for "
             "%s. Error: %s. Raw output: %s",
             safe_name,
-            e,
+            log_safe(str(e), max_chars=500),
             log_safe(grade_json_str, max_chars=500),
         )
         return (
@@ -273,7 +273,7 @@ def format_report(grade_json_str: str, filename: str) -> str:
             "Could not parse the final JSON evaluation for %s. Error: %s. "
             "Raw output: %s",
             safe_name,
-            e,
+            log_safe(str(e), max_chars=500),
             log_safe(grade_json_str, max_chars=500),
         )
         return (
@@ -580,7 +580,11 @@ def aggregate_and_format_report(json_list: List[str], filename: str, method: str
         # bounded line before it reaches the log or the returned report so a
         # newline cannot forge a log record or break the report frame.
         safe_name = collapse_untrusted_text(filename, _MAX_REPORT_NAME_CHARS)
-        logger.error("Failed to aggregate grades for %s: %s", safe_name, e)
+        logger.error(
+            "Failed to aggregate grades for %s: %s",
+            safe_name,
+            log_safe(str(e), max_chars=500),
+        )
         return f"GRADE REPORT FOR: {safe_name}\n\n[ERROR]\nFailed to aggregate grades: {e}"
 
 

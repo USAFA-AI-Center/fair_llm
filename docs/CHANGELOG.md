@@ -364,7 +364,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Breaking
 
-- Batch-only planner contract + unified dispatch (#113, the task 9.5 D0 reversal; ADR-0007).
+- Batch-only planner contract + unified dispatch (#113, the task 9.5 D0 reversal).
   One breaking cleanup in the pre-1.0 window; migrate once:
   - **Planner authors:** `plan`/`aplan` now return `Union[FinalAnswer, ToolCallBatch]` - the
     `Tuple[Thought, Action]` arm is gone and a single-action turn is a batch of one
@@ -529,7 +529,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   defaulted) with typed errors, warns on a stateful (`stateless=False`) worker, and
   custom schemas fold extra fields into the task text via the `_compose_task` hook.
   Workers-as-tools is the only multi-agent path (`HierarchicalAgentRunner` is
-  removed in this same release; see Breaking). Design record: ADR-0006. New exports: `WorkerAgentTool`,
+  removed in this same release; see Breaking). New exports: `WorkerAgentTool`,
   `WorkerSubtaskInput`, `build_worker_manager`; demo: `demos/demo_worker_fanout.py`
   (real local model end to end).
 
