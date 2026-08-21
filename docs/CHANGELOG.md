@@ -178,6 +178,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   whose text fields carry a payload cannot smuggle a hidden or forged line
   into a report a downstream agent or UI re-reads. The raw-output display is
   also sliced before stripping so the scan cost is bounded by the cap.
+  `format_report` also holds its "always return a report, never raise over
+  the fairlib boundary" contract on any malformed model output: the
+  parse-failure branch catches the whole `ValueError` family (a grading
+  model can emit a JSON integer literal past CPython's digit limit, which
+  `json.loads` raises as a bare `ValueError`, not the `JSONDecodeError`
+  subclass), and a final guarded branch degrades any other unanticipated
+  failure to a marked error report while logging the unexpected type.
 - `ToolInvocationError.render_observation` now collapses the rendered
   failure line to one bounded visible line (whitespace and newlines
   collapsed, invisible characters stripped, length capped) via

@@ -789,3 +789,37 @@ class TestFormatReportTextHygiene:
         # The criterion renders as a single collapsed label line.
         crit_line = next(ln for ln in report.splitlines() if ln.startswith("- "))
         assert "Thesisstatement" in crit_line
+
+    def test_oversized_integer_literal_degrades_to_report(self):
+        # json.loads raises a bare ValueError (not JSONDecodeError) when a
+        # JSON integer literal exceeds CPython's digit limit, which a grading
+        # model can emit under steering. It must degrade to a parse-error
+        # report, not crash out of the function.
+        raw = (
+            '{"graded_criteria": [{"criterion": "T", "score": '
+            + "9" * 5000
+            + ', "max_score": 10, "justification": "x"}], '
+            '"overall_feedback": "fine", "final_score": 5}'
+        )
+        report = format_report(raw, "submission.txt")
+        assert report.startswith("GRADE REPORT FOR: submission.txt")
+        assert "[ERROR]" in report
+
+    def test_unexpected_exception_degrades_to_report(self, monkeypatch):
+        # The function's contract is to always return a report over untrusted
+        # model output, never to raise. An unanticipated failure shape must
+        # degrade to a marked error report, not crash the caller.
+        import fairlib.utils.autograder_utils as mod
+
+        def boom(_raw):
+            raise KeyError("unexpected")
+
+        monkeypatch.setattr(mod.FinalGrade, "model_validate", staticmethod(boom))
+        good = (
+            '{"graded_criteria":[{"criterion":"clarity","score":9,'
+            '"max_score":10,"justification":"clear"}],'
+            '"overall_feedback":"good","final_score":9}'
+        )
+        report = format_report(good, "submission.txt")
+        assert report.startswith("GRADE REPORT FOR: submission.txt")
+        assert "[ERROR]" in report

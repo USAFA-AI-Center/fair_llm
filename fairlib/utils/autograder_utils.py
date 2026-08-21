@@ -261,7 +261,14 @@ def format_report(grade_json_str: str, filename: str) -> str:
             f"Could not validate the final AI evaluation against the expected format. Details: {e}\n\n"
             f"Raw Output:\n{safe_raw}"
         )
-    except (json.JSONDecodeError, TypeError) as e:
+    except (ValueError, TypeError) as e:
+        # ValueError, not just json.JSONDecodeError: json.loads raises a bare
+        # ValueError (not the JSONDecodeError subclass) when a JSON integer
+        # literal exceeds CPython's int-string digit limit, which a grading
+        # model can emit under prompt steering. Both are parse failures of
+        # the same json.loads call, so they degrade to the same report.
+        # ValidationError is caught above this, so widening here does not
+        # steal it.
         logger.error(
             "Could not parse the final JSON evaluation for %s. Error: %s. "
             "Raw output: %s",
@@ -283,6 +290,25 @@ def format_report(grade_json_str: str, filename: str) -> str:
         return (
             f"GRADE REPORT FOR: {safe_name}\n\n[ERROR]\n"
             f"The AI evaluation was nested too deeply to parse safely."
+        )
+    except Exception as e:
+        # This function renders untrusted grading-model output and its
+        # contract is to always return a report, never to raise across the
+        # fairlib boundary. The branches above name the failure shapes the
+        # model has produced; this net catches any other one it invents so a
+        # new shape degrades to a marked error report instead of crashing a
+        # caller. The unexpected type is logged (log_safe) so a genuine code
+        # defect stays visible rather than being silently swallowed.
+        logger.error(
+            "Unexpected error rendering the grade report for %s: %s: %s",
+            safe_name,
+            type(e).__name__,
+            log_safe(str(e), max_chars=500),
+        )
+        return (
+            f"GRADE REPORT FOR: {safe_name}\n\n[ERROR]\n"
+            f"Could not render the AI evaluation.\n\n"
+            f"Raw Output:\n{safe_raw}"
         )
 
 
