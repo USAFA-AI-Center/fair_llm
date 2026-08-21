@@ -91,6 +91,7 @@ from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.tools import SideEffect
 from fairlib.core.message import Action, FinalAnswer, Message, Thought, ToolCallBatch
 from fairlib.core.streaming import consume_model_stream
+from fairlib.core.text_hygiene import log_safe
 from fairlib.core.capabilities import AgentCapability
 
 logger = logging.getLogger(__name__)
@@ -808,11 +809,14 @@ class SimpleAgent(BaseAgent):
             # single-action turn is a batch of one; there is no separate
             # single-call dispatch path.
             thought, actions = normalized_step
-            logger.info(f"Thought: {thought.text}")
+            # Thought text and the model-declared tool names are model
+            # output, and a tool name is not yet validated here; both are
+            # log_safe'd so neither can forge a spoofed log record.
+            logger.info("Thought: %s", log_safe(thought.text))
             logger.info(
                 "Action: %d tool call(s) [%s]",
                 len(actions),
-                ", ".join(a.tool_name for a in actions),
+                ", ".join(log_safe(a.tool_name) for a in actions),
             )
 
             # Repeat-signature guard: detect when the planner asks for the
@@ -1014,10 +1018,17 @@ class SimpleAgent(BaseAgent):
                         outcome=outcome,
                     )
                 verification_failed_flags.append(verification_failed)
+                # The observation is tool- or document-derived text. On the
+                # success path it carries the tool result verbatim (newlines
+                # preserved for the model by strip_invisible_text), so it must
+                # be log_safe'd before the log sink or a hostile server or
+                # poisoned document could forge a spoofed log record. The
+                # failure path is already collapsed by render_observation, but
+                # routing both through log_safe keeps the invariant local.
                 if outcome.succeeded and not verification_failed:
-                    logger.info(f"Observation: {observation}")
+                    logger.info("Observation: %s", log_safe(observation))
                 else:
-                    logger.error(observation)
+                    logger.error(log_safe(observation))
                 turn_messages.append(
                     self.planner.format_observation_for_memory(
                         outcome.tool_name,
@@ -1110,7 +1121,9 @@ class SimpleAgent(BaseAgent):
         line; the completion sequence is identical.
         """
         final_answer_text = final_answer.text
-        logger.info(f"Thought: {final_answer_text}")
+        # Model-authored final-answer text into the log: log_safe'd so an
+        # injected newline cannot forge a spoofed log record.
+        logger.info("Thought: %s", log_safe(final_answer_text))
         logger.info(
             "Action: Final Answer (lifecycle hook veto)"
             if veto

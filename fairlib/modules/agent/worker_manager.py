@@ -9,7 +9,7 @@ ToolRegistry, WorkingMemory) that make a fan-out manager, so it imports
 those concretes by design. Everything the manager does at runtime is the
 ordinary SimpleAgent batch loop; no dispatch code lives here. The adapter
 that turns a worker agent into a tool lives in
-fairlib.modules.agent.worker_tool, and the design is recorded in ADR-0006.
+fairlib.modules.agent.worker_tool.
 
 build_worker_manager is a module function rather than a class: it is a
 stateless construction transform with no state or polymorphism to earn a

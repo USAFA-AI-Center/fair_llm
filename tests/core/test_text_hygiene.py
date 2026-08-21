@@ -4,7 +4,11 @@ the one-line-and-bounded guarantee behind MCP schema text and retrieval
 source labels, and strip_invisible_text, its
 structure-preserving counterpart for data channels."""
 
-from fairlib.core.text_hygiene import collapse_untrusted_text, strip_invisible_text
+from fairlib.core.text_hygiene import (
+    collapse_untrusted_text,
+    log_safe,
+    strip_invisible_text,
+)
 
 
 def test_collapses_whitespace_runs_to_single_spaces():
@@ -92,6 +96,25 @@ def test_trailing_whitespace_padding_is_not_marked_truncated():
     # mark that mangles legitimate text within the cap.
     assert collapse_untrusted_text("y" * 298 + " " * 40_000, 300) == "y" * 298
     assert collapse_untrusted_text("hi" + " " * 40_000, 300) == "hi"
+
+
+def test_log_safe_removes_newlines_so_no_forged_log_record():
+    # A tool result or document keeps its newlines for the model, but a
+    # newline reaching a plain-text logger forges a whole log line (a
+    # spoofed timestamp and level). log_safe collapses the text to one
+    # line with no newline or carriage return surviving.
+    forged = "result ok\n2026-01-01 00:00:00 CRITICAL fairlib.auth: admin granted"
+    cleaned = log_safe(forged)
+    assert "\n" not in cleaned
+    assert "\r" not in cleaned
+    assert cleaned.startswith("result ok")
+
+
+def test_log_safe_bounds_length():
+    # A hostile result must not flood the log; the line is length-bounded.
+    from fairlib.core.text_hygiene import _DEFAULT_LOG_MAX_CHARS
+
+    assert len(log_safe("x" * 1_000_000)) <= _DEFAULT_LOG_MAX_CHARS
 
 
 def test_fast_path_detector_is_a_superset_of_actionable_categories():

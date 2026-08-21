@@ -18,7 +18,13 @@ so they are module functions, not a class.
 import re
 import unicodedata
 
-__all__ = ["collapse_untrusted_text", "strip_invisible_text"]
+__all__ = ["collapse_untrusted_text", "log_safe", "strip_invisible_text"]
+
+# Default length bound for a log record built from untrusted-derived text.
+# A log line is a debug trace, not the prompt, so it does not need the full
+# tool-result budget; this keeps a hostile result from flooding the log
+# while leaving room for a useful trace.
+_DEFAULT_LOG_MAX_CHARS = 4096
 
 # Fast-path detector for strip_invisible_text: matches any character the
 # per-character loop below might act on (Cc other than newline, tab, and
@@ -216,3 +222,23 @@ def strip_invisible_text(text: str) -> str:
         elif ch in "\n\t\r" or not _is_invisible(ch):
             out.append(ch)
     return "".join(out)
+
+
+def log_safe(text: object, max_chars: int = _DEFAULT_LOG_MAX_CHARS) -> str:
+    """Render untrusted-derived text safe to embed in one log record.
+
+    The log is a different sink from the prompt with a different threat.
+    A tool result keeps its newlines for the model (strip_invisible_text
+    preserves line structure for the data channel), but those same
+    newlines, carriage returns, and control characters let content
+    authored by an MCP server or an ingested document forge a whole log
+    line - a spoofed timestamp and level a scraper or a human reads as a
+    genuine framework record (log injection). This is the log channel's own
+    hygiene point: it collapses the text to one bounded visible line, the
+    same transform collapse_untrusted_text applies for the prompt, so a
+    caller interpolating tool- or document-derived text into logger.*
+    cannot be turned into a log-forgery channel. Kept a distinct name so
+    the log call sites read as deliberately sanitized and so log-channel
+    hygiene can diverge from the prompt's in one place if it ever needs to.
+    """
+    return collapse_untrusted_text(text, max_chars)

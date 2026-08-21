@@ -30,7 +30,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   line (whitespace collapsed, control/format characters stripped, length
   capped, scan cost bounded by the cap rather than input size);
   `strip_invisible_text` is the structure-preserving counterpart for data
-  channels (removes control/format characters, keeps newlines and tabs).
+  channels (removes control/format characters, keeps newlines and tabs);
+  `log_safe` is the log-channel counterpart, collapsing untrusted-derived
+  text to one bounded line before it reaches a plain-text logger. A tool
+  result keeps its newlines for the model, but those same newlines let an
+  MCP server or an ingested document forge a whole log record (a spoofed
+  timestamp and level, i.e. log injection); the `SimpleAgent` step log lines that
+  carry tool- or model-derived text (the observation, the thought, the
+  declared tool names, the final-answer text) now route through `log_safe`,
+  so the log sink cannot be turned into a forgery channel while the prompt
+  channel keeps its newline fidelity.
   Both also remove the full Unicode Default_Ignorable_Code_Point property -
   variation selectors, the combining grapheme joiner, script fillers, and
   the reserved (unassigned) code points those blocks carve out - so the
@@ -161,7 +170,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   name flowed straight into `os.path.join`, which discards the base directory
   for an absolute path and never strips `..`, allowing an arbitrary-file
   write outside the upload directory (path traversal), and a name carrying a
-  newline forged log lines (CWE-117). The write opens with `O_NOFOLLOW`
+  newline forged log lines (log injection). The write opens with `O_NOFOLLOW`
   where the platform provides it, so a symlink planted at the target name
   between the containment check and the write is refused in the open
   syscall itself (surfaced as `DocumentProcessingError`) rather than

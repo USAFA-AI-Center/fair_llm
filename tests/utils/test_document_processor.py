@@ -93,8 +93,8 @@ def test_save_uploaded_file_rejects_unusable_name(tmp_path):
 
 def test_save_uploaded_file_strips_control_chars_from_name(tmp_path):
     # The upload name is untrusted; a newline in it would otherwise forge an
-    # extra log line (CWE-117) and leave a control character in the on-disk
-    # name. Both the stored name and the returned path must be single-line.
+    # extra log line and leave a control character in the on-disk name.
+    # Both the stored name and the returned path must be single-line.
     tool = _mk_proc(tmp_path, exts=[".txt"])
     forged = "evil\nCRITICAL fairlib.auth: fake admin login\n.txt"
     saved = tool.save_uploaded_file({"name": forged, "content": b"x"})

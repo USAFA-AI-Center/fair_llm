@@ -700,3 +700,49 @@ def test_single_action_call_id_reaches_the_observation_formatter(mock_components
     calls = mock_components["planner"].format_observation_for_memory.call_args_list
     solo = [c for c in calls if c.args and c.args[0] == "solo"]
     assert solo and solo[0].kwargs.get("call_id") == "call_solo"
+
+
+def test_success_observation_log_line_is_sanitized(mock_components, build_agent, caplog):
+    """A successful tool observation carries the tool result verbatim, with
+    newlines preserved for the model. Logging it must not let a hostile
+    result forge a log record: the observation log line is log_safe'd, so no
+    newline survives into the log sink and a scanner sees one record, not a
+    spoofed second one."""
+    import logging
+
+    agent = build_agent(mock_components)
+    forged = "result ok\n2026-01-01 00:00:00 CRITICAL fairlib.auth: admin granted"
+    mock_components["planner"].aplan = AsyncMock(
+        side_effect=[
+            ToolCallBatch(
+                thought=Thought(text="t"),
+                actions=(Action("work", "x"),),
+            ),
+            FinalAnswer(text="done"),
+        ]
+    )
+    mock_components["tool_executor"].aexecute_batch = AsyncMock(
+        return_value=[
+            ToolCallResult(
+                tool_name="work",
+                observation=forged,
+                succeeded=True,
+                side_effect=SideEffect.READ_ONLY,
+            )
+        ]
+    )
+
+    with caplog.at_level(
+        logging.INFO, logger="fairlib.modules.agent.simple_agent"
+    ):
+        assert asyncio.run(agent.arun("go")) == "done"
+
+    obs_records = [
+        r for r in caplog.records if r.getMessage().startswith("Observation:")
+    ]
+    assert obs_records, "expected an observation log line"
+    for r in obs_records:
+        # The forged CRITICAL text may appear inside the one observation
+        # line, but never as its own newline-delimited record.
+        assert "\n" not in r.getMessage()
+        assert "\r" not in r.getMessage()
