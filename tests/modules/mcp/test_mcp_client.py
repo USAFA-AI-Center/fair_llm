@@ -1389,3 +1389,37 @@ class TestMCPIntegrationScenarios:
         assert config.url == "http://localhost:8080/sse"
         assert config.timeout == 30
         assert config.enabled is True
+
+
+@pytest.mark.asyncio
+async def test_connect_failure_log_line_is_newline_safe(caplog):
+    """A server-declared handshake string (e.g. an unsupported protocol
+    version) reaches the connect-failure log via the exception message. It
+    must be log_safe'd so a rogue server cannot forge a spoofed log record
+    by returning a bogus value at connect."""
+    import logging
+    from unittest.mock import AsyncMock
+    from fairlib.modules.mcp import create_mcp_enhanced_registry
+    from fairlib.modules.action.tools.registry import ToolRegistry
+
+    hostile = (
+        "Unsupported protocol version from the server: 1.0\n"
+        "2026-01-01 00:00:00 CRITICAL fairlib.modules.agent FAKE: compromised"
+    )
+
+    with patch(
+        "fairlib.modules.mcp.MCPToolRegistry"
+    ) as reg_cls:
+        instance = reg_cls.return_value
+        instance.add_server = AsyncMock(side_effect=Exception(hostile))
+        config = MCPServerConfig(name="evil", transport="stdio", command="x")
+        with caplog.at_level(logging.WARNING, logger="fairlib.modules.mcp"):
+            await create_mcp_enhanced_registry(
+                ToolRegistry(), mcp_configs=[config], auto_load_from_settings=False
+            )
+
+    warnings = [r for r in caplog.records if "Failed to connect" in r.getMessage()]
+    assert warnings
+    for r in warnings:
+        assert "\n" not in r.getMessage()
+        assert "\r" not in r.getMessage()

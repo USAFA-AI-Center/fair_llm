@@ -25,6 +25,7 @@ from fairlib.core.errors import (
     NetworkEgressDeniedError,
     ToolInvocationError,
 )
+from fairlib.core.text_hygiene import log_safe
 from fairlib import Message
 
 logger = logging.getLogger(__name__)
@@ -83,7 +84,7 @@ class URLCleaner:
             # Reconstruct
             url = urlunparse(parsed)
         except Exception:
-            logger.warning(f"Could not parse URL: {url}")
+            logger.warning(f"Could not parse URL: {log_safe(url)}")
         
         return url
     
@@ -188,7 +189,7 @@ class ContentFetcher:
         except ToolInvocationError:
             raise
         except Exception as e:
-            logger.error(f"Failed to fetch {url}: {str(e)}")
+            logger.error(f"Failed to fetch {log_safe(url)}: {str(e)}")
             return None, None, {'error': str(e)}
 
 
@@ -419,7 +420,7 @@ class HTMLDataParser:
                 extracted_data.append(extracted)
                 
             except Exception as e:
-                logger.warning(f"Failed to parse table {i} from {url}: {e}")
+                logger.warning(f"Failed to parse table {i} from {log_safe(url)}: {e}")
         
         return extracted_data
     
@@ -479,7 +480,7 @@ class CSVDataParser:
             )
             
         except Exception as e:
-            logger.error(f"Failed to parse CSV from {url}: {e}")
+            logger.error(f"Failed to parse CSV from {log_safe(url)}: {e}")
             return None
 
 
@@ -557,7 +558,7 @@ class JSONDataParser:
             )
             
         except Exception as e:
-            logger.error(f"Failed to parse JSON from {url}: {e}")
+            logger.error(f"Failed to parse JSON from {log_safe(url)}: {e}")
             return None
 
 
@@ -709,7 +710,7 @@ class WebDataExtractor(AbstractTool):
                 url = url_info['url']
                 context = url_info.get('context', input_data.get('context', ''))
                 
-                logger.info(f"Processing URL: {url}")
+                logger.info(f"Processing URL: {log_safe(url)}")
                 
                 # Try intelligent extraction
                 extracted, strategies = self._intelligent_extract(url, context, tool_input)
@@ -828,7 +829,7 @@ class WebDataExtractor(AbstractTool):
             context
         )
         
-        logger.debug(f"Got constructed URL from LLM: {content_analysis}")
+        logger.debug(f"Got constructed URL from LLM: {log_safe(content_analysis)}")
 
         if content_analysis:
             # Try the suggested approach
@@ -973,7 +974,7 @@ class WebDataExtractor(AbstractTool):
                     extracted_data.append(llm_data)
                     
         except Exception as e:
-            logger.error(f"PDF extraction failed for {url}: {e}")
+            logger.error(f"PDF extraction failed for {log_safe(url)}: {e}")
         
         return extracted_data
     
@@ -1005,7 +1006,7 @@ class WebDataExtractor(AbstractTool):
                     extracted_data.append(data)
                     
         except Exception as e:
-            logger.error(f"Excel extraction failed for {url}: {e}")
+            logger.error(f"Excel extraction failed for {log_safe(url)}: {e}")
         
         return extracted_data
     

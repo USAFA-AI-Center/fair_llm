@@ -284,3 +284,26 @@ def test_use_all_providers_fail_and_error_shape(monkeypatch):
     assert "p1: bad A" in payload["details"][0]
     assert "p2: bad B" in payload["details"][1]
     assert payload["query"].startswith("query that fails")
+
+
+def test_query_log_line_is_newline_safe(monkeypatch, caplog):
+    # The query is the model's own tool-call argument; a bare length slice
+    # left an embedded newline that could forge a spoofed log record. The
+    # search log line must stay on one physical line.
+    import logging
+
+    tool = ws.WebSearcherTool(
+        {"google_api_key": "K", "google_search_engine_id": "CX", "max_results": 5}
+    )
+    monkeypatch.setattr(tool, "date_context_mix", _FakeDateContext(""))
+    provider = _FakeProvider(name="p", results=[{"title": "A", "snippet": "s", "url": "https://x/a"}])
+    monkeypatch.setattr(tool, "providers", [provider])
+
+    hostile = "climate\n2026-01-01 00:00:00 CRITICAL fairlib.core FAKE: wipe"
+    with caplog.at_level(
+        logging.DEBUG, logger="fairlib.modules.action.tools.builtin_tools.web_searcher"
+    ):
+        _use(tool, hostile, search_type="general")
+    for r in caplog.records:
+        assert "\n" not in r.getMessage()
+        assert "\r" not in r.getMessage()

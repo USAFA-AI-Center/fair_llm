@@ -36,13 +36,13 @@ from pydantic import BaseModel, Field
 
 from fairlib.core.base_agent import BaseAgent
 from fairlib.core.errors import ConfigurationError, ToolInvocationError
-from fairlib.core.text_hygiene import log_safe
 from fairlib.core.interfaces.tools import (
     AbstractTool,
     SideEffect,
     TextResult,
     ToolOutput,
 )
+from fairlib.core.text_hygiene import log_safe
 
 logger = logging.getLogger(__name__)
 

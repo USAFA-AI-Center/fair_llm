@@ -13,6 +13,7 @@ from fairlib.core.prompts import DateContextMixin
 from pydantic import BaseModel, Field
 from fairlib.core.interfaces.tools import AbstractTool, SideEffect, TextResult, ToolOutput
 from fairlib.core.errors import ConfigurationError, ToolInvocationError
+from fairlib.core.text_hygiene import log_safe
 
 
 class WebSearchInput(BaseModel):
@@ -139,7 +140,7 @@ class SearchCache:
             if key in self.cache:
                 entry, timestamp = self.cache[key]
                 if datetime.now() - timestamp < self.ttl:
-                    logger.debug(f"Cache hit for query: {query[:50]}...")
+                    logger.debug("Cache hit for query: %s", log_safe(query, max_chars=50))
                     return entry
                 else:
                     del self.cache[key]
@@ -259,7 +260,11 @@ class WebSearcherTool(AbstractTool):
             
             # Enhance query based on type and content
             enhanced_query = self._enhance_query(tool_input, search_type)
-            logger.info(f"Searching for: {enhanced_query[:100]}...")
+            # The query is the model's own tool-call argument (an injection
+            # payload from a retrieved document can steer it), so it is
+            # log_safe'd before the log sink: a bare slice bounds length but
+            # leaves an embedded newline that would forge a spoofed record.
+            logger.info("Searching for: %s", log_safe(enhanced_query, max_chars=100))
             
             # Try each provider until one succeeds
             results = None

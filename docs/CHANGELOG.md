@@ -45,7 +45,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `DocumentProcessor` folder-loader line that names a walked filename or
   path (the upload path was already sanitized at its trust boundary; the
   folder-ingest path, reachable through the tutor's knowledge-base setup,
-  was not).
+  was not), the `WebSearcherTool` and `WebDataExtractor` lines that name a
+  model-supplied query or URL, and the MCP connect-failure line (a rogue
+  server's handshake string, such as an unsupported protocol version,
+  reaches it through the exception text).
   Both also remove the full Unicode Default_Ignorable_Code_Point property -
   variation selectors, the combining grapheme joiner, script fillers, and
   the reserved (unassigned) code points those blocks carve out - so the
