@@ -150,25 +150,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- `WebSearcherTool` and `WebDataExtractor` now bound the result string they
-  return as the agent's observation. Both ingest untrusted third-party
-  content (search snippets, scraped tables, JSON, PDF and Excel text) into
-  the next turn's prompt, the same trust boundary the MCP and RAG tools
-  already cap; they previously returned an unbounded payload, a
-  context-exhaustion vector. The result is capped with a truncation marker,
-  tunable via `WebSearcherTool`'s `max_result_chars` config key and
-  `WebDataExtractor`'s `max_result_chars` argument (default 100,000). The
-  invisible-character smuggling channel on these tools is closed by their
-  `json.dumps(ensure_ascii=True)` serialization, which escapes control and
-  non-ASCII characters to inert text; that argument is now passed
-  explicitly at the result-building call sites so the security-relevant
-  default cannot be silently flipped.
+- `WebSearcherTool`, `WebDataExtractor`, and `KnowledgeBaseQueryTool` now
+  bound the untrusted content they return as the agent's observation, the
+  same trust boundary the MCP tool already caps; each previously returned an
+  unbounded payload, a context-exhaustion vector. The web tools cap the
+  whole result string with a truncation marker, tunable via
+  `WebSearcherTool`'s `max_result_chars` config key and `WebDataExtractor`'s
+  `max_result_chars` argument (default 100,000); their invisible-character
+  smuggling channel is closed by their `json.dumps(ensure_ascii=True)`
+  serialization, which escapes control and non-ASCII characters to inert
+  text, and that argument is now passed explicitly at the result-building
+  call sites so the security-relevant default cannot be silently flipped.
+  `KnowledgeBaseQueryTool` caps each retrieved passage body (a `Document`'s
+  `page_content` has no length ceiling upstream, so a single whole-file
+  chunk could otherwise flood the prompt), tunable via its `max_result_chars`
+  argument (default 50,000); bounding per body rather than the assembled
+  result keeps every provenance fence closed, and the body is sliced before
+  the invisible-character strip so the scan cost is bounded by the cap.
 - `autograder_utils.format_report` and `aggregate_and_format_report` now
-  sanitize the untrusted grade file name and the grading model's raw output
-  in the report string they return, not only in their log lines: the name
-  collapses to one bounded line and the raw-output display is
-  invisible-stripped and length-bounded, so a report re-read by a
-  downstream agent or UI cannot carry a forged line or a hidden payload.
+  sanitize the untrusted grade file name and the grading model's output in
+  the report string they return, not only in their log lines. This covers
+  the success path as well as the error paths: the model-authored
+  `overall_feedback`, per-criterion `justification`, and `criterion` fields
+  of a well-formed grade are invisible-stripped and length-bounded (the
+  criterion label collapses to one line, prose keeps its structure) before
+  they render, so a submission that steers the grader into a valid grade
+  whose text fields carry a payload cannot smuggle a hidden or forged line
+  into a report a downstream agent or UI re-reads. The raw-output display is
+  also sliced before stripping so the scan cost is bounded by the cap.
 - `ToolInvocationError.render_observation` now collapses the rendered
   failure line to one bounded visible line (whitespace and newlines
   collapsed, invisible characters stripped, length capped) via

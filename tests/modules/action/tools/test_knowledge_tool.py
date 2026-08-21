@@ -338,3 +338,20 @@ def test_query_log_line_is_newline_safe(caplog):
     for r in query_lines:
         assert "\n" not in r.getMessage()
         assert "\r" not in r.getMessage()
+
+
+def test_oversized_passage_body_is_capped():
+    # A retrieved Document's page_content has no length ceiling upstream, so
+    # one oversized chunk could flood the prompt. Each body is bounded, and
+    # the nonce fence around it stays closed.
+    huge = "x" * 500_000
+    retriever = _FakeRetriever(docs=[Document(page_content=huge)])
+    tool = KnowledgeBaseQueryTool(retriever, top_k=1, max_result_chars=1000)
+    rendered = _use(tool, "q")
+    assert "[passage truncated]" in rendered
+    # The body is bounded well under the raw size, and the real nonce-bearing
+    # fence still opens and closes exactly once around it.
+    assert len(rendered) < 5000
+    nonce = _nonce_of(rendered)
+    assert rendered.count(f"<<BEGIN UNTRUSTED DOCUMENT {nonce}>>") == 1
+    assert rendered.count(f"<<END UNTRUSTED DOCUMENT {nonce}>>") == 1

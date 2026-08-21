@@ -342,7 +342,7 @@ class WebSearcherTool(AbstractTool):
             }, indent=2, ensure_ascii=True)
             
         except Exception as e:
-            logger.error(f"Unexpected error in search: {str(e)}", exc_info=True)
+            logger.error("Unexpected error in search: %s", log_safe(str(e)), exc_info=True)
             return json.dumps({
                 "error": "Search failed",
                 "details": str(e),

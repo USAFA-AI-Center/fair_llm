@@ -206,7 +206,7 @@ class ContentFetcher:
         except ToolInvocationError:
             raise
         except Exception as e:
-            logger.error(f"Failed to fetch {log_safe(url)}: {str(e)}")
+            logger.error(f"Failed to fetch {log_safe(url)}: {log_safe(str(e))}")
             return None, None, {'error': str(e)}
 
 

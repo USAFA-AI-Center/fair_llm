@@ -61,11 +61,27 @@ except Exception:
 logger = logging.getLogger(__name__)
 
 # Bounds for untrusted text rendered into a grade report or its log line: the
-# graded file name and the grading model's raw output. The name collapses to
-# one bounded line; the raw-output display keeps line structure for a human
-# reader but strips invisible characters and is length-bounded.
+# graded file name and the grading model's output (the raw string and, on the
+# success path, the parsed feedback and per-criterion prose). A short label
+# (name, criterion) collapses to one bounded line; a prose field keeps its
+# line structure for a human reader but strips invisible characters and is
+# length-bounded.
 _MAX_REPORT_NAME_CHARS = 200
 _MAX_RAW_OUTPUT_CHARS = 2000
+
+
+def _safe_display(text: object) -> str:
+    """Render untrusted prose for a grade report: invisible-stripped and
+    length-bounded, keeping newlines as legitimate structure.
+
+    The input is sliced before stripping so the scan cost is bounded by the
+    output cap, not by the length of a hostile input. strip_invisible_text
+    itself carries no length bound, so a caller that hands it a large model
+    completion would otherwise pay a scan proportional to that completion.
+    """
+    return strip_invisible_text(str(text)[: _MAX_RAW_OUTPUT_CHARS * 10])[
+        :_MAX_RAW_OUTPUT_CHARS
+    ]
 
 
 # ------------------------------------------------------------------------------
@@ -170,7 +186,7 @@ def format_report(grade_json_str: str, filename: str) -> str:
     # grade_json_str is still parsed as JSON; only its display copy is
     # invisible-stripped and length-bounded.
     safe_name = collapse_untrusted_text(filename, _MAX_REPORT_NAME_CHARS)
-    safe_raw = strip_invisible_text(grade_json_str)[:_MAX_RAW_OUTPUT_CHARS]
+    safe_raw = _safe_display(grade_json_str)
     try:
         raw_data = json.loads(grade_json_str)
 
@@ -187,7 +203,7 @@ def format_report(grade_json_str: str, filename: str) -> str:
         if "error" in raw_data:
             return (
                 f"GRADE REPORT FOR: {safe_name}\n\n[ERROR]\n"
-                f"{strip_invisible_text(str(raw_data['error']))[:_MAX_RAW_OUTPUT_CHARS]}"
+                f"{_safe_display(raw_data['error'])}"
             )
 
         # The rubric aligner tools return GradeResult, which nests the
@@ -210,11 +226,25 @@ def format_report(grade_json_str: str, filename: str) -> str:
 
         report_lines.append(f"FINAL SCORE: {final_score} / {total_max_score}\n")
         report_lines.append("**Overall Feedback:**")
-        report_lines.append(data.overall_feedback)
+        # overall_feedback, criterion, and justification are model-authored
+        # strings on the validated FinalGrade - a submission can steer the
+        # grader into emitting a well-formed grade whose text fields carry an
+        # injection payload or invisible characters. The report is re-read by
+        # a downstream reviewing agent and written to disk, so each field is
+        # sanitized the same way the error paths already sanitize the raw
+        # output: prose keeps its lines but is invisible-stripped and bounded,
+        # the criterion label collapses to one line.
+        report_lines.append(_safe_display(data.overall_feedback))
         report_lines.append("\n**Rubric Breakdown:**")
 
         for item in data.graded_criteria:
-            report_lines.append(f"- {item.criterion} ({item.score}/{item.max_score}): {item.justification.strip()}")
+            safe_criterion = collapse_untrusted_text(
+                item.criterion, _MAX_REPORT_NAME_CHARS
+            )
+            safe_justification = _safe_display(item.justification).strip()
+            report_lines.append(
+                f"- {safe_criterion} ({item.score}/{item.max_score}): {safe_justification}"
+            )
 
         return "\n".join(report_lines)
 

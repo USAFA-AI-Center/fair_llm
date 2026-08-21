@@ -36,6 +36,15 @@ logger = logging.getLogger(__name__)
 # than this is a pathological filename, not a citation.
 _MAX_SOURCE_LABEL_CHARS = 200
 
+# Default ceiling on each retrieved passage body rendered into the
+# observation. A Document's page_content has no length ceiling anywhere in
+# fairlib (a whole-file ingest is stored verbatim), so without this a single
+# retrieved chunk could inject an unbounded string into the prompt, the same
+# context-exhaustion vector the MCP and web tools cap. Bounding per body
+# rather than the assembled result keeps every nonce fence closed; the total
+# is then bounded by top_k times this cap. Tunable via the constructor.
+_DEFAULT_MAX_RESULT_CHARS = 50_000
+
 # Bytes of randomness in the per-call fence nonce (16 hex characters at 8
 # bytes). One nonce is drawn per tool call and shared across every result it
 # fences. Retrieved content is wrapped between markers carrying this nonce,
@@ -159,7 +168,12 @@ class KnowledgeBaseQueryTool(AbstractTool):
     # Retrieval reads from the vector store and mutates nothing.
     side_effect = SideEffect.READ_ONLY
 
-    def __init__(self, retriever: AbstractRetriever, top_k: int = 2):
+    def __init__(
+        self,
+        retriever: AbstractRetriever,
+        top_k: int = 2,
+        max_result_chars: int = _DEFAULT_MAX_RESULT_CHARS,
+    ):
         """
         Initializes the tool with a retriever instance. The retriever is the
         component that directly communicates with the vector store.
@@ -168,15 +182,37 @@ class KnowledgeBaseQueryTool(AbstractTool):
             retriever: Any object implementing the AbstractRetriever interface.
 
             top_k: The number of results from the vector store to return.
+
+            max_result_chars: Ceiling on each retrieved passage body rendered
+                into the observation, so one oversized chunk cannot flood the
+                prompt.
         """
         self.retriever = retriever
         self.top_k = top_k
+        self.max_result_chars = max_result_chars
+
+    def _clean_body(self, text: str) -> str:
+        """Invisible-strip a retrieved passage body and bound its length.
+
+        The input is sliced to the cap before stripping so the scan cost is
+        bounded by the cap, not by the length of an unbounded (whole-file)
+        Document; strip_invisible_text carries no length bound of its own. A
+        body over the cap is marked truncated - the marker sits inside the
+        fence, so it is untrusted-zone text, not a trusted citation.
+        """
+        raw = text or ""
+        truncated = len(raw) > self.max_result_chars
+        body = strip_invisible_text(raw[: self.max_result_chars])
+        if truncated:
+            body += "\n... [passage truncated]"
+        return body
 
     def _extract_entry(self, item: object) -> tuple[str, str]:
         """Return the (label, body) for one retrieved item.
 
-        The body is invisible-stripped (a bounded defense against zero-width
-        payload smuggling that is orthogonal to provenance forgery). The
+        The body is invisible-stripped and length-bounded (bounded defenses
+        against zero-width payload smuggling and against one oversized chunk
+        flooding the prompt, both orthogonal to provenance forgery). The
         label, present only for a Document that carries a source, comes from
         an ingested filename - untrusted input - so it is collapsed to one
         bounded visible line and stripped of the observation's structural
@@ -194,9 +230,9 @@ class KnowledgeBaseQueryTool(AbstractTool):
                 if source is not None
                 else ""
             )
-            return label, strip_invisible_text(item.page_content or "")
+            return label, self._clean_body(item.page_content or "")
         text = item if isinstance(item, str) else str(item)
-        return "", strip_invisible_text(text)
+        return "", self._clean_body(text)
 
     async def acall(self, tool_input: KnowledgeQueryInput) -> ToolOutput:
         """
