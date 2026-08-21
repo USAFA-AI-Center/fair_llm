@@ -1,7 +1,10 @@
 import asyncio
 
 import pytest
-from fairlib.modules.action.tools.knowledge_tool import KnowledgeBaseQueryTool, KnowledgeQueryInput
+from fairlib.modules.action.tools.knowledge_tool import (
+    KnowledgeBaseQueryTool,
+    KnowledgeQueryInput,
+)
 from fairlib.core.errors import ToolInvocationError
 from fairlib.core.types import Document
 
@@ -18,7 +21,11 @@ class _FakeRetriever:
     def __init__(self, docs=None):
         self.last_query = None
         self.last_top_k = None
-        self._docs = docs if docs is not None else [Document(page_content="chunk A"), Document(page_content="chunk B")]
+        self._docs = (
+            docs
+            if docs is not None
+            else [Document(page_content="chunk A"), Document(page_content="chunk B")]
+        )
 
     def retrieve(self, query: str, top_k: int = 2, **kwargs):
         self.last_query = query
@@ -62,6 +69,10 @@ class TestKnowledgeBaseQueryToolTopK:
         assert "chunk A" in result
         assert "chunk B" in result
         assert result.startswith("Observation:")
+        assert "[S1]" in result
+        assert "[S2]" in result
+        assert "Cite only the sources listed below" in result
+        assert "BEGIN_GROUNDED_SOURCES" in result
 
     def test_use_returns_no_results_message_on_empty(self):
         retriever = _FakeRetriever(docs=[])
@@ -79,3 +90,81 @@ class TestKnowledgeBaseQueryToolTopK:
         # ToolInvocationError, not a stringified "Error: ..." observation.
         with pytest.raises(ToolInvocationError):
             asyncio.run(tool.acall(KnowledgeQueryInput(query="q")))
+
+
+class TestKnowledgeBaseQueryToolSessionGrounding:
+    def test_two_acalls_accumulate_unique_markers(self):
+        class _SequencedRetriever:
+            def __init__(self):
+                self.calls = 0
+
+            def retrieve(self, query: str, top_k: int = 2, **kwargs):
+                self.calls += 1
+                if self.calls == 1:
+                    return [Document(page_content="first-hit-alpha")]
+                return [Document(page_content="second-hit-beta")]
+
+        tool = KnowledgeBaseQueryTool(_SequencedRetriever(), top_k=1)
+        first = _use(tool, "q1")
+        second = _use(tool, "q2")
+        assert "[S1]" in first
+        assert "first-hit-alpha" in first
+        assert "[S2]" in second
+        assert "second-hit-beta" in second
+        # Second observation's numbered body starts at S2 (instruction may
+        # still mention [S1] as an example).
+        body = second.split("BEGIN_GROUNDED_SOURCES", 1)[1]
+        assert "[S2]" in body
+        assert "[S1]" not in body
+
+        context = tool.grounded_context
+        assert context is not None
+        assert [source.marker for source in context.sources] == ["[S1]", "[S2]"]
+
+        from fairlib.core.grounding import CitationCheckStatus
+        from fairlib.modules.memory.citation_verifier import CitationVerifier
+
+        report = CitationVerifier().verify(
+            "Second retrieval supports this [S2].", context
+        )
+        assert report.checks[0].status is CitationCheckStatus.VERIFIED
+        bad = CitationVerifier().verify("Invented [S99].", context)
+        assert bad.checks[0].status is CitationCheckStatus.NOT_FOUND
+
+    def test_reset_grounding_restarts_at_s1(self):
+        retriever = _FakeRetriever(docs=[Document(page_content="only-chunk")])
+        tool = KnowledgeBaseQueryTool(retriever, top_k=1)
+        _use(tool, "q1")
+        assert tool.grounded_context is not None
+        tool.reset_grounding()
+        assert tool.grounded_context is None
+        again = _use(tool, "q2")
+        assert "[S1]" in again
+
+    def test_parallel_acalls_get_unique_markers(self):
+        class _PerQueryRetriever:
+            def retrieve(self, query: str, top_k: int = 2, **kwargs):
+                return [Document(page_content=f"hit-for-{query}")]
+
+        tool = KnowledgeBaseQueryTool(_PerQueryRetriever(), top_k=1)
+
+        async def _both():
+            first, second = await asyncio.gather(
+                tool.acall(KnowledgeQueryInput(query="a")),
+                tool.acall(KnowledgeQueryInput(query="b")),
+            )
+            return first.render(), second.render()
+
+        out_a, out_b = asyncio.run(_both())
+        markers = set()
+        for text in (out_a, out_b):
+            body = text.split("BEGIN_GROUNDED_SOURCES", 1)[1]
+            source_body = body.split("\nEND_SOURCE", 1)[0]
+            if "[S1]" in source_body:
+                markers.add(1)
+            if "[S2]" in source_body:
+                markers.add(2)
+        assert markers == {1, 2}
+        context = tool.grounded_context
+        assert context is not None
+        assert [s.marker for s in context.sources] == ["[S1]", "[S2]"]

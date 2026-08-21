@@ -13,14 +13,20 @@ into a clear Observation for the calling agent to use in its reasoning process.
 
 This tool is the key component that enables the FactChecker agent.
 """
+
 import logging
+import threading
+from typing import Optional
 
 from pydantic import BaseModel, Field
 
 from fairlib import AbstractRetriever, AbstractTool
 from fairlib.core.errors import ToolInvocationError
+from fairlib.core.grounding import GroundedContext, GroundedSource, documents_from_hits
+from fairlib.core.interfaces.event_bus import AbstractEventBus
+from fairlib.core.interfaces.grounding import AbstractGroundedContextBuilder
 from fairlib.core.interfaces.tools import SideEffect, TextResult, ToolOutput
-from fairlib.core.types import Document
+from fairlib.modules.memory.grounding import GroundedContextBuilder
 
 # Configure a logger for this specific module
 logger = logging.getLogger(__name__)
@@ -28,7 +34,10 @@ logger = logging.getLogger(__name__)
 
 class KnowledgeQueryInput(BaseModel):
     """The claim or topic to look up in the knowledge base."""
-    query: str = Field(description="A natural language query or claim to verify against course materials.")
+
+    query: str = Field(
+        description="A natural language query or claim to verify against course materials."
+    )
 
 
 class KnowledgeBaseQueryTool(AbstractTool):
@@ -36,28 +45,76 @@ class KnowledgeBaseQueryTool(AbstractTool):
     A tool that allows an agent to query a RAG knowledge base to find
     relevant context or verify claims.
     """
+
     # The name the agent will use to call this tool.
     name = "course_knowledge_query"
     # The description helps the agent's planner understand when to use this tool.
-    description = "Queries course materials to verify claims or find information relevant to a topic."
+    description = (
+        "Queries course materials to verify claims or find information relevant "
+        "to a topic. Returned passages are numbered [S1], [S2], ...; cite only "
+        "those markers and do not invent sources."
+    )
     input_schema = KnowledgeQueryInput
     output_schema = TextResult
-    # Retrieval reads from the vector store and mutates nothing.
+    # Retrieval reads from the vector store. Session marker state is guarded by
+    # a threading.Lock so parallel READ_ONLY batches cannot assign duplicate [S#].
     side_effect = SideEffect.READ_ONLY
 
-    def __init__(self, retriever: AbstractRetriever, top_k: int = 2):
+    def __init__(
+        self,
+        retriever: AbstractRetriever,
+        top_k: int = 2,
+        *,
+        grounder: AbstractGroundedContextBuilder | None = None,
+        event_bus: AbstractEventBus | None = None,
+    ) -> None:
         """
         Initializes the tool with a retriever instance. The retriever is the
         component that directly communicates with the vector store.
 
         Args:
             retriever: Any object implementing the AbstractRetriever interface.
-
             top_k: The number of results from the vector store to return.
+            grounder: Optional builder that numbers hits and adds a cite-only
+                instruction. Defaults to GroundedContextBuilder.
+            event_bus: Optional bus forwarded to the default grounder.
         """
         self.retriever = retriever
         self.top_k = top_k
-    
+        self.grounder = grounder or GroundedContextBuilder(event_bus=event_bus)
+        self._session_sources: list[GroundedSource] = []
+        self._next_index = 1
+        # threading.Lock: marker assignment has no await points, and an
+        # asyncio.Lock would bind to one loop and deadlock if the same
+        # tool instance is used from another event loop.
+        self._session_lock = threading.Lock()
+
+    @property
+    def grounded_context(self) -> Optional[GroundedContext]:
+        """Accumulated sources for post-generation CitationVerifier checks.
+
+        Verification-only: prompt_block is always empty. Per-retrieval
+        cite-only blocks live in the Observation strings returned by each
+        acall. Callers that need a prompt should use those observations
+        (or rebuild from sources), not this property's prompt_block.
+        """
+        if not self._session_sources:
+            return None
+        return GroundedContext(
+            sources=tuple(self._session_sources),
+            prompt_block="",
+        )
+
+    def reset_grounding(self) -> None:
+        """Clear accumulated sources so the next retrieve starts at [S1].
+
+        Call at the start of each agent run (or task). The tool instance is
+        typically long-lived in a ToolRegistry; without a reset, markers from
+        a previous run remain in grounded_context.
+        """
+        self._session_sources.clear()
+        self._next_index = 1
+
     async def acall(self, tool_input: KnowledgeQueryInput) -> ToolOutput:
         """
         Executes the RAG query against the knowledge base.
@@ -89,15 +146,16 @@ class KnowledgeBaseQueryTool(AbstractTool):
                 result="Observation: No relevant information was found in the knowledge base for this query."
             )
 
-        # Normalize results to strings for consistent formatting
-        normalized_chunks = []
-        for item in results:
-            if isinstance(item, str):
-                normalized_chunks.append(item)
-            elif isinstance(item, Document):
-                normalized_chunks.append(item.page_content or "")
-            else:
-                normalized_chunks.append(str(item))
-
-        formatted_results = "\n---\n".join(normalized_chunks)
-        return TextResult(result=f"Observation: The following information was found:\n{formatted_results}")
+        # Serialize marker assignment: ToolExecutor may run READ_ONLY tools in
+        # parallel on this shared instance.
+        with self._session_lock:
+            context = self.grounder.build(
+                documents_from_hits(results),
+                start_index=self._next_index,
+            )
+            self._session_sources.extend(context.sources)
+            self._next_index += len(context.sources)
+            prompt_block = context.prompt_block
+        return TextResult(
+            result="Observation: The following information was found:\n" + prompt_block
+        )

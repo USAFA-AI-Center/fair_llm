@@ -82,6 +82,7 @@ from fairlib.core.errors import (
     EventBusError,
     ConfigurationError,
     DocumentProcessingError,
+    CitationVerificationError,
     ToolLookupError,
     ToolNotFoundError,
     AmbiguousToolError,
@@ -90,9 +91,11 @@ from fairlib.core.errors import (
 from fairlib.core.events import (
     ActionVerificationEvent,
     AgentStepEvent,
+    CitationVerificationEvent,
     DegradedResponseEvent,
     FairlibEvent,
     GuardType,
+    GroundingAppliedEvent,
     LifecycleHookAction,
     LifecycleHookEvent,
     LifecycleHookPoint,
@@ -130,6 +133,23 @@ _LAZY_LOAD_MAP = {
     "VerificationContext": "fairlib.core.interfaces.action_verifier",
     "VerificationResult": "fairlib.core.interfaces.action_verifier",
     "CallableActionVerifier": "fairlib.core.interfaces.action_verifier",
+
+    # Two-sided RAG grounding
+    "AbstractGroundedContextBuilder": "fairlib.core.interfaces.grounding",
+    "AbstractCitationVerifier": "fairlib.core.interfaces.grounding",
+    "AbstractSourceLookup": "fairlib.core.interfaces.grounding",
+    "CitationCheck": "fairlib.core.grounding",
+    "CitationCheckStatus": "fairlib.core.grounding",
+    "CitationKind": "fairlib.core.grounding",
+    "CitationReport": "fairlib.core.grounding",
+    "ExtractedCitation": "fairlib.core.grounding",
+    "GroundedContext": "fairlib.core.grounding",
+    "GroundedSource": "fairlib.core.grounding",
+    "SourceLookupResult": "fairlib.core.grounding",
+    "SourceLookupStatus": "fairlib.core.grounding",
+    "extract_citations": "fairlib.core.grounding",
+    "GroundedContextBuilder": "fairlib.modules.memory.grounding",
+    "CitationVerifier": "fairlib.modules.memory.citation_verifier",
 
     # Lifecycle hooks
     "AbstractLifecycleHooks": "fairlib.core.interfaces.lifecycle_hooks",
@@ -314,14 +334,17 @@ __all__ = [
     "EventBusError",
     "ConfigurationError",
     "DocumentProcessingError",
+    "CitationVerificationError",
     "ToolLookupError",
     "ToolNotFoundError",
     "AmbiguousToolError",
     "ToolGroupNotFoundError",
     "ActionVerificationEvent",
     "AgentStepEvent",
+    "CitationVerificationEvent",
     "FairlibEvent",
     "GuardType",
+    "GroundingAppliedEvent",
     "LifecycleHookAction",
     "LifecycleHookEvent",
     "LifecycleHookPoint",
@@ -350,6 +373,21 @@ __all__ = [
     "VerificationContext",
     "VerificationResult",
     "CallableActionVerifier",
+    "AbstractGroundedContextBuilder",
+    "AbstractCitationVerifier",
+    "AbstractSourceLookup",
+    "CitationCheck",
+    "CitationCheckStatus",
+    "CitationKind",
+    "CitationReport",
+    "ExtractedCitation",
+    "GroundedContext",
+    "GroundedSource",
+    "SourceLookupResult",
+    "SourceLookupStatus",
+    "extract_citations",
+    "GroundedContextBuilder",
+    "CitationVerifier",
     "AbstractLifecycleHooks",
     "CallableLifecycleHooks",
     "HookResult",
@@ -547,6 +585,23 @@ if TYPE_CHECKING:
         VerificationContext,
         VerificationResult,
     )
+    from fairlib.core.interfaces.grounding import (
+        AbstractCitationVerifier,
+        AbstractGroundedContextBuilder,
+        AbstractSourceLookup,
+    )
+    from fairlib.core.grounding import (
+        CitationCheck,
+        CitationCheckStatus,
+        CitationKind,
+        CitationReport,
+        ExtractedCitation,
+        GroundedContext,
+        GroundedSource,
+        SourceLookupResult,
+        SourceLookupStatus,
+        extract_citations,
+    )
     from fairlib.core.interfaces.lifecycle_hooks import (
         AbstractLifecycleHooks,
         CallableLifecycleHooks,
@@ -577,6 +632,8 @@ if TYPE_CHECKING:
     from fairlib.modules.memory.summarization import SummarizingMemory
     from fairlib.modules.memory.embedder import DummyEmbedder, SentenceTransformerEmbedder
     from fairlib.modules.memory.retriever import HybridRetrievalResult, SimpleRetriever
+    from fairlib.modules.memory.grounding import GroundedContextBuilder
+    from fairlib.modules.memory.citation_verifier import CitationVerifier
     from fairlib.utils.chunking import FixedSizeChunker, SemanticChunker, SentenceChunker
     from fairlib.modules.memory.vector_chroma import ChromaDBVectorStore
     from fairlib.modules.memory.vector_faiss import FaissVectorStore
