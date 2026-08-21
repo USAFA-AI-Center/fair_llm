@@ -47,7 +47,13 @@ class CitationVerifier(AbstractCitationVerifier):
         *,
         lookup: Optional[AbstractSourceLookup] = None,
     ) -> CitationReport:
-        """Check extracted citations; lookup is optional and may be omitted."""
+        """Check extracted citations against the injected allowed set.
+
+        Any citation that resolves to an injected source is verified when
+        no lookup is configured (marker or locator alike). When a lookup is
+        provided, sources with external locators are also checked for
+        reachability (found / source_unreachable / could_not_check).
+        """
         extracted = extract_citations(text)
         lookup_cache: dict[str, SourceLookupResult] = {}
         checks = tuple(
@@ -85,7 +91,6 @@ class CitationVerifier(AbstractCitationVerifier):
                 source=source,
                 lookup=lookup,
                 lookup_cache=lookup_cache,
-                allow_local_verify=True,
             )
 
         locator = (item.locator or "").strip()
@@ -114,7 +119,6 @@ class CitationVerifier(AbstractCitationVerifier):
             source=source,
             lookup=lookup,
             lookup_cache=lookup_cache,
-            allow_local_verify=False,
         )
 
     def _check_grounded_source(
@@ -124,7 +128,6 @@ class CitationVerifier(AbstractCitationVerifier):
         source: GroundedSource,
         lookup: Optional[AbstractSourceLookup],
         lookup_cache: dict[str, SourceLookupResult],
-        allow_local_verify: bool,
     ) -> CitationCheck:
         if not source.locator:
             return CitationCheck(
@@ -134,17 +137,10 @@ class CitationVerifier(AbstractCitationVerifier):
                 source_marker=source.marker,
             )
         if lookup is None:
-            if allow_local_verify:
-                return CitationCheck(
-                    citation=citation,
-                    status=CitationCheckStatus.VERIFIED,
-                    reason="Citation maps to an injected source.",
-                    source_marker=source.marker,
-                )
             return CitationCheck(
                 citation=citation,
-                status=CitationCheckStatus.COULD_NOT_CHECK,
-                reason="Source has a locator but no lookup was configured.",
+                status=CitationCheckStatus.VERIFIED,
+                reason="Citation maps to an injected source.",
                 source_marker=source.marker,
             )
         cache_key = source.locator

@@ -55,11 +55,13 @@ _DELIMITER_ESCAPES = (
 class CitationCheckStatus(str, Enum):
     """Outcome of one citation check.
 
-    verified: the citation maps to an injected source, and any external
-        lookup that ran succeeded.
+    verified: the citation maps to an injected source. When a lookup is
+        configured and the source has an external locator, verified also
+        means that lookup succeeded. When no lookup is configured,
+        membership in the injected set is enough (marker or locator cite).
     not_found: a check ran and the citation is not in the allowed set.
-    could_not_check: no check could complete (missing lookup, timeout,
-        egress denial, or a locator with no lookup configured).
+    could_not_check: a lookup was configured but could not complete
+        (timeout, egress denial, or UNAVAILABLE).
     source_unreachable: the citation maps to an injected source, but the
         source's external locator was looked up and does not exist.
     """

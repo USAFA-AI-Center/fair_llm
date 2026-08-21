@@ -116,13 +116,17 @@ def test_marker_with_locator_without_lookup_is_verified():
     assert report.fabrication_rate == 0.0
 
 
-def test_url_citation_without_lookup_is_could_not_check():
+def test_metadata_url_citation_without_lookup_is_verified():
+    """S-5: marker and metadata-URL cites of the same source both verify."""
     context = _context(
         Document("Paper abstract.", {"url": "https://example.edu/paper"})
     )
-    report = CitationVerifier().verify("See https://example.edu/paper", context)
-    assert report.checks[0].status is CitationCheckStatus.COULD_NOT_CHECK
-    assert report.fabrication_rate is None
+    report = CitationVerifier().verify(
+        "See [S1] and https://example.edu/paper", context
+    )
+    assert len(report.checks) == 2
+    assert all(item.status is CitationCheckStatus.VERIFIED for item in report.checks)
+    assert report.fabrication_rate == 0.0
 
 
 def test_rate_excludes_could_not_check():
@@ -130,8 +134,16 @@ def test_rate_excludes_could_not_check():
         Document("Grounded chunk."),
         Document("External paper.", {"url": "https://example.edu/paper"}),
     )
+    lookup = _MapLookup(
+        {
+            "https://example.edu/paper": SourceLookupResult(
+                status=SourceLookupStatus.UNAVAILABLE,
+                detail="offline",
+            )
+        }
+    )
     report = CitationVerifier().verify(
-        "Good [S1] and unchecked https://example.edu/paper", context
+        "Good [S1] and unchecked [S2].", context, lookup=lookup
     )
     statuses = [item.status for item in report.checks]
     assert CitationCheckStatus.VERIFIED in statuses
@@ -222,7 +234,7 @@ def test_trailing_slash_url_matches_injected_locator():
         Document("Paper abstract.", {"url": "https://example.edu/paper"})
     )
     report = CitationVerifier().verify("See https://example.edu/paper/.", context)
-    assert report.checks[0].status is CitationCheckStatus.COULD_NOT_CHECK
+    assert report.checks[0].status is CitationCheckStatus.VERIFIED
     assert report.checks[0].source_marker == "[S1]"
 
 
@@ -238,7 +250,7 @@ def test_doi_case_and_doi_org_wrapper_match():
     context = _context(Document("Paper abstract.", {"doi": "10.1234/FooBar"}))
     report = CitationVerifier().verify("See https://doi.org/10.1234/foobar", context)
     assert report.checks[0].source_marker == "[S1]"
-    assert report.checks[0].status is CitationCheckStatus.COULD_NOT_CHECK
+    assert report.checks[0].status is CitationCheckStatus.VERIFIED
 
 
 def test_url_hostname_case_matches_injected_locator():
@@ -247,7 +259,7 @@ def test_url_hostname_case_matches_injected_locator():
     )
     report = CitationVerifier().verify("See https://example.edu/paper", context)
     assert report.checks[0].source_marker == "[S1]"
-    assert report.checks[0].status is CitationCheckStatus.COULD_NOT_CHECK
+    assert report.checks[0].status is CitationCheckStatus.VERIFIED
 
 
 def test_url_not_in_injected_set_is_not_found():

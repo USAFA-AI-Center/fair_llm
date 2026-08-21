@@ -88,7 +88,13 @@ class KnowledgeBaseQueryTool(AbstractTool):
 
     @property
     def grounded_context(self) -> Optional[GroundedContext]:
-        """Accumulated sources from every successful retrieve in this session."""
+        """Accumulated sources for post-generation CitationVerifier checks.
+
+        Verification-only: ``prompt_block`` is always empty. Per-retrieval
+        cite-only blocks live in the Observation strings returned by each
+        ``acall``. Callers that need a prompt should use those observations
+        (or rebuild from ``sources``), not this property's prompt_block.
+        """
         if not self._session_sources:
             return None
         return GroundedContext(

@@ -55,7 +55,12 @@ class AbstractCitationVerifier(abc.ABC):
         *,
         lookup: Optional[AbstractSourceLookup] = None,
     ) -> CitationReport:
-        """Check extracted citations; lookup is optional and may be omitted."""
+        """Check citations against the injected set; lookup is optional.
+
+        Without a lookup, any citation that resolves to an injected source
+        is verified. With a lookup, sources that carry locators are also
+        checked for external reachability.
+        """
 
     async def averify(
         self,
