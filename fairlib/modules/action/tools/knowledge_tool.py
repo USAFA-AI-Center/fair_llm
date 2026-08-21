@@ -14,8 +14,8 @@ into a clear Observation for the calling agent to use in its reasoning process.
 This tool is the key component that enables the FactChecker agent.
 """
 
-import asyncio
 import logging
+import threading
 from typing import Optional
 
 from pydantic import BaseModel, Field
@@ -57,7 +57,7 @@ class KnowledgeBaseQueryTool(AbstractTool):
     input_schema = KnowledgeQueryInput
     output_schema = TextResult
     # Retrieval reads from the vector store. Session marker state is guarded by
-    # an asyncio.Lock so parallel READ_ONLY batches cannot assign duplicate [S#].
+    # a threading.Lock so parallel READ_ONLY batches cannot assign duplicate [S#].
     side_effect = SideEffect.READ_ONLY
 
     def __init__(
@@ -84,16 +84,19 @@ class KnowledgeBaseQueryTool(AbstractTool):
         self.grounder = grounder or GroundedContextBuilder(event_bus=event_bus)
         self._session_sources: list[GroundedSource] = []
         self._next_index = 1
-        self._session_lock = asyncio.Lock()
+        # threading.Lock: marker assignment has no await points, and an
+        # asyncio.Lock would bind to one loop and deadlock if the same
+        # tool instance is used from another event loop.
+        self._session_lock = threading.Lock()
 
     @property
     def grounded_context(self) -> Optional[GroundedContext]:
         """Accumulated sources for post-generation CitationVerifier checks.
 
-        Verification-only: ``prompt_block`` is always empty. Per-retrieval
+        Verification-only: prompt_block is always empty. Per-retrieval
         cite-only blocks live in the Observation strings returned by each
-        ``acall``. Callers that need a prompt should use those observations
-        (or rebuild from ``sources``), not this property's prompt_block.
+        acall. Callers that need a prompt should use those observations
+        (or rebuild from sources), not this property's prompt_block.
         """
         if not self._session_sources:
             return None
@@ -145,7 +148,7 @@ class KnowledgeBaseQueryTool(AbstractTool):
 
         # Serialize marker assignment: ToolExecutor may run READ_ONLY tools in
         # parallel on this shared instance.
-        async with self._session_lock:
+        with self._session_lock:
             context = self.grounder.build(
                 documents_from_hits(results),
                 start_index=self._next_index,

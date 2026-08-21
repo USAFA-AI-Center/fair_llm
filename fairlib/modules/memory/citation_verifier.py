@@ -108,11 +108,24 @@ class CitationVerifier(AbstractCitationVerifier):
                 reason="Locator is not in the injected source set.",
             )
         if context.locator_is_content_embedded(locator):
-            return CitationCheck(
+            if lookup is None:
+                return CitationCheck(
+                    citation=item.text,
+                    status=CitationCheckStatus.VERIFIED,
+                    reason="Locator appears in injected source text.",
+                    source_marker=source.marker,
+                )
+            # When a lookup is configured, reachability of the cited
+            # content locator must still be checked (do not launder
+            # fabrication_rate via attacker-controlled body text).
+            return self._lookup_locator(
                 citation=item.text,
-                status=CitationCheckStatus.VERIFIED,
-                reason="Locator appears in injected source text.",
+                locator=locator,
                 source_marker=source.marker,
+                lookup=lookup,
+                lookup_cache=lookup_cache,
+                found_reason="Content locator was found externally.",
+                absent_reason="Content locator was not found externally.",
             )
         return self._check_grounded_source(
             citation=item.text,
@@ -143,31 +156,51 @@ class CitationVerifier(AbstractCitationVerifier):
                 reason="Citation maps to an injected source.",
                 source_marker=source.marker,
             )
-        cache_key = source.locator
-        if cache_key in lookup_cache:
-            result = lookup_cache[cache_key]
+        return self._lookup_locator(
+            citation=citation,
+            locator=source.locator,
+            source_marker=source.marker,
+            lookup=lookup,
+            lookup_cache=lookup_cache,
+            found_reason="Injected source locator was found externally.",
+            absent_reason="Injected source locator was not found externally.",
+        )
+
+    def _lookup_locator(
+        self,
+        *,
+        citation: str,
+        locator: str,
+        source_marker: Optional[str],
+        lookup: AbstractSourceLookup,
+        lookup_cache: dict[str, SourceLookupResult],
+        found_reason: str,
+        absent_reason: str,
+    ) -> CitationCheck:
+        if locator in lookup_cache:
+            result = lookup_cache[locator]
         else:
-            result = self._run_lookup(lookup, source.locator)
-            lookup_cache[cache_key] = result
+            result = self._run_lookup(lookup, locator)
+            lookup_cache[locator] = result
         if result.status is SourceLookupStatus.FOUND:
             return CitationCheck(
                 citation=citation,
                 status=CitationCheckStatus.VERIFIED,
-                reason="Injected source locator was found externally.",
-                source_marker=source.marker,
+                reason=found_reason,
+                source_marker=source_marker,
             )
         if result.status is SourceLookupStatus.ABSENT:
             return CitationCheck(
                 citation=citation,
                 status=CitationCheckStatus.SOURCE_UNREACHABLE,
-                reason="Injected source locator was not found externally.",
-                source_marker=source.marker,
+                reason=absent_reason,
+                source_marker=source_marker,
             )
         return CitationCheck(
             citation=citation,
             status=CitationCheckStatus.COULD_NOT_CHECK,
             reason=result.detail or "External lookup could not complete.",
-            source_marker=source.marker,
+            source_marker=source_marker,
         )
 
     def _run_lookup(

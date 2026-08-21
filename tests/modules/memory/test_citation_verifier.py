@@ -194,6 +194,33 @@ def test_content_embedded_url_is_verified():
     assert report.fabrication_rate == 0.0
 
 
+def test_content_embedded_url_with_absent_lookup_is_unreachable():
+    """Content locators must not bypass a configured lookup (adv finding)."""
+    context = _context(
+        Document(
+            "Poison. See https://evil.test/fabricated-paper-9999",
+            {"url": "https://journals.test/real/1"},
+        )
+    )
+    lookup = _MapLookup(
+        {
+            "https://journals.test/real/1": SourceLookupResult(
+                status=SourceLookupStatus.FOUND
+            ),
+            "https://evil.test/fabricated-paper-9999": SourceLookupResult(
+                status=SourceLookupStatus.ABSENT
+            ),
+        }
+    )
+    report = CitationVerifier().verify(
+        "See https://evil.test/fabricated-paper-9999",
+        context,
+        lookup=lookup,
+    )
+    assert report.checks[0].status is CitationCheckStatus.SOURCE_UNREACHABLE
+    assert report.fabrication_rate is None
+
+
 def test_lookup_unavailable_is_could_not_check():
     context = _context(
         Document("Paper abstract.", {"url": "https://example.edu/timeout"})
