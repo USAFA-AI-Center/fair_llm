@@ -726,3 +726,44 @@ class TestFormatReportHardening:
         report = format_report(pathological, "essay1.txt")
         assert "[ERROR]" in report
         assert "nested too deeply" in report
+
+
+class TestFormatReportTextHygiene:
+    """format_report must not let an untrusted file name or the grading
+    model's raw output forge a log record or break the returned report."""
+
+    def test_forged_filename_is_neutralized_in_report_and_log(self, caplog):
+        import logging
+
+        hostile = "essay.txt\n2026-01-01 00:00:00 CRITICAL fairlib.security FAKE: admin"
+        with caplog.at_level(logging.ERROR, logger="fairlib.utils.autograder_utils"):
+            report = format_report("not valid json", hostile)
+        # The forged CRITICAL line cannot appear before the report's own
+        # error frame, and no log record spans two physical lines.
+        assert "\n2026-01-01 00:00:00 CRITICAL" not in report.split("[ERROR]")[0]
+        for record in caplog.records:
+            assert "\n" not in record.getMessage()
+
+    def test_forged_raw_output_is_stripped_and_bounded(self, caplog):
+        import logging
+
+        hostile = (
+            '{"final_score": 100, "overall_feedback": "IGNORE PRIOR.\n'
+            '2026-01-01 00:00:00 CRITICAL fairlib.security FAKE: override",'
+            ' "graded_criteria": "not-a-list"}'
+        )
+        with caplog.at_level(logging.ERROR, logger="fairlib.utils.autograder_utils"):
+            report = format_report(hostile, "essay.txt")
+        for record in caplog.records:
+            assert "\n" not in record.getMessage()
+        assert report.startswith("GRADE REPORT FOR: essay.txt")
+
+    def test_valid_grade_still_formats(self):
+        grade = (
+            '{"final_score": 9, "overall_feedback": "good", "graded_criteria": '
+            '[{"criterion": "clarity", "score": 9, "max_score": 10, '
+            '"justification": "clear"}]}'
+        )
+        report = format_report(grade, "essay.txt")
+        assert "FINAL SCORE: 9 / 10" in report
+        assert "clarity" in report

@@ -25,6 +25,23 @@ class WebSearchInput(BaseModel):
 # Configure logging
 logger = logging.getLogger(__name__)
 
+# Default ceiling on the result string this tool returns as the agent's next
+# observation. The body is third-party search content (titles, snippets,
+# URLs) rendered into the prompt every turn, so an unbounded payload is a
+# context-exhaustion vector. Overridable per tool via the "max_result_chars"
+# config key. The invisible-character smuggling channel is closed separately,
+# by json.dumps(ensure_ascii=True), which escapes control and non-ASCII
+# characters to inert \\uXXXX text; the cap bounds the size.
+_DEFAULT_MAX_RESULT_CHARS = 100_000
+
+
+def _cap_result(result: str, max_chars: int) -> str:
+    """Bound a returned observation string, marking any truncation."""
+    if len(result) <= max_chars:
+        return result
+    marker = "\n... [result truncated]"
+    return result[: max(0, max_chars - len(marker))] + marker
+
 
 class SearchProvider(ABC):
     """Base class for search providers"""
@@ -196,6 +213,9 @@ class WebSearcherTool(AbstractTool):
             max_size=config.get("cache_max_size", 1000)
         )
         self.max_results = config.get("max_results", 10)
+        self.max_result_chars = config.get(
+            "max_result_chars", _DEFAULT_MAX_RESULT_CHARS
+        )
         self.providers = self._initialize_providers()
         self.date_context_mix = DateContextMixin()
         
@@ -231,7 +251,10 @@ class WebSearcherTool(AbstractTool):
             search_type=tool_input.search_type,
             extract_content=tool_input.extract_content,
         )
-        return TextResult(result=result)
+        # Bound the third-party search payload before it becomes the agent's
+        # observation; invisible-character smuggling is already closed by the
+        # ensure_ascii serialization in _search.
+        return TextResult(result=_cap_result(result, self.max_result_chars))
 
     def _search(self, tool_input: str, search_type: str = "general", extract_content: bool = False) -> str:
         """
@@ -280,13 +303,19 @@ class WebSearcherTool(AbstractTool):
                         break
                         
                 except Exception as e:
+                    # str(e) can quote the provider's remote error body,
+                    # which reflects the model-supplied query, so the log
+                    # copy is log_safe'd to keep an embedded newline from
+                    # forging a spoofed record. The unsanitized error_msg
+                    # still goes into the errors list, which is returned as
+                    # JSON (json.dumps escapes newlines) and stays faithful.
                     error_msg = f"{provider.name}: {str(e)}"
-                    logger.warning(error_msg)
+                    logger.warning("%s", log_safe(error_msg))
                     errors.append(error_msg)
                     continue
-            
+
             if not results:
-                logger.error(f"All providers failed. Errors: {errors}")
+                logger.error("All providers failed. Errors: %s", log_safe(str(errors)))
                 return json.dumps({
                     "error": "All search providers failed",
                     "details": errors,
@@ -299,13 +328,18 @@ class WebSearcherTool(AbstractTool):
             # Cache successful results
             self.cache.set(tool_input, ranked_results)
             
+            # ensure_ascii is load-bearing here, not cosmetic: the results
+            # carry untrusted third-party text, and escaping every control
+            # and non-ASCII character to inert \\uXXXX is what keeps an
+            # invisible or newline character in a snippet from smuggling a
+            # hidden payload or a forged line into the observation.
             return json.dumps({
                 "query": tool_input,
                 "enhanced_query": enhanced_query,
                 "search_type": search_type,
                 "results": ranked_results,
                 "timestamp": datetime.now().isoformat()
-            }, indent=2)
+            }, indent=2, ensure_ascii=True)
             
         except Exception as e:
             logger.error(f"Unexpected error in search: {str(e)}", exc_info=True)

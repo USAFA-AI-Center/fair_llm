@@ -30,6 +30,23 @@ from fairlib import Message
 
 logger = logging.getLogger(__name__)
 
+# Default ceiling on the result string this tool returns as the agent's next
+# observation. The body is scraped third-party content (HTML tables, JSON
+# fields, PDF/Excel text) rendered into the prompt, so an unbounded payload
+# is a context-exhaustion vector. Overridable via the max_result_chars
+# constructor argument. Invisible-character smuggling is closed separately by
+# json.dumps(ensure_ascii=True), which escapes control and non-ASCII
+# characters to inert \\uXXXX text; the cap bounds the size.
+_DEFAULT_MAX_RESULT_CHARS = 100_000
+
+
+def _cap_result(result: str, max_chars: int) -> str:
+    """Bound a returned observation string, marking any truncation."""
+    if len(result) <= max_chars:
+        return result
+    marker = "\n... [result truncated]"
+    return result[: max(0, max_chars - len(marker))] + marker
+
 
 class ExtractedData(BaseModel):
     """Standard format for extracted data"""
@@ -671,9 +688,11 @@ class WebDataExtractor(AbstractTool):
         *,
         security_manager: Optional[AbstractSecurityManager] = None,
         network_egress: Optional[Sequence[Tuple[str, int]]] = None,
+        max_result_chars: int = _DEFAULT_MAX_RESULT_CHARS,
     ) -> None:
         self.llm = llm
         self.output_model = output_model
+        self.max_result_chars = max_result_chars
         if network_egress is not None:
             self.network_egress = network_egress
         self.content_fetcher = ContentFetcher(
@@ -693,7 +712,12 @@ class WebDataExtractor(AbstractTool):
         Returns a TextResult carrying the JSON results string, the same
         observation the tool produced before the typed contract.
         """
-        return TextResult(result=self._extract(tool_input.input))
+        # Bound the scraped payload before it becomes the agent's observation;
+        # invisible-character smuggling is already closed by the ensure_ascii
+        # serialization in _format_results.
+        return TextResult(
+            result=_cap_result(self._extract(tool_input.input), self.max_result_chars)
+        )
 
     def _extract(self, tool_input: str) -> str:
         """
@@ -1256,8 +1280,13 @@ If no actual data is found, return:
                 "Search for API documentation with example endpoints",
                 "Try adding 'filetype:csv' or 'filetype:json' to your search"
             ]
-        
-        return json.dumps(result, indent=2)
+
+        # ensure_ascii is load-bearing: the extracted_data carries untrusted
+        # scraped text, and escaping every control and non-ASCII character to
+        # inert \\uXXXX is what keeps an invisible or newline character in a
+        # scraped cell from smuggling a hidden payload or a forged line into
+        # the observation.
+        return json.dumps(result, indent=2, ensure_ascii=True)
     
     def _generate_summary(self, data: List[ExtractedData], 
                          docs: List[ExtractedData], 

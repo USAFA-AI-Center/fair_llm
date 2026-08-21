@@ -29,6 +29,11 @@ from pydantic import ValidationError
 
 # Framework imports
 from fairlib.core.errors import ConfigurationError
+from fairlib.core.text_hygiene import (
+    collapse_untrusted_text,
+    log_safe,
+    strip_invisible_text,
+)
 from fairlib.core.types import Document, FinalGrade, GradingCriterion
 from fairlib.utils.document_processor import DocumentProcessor
 
@@ -54,6 +59,13 @@ except Exception:
     _CHROMA_AVAILABLE = False
 
 logger = logging.getLogger(__name__)
+
+# Bounds for untrusted text rendered into a grade report or its log line: the
+# graded file name and the grading model's raw output. The name collapses to
+# one bounded line; the raw-output display keeps line structure for a human
+# reader but strips invisible characters and is length-bounded.
+_MAX_REPORT_NAME_CHARS = 200
+_MAX_RAW_OUTPUT_CHARS = 2000
 
 
 # ------------------------------------------------------------------------------
@@ -149,6 +161,16 @@ def create_agent(
 
 def format_report(grade_json_str: str, filename: str) -> str:
     """Formats the final JSON grade into a human-readable report."""
+    # filename and the grading model's raw output are untrusted: the name is
+    # an uploaded file name, and the output is a model completion the graded
+    # submission can steer. Both render into this report string (which a
+    # downstream reviewing agent or a UI can re-read) and into log lines, so
+    # a newline in either could forge a spoofed log record or break the
+    # report frame. Sanitize once and use the clean forms below. The original
+    # grade_json_str is still parsed as JSON; only its display copy is
+    # invisible-stripped and length-bounded.
+    safe_name = collapse_untrusted_text(filename, _MAX_REPORT_NAME_CHARS)
+    safe_raw = strip_invisible_text(grade_json_str)[:_MAX_RAW_OUTPUT_CHARS]
     try:
         raw_data = json.loads(grade_json_str)
 
@@ -157,13 +179,16 @@ def format_report(grade_json_str: str, filename: str) -> str:
         # membership test below raise a misleading TypeError.
         if not isinstance(raw_data, dict):
             return (
-                f"GRADE REPORT FOR: {filename}\n\n[ERROR]\n"
+                f"GRADE REPORT FOR: {safe_name}\n\n[ERROR]\n"
                 f"The final evaluation was not a JSON object.\n\n"
-                f"Raw Output:\n{grade_json_str}"
+                f"Raw Output:\n{safe_raw}"
             )
 
         if "error" in raw_data:
-            return f"GRADE REPORT FOR: {filename}\n\n[ERROR]\n{raw_data['error']}"
+            return (
+                f"GRADE REPORT FOR: {safe_name}\n\n[ERROR]\n"
+                f"{strip_invisible_text(str(raw_data['error']))[:_MAX_RAW_OUTPUT_CHARS]}"
+            )
 
         # The rubric aligner tools return GradeResult, which nests the
         # FinalGrade under a single "grade" key. A manager that echoes the
@@ -174,7 +199,7 @@ def format_report(grade_json_str: str, filename: str) -> str:
 
         data: FinalGrade = FinalGrade.model_validate(raw_data)
 
-        report_lines = [f"GRADE REPORT FOR: {filename}\n", "=" * 40]
+        report_lines = [f"GRADE REPORT FOR: {safe_name}\n", "=" * 40]
 
         total_max_score = sum(item.max_score for item in data.graded_criteria)
         # The itemized criteria are the ground truth for the total. The
@@ -195,31 +220,38 @@ def format_report(grade_json_str: str, filename: str) -> str:
 
     except ValidationError as e:
         logger.error(
-            f"Could not validate the final JSON evaluation against schema for {filename}. "
-            f"Error: {e}. Raw output:\n{grade_json_str}"
+            "Could not validate the final JSON evaluation against schema for "
+            "%s. Error: %s. Raw output: %s",
+            safe_name,
+            e,
+            log_safe(grade_json_str, max_chars=500),
         )
         return (
-            f"GRADE REPORT FOR: {filename}\n\n[ERROR]\n"
+            f"GRADE REPORT FOR: {safe_name}\n\n[ERROR]\n"
             f"Could not validate the final AI evaluation against the expected format. Details: {e}\n\n"
-            f"Raw Output:\n{grade_json_str}"
+            f"Raw Output:\n{safe_raw}"
         )
     except (json.JSONDecodeError, TypeError) as e:
         logger.error(
-            f"Could not parse the final JSON evaluation for {filename}. Error: {e}. Raw output:\n{grade_json_str}"
+            "Could not parse the final JSON evaluation for %s. Error: %s. "
+            "Raw output: %s",
+            safe_name,
+            e,
+            log_safe(grade_json_str, max_chars=500),
         )
         return (
-            f"GRADE REPORT FOR: {filename}\n\n[ERROR]\n"
+            f"GRADE REPORT FOR: {safe_name}\n\n[ERROR]\n"
             f"Could not parse the final AI evaluation. Details: {e}\n\n"
-            f"Raw Output:\n{grade_json_str}"
+            f"Raw Output:\n{safe_raw}"
         )
     except RecursionError:
         # A pathologically nested payload (deep bracket text echoed by the
         # model) must degrade to a report error like any other bad output,
         # not escape as a bare RecursionError. The raw payload is withheld:
         # re-rendering something that deep helps nobody.
-        logger.error(f"Grade JSON for {filename} is nested too deeply to parse.")
+        logger.error("Grade JSON for %s is nested too deeply to parse.", safe_name)
         return (
-            f"GRADE REPORT FOR: {filename}\n\n[ERROR]\n"
+            f"GRADE REPORT FOR: {safe_name}\n\n[ERROR]\n"
             f"The AI evaluation was nested too deeply to parse safely."
         )
 
@@ -488,8 +520,12 @@ def aggregate_and_format_report(json_list: List[str], filename: str, method: str
         aggregated_grade = GradeAggregator.aggregate_from_json(json_list, method, consistency_threshold)
         return format_report(aggregated_grade.model_dump_json(), filename)
     except Exception as e:
-        logger.error(f"Failed to aggregate grades for {filename}: {e}")
-        return f"GRADE REPORT FOR: {filename}\n\n[ERROR]\nFailed to aggregate grades: {e}"
+        # filename is untrusted (an uploaded name); collapse it to one
+        # bounded line before it reaches the log or the returned report so a
+        # newline cannot forge a log record or break the report frame.
+        safe_name = collapse_untrusted_text(filename, _MAX_REPORT_NAME_CHARS)
+        logger.error("Failed to aggregate grades for %s: %s", safe_name, e)
+        return f"GRADE REPORT FOR: {safe_name}\n\n[ERROR]\nFailed to aggregate grades: {e}"
 
 
 # ------------------------------------------------------------------------------

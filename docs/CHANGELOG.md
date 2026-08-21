@@ -45,10 +45,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `DocumentProcessor` folder-loader line that names a walked filename or
   path (the upload path was already sanitized at its trust boundary; the
   folder-ingest path, reachable through the tutor's knowledge-base setup,
-  was not), the `WebSearcherTool` and `WebDataExtractor` lines that name a
-  model-supplied query or URL, and the MCP connect-failure line (a rogue
-  server's handshake string, such as an unsupported protocol version,
-  reaches it through the exception text).
+  was not), the `WebSearcherTool` query, cache, and provider-failure lines
+  (the last quotes a remote search API's error body, which reflects the
+  query) and the `WebDataExtractor` lines that name a model-supplied URL,
+  the MCP connect-failure line (a rogue server's handshake string, such as
+  an unsupported protocol version, reaches it through the exception text),
+  and the `format_report`/`aggregate_and_format_report` grade-report lines
+  in `autograder_utils` (which name an uploaded file name and the grading
+  model's raw output).
   Both also remove the full Unicode Default_Ignorable_Code_Point property -
   variation selectors, the combining grapheme joiner, script fillers, and
   the reserved (unassigned) code points those blocks carve out - so the
@@ -146,6 +150,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `WebSearcherTool` and `WebDataExtractor` now bound the result string they
+  return as the agent's observation. Both ingest untrusted third-party
+  content (search snippets, scraped tables, JSON, PDF and Excel text) into
+  the next turn's prompt, the same trust boundary the MCP and RAG tools
+  already cap; they previously returned an unbounded payload, a
+  context-exhaustion vector. The result is capped with a truncation marker,
+  tunable via `WebSearcherTool`'s `max_result_chars` config key and
+  `WebDataExtractor`'s `max_result_chars` argument (default 100,000). The
+  invisible-character smuggling channel on these tools is closed by their
+  `json.dumps(ensure_ascii=True)` serialization, which escapes control and
+  non-ASCII characters to inert text; that argument is now passed
+  explicitly at the result-building call sites so the security-relevant
+  default cannot be silently flipped.
+- `autograder_utils.format_report` and `aggregate_and_format_report` now
+  sanitize the untrusted grade file name and the grading model's raw output
+  in the report string they return, not only in their log lines: the name
+  collapses to one bounded line and the raw-output display is
+  invisible-stripped and length-bounded, so a report re-read by a
+  downstream agent or UI cannot carry a forged line or a hidden payload.
 - `ToolInvocationError.render_observation` now collapses the rendered
   failure line to one bounded visible line (whitespace and newlines
   collapsed, invisible characters stripped, length capped) via
