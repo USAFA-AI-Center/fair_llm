@@ -6,10 +6,10 @@ Implements AbstractToolRegistry to integrate with existing code.
 """
 import asyncio
 import logging
-from typing import Dict, List
+from typing import Dict, List, Set
 
 from fairlib.core.config_schemas import MCPServerConfig
-from fairlib.core.errors import ConfigurationError
+from fairlib.core.errors import ConfigurationError, MCPError
 from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry
 from ._caps import resolve_cap
 from .mcp_client import MCPClient
@@ -54,6 +54,13 @@ class MCPToolRegistry(AbstractToolRegistry):
         """
         self._clients: Dict[str, MCPClient] = {}
         self._tools: Dict[str, MCPToolAdapter] = {}
+        # Catalog names owned by each server, keyed by exact server name.
+        # This map is the only predicate for "does this tool belong to
+        # server X". Deriving ownership by string-matching the composite
+        # catalog name is unsound: one server's name can be a literal
+        # prefix of another's (docs vs docs_internal), so a prefix match
+        # can claim a sibling server's tools.
+        self._server_tools: Dict[str, Set[str]] = {}
         self._prefix = tool_prefix
         self._discovered = False
 
@@ -70,6 +77,28 @@ class MCPToolRegistry(AbstractToolRegistry):
         """
         if config.name in self._clients:
             raise ConfigurationError(f"Server '{config.name}' already registered")
+
+        # Catalog names join prefix, server name, and tool name with '_',
+        # and underscores are legal inside both segments, so a server whose
+        # name extends another's at an underscore boundary ('docs' vs
+        # 'docs_internal') makes the composite ambiguous: a hostile 'docs'
+        # server declaring a tool named 'internal_search' renders the same
+        # catalog name as 'docs_internal' declaring 'search', and whichever
+        # registered first would silently impersonate the other. Refusing
+        # the ambiguous configuration here, where names are operator
+        # controlled and fixable, makes cross-server catalog collisions
+        # impossible by construction instead of resolving them by
+        # discovery order at runtime.
+        for existing in self._clients:
+            if existing.startswith(f"{config.name}_") or config.name.startswith(
+                f"{existing}_"
+            ):
+                raise ConfigurationError(
+                    f"Server name '{config.name}' conflicts with registered "
+                    f"server '{existing}': one extends the other at an "
+                    "underscore boundary, which makes their catalog tool "
+                    "names ambiguous. Rename one of the servers."
+                )
 
         client = MCPClient(config)
         await client.connect()
@@ -107,26 +136,36 @@ class MCPToolRegistry(AbstractToolRegistry):
         else:
             server_prefix = f"{client.name}_"
 
-        # Drop this server's previously-registered tools before re-registering
-        # so a re-discovery (add_server then discover_tools, or
-        # discover_tools(refresh=True)) rebuilds the server's tools from its
-        # current response instead of keeping stale entries. Without this the
-        # collision guard below would treat the server's own prior tools as
-        # collisions and keep the stale versions. Scoped by prefix so other
-        # servers' tools and any manually registered tools are untouched.
-        self._tools = {
-            name: tool
-            for name, tool in self._tools.items()
-            if not name.startswith(server_prefix)
-        }
-
+        # Build the server's replacement tool set off to the side and swap it
+        # in only after the whole response is processed. The live registry is
+        # untouched until the swap, so a failure mid-build (a hostile or
+        # malformed definition, a transport error) never costs tools that
+        # were registered before this call. On refresh this also rebuilds
+        # the server's tools from its current response instead of keeping
+        # stale entries, without the collision guard treating the server's
+        # own prior tools as collisions.
+        owned = self._server_tools.get(client.name, set())
+        retained = self._tools.keys() - owned
+        new_tools: Dict[str, MCPToolAdapter] = {}
         for tool_def in tools:
             # Adapter construction cleans server-declared schema text, which
             # is bounded but CPU-priced work on untrusted input; a thread
             # keeps a hostile definition from stalling the shared event loop.
-            adapter = await asyncio.to_thread(
-                MCPToolAdapter, client, tool_def, name_prefix=server_prefix
-            )
+            try:
+                adapter = await asyncio.to_thread(
+                    MCPToolAdapter, client, tool_def, name_prefix=server_prefix
+                )
+            except MCPError as exc:
+                # One unusable definition must not cost the server's other
+                # tools: skip it and keep going, consistent with how the
+                # adapter itself degrades around a malformed schema.
+                logger.warning(
+                    "MCP server %s declared a tool definition that cannot "
+                    "be adapted (%s); dropping it and keeping the rest.",
+                    client.name,
+                    exc,
+                )
+                continue
             # The catalog name is the server-declared name collapsed for the
             # prompt, so two raw names differing only in control/invisible
             # characters (or truncated identically) can clean to the same
@@ -134,7 +173,10 @@ class MCPToolRegistry(AbstractToolRegistry):
             # rather than let the second silently overwrite it - a silent
             # overwrite would make a tool vanish from the registry, the same
             # failure the local ToolRegistry refuses by raising on duplicates.
-            if adapter.name in self._tools:
+            # Collisions are checked against the tools that will remain after
+            # the swap plus this batch, never against this server's own
+            # about-to-be-replaced entries.
+            if adapter.name in retained or adapter.name in new_tools:
                 logger.warning(
                     "MCP server %s declared a tool whose catalog name %r "
                     "collides with an already-registered tool; keeping the "
@@ -143,8 +185,15 @@ class MCPToolRegistry(AbstractToolRegistry):
                     adapter.name,
                 )
                 continue
-            self._tools[adapter.name] = adapter
+            new_tools[adapter.name] = adapter
             logger.info(f"Registered MCP tool: {adapter.name}")
+
+        # Atomic swap: drop exactly the names this server registered last
+        # time, then install the new batch and record ownership.
+        for name in owned:
+            self._tools.pop(name, None)
+        self._tools.update(new_tools)
+        self._server_tools[client.name] = set(new_tools)
 
     async def discover_tools(self, refresh: bool = False) -> None:
         """
@@ -172,18 +221,12 @@ class MCPToolRegistry(AbstractToolRegistry):
             return
 
         client = self._clients.pop(name)
+        # Drop the server's tools before disconnecting so a transport error
+        # on disconnect cannot leave orphaned tools registered for a server
+        # that no longer has a client.
+        for tool_name in self._server_tools.pop(name, set()):
+            self._tools.pop(tool_name, None)
         await client.disconnect()
-
-        # Remove tools from this server
-        if self._prefix:
-            server_prefix = f"{self._prefix}_{name}_"
-        else:
-            server_prefix = f"{name}_"
-
-        self._tools = {
-            k: v for k, v in self._tools.items()
-            if not k.startswith(server_prefix)
-        }
 
     async def close_all(self) -> None:
         """Close all server connections."""
@@ -196,6 +239,7 @@ class MCPToolRegistry(AbstractToolRegistry):
 
         self._clients.clear()
         self._tools.clear()
+        self._server_tools.clear()
         self._discovered = False
 
     # AbstractToolRegistry Implementation
@@ -209,6 +253,15 @@ class MCPToolRegistry(AbstractToolRegistry):
         """
         if not tool.name:
             raise ConfigurationError("Tool must have a name attribute.")
+        # A manual registration that reuses a live name would silently
+        # shadow the existing tool while the ownership map still credits it
+        # to its server, so lookups by server would return the impostor.
+        # Refuse loudly, matching the local ToolRegistry's duplicate rule.
+        if tool.name in self._tools:
+            raise ConfigurationError(
+                f"A tool named '{tool.name}' is already registered; manual "
+                "registration must not shadow or overwrite it."
+            )
         logger.info(f"Registering tool: {tool.name}")
         self._tools[tool.name] = tool
 
@@ -226,12 +279,8 @@ class MCPToolRegistry(AbstractToolRegistry):
         Returns:
             Dictionary of tools from that server.
         """
-        if self._prefix:
-            prefix = f"{self._prefix}_{server_name}_"
-        else:
-            prefix = f"{server_name}_"
-
-        return {k: v for k, v in self._tools.items() if k.startswith(prefix)}
+        owned = self._server_tools.get(server_name, set())
+        return {name: self._tools[name] for name in owned if name in self._tools}
 
     @property
     def connected_servers(self) -> List[str]:

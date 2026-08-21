@@ -102,13 +102,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   are dropped with a warning), so a hostile server cannot flood the catalog
   or the discovery path. The registry constructs adapters in a worker thread
   so schema cleaning never stalls the shared event loop. All cap defaults
-  live in `MCPServerConfig` as the single source of truth.
+  live in `MCPServerConfig` as the single source of truth. The registry
+  tracks tool ownership by exact server identity (a server-name -> tool-names
+  map) instead of prefix-matching composite catalog names, so discovery,
+  `remove_server`, and `get_tools_by_server` can never evict or claim
+  another server's tools. Because catalog names join prefix, server name,
+  and tool name with `_`, a server name that extends another's at an
+  underscore boundary (`docs` vs `docs_internal`) would still make the
+  composite ambiguous - a hostile `docs` server declaring a tool
+  `internal_search` renders the same catalog name as `docs_internal`
+  declaring `search` - so `add_server` refuses that configuration with a
+  `ConfigurationError` before connecting, making cross-server catalog
+  collisions impossible by construction instead of resolving them by
+  discovery order. `register_tool` likewise refuses a name that is already
+  registered rather than silently shadowing it. Discovery builds a server's
+  replacement tool set to the side and swaps it in atomically, so a failure
+  mid-build never costs tools registered before the call; a definition
+  without a usable string `name` raises the typed `MCPError` from the
+  adapter (the name is the wire dispatch key, the one field that cannot be
+  degraded around) and the registry drops just that definition with a
+  warning, keeping the server's other tools.
 - `DocumentProcessor.stats` gains `files_skipped_missing_deps`, counting
   files skipped by the folder loaders because an optional extra is not
   installed, so stats account for every attempted file.
 
 ### Changed
 
+- `ToolInvocationError.render_observation` now collapses the rendered
+  failure line to one bounded visible line (whitespace and newlines
+  collapsed, invisible characters stripped, length capped) via
+  `collapse_untrusted_text`. Failure detail can quote text authored by
+  whatever the tool talked to - an MCP server's JSON-RPC error message, a
+  search API's error body - so a hostile endpoint that fails on purpose
+  previously had an unbounded, unstripped channel into the observation the
+  model reads, bypassing the result-hygiene applied on the success path.
+  Cleaning happens centrally at the single point where failure text enters
+  the prompt, so no adapter's except handler has to remember it; typed
+  fields (`raw_output`, `kind`, `tool_name`) are unchanged for debugging.
 - `DocumentProcessor.save_uploaded_file` now treats the caller-supplied file
   name as untrusted: it rejects a non-string name, collapses the name to one
   bounded visible line (control, format, and invisible characters removed) so
@@ -121,7 +151,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   name flowed straight into `os.path.join`, which discards the base directory
   for an absolute path and never strips `..`, allowing an arbitrary-file
   write outside the upload directory (path traversal), and a name carrying a
-  newline forged log lines (CWE-117).
+  newline forged log lines (CWE-117). The write opens with `O_NOFOLLOW`
+  where the platform provides it, so a symlink planted at the target name
+  between the containment check and the write is refused in the open
+  syscall itself (surfaced as `DocumentProcessingError`) rather than
+  followed - closing the check-then-act window instead of narrowing it.
 - `DocumentProcessor`: a file whose extractor needs a missing optional extra
   now surfaces the actionable `ImportError` instead of silently yielding zero
   segments; the folder loaders skip such files, keep the rest of the corpus,

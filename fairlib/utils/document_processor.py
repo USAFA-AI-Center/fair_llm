@@ -2,6 +2,7 @@
 Document Processor
 """
 
+import errno
 import os
 import io
 import zipfile
@@ -209,8 +210,29 @@ class DocumentProcessor:
         
         # Create subdirectories if needed
         os.makedirs(os.path.dirname(file_path), exist_ok=True)
-        
-        with open(file_path, "wb") as f:
+
+        # O_NOFOLLOW makes the open itself refuse a symlink at the target,
+        # closing the window between the realpath containment check above
+        # and this write: a link planted in that window cannot redirect the
+        # write outside files_directory, because refusal happens in the
+        # open syscall rather than in a separate check that can go stale.
+        # On platforms without the flag this degrades to a plain open, and
+        # the containment check above remains the guard.
+        open_flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+        open_flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+        try:
+            fd = os.open(file_path, open_flags, 0o644)
+        except OSError as e:
+            if e.errno == errno.ELOOP:
+                # The symlink refusal is a hostile-name outcome, so it
+                # surfaces as the typed boundary error; every other OSError
+                # here is an ordinary filesystem condition callers already
+                # catch by type.
+                raise DocumentProcessingError(
+                    f"Unsafe upload filename: {filename!r}"
+                ) from e
+            raise
+        with os.fdopen(fd, "wb") as f:
             f.write(content)
         
         logger.info(f"Saved uploaded file to {file_path}")

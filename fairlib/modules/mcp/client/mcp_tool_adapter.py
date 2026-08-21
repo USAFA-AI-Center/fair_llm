@@ -18,7 +18,7 @@ import logging
 from pydantic import BaseModel, ConfigDict, Field, create_model
 
 from fairlib.core.config_schemas import MCPServerConfig
-from fairlib.core.errors import ToolInvocationError
+from fairlib.core.errors import MCPError, ToolInvocationError
 from fairlib.core.interfaces.tools import (
     AbstractTool,
     SideEffect,
@@ -232,7 +232,18 @@ class MCPToolAdapter(AbstractTool):
             name_prefix: Optional prefix for the tool name (e.g., "mcp_filesystem_").
         """
         self._client = mcp_client
-        self._mcp_tool_name = tool_definition["name"]
+        # The name is the one field the adapter cannot degrade around: it is
+        # the wire-dispatch key acall sends back to the server. A definition
+        # without a usable string name is a protocol violation, so it raises
+        # the typed MCP contract error rather than a raw KeyError; the
+        # registry skips the definition and keeps the server's other tools.
+        raw_name = tool_definition.get("name")
+        if not isinstance(raw_name, str) or not raw_name:
+            raise MCPError(
+                f"MCP server '{mcp_client.name}' declared a tool definition "
+                "without a usable string 'name' field."
+            )
+        self._mcp_tool_name = raw_name
         self._raw_input_schema = tool_definition.get("inputSchema", {})
 
         # The server-declared name renders into the tool catalog in the
@@ -340,11 +351,14 @@ class MCPToolAdapter(AbstractTool):
             }
             dropped = sorted(set(arguments) - set(filtered))
             if dropped:
-                # Key names only - values may be secrets.
+                # Key names only - values may be secrets. The keys reach
+                # this log line from the model's tool_input through the
+                # permissive fallback model, so they are collapsed like any
+                # other untrusted text before they can forge a log record.
                 logger.warning(
                     "MCPToolAdapter: dropped undeclared argument keys for %s: %s",
                     self.name,
-                    ", ".join(dropped),
+                    ", ".join(collapse_untrusted_text(key, 128) for key in dropped),
                 )
             arguments = filtered
         elif arguments:

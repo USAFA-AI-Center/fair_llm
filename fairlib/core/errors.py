@@ -61,6 +61,16 @@ from typing import Any, List, Optional
 
 from pydantic import ValidationError
 
+from fairlib.core.text_hygiene import collapse_untrusted_text
+
+# Bound on the failure detail render_observation embeds in the prompt.
+# Failure text can quote content authored by whatever the tool talked to
+# (an MCP server's JSON-RPC error message, an HTTP error body), so it is
+# untrusted on the same footing as a successful tool result. Left raw, a
+# tool that fails on purpose is an unbounded injection channel into every
+# later turn. Generous enough for real tracebacks and validation detail.
+_MAX_OBSERVATION_ERROR_CHARS = 4096
+
 __all__ = [
     "FairlibError",
     "PlannerParseError",
@@ -594,8 +604,20 @@ class ToolInvocationError(FairlibError):
         identical no matter which boundary caught the failure. Subclasses
         extend the text with their own guidance (see
         ToolInputValidationError).
+
+        The rendered line is collapsed to one bounded visible line here, at
+        the single point where failure text enters the prompt, because the
+        detail can quote text authored by whatever the tool talked to (an
+        MCP server's error message, a search API's error body). A hostile
+        endpoint that fails on purpose must not gain a raw multi-line,
+        invisible-character, unbounded channel that the success path's
+        result hygiene would have denied; cleaning centrally means no
+        adapter's except handler has to remember it.
         """
-        return f"Error in tool '{self.tool_name}': {self}"
+        return collapse_untrusted_text(
+            f"Error in tool '{self.tool_name}': {self}",
+            _MAX_OBSERVATION_ERROR_CHARS,
+        )
 
 
 class EgressPolicyDeniedError(FairlibError):

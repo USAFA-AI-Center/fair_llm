@@ -135,6 +135,26 @@ def test_save_uploaded_file_strips_directory_components(tmp_path):
     assert Path(saved).read_text() == "ok"
 
 
+@pytest.mark.skipif(
+    not hasattr(os, "O_NOFOLLOW"), reason="platform lacks O_NOFOLLOW"
+)
+def test_save_uploaded_file_refuses_symlink_target(tmp_path):
+    # The write itself must refuse a symlink at the target name, so a link
+    # planted between the containment check and the open cannot redirect
+    # the write. A pre-planted link (even one pointing inside the upload
+    # directory, which the containment check alone would pass) is refused
+    # in the open syscall and surfaces as the typed error; the link target
+    # is never written through.
+    tool = _mk_proc(tmp_path, exts=[".txt"])
+    victim = Path(tool.files_directory) / "victim.txt"
+    victim.write_bytes(b"original")
+    link = Path(tool.files_directory) / "upload.txt"
+    link.symlink_to(victim)
+    with pytest.raises(DocumentProcessingError):
+        tool.save_uploaded_file({"name": "upload.txt", "content": b"PWNED"})
+    assert victim.read_bytes() == b"original"
+
+
 def test_extract_text_with_fallback_text_ok(tmp_path):
     tool = _mk_proc(tmp_path, exts=[".txt"])
     p = _write(tmp_path, "files/ok.txt", b"line1\n\nline2")
