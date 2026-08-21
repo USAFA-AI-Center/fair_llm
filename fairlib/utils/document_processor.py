@@ -26,6 +26,7 @@ from pptx import Presentation
 from pptx.enum.shapes import MSO_SHAPE_TYPE
 import pandas as pd
 
+from fairlib.core.config_schemas import DocumentProcessingSettings
 from fairlib.core.errors import DocumentProcessingError
 from fairlib.core.optional_deps import MissingExtraError, missing_extra_error
 from fairlib.core.text_hygiene import collapse_untrusted_text
@@ -38,6 +39,13 @@ _T = TypeVar("_T")
 # short enough to stay well under filesystem name limits after the untrusted
 # name is collapsed to one visible line.
 _MAX_UPLOAD_NAME_CHARS = 200
+
+# Fallback content-size cap when no config supplies one. The schema field
+# DocumentProcessingSettings.max_upload_bytes is the source of truth; this
+# mirrors its default for a processor constructed without settings.
+_DEFAULT_MAX_UPLOAD_BYTES = DocumentProcessingSettings.model_fields[
+    "max_upload_bytes"
+].default
 
 logger = logging.getLogger(__name__)
 
@@ -71,6 +79,9 @@ class DocumentProcessor:
             {".pdf", ".docx", ".pptx", ".xlsx", ".txt", ".csv", ".sql"},
         )
         self.max_chunk_chars = self.config.get("max_chunk_chars", 1000)
+        self.max_upload_bytes = self.config.get(
+            "max_upload_bytes", _DEFAULT_MAX_UPLOAD_BYTES
+        )
         self.enable_ocr = self.config.get("enable_ocr", False)
         self.ocr_dpi = self.config.get("ocr_dpi", 200)
         self.ocr_grayscale = self.config.get("ocr_grayscale", True)
@@ -94,6 +105,10 @@ class DocumentProcessor:
             self.max_chunk_chars = self.config.get(
                 "max_chunk_chars",
                 rag_config.document_processing.max_chunk_chars
+            )
+            self.max_upload_bytes = self.config.get(
+                "max_upload_bytes",
+                rag_config.document_processing.max_upload_bytes
             )
             self.chunking_strategy = resolve_chunking_strategy(
                 self.config.get("chunking_strategy", self.config.get("chunking", "semantic"))
@@ -194,9 +209,19 @@ class DocumentProcessor:
 
         # Get file content
         content = file_data.get('content') or file_data.get('data')
-        
+
         if isinstance(content, str):
-            # If content is base64 encoded
+            # Content is untrusted and its size is caller-controlled, so it
+            # is bounded on both sides of the base64 decode. The encoded
+            # length is the cheap first guard: base64 expands the payload
+            # ~4/3, so an encoded string past the cap cannot decode to a
+            # within-cap blob, and rejecting here avoids paying the decode
+            # (and its transient allocation) on an oversize payload.
+            if len(content) > self.max_upload_bytes * 4 // 3 + 4:
+                raise DocumentProcessingError(
+                    f"Upload content exceeds max_upload_bytes "
+                    f"({self.max_upload_bytes})."
+                )
             try:
                 content = base64.b64decode(content)
             except Exception as e:
@@ -207,6 +232,15 @@ class DocumentProcessor:
             pass
         else:
             raise DocumentProcessingError(f"Unsupported file content type: {type(content)}")
+
+        # Bound the decoded/raw byte length before the write, so neither the
+        # base64 path (whose exact decoded size is only known now) nor the
+        # already-bytes path can write an unbounded file to disk.
+        if len(content) > self.max_upload_bytes:
+            raise DocumentProcessingError(
+                f"Upload content exceeds max_upload_bytes "
+                f"({self.max_upload_bytes})."
+            )
         
         # Create subdirectories if needed
         os.makedirs(os.path.dirname(file_path), exist_ok=True)

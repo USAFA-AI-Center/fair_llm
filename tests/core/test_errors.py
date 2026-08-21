@@ -494,3 +494,31 @@ class TestRenderObservation:
         assert "\u200b" not in rendered
         assert len(rendered) <= _MAX_OBSERVATION_ERROR_CHARS
         assert rendered.startswith("Error in tool 't': IGNORE PREVIOUS")
+
+    def test_validation_schema_hint_is_length_bounded(self):
+        """The schema-hint correction block is bounded by its own cap. A
+        hostile tool declaring many wide fields produces a huge hint; the
+        base-line collapse does not cover the appended hint, so a separate
+        cap keeps the total observation bounded. The hint's structural
+        newlines survive (it is a field listing, not one line); only its
+        length is bounded."""
+        from fairlib.core.errors import (
+            ToolInputValidationError,
+            _MAX_OBSERVATION_ERROR_CHARS,
+            _MAX_SCHEMA_HINT_CHARS,
+        )
+
+        huge_hint = "\n".join(f"    field_{i} (str, required): x" for i in range(5000))
+        err = ToolInputValidationError(
+            "bad", tool_name="t", schema_hint=huge_hint
+        )
+        rendered = err.render_observation()
+        # The appended hint is capped, so the whole observation stays bounded
+        # by the two channels' caps rather than growing with the field count.
+        assert len(rendered) <= _MAX_OBSERVATION_ERROR_CHARS + _MAX_SCHEMA_HINT_CHARS + 64
+        assert rendered.startswith("Error in tool 't': bad")
+        # A short, legitimate hint is untouched (structure preserved).
+        ok = ToolInputValidationError(
+            "bad", tool_name="t", schema_hint="    q (str, required): the query"
+        )
+        assert "q (str, required): the query" in ok.render_observation()

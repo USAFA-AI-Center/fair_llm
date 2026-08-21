@@ -135,6 +135,35 @@ def test_save_uploaded_file_strips_directory_components(tmp_path):
     assert Path(saved).read_text() == "ok"
 
 
+def test_save_uploaded_file_rejects_oversize_raw_content(tmp_path):
+    # Raw bytes past the cap are rejected before the write, so an untrusted
+    # upload cannot force an unbounded disk write.
+    tool = _mk_proc(tmp_path, exts=[".txt"])
+    tool.max_upload_bytes = 1024
+    with pytest.raises(DocumentProcessingError):
+        tool.save_uploaded_file({"name": "big.bin", "content": b"x" * 2048})
+    assert not (Path(tool.files_directory) / "big.bin").exists()
+
+
+def test_save_uploaded_file_rejects_oversize_base64_before_decode(tmp_path):
+    # An oversize base64 string is rejected on its encoded length, before
+    # the decode allocates the decoded blob.
+    tool = _mk_proc(tmp_path, exts=[".txt"])
+    tool.max_upload_bytes = 1024
+    encoded = base64.b64encode(b"x" * 4096).decode()
+    with pytest.raises(DocumentProcessingError):
+        tool.save_uploaded_file({"name": "big.txt", "content": encoded})
+    assert not (Path(tool.files_directory) / "big.txt").exists()
+
+
+def test_save_uploaded_file_accepts_content_within_cap(tmp_path):
+    # A payload within the cap still saves normally.
+    tool = _mk_proc(tmp_path, exts=[".txt"])
+    tool.max_upload_bytes = 1024
+    saved = tool.save_uploaded_file({"name": "ok.txt", "content": b"hello"})
+    assert Path(saved).read_bytes() == b"hello"
+
+
 @pytest.mark.skipif(
     not hasattr(os, "O_NOFOLLOW"), reason="platform lacks O_NOFOLLOW"
 )

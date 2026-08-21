@@ -139,6 +139,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Cleaning happens centrally at the single point where failure text enters
   the prompt, so no adapter's except handler has to remember it; typed
   fields (`raw_output`, `kind`, `tool_name`) are unchanged for debugging.
+  `ToolInputValidationError.render_observation` appends a schema-hint
+  correction block after that base line, and the appended hint now carries
+  its own length cap: the block is framework-authored multi-line structure
+  (its per-field text is already cleaned at schema synthesis) but its
+  aggregate size is the product of the field count and per-field caps, so a
+  hostile MCP server declaring the maximum number of wide fields could grow
+  the observation to tens of kilobytes past the base-line cap. The hint is
+  its own deliberately sized channel (structure and newlines preserved,
+  length bounded), so a real correction stays useful while a hostile tool
+  cannot reintroduce the unbounded channel the base cap closes.
 - `DocumentProcessor.save_uploaded_file` now treats the caller-supplied file
   name as untrusted: it rejects a non-string name, collapses the name to one
   bounded visible line (control, format, and invisible characters removed) so
@@ -156,6 +166,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   between the containment check and the write is refused in the open
   syscall itself (surfaced as `DocumentProcessingError`) rather than
   followed - closing the check-then-act window instead of narrowing it.
+  Upload content is now size-bounded by the new
+  `DocumentProcessingSettings.max_upload_bytes` (default 100 MiB): an
+  oversize base64 payload is rejected on its encoded length before the
+  decode allocates, and the decoded/raw byte length is checked again before
+  the write, so an untrusted upload can no longer force an unbounded
+  in-memory allocation or disk write. This is the content-size counterpart
+  to the existing filename hygiene on the same path.
 - `DocumentProcessor`: a file whose extractor needs a missing optional extra
   now surfaces the actionable `ImportError` instead of silently yielding zero
   segments; the folder loaders skip such files, keep the rest of the corpus,
@@ -173,6 +190,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   packages so the README's full-dependency dev flow covers PDF ingestion.
 - `demos/demo_huggingface_v5.py` renamed to `demos/demo_huggingface.py`; it is
   the single HuggingFace adapter walkthrough for the pinned transformers 5.x.
+- Packaging: the wheel now ships only the `fairlib` package. The setuptools
+  package discovery is scoped with `include = ["fairlib*"]`, so `demos`,
+  `tests`, `tutorials`, and `outputs` no longer land as top-level packages in
+  a consumer's site-packages (the 0.6.1 wheel's top_level.txt previously
+  listed all of them). Verified by building the wheel and confirming
+  top_level.txt contains only `fairlib`.
+- Packaging: `multidict` pinned `6.5.0 -> 6.5.1` in both `pyproject.toml` and
+  `requirements.txt`. 6.5.0 is yanked on PyPI (pip installs it with a warning,
+  uv and poetry refuse it); 6.5.1 is the drop-in next release.
+- Packaging: `requires-python` is now `>=3.11,<3.14`. Many pinned wheels
+  (torch, faiss-cpu, onnxruntime, numpy, lxml, and others) have no cp314
+  build and chromadb's pydantic.v1 shim is broken on 3.14, so a 3.14 install
+  fails deep in a build trace; the upper bound turns that into a single clear
+  "requires a different Python" message. The project stays on 3.11 - 3.13.
+- Packaging: removed the empty repository-root `__init__.py`. It made
+  `import fair_llm` resolve when Python ran from the directory above a source
+  clone, which is a trap (the library package is `fairlib`); nothing in the
+  workspace imported through it.
 
 - `SimpleAgent(max_tool_retries=...)` - documents that retries remain limited
   to `READ_ONLY` / `EXTERNAL_READ` (TIMEOUT / CONNECTION / RATE_LIMIT kinds).

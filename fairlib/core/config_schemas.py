@@ -99,7 +99,16 @@ class DocumentProcessingSettings(BaseModel):
     
     max_chunk_chars: int = Field(default=1500, ge=100)
     """Maximum characters per chunk when splitting documents"""
-    
+
+    max_upload_bytes: int = Field(default=104_857_600, ge=1)
+    """Maximum size in bytes of a single uploaded file's content.
+
+    save_uploaded_file rejects content over this cap before decoding or
+    writing, so a caller (a downstream upload endpoint) cannot force an
+    unbounded in-memory allocation or disk write. Default 100 MiB. This is
+    the content-size counterpart to the filename hygiene on the same path;
+    the two bound the two axes of an untrusted upload."""
+
     enable_ocr: bool = False
     """Enable OCR for image-based PDFs and images in documents.
 

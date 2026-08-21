@@ -1336,10 +1336,12 @@ class TestMCPToolRegistry:
             with pytest.raises(ToolInvocationError) as exc_info:
                 await adapter.acall(adapter.input_schema())
 
+            from fairlib.core.errors import _MAX_OBSERVATION_ERROR_CHARS
+
             rendered = exc_info.value.render_observation()
             assert "\n" not in rendered
             assert "\u200b" not in rendered
-            assert len(rendered) <= 4096
+            assert len(rendered) <= _MAX_OBSERVATION_ERROR_CHARS
 
         except ImportError:
             pytest.skip("MCP library not installed")

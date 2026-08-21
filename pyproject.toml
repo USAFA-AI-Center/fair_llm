@@ -10,7 +10,7 @@ license = "MIT"
 description = "Modular multi-agent AI framework with provider-agnostic LLM adapters, typed tools, ReAct planning, RAG-backed memory, and MCP support (USAFA FAIR Lab)"
 readme = "README.md"
 version = "0.6.1"
-requires-python = ">=3.11"
+requires-python = ">=3.11,<3.14"
 dependencies = [
     "aiohappyeyeballs==2.6.1",
     "aiohttp==3.12.13",
@@ -60,7 +60,7 @@ dependencies = [
     "mdurl==0.1.2",
     "mmh3==5.1.0",
     "mpmath==1.3.0",
-    "multidict==6.5.0",
+    "multidict==6.5.1",
     "multiprocess==0.70.16",
     "networkx==3.5",
     "numpy==2.3.0",
@@ -139,6 +139,7 @@ include-package-data = true
 license-files = ["LICENSE.md"]
 [tool.setuptools.packages.find]
 where = ["."]
+include = ["fairlib*"]
 
 [tool.setuptools.package-data]
 fairlib = [
