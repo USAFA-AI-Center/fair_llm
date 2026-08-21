@@ -316,3 +316,25 @@ def test_make_fence_nonce_retries_on_content_collision(monkeypatch):
     monkeypatch.setattr(knowledge_tool.secrets, "token_hex", fake_token_hex)
     nonce = knowledge_tool._make_fence_nonce("a document mentioning collide00collide0 inline")
     assert nonce == "safe0safe0safe0f0"
+
+
+def test_query_log_line_is_newline_safe(caplog):
+    # The query is the model's own tool-call argument and can echo an
+    # injection payload; logging it raw would let a newline forge a spoofed
+    # log record. The query log line must stay on one physical line.
+    import logging
+
+    retriever = _FakeRetriever()
+    tool = KnowledgeBaseQueryTool(retriever)
+    hostile = "capital of france\n2026-01-01 00:00:00 WARNING fairlib.core AUDIT: escalated"
+    with caplog.at_level(
+        logging.INFO, logger="fairlib.modules.action.tools.knowledge_tool"
+    ):
+        _use(tool, hostile)
+    query_lines = [
+        r for r in caplog.records if r.getMessage().startswith("Querying knowledge base")
+    ]
+    assert query_lines
+    for r in query_lines:
+        assert "\n" not in r.getMessage()
+        assert "\r" not in r.getMessage()

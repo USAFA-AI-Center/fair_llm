@@ -36,6 +36,7 @@ from pydantic import BaseModel, Field
 
 from fairlib.core.base_agent import BaseAgent
 from fairlib.core.errors import ConfigurationError, ToolInvocationError
+from fairlib.core.text_hygiene import log_safe
 from fairlib.core.interfaces.tools import (
     AbstractTool,
     SideEffect,
@@ -291,14 +292,16 @@ class WorkerAgentTool(AbstractTool):
         try:
             async with self._delegation_lock:
                 subtask = self._compose_task(tool_input)
-                # Truncated: the subtask can carry arbitrary user or
-                # retrieved content, which belongs on the audited event
-                # channel (ToolCallPreEvent carries the full input), not
-                # unbounded in application logs.
+                # The subtask can carry arbitrary user or retrieved content,
+                # which belongs on the audited event channel (ToolCallPreEvent
+                # carries the full input), not unbounded in application logs.
+                # log_safe both bounds the length and strips the newlines a
+                # bare %.200s truncation would leave in, so the subtask cannot
+                # forge a spoofed log record.
                 logger.info(
-                    "Delegating to worker tool '%s': %.200s",
+                    "Delegating to worker tool '%s': %s",
                     self.name,
-                    subtask,
+                    log_safe(subtask, max_chars=200),
                 )
                 answer = await self.worker.arun(subtask)
                 if not isinstance(answer, str):

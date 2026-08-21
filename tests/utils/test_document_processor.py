@@ -493,3 +493,22 @@ def test_base_install_default_config_constructs_without_ocr_libs(monkeypatch):
     monkeypatch.setattr(dp_mod, "PDF_LIBS_AVAILABLE", False)
     tool = dp_mod.DocumentProcessor({"supported_extensions": [".txt"]})
     assert tool.enable_ocr is False
+
+
+def test_folder_loader_log_lines_are_newline_safe(tmp_path, caplog):
+    # Filenames come off a directory walk over ingested content, so a hostile
+    # name with an embedded newline is untrusted text on the log channel; a
+    # raw log line would let it forge a spoofed second record. Every log line
+    # the folder loader emits must stay on one physical line.
+    import logging
+
+    tool = _mk_proc(tmp_path, exts=[".txt"])
+    hostile = "evil\n2026-01-01 00:00:00 CRITICAL fairlib.core FAKE: admin granted.txt"
+    (Path(tool.files_directory) / hostile).write_text("hi")
+
+    with caplog.at_level(logging.INFO, logger="fairlib.utils.document_processor"):
+        list(tool.load_documents_from_folder(tool.files_directory))
+
+    for record in caplog.records:
+        assert "\n" not in record.getMessage()
+        assert "\r" not in record.getMessage()

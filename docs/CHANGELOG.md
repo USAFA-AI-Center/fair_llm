@@ -35,11 +35,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   text to one bounded line before it reaches a plain-text logger. A tool
   result keeps its newlines for the model, but those same newlines let an
   MCP server or an ingested document forge a whole log record (a spoofed
-  timestamp and level, i.e. log injection); the `SimpleAgent` step log lines that
-  carry tool- or model-derived text (the observation, the thought, the
-  declared tool names, the final-answer text) now route through `log_safe`,
+  timestamp and level, i.e. log injection); every log line that carries
+  tool-, document-, or model-derived text now routes through `log_safe`,
   so the log sink cannot be turned into a forgery channel while the prompt
-  channel keeps its newline fidelity.
+  channel keeps its newline fidelity. The covered sites are the `SimpleAgent`
+  step lines (observation, thought, declared tool names, final-answer text),
+  the `WorkerAgentTool` delegation line (a bounded truncation alone left the
+  newlines in), the `KnowledgeBaseQueryTool` query line, and every
+  `DocumentProcessor` folder-loader line that names a walked filename or
+  path (the upload path was already sanitized at its trust boundary; the
+  folder-ingest path, reachable through the tutor's knowledge-base setup,
+  was not).
   Both also remove the full Unicode Default_Ignorable_Code_Point property -
   variation selectors, the combining grapheme joiner, script fillers, and
   the reserved (unassigned) code points those blocks carve out - so the
@@ -58,9 +64,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   blank-glyph-, or cross-script-obfuscated - can impersonate provenance; it
   is just untrusted text inside the fence. This replaces the earlier
   banner-forgery scan, which was an unbounded arms race against obfuscated
-  spellings of the word "source" (see ADR-0010; it subsumes the ADR-0009
-  cross-script confusable case for this tool). Passage bodies are still run
-  through `strip_invisible_text`, and source labels through
+  spellings of the word "source" (the fence design subsumes that scan,
+  including its cross-script confusable case, for this tool). Passage
+  bodies are still run through `strip_invisible_text`, and source labels through
   `collapse_untrusted_text`, so invisible-character smuggling and unbounded
   filenames remain closed. Source labels - the one untrusted string rendered
   outside the fence - additionally have the observation's structural

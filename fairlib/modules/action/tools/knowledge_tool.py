@@ -22,7 +22,11 @@ from pydantic import BaseModel, Field
 from fairlib import AbstractRetriever, AbstractTool
 from fairlib.core.errors import ToolInvocationError
 from fairlib.core.interfaces.tools import SideEffect, TextResult, ToolOutput
-from fairlib.core.text_hygiene import collapse_untrusted_text, strip_invisible_text
+from fairlib.core.text_hygiene import (
+    collapse_untrusted_text,
+    log_safe,
+    strip_invisible_text,
+)
 from fairlib.core.types import Document
 
 # Configure a logger for this specific module
@@ -209,7 +213,10 @@ class KnowledgeBaseQueryTool(AbstractTool):
             ToolInvocationError: when the retriever fails.
         """
         query = tool_input.query
-        logger.info(f"Querying knowledge base for: '{query}'")
+        # The query is the model's own tool-call argument and can itself echo
+        # an injection payload from a prior retrieved document, so it is
+        # log_safe'd before the log sink like any other untrusted text.
+        logger.info("Querying knowledge base for: '%s'", log_safe(query, max_chars=300))
         try:
             results = self.retriever.retrieve(query=query, top_k=self.top_k)
         except Exception as e:
