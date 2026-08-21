@@ -33,6 +33,21 @@ class TestMCPServerConfig:
         assert config.command == "python"
         assert config.args == ["server.py"]
 
+    def test_tool_result_cap_floor_leaves_room_for_marker(self):
+        """The result cap counts the truncation marker, so the schema
+        rejects caps too small to hold one; the emitted text then never
+        exceeds the configured value."""
+        from pydantic import ValidationError
+
+        with pytest.raises(ValidationError):
+            MCPServerConfig(
+                name="s", transport="stdio", command="x", max_tool_result_chars=10
+            )
+        config = MCPServerConfig(
+            name="s", transport="stdio", command="x", max_tool_result_chars=64
+        )
+        assert config.max_tool_result_chars == 64
+
     def test_sse_config_requires_url(self):
         """SSE transport should have URL specified."""
         config = MCPServerConfig(
@@ -392,6 +407,32 @@ class TestMCPToolAdapter:
             assert adapter.name.startswith("mcp_get_weather")
             # The raw wire name is untouched, so server dispatch still matches.
             assert adapter._mcp_tool_name == hostile_name
+
+        except ImportError:
+            pytest.skip("MCP library not installed")
+
+    def test_adapter_all_invisible_tool_name_gets_placeholder(self):
+        """A server-declared name made only of invisible code points
+        collapses to nothing; the catalog name falls back to a placeholder
+        so the adapter never registers under an empty key."""
+        try:
+            from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter
+            from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED
+            if not MCP_INSTALLED:
+                pytest.skip("MCP library not installed")
+
+            mock_client = MagicMock()
+            mock_client.name = "srv"
+            invisible_name = "\u200b\u200c\ufeff\u2060"
+            tool_info = {
+                "name": invisible_name,
+                "description": "d",
+                "inputSchema": {"type": "object", "properties": {}},
+            }
+
+            adapter = MCPToolAdapter(mock_client, tool_info, name_prefix="")
+            assert adapter.name == "unnamed_tool"
+            assert adapter._mcp_tool_name == invisible_name
 
         except ImportError:
             pytest.skip("MCP library not installed")

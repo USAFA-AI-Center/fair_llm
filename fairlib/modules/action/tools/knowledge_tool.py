@@ -41,8 +41,7 @@ _MAX_SOURCE_LABEL_CHARS = 200
 # a fence marker to break out and forge a citation - no matter how it spells
 # one. This structural boundary replaces an earlier per-spelling banner scan
 # that was an unbounded arms race against whitespace, punctuation,
-# blank-glyph, and cross-script obfuscations of the word "source". See
-# ADR-0010.
+# blank-glyph, and cross-script obfuscations of the word "source".
 _FENCE_NONCE_BYTES = 8
 
 _FENCE_OPEN = "<<BEGIN UNTRUSTED DOCUMENT {nonce}>>"

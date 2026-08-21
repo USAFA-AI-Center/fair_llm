@@ -299,7 +299,7 @@ def test_source_label_stays_within_bound():
     assert len(label) <= _MAX_SOURCE_LABEL_CHARS
 
 
-def test_make_fence_nonce_retries_on_content_collision():
+def test_make_fence_nonce_retries_on_content_collision(monkeypatch):
     # If the drawn nonce already appears in the untrusted text, it is
     # redrawn so the content cannot close the fence early.
     from fairlib.modules.action.tools import knowledge_tool
@@ -313,9 +313,6 @@ def test_make_fence_nonce_retries_on_content_collision():
         except StopIteration:  # pragma: no cover - guards against a logic slip
             return original(_nbytes)
 
-    knowledge_tool.secrets.token_hex = fake_token_hex
-    try:
-        nonce = knowledge_tool._make_fence_nonce("a document mentioning collide00collide0 inline")
-    finally:
-        knowledge_tool.secrets.token_hex = original
+    monkeypatch.setattr(knowledge_tool.secrets, "token_hex", fake_token_hex)
+    nonce = knowledge_tool._make_fence_nonce("a document mentioning collide00collide0 inline")
     assert nonce == "safe0safe0safe0f0"

@@ -196,8 +196,8 @@ _UNICODE_DEFAULT_IGNORABLE_RANGES = (
 
 def test_is_invisible_covers_full_unicode_default_ignorable_property():
     # A hand-picked subset of Default_Ignorable reopens the smuggling
-    # channel through whatever it omits (round 8 found the reserved Cn code
-    # points slipped through). Assert every code point in the published
+    # channel through whatever it omits (reserved Cn code points are the
+    # easy ones to miss). Assert every code point in the published
     # property - reserved ones included - is removed by BOTH public helpers.
     from fairlib.core.text_hygiene import _is_invisible
 
@@ -229,7 +229,7 @@ def test_reserved_default_ignorable_code_points_are_stripped():
 
 
 def test_real_content_past_whitespace_boundary_is_marked_truncated():
-    # Regression (round 7 -> round 8): when a whitespace run straddles the
+    # Regression guard: when a whitespace run straddles the
     # scan-budget boundary with real content after it, the dropped content
     # must still raise a truncation mark rather than vanish silently.
     scan_budget = 100 * 100  # max_chars=100 * _SCAN_CHARS_PER_OUTPUT_CHAR
@@ -239,7 +239,7 @@ def test_real_content_past_whitespace_boundary_is_marked_truncated():
 
 
 def test_input_exactly_scan_budget_is_not_marked_truncated():
-    # Regression (round 8 -> round 9): an input whose length is exactly the
+    # Regression guard: an input whose length is exactly the
     # scan budget has nothing beyond it to drop, so a prefix that saturates
     # the budget must not fabricate a truncation ellipsis on complete
     # content. The len(source) > scan_budget guard is what holds this.

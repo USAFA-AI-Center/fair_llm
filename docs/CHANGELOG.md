@@ -85,8 +85,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   characters are removed, including zero-width joiners, a deliberate
   security-over-fidelity tradeoff for joiner-dependent scripts) and results
   are capped with an explicit truncation marker (default 100,000 characters,
-  tunable per server via `max_tool_result_chars`; the marker counts toward
-  the cap, so the emitted text never exceeds it). The top-level tool
+  tunable per server via `max_tool_result_chars`, floor 64; the marker
+  counts toward the cap, so the emitted text never exceeds it). The top-level tool
   description is collapsed to one line but gets its own more generous cap,
   `max_tool_description_chars` (default 1024), so verbose trusted-server
   descriptions are not clipped to the tight per-property limit. Schema

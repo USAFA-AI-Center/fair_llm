@@ -241,8 +241,9 @@ class MCPToolAdapter(AbstractTool):
         # line before it can open a new instruction block. The raw name
         # stays in _mcp_tool_name for the wire dispatch in acall, which must
         # match the server's own key; name_prefix is operator-controlled.
-        catalog_name = collapse_untrusted_text(
-            self._mcp_tool_name, _MAX_TOOL_NAME_CHARS
+        catalog_name = (
+            collapse_untrusted_text(self._mcp_tool_name, _MAX_TOOL_NAME_CHARS)
+            or "unnamed_tool"
         )
         self.name = f"{name_prefix}{catalog_name}" if name_prefix else catalog_name
         # Caps come from the server's config entry so an operator can tune
@@ -364,10 +365,10 @@ class MCPToolAdapter(AbstractTool):
         text = result if isinstance(result, str) else str(result)
         if len(text) > self._max_result_chars:
             # Reserve room for the marker so the emitted text stays within
-            # the configured cap; a marker alone is kept if the cap is
-            # smaller than the marker (a pathological tiny cap).
+            # the configured cap. The config schema floors the cap above the
+            # marker length, so body_room is always positive.
             marker = f"\n[mcp result truncated at {self._max_result_chars} characters]"
-            body_room = max(0, self._max_result_chars - len(marker))
+            body_room = self._max_result_chars - len(marker)
             text = text[:body_room] + marker
         return TextResult(result=strip_invisible_text(text))
 

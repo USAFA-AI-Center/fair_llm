@@ -604,7 +604,7 @@ class DocumentProcessor:
         but the segments are joined instead of split into RAG-sized
         chunks; prompt construction wants the file as one plain-text
         block. Returns an empty string when the file yields no content.
-        Raises ImportError when the file's extractor needs an optional
+        Raises MissingExtraError when the file's extractor needs an optional
         extra that is not installed; callers walking a folder get the
         skip-and-continue treatment from load_whole_documents instead.
         """
