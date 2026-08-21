@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Optional
 
@@ -48,8 +49,10 @@ class CitationVerifier(AbstractCitationVerifier):
     ) -> CitationReport:
         """Check extracted citations; lookup is optional and may be omitted."""
         extracted = extract_citations(text)
+        lookup_cache: dict[str, SourceLookupResult] = {}
         checks = tuple(
-            self._check_one(item, context, lookup=lookup) for item in extracted
+            self._check_one(item, context, lookup=lookup, lookup_cache=lookup_cache)
+            for item in extracted
         )
         report = CitationReport.from_checks(checks)
         self._emit(report)
@@ -61,6 +64,7 @@ class CitationVerifier(AbstractCitationVerifier):
         context: GroundedContext,
         *,
         lookup: Optional[AbstractSourceLookup],
+        lookup_cache: dict[str, SourceLookupResult],
     ) -> CitationCheck:
         if item.kind is CitationKind.MARKER:
             if item.marker_index is None:
@@ -80,6 +84,8 @@ class CitationVerifier(AbstractCitationVerifier):
                 citation=item.text,
                 source=source,
                 lookup=lookup,
+                lookup_cache=lookup_cache,
+                allow_local_verify=True,
             )
 
         locator = (item.locator or "").strip()
@@ -96,10 +102,19 @@ class CitationVerifier(AbstractCitationVerifier):
                 status=CitationCheckStatus.NOT_FOUND,
                 reason="Locator is not in the injected source set.",
             )
+        if context.locator_is_content_embedded(locator):
+            return CitationCheck(
+                citation=item.text,
+                status=CitationCheckStatus.VERIFIED,
+                reason="Locator appears in injected source text.",
+                source_marker=source.marker,
+            )
         return self._check_grounded_source(
             citation=item.text,
             source=source,
             lookup=lookup,
+            lookup_cache=lookup_cache,
+            allow_local_verify=False,
         )
 
     def _check_grounded_source(
@@ -108,6 +123,8 @@ class CitationVerifier(AbstractCitationVerifier):
         citation: str,
         source: GroundedSource,
         lookup: Optional[AbstractSourceLookup],
+        lookup_cache: dict[str, SourceLookupResult],
+        allow_local_verify: bool,
     ) -> CitationCheck:
         if not source.locator:
             return CitationCheck(
@@ -117,13 +134,25 @@ class CitationVerifier(AbstractCitationVerifier):
                 source_marker=source.marker,
             )
         if lookup is None:
+            if allow_local_verify:
+                return CitationCheck(
+                    citation=citation,
+                    status=CitationCheckStatus.VERIFIED,
+                    reason="Citation maps to an injected source.",
+                    source_marker=source.marker,
+                )
             return CitationCheck(
                 citation=citation,
                 status=CitationCheckStatus.COULD_NOT_CHECK,
                 reason="Source has a locator but no lookup was configured.",
                 source_marker=source.marker,
             )
-        result = self._run_lookup(lookup, source.locator)
+        cache_key = source.locator
+        if cache_key in lookup_cache:
+            result = lookup_cache[cache_key]
+        else:
+            result = self._run_lookup(lookup, source.locator)
+            lookup_cache[cache_key] = result
         if result.status is SourceLookupStatus.FOUND:
             return CitationCheck(
                 citation=citation,
@@ -134,7 +163,7 @@ class CitationVerifier(AbstractCitationVerifier):
         if result.status is SourceLookupStatus.ABSENT:
             return CitationCheck(
                 citation=citation,
-                status=CitationCheckStatus.NOT_FOUND,
+                status=CitationCheckStatus.SOURCE_UNREACHABLE,
                 reason="Injected source locator was not found externally.",
                 source_marker=source.marker,
             )
@@ -157,6 +186,11 @@ class CitationVerifier(AbstractCitationVerifier):
                 status=SourceLookupStatus.UNAVAILABLE,
                 detail=str(exc) or "Egress policy denied the lookup.",
             )
+        except (TimeoutError, asyncio.TimeoutError) as exc:
+            return SourceLookupResult(
+                status=SourceLookupStatus.UNAVAILABLE,
+                detail=str(exc) or "Lookup timed out.",
+            )
         except FairlibError as exc:
             raise CitationVerificationError(
                 "Source lookup failed while verifying a citation."
@@ -176,6 +210,7 @@ class CitationVerifier(AbstractCitationVerifier):
                     verified_count=report.verified_count,
                     not_found_count=report.not_found_count,
                     could_not_check_count=report.could_not_check_count,
+                    source_unreachable_count=report.source_unreachable_count,
                     fabrication_rate=report.fabrication_rate,
                 )
             )

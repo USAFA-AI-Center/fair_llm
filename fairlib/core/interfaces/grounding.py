@@ -18,8 +18,13 @@ class AbstractGroundedContextBuilder(abc.ABC):
     """Turn retrieved documents into numbered sources and a cite-only prompt."""
 
     @abc.abstractmethod
-    def build(self, documents: Sequence[Document]) -> GroundedContext:
-        """Number documents as [S1]..[Sn] and return the injectable context."""
+    def build(
+        self,
+        documents: Sequence[Document],
+        *,
+        start_index: int = 1,
+    ) -> GroundedContext:
+        """Number documents starting at start_index and return the context."""
 
 
 class AbstractSourceLookup(abc.ABC):

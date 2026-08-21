@@ -842,14 +842,18 @@ class CitationVerificationEvent(FairlibEvent):
         verified_count: Citations with status verified.
         not_found_count: Citations with status not_found.
         could_not_check_count: Citations with status could_not_check.
+        source_unreachable_count: Citations whose injected source link
+            was looked up and does not exist.
         fabrication_rate: not_found / (verified + not_found), or None
-            when nothing was checkable.
+            when nothing was checkable. Excludes could_not_check and
+            source_unreachable.
     """
 
     citation_count: int
     verified_count: int
     not_found_count: int
     could_not_check_count: int
+    source_unreachable_count: int
     fabrication_rate: Optional[float]
 
 

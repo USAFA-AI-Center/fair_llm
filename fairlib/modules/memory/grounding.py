@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from typing import Optional, Sequence
 
+from fairlib.core.errors import ConfigurationError
 from fairlib.core.events import GroundingAppliedEvent
 from fairlib.core.grounding import (
     GroundedContext,
@@ -12,6 +13,9 @@ from fairlib.core.grounding import (
     documents_from_hits,
     escape_grounding_delimiters,
     locator_from_metadata,
+    locators_from_content,
+    merge_locator_tuples,
+    normalize_locator,
 )
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.grounding import AbstractGroundedContextBuilder
@@ -32,8 +36,15 @@ class GroundedContextBuilder(AbstractGroundedContextBuilder):
     def __init__(self, event_bus: Optional[AbstractEventBus] = None) -> None:
         self._event_bus = event_bus
 
-    def build(self, documents: Sequence[Document]) -> GroundedContext:
-        """Number documents as [S1]..[Sn] and return the injectable context."""
+    def build(
+        self,
+        documents: Sequence[Document],
+        *,
+        start_index: int = 1,
+    ) -> GroundedContext:
+        """Number documents starting at start_index and return the context."""
+        if start_index < 1:
+            raise ConfigurationError("start_index must be >= 1")
         hits = documents_from_hits(list(documents))
         sources: list[GroundedSource] = []
         body_lines = [
@@ -41,20 +52,35 @@ class GroundedContextBuilder(AbstractGroundedContextBuilder):
             "",
             "BEGIN_GROUNDED_SOURCES",
         ]
-        for index, document in enumerate(hits, start=1):
+        for offset, document in enumerate(hits):
+            index = start_index + offset
             marker = f"[S{index}]"
             content = document.page_content or ""
             metadata = dict(document.metadata or {})
+            primary = locator_from_metadata(metadata)
+            # Collect locators from both raw and escaped text so a model that
+            # copies the displayed (escaped) URL still verifies.
+            escaped_content = escape_grounding_delimiters(content)
+            extras = merge_locator_tuples(
+                locators_from_content(content),
+                locators_from_content(escaped_content),
+            )
+            if primary:
+                primary_key = normalize_locator(primary)
+                extras = tuple(
+                    item for item in extras if normalize_locator(item) != primary_key
+                )
             source = GroundedSource(
                 marker=marker,
                 content=content,
                 metadata=metadata,
-                locator=locator_from_metadata(metadata),
+                locator=primary,
                 index=index,
+                extra_locators=extras,
             )
             sources.append(source)
             body_lines.append(marker)
-            body_lines.append(escape_grounding_delimiters(content))
+            body_lines.append(escaped_content)
             body_lines.append("END_SOURCE")
         body_lines.append("END_GROUNDED_SOURCES")
         context = GroundedContext(

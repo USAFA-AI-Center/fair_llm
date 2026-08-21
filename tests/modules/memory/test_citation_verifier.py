@@ -35,6 +35,11 @@ class _BrokenLookup(AbstractSourceLookup):
         raise RuntimeError("lookup exploded")
 
 
+class _TimeoutLookup(AbstractSourceLookup):
+    def lookup(self, locator: str) -> SourceLookupResult:
+        raise TimeoutError("lookup timed out")
+
+
 def _context(*docs: Document):
     return GroundedContextBuilder().build(list(docs))
 
@@ -52,6 +57,40 @@ def test_extract_citations_finds_markers_urls_and_dois():
     assert "10.1234/abcd" in texts
 
 
+def test_extract_comma_list_markers():
+    extracted = extract_citations("Claim [S1, S2] holds.")
+    assert [item.marker_index for item in extracted] == [1, 2]
+
+
+def test_extract_semicolon_list_markers():
+    extracted = extract_citations("Claim [S1; S2] holds.")
+    assert [item.marker_index for item in extracted] == [1, 2]
+
+
+def test_extract_marker_range():
+    extracted = extract_citations("Claim [S1-S3] holds.")
+    assert [item.marker_index for item in extracted] == [1, 2, 3]
+
+
+def test_extract_spaced_and_lowercase_markers():
+    extracted = extract_citations("See [ S99 ] and [s1].")
+    assert [item.marker_index for item in extracted] == [99, 1]
+
+
+def test_bare_numeric_footnote_is_not_a_marker():
+    extracted = extract_citations("See footnote [1] and [1, 2].")
+    assert all(item.kind.value != "marker" for item in extracted)
+
+
+def test_comma_list_with_fabricated_marker_is_visible():
+    context = _context(Document("Algebra studies symbols."))
+    report = CitationVerifier().verify("Claim [S1, S99].", context)
+    assert len(report.checks) == 2
+    assert report.checks[0].status is CitationCheckStatus.VERIFIED
+    assert report.checks[1].status is CitationCheckStatus.NOT_FOUND
+    assert report.fabrication_rate == 0.5
+
+
 def test_marker_in_allowed_set_without_locator_is_verified():
     context = _context(Document("Algebra studies symbols."))
     report = CitationVerifier().verify("Algebra is about symbols [S1].", context)
@@ -67,11 +106,21 @@ def test_invented_marker_is_not_found():
     assert report.fabrication_rate == 1.0
 
 
-def test_locator_without_lookup_is_could_not_check():
+def test_marker_with_locator_without_lookup_is_verified():
+    """Allowed-set membership is enough for markers when no lookup is set."""
     context = _context(
         Document("Paper abstract.", {"url": "https://example.edu/paper"})
     )
     report = CitationVerifier().verify("See the paper [S1].", context)
+    assert report.checks[0].status is CitationCheckStatus.VERIFIED
+    assert report.fabrication_rate == 0.0
+
+
+def test_url_citation_without_lookup_is_could_not_check():
+    context = _context(
+        Document("Paper abstract.", {"url": "https://example.edu/paper"})
+    )
+    report = CitationVerifier().verify("See https://example.edu/paper", context)
     assert report.checks[0].status is CitationCheckStatus.COULD_NOT_CHECK
     assert report.fabrication_rate is None
 
@@ -81,7 +130,9 @@ def test_rate_excludes_could_not_check():
         Document("Grounded chunk."),
         Document("External paper.", {"url": "https://example.edu/paper"}),
     )
-    report = CitationVerifier().verify("Good [S1] and unchecked [S2].", context)
+    report = CitationVerifier().verify(
+        "Good [S1] and unchecked https://example.edu/paper", context
+    )
     statuses = [item.status for item in report.checks]
     assert CitationCheckStatus.VERIFIED in statuses
     assert CitationCheckStatus.COULD_NOT_CHECK in statuses
@@ -104,7 +155,7 @@ def test_lookup_found_is_verified():
     assert report.fabrication_rate == 0.0
 
 
-def test_lookup_absent_is_not_found():
+def test_lookup_absent_is_source_unreachable():
     context = _context(
         Document("Paper abstract.", {"url": "https://example.edu/missing"})
     )
@@ -116,8 +167,19 @@ def test_lookup_absent_is_not_found():
         }
     )
     report = CitationVerifier().verify("See [S1].", context, lookup=lookup)
-    assert report.checks[0].status is CitationCheckStatus.NOT_FOUND
-    assert report.fabrication_rate == 1.0
+    assert report.checks[0].status is CitationCheckStatus.SOURCE_UNREACHABLE
+    assert report.source_unreachable_count == 1
+    assert report.fabrication_rate is None
+
+
+def test_content_embedded_url_is_verified():
+    context = _context(Document("Alpha. See https://ref.edu/alpha for details."))
+    report = CitationVerifier().verify(
+        "Alpha is described at https://ref.edu/alpha", context
+    )
+    assert report.checks[0].status is CitationCheckStatus.VERIFIED
+    assert "injected source text" in report.checks[0].reason.lower()
+    assert report.fabrication_rate == 0.0
 
 
 def test_lookup_unavailable_is_could_not_check():
@@ -133,6 +195,15 @@ def test_lookup_unavailable_is_could_not_check():
         }
     )
     report = CitationVerifier().verify("See [S1].", context, lookup=lookup)
+    assert report.checks[0].status is CitationCheckStatus.COULD_NOT_CHECK
+    assert report.fabrication_rate is None
+
+
+def test_lookup_timeout_error_is_could_not_check():
+    context = _context(
+        Document("Paper abstract.", {"url": "https://example.edu/paper"})
+    )
+    report = CitationVerifier().verify("See [S1].", context, lookup=_TimeoutLookup())
     assert report.checks[0].status is CitationCheckStatus.COULD_NOT_CHECK
     assert report.fabrication_rate is None
 
@@ -156,9 +227,7 @@ def test_trailing_slash_url_matches_injected_locator():
 
 
 def test_course_path_source_is_not_treated_as_doi():
-    context = _context(
-        Document("Lecture notes.", {"source": "10.2/week1/lecture.pdf"})
-    )
+    context = _context(Document("Lecture notes.", {"source": "10.2/week1/lecture.pdf"}))
     assert context.sources[0].locator is None
     report = CitationVerifier().verify("See the notes [S1].", context)
     assert report.checks[0].status is CitationCheckStatus.VERIFIED
@@ -166,12 +235,8 @@ def test_course_path_source_is_not_treated_as_doi():
 
 
 def test_doi_case_and_doi_org_wrapper_match():
-    context = _context(
-        Document("Paper abstract.", {"doi": "10.1234/FooBar"})
-    )
-    report = CitationVerifier().verify(
-        "See https://doi.org/10.1234/foobar", context
-    )
+    context = _context(Document("Paper abstract.", {"doi": "10.1234/FooBar"}))
+    report = CitationVerifier().verify("See https://doi.org/10.1234/foobar", context)
     assert report.checks[0].source_marker == "[S1]"
     assert report.checks[0].status is CitationCheckStatus.COULD_NOT_CHECK
 
@@ -187,15 +252,7 @@ def test_url_hostname_case_matches_injected_locator():
 
 def test_url_not_in_injected_set_is_not_found():
     context = _context(Document("Local chunk."))
-    report = CitationVerifier().verify(
-        "See https://evil.example/made-up.", context
-    )
-    assert report.checks[0].status is CitationCheckStatus.NOT_FOUND
-    assert report.fabrication_rate == 1.0
-    context = _context(Document("Local chunk."))
-    report = CitationVerifier().verify(
-        "See https://evil.example/made-up.", context
-    )
+    report = CitationVerifier().verify("See https://evil.example/made-up.", context)
     assert report.checks[0].status is CitationCheckStatus.NOT_FOUND
     assert report.fabrication_rate == 1.0
 
@@ -234,4 +291,43 @@ def test_verifier_emits_event():
     CitationVerifier(event_bus=bus).verify("Cited [S1].", context)
     assert len(seen) == 1
     assert seen[0].verified_count == 1
+    assert seen[0].source_unreachable_count == 0
     assert seen[0].fabrication_rate == 0.0
+
+
+def test_huge_marker_range_is_capped():
+    extracted = extract_citations("See [S1-S1000000].")
+    assert [item.marker_index for item in extracted] == [1, 1000000]
+
+
+def test_unparseable_marker_group_is_not_found():
+    context = _context(Document("Algebra studies symbols."))
+    report = CitationVerifier().verify("Weird [S1-S3-S5].", context)
+    assert len(report.checks) == 1
+    assert report.checks[0].status is CitationCheckStatus.NOT_FOUND
+    assert report.fabrication_rate == 1.0
+
+
+def test_implausible_metadata_url_is_ignored():
+    context = _context(Document("Local notes.", {"url": "week1_notes.pdf"}))
+    assert context.sources[0].locator is None
+    report = CitationVerifier().verify("See the notes [S1].", context)
+    assert report.checks[0].status is CitationCheckStatus.VERIFIED
+    assert report.fabrication_rate == 0.0
+
+
+def test_lookup_calls_are_deduped_per_verify():
+    class _CountingLookup(AbstractSourceLookup):
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def lookup(self, locator: str) -> SourceLookupResult:
+            self.calls += 1
+            return SourceLookupResult(status=SourceLookupStatus.FOUND)
+
+    context = _context(
+        Document("Paper abstract.", {"url": "https://example.edu/paper"})
+    )
+    lookup = _CountingLookup()
+    CitationVerifier().verify("See [S1] and again [S1].", context, lookup=lookup)
+    assert lookup.calls == 1
