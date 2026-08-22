@@ -9,12 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Smarter SummarizingMemory compaction (issue #52): cheap deterministic
+  snip of long tool observations before an LLM summary; optional
+  `max_context_tokens` / `overhead_token_count` token-budget trigger;
+  summary reinjected as a user/assistant exchange (role alternation);
+  optional `AbstractArtifactReGrounder` / `PathArtifactReGrounder` to
+  re-read ground-truth artifacts after compaction; incremental pinned
+  message counter (no O(history) scan on every `add_message`). New
+  `SummarizationReason` values: `TOKEN_BUDGET_EXCEEDED`,
+  `CHEAP_PASS_SUFFICIENT`. Demo: `demos/demo_smarter_compaction.py`.
+
 - Two-sided RAG grounding (issue #64): `GroundedContextBuilder` numbers
   retrieved hits as `[S1]..[Sn]` and injects a cite-only instruction;
   `CitationVerifier` checks generated citations against that allowed set
   (and an optional `AbstractSourceLookup`) and reports a fabrication rate
   that excludes `could_not_check` and `source_unreachable`.
-  `KnowledgeBaseQueryTool` observations use the numbered format, accumulate
+  `KnowledgeBaseQueryTool` observations now use the numbered format, accumulate
   a session-scoped `grounded_context` across retrieves, and expose
   `reset_grounding()`. External lookup is opt-in via `AbstractSourceLookup`
   (no concrete HTTP lookup ships in this release). Demo:

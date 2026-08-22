@@ -7,7 +7,7 @@ sub-components are interchangeable and support both sync and async operations.
 
 import abc
 import asyncio
-from typing import Any, Mapping, List, Optional
+from typing import Any, Mapping, List, Optional, Sequence
 from ..message import Message
 from ..types import Document
 
@@ -37,6 +37,23 @@ class AbstractMemory(abc.ABC):
     @abc.abstractmethod
     def clear(self):
         """Clears the memory of all messages."""
+        ...
+
+
+class AbstractArtifactReGrounder(abc.ABC):
+    """
+    Re-reads ground-truth artifacts after a destructive memory compaction.
+
+    SummarizingMemory calls refresh() after a successful cheap-pass or LLM
+    compaction so external facts (source files an agent is editing, notes on
+    disk, etc.) are re-injected as pinned messages instead of trusting the
+    summary to have retained them. Implementations must not raise across the
+    memory boundary for routine IO failure; return what they could refresh.
+    """
+
+    @abc.abstractmethod
+    def refresh(self) -> Sequence[Message]:
+        """Return pinned messages carrying fresh artifact content."""
         ...
 
 

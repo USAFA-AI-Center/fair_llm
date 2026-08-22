@@ -195,6 +195,7 @@ _LAZY_LOAD_MAP = {
     "TextResult": "fairlib.core.interfaces.tools",
     "StringInput": "fairlib.core.interfaces.tools",
     "AbstractMemory": "fairlib.core.interfaces.memory",
+    "AbstractArtifactReGrounder": "fairlib.core.interfaces.memory",
     "AbstractVectorStore": "fairlib.core.interfaces.memory",
     "AbstractRetriever": "fairlib.core.interfaces.memory",
     "AbstractEmbedder": "fairlib.core.interfaces.embedder",
@@ -227,6 +228,7 @@ _LAZY_LOAD_MAP = {
     "WorkingMemory": "fairlib.modules.memory.base",
     "LongTermMemory": "fairlib.modules.memory.base",
     "SummarizingMemory": "fairlib.modules.memory.summarization",
+    "PathArtifactReGrounder": "fairlib.modules.memory.artifact_re_grounding",
     "ChromaDBVectorStore": "fairlib.modules.memory.vector_chroma",
     "InMemoryVectorStore": "fairlib.modules.memory.vector_inmemory",
     "FaissVectorStore": "fairlib.modules.memory.vector_faiss",
@@ -431,6 +433,7 @@ __all__ = [
     "AbstractTool",
     "AbstractToolRegistry",
     "AbstractMemory",
+    "AbstractArtifactReGrounder",
     "AbstractVectorStore",
     "AbstractRetriever",
     "AbstractEmbedder",
@@ -463,6 +466,7 @@ __all__ = [
     "WorkingMemory",
     "LongTermMemory",
     "SummarizingMemory",
+    "PathArtifactReGrounder",
     "ChromaDBVectorStore",
     "InMemoryVectorStore",
     "FaissVectorStore",
@@ -561,7 +565,10 @@ if TYPE_CHECKING:
     from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry
     from fairlib.core.interfaces.tools import StringInput, TextResult, ToolOutput
     from fairlib.core.interfaces.memory import (
-        AbstractMemory, AbstractVectorStore, AbstractRetriever
+        AbstractMemory,
+        AbstractArtifactReGrounder,
+        AbstractVectorStore,
+        AbstractRetriever,
     )
     from fairlib.core.interfaces.embedder import AbstractEmbedder
     from fairlib.core.interfaces.perception import AbstractPerception
@@ -630,6 +637,7 @@ if TYPE_CHECKING:
     # Memory & RAG Components
     from fairlib.modules.memory.base import LongTermMemory, WorkingMemory
     from fairlib.modules.memory.summarization import SummarizingMemory
+    from fairlib.modules.memory.artifact_re_grounding import PathArtifactReGrounder
     from fairlib.modules.memory.embedder import DummyEmbedder, SentenceTransformerEmbedder
     from fairlib.modules.memory.retriever import HybridRetrievalResult, SimpleRetriever
     from fairlib.modules.memory.grounding import GroundedContextBuilder

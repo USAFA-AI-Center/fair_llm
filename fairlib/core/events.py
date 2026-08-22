@@ -95,6 +95,8 @@ class SummarizationReason(str, Enum):
 
     MAX_HISTORY_LENGTH_EXCEEDED = "max_history_length_exceeded"
     ADAPTER_FAILURE_FALLBACK = "adapter_failure_fallback"
+    TOKEN_BUDGET_EXCEEDED = "token_budget_exceeded"
+    CHEAP_PASS_SUFFICIENT = "cheap_pass_sufficient"
 
 
 class LifecycleHookPoint(str, Enum):
