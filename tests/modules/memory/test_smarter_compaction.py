@@ -394,3 +394,143 @@ async def test_oversized_reground_skipped_on_llm_path(tmp_path: Path):
     assert llm.calls == calls
     assert not any(m.content.startswith("Z" * 100) for m in out1)
     assert out2 == out1
+
+
+@pytest.mark.asyncio
+async def test_strip_reground_only_still_refreshes_artifact(tmp_path: Path):
+    """Stripping stale re-grounds alone must not drop ground truth without refresh."""
+    artifact = tmp_path / "notes.txt"
+    artifact.write_text("FRESH_GROUND\n", encoding="utf-8")
+    llm = _FakeLLM()
+    mem = summ_mod.SummarizingMemory(
+        llm,
+        max_history_length=50,
+        messages_to_keep_at_end=2,
+        artifact_re_grounder=PathArtifactReGrounder([artifact], root=tmp_path),
+    )
+    mem.add_message(Message(role="system", content="sys"))
+    mem.add_message(Message(role="user", content="u1"))
+    mem.add_message(Message(role="assistant", content="a1"))
+    # Simulate a prior compaction that injected a large stale re-ground.
+    stale = Message(
+        role="system",
+        content="--- Re-grounded artifact ---\n" + ("OLD" * 2000) + "\n--- End ---",
+        importance="pinned",
+        metadata={"fairlib.re_grounded": True},
+    )
+    mem.history.append(stale)
+    mem.add_message(Message(role="user", content="u2"))
+    mem.add_message(Message(role="assistant", content="a2"))
+    # Budget exceeded only because of the stale re-ground blob.
+    small_tokens = mem._estimated_history_tokens(
+        [m for m in mem.history if not m.metadata.get("fairlib.re_grounded")]
+    )
+    mem.max_context_tokens = small_tokens + 200
+    assert mem._over_token_budget()
+    out = await mem.aget_history()
+    assert llm.calls == 0
+    assert any("FRESH_GROUND" in m.content for m in out)
+    assert not any("OLD" * 100 in m.content for m in out)
+
+
+@pytest.mark.asyncio
+async def test_summary_uses_system_when_tail_starts_with_assistant():
+    llm = _FakeLLM(response_text="Summary body.")
+    mem = summ_mod.SummarizingMemory(
+        llm, max_history_length=6, messages_to_keep_at_end=1
+    )
+    mem.add_message(Message(role="system", content="first"))
+    for i in range(4):
+        mem.add_message(Message(role="user", content=f"u{i}"))
+        mem.add_message(Message(role="assistant", content=f"a{i}"))
+    out = await mem.aget_history()
+    # Tail is one assistant message; summary must not be assistant+assistant.
+    roles = [m.role for m in out]
+    for a, b in zip(roles, roles[1:]):
+        assert not (a == "assistant" and b == "assistant")
+    assert any(
+        m.role == "system" and "Summary body." in m.content for m in out
+    )
+
+
+def test_zero_token_estimate_falls_back_for_nonempty_text():
+    class ZeroLLM(_FakeLLM):
+        def estimate_token_count(self, text: str) -> int:
+            return 0
+
+    mem = summ_mod.SummarizingMemory(
+        ZeroLLM(),
+        max_history_length=50,
+        max_context_tokens=50,
+    )
+    mem.add_message(Message(role="user", content="X" * 400))
+    assert mem._over_token_budget()
+
+
+@pytest.mark.asyncio
+async def test_session_restore_resyncs_pin_counter_on_compaction():
+    mem = summ_mod.SummarizingMemory(_FakeLLM(), max_history_length=6, messages_to_keep_at_end=2)
+    mem.history = [
+        Message(role="system", content="first"),
+        Message(role="user", content="u1"),
+        Message(role="assistant", content="PIN", importance="pinned"),
+        Message(role="user", content="u2"),
+        Message(role="assistant", content="a2"),
+        Message(role="user", content="u3"),
+        Message(role="assistant", content="a3"),
+        Message(role="user", content="u4"),
+        Message(role="assistant", content="a4"),
+    ]
+    assert mem._pinned_count == 0
+    await mem.aget_history()
+    assert mem._pinned_count >= 1
+
+
+@pytest.mark.asyncio
+async def test_all_pinned_middle_snips_pinned_observation_under_token_budget():
+    llm = _FakeLLM()
+    mem = summ_mod.SummarizingMemory(
+        llm,
+        max_history_length=50,
+        messages_to_keep_at_end=2,
+        max_context_tokens=120,
+        observation_snip_chars=40,
+    )
+    mem.add_message(Message(role="system", content="sys"))
+    mem.add_message(
+        Message(role="assistant", content="PIN", importance="pinned")
+    )
+    mem.add_message(_obs("HUGE_" + ("P" * 5000)))
+    mem.add_message(Message(role="user", content="tail user"))
+    mem.add_message(Message(role="assistant", content="tail assistant"))
+    assert mem._over_token_budget()
+    out = await mem.aget_history()
+    assert llm.calls == 0
+    assert any("[snipped" in m.content for m in out)
+    assert not mem._needs_compaction()
+
+
+@pytest.mark.asyncio
+async def test_token_only_does_not_repeatedly_llm_when_tail_dominates():
+    """After one LLM pass, token pressure from the verbatim tail must not re-LLM."""
+    llm = _FakeLLM()
+    mem = summ_mod.SummarizingMemory(
+        llm,
+        max_history_length=12,
+        messages_to_keep_at_end=2,
+        max_context_tokens=100,
+        observation_snip_chars=5000,
+    )
+    mem.add_message(Message(role="system", content="sys"))
+    for i in range(5):
+        mem.add_message(Message(role="user", content=f"u{i}"))
+        mem.add_message(Message(role="assistant", content=f"a{i}"))
+    mem.add_message(Message(role="user", content="u_tail"))
+    mem.add_message(Message(role="assistant", content="a_tail"))
+    mem.add_message(_obs("TAIL_" + ("X" * 4000)))
+    assert mem._over_message_limit()
+    await mem.aget_history()
+    assert llm.calls == 1
+    assert mem._needs_compaction()
+    await mem.aget_history()
+    assert llm.calls == 1
