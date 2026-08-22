@@ -155,7 +155,7 @@ async def test_artifact_re_ground_injects_pinned_message(tmp_path: Path):
         llm,
         max_history_length=6,
         messages_to_keep_at_end=2,
-        artifact_re_grounder=PathArtifactReGrounder([artifact]),
+        artifact_re_grounder=PathArtifactReGrounder([artifact], root=tmp_path),
     )
     for i in range(5):
         mem.add_message(Message(role="user", content=f"u{i}"))
@@ -164,8 +164,95 @@ async def test_artifact_re_ground_injects_pinned_message(tmp_path: Path):
     out = await mem.aget_history()
     pinned = [m for m in out if m.importance == "pinned"]
     assert pinned, "re-grounded artifact must appear as pinned"
+    assert all(m.role == "system" for m in pinned)
     assert any("GROUND_TRUTH_LINE_42" in m.content for m in pinned)
-    assert any(str(artifact) in m.content for m in pinned)
+    assert any("notes.txt" in m.content for m in pinned)
+    # No consecutive user/user from re-ground placement.
+    for a, b in zip(out, out[1:]):
+        assert not (a.role == "user" and b.role == "user")
+
+
+@pytest.mark.asyncio
+async def test_re_ground_replaces_rather_than_accumulates(tmp_path: Path):
+    artifact = tmp_path / "notes.txt"
+    artifact.write_text("v1\n", encoding="utf-8")
+    llm = _FakeLLM(response_text="summary")
+    mem = summ_mod.SummarizingMemory(
+        llm,
+        max_history_length=6,
+        messages_to_keep_at_end=2,
+        artifact_re_grounder=PathArtifactReGrounder([artifact], root=tmp_path),
+    )
+    for i in range(5):
+        mem.add_message(Message(role="user", content=f"u{i}"))
+        mem.add_message(Message(role="assistant", content=f"a{i}"))
+    await mem.aget_history()
+    artifact.write_text("v2\n", encoding="utf-8")
+    # Push over limit again.
+    for i in range(10, 16):
+        mem.add_message(Message(role="user", content=f"u{i}"))
+        mem.add_message(Message(role="assistant", content=f"a{i}"))
+    out = await mem.aget_history()
+    re_grounds = [m for m in out if m.metadata.get("fairlib.re_grounded")]
+    assert len(re_grounds) == 1
+    assert "v2" in re_grounds[0].content
+    assert "v1" not in re_grounds[0].content
+
+
+@pytest.mark.asyncio
+async def test_empty_history_token_overhead_does_not_indexerror():
+    llm = _FakeLLM()
+    mem = summ_mod.SummarizingMemory(
+        llm,
+        max_history_length=10,
+        messages_to_keep_at_end=2,
+        max_context_tokens=5,
+        overhead_token_count=100,
+    )
+    out = await mem.aget_history()
+    assert out == []
+    assert llm.calls == 0
+
+
+@pytest.mark.asyncio
+async def test_token_snip_covers_observation_in_verbatim_tail():
+    """Oversized observation in last_n must still be snipped under token budget."""
+    llm = _FakeLLM()
+    mem = summ_mod.SummarizingMemory(
+        llm,
+        max_history_length=50,
+        messages_to_keep_at_end=3,
+        max_context_tokens=80,
+        overhead_token_count=0,
+        observation_snip_chars=40,
+    )
+    mem.add_message(Message(role="system", content="sys"))
+    mem.add_message(Message(role="user", content="go"))
+    mem.add_message(Message(role="assistant", content="Action: tool"))
+    mem.add_message(_obs("Y" * 4000))  # sits in tail when keep=3
+    assert mem._over_token_budget()
+    out = await mem.aget_history()
+    assert llm.calls == 0
+    assert any("[snipped" in m.content for m in out)
+    assert not mem._needs_compaction()
+
+
+def test_path_artifact_root_confinement(tmp_path: Path):
+    inside = tmp_path / "ok.txt"
+    inside.write_text("safe", encoding="utf-8")
+    outside = tmp_path.parent / "outside_re_ground.txt"
+    outside.write_text("secret", encoding="utf-8")
+    try:
+        rg = PathArtifactReGrounder(
+            [inside.name, outside],
+            root=tmp_path,
+        )
+        msgs = rg.refresh()
+        assert len(msgs) == 1
+        assert "safe" in msgs[0].content
+        assert "secret" not in msgs[0].content
+    finally:
+        outside.unlink(missing_ok=True)
 
 
 @pytest.mark.asyncio
@@ -257,3 +344,53 @@ def test_path_artifact_re_grounder_truncates(tmp_path: Path):
 def test_path_artifact_re_grounder_rejects_bad_max():
     with pytest.raises(ConfigurationError):
         PathArtifactReGrounder([], max_chars_per_file=0)
+
+
+def test_negative_token_estimate_does_not_disable_budget():
+    class NegLLM(_FakeLLM):
+        def estimate_token_count(self, text: str) -> int:
+            return -10**9
+
+    mem = summ_mod.SummarizingMemory(
+        NegLLM(),
+        max_history_length=50,
+        messages_to_keep_at_end=2,
+        max_context_tokens=50,
+    )
+    mem.add_message(Message(role="user", content="X" * 10000))
+    # Clamped estimate must still see positive tokens and trigger.
+    assert mem._estimated_history_tokens() > 0
+    assert mem._over_token_budget()
+
+
+@pytest.mark.asyncio
+async def test_oversized_reground_skipped_on_llm_path(tmp_path: Path):
+    class HugeReGrounder:
+        def refresh(self):
+            return [
+                Message(
+                    role="system",
+                    content="Z" * 20000,
+                    importance="pinned",
+                    metadata={"fairlib.re_grounded": True},
+                )
+            ]
+
+    llm = _FakeLLM(response_text="ok")
+    mem = summ_mod.SummarizingMemory(
+        llm,
+        max_history_length=6,
+        messages_to_keep_at_end=2,
+        max_context_tokens=200,
+        artifact_re_grounder=HugeReGrounder(),  # type: ignore[arg-type]
+    )
+    for i in range(5):
+        mem.add_message(Message(role="user", content=f"u{i} pad pad pad"))
+        mem.add_message(Message(role="assistant", content=f"a{i} pad pad pad"))
+    out1 = await mem.aget_history()
+    calls = llm.calls
+    out2 = await mem.aget_history()
+    # Must not re-LLM on every subsequent read.
+    assert llm.calls == calls
+    assert not any(m.content.startswith("Z" * 100) for m in out1)
+    assert out2 == out1

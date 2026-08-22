@@ -116,8 +116,9 @@ async def part1_scripted() -> None:
         )
         assert hist2[1].role == "user" and hist2[2].role == "assistant"
         assert any(
-            m.importance == "pinned" and "return 42" in m.content for m in hist2
-        ), "artifact re-ground must inject pinned ground truth"
+            m.importance == "pinned" and m.role == "system" and "return 42" in m.content
+            for m in hist2
+        ), "artifact re-ground must inject pinned system ground truth"
         print("Part 1 OK.\n")
 
 
