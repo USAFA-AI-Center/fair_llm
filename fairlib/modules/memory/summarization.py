@@ -213,6 +213,7 @@ class SummarizingMemory(AbstractMemory):
         self._refresh_cache: Optional[List[Message]] = None
         self._zero_estimate_warned: bool = False
         self._plugin_degraded_emitted: set[str] = set()
+        self._plugin_degraded_pending: set[str] = set()
 
         # Ensure the number of messages to keep is less than the max history.
         if self.messages_to_keep_at_end >= self.max_history_length:
@@ -274,7 +275,7 @@ class SummarizingMemory(AbstractMemory):
                     "estimate_token_count failed (%s); using len//4 fallback.",
                     exc,
                 )
-                self._emit_plugin_degraded_event("estimate_token_count")
+                self._plugin_degraded_pending.add("estimate_token_count")
                 return len(text) // 4
             if estimated < 0:
                 _logger.warning(
@@ -310,6 +311,13 @@ class SummarizingMemory(AbstractMemory):
             summary=placeholder,
             reason=SummarizationReason.PLUGIN_DEGRADED,
         )
+
+    def _flush_pending_plugin_degraded_events(self) -> None:
+        """Emit deferred plugin-degraded events once compaction is committed."""
+        pending = self._plugin_degraded_pending
+        self._plugin_degraded_pending = set()
+        for plugin in pending:
+            self._emit_plugin_degraded_event(plugin)
 
     def _estimated_history_tokens(
         self, messages: Optional[Sequence[Message]] = None
@@ -588,6 +596,7 @@ class SummarizingMemory(AbstractMemory):
         self._refresh_cache = None
         self._zero_estimate_warned = False
         self._plugin_degraded_emitted = set()
+        self._plugin_degraded_pending = set()
 
         if not self._needs_compaction():
             return _sanitize_history(self.history)
@@ -620,6 +629,9 @@ class SummarizingMemory(AbstractMemory):
         )
         message_over = self._over_message_limit()
         token_over = self._over_token_budget()
+
+        if message_over or token_over:
+            self._flush_pending_plugin_degraded_events()
 
         # Whenever tokens are over budget, snip long observations across the
         # whole history (including the verbatim tail). Oversized tool results

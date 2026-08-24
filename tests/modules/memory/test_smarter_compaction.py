@@ -741,6 +741,32 @@ async def test_plugin_degraded_emitted_each_call():
 
 
 @pytest.mark.asyncio
+async def test_plugin_degraded_not_emitted_on_budget_probe_only():
+    """Bugbot: PLUGIN_DEGRADED must not fire when history is under both limits."""
+
+    class FailEstimatorLLM(_FakeLLM):
+        def estimate_token_count(self, text: str) -> int:
+            raise RuntimeError("estimator down")
+
+    events: list[MemorySummarizedEvent] = []
+    bus = AgentEventBus()
+    bus.subscribe(MemorySummarizedEvent, events.append)
+    mem = summ_mod.SummarizingMemory(
+        FailEstimatorLLM(),
+        max_history_length=50,
+        messages_to_keep_at_end=2,
+        max_context_tokens=10_000,
+        events=bus,
+    )
+    mem.add_message(Message(role="user", content="short"))
+    mem.add_message(Message(role="assistant", content="reply"))
+    await mem.aget_history()
+    assert not any(
+        e.reason == SummarizationReason.PLUGIN_DEGRADED for e in events
+    )
+
+
+@pytest.mark.asyncio
 async def test_summary_no_consecutive_users_with_pinned_user_middle():
     """B-7: pinned user + assistant tail must not produce adjacent user turns."""
     llm = _FakeLLM(response_text="Summary body.")
