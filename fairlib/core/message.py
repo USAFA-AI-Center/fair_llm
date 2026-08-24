@@ -48,11 +48,27 @@ OBSERVATION_PREFIX = "Observation: "
 # recognizable.
 OBSERVATION_MARKER_KEY = "fairlib.observation"
 
+# Metadata key stamped on every post-compaction artifact re-ground Message.
+# SummarizingMemory strips prior messages carrying this key before injecting
+# a fresh refresh, so re-grounds replace rather than accumulate across
+# successive compactions.
+RE_GROUND_MARKER_KEY = "fairlib.re_grounded"
+
+# Metadata key stamped on summary messages built by SummarizingMemory compaction.
+# Prior-summary detection keys on this marker instead of content sniffing.
+SUMMARY_MARKER_KEY = "fairlib.summary"
+
+# Metadata key stamped only on the message carrying the compacted summary body
+# (the banner-wrapped assistant/user summary text). Distinguishes it from the
+# paired recap/acknowledgement user turn in multi-message summary exchanges.
+SUMMARY_BODY_KEY = "fairlib.summary_body"
+
 # The sentinel tool name a planner emits to declare the task complete. Every
 # planner's parser routes on this one name; prompt text may show it to the
 # model in examples, but code comparisons use this constant (case-insensitive,
 # via the planner base) so the sentinel cannot drift per planner.
 FINAL_ANSWER_TOOL = "final_answer"
+
 
 @dataclass
 class Message:
@@ -60,7 +76,7 @@ class Message:
     Represents a single message in a conversation. This is the fairlib.core.data object
     for all interactions that are stored in an agent's memory.
     """
-   
+
     role: Role
     """
     The role of the entity that produced the message.
@@ -75,20 +91,19 @@ class Message:
     The textual content of the message. For a 'tool' role, this holds the
     output or observation from the tool execution.
     """
-    
+
     tool_calls: Optional[List[Dict[str, Any]]] = None
     """
     Add the tool_calls attribute to support modern function/tool calling APIs.
     This field will hold the list of tools the model wants to call.
     """
 
-
     name: Optional[str] = None
     """
     Optional: The name of the tool that was called. This field should be populated only
     when the 'role' is 'tool', to identify which tool produced the 'content'.
     """
-    
+
     tool_call_id: Optional[str] = None
     """
     Optional: A unique identifier for a tool call. When an assistant decides
@@ -158,12 +173,14 @@ class Message:
         payload.setdefault("importance", "normal")
         return cls(**payload)
 
+
 # --- ReAct Loop Data Structures ---
 # The following classes provide a structured way to represent the internal
 # state and decisions of an agent during a ReAct (Reason + Act) loop.
 # These classes are not typically stored in memory directly but are used as
 # transient objects within the agent's reasoning loop to pass structured
 # information between the planner and the executor.
+
 
 @dataclass
 class Thought:
@@ -172,7 +189,9 @@ class Thought:
     "Reason" part of the "Reason-Act" cycle. It's the agent's "inner monologue"
     explaining why it's about to take a certain action.
     """
+
     text: str
+
 
 @dataclass
 class Action:
@@ -180,9 +199,10 @@ class Action:
     Represents the agent's decision to execute a specific tool. This is the
     "Act" part of the "Reason-Act" cycle.
     """
+
     # The name of the tool to be executed, which must match a name in the ToolRegistry.
     tool_name: str
-    
+
     # The input to be passed to the tool. This can be a simple string or a
     # more complex object (like a dictionary), depending on what the tool expects.
     tool_input: Any
@@ -194,17 +214,20 @@ class Action:
     # model or tool content. Text planners leave it None and nothing changes.
     call_id: Optional[str] = None
 
+
 @dataclass
 class Observation:
     """
     Represents the result or output obtained from executing a tool. This is the
     feedback the agent receives from its environment after taking an action.
     """
+
     # The name of the tool that was executed.
     tool_name: str
 
     # The string representation of the output from the tool.
     tool_output: str
+
 
 @dataclass
 class FinalAnswer:
@@ -212,6 +235,7 @@ class FinalAnswer:
     Represents the agent's conclusive response to the user's request, signaling
     the end of a reasoning cycle.
     """
+
     # The final, synthesized answer to be presented to the user.
     text: str
 

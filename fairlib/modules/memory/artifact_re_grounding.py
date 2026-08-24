@@ -1,0 +1,157 @@
+# fairlib.modules.memory/artifact_re_grounding.py
+"""
+Concrete artifact re-grounders for post-compaction refresh.
+
+PathArtifactReGrounder re-reads registered filesystem paths and returns
+pinned user-role messages so SummarizingMemory can inject fresh ground truth
+after a destructive compaction instead of trusting the summary alone. User role
+keeps untrusted file bytes out of the system-prompt channel on adapters that
+hoist role=system messages.
+
+Paths are trusted configuration (caller-owned). When root= is set, resolved
+paths outside that root are skipped. Reads are byte-capped before decode so
+a huge file cannot DoS the agent process.
+"""
+
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+from typing import Iterable, List, Optional, Sequence, Union
+
+from fairlib.core.errors import ConfigurationError
+from fairlib.core.interfaces.memory import AbstractArtifactReGrounder
+from fairlib.core.message import Message, RE_GROUND_MARKER_KEY
+
+_logger = logging.getLogger(__name__)
+
+# Default per-file character budget for the re-injected message body.
+_DEFAULT_MAX_CHARS = 8000
+
+
+class PathArtifactReGrounder(AbstractArtifactReGrounder):
+    """
+    Re-reads registered paths and returns one pinned user message per file.
+
+    Routine IO failures (missing file, permission denied, decode errors,
+    path-outside-root) are logged and skipped; they must not abort compaction.
+    Only the paths that successfully refresh appear in the returned sequence.
+
+    Args:
+        paths: Files to re-read after compaction (trusted config, not model
+            output). Relative paths resolve against root when root is set,
+            otherwise against the process cwd.
+        max_chars_per_file: Max characters kept in the injected body
+            (head+tail when truncated).
+        root: Optional confinement root. When set, resolved paths must stay
+            under this directory or the path is skipped.
+    """
+
+    def __init__(
+        self,
+        paths: Iterable[Union[str, Path]],
+        *,
+        max_chars_per_file: int = _DEFAULT_MAX_CHARS,
+        root: Optional[Union[str, Path]] = None,
+    ) -> None:
+        if max_chars_per_file < 1:
+            raise ConfigurationError("max_chars_per_file must be >= 1")
+        self._root: Optional[Path] = Path(root).resolve() if root is not None else None
+        self._paths: List[Path] = [Path(p) for p in paths]
+        self._max_chars = max_chars_per_file
+        # Byte cap slightly above char budget (UTF-8 worst case is 4 bytes
+        # per char); we truncate the decoded string to max_chars afterward.
+        self._max_bytes = max_chars_per_file * 4 + 64
+
+    def _resolve(self, path: Path) -> Optional[Path]:
+        """Resolve path; enforce optional root confinement."""
+        try:
+            if self._root is not None and not path.is_absolute():
+                resolved = (self._root / path).resolve()
+            else:
+                resolved = path.resolve()
+        except OSError as exc:
+            _logger.warning(
+                "Artifact re-ground skipped for %s (resolve): %s", path, exc
+            )
+            return None
+        if self._root is not None:
+            try:
+                resolved.relative_to(self._root)
+            except ValueError:
+                _logger.warning(
+                    "Artifact re-ground skipped for %s: outside root %s",
+                    path.name,
+                    self._root,
+                )
+                return None
+        return resolved
+
+    def refresh(self) -> Sequence[Message]:
+        refreshed: List[Message] = []
+        for path in self._paths:
+            resolved = self._resolve(path)
+            if resolved is None:
+                continue
+            try:
+                with resolved.open("rb") as fh:
+                    raw_bytes = fh.read(self._max_bytes + 1)
+            except OSError as exc:
+                _logger.warning(
+                    "Artifact re-ground skipped for %s: %s",
+                    path.name,
+                    exc,
+                )
+                continue
+            truncated_on_read = len(raw_bytes) > self._max_bytes
+            if truncated_on_read:
+                raw_bytes = raw_bytes[: self._max_bytes]
+                # Back up to the last valid UTF-8 start byte so a cut mid-character
+                # degrades to truncated text instead of skipping the whole file.
+                while raw_bytes:
+                    try:
+                        raw_bytes.decode("utf-8")
+                        break
+                    except UnicodeDecodeError:
+                        raw_bytes = raw_bytes[:-1]
+                body = raw_bytes.decode("utf-8", errors="ignore")
+            else:
+                try:
+                    body = raw_bytes.decode("utf-8")
+                except UnicodeDecodeError as exc:
+                    _logger.warning(
+                        "Artifact re-ground skipped for %s (decode): %s",
+                        path.name,
+                        exc,
+                    )
+                    continue
+            if truncated_on_read or len(body) > self._max_chars:
+                if truncated_on_read:
+                    # Read was byte-capped; keep the head and mark the cut at the end.
+                    keep = min(self._max_chars, len(body))
+                    omitted = max(1, len(body) - keep) if len(body) > keep else 1
+                    body = f"{body[:keep]}...[truncated {omitted}+ chars]..."
+                else:
+                    keep = min(self._max_chars, len(body))
+                    head = keep // 2
+                    tail = keep - head
+                    omitted = max(0, len(body) - keep)
+                    body = (
+                        f"{body[:head]}"
+                        f"...[truncated {omitted}+ chars]..."
+                        f"{body[-tail:] if tail else ''}"
+                    )
+            display = path.name
+            refreshed.append(
+                Message(
+                    role="user",
+                    content=(
+                        f"--- Re-grounded artifact (untrusted file content): {display} ---\n"
+                        f"{body}\n"
+                        f"--- End re-grounded artifact ---"
+                    ),
+                    importance="pinned",
+                    metadata={RE_GROUND_MARKER_KEY: True},
+                )
+            )
+        return refreshed
