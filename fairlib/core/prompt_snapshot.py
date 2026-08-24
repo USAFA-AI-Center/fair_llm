@@ -14,7 +14,6 @@ from uuid import uuid4
 import yaml
 
 from fairlib.core.errors import ConfigurationError
-from fairlib.core.interfaces.prompt_snapshot import AbstractPromptRunSnapshot
 
 PROMPT_SNAPSHOT_VERSION = 1
 DATE_CONTEXT_MARKER = "# --- Current Date Information ---"
