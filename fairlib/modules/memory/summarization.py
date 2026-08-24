@@ -8,7 +8,7 @@ long pinned observation content may be snipped (importance preserved) in the
 verbatim tail or when the entire middle slice is pinned; a MemorySummarizedEvent
 is always emitted when pinned observation content is altered.
 
-Compaction upgrades (issue #52):
+Compaction upgrades:
 - Cheap deterministic snip of long tool observations before paying for an LLM.
 - Optional token-budget trigger (system prompt + tool schemas via overhead_token_count).
 - Summary reinjected as a user/assistant exchange to preserve role alternation.
@@ -51,7 +51,7 @@ _PINNING_WARNING_FRACTION = 0.8
 _DEFAULT_OBSERVATION_SNIP_CHARS = 2000
 
 # Fixed user turn that pairs with the assistant summary so role alternation
-# is preserved after compaction (issue #52 (c)).
+# is preserved after compaction.
 _SUMMARY_USER_PROMPT = (
     "Please provide a brief recap of our earlier conversation turns "
     "that were compacted above."
@@ -220,7 +220,7 @@ class SummarizingMemory(AbstractMemory):
         self.observation_snip_chars = observation_snip_chars
         self.artifact_re_grounder = artifact_re_grounder
 
-        # Incremental pin counter (issue #52 rider / PR #109 F9). Updated on
+        # Incremental pin counter. Updated on
         # add_message, clear, and every history rebuild so the 80% warning
         # never rescans the full list on the multi-tool hot path.
         self._pinned_count: int = 0
