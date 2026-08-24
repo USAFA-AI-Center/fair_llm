@@ -151,20 +151,32 @@ _BANNER_REWRITES: tuple[tuple[re.Pattern[str], str], ...] = (
 )
 
 # Second pass: bar characters and horizontal blanks touching a rewritten
-# phrase are absorbed into single spaces, bounded on each side so the scan
-# stays linear, so a bar run adjacent to the phrase cannot recombine with
-# the rewrite into a bar-framed line. A bar run longer than the bound
-# leaves its excess in place; that residual is visibly not a banner.
-_REWRITTEN = "|".join(re.escape(token) for _, token in _BANNER_REWRITES)
-_ABSORB = re.compile(
-    "(?:"
-    + _DASH
-    + r"|[ \t\u2800]){0,20}("
-    + _REWRITTEN
-    + r")(?:"
-    + _DASH
-    + r"|[ \t\u2800]){0,20}"
-)
+# phrase are absorbed into single spaces, so a bar run adjacent to the
+# phrase cannot recombine with the rewrite into a bar-framed line. The
+# absorption is a hand-written linear scan rather than a regex quantifier:
+# an unbounded quantifier in front of a literal backtracks quadratically on
+# a long bar run, and a bounded one leaves an excess that a later pass would
+# erode piecemeal. The scan extends outward from each token over the whole
+# adjacent run, whatever its length, so one pass settles every bar run.
+_REWRITTEN_RE = re.compile("|".join(re.escape(token) for _, token in _BANNER_REWRITES))
+_ABSORBABLE: frozenset[str] = _DASH_CHARS | frozenset(" \t\u2800")
+
+
+def _absorb(text: str) -> str:
+    out: list[str] = []
+    last = 0
+    for match in _REWRITTEN_RE.finditer(text):
+        left = match.start()
+        while left > last and text[left - 1] in _ABSORBABLE:
+            left -= 1
+        right = match.end()
+        while right < len(text) and text[right] in _ABSORBABLE:
+            right += 1
+        out.append(text[last:left])
+        out.append(" " + match.group(0) + " ")
+        last = right
+    out.append(text[last:])
+    return "".join(out)
 
 
 # The absorb pass inserts a space around a rewritten token, and that space
@@ -181,7 +193,7 @@ def _neutralize_once(text: str) -> str:
     out = text
     for pattern, replacement in _BANNER_REWRITES:
         out = pattern.sub(replacement, out)
-    return _ABSORB.sub(r" \1 ", out)
+    return _absorb(out)
 
 
 def neutralize_compaction_banners(text: str) -> str:

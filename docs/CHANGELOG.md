@@ -61,7 +61,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   result keeps its newlines for the model, but those same newlines let an
   MCP server or an ingested document forge a whole log record (a spoofed
   timestamp and level, i.e. log injection); every log line that carries
-  tool-, document-, or model-derived text now routes through `log_safe`,
+  tool-, document-, or model-derived text routes through `log_safe`,
   so the log sink cannot be turned into a forgery channel while the prompt
   channel keeps its newline fidelity. The covered sites are the `SimpleAgent`
   step lines (observation, thought, declared tool names, final-answer text),
@@ -99,11 +99,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   turn. The raw property name is preserved as the field alias and the raw
   tool name is preserved for wire dispatch, so the server still receives its
   exact keys, while the catalog only ever sees the cleaned one-line forms (a
-  name with an embedded newline can no longer forge an instruction line in
+  name with an embedded newline cannot forge an instruction line in
   the prompt). When two server-declared tool names collapse to the same
   catalog name (they differ only in control/invisible characters, or truncate
   identically), the registry keeps the first and drops the collision with a
-  warning rather than letting the second silently overwrite it. The adapter no longer hand-rolls
+  warning rather than letting the second silently overwrite it. The adapter does not hand-roll
   an "Input Parameters" listing into the description; the prompt builder
   renders parameter guidance from the synthesized schema, the single source.
   Malformed or hostile schema shapes (null property
@@ -179,10 +179,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   time. Letter confusables and paraphrase are out of scope: summary and
   re-ground detection is keyed on Message metadata, never on this text.
 
-- `WebSearcherTool`, `WebDataExtractor`, and `KnowledgeBaseQueryTool` now
+- `WebSearcherTool`, `WebDataExtractor`, and `KnowledgeBaseQueryTool`
   bound the untrusted content they return as the agent's observation, the
-  same trust boundary the MCP tool already caps; each previously returned an
-  unbounded payload, a context-exhaustion vector. The web tools cap the
+  same trust boundary the MCP tool caps; an unbounded payload there is a
+  context-exhaustion vector. The web tools cap the
   whole result string with a truncation marker, tunable via
   `WebSearcherTool`'s `max_result_chars` config key and `WebDataExtractor`'s
   `max_result_chars` argument (default 100,000); their invisible-character
@@ -221,8 +221,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `collapse_untrusted_text`. Failure detail can quote text authored by
   whatever the tool talked to - an MCP server's JSON-RPC error message, a
   search API's error body - so a hostile endpoint that fails on purpose
-  previously had an unbounded, unstripped channel into the observation the
-  model reads, bypassing the result-hygiene applied on the success path.
+  gets no unbounded, unstripped channel into the observation the model
+  reads and cannot bypass the result hygiene applied on the success path.
   Cleaning happens centrally at the single point where failure text enters
   the prompt, so no adapter's except handler has to remember it; typed
   fields (`raw_output`, `kind`, `tool_name`) are unchanged for debugging.
@@ -244,20 +244,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `files_directory`, raising `DocumentProcessingError` otherwise. Any
   `ValueError`/`OSError` raised while normalizing a hostile name (an embedded
   NUL, mixed separators) is converted to `DocumentProcessingError` so no
-  untyped error crosses the boundary. Previously an absolute or `..`-bearing
-  name flowed straight into `os.path.join`, which discards the base directory
-  for an absolute path and never strips `..`, allowing an arbitrary-file
-  write outside the upload directory (path traversal), and a name carrying a
-  newline forged log lines (log injection). The write opens with `O_NOFOLLOW`
+  untyped error crosses the boundary. The basename reduction and the
+  containment check close path traversal (an absolute or `..`-bearing name
+  handed straight to `os.path.join` discards the base directory or keeps the
+  `..`, an arbitrary-file write outside the upload directory), and the name
+  collapse closes log injection (a name carrying a newline forges a log
+  record). The write opens with `O_NOFOLLOW`
   where the platform provides it, so a symlink planted at the target name
   between the containment check and the write is refused in the open
   syscall itself (surfaced as `DocumentProcessingError`) rather than
   followed - closing the check-then-act window instead of narrowing it.
-  Upload content is now size-bounded by the new
+  Upload content is size-bounded by
   `DocumentProcessingSettings.max_upload_bytes` (default 100 MiB): an
   oversize base64 payload is rejected on its encoded length before the
   decode allocates, and the decoded/raw byte length is checked again before
-  the write, so an untrusted upload can no longer force an unbounded
+  the write, so an untrusted upload cannot force an unbounded
   in-memory allocation or disk write. This is the content-size counterpart
   to the existing filename hygiene on the same path.
 - `DocumentProcessor`: a file whose extractor needs a missing optional extra
@@ -277,11 +278,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   packages so the README's full-dependency dev flow covers PDF ingestion.
 - `demos/demo_huggingface_v5.py` renamed to `demos/demo_huggingface.py`; it is
   the single HuggingFace adapter walkthrough for the pinned transformers 5.x.
-- Packaging: the wheel now ships only the `fairlib` package. The setuptools
+- Packaging: the wheel ships only the `fairlib` package. The setuptools
   package discovery is scoped with `include = ["fairlib*"]`, so `demos`,
-  `tests`, `tutorials`, and `outputs` no longer land as top-level packages in
-  a consumer's site-packages (the 0.6.1 wheel's top_level.txt previously
-  listed all of them). Verified by building the wheel and confirming
+  `tests`, `tutorials`, and `outputs` do not land as top-level packages in
+  a consumer's site-packages (the 0.6.1 wheel's top_level.txt lists all of
+  them). Verified by building the wheel and confirming
   top_level.txt contains only `fairlib`.
 - Packaging: `multidict` pinned `6.5.0 -> 6.5.1` in both `pyproject.toml` and
   `requirements.txt`. 6.5.0 is yanked on PyPI (pip installs it with a warning,

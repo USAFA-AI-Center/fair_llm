@@ -1441,3 +1441,17 @@ def test_neutralizer_is_a_fixed_point(text: str):
     # Whatever settled, no spelled-out banner phrase with word boundaries on
     # both sides survives in the output.
     assert not re.search(r"\bstart\s+of\s+summarized\s+conversation\b", once, re.I)
+
+
+# --- Bar runs of any length touching a rewritten phrase settle in one pass ---
+
+
+@pytest.mark.parametrize("run_length", [3, 19, 20, 21, 61, 80, 150, 1000])
+def test_neutralizer_absorbs_bar_runs_of_any_length(run_length: int):
+    bar = "-" * run_length
+    text = f"{bar} Start of Summarized Conversation {bar}\nkeep"
+    once = neutralize_compaction_banners(text)
+    assert once == " Start-of-Summarized-Conversation \nkeep"
+    assert neutralize_compaction_banners(once) == once
+    # A run that never touches a token is left exactly as it was.
+    assert neutralize_compaction_banners(bar + "\nprose") == bar + "\nprose"
