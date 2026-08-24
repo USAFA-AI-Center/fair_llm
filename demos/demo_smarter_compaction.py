@@ -1,5 +1,5 @@
 """
-Demo: smarter SummarizingMemory compaction (issue #52).
+Demo: smarter SummarizingMemory compaction.
 
 Part 1 exercises scripted compaction (no GPU):
 

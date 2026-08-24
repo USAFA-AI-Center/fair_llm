@@ -58,7 +58,7 @@ _SUMMARY_USER_PROMPT = (
 )
 
 # Forward-reading acknowledgement used when the summary exchange must end with a
-# user turn after the assistant has already delivered the compacted body (B-7).
+# user turn after the assistant has already delivered the compacted body.
 _SUMMARY_ACK_PROMPT = "Understood, continuing from the compacted summary above."
 
 # The framework observation marker, shared from core.message so the planners
