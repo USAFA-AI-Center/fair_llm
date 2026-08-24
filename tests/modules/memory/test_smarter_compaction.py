@@ -761,6 +761,32 @@ async def test_summary_no_consecutive_users_with_pinned_user_middle():
 
 
 @pytest.mark.asyncio
+async def test_summary_b7_branch_uses_ack_not_recap_request():
+    """S-9: B-7 branch trailing user must acknowledge, not request a recap."""
+    llm = _FakeLLM(response_text="Summary body.")
+    mem = summ_mod.SummarizingMemory(
+        llm, max_history_length=8, messages_to_keep_at_end=1
+    )
+    mem.add_message(Message(role="system", content="first"))
+    mem.add_message(Message(role="user", content="u0"))
+    mem.add_message(Message(role="assistant", content="a0"))
+    mem.add_message(Message(role="user", content="PINNED", importance="pinned"))
+    for i in range(1, 4):
+        mem.add_message(Message(role="user", content=f"u{i}"))
+        mem.add_message(Message(role="assistant", content=f"a{i}"))
+    out = await mem.aget_history()
+    summary_users = [
+        m
+        for m in out
+        if m.role == "user" and m.metadata.get("fairlib.summary")
+    ]
+    assert summary_users
+    trailing = summary_users[-1]
+    assert trailing.content == summ_mod._SUMMARY_ACK_PROMPT
+    assert trailing.content != summ_mod._SUMMARY_USER_PROMPT
+
+
+@pytest.mark.asyncio
 async def test_event_summary_carries_llm_body_not_recap_prompt():
     """B-7: event.summary must carry compacted text, not the recap user prompt."""
     llm = _FakeLLM(response_text="REAL_SUMMARY_BODY")
@@ -779,6 +805,7 @@ async def test_event_summary_carries_llm_body_not_recap_prompt():
         mem.add_message(Message(role="assistant", content=f"a{i}"))
     await mem.aget_history()
     assert events
+    assert events[-1].summary.metadata.get("fairlib.summary_body")
     assert "REAL_SUMMARY_BODY" in events[-1].summary.content
     assert events[-1].summary.content != summ_mod._SUMMARY_USER_PROMPT
 

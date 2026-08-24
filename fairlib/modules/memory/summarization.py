@@ -39,6 +39,7 @@ from fairlib.core.message import (
     OBSERVATION_MARKER_KEY,
     OBSERVATION_PREFIX,
     RE_GROUND_MARKER_KEY,
+    SUMMARY_BODY_KEY,
     SUMMARY_MARKER_KEY,
 )
 
@@ -55,6 +56,10 @@ _SUMMARY_USER_PROMPT = (
     "Please provide a brief recap of our earlier conversation turns "
     "that were compacted above."
 )
+
+# Forward-reading acknowledgement used when the summary exchange must end with a
+# user turn after the assistant has already delivered the compacted body (B-7).
+_SUMMARY_ACK_PROMPT = "Understood, continuing from the compacted summary above."
 
 # The framework observation marker, shared from core.message so the planners
 # that write it (format_observation_for_memory) and the sanitation that keys
@@ -480,17 +485,17 @@ class SummarizingMemory(AbstractMemory):
             f"{assistant_body}\n"
             "--- End of Summarized Conversation ---"
         )
-        summary_meta = {SUMMARY_MARKER_KEY: True}
+        summary_body_meta = {SUMMARY_MARKER_KEY: True, SUMMARY_BODY_KEY: True}
         if preceding_role == "user" and following_role == "assistant":
             return (
                 Message(
                     role="assistant",
                     content=summary_content,
-                    metadata=summary_meta,
+                    metadata=summary_body_meta,
                 ),
                 Message(
                     role="user",
-                    content=_SUMMARY_USER_PROMPT,
+                    content=_SUMMARY_ACK_PROMPT,
                     metadata={SUMMARY_MARKER_KEY: True},
                 ),
             )
@@ -499,7 +504,7 @@ class SummarizingMemory(AbstractMemory):
                 Message(
                     role="user",
                     content=summary_content,
-                    metadata=summary_meta,
+                    metadata=summary_body_meta,
                 ),
             )
         if preceding_role == "user":
@@ -507,7 +512,7 @@ class SummarizingMemory(AbstractMemory):
                 Message(
                     role="assistant",
                     content=summary_content,
-                    metadata=summary_meta,
+                    metadata=summary_body_meta,
                 ),
             )
         recap_msg = Message(
@@ -518,7 +523,7 @@ class SummarizingMemory(AbstractMemory):
         assistant_msg = Message(
             role="assistant",
             content=summary_content,
-            metadata=summary_meta,
+            metadata=summary_body_meta,
         )
         return recap_msg, assistant_msg
 
@@ -871,9 +876,7 @@ class SummarizingMemory(AbstractMemory):
             reason = SummarizationReason.MAX_HISTORY_LENGTH_EXCEEDED
 
         assistant_summary = next(
-            m
-            for m in summary_messages
-            if "--- Start of Summarized Conversation ---" in (m.content or "")
+            m for m in summary_messages if m.metadata.get(SUMMARY_BODY_KEY)
         )
         self._emit_summarized_event(
             dropped=tuple(snipped_summarizable),
