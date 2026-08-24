@@ -77,7 +77,7 @@ import abc
 import asyncio
 import json
 import logging
-from typing import List, Optional, Tuple, Union
+from typing import Any, List, Optional, Tuple, Union
 
 from fairlib.core.errors import ConfigurationError, PlannerParseError
 from fairlib.core.events import StreamSource
@@ -411,7 +411,7 @@ class BaseTextPlanner(AbstractPlanner):
         """
         return self._prepared_builder().build_system_prompt_string()
 
-    def capture_prompt_configuration(self) -> dict[str, object]:
+    def capture_prompt_configuration(self) -> dict[str, Any]:
         """Capture the structured prompt surface this planner would send the model.
 
         Returns application content, mandatory format rules, the rendered tool

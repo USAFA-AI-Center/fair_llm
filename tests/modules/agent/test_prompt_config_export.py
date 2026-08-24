@@ -201,3 +201,26 @@ def test_export_prompt_snapshot_requires_capture_capable_planner():
     agent.llm = llm
     with pytest.raises(ConfigurationError):
         export_prompt_snapshot(agent)
+
+
+def test_export_prompt_snapshot_cycle_raises_configuration_error():
+    from fairlib.modules.agent.worker_manager import build_worker_manager
+    from fairlib.modules.agent.worker_tool import WorkerAgentTool
+
+    llm = MagicMock(spec=AbstractChatModel)
+    dummy_worker = SimpleAgent(
+        llm,
+        SimpleReActPlanner(llm, ToolRegistry()),
+        _real_executor(),
+        _ListMemory(),
+        stateless=True,
+    )
+    worker_tool = WorkerAgentTool(
+        dummy_worker, name="alpha", description="alpha worker"
+    )
+    manager = build_worker_manager(llm, [worker_tool])
+    manager.planner.tool_registry.register_tool(
+        WorkerAgentTool(manager, name="self", description="manager as worker")
+    )
+    with pytest.raises(ConfigurationError, match="[Cc]ycle"):
+        export_prompt_snapshot(manager)

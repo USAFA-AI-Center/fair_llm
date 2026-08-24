@@ -11,6 +11,7 @@ from fairlib.core.prompt_snapshot import (
     PROMPT_SNAPSHOT_VERSION,
     PromptRunSnapshot,
     build_prompt_run_snapshot,
+    extract_prompt_relevant_settings,
 )
 
 
@@ -169,3 +170,30 @@ def test_yaml_safe_dump_no_arbitrary_types(tmp_path):
     _sample_snapshot().save(path, format="yaml")
     loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
     assert loaded["version"] == PROMPT_SNAPSHOT_VERSION
+
+
+def test_save_writes_under_developer_controlled_path(tmp_path):
+    nested = tmp_path / "nested" / "dir" / "snap.json"
+    written = _sample_snapshot().save(nested)
+    assert written == nested
+    assert nested.is_file()
+
+
+def test_extract_prompt_relevant_settings_attribute_error_propagates(monkeypatch):
+    class _Sanitizer:
+        enabled = False
+
+    class _BrokenSettings:
+        default_model = "demo"
+        models = {}
+        sanitizer = _Sanitizer()
+
+        @property
+        def streaming(self):
+            raise AttributeError("schema drift")
+
+    import fairlib.core.config as config_mod
+
+    monkeypatch.setattr(config_mod, "settings", _BrokenSettings())
+    with pytest.raises(AttributeError, match="schema drift"):
+        extract_prompt_relevant_settings()

@@ -7,13 +7,12 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping
-
-from fairlib.core.interfaces.prompt_snapshot import AbstractPromptRunSnapshot
 from uuid import uuid4
 
 import yaml
 
 from fairlib.core.errors import ConfigurationError
+from fairlib.core.interfaces.prompt_snapshot import AbstractPromptRunSnapshot
 
 PROMPT_SNAPSHOT_VERSION = 1
 DATE_CONTEXT_MARKER = "# --- Current Date Information ---"
@@ -48,7 +47,7 @@ def extract_prompt_relevant_settings() -> dict[str, Any]:
             },
             "default_model": model_overlay,
         }
-    except (ImportError, FileNotFoundError, AttributeError, ConfigurationError):
+    except (ImportError, FileNotFoundError, ConfigurationError):
         return {}
 
 
@@ -134,6 +133,12 @@ class PromptRunSnapshot(AbstractPromptRunSnapshot):
         return data
 
     def save(self, path: str | Path, *, format: str | None = None) -> Path:
+        """Write this snapshot to disk as JSON or YAML.
+
+        ``path`` must be a developer-controlled location. Callers must not pass
+        untrusted or user-supplied paths; this method creates parent directories
+        and writes without traversal or symlink containment checks.
+        """
         target = Path(path)
         target.parent.mkdir(parents=True, exist_ok=True)
         resolved_format = format or _infer_format(target)
@@ -300,10 +305,86 @@ def _infer_format(path: Path) -> str:
     return "json"
 
 
+def _model_overlay_from_agent(agent: Any) -> dict[str, Any]:
+    llm = agent.llm
+    overlay: dict[str, Any] = {
+        "adapter": llm.__class__.__name__,
+        "model_name": getattr(llm, "model_name", getattr(llm, "model", "unknown")),
+    }
+    if hasattr(llm, "temperature"):
+        overlay["temperature"] = llm.temperature
+    if hasattr(llm, "max_tokens"):
+        overlay["max_tokens"] = llm.max_tokens
+    return overlay
+
+
+def _worker_snapshots_from_agent(
+    agent: Any,
+    *,
+    visited: set[int],
+) -> dict[str, Any]:
+    workers: dict[str, Any] = {}
+    planner = getattr(agent, "planner", None)
+    tool_registry = getattr(planner, "tool_registry", None)
+    if tool_registry is None:
+        return workers
+    for name, tool in tool_registry.get_all_tools().items():
+        worker = getattr(tool, "worker", None)
+        if worker is not None:
+            workers[name] = export_prompt_snapshot(worker, visited=visited).to_dict()
+    return workers
+
+
+def export_prompt_snapshot(
+    agent: Any,
+    *,
+    metadata: Mapping[str, Any] | None = None,
+    visited: set[int] | None = None,
+) -> PromptRunSnapshot:
+    """Capture every prompt configuration that would shape an agent run.
+
+    One-call export of the prompt surface: application content, mandatory
+    planner rules, rendered tool catalog, model overlay, and resolved
+    settings. Does not require a run; captures the live planner state.
+    """
+    if visited is None:
+        visited = set()
+    agent_id = id(agent)
+    if agent_id in visited:
+        raise ConfigurationError(
+            "Cycle detected while exporting worker prompt snapshots; "
+            "a worker tool references an agent already being exported."
+        )
+    visited.add(agent_id)
+
+    planner = getattr(agent, "planner", None)
+    if planner is None:
+        raise ConfigurationError("Agent does not expose a planner for prompt export.")
+    capture = getattr(planner, "capture_prompt_configuration", None)
+    if not callable(capture):
+        raise ConfigurationError(
+            "Planner does not support prompt configuration capture; "
+            "expected capture_prompt_configuration()."
+        )
+    captured = capture()
+    return build_prompt_run_snapshot(
+        planner_info=captured["planner"],
+        application_content=captured["application_content"],
+        mandatory_instructions=captured["mandatory_instructions"],
+        rendered_tool_catalog=str(captured["rendered_tool_catalog"]),
+        rendered_system_prompt=str(captured["rendered_system_prompt"]),
+        model_overlay=_model_overlay_from_agent(agent),
+        resolved_settings=extract_prompt_relevant_settings(),
+        workers=_worker_snapshots_from_agent(agent, visited=visited),
+        metadata=dict(metadata or {}),
+    )
+
+
 __all__ = [
     "DATE_CONTEXT_MARKER",
     "PROMPT_SNAPSHOT_VERSION",
     "PromptRunSnapshot",
     "build_prompt_run_snapshot",
+    "export_prompt_snapshot",
     "extract_prompt_relevant_settings",
 ]

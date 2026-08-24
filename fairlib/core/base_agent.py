@@ -48,18 +48,16 @@ class BaseAgent(ABC):
         """Run the agent and return a prompt-configuration snapshot for the run.
 
         Captures the prompt surface at run start (before arun) so the artifact
-        records the configuration that shaped the run. On failure the snapshot is
-        stored on last_prompt_snapshot and the original exception is re-raised.
+        records the configuration that shaped the run. The snapshot reflects
+        pre-run planner state and is stored on ``last_prompt_snapshot`` whether
+        the run succeeds or fails.
         """
-        from fairlib.modules.agent.prompt_snapshot_export import export_prompt_snapshot
+        from fairlib.core.prompt_snapshot import export_prompt_snapshot
 
         self.last_prompt_snapshot = export_prompt_snapshot(
             self, metadata=dict(snapshot_metadata or {})
         )
-        try:
-            await self.arun(user_input, **arun_kwargs)
-        except Exception:
-            raise
+        await self.arun(user_input, **arun_kwargs)
         return self.last_prompt_snapshot
 
     async def arun_with_trace(

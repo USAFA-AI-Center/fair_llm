@@ -49,6 +49,13 @@ def test_grounding_types_importable_from_fairlib() -> None:
     assert issubclass(CitationVerificationError, Exception)
 
 
+def test_all_public_names_resolve_via_getattr() -> None:
+    import fairlib
+
+    for name in fairlib.__all__:
+        assert getattr(fairlib, name) is not None
+
+
 def test_prompt_snapshot_types_importable_from_fairlib() -> None:
     from fairlib import (
         AbstractPromptRunSnapshot,
