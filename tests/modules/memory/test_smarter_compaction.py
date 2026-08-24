@@ -243,6 +243,32 @@ async def test_token_snip_covers_observation_in_verbatim_tail():
     assert not mem._needs_compaction()
 
 
+@pytest.mark.asyncio
+async def test_pinned_observation_in_tail_snipped_under_token_budget():
+    """U-1: pinned observation in verbatim tail must be snippable under token budget."""
+    llm = _FakeLLM()
+    mem = summ_mod.SummarizingMemory(
+        llm,
+        max_history_length=50,
+        messages_to_keep_at_end=2,
+        max_context_tokens=120,
+        overhead_token_count=0,
+        observation_snip_chars=40,
+    )
+    mem.add_message(Message(role="system", content="sys"))
+    for i in range(3):
+        mem.add_message(Message(role="user", content=f"u{i}"))
+        mem.add_message(Message(role="assistant", content=f"a{i}"))
+    mem.add_message(Message(role="assistant", content="Action: tool"))
+    mem.add_message(replace(_obs("Z" * 5000), importance="pinned"))
+    assert mem._over_token_budget()
+    assert not mem._over_message_limit()
+    out = await mem.aget_history()
+    assert llm.calls == 0
+    assert any("[snipped" in m.content for m in out)
+    assert not mem._needs_compaction()
+
+
 def test_path_artifact_root_confinement(tmp_path: Path):
     inside = tmp_path / "ok.txt"
     inside.write_text("safe", encoding="utf-8")
@@ -607,12 +633,13 @@ async def test_pinned_observation_snip_emits_event_when_budget_stays_over():
         llm,
         max_history_length=50,
         messages_to_keep_at_end=2,
-        max_context_tokens=80,
+        max_context_tokens=25,
         observation_snip_chars=40,
         events=bus,
     )
     mem.add_message(Message(role="system", content="sys"))
     mem.add_message(replace(_obs("OBS_" + ("Q" * 5000)), importance="pinned"))
+    mem.add_message(replace(_obs("OBS2_" + ("R" * 5000)), importance="pinned"))
     mem.add_message(Message(role="user", content="tail user"))
     mem.add_message(Message(role="assistant", content="tail asst"))
     await mem.aget_history()
@@ -761,9 +788,7 @@ async def test_plugin_degraded_not_emitted_on_budget_probe_only():
     mem.add_message(Message(role="user", content="short"))
     mem.add_message(Message(role="assistant", content="reply"))
     await mem.aget_history()
-    assert not any(
-        e.reason == SummarizationReason.PLUGIN_DEGRADED for e in events
-    )
+    assert not any(e.reason == SummarizationReason.PLUGIN_DEGRADED for e in events)
 
 
 @pytest.mark.asyncio
@@ -802,9 +827,7 @@ async def test_summary_b7_branch_uses_ack_not_recap_request():
         mem.add_message(Message(role="assistant", content=f"a{i}"))
     out = await mem.aget_history()
     summary_users = [
-        m
-        for m in out
-        if m.role == "user" and m.metadata.get("fairlib.summary")
+        m for m in out if m.role == "user" and m.metadata.get("fairlib.summary")
     ]
     assert summary_users
     trailing = summary_users[-1]

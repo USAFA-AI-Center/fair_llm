@@ -639,7 +639,10 @@ class SummarizingMemory(AbstractMemory):
         # fires leaves the budget broken after LLM compaction of the middle.
         if token_over:
             pre_snip = list(self.history)
-            snipped_all, all_changed = self._cheap_snip_messages(pre_snip)
+            snipped_all, all_changed = self._cheap_snip_messages(
+                pre_snip,
+                include_pinned_observations=True,
+            )
             if all_changed:
                 without_old = self._strip_prior_re_grounds(snipped_all)
                 re_grounded = await self._refresh_artifacts()
