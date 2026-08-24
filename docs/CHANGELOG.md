@@ -171,11 +171,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   no bar run (lossy by design). The bar-run class is derived from the
   Unicode dash-punctuation category (plus minus sign and box-drawing
   horizontals), the word grammar covers British and American spelling, an
-  inserted article, and plurals, bars touching a rewritten phrase are
-  absorbed, the rewrite is idempotent, and bar runs are length-bounded so a
-  body of nothing but dashes scans in linear time. Letter confusables and
-  paraphrase are out of scope: summary and re-ground detection is keyed on
-  Message metadata, never on this text.
+  inserted article, and plurals, the braille pattern blank counts as a
+  space between banner words, the phrases are rewritten wherever they
+  appear so two banners sharing one bar run are both caught, bars touching
+  a rewritten phrase are absorbed, the rewrite is idempotent, and every
+  pattern uses bounded quantifiers so hostile input shapes scan in linear
+  time. Letter confusables and paraphrase are out of scope: summary and
+  re-ground detection is keyed on Message metadata, never on this text.
 
 - `WebSearcherTool`, `WebDataExtractor`, and `KnowledgeBaseQueryTool` now
   bound the untrusted content they return as the agent's observation, the

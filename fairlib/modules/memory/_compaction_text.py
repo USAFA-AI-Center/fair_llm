@@ -16,10 +16,12 @@ to plain text and is then neutralized, rather than slipping past the match
 and rendering as a genuine banner once the model tokenizes it.
 
 Scope of the neutralizer, stated plainly: it rewrites the exact banner
-phrases in any bar run drawn from Unicode dash punctuation and in their
-ASCII spelling variants (British spelling, an inserted article, a plural).
-It does not attempt letter confusables, paraphrase, or prose that merely
-claims to be a boundary. Model-facing visual forgery is unbounded and no
+phrases wherever they appear, in their ASCII spelling variants (British
+spelling, an inserted article, a plural) and with any whitespace or the
+blank-rendering U+2800 between the words, and it absorbs bar runs drawn
+from Unicode dash punctuation that touch a rewritten phrase. It does not
+attempt letter confusables, paraphrase, or prose that merely claims to be
+a boundary. Model-facing visual forgery is unbounded and no
 library transform closes it; the framework's own summary and re-ground
 detection keys on Message metadata, never on this text, so the neutralizer
 is defense in depth for the model's reading, not a security boundary.
@@ -87,51 +89,82 @@ _DASH_CHARS: frozenset[str] = frozenset(
 
 # One regex character class covering every bar character above. Used as a
 # class, not as a fold, so dashes in ordinary prose are left alone.
-_DASH = "[" + "".join(re.escape(ch) for ch in sorted(_DASH_CHARS)) + "]"
+_DASH_CLASS_CHARS = "".join(re.escape(ch) for ch in sorted(_DASH_CHARS))
+_DASH = "[" + _DASH_CLASS_CHARS + "]"
 
-# A banner bar run. Bounded (a real banner has exactly three bars) so a body
-# that is nothing but dashes, such as a long markdown rule, scans in linear
-# time instead of backtracking quadratically at every offset.
-_BAR = _DASH + "{2,10}"
+# Whitespace inside a banner phrase. Alongside Unicode whitespace this
+# accepts U+2800 BRAILLE PATTERN BLANK, which renders as a blank in common
+# fonts but is category So, so neither the regex whitespace class nor
+# strip_invisible_text treats it as a space. It is the one blank-rendering
+# separator outside those two classes; it is folded here, in the banner
+# grammar only, rather than stripped globally, so legitimate Braille text
+# elsewhere is untouched.
+_WS = r"[\s\u2800]"
 
-_SUMMARIZED = r"(?:the\s+)?summari[sz]ed\s+conversations?"
-_RE_GROUNDED = r"re\s*" + _DASH + r"?\s*grounded\s+artifacts?"
+_SUMMARIZED = r"(?:the" + _WS + r"+)?summari[sz]ed" + _WS + r"+conversations?"
 
-# Untrusted text that spells one of the banners is rewritten to a
-# hyphen-joined phrase with no bar run, so it can no longer read as a
-# framework-emitted boundary. Matching is case-insensitive and tolerant of
-# stretched whitespace; the close forms come first so the open-prefix
-# pattern cannot split them. The rewrite is lossy on purpose: a legitimate
-# file that quotes a banner loses its bars.
+# The joiner between "re" and "grounded" is one bounded character class of
+# whitespace or bar characters, never two adjacent optional quantifiers: an
+# ambiguous split such as whitespace-optional-dash-whitespace lets a long
+# whitespace run after "re" backtrack quadratically.
+_RE_GROUNDED = (
+    r"re[\s\u2800" + _DASH_CLASS_CHARS + r"]{0,3}grounded" + _WS + r"+artifacts?"
+)
+
+# Untrusted text that spells one of the banner phrases is rewritten to a
+# hyphen-joined phrase, so it can no longer read as a framework-emitted
+# boundary. The phrase patterns do not consume the bars around them: two
+# banners sharing one bar run would otherwise race for it, and whichever
+# pattern ran second would find its bar already gone and leave its phrase
+# untouched. Bars are handled once, afterwards, by the absorb pass. Matching
+# is case-insensitive and tolerant of stretched whitespace; the close forms
+# come first so the open-prefix pattern cannot split them. The rewrite is
+# lossy on purpose: prose that spells a banner phrase loses it too.
 _BANNER_REWRITES: tuple[tuple[re.Pattern[str], str], ...] = (
     (
-        re.compile(_BAR + r"\s*start\s+of\s+" + _SUMMARIZED + r"\s*" + _BAR, re.I),
+        re.compile(r"\bstart" + _WS + r"+of" + _WS + r"+" + _SUMMARIZED + r"\b", re.I),
         "Start-of-Summarized-Conversation",
     ),
     (
-        re.compile(_BAR + r"\s*end\s+of\s+" + _SUMMARIZED + r"\s*" + _BAR, re.I),
+        re.compile(r"\bend" + _WS + r"+of" + _WS + r"+" + _SUMMARIZED + r"\b", re.I),
         "End-of-Summarized-Conversation",
     ),
     (
         re.compile(
-            _BAR + r"\s*end\s+(?:of\s+)?(?:the\s+)?" + _RE_GROUNDED + r"\s*" + _BAR,
+            r"\bend"
+            + _WS
+            + r"+(?:of"
+            + _WS
+            + r"+)?(?:the"
+            + _WS
+            + r"+)?"
+            + _RE_GROUNDED
+            + r"\b",
             re.I,
         ),
         "End-re-grounded-artifact",
     ),
     (
-        re.compile(_BAR + r"\s*" + _RE_GROUNDED, re.I),
+        re.compile(r"\b" + _RE_GROUNDED + r"\b", re.I),
         "Re-grounded-artifact",
     ),
 )
 
-# Second pass: bars and horizontal whitespace touching a rewritten phrase are
-# absorbed into single spaces, so stray bars an attacker places next to the
-# banner cannot recombine with the rewrite into a new bar-framed line. The
-# pass is a fixed point: applying the neutralizer twice yields the same text.
+# Second pass: bar characters and horizontal blanks touching a rewritten
+# phrase are absorbed into single spaces, bounded on each side so the scan
+# stays linear, so a bar run adjacent to the phrase cannot recombine with
+# the rewrite into a bar-framed line. The pass is a fixed point: applying
+# the neutralizer twice yields the same text. A bar run longer than the
+# bound leaves its excess in place; that residual is visibly not a banner.
 _REWRITTEN = "|".join(re.escape(token) for _, token in _BANNER_REWRITES)
 _ABSORB = re.compile(
-    "(?:" + _DASH + r"|[ \t]){0,20}(" + _REWRITTEN + r")(?:" + _DASH + r"|[ \t]){0,20}"
+    "(?:"
+    + _DASH
+    + r"|[ \t\u2800]){0,20}("
+    + _REWRITTEN
+    + r")(?:"
+    + _DASH
+    + r"|[ \t\u2800]){0,20}"
 )
 
 
