@@ -157,6 +157,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Compaction reinjection sinks apply untrusted-text hygiene. The LLM-generated
+  summary body is capped at `SummarizingMemory(max_summary_chars=8000)`,
+  invisible-stripped, and banner-neutralized before it is framed, so a steered
+  summarizer cannot smuggle a zero-width payload, forge a second summary
+  banner pair, or make compaction return a history larger than the one it
+  replaced. `PathArtifactReGrounder` applies the same strip and banner
+  neutralization to each bounded file body before the pinned message is
+  built. The summary and re-ground banner vocabulary lives in one place
+  (`fairlib.modules.memory._compaction_text`) with the neutralizer, and the
+  neutralizer runs after the invisible strip so a zero-width-split banner is
+  caught. Text spelling a banner is rewritten to a hyphen-joined phrase with
+  no bar run (lossy by design).
+
 - `WebSearcherTool`, `WebDataExtractor`, and `KnowledgeBaseQueryTool` now
   bound the untrusted content they return as the agent's observation, the
   same trust boundary the MCP tool already caps; each previously returned an

@@ -42,6 +42,11 @@ from fairlib.core.message import (
     SUMMARY_BODY_KEY,
     SUMMARY_MARKER_KEY,
 )
+from fairlib.modules.memory._compaction_text import (
+    SUMMARY_BANNER_CLOSE,
+    SUMMARY_BANNER_OPEN,
+    clean_untrusted_body,
+)
 
 _logger = logging.getLogger(__name__)
 
@@ -49,6 +54,12 @@ _PINNING_WARNING_FRACTION = 0.8
 
 # Default characters kept (head + tail) when snipping a long observation.
 _DEFAULT_OBSERVATION_SNIP_CHARS = 2000
+
+# Default cap on the LLM-generated summary body before it is reinjected.
+# The summary is model output: it is bounded and invisible-stripped like any
+# other untrusted text entering the prompt, so a steered summarizer cannot
+# make compaction produce a history larger than the one it replaced.
+_DEFAULT_MAX_SUMMARY_CHARS = 8000
 
 # Fixed user turn that pairs with the assistant summary so role alternation
 # is preserved after compaction.
@@ -91,9 +102,9 @@ def _pinned_observation_snip_note() -> Message:
     return Message(
         role="assistant",
         content=(
-            "--- Start of Summarized Conversation ---\n"
+            f"{SUMMARY_BANNER_OPEN}\n"
             "<cheap pass: pinned observation content snipped>\n"
-            "--- End of Summarized Conversation ---"
+            f"{SUMMARY_BANNER_CLOSE}"
         ),
         metadata={SUMMARY_MARKER_KEY: True},
     )
@@ -180,6 +191,7 @@ class SummarizingMemory(AbstractMemory):
         overhead_token_count: int = 0,
         observation_snip_chars: int = _DEFAULT_OBSERVATION_SNIP_CHARS,
         artifact_re_grounder: Optional[AbstractArtifactReGrounder] = None,
+        max_summary_chars: int = _DEFAULT_MAX_SUMMARY_CHARS,
     ):
         """
         Initializes the SummarizingMemory.
@@ -208,6 +220,9 @@ class SummarizingMemory(AbstractMemory):
                 unpinned observation during the cheap deterministic snip pass.
             artifact_re_grounder: Optional re-grounder invoked after a successful
                 cheap-pass or LLM compaction to re-inject fresh artifact text.
+            max_summary_chars: Cap on the LLM-generated summary body kept in
+                the reinjected exchange. The body is sliced to this cap,
+                invisible-stripped, and banner-neutralized before it is framed.
         """
         # The LLM is a dependency, as it's required to perform the summarization.
         self.llm = llm
@@ -219,6 +234,7 @@ class SummarizingMemory(AbstractMemory):
         self.overhead_token_count = overhead_token_count
         self.observation_snip_chars = observation_snip_chars
         self.artifact_re_grounder = artifact_re_grounder
+        self.max_summary_chars = max_summary_chars
 
         # Incremental pin counter. Updated on
         # add_message, clear, and every history rebuild so the 80% warning
@@ -245,6 +261,8 @@ class SummarizingMemory(AbstractMemory):
             )
         if self.max_context_tokens is not None and self.max_context_tokens < 1:
             raise ConfigurationError("max_context_tokens must be >= 1 when set")
+        if self.max_summary_chars < 1:
+            raise ConfigurationError("max_summary_chars must be >= 1")
         if self.overhead_token_count < 0:
             raise ConfigurationError("overhead_token_count must be >= 0")
         if self.observation_snip_chars < 1:
@@ -516,11 +534,17 @@ class SummarizingMemory(AbstractMemory):
         the verbatim tail begins with assistant, inject the summary as a user
         turn so the tail stays assistant. When the preceding turn is already
         user, use a single assistant summary instead of consecutive users.
+
+        assistant_body is model output and therefore untrusted: it is capped
+        at max_summary_chars, invisible-stripped, and banner-neutralized
+        before framing, so the summary cannot smuggle a zero-width payload,
+        forge a second banner pair, or exceed the history it replaced.
         """
+        body = clean_untrusted_body(assistant_body, self.max_summary_chars)
         summary_content = (
-            "--- Start of Summarized Conversation ---\n"
-            f"{assistant_body}\n"
-            "--- End of Summarized Conversation ---"
+            f"{SUMMARY_BANNER_OPEN}\n"
+            f"{body}\n"
+            f"{SUMMARY_BANNER_CLOSE}"
         )
         summary_body_meta = {SUMMARY_MARKER_KEY: True, SUMMARY_BODY_KEY: True}
         if preceding_role == "user" and following_role == "assistant":
@@ -688,9 +712,9 @@ class SummarizingMemory(AbstractMemory):
                         note = Message(
                             role="assistant",
                             content=(
-                                "--- Start of Summarized Conversation ---\n"
+                                f"{SUMMARY_BANNER_OPEN}\n"
                                 "<cheap pass: long tool observations snipped>\n"
-                                "--- End of Summarized Conversation ---"
+                                f"{SUMMARY_BANNER_CLOSE}"
                             ),
                         )
                         reason = SummarizationReason.CHEAP_PASS_SUFFICIENT
@@ -766,9 +790,9 @@ class SummarizingMemory(AbstractMemory):
                     note = Message(
                         role="assistant",
                         content=(
-                            "--- Start of Summarized Conversation ---\n"
+                            f"{SUMMARY_BANNER_OPEN}\n"
                             "<cheap pass: pinned observation content snipped>\n"
-                            "--- End of Summarized Conversation ---"
+                            f"{SUMMARY_BANNER_CLOSE}"
                         ),
                         metadata={SUMMARY_MARKER_KEY: True},
                     )
@@ -815,9 +839,9 @@ class SummarizingMemory(AbstractMemory):
                 note = Message(
                     role="assistant",
                     content=(
-                        "--- Start of Summarized Conversation ---\n"
+                        f"{SUMMARY_BANNER_OPEN}\n"
                         "<cheap pass: long tool observations snipped>\n"
-                        "--- End of Summarized Conversation ---"
+                        f"{SUMMARY_BANNER_CLOSE}"
                     ),
                 )
                 self._emit_summarized_event(

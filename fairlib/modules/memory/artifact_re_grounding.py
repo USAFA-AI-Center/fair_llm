@@ -10,7 +10,10 @@ hoist role=system messages.
 
 Paths are trusted configuration (caller-owned). When root= is set, resolved
 paths outside that root are skipped. Reads are byte-capped before decode so
-a huge file cannot DoS the agent process.
+a huge file cannot DoS the agent process. File content is untrusted: the
+bounded body is invisible-stripped and any compaction banner spelled inside
+it is neutralized before it is framed, so a poisoned file can neither smuggle
+a zero-width payload into a pinned message nor forge a framework boundary.
 """
 
 from __future__ import annotations
@@ -22,6 +25,11 @@ from typing import Iterable, List, Optional, Sequence, Union
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.memory import AbstractArtifactReGrounder
 from fairlib.core.message import Message, RE_GROUND_MARKER_KEY
+from fairlib.modules.memory._compaction_text import (
+    RE_GROUND_BANNER_CLOSE,
+    RE_GROUND_BANNER_OPEN_PREFIX,
+    scrub_untrusted_body,
+)
 
 _logger = logging.getLogger(__name__)
 
@@ -141,14 +149,18 @@ class PathArtifactReGrounder(AbstractArtifactReGrounder):
                         f"...[truncated {omitted}+ chars]..."
                         f"{body[-tail:] if tail else ''}"
                     )
+            # The body is already bounded by the byte and char caps above, so
+            # the invisible-strip scan is bounded too. Banner neutralization
+            # runs after the strip so a zero-width-split banner is caught.
+            body = scrub_untrusted_body(body)
             display = path.name
             refreshed.append(
                 Message(
                     role="user",
                     content=(
-                        f"--- Re-grounded artifact (untrusted file content): {display} ---\n"
+                        f"{RE_GROUND_BANNER_OPEN_PREFIX} (untrusted file content): {display} ---\n"
                         f"{body}\n"
-                        f"--- End re-grounded artifact ---"
+                        f"{RE_GROUND_BANNER_CLOSE}"
                     ),
                     importance="pinned",
                     metadata={RE_GROUND_MARKER_KEY: True},
