@@ -92,6 +92,7 @@ from fairlib.core.message import (
     ToolCallBatch,
 )
 from fairlib.core.prompts import FormatInstruction, PromptBuilder, ToolInstruction
+from fairlib.core.prompts.store import extract_prompts
 from fairlib.core.streaming import consume_model_stream
 from fairlib.modules.planning.parse_helpers import (
     provider_from_llm,
@@ -187,9 +188,7 @@ class BaseTextPlanner(AbstractPlanner):
         """
 
     @abc.abstractmethod
-    def _parse_response(
-        self, response_text: str
-    ) -> Union[FinalAnswer, ToolCallBatch]:
+    def _parse_response(self, response_text: str) -> Union[FinalAnswer, ToolCallBatch]:
         """Parse the LLM text under this planner's contract.
 
         ToolCallBatch holds one shared Thought for the turn's whole ordered
@@ -411,6 +410,30 @@ class BaseTextPlanner(AbstractPlanner):
         renders live under tests/modules/planning/snapshots/.
         """
         return self._prepared_builder().build_system_prompt_string()
+
+    def capture_prompt_configuration(self) -> dict[str, object]:
+        """Capture the structured prompt surface this planner would send the model.
+
+        Returns application content, mandatory format rules, the rendered tool
+        catalog, the full rendered system prompt, and planner identity fields.
+        The snapshot is the configuration half of run reproducibility; pair it
+        with structured trace export for the event half.
+        """
+        prepared = self._prepared_builder()
+        return {
+            "planner": {
+                "class": type(self).__name__,
+                "provider": self._provider,
+                "sanitizer_enabled": self._sanitizer_enabled,
+                "stream_enabled": self._stream,
+            },
+            "application_content": extract_prompts(self.prompt_builder),
+            "mandatory_instructions": [
+                instruction.text for instruction in self._mandatory_instructions()
+            ],
+            "rendered_tool_catalog": prepared.render_tool_catalog(),
+            "rendered_system_prompt": self.render_system_prompt(),
+        }
 
     # Plan entry points.
 

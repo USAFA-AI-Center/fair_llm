@@ -22,7 +22,7 @@ import json
 import logging
 from pathlib import Path
 from datetime import datetime
-from typing import Dict, Any
+from typing import Any, Dict
 
 from fairlib.core.base_agent import BaseAgent
 from fairlib.core.errors import ConfigurationError
@@ -36,7 +36,9 @@ from fairlib.core.prompts.store import (
     extract_prompts,
 )
 from fairlib.modules.action.executor import ToolExecutor
-from fairlib.modules.action.tools.builtin_tools.safe_calculator import SafeCalculatorTool
+from fairlib.modules.action.tools.builtin_tools.safe_calculator import (
+    SafeCalculatorTool,
+)
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.agent.worker_manager import build_worker_manager
@@ -48,6 +50,7 @@ from fairlib.modules.planning.parse_helpers import provider_from_llm
 
 logger = logging.getLogger(__name__)
 
+
 def _get_tool_registry() -> Dict[str, type]:
     """
     Returns a mapping of tool class names to their classes.
@@ -58,10 +61,11 @@ def _get_tool_registry() -> Dict[str, type]:
         # "WebSearchTool": WebSearchTool,
     }
 
-def extract_config(agent: 'BaseAgent') -> Dict[str, Any]:
+
+def extract_config(agent: "BaseAgent") -> Dict[str, Any]:
     """
     Extract complete configuration from a running agent.
-    
+
     Returns a dict that can be:
     1. Saved to JSON
     2. Loaded back to reconstruct the agent
@@ -69,41 +73,42 @@ def extract_config(agent: 'BaseAgent') -> Dict[str, Any]:
     """
     # Extract prompts from planner's prompt_builder
     prompts = {}
-    if hasattr(agent, 'planner') and hasattr(agent.planner, 'prompt_builder'):
+    if hasattr(agent, "planner") and hasattr(agent.planner, "prompt_builder"):
         prompts = extract_prompts(agent.planner.prompt_builder)
-    
+
     # Extract model info
     llm = agent.llm
     model = {
         "adapter": llm.__class__.__name__,
-        "model_name": getattr(llm, 'model_name', getattr(llm, 'model', 'unknown')),
-        "adapter_kwargs": {}
+        "model_name": getattr(llm, "model_name", getattr(llm, "model", "unknown")),
+        "adapter_kwargs": {},
     }
-    if hasattr(llm, 'temperature'):
+    if hasattr(llm, "temperature"):
         model["adapter_kwargs"]["temperature"] = llm.temperature
-    if hasattr(llm, 'max_tokens'):
+    if hasattr(llm, "max_tokens"):
         model["adapter_kwargs"]["max_tokens"] = llm.max_tokens
-    
+
     # Extract tool names
     tools = []
-    if hasattr(agent, 'planner') and hasattr(agent.planner, 'tool_registry'):
+    if hasattr(agent, "planner") and hasattr(agent.planner, "tool_registry"):
         tools = [
             tool.__class__.__name__
             for tool in agent.planner.tool_registry.get_all_tools().values()
         ]
-    
+
     # Extract agent spec
     agent_spec = {
         "agent_type": agent.__class__.__name__,
         "planner_type": (
-            agent.planner.__class__.__name__ 
-            if hasattr(agent, 'planner') else "SimpleReActPlanner"
+            agent.planner.__class__.__name__
+            if hasattr(agent, "planner")
+            else "SimpleReActPlanner"
         ),
         "tools": tools,
-        "max_steps": getattr(agent, 'max_steps', 10),
-        "stateless": getattr(agent, 'stateless', False),
+        "max_steps": getattr(agent, "max_steps", 10),
+        "stateless": getattr(agent, "stateless", False),
     }
-    
+
     # Build config
     config = {
         "version": "1.0",
@@ -114,16 +119,16 @@ def extract_config(agent: 'BaseAgent') -> Dict[str, Any]:
         "metadata": {
             "exported_at": datetime.now().isoformat(),
             "source": "fairlib.modules.agent.factory",
-        }
+        },
     }
-    
+
     return config
 
 
-def save_agent_config(agent: 'BaseAgent', path: str) -> Dict[str, Any]:
+def save_agent_config(agent: "BaseAgent", path: str) -> Dict[str, Any]:
     """
     Save an agent's complete configuration to a JSON file.
-    
+
     The saved config can be:
     1. Loaded back into fairlib with load_agent()
     2. Used by fair_prompt_optimizer for optimization
@@ -134,22 +139,22 @@ def save_agent_config(agent: 'BaseAgent', path: str) -> Dict[str, Any]:
     written to the config and will be
     absent after load_agent() - same as other pre-existing ctor-only
     settings.
-    
+
     Args:
         agent: A configured FAIR-LLM agent
         path: Output file path
-        
+
     Returns:
         The extracted config dict
     """
     config = extract_config(agent)
-    
+
     filepath = Path(path)
     filepath.parent.mkdir(parents=True, exist_ok=True)
-    
-    with open(filepath, 'w') as f:
+
+    with open(filepath, "w") as f:
         json.dump(config, f, indent=2)
-    
+
     logger.info(f"Saved agent configuration to {filepath}")
     return config
 
@@ -170,7 +175,7 @@ def load_agent_config(path: str) -> Dict[str, Any]:
     if not filepath.exists():
         raise FileNotFoundError(f"Config file not found: {filepath}")
 
-    with open(filepath, 'r') as f:
+    with open(filepath, "r") as f:
         try:
             config = json.load(f)
         except json.JSONDecodeError as exc:
@@ -197,9 +202,7 @@ def _validated_steps(value: Any, key: str, default: int) -> int:
     if value is None:
         return default
     if isinstance(value, bool) or not isinstance(value, int):
-        raise ConfigurationError(
-            f"'{key}' must be an integer; got {value!r}."
-        )
+        raise ConfigurationError(f"'{key}' must be an integer; got {value!r}.")
     if not 1 <= value <= _MAX_STEPS_CEILING:
         raise ConfigurationError(
             f"'{key}' must be between 1 and {_MAX_STEPS_CEILING}; got {value}."
@@ -222,7 +225,9 @@ def _build_tool_registry(agent_spec: Dict[str, Any]) -> AbstractToolRegistry:
             logger.warning(f"Unknown tool '{tool_name}', skipping")
             continue
         if tool_name in seen:
-            logger.warning(f"Duplicate tool '{tool_name}' in agent config, skipping the repeat")
+            logger.warning(
+                f"Duplicate tool '{tool_name}' in agent config, skipping the repeat"
+            )
             continue
         seen.add(tool_name)
         tool_registry.register_tool(tool_classes[tool_name]())
@@ -231,9 +236,9 @@ def _build_tool_registry(agent_spec: Dict[str, Any]) -> AbstractToolRegistry:
 
 def _build_planner_from_spec(
     agent_spec: Dict[str, Any],
-    llm: 'AbstractChatModel',
-    tool_registry: 'ToolRegistry',
-) -> 'AbstractPlanner':
+    llm: "AbstractChatModel",
+    tool_registry: "ToolRegistry",
+) -> "AbstractPlanner":
     """Build the planner a config's agent spec names.
 
     Respects the saved planner_type on every load path. An unknown value is
@@ -253,9 +258,7 @@ def _build_planner_from_spec(
             llm, tool_registry, provider=provider_from_llm(llm)
         )
     if planner_type == "SimpleReActPlanner":
-        return SimpleReActPlanner(
-            llm, tool_registry, provider=provider_from_llm(llm)
-        )
+        return SimpleReActPlanner(llm, tool_registry, provider=provider_from_llm(llm))
     raise ConfigurationError(
         f"Unknown planner_type {planner_type!r} in agent config; "
         f"supported values are ReActPlanner, SimpleReActPlanner, and "
@@ -263,10 +266,10 @@ def _build_planner_from_spec(
     )
 
 
-def load_agent(path: str, llm: 'AbstractChatModel') -> 'BaseAgent':
+def load_agent(path: str, llm: "AbstractChatModel") -> "BaseAgent":
     """
     Load an agent configuration and return a fully constructed agent.
-    
+
     This handles configs from:
     1. save_agent_config() - standard fairlib configs
     2. fair_prompt_optimizer - optimized configs with provenance
@@ -274,20 +277,20 @@ def load_agent(path: str, llm: 'AbstractChatModel') -> 'BaseAgent':
     Callable ctor-only knobs such as action_verifier are not restored from
     JSON; wire them on the returned agent (or via SimpleAgent(...)) after
     load if needed.
-    
+
     Args:
         path: Path to config JSON
         llm: The LLM to use (adapter instance)
-        
+
     Returns:
         A fully configured SimpleAgent
     """
     config = load_agent_config(path)
-    
+
     # Get sections
     prompts = config.get("prompts", {})
     agent_spec = config.get("agent", {})
-    
+
     # --- Build Tool Registry ---
     tool_registry = _build_tool_registry(agent_spec)
 
@@ -296,7 +299,7 @@ def load_agent(path: str, llm: 'AbstractChatModel') -> 'BaseAgent':
 
     # Apply prompts to the planner's prompt_builder
     apply_prompts(prompts, planner.prompt_builder)
-    
+
     # --- Build Agent ---
     agent = SimpleAgent(
         llm=llm,
@@ -306,43 +309,43 @@ def load_agent(path: str, llm: 'AbstractChatModel') -> 'BaseAgent':
         max_steps=_validated_steps(agent_spec.get("max_steps"), "max_steps", 10),
         stateless=agent_spec.get("stateless", False),
     )
-    
+
     # Set role description for worker identification
     if prompts.get(ROLE_DEFINITION_KEY):
         agent.role_description = prompts[ROLE_DEFINITION_KEY]
-    
+
     return agent
 
 
-def load_prompts_into_agent(path: str, agent: 'BaseAgent'):
+def load_prompts_into_agent(path: str, agent: "BaseAgent"):
     """
     Load prompts from a config file into an existing agent.
-    
+
     Useful for:
     1. Hot-reloading optimized prompts without rebuilding agent
     2. A/B testing different prompt versions
-    
+
     Args:
         path: Path to config JSON
         agent: Existing agent to update
     """
     config = load_agent_config(path)
     prompts = config.get("prompts", {})
-    
-    if hasattr(agent, 'planner') and hasattr(agent.planner, 'prompt_builder'):
+
+    if hasattr(agent, "planner") and hasattr(agent.planner, "prompt_builder"):
         apply_prompts(prompts, agent.planner.prompt_builder)
         # apply_prompts mutates the builder IN PLACE, which the planner's
         # prepared-prompt cache cannot see; without this the hot-reloaded
         # prompts would never reach the model on an agent that has already
         # planned once.
-        if hasattr(agent.planner, 'invalidate_prompt_cache'):
+        if hasattr(agent.planner, "invalidate_prompt_cache"):
             agent.planner.invalidate_prompt_cache()
         logger.info(f"Loaded prompts into agent from {path}")
     else:
         raise ConfigurationError("Agent does not have a planner with prompt_builder")
 
 
-def extract_multi_agent_config(manager: 'SimpleAgent') -> Dict[str, Any]:
+def extract_multi_agent_config(manager: "SimpleAgent") -> Dict[str, Any]:
     """Extract complete configuration from a fan-out manager.
 
     The manager is a plain SimpleAgent whose tools are WorkerAgentTool
@@ -357,7 +360,7 @@ def extract_multi_agent_config(manager: 'SimpleAgent') -> Dict[str, Any]:
     # tool_registry is a text-planner attribute, not part of AbstractPlanner;
     # the hasattr guard keeps this working for any planner (a planner without
     # a registry serializes zero workers rather than raising).
-    if hasattr(manager.planner, 'tool_registry'):
+    if hasattr(manager.planner, "tool_registry"):
         for name, tool in manager.planner.tool_registry.get_all_tools().items():
             if isinstance(tool, WorkerAgentTool):
                 workers[name] = extract_config(tool.worker)
@@ -370,12 +373,12 @@ def extract_multi_agent_config(manager: 'SimpleAgent') -> Dict[str, Any]:
         "metadata": {
             "exported_at": datetime.now().isoformat(),
             "source": "fairlib.modules.agent.factory",
-        }
+        },
     }
     return config
 
 
-def save_multi_agent_config(manager: 'SimpleAgent', path: str) -> Dict[str, Any]:
+def save_multi_agent_config(manager: "SimpleAgent", path: str) -> Dict[str, Any]:
     """
     Save a fan-out manager's complete configuration.
     """
@@ -384,14 +387,14 @@ def save_multi_agent_config(manager: 'SimpleAgent', path: str) -> Dict[str, Any]
     filepath = Path(path)
     filepath.parent.mkdir(parents=True, exist_ok=True)
 
-    with open(filepath, 'w') as f:
+    with open(filepath, "w") as f:
         json.dump(config, f, indent=2)
 
     logger.info(f"Saved multi-agent configuration to {filepath}")
     return config
 
 
-def load_multi_agent(path: str, llm: 'AbstractChatModel') -> 'SimpleAgent':
+def load_multi_agent(path: str, llm: "AbstractChatModel") -> "SimpleAgent":
     """Load a multi-agent configuration and return a fan-out manager.
 
     Accepts the multi_agent file format extract_multi_agent_config writes;
@@ -412,7 +415,9 @@ def load_multi_agent(path: str, llm: 'AbstractChatModel') -> 'SimpleAgent':
     config = load_agent_config(path)
 
     if config.get("type") != "multi_agent":
-        raise ConfigurationError(f"Expected multi_agent config, got: {config.get('type')}")
+        raise ConfigurationError(
+            f"Expected multi_agent config, got: {config.get('type')}"
+        )
 
     # --- Build Workers ---
     worker_tools = []
@@ -431,9 +436,7 @@ def load_multi_agent(path: str, llm: 'AbstractChatModel') -> 'SimpleAgent':
             )
         )
     if not worker_tools:
-        raise ConfigurationError(
-            f"Multi-agent config {path} defines no workers."
-        )
+        raise ConfigurationError(f"Multi-agent config {path} defines no workers.")
 
     # --- Build Manager ---
     manager_config = config.get("manager", {})
@@ -458,21 +461,23 @@ def load_multi_agent(path: str, llm: 'AbstractChatModel') -> 'SimpleAgent':
     return manager
 
 
-def load_agent_from_config_dict(config: Dict[str, Any], llm: 'AbstractChatModel') -> 'BaseAgent':
+def load_agent_from_config_dict(
+    config: Dict[str, Any], llm: "AbstractChatModel"
+) -> "BaseAgent":
     """
     Build an agent from a config dict (not a file path).
-    
+
     Internal helper for load_multi_agent.
     """
     prompts = config.get("prompts", {})
     agent_spec = config.get("agent", {})
-    
+
     # Build tool registry
     tool_registry = _build_tool_registry(agent_spec)
 
     planner = _build_planner_from_spec(agent_spec, llm, tool_registry)
     apply_prompts(prompts, planner.prompt_builder)
-    
+
     # Build agent
     agent = SimpleAgent(
         llm=llm,
@@ -482,8 +487,8 @@ def load_agent_from_config_dict(config: Dict[str, Any], llm: 'AbstractChatModel'
         max_steps=_validated_steps(agent_spec.get("max_steps"), "max_steps", 10),
         stateless=agent_spec.get("stateless", False),
     )
-    
+
     if prompts.get(ROLE_DEFINITION_KEY):
         agent.role_description = prompts[ROLE_DEFINITION_KEY]
-    
+
     return agent

@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Prompt configuration export (issue #81): `PromptRunSnapshot`,
+  `export_prompt_snapshot`, `save_prompt_snapshot`, `apply_prompt_snapshot`,
+  and `BaseAgent.arun_with_prompt_snapshot()` capture the full prompt surface
+  (application content, mandatory planner rules, rendered tool catalog,
+  model overlay, resolved settings) to deterministic JSON or YAML. Demo:
+  `demos/demo_prompt_config_export.py`.
+
 - Smarter SummarizingMemory compaction (issue #52): cheap deterministic
   snip of long tool observations before an LLM summary; optional
   `max_context_tokens` / `overhead_token_count` token-budget trigger;

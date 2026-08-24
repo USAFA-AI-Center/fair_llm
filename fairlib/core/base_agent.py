@@ -11,6 +11,7 @@ from typing import Any, Mapping, Optional, Union
 from fairlib.core.checkpoint import AgentCheckpoint
 from fairlib.core.errors import ConfigurationError, InvalidAgentInputError
 from fairlib.core.interfaces.checkpoint import AbstractCheckpoint
+from fairlib.core.interfaces.prompt_snapshot import AbstractPromptRunSnapshot
 from fairlib.core.interfaces.trace import AbstractAgentRunTrace
 from fairlib.core.message import Message
 from fairlib.core.trace import TraceRecorder
@@ -35,6 +36,31 @@ class BaseAgent(ABC):
     # of its workers. It's good practice to set this on concrete agent instances.
     role_description: str = "An AI agent."
     last_trace: Optional[AbstractAgentRunTrace] = None
+    last_prompt_snapshot: Optional[AbstractPromptRunSnapshot] = None
+
+    async def arun_with_prompt_snapshot(
+        self,
+        user_input: Union[str, Message],
+        *,
+        snapshot_metadata: Optional[Mapping[str, Any]] = None,
+        **arun_kwargs: Any,
+    ) -> AbstractPromptRunSnapshot:
+        """Run the agent and return a prompt-configuration snapshot for the run.
+
+        Captures the prompt surface at run start (before arun) so the artifact
+        records the configuration that shaped the run. On failure the snapshot is
+        stored on last_prompt_snapshot and the original exception is re-raised.
+        """
+        from fairlib.modules.agent.prompt_snapshot_export import export_prompt_snapshot
+
+        self.last_prompt_snapshot = export_prompt_snapshot(
+            self, metadata=dict(snapshot_metadata or {})
+        )
+        try:
+            await self.arun(user_input, **arun_kwargs)
+        except Exception:
+            raise
+        return self.last_prompt_snapshot
 
     async def arun_with_trace(
         self,
@@ -102,7 +128,9 @@ class BaseAgent(ABC):
             checkpoint.save(path)
         return checkpoint
 
-    def load_state(self, checkpoint: AbstractCheckpoint | Mapping[str, Any] | str | Path) -> AbstractCheckpoint:
+    def load_state(
+        self, checkpoint: AbstractCheckpoint | Mapping[str, Any] | str | Path
+    ) -> AbstractCheckpoint:
         """Rewind this agent's memory to a saved checkpoint position."""
 
         if isinstance(checkpoint, (str, Path)):
@@ -122,11 +150,15 @@ class BaseAgent(ABC):
         get_history = getattr(memory, "get_history", None)
         if callable(get_history):
             return len(get_history())
-        raise ConfigurationError("agent.memory does not expose history for checkpointing.")
+        raise ConfigurationError(
+            "agent.memory does not expose history for checkpointing."
+        )
 
     def _truncate_history_to(self, history_length: int) -> None:
         if history_length < 0:
-            raise InvalidAgentInputError("checkpoint history_length must be non-negative.")
+            raise InvalidAgentInputError(
+                "checkpoint history_length must be non-negative."
+            )
         memory = getattr(self, "memory", None)
         history = getattr(memory, "history", None)
         if isinstance(history, list):
@@ -159,4 +191,3 @@ class BaseAgent(ABC):
             completed its task.
         """
         pass
-

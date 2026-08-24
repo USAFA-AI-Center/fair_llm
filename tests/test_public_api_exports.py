@@ -47,3 +47,18 @@ def test_grounding_types_importable_from_fairlib() -> None:
     assert GroundedContextBuilder is not None
     assert CitationVerifier is not None
     assert issubclass(CitationVerificationError, Exception)
+
+
+def test_prompt_snapshot_types_importable_from_fairlib() -> None:
+    from fairlib import (
+        AbstractPromptRunSnapshot,
+        PromptRunSnapshot,
+        apply_prompt_snapshot,
+        export_prompt_snapshot,
+        save_prompt_snapshot,
+    )
+
+    assert issubclass(PromptRunSnapshot, AbstractPromptRunSnapshot)
+    assert callable(export_prompt_snapshot)
+    assert callable(save_prompt_snapshot)
+    assert callable(apply_prompt_snapshot)

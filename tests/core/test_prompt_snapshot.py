@@ -1,0 +1,147 @@
+"""Tests for prompt run snapshots (fairlib.core.prompt_snapshot)."""
+
+import json
+
+import pytest
+import yaml
+
+from fairlib.core.errors import ConfigurationError
+from fairlib.core.prompt_snapshot import (
+    DATE_CONTEXT_MARKER,
+    PROMPT_SNAPSHOT_VERSION,
+    PromptRunSnapshot,
+    build_prompt_run_snapshot,
+)
+
+
+def _sample_snapshot() -> PromptRunSnapshot:
+    return build_prompt_run_snapshot(
+        planner_info={
+            "class": "SimpleReActPlanner",
+            "provider": "mal",
+            "sanitizer_enabled": False,
+            "stream_enabled": False,
+        },
+        application_content={
+            "role_definition": "You are helpful.",
+            "tool_instructions": [{"name": "lookup", "description": "Find data."}],
+            "worker_instructions": [],
+            "format_instructions": ["Be concise."],
+            "examples": ["user: hi\nassistant: hello"],
+        },
+        mandatory_instructions=["Respond in JSON."],
+        rendered_tool_catalog="lookup: Find data.",
+        rendered_system_prompt=(
+            f"# --- Role ---\nYou are helpful.\n{DATE_CONTEXT_MARKER}\n2026-01-01"
+        ),
+        model_overlay={"adapter": "MagicMock", "model_name": "demo"},
+        resolved_settings={
+            "sanitizer": {"enabled": False},
+            "streaming": {"enabled": False},
+        },
+        metadata={"demo": True},
+        snapshot_id="fixed-snapshot-id",
+        exported_at="2026-01-01T00:00:00+00:00",
+    )
+
+
+def test_to_dict_contains_versioned_sections():
+    data = _sample_snapshot().to_dict()
+    assert data["version"] == PROMPT_SNAPSHOT_VERSION
+    assert data["application_content"]["role_definition"] == "You are helpful."
+    assert data["mandatory_instructions"] == ["Respond in JSON."]
+    assert data["metadata"]["demo"] is True
+
+
+def test_deterministic_dict_strips_metadata_and_date_context():
+    snapshot = _sample_snapshot()
+    deterministic = snapshot.deterministic_dict()
+    assert "snapshot_id" not in deterministic
+    assert "exported_at" not in deterministic
+    assert DATE_CONTEXT_MARKER not in deterministic["rendered_system_prompt"]
+
+
+def test_json_round_trip(tmp_path):
+    path = tmp_path / "snapshot.json"
+    original = _sample_snapshot()
+    original.save(path)
+    loaded = PromptRunSnapshot.load(path)
+    assert loaded.deterministic_dict() == original.deterministic_dict()
+
+
+def test_yaml_round_trip(tmp_path):
+    path = tmp_path / "snapshot.yaml"
+    original = _sample_snapshot()
+    original.save(path, format="yaml")
+    loaded = PromptRunSnapshot.load(path)
+    assert loaded.deterministic_dict() == original.deterministic_dict()
+
+
+def test_save_json_sort_keys(tmp_path):
+    path = tmp_path / "sorted.json"
+    _sample_snapshot().save(path)
+    text = path.read_text(encoding="utf-8")
+    assert '"application_content"' in text
+    reloaded = json.loads(text)
+    keys = list(reloaded.keys())
+    assert keys == sorted(keys)
+
+
+def test_load_invalid_json_raises_typed(tmp_path):
+    path = tmp_path / "broken.json"
+    path.write_text("{", encoding="utf-8")
+    with pytest.raises(ConfigurationError) as excinfo:
+        PromptRunSnapshot.load(path)
+    assert "broken.json" in str(excinfo.value)
+
+
+def test_load_invalid_yaml_raises_typed(tmp_path):
+    path = tmp_path / "broken.yaml"
+    path.write_text("application_content: [", encoding="utf-8")
+    with pytest.raises(ConfigurationError) as excinfo:
+        PromptRunSnapshot.load(path)
+    assert "broken.yaml" in str(excinfo.value)
+
+
+def test_from_dict_wrong_version_raises():
+    data = _sample_snapshot().to_dict()
+    data["version"] = 99
+    with pytest.raises(ConfigurationError) as excinfo:
+        PromptRunSnapshot.from_dict(data)
+    assert "version" in str(excinfo.value)
+
+
+def test_from_dict_invalid_mandatory_instructions_raises():
+    data = _sample_snapshot().to_dict()
+    data["mandatory_instructions"] = [{"text": "bad"}]
+    with pytest.raises(ConfigurationError):
+        PromptRunSnapshot.from_dict(data)
+
+
+def test_unicode_content_round_trip():
+    snapshot = build_prompt_run_snapshot(
+        planner_info={"class": "SimpleReActPlanner", "provider": "mal"},
+        application_content={
+            "role_definition": "Unicode role: café naïve 日本語",
+            "tool_instructions": [],
+            "worker_instructions": [],
+            "format_instructions": [],
+            "examples": [],
+        },
+        mandatory_instructions=(),
+        rendered_tool_catalog="",
+        rendered_system_prompt="café",
+        model_overlay={},
+    )
+    reloaded = PromptRunSnapshot.from_dict(snapshot.to_dict())
+    assert (
+        reloaded.application_content["role_definition"]
+        == "Unicode role: café naïve 日本語"
+    )
+
+
+def test_yaml_safe_dump_no_arbitrary_types(tmp_path):
+    path = tmp_path / "snapshot.yaml"
+    _sample_snapshot().save(path, format="yaml")
+    loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert loaded["version"] == PROMPT_SNAPSHOT_VERSION
