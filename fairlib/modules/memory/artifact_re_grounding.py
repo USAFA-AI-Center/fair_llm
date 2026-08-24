@@ -110,11 +110,21 @@ class PathArtifactReGrounder(AbstractArtifactReGrounder):
                 # degrades to truncated text instead of skipping the whole file.
                 while raw_bytes:
                     try:
-                        raw_bytes[: len(raw_bytes)].decode("utf-8")
+                        raw_bytes.decode("utf-8")
                         break
                     except UnicodeDecodeError:
                         raw_bytes = raw_bytes[:-1]
-            body = raw_bytes.decode("utf-8", errors="ignore")
+                body = raw_bytes.decode("utf-8", errors="ignore")
+            else:
+                try:
+                    body = raw_bytes.decode("utf-8")
+                except UnicodeDecodeError as exc:
+                    _logger.warning(
+                        "Artifact re-ground skipped for %s (decode): %s",
+                        path.name,
+                        exc,
+                    )
+                    continue
             if truncated_on_read or len(body) > self._max_chars:
                 if truncated_on_read:
                     # Read was byte-capped; keep the head and mark the cut at the end.

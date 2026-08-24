@@ -56,6 +56,10 @@ class AbstractArtifactReGrounder(abc.ABC):
         """Return pinned messages carrying fresh artifact content."""
         ...
 
+    async def arefresh(self) -> Sequence[Message]:
+        """Asynchronously return pinned messages carrying fresh artifact content."""
+        return await asyncio.to_thread(self.refresh)
+
 
 class AbstractEmbedder(abc.ABC):
     """

@@ -24,6 +24,7 @@ count reaches 80 percent of max_history_length. Caller still owns the
 context-budget responsibility; the framework does not silently drop pinned
 messages even when over-pinning would defeat compression.
 """
+
 import logging
 from dataclasses import replace
 from typing import List, Optional, Sequence, Tuple
@@ -33,7 +34,13 @@ from fairlib.core.events import MemorySummarizedEvent, SummarizationReason
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractArtifactReGrounder, AbstractMemory
-from fairlib.core.message import Message, OBSERVATION_MARKER_KEY, OBSERVATION_PREFIX, RE_GROUND_MARKER_KEY, SUMMARY_MARKER_KEY
+from fairlib.core.message import (
+    Message,
+    OBSERVATION_MARKER_KEY,
+    OBSERVATION_PREFIX,
+    RE_GROUND_MARKER_KEY,
+    SUMMARY_MARKER_KEY,
+)
 
 _logger = logging.getLogger(__name__)
 
@@ -204,7 +211,9 @@ class SummarizingMemory(AbstractMemory):
 
         # Ensure the number of messages to keep is less than the max history.
         if self.messages_to_keep_at_end >= self.max_history_length:
-            raise ConfigurationError("messages_to_keep_at_end must be less than max_history_length")
+            raise ConfigurationError(
+                "messages_to_keep_at_end must be less than max_history_length"
+            )
         if self.max_context_tokens is not None and self.max_context_tokens < 1:
             raise ConfigurationError("max_context_tokens must be >= 1 when set")
         if self.overhead_token_count < 0:
@@ -215,6 +224,7 @@ class SummarizingMemory(AbstractMemory):
     def add_message(self, message: Message) -> None:
         """Adds a message to the conversation history."""
         self.history.append(message)
+        self._token_budget_cache.clear()
         if message.importance == "pinned":
             self._pinned_count += 1
         self._check_pinning_threshold()
@@ -296,12 +306,12 @@ class SummarizingMemory(AbstractMemory):
             reason=SummarizationReason.PLUGIN_DEGRADED,
         )
 
-    def _estimated_history_tokens(self, messages: Optional[Sequence[Message]] = None) -> int:
+    def _estimated_history_tokens(
+        self, messages: Optional[Sequence[Message]] = None
+    ) -> int:
         """Token estimate for messages plus configured overhead."""
         msgs = self.history if messages is None else messages
-        content_tokens = sum(
-            self._estimate_text_tokens(m.content or "") for m in msgs
-        )
+        content_tokens = sum(self._estimate_text_tokens(m.content or "") for m in msgs)
         return content_tokens + self.overhead_token_count
 
     def _over_message_limit(self, messages: Optional[Sequence[Message]] = None) -> bool:
@@ -325,10 +335,7 @@ class SummarizingMemory(AbstractMemory):
 
     def _strip_prior_re_grounds(self, messages: Sequence[Message]) -> List[Message]:
         """Drop previously injected re-ground messages so they do not accumulate."""
-        return [
-            m for m in messages
-            if not m.metadata.get(RE_GROUND_MARKER_KEY)
-        ]
+        return [m for m in messages if not m.metadata.get(RE_GROUND_MARKER_KEY)]
 
     def _mark_re_ground(self, messages: Sequence[Message]) -> List[Message]:
         """Ensure re-ground messages carry the stamp and stay pinned.
@@ -403,10 +410,7 @@ class SummarizingMemory(AbstractMemory):
             snippable = (
                 _is_observation(msg)
                 and len(msg.content or "") > self.observation_snip_chars
-                and (
-                    msg.importance != "pinned"
-                    or include_pinned_observations
-                )
+                and (msg.importance != "pinned" or include_pinned_observations)
             )
             if snippable:
                 snipped = _snip_observation_content(
@@ -420,11 +424,11 @@ class SummarizingMemory(AbstractMemory):
             out.append(msg)
         return out, changed
 
-    def _apply_refresh_if_budget_allows(self) -> None:
+    async def _apply_refresh_if_budget_allows(self) -> None:
         """Re-inject fresh artifacts when strip removed stale re-grounds."""
         if self.artifact_re_grounder is None:
             return
-        re_grounded = self._refresh_artifacts()
+        re_grounded = await self._refresh_artifacts()
         if not re_grounded:
             return
         prospective = self.history + re_grounded
@@ -437,14 +441,14 @@ class SummarizingMemory(AbstractMemory):
                 len(re_grounded),
             )
 
-    def _refresh_artifacts(self) -> List[Message]:
+    async def _refresh_artifacts(self) -> List[Message]:
         """Invoke the optional re-grounder; never raise into aget_history."""
         if self.artifact_re_grounder is None:
             return []
         if self._refresh_cache is not None:
             return self._refresh_cache
         try:
-            refreshed = list(self.artifact_re_grounder.refresh())
+            refreshed = list(await self.artifact_re_grounder.arefresh())
         except Exception as exc:
             _logger.warning(
                 "Artifact re-grounder failed after compaction: %s. Continuing without refresh.",
@@ -477,6 +481,19 @@ class SummarizingMemory(AbstractMemory):
             "--- End of Summarized Conversation ---"
         )
         summary_meta = {SUMMARY_MARKER_KEY: True}
+        if preceding_role == "user" and following_role == "assistant":
+            return (
+                Message(
+                    role="assistant",
+                    content=summary_content,
+                    metadata=summary_meta,
+                ),
+                Message(
+                    role="user",
+                    content=_SUMMARY_USER_PROMPT,
+                    metadata={SUMMARY_MARKER_KEY: True},
+                ),
+            )
         if following_role == "assistant":
             return (
                 Message(
@@ -521,6 +538,7 @@ class SummarizingMemory(AbstractMemory):
         """
         # This is a simplified, blocking version. The async version is preferred.
         # A real-world sync implementation might use asyncio.run(self.aget_history()).
+        self._token_budget_cache.clear()
         if not self._needs_compaction():
             return _sanitize_history(self.history)
         if not self.history:
@@ -536,7 +554,7 @@ class SummarizingMemory(AbstractMemory):
         # Same turn-boundary rule as the async path: the tail must not start
         # inside an assistant + observation-run turn, or sanitation drops the
         # run from the placeholder layout.
-        tail = self.history[self._verbatim_tail_start():] if n > 0 else []
+        tail = self.history[self._verbatim_tail_start() :] if n > 0 else []
         user_ph = Message(role="user", content=_SUMMARY_USER_PROMPT)
         assistant_ph = Message(role="assistant", content="...summary...")
         placeholder_layout = self.history[:1] + [user_ph, assistant_ph] + tail
@@ -561,14 +579,13 @@ class SummarizingMemory(AbstractMemory):
         agent's next planner step) sees the history. self.history itself
         is left unsanitized; the sanitation is the read-side view.
         """
-        if not self._needs_compaction():
-            return _sanitize_history(self.history)
-
-        # Clear per-call caches at compaction entry.
         self._token_budget_cache = {}
         self._refresh_cache = None
         self._zero_estimate_warned = False
         self._plugin_degraded_emitted = set()
+
+        if not self._needs_compaction():
+            return _sanitize_history(self.history)
 
         # Session restore may assign history without going through add_message;
         # resync the incremental counter before any threshold-dependent work.
@@ -590,10 +607,12 @@ class SummarizingMemory(AbstractMemory):
         self._sync_pinned_count()
         if not self._needs_compaction():
             if stripped_re_grounds:
-                self._apply_refresh_if_budget_allows()
+                await self._apply_refresh_if_budget_allows()
             return _sanitize_history(self.history)
 
-        triggered_by_tokens = self._over_token_budget() and not self._over_message_limit()
+        triggered_by_tokens = (
+            self._over_token_budget() and not self._over_message_limit()
+        )
         message_over = self._over_message_limit()
         token_over = self._over_token_budget()
 
@@ -606,7 +625,7 @@ class SummarizingMemory(AbstractMemory):
             snipped_all, all_changed = self._cheap_snip_messages(pre_snip)
             if all_changed:
                 without_old = self._strip_prior_re_grounds(snipped_all)
-                re_grounded = self._refresh_artifacts()
+                re_grounded = await self._refresh_artifacts()
                 prospective = without_old + re_grounded
                 if not self._needs_compaction(prospective):
                     self.history = prospective
@@ -667,7 +686,7 @@ class SummarizingMemory(AbstractMemory):
         prospective_len = 1 + len(pinned_middle) + summary_len + len(last_n)
         if message_over and prospective_len >= len(self.history):
             if stripped_re_grounds:
-                self._apply_refresh_if_budget_allows()
+                await self._apply_refresh_if_budget_allows()
             return _sanitize_history(self.history)
 
         if not summarizable:
@@ -701,7 +720,7 @@ class SummarizingMemory(AbstractMemory):
                     )
                     if not self._needs_compaction():
                         if stripped_re_grounds:
-                            self._apply_refresh_if_budget_allows()
+                            await self._apply_refresh_if_budget_allows()
                         return _sanitize_history(self.history)
                     _logger.warning(
                         "Token budget still exceeded after snipping pinned observations; "
@@ -713,7 +732,7 @@ class SummarizingMemory(AbstractMemory):
                         "snippable observations; compaction cannot proceed."
                     )
             if stripped_re_grounds:
-                self._apply_refresh_if_budget_allows()
+                await self._apply_refresh_if_budget_allows()
             return _sanitize_history(self.history)
 
         # (a) Cheap deterministic snip of long tool observations in middle.
@@ -726,7 +745,7 @@ class SummarizingMemory(AbstractMemory):
             snipped_middle[pos] = snipped
 
         if snip_changed:
-            re_grounded = self._refresh_artifacts()
+            re_grounded = await self._refresh_artifacts()
             prospective = [first] + snipped_middle + last_n + re_grounded
             if not self._needs_compaction(prospective):
                 # Cheap pass alone is enough. Persist snipped observations
@@ -760,7 +779,7 @@ class SummarizingMemory(AbstractMemory):
                 _is_prior_summary_message(m) for m in snipped_summarizable
             ):
                 if stripped_re_grounds:
-                    self._apply_refresh_if_budget_allows()
+                    await self._apply_refresh_if_budget_allows()
                 if not self._needs_compaction():
                     return _sanitize_history(self.history)
                 _logger.warning(
@@ -812,7 +831,7 @@ class SummarizingMemory(AbstractMemory):
                 reason=SummarizationReason.ADAPTER_FAILURE_FALLBACK,
             )
             if stripped_re_grounds:
-                self._apply_refresh_if_budget_allows()
+                await self._apply_refresh_if_budget_allows()
             return _sanitize_history(self.history)
 
         following_role = last_n[0].role if last_n else None
@@ -822,17 +841,12 @@ class SummarizingMemory(AbstractMemory):
             preceding_role=preceding,
             following_role=following_role,
         )
-        re_grounded = self._refresh_artifacts()
+        re_grounded = await self._refresh_artifacts()
 
         # Reconstruct: [first] + pinned-in-original-order + summary exchange
         # + last_n. Append re-grounds only when they do not push the history
         # back over budget (otherwise every subsequent read would re-LLM).
-        base_history = (
-            [first]
-            + pinned_middle
-            + list(summary_messages)
-            + last_n
-        )
+        base_history = [first] + pinned_middle + list(summary_messages) + last_n
         if re_grounded and not self._needs_compaction(base_history + re_grounded):
             new_history = base_history + re_grounded
         else:
@@ -856,7 +870,11 @@ class SummarizingMemory(AbstractMemory):
         else:
             reason = SummarizationReason.MAX_HISTORY_LENGTH_EXCEEDED
 
-        assistant_summary = summary_messages[-1]
+        assistant_summary = next(
+            m
+            for m in summary_messages
+            if "--- Start of Summarized Conversation ---" in (m.content or "")
+        )
         self._emit_summarized_event(
             dropped=tuple(snipped_summarizable),
             kept=tuple(replace(m) for m in self.history),
@@ -891,5 +909,6 @@ class SummarizingMemory(AbstractMemory):
     def clear(self) -> None:
         """Clears the conversation history."""
         self.history = []
+        self._token_budget_cache.clear()
         self._pinned_count = 0
         self._pinning_warning_active = False
