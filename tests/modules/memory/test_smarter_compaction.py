@@ -877,13 +877,10 @@ async def test_plugin_degraded_emitted_when_estimator_fails_after_first_pass():
     """S-11: deferred PLUGIN_DEGRADED must flush on post-compaction exit."""
 
     class LateFailEstimatorLLM(_FakeLLM):
-        def __init__(self):
-            super().__init__()
-            self.estimate_calls = 0
-
         def estimate_token_count(self, text: str) -> int:
-            self.estimate_calls += 1
-            if self.estimate_calls > 1 or "[snipped" in text:
+            # Succeed through budget probes on un-snipped content; fail only
+            # after cheap snip mutates observations (post-commit re-check).
+            if "[snipped" in text:
                 raise RuntimeError("late estimator failure")
             return len(text) // 4
 

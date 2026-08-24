@@ -609,8 +609,9 @@ class SummarizingMemory(AbstractMemory):
 
         Honors Message.importance="pinned": pinned messages are excluded from
         the summarization input and reinserted into the returned history at
-        their original relative positions. If an event bus is wired, emits
-        exactly one MemorySummarizedEvent per summarization.
+        their original relative positions. If an event bus is wired, emits at
+        least one MemorySummarizedEvent when compaction commits; multiple events
+        may fire when distinct compaction actions occur in one read.
 
         On AdapterError from the summarization LLM, returns the verbatim
         history (no compression that round) and fires the event with a
