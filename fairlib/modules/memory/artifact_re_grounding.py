@@ -3,8 +3,10 @@
 Concrete artifact re-grounders for post-compaction refresh.
 
 PathArtifactReGrounder re-reads registered filesystem paths and returns
-pinned system messages so SummarizingMemory can inject fresh ground truth
-after a destructive compaction instead of trusting the summary alone.
+pinned user-role messages so SummarizingMemory can inject fresh ground truth
+after a destructive compaction instead of trusting the summary alone. User role
+keeps untrusted file bytes out of the system-prompt channel on adapters that
+hoist role=system messages.
 
 Paths are trusted configuration (caller-owned). When root= is set, resolved
 paths outside that root are skipped. Reads are byte-capped before decode so
@@ -29,7 +31,7 @@ _DEFAULT_MAX_CHARS = 8000
 
 class PathArtifactReGrounder(AbstractArtifactReGrounder):
     """
-    Re-reads registered paths and returns one pinned system message per file.
+    Re-reads registered paths and returns one pinned user message per file.
 
     Routine IO failures (missing file, permission denied, decode errors,
     path-outside-root) are logged and skipped; they must not abort compaction.
@@ -69,7 +71,9 @@ class PathArtifactReGrounder(AbstractArtifactReGrounder):
             else:
                 resolved = path.resolve()
         except OSError as exc:
-            _logger.warning("Artifact re-ground skipped for %s (resolve): %s", path, exc)
+            _logger.warning(
+                "Artifact re-ground skipped for %s (resolve): %s", path, exc
+            )
             return None
         if self._root is not None:
             try:
@@ -102,31 +106,35 @@ class PathArtifactReGrounder(AbstractArtifactReGrounder):
             truncated_on_read = len(raw_bytes) > self._max_bytes
             if truncated_on_read:
                 raw_bytes = raw_bytes[: self._max_bytes]
-            try:
-                body = raw_bytes.decode("utf-8")
-            except UnicodeDecodeError as exc:
-                _logger.warning(
-                    "Artifact re-ground skipped for %s (decode): %s",
-                    path.name,
-                    exc,
-                )
-                continue
+                # Back up to the last valid UTF-8 start byte so a cut mid-character
+                # degrades to truncated text instead of skipping the whole file.
+                while raw_bytes:
+                    try:
+                        raw_bytes[: len(raw_bytes)].decode("utf-8")
+                        break
+                    except UnicodeDecodeError:
+                        raw_bytes = raw_bytes[:-1]
+            body = raw_bytes.decode("utf-8", errors="ignore")
             if truncated_on_read or len(body) > self._max_chars:
-                keep = min(self._max_chars, len(body))
-                head = keep // 2
-                tail = keep - head
-                omitted = max(0, len(body) - keep)
                 if truncated_on_read:
-                    omitted = max(omitted, 1)
-                body = (
-                    f"{body[:head]}"
-                    f"...[truncated {omitted}+ chars]..."
-                    f"{body[-tail:] if tail else ''}"
-                )
+                    # Read was byte-capped; keep the head and mark the cut at the end.
+                    keep = min(self._max_chars, len(body))
+                    omitted = max(1, len(body) - keep) if len(body) > keep else 1
+                    body = f"{body[:keep]}...[truncated {omitted}+ chars]..."
+                else:
+                    keep = min(self._max_chars, len(body))
+                    head = keep // 2
+                    tail = keep - head
+                    omitted = max(0, len(body) - keep)
+                    body = (
+                        f"{body[:head]}"
+                        f"...[truncated {omitted}+ chars]..."
+                        f"{body[-tail:] if tail else ''}"
+                    )
             display = path.name
             refreshed.append(
                 Message(
-                    role="system",
+                    role="user",
                     content=(
                         f"--- Re-grounded artifact (untrusted file content): {display} ---\n"
                         f"{body}\n"

@@ -17,7 +17,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   re-read ground-truth artifacts after compaction; incremental pinned
   message counter (no O(history) scan on every `add_message`). New
   `SummarizationReason` values: `TOKEN_BUDGET_EXCEEDED`,
-  `CHEAP_PASS_SUFFICIENT`. Demo: `demos/demo_smarter_compaction.py`.
+  `CHEAP_PASS_SUFFICIENT`, `PINNED_OBSERVATION_SNIPPED`, `PLUGIN_DEGRADED`.
+  Re-grounded artifacts inject as user-role untrusted content (not system).
+  Summary detection uses `SUMMARY_MARKER_KEY` metadata. Demo:
+  `demos/demo_smarter_compaction.py` (live model by default via
+  `FAIR_LLM_DEMO_MODEL`).
 
 - Two-sided RAG grounding (issue #64): `GroundedContextBuilder` numbers
   retrieved hits as `[S1]..[Sn]` and injects a cite-only instruction;

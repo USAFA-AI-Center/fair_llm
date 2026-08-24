@@ -97,6 +97,8 @@ class SummarizationReason(str, Enum):
     ADAPTER_FAILURE_FALLBACK = "adapter_failure_fallback"
     TOKEN_BUDGET_EXCEEDED = "token_budget_exceeded"
     CHEAP_PASS_SUFFICIENT = "cheap_pass_sufficient"
+    PINNED_OBSERVATION_SNIPPED = "pinned_observation_snipped"
+    PLUGIN_DEGRADED = "plugin_degraded"
 
 
 class LifecycleHookPoint(str, Enum):

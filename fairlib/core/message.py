@@ -54,6 +54,10 @@ OBSERVATION_MARKER_KEY = "fairlib.observation"
 # successive compactions.
 RE_GROUND_MARKER_KEY = "fairlib.re_grounded"
 
+# Metadata key stamped on summary messages built by SummarizingMemory compaction.
+# Prior-summary detection keys on this marker instead of content sniffing.
+SUMMARY_MARKER_KEY = "fairlib.summary"
+
 # The sentinel tool name a planner emits to declare the task complete. Every
 # planner's parser routes on this one name; prompt text may show it to the
 # model in examples, but code comparisons use this constant (case-insensitive,

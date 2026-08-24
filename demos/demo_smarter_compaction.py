@@ -1,14 +1,15 @@
 """
 Demo: smarter SummarizingMemory compaction (issue #52).
 
-Part 1 needs no GPU or network. It exercises:
+Part 1 exercises scripted compaction (no GPU):
 
   (a) Cheap deterministic snip of a huge tool observation under a token budget
   (b) Token-budget trigger with overhead_token_count for system/tools
   (c) User/assistant summary reinjection after an LLM pass
   (d) PathArtifactReGrounder refreshing a ground-truth file after compaction
 
-Part 2 (optional) wires a live HuggingFaceAdapter when FAIR_DEMO_LIVE=1.
+Part 2 loads a live HuggingFaceAdapter (default). Set FAIR_LLM_DEMO_MODEL to
+override the default model name.
 """
 
 from __future__ import annotations
@@ -27,6 +28,8 @@ from fairlib import (
 )
 from fairlib.core.message import OBSERVATION_MARKER_KEY
 
+MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
+
 
 class _ScriptedLLM:
     """Deterministic stand-in used by Part 1 (no model weights)."""
@@ -36,10 +39,12 @@ class _ScriptedLLM:
 
     async def ainvoke(self, prompt):
         self.calls += 1
-        return Message(role="assistant", content="Scripted compact summary of earlier turns.")
+        return Message(
+            role="assistant", content="Scripted compact summary of earlier turns."
+        )
 
     def estimate_token_count(self, text: str) -> int:
-        return len(text) // 4
+        return max(1, len(text) // 4)
 
 
 def _announce(event: MemorySummarizedEvent) -> None:
@@ -116,9 +121,9 @@ async def part1_scripted() -> None:
         )
         assert hist2[1].role == "user" and hist2[2].role == "assistant"
         assert any(
-            m.importance == "pinned" and m.role == "system" and "return 42" in m.content
+            m.importance == "pinned" and m.role == "user" and "return 42" in m.content
             for m in hist2
-        ), "artifact re-ground must inject pinned system ground truth"
+        ), "artifact re-ground must inject pinned user-role ground truth"
         print("Part 1 OK.\n")
 
 
@@ -126,7 +131,7 @@ async def part2_live() -> None:
     from fairlib import HuggingFaceAdapter
 
     print("=== Part 2: live model compaction ===\n")
-    llm = HuggingFaceAdapter(os.environ.get("FAIR_DEMO_MODEL", "qwen25-14b"))
+    llm = HuggingFaceAdapter(MODEL_NAME)
     bus = AgentEventBus()
     bus.subscribe(MemorySummarizedEvent, _announce)
     memory = SummarizingMemory(
@@ -147,10 +152,10 @@ async def part2_live() -> None:
 
 async def main() -> None:
     await part1_scripted()
-    if os.environ.get("FAIR_DEMO_LIVE") == "1":
-        await part2_live()
-    else:
-        print("Skipping Part 2 (set FAIR_DEMO_LIVE=1 to run with a local model).")
+    if os.environ.get("FAIR_DEMO_SCRIPTED_ONLY") == "1":
+        print("Skipping Part 2 (FAIR_DEMO_SCRIPTED_ONLY=1).")
+        return
+    await part2_live()
 
 
 if __name__ == "__main__":

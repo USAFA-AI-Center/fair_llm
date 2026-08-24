@@ -716,7 +716,7 @@ class TestSummarizingMemorySyncPath:
         # Sync path returns placeholder layout: head + user/assistant stub + last N
         assert len(out) == 1 + 2 + 2
         assert out[0] is msgs[0]
-        # The placeholder is a user/assistant pair — pinning was not honored
+        # The placeholder is a user/assistant pair - pinning was not honored
         assert out[1].role == "user"
         assert out[2].role == "assistant"
         assert out[2].content == "...summary..."
