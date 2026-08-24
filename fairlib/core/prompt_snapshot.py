@@ -159,7 +159,12 @@ class PromptRunSnapshot(AbstractPromptRunSnapshot):
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> AbstractPromptRunSnapshot:
         raw = dict(data)
-        version = int(raw.get("version", 0))
+        try:
+            version = int(raw.get("version", 0))
+        except (TypeError, ValueError) as exc:
+            raise ConfigurationError(
+                f"'version' must be an integer; got {raw.get('version')!r}."
+            ) from exc
         if version != PROMPT_SNAPSHOT_VERSION:
             raise ConfigurationError(f"Unsupported prompt snapshot version: {version}.")
         planner = _require_mapping(raw.get("planner"), "planner")
@@ -208,26 +213,52 @@ class PromptRunSnapshot(AbstractPromptRunSnapshot):
         target = Path(path)
         text = target.read_text(encoding="utf-8")
         source = str(target)
-        suffix = target.suffix.lower()
-        try:
-            if suffix in {".yaml", ".yml"}:
-                data = yaml.safe_load(text)
-            else:
-                data = json.loads(text)
-        except json.JSONDecodeError as exc:
+        data = _parse_snapshot_text(text, source=source, suffix=target.suffix.lower())
+        if not isinstance(data, dict):
             raise ConfigurationError(
-                f"Prompt snapshot from {source} is not valid JSON: {exc}"
-            ) from exc
-        except yaml.YAMLError as exc:
-            raise ConfigurationError(
-                f"Prompt snapshot from {source} is not valid YAML: {exc}"
-            ) from exc
-        if data is None:
-            raise ConfigurationError(f"Prompt snapshot from {source} is empty.")
+                f"Prompt snapshot from {source} must be a JSON object at the root; "
+                f"got {type(data).__name__}."
+            )
         try:
             return cls.from_dict(data)
         except ConfigurationError as exc:
             raise ConfigurationError(f"Prompt snapshot from {source}: {exc}") from exc
+
+
+def _parse_snapshot_text(text: str, *, source: str, suffix: str) -> Any:
+    """Parse snapshot file text as JSON or YAML with typed errors."""
+    if suffix in {".yaml", ".yml"}:
+        try:
+            parsed = yaml.safe_load(text)
+        except yaml.YAMLError as exc:
+            raise ConfigurationError(
+                f"Prompt snapshot from {source} is not valid YAML: {exc}"
+            ) from exc
+        if parsed is None:
+            raise ConfigurationError(f"Prompt snapshot from {source} is empty.")
+        return parsed
+    if suffix == ".json":
+        try:
+            parsed = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise ConfigurationError(
+                f"Prompt snapshot from {source} is not valid JSON: {exc}"
+            ) from exc
+        if parsed is None:
+            raise ConfigurationError(f"Prompt snapshot from {source} is empty.")
+        return parsed
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        try:
+            parsed = yaml.safe_load(text)
+        except yaml.YAMLError as exc:
+            raise ConfigurationError(
+                f"Prompt snapshot from {source} is not valid JSON or YAML: {exc}"
+            ) from exc
+        if parsed is None:
+            raise ConfigurationError(f"Prompt snapshot from {source} is empty.")
+        return parsed
 
 
 def build_prompt_run_snapshot(

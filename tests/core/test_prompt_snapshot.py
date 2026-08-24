@@ -118,6 +118,30 @@ def test_from_dict_invalid_mandatory_instructions_raises():
         PromptRunSnapshot.from_dict(data)
 
 
+def test_load_non_object_root_raises_typed(tmp_path):
+    path = tmp_path / "list.json"
+    path.write_text("[1, 2]", encoding="utf-8")
+    with pytest.raises(ConfigurationError) as excinfo:
+        PromptRunSnapshot.load(path)
+    assert "object" in str(excinfo.value)
+
+
+def test_load_yaml_without_yaml_extension(tmp_path):
+    path = tmp_path / "snapshot.txt"
+    original = _sample_snapshot()
+    original.save(path, format="yaml")
+    loaded = PromptRunSnapshot.load(path)
+    assert loaded.deterministic_dict() == original.deterministic_dict()
+
+
+def test_from_dict_invalid_version_raises():
+    data = _sample_snapshot().to_dict()
+    data["version"] = "not-a-version"
+    with pytest.raises(ConfigurationError) as excinfo:
+        PromptRunSnapshot.from_dict(data)
+    assert "version" in str(excinfo.value)
+
+
 def test_unicode_content_round_trip():
     snapshot = build_prompt_run_snapshot(
         planner_info={"class": "SimpleReActPlanner", "provider": "mal"},
