@@ -16,7 +16,6 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "apply_prompt_snapshot",
-    "export_prompt_snapshot",
     "save_prompt_snapshot",
 ]
 
@@ -30,8 +29,8 @@ def save_prompt_snapshot(
 ) -> Dict[str, Any]:
     """Write a prompt run snapshot for an agent to JSON or YAML.
 
-    ``path`` must be a developer-controlled location; do not pass untrusted
-    or user-supplied paths (see ``PromptRunSnapshot.save``).
+    path must be a developer-controlled location; do not pass untrusted
+    or user-supplied paths (see PromptRunSnapshot.save).
     """
     snapshot = export_prompt_snapshot(agent, metadata=metadata)
     snapshot.save(path, format=format)

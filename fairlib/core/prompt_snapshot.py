@@ -140,7 +140,7 @@ class PromptRunSnapshot(AbstractPromptRunSnapshot):
     def save(self, path: str | Path, *, format: str | None = None) -> Path:
         """Write this snapshot to disk as JSON or YAML.
 
-        ``path`` must be a developer-controlled location. Callers must not pass
+        path must be a developer-controlled location. Callers must not pass
         untrusted or user-supplied paths; this method creates parent directories
         and writes without traversal or symlink containment checks.
         """
@@ -362,7 +362,7 @@ def _worker_snapshots_from_agent(
         return workers
     for name, tool in tool_registry.get_all_tools().items():
         worker = getattr(tool, "worker", None)
-        if worker is not None:
+        if worker is not None and getattr(worker, "planner", None) is not None:
             workers[name] = export_prompt_snapshot(worker, _stack=stack).to_dict()
     return workers
 

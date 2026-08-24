@@ -49,7 +49,7 @@ class BaseAgent(ABC):
 
         Captures the prompt surface at run start (before arun) so the artifact
         records the configuration that shaped the run. The snapshot reflects
-        pre-run planner state and is stored on ``last_prompt_snapshot`` whether
+        pre-run planner state and is stored on last_prompt_snapshot whether
         the run succeeds or fails.
         """
         from fairlib.core.prompt_snapshot import export_prompt_snapshot

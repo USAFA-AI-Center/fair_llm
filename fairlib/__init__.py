@@ -214,7 +214,7 @@ _LAZY_LOAD_MAP = {
     "WorkerAgentTool": "fairlib.modules.agent.worker_tool",
     "WorkerSubtaskInput": "fairlib.modules.agent.worker_tool",
     "build_worker_manager": "fairlib.modules.agent.worker_manager",
-    "export_prompt_snapshot": "fairlib.modules.agent.prompt_snapshot_export",
+    "export_prompt_snapshot": "fairlib.core.prompt_snapshot",
     "save_prompt_snapshot": "fairlib.modules.agent.prompt_snapshot_export",
     "apply_prompt_snapshot": "fairlib.modules.agent.prompt_snapshot_export",
     # Planners
