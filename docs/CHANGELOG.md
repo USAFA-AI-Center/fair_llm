@@ -174,9 +174,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   inserted article, and plurals, the braille pattern blank counts as a
   space between banner words, the phrases are rewritten wherever they
   appear so two banners sharing one bar run are both caught, bars touching
-  a rewritten phrase are absorbed, the rewrite is idempotent, and every
-  pattern uses bounded quantifiers so hostile input shapes scan in linear
-  time. Letter confusables and paraphrase are out of scope: summary and
+  a rewritten phrase are absorbed by a linear scan whatever the run length,
+  the rewrite is idempotent, and the phrase patterns use bounded
+  quantifiers, so hostile input shapes scan in linear time. Letter
+  confusables and paraphrase are out of scope: summary and
   re-ground detection is keyed on Message metadata, never on this text.
 
 - `WebSearcherTool`, `WebDataExtractor`, and `KnowledgeBaseQueryTool`
@@ -281,8 +282,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Packaging: the wheel ships only the `fairlib` package. The setuptools
   package discovery is scoped with `include = ["fairlib*"]`, so `demos`,
   `tests`, `tutorials`, and `outputs` do not land as top-level packages in
-  a consumer's site-packages (the 0.6.1 wheel's top_level.txt lists all of
-  them). Verified by building the wheel and confirming
+  a consumer's site-packages (an unscoped build's top_level.txt lists all
+  of them). Verified by building the wheel and confirming
   top_level.txt contains only `fairlib`.
 - Packaging: `multidict` pinned `6.5.0 -> 6.5.1` in both `pyproject.toml` and
   `requirements.txt`. 6.5.0 is yanked on PyPI (pip installs it with a warning,
