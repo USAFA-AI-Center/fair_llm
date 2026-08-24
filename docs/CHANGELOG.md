@@ -168,7 +168,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`fairlib.modules.memory._compaction_text`) with the neutralizer, and the
   neutralizer runs after the invisible strip so a zero-width-split banner is
   caught. Text spelling a banner is rewritten to a hyphen-joined phrase with
-  no bar run (lossy by design).
+  no bar run (lossy by design). The bar-run class is derived from the
+  Unicode dash-punctuation category (plus minus sign and box-drawing
+  horizontals), the word grammar covers British and American spelling, an
+  inserted article, and plurals, bars touching a rewritten phrase are
+  absorbed, the rewrite is idempotent, and bar runs are length-bounded so a
+  body of nothing but dashes scans in linear time. Letter confusables and
+  paraphrase are out of scope: summary and re-ground detection is keyed on
+  Message metadata, never on this text.
 
 - `WebSearcherTool`, `WebDataExtractor`, and `KnowledgeBaseQueryTool` now
   bound the untrusted content they return as the agent's observation, the
