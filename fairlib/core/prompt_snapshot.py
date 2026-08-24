@@ -127,6 +127,11 @@ class PromptRunSnapshot(AbstractPromptRunSnapshot):
                 for k, v in data["metadata"].items()
                 if k not in _NON_DETERMINISTIC_KEYS
             }
+        if data.get("workers"):
+            data["workers"] = {
+                name: _strip_non_deterministic_mapping(worker)
+                for name, worker in data["workers"].items()
+            }
         data["rendered_system_prompt"] = _strip_date_context(
             str(data.get("rendered_system_prompt", ""))
         )
@@ -296,6 +301,22 @@ def build_prompt_run_snapshot(
     )
 
 
+def _strip_non_deterministic_mapping(payload: Mapping[str, Any]) -> dict[str, Any]:
+    data = dict(payload)
+    for key in _NON_DETERMINISTIC_KEYS:
+        data.pop(key, None)
+    if "metadata" in data and isinstance(data["metadata"], dict):
+        data["metadata"] = {
+            k: v
+            for k, v in data["metadata"].items()
+            if k not in _NON_DETERMINISTIC_KEYS
+        }
+    rendered = data.get("rendered_system_prompt")
+    if isinstance(rendered, str):
+        data["rendered_system_prompt"] = _strip_date_context(rendered)
+    return data
+
+
 def _infer_format(path: Path) -> str:
     suffix = path.suffix.lower()
     if suffix in {".yaml", ".yml"}:
@@ -315,13 +336,24 @@ def _model_overlay_from_agent(agent: Any) -> dict[str, Any]:
         overlay["temperature"] = llm.temperature
     if hasattr(llm, "max_tokens"):
         overlay["max_tokens"] = llm.max_tokens
+    gen_kwargs = getattr(llm, "default_gen_kwargs", None)
+    if isinstance(gen_kwargs, dict):
+        for key in (
+            "temperature",
+            "max_tokens",
+            "max_new_tokens",
+            "top_p",
+            "do_sample",
+        ):
+            if key in gen_kwargs and key not in overlay:
+                overlay[key] = gen_kwargs[key]
     return overlay
 
 
 def _worker_snapshots_from_agent(
     agent: Any,
     *,
-    visited: set[int],
+    stack: tuple[int, ...],
 ) -> dict[str, Any]:
     workers: dict[str, Any] = {}
     planner = getattr(agent, "planner", None)
@@ -331,7 +363,7 @@ def _worker_snapshots_from_agent(
     for name, tool in tool_registry.get_all_tools().items():
         worker = getattr(tool, "worker", None)
         if worker is not None:
-            workers[name] = export_prompt_snapshot(worker, visited=visited).to_dict()
+            workers[name] = export_prompt_snapshot(worker, _stack=stack).to_dict()
     return workers
 
 
@@ -339,7 +371,7 @@ def export_prompt_snapshot(
     agent: Any,
     *,
     metadata: Mapping[str, Any] | None = None,
-    visited: set[int] | None = None,
+    _stack: tuple[int, ...] = (),
 ) -> PromptRunSnapshot:
     """Capture every prompt configuration that would shape an agent run.
 
@@ -347,15 +379,13 @@ def export_prompt_snapshot(
     planner rules, rendered tool catalog, model overlay, and resolved
     settings. Does not require a run; captures the live planner state.
     """
-    if visited is None:
-        visited = set()
     agent_id = id(agent)
-    if agent_id in visited:
+    if agent_id in _stack:
         raise ConfigurationError(
             "Cycle detected while exporting worker prompt snapshots; "
             "a worker tool references an agent already being exported."
         )
-    visited.add(agent_id)
+    stack = _stack + (agent_id,)
 
     planner = getattr(agent, "planner", None)
     if planner is None:
@@ -375,7 +405,7 @@ def export_prompt_snapshot(
         rendered_system_prompt=str(captured["rendered_system_prompt"]),
         model_overlay=_model_overlay_from_agent(agent),
         resolved_settings=extract_prompt_relevant_settings(),
-        workers=_worker_snapshots_from_agent(agent, visited=visited),
+        workers=_worker_snapshots_from_agent(agent, stack=stack),
         metadata=dict(metadata or {}),
     )
 

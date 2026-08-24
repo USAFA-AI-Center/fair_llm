@@ -62,6 +62,39 @@ def test_deterministic_dict_strips_metadata_and_date_context():
     assert DATE_CONTEXT_MARKER not in deterministic["rendered_system_prompt"]
 
 
+def test_deterministic_dict_strips_nested_worker_metadata():
+    snapshot = build_prompt_run_snapshot(
+        planner_info={"class": "SimpleReActPlanner", "provider": "mal"},
+        application_content={
+            "role_definition": "Role",
+            "tool_instructions": [],
+            "worker_instructions": [],
+            "format_instructions": [],
+            "examples": [],
+        },
+        mandatory_instructions=(),
+        rendered_tool_catalog="",
+        rendered_system_prompt="prompt",
+        model_overlay={},
+        workers={
+            "alpha": {
+                "version": 1,
+                "snapshot_id": "worker-id",
+                "exported_at": "2026-01-01T00:00:00+00:00",
+                "planner": {"class": "SimpleReActPlanner"},
+                "application_content": {},
+                "rendered_system_prompt": f"worker{DATE_CONTEXT_MARKER}2026",
+            }
+        },
+        snapshot_id="root-id",
+        exported_at="2026-01-02T00:00:00+00:00",
+    )
+    worker = snapshot.deterministic_dict()["workers"]["alpha"]
+    assert "snapshot_id" not in worker
+    assert "exported_at" not in worker
+    assert DATE_CONTEXT_MARKER not in worker["rendered_system_prompt"]
+
+
 def test_json_round_trip(tmp_path):
     path = tmp_path / "snapshot.json"
     original = _sample_snapshot()

@@ -224,3 +224,27 @@ def test_export_prompt_snapshot_cycle_raises_configuration_error():
     )
     with pytest.raises(ConfigurationError, match="[Cc]ycle"):
         export_prompt_snapshot(manager)
+
+
+def test_export_prompt_snapshot_allows_shared_worker_aliases():
+    from fairlib.modules.agent.worker_manager import build_worker_manager
+    from fairlib.modules.agent.worker_tool import WorkerAgentTool
+
+    llm = MagicMock(spec=AbstractChatModel)
+    shared_worker = SimpleAgent(
+        llm,
+        SimpleReActPlanner(llm, ToolRegistry()),
+        _real_executor(),
+        _ListMemory(),
+        stateless=True,
+    )
+    manager = build_worker_manager(
+        llm,
+        [
+            WorkerAgentTool(shared_worker, name="alpha", description="alpha"),
+            WorkerAgentTool(shared_worker, name="beta", description="beta"),
+        ],
+    )
+    snapshot = export_prompt_snapshot(manager)
+    assert set(snapshot.workers) == {"alpha", "beta"}
+    assert snapshot.workers["alpha"]["planner"] == snapshot.workers["beta"]["planner"]
