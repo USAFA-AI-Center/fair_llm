@@ -153,9 +153,8 @@ _BANNER_REWRITES: tuple[tuple[re.Pattern[str], str], ...] = (
 # Second pass: bar characters and horizontal blanks touching a rewritten
 # phrase are absorbed into single spaces, bounded on each side so the scan
 # stays linear, so a bar run adjacent to the phrase cannot recombine with
-# the rewrite into a bar-framed line. The pass is a fixed point: applying
-# the neutralizer twice yields the same text. A bar run longer than the
-# bound leaves its excess in place; that residual is visibly not a banner.
+# the rewrite into a bar-framed line. A bar run longer than the bound
+# leaves its excess in place; that residual is visibly not a banner.
 _REWRITTEN = "|".join(re.escape(token) for _, token in _BANNER_REWRITES)
 _ABSORB = re.compile(
     "(?:"
@@ -168,12 +167,36 @@ _ABSORB = re.compile(
 )
 
 
-def neutralize_compaction_banners(text: str) -> str:
-    """Rewrite any compaction banner spelled inside untrusted text."""
+# The absorb pass inserts a space around a rewritten token, and that space
+# can supply the word boundary a banner phrase glued to the token lacked, so
+# one rewrite-then-absorb pass is not always a fixed point. The neutralizer
+# therefore repeats the pass until the text stops changing. Each pass is
+# linear in the capped input and can only expose boundaries the previous
+# pass created, so the text settles within a few passes; the cap is a guard
+# against a future pattern change, not a bound the loop reaches.
+_MAX_PASSES = 4
+
+
+def _neutralize_once(text: str) -> str:
     out = text
     for pattern, replacement in _BANNER_REWRITES:
         out = pattern.sub(replacement, out)
     return _ABSORB.sub(r" \1 ", out)
+
+
+def neutralize_compaction_banners(text: str) -> str:
+    """Rewrite any compaction banner spelled inside untrusted text.
+
+    The result is a fixed point: applying the neutralizer to its own output
+    yields the same text.
+    """
+    out = text
+    for _ in range(_MAX_PASSES):
+        settled = _neutralize_once(out)
+        if settled == out:
+            return out
+        out = settled
+    return out
 
 
 def scrub_untrusted_body(text: str) -> str:
