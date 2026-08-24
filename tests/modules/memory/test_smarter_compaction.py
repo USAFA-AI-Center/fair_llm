@@ -247,6 +247,9 @@ async def test_token_snip_covers_observation_in_verbatim_tail():
 async def test_pinned_observation_in_tail_snipped_under_token_budget():
     """U-1: pinned observation in verbatim tail must be snippable under token budget."""
     llm = _FakeLLM()
+    events: list[MemorySummarizedEvent] = []
+    bus = AgentEventBus()
+    bus.subscribe(MemorySummarizedEvent, events.append)
     mem = summ_mod.SummarizingMemory(
         llm,
         max_history_length=50,
@@ -254,19 +257,93 @@ async def test_pinned_observation_in_tail_snipped_under_token_budget():
         max_context_tokens=120,
         overhead_token_count=0,
         observation_snip_chars=40,
+        events=bus,
     )
     mem.add_message(Message(role="system", content="sys"))
     for i in range(3):
         mem.add_message(Message(role="user", content=f"u{i}"))
         mem.add_message(Message(role="assistant", content=f"a{i}"))
     mem.add_message(Message(role="assistant", content="Action: tool"))
-    mem.add_message(replace(_obs("Z" * 5000), importance="pinned"))
+    pinned_tail = replace(_obs("Z" * 5000), importance="pinned")
+    mem.add_message(pinned_tail)
     assert mem._over_token_budget()
     assert not mem._over_message_limit()
     out = await mem.aget_history()
     assert llm.calls == 0
     assert any("[snipped" in m.content for m in out)
     assert not mem._needs_compaction()
+    pinned_events = [
+        e for e in events if e.reason == SummarizationReason.PINNED_OBSERVATION_SNIPPED
+    ]
+    assert len(pinned_events) == 1
+    assert any(m.importance == "pinned" for m in pinned_events[0].dropped)
+    assert pinned_tail.content in {m.content for m in pinned_events[0].dropped}
+
+
+@pytest.mark.asyncio
+async def test_pinned_tail_snip_emits_event_when_budget_stays_over():
+    """B-8: first-pass pinned tail snip must emit event when budget stays over."""
+    llm = _FakeLLM(response_text="middle summary")
+    events: list[MemorySummarizedEvent] = []
+    bus = AgentEventBus()
+    bus.subscribe(MemorySummarizedEvent, events.append)
+    mem = summ_mod.SummarizingMemory(
+        llm,
+        max_history_length=50,
+        messages_to_keep_at_end=2,
+        max_context_tokens=400,
+        overhead_token_count=0,
+        observation_snip_chars=40,
+        events=bus,
+    )
+    mem.add_message(Message(role="system", content="sys"))
+    for i in range(3):
+        mem.add_message(Message(role="user", content=f"u{i}" + ("M" * 2000)))
+        mem.add_message(Message(role="assistant", content=f"a{i}" + ("N" * 2000)))
+    mem.add_message(Message(role="assistant", content="Action: tool"))
+    pinned_tail = replace(_obs("TAILPIN_" + ("Z" * 5000)), importance="pinned")
+    mem.add_message(pinned_tail)
+    assert mem._over_token_budget()
+    out = await mem.aget_history()
+    assert llm.calls == 1
+    pinned_events = [
+        e for e in events if e.reason == SummarizationReason.PINNED_OBSERVATION_SNIPPED
+    ]
+    assert len(pinned_events) == 1
+    assert any(m.importance == "pinned" for m in pinned_events[0].dropped)
+    assert pinned_tail.content in {m.content for m in pinned_events[0].dropped}
+    assert "[snipped" not in pinned_events[0].dropped[0].content
+    assert any("[snipped" in m.content for m in out)
+
+
+@pytest.mark.asyncio
+async def test_pinned_tail_snip_emits_pinned_reason_when_budget_cleared():
+    """S-10: cheap pass that clears budget via pinned snip uses PINNED reason."""
+    llm = _FakeLLM()
+    events: list[MemorySummarizedEvent] = []
+    bus = AgentEventBus()
+    bus.subscribe(MemorySummarizedEvent, events.append)
+    mem = summ_mod.SummarizingMemory(
+        llm,
+        max_history_length=50,
+        messages_to_keep_at_end=3,
+        max_context_tokens=80,
+        overhead_token_count=0,
+        observation_snip_chars=40,
+        events=bus,
+    )
+    mem.add_message(Message(role="system", content="sys"))
+    mem.add_message(Message(role="user", content="go"))
+    mem.add_message(Message(role="assistant", content="Action: tool"))
+    pinned_tail = replace(_obs("PIN_" + ("Y" * 4000)), importance="pinned")
+    mem.add_message(pinned_tail)
+    assert mem._over_token_budget()
+    await mem.aget_history()
+    assert llm.calls == 0
+    assert len(events) == 1
+    assert events[0].reason == SummarizationReason.PINNED_OBSERVATION_SNIPPED
+    assert any(m.importance == "pinned" for m in events[0].dropped)
+    assert pinned_tail.content in {m.content for m in events[0].dropped}
 
 
 def test_path_artifact_root_confinement(tmp_path: Path):
@@ -644,9 +721,13 @@ async def test_pinned_observation_snip_emits_event_when_budget_stays_over():
     mem.add_message(Message(role="assistant", content="tail asst"))
     await mem.aget_history()
     assert events
-    assert any(
-        e.reason == SummarizationReason.PINNED_OBSERVATION_SNIPPED for e in events
-    )
+    pinned_events = [
+        e for e in events if e.reason == SummarizationReason.PINNED_OBSERVATION_SNIPPED
+    ]
+    assert pinned_events
+    dropped_contents = {m.content for m in pinned_events[0].dropped}
+    assert any("OBS_" in c and "Q" * 100 in c for c in dropped_contents)
+    assert all("[snipped" not in c for c in dropped_contents)
 
 
 def test_reground_user_role_not_system(tmp_path: Path):
@@ -789,6 +870,42 @@ async def test_plugin_degraded_not_emitted_on_budget_probe_only():
     mem.add_message(Message(role="assistant", content="reply"))
     await mem.aget_history()
     assert not any(e.reason == SummarizationReason.PLUGIN_DEGRADED for e in events)
+
+
+@pytest.mark.asyncio
+async def test_plugin_degraded_emitted_when_estimator_fails_after_first_pass():
+    """S-11: deferred PLUGIN_DEGRADED must flush on post-compaction exit."""
+
+    class LateFailEstimatorLLM(_FakeLLM):
+        def __init__(self):
+            super().__init__()
+            self.estimate_calls = 0
+
+        def estimate_token_count(self, text: str) -> int:
+            self.estimate_calls += 1
+            if self.estimate_calls > 1 or "[snipped" in text:
+                raise RuntimeError("late estimator failure")
+            return len(text) // 4
+
+    events: list[MemorySummarizedEvent] = []
+    bus = AgentEventBus()
+    bus.subscribe(MemorySummarizedEvent, events.append)
+    mem = summ_mod.SummarizingMemory(
+        LateFailEstimatorLLM(),
+        max_history_length=50,
+        messages_to_keep_at_end=3,
+        max_context_tokens=80,
+        overhead_token_count=0,
+        observation_snip_chars=40,
+        events=bus,
+    )
+    mem.add_message(Message(role="system", content="sys"))
+    mem.add_message(Message(role="user", content="go"))
+    mem.add_message(Message(role="assistant", content="Action: tool"))
+    mem.add_message(_obs("X" * 4000))
+    await mem.aget_history()
+    degraded = [e for e in events if e.reason == SummarizationReason.PLUGIN_DEGRADED]
+    assert len(degraded) == 1
 
 
 @pytest.mark.asyncio

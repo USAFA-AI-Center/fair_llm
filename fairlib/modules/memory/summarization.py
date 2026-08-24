@@ -3,10 +3,10 @@
 Memory implementation that compresses long conversations via LLM summarization
 to manage the context window. Honors the Message.importance="pinned" signal where
 pinned messages survive summarization verbatim and are reinserted into the returned
-history at their original relative positions. The one deliberate exception: under
-extreme token pressure when the entire middle slice is pinned, long pinned
-observation content may be snipped (importance preserved) and a
-MemorySummarizedEvent is emitted.
+history at their original relative positions. Under extreme token pressure,
+long pinned observation content may be snipped (importance preserved) in the
+verbatim tail or when the entire middle slice is pinned; a MemorySummarizedEvent
+is always emitted when pinned observation content is altered.
 
 Compaction upgrades (issue #52):
 - Cheap deterministic snip of long tool observations before paying for an LLM.
@@ -74,6 +74,29 @@ def _is_prior_summary_message(msg: Message) -> bool:
         return True
     content = msg.content or ""
     return content == _SUMMARY_USER_PROMPT
+
+
+def _snip_dropped(
+    pre: Sequence[Message], post: Sequence[Message]
+) -> tuple[Message, ...]:
+    """Messages whose content changed across a cheap-snip pass."""
+    return tuple(o for o, n in zip(pre, post) if o.content != n.content)
+
+
+def _any_pinned_altered(dropped: Sequence[Message]) -> bool:
+    return any(m.importance == "pinned" for m in dropped)
+
+
+def _pinned_observation_snip_note() -> Message:
+    return Message(
+        role="assistant",
+        content=(
+            "--- Start of Summarized Conversation ---\n"
+            "<cheap pass: pinned observation content snipped>\n"
+            "--- End of Summarized Conversation ---"
+        ),
+        metadata={SUMMARY_MARKER_KEY: True},
+    )
 
 
 def _is_observation(msg: Message) -> bool:
@@ -318,6 +341,12 @@ class SummarizingMemory(AbstractMemory):
         self._plugin_degraded_pending = set()
         for plugin in pending:
             self._emit_plugin_degraded_event(plugin)
+
+    def _return_sanitized(self, *, flush_degraded: bool = True) -> List[Message]:
+        """Sanitized read view; flush deferred plugin events after compaction."""
+        if flush_degraded:
+            self._flush_pending_plugin_degraded_events()
+        return _sanitize_history(self.history)
 
     def _estimated_history_tokens(
         self, messages: Optional[Sequence[Message]] = None
@@ -647,31 +676,41 @@ class SummarizingMemory(AbstractMemory):
                 without_old = self._strip_prior_re_grounds(snipped_all)
                 re_grounded = await self._refresh_artifacts()
                 prospective = without_old + re_grounded
+                snip_dropped = _snip_dropped(pre_snip, snipped_all)
                 if not self._needs_compaction(prospective):
                     self.history = prospective
                     self._sync_pinned_count()
-                    note = Message(
-                        role="assistant",
-                        content=(
-                            "--- Start of Summarized Conversation ---\n"
-                            "<cheap pass: long tool observations snipped>\n"
-                            "--- End of Summarized Conversation ---"
-                        ),
-                    )
+                    if _any_pinned_altered(snip_dropped):
+                        note = _pinned_observation_snip_note()
+                        reason = SummarizationReason.PINNED_OBSERVATION_SNIPPED
+                    else:
+                        note = Message(
+                            role="assistant",
+                            content=(
+                                "--- Start of Summarized Conversation ---\n"
+                                "<cheap pass: long tool observations snipped>\n"
+                                "--- End of Summarized Conversation ---"
+                            ),
+                        )
+                        reason = SummarizationReason.CHEAP_PASS_SUFFICIENT
                     self._emit_summarized_event(
-                        dropped=tuple(
-                            orig
-                            for orig, new in zip(pre_snip, snipped_all)
-                            if orig.content != new.content
-                        ),
+                        dropped=snip_dropped,
                         kept=tuple(replace(m) for m in self.history),
                         summary=replace(note),
-                        reason=SummarizationReason.CHEAP_PASS_SUFFICIENT,
+                        reason=reason,
                     )
-                    return _sanitize_history(self.history)
+                    return self._return_sanitized()
                 # Snip helped but not enough - persist snipped observations
                 # so later LLM / message-limit paths see shorter text.
                 self.history = snipped_all
+                self._sync_pinned_count()
+                if _any_pinned_altered(snip_dropped):
+                    self._emit_summarized_event(
+                        dropped=snip_dropped,
+                        kept=tuple(replace(m) for m in self.history),
+                        summary=replace(_pinned_observation_snip_note()),
+                        reason=SummarizationReason.PINNED_OBSERVATION_SNIPPED,
+                    )
                 message_over = self._over_message_limit()
                 token_over = self._over_token_budget()
                 triggered_by_tokens = token_over and not message_over
@@ -707,7 +746,7 @@ class SummarizingMemory(AbstractMemory):
         if message_over and prospective_len >= len(self.history):
             if stripped_re_grounds:
                 await self._apply_refresh_if_budget_allows()
-            return _sanitize_history(self.history)
+            return self._return_sanitized()
 
         if not summarizable:
             if token_over:
@@ -741,7 +780,7 @@ class SummarizingMemory(AbstractMemory):
                     if not self._needs_compaction():
                         if stripped_re_grounds:
                             await self._apply_refresh_if_budget_allows()
-                        return _sanitize_history(self.history)
+                        return self._return_sanitized()
                     _logger.warning(
                         "Token budget still exceeded after snipping pinned observations; "
                         "middle slice is entirely pinned and cannot be LLM-summarized."
@@ -753,7 +792,7 @@ class SummarizingMemory(AbstractMemory):
                     )
             if stripped_re_grounds:
                 await self._apply_refresh_if_budget_allows()
-            return _sanitize_history(self.history)
+            return self._return_sanitized()
 
         # (a) Cheap deterministic snip of long tool observations in middle.
         snipped_summarizable, snip_changed = self._cheap_snip_messages(summarizable)
@@ -790,7 +829,7 @@ class SummarizingMemory(AbstractMemory):
                     summary=replace(note),
                     reason=SummarizationReason.CHEAP_PASS_SUFFICIENT,
                 )
-                return _sanitize_history(self.history)
+                return self._return_sanitized()
 
         # Token-only stall: re-summarizing prior summary blocks cannot shrink a
         # token budget dominated by the verbatim tail.
@@ -801,12 +840,12 @@ class SummarizingMemory(AbstractMemory):
                 if stripped_re_grounds:
                     await self._apply_refresh_if_budget_allows()
                 if not self._needs_compaction():
-                    return _sanitize_history(self.history)
+                    return self._return_sanitized()
                 _logger.warning(
                     "Token budget still exceeded; middle is prior summary content "
                     "and the verbatim tail dominates tokens."
                 )
-                return _sanitize_history(self.history)
+                return self._return_sanitized()
 
         # Still over budget: LLM summarize the (possibly snipped) middle.
         summarization_content = "\n".join(
@@ -852,7 +891,7 @@ class SummarizingMemory(AbstractMemory):
             )
             if stripped_re_grounds:
                 await self._apply_refresh_if_budget_allows()
-            return _sanitize_history(self.history)
+            return self._return_sanitized()
 
         following_role = last_n[0].role if last_n else None
         preceding = pinned_middle[-1].role if pinned_middle else first.role
@@ -900,7 +939,7 @@ class SummarizingMemory(AbstractMemory):
             reason=reason,
         )
 
-        return _sanitize_history(self.history)
+        return self._return_sanitized()
 
     def _emit_summarized_event(
         self,
