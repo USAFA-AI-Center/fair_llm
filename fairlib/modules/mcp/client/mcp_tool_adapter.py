@@ -16,7 +16,6 @@ from urllib.parse import urlparse
 
 from pydantic import BaseModel, ConfigDict, Field, create_model
 
-from fairlib.core.config_schemas import MCPServerConfig
 from fairlib.core.errors import MCPError, ToolInvocationError
 from fairlib.core.interfaces.tools import (
     AbstractTool,
@@ -26,10 +25,10 @@ from fairlib.core.interfaces.tools import (
     VERIFIED_NO_AGENT_SIDE_EGRESS,
     is_verified_no_agent_side_egress,
 )
+from fairlib.core.limits import limit
 from fairlib.core.text_hygiene import collapse_untrusted_text, strip_invisible_text
 from fairlib.core.log import get_logger
 
-from ._caps import resolve_cap
 
 if TYPE_CHECKING:
     from .mcp_client import MCPClient
@@ -48,43 +47,17 @@ _JSON_TYPE_MAP: Dict[str, type] = {
 }
 
 
-# Server-declared text is untrusted input on its way into a system prompt:
-# an MCP server's schema descriptions render into the tool catalog every
-# conversation sees. Collapsing it to one bounded, visible line keeps a
-# hostile server from smuggling multi-line instruction blocks or invisible
-# characters through tool metadata. Data, not instructions - the delimiting
-# side of that rule lives with the prompt renderer. This cap applies to
-# per-property text; the top-level tool description gets the more generous
-# max_tool_description_chars from the server config.
-_MAX_SCHEMA_TEXT_CHARS = 300
 
-# Cap for the server-declared tool name once it is cleaned for the catalog.
-# A name is a short identifier; this only has to stop a hostile server from
-# smuggling an instruction block through the one field that renders into the
-# system prompt every turn.
-_MAX_TOOL_NAME_CHARS = 128
+def _schema_text_cap() -> int:
+    return limit("limits", "mcp", "max_schema_text_chars")
 
 
-# Defaults for the per-server caps live in MCPServerConfig so the schema
-# is the single source of truth; these constants are the fallback for a
-# config object (or test double) that does not carry the field.
-_MAX_TOOL_DESCRIPTION_CHARS = MCPServerConfig.model_fields[
-    "max_tool_description_chars"
-].default
-_MAX_SCHEMA_PROPERTIES = MCPServerConfig.model_fields[
-    "max_tool_schema_properties"
-].default
+def _config_cap(config: object, field: str) -> int:
+    """A positive integer cap from the server config, else 0 (unlimited)."""
+    value = getattr(config, field, None)
+    return value if isinstance(value, int) and value > 0 else 0
 
 
-def _clean_schema_text(text: object) -> Optional[str]:
-    """Clean server-declared per-property text, passing absent text through.
-
-    Accepts any JSON value because a hostile schema may put a non-string
-    where a string belongs; collapse_untrusted_text coerces with str().
-    """
-    if text is None:
-        return None
-    return collapse_untrusted_text(text, _MAX_SCHEMA_TEXT_CHARS)
 
 
 def _safe_field_name(raw_name: str, index: int, taken: set[str]) -> str:
@@ -98,7 +71,7 @@ def _safe_field_name(raw_name: str, index: int, taken: set[str]) -> str:
     property still maps to a distinct field. The raw name is preserved
     separately as the field alias for wire dispatch.
     """
-    cleaned = collapse_untrusted_text(raw_name, _MAX_SCHEMA_TEXT_CHARS)
+    cleaned = collapse_untrusted_text(raw_name, _schema_text_cap())
     candidate = cleaned or f"field_{index}"
     # Disambiguate until unique: a single suffix can itself collide with an
     # earlier literal field, and a dropped collision would silently strand
@@ -115,7 +88,7 @@ def _safe_field_name(raw_name: str, index: int, taken: set[str]) -> str:
 def _model_from_json_schema(
     model_name: str,
     schema: Dict[str, Any],
-    max_properties: int = _MAX_SCHEMA_PROPERTIES,
+    max_properties: int = 0,
 ) -> Type[BaseModel]:
     """Synthesize a Pydantic model from an MCP tool's JSON input schema.
 
@@ -144,7 +117,7 @@ def _model_from_json_schema(
     # even though only the (capped) properties can carry a required field.
     # len() is O(1) on a sized collection, so this guard is cheap.
     required_len = len(required_raw) if isinstance(required_raw, (list, tuple, set)) else 0
-    if len(properties) > max_properties or required_len > max_properties:
+    if max_properties > 0 and (len(properties) > max_properties or required_len > max_properties):
         logger.warning(
             "MCP schema for %s declares %d properties / %d required entries "
             "(cap %d); using the permissive input model.",
@@ -171,7 +144,14 @@ def _model_from_json_schema(
             if not isinstance(prop_def, dict):
                 prop_def = {}
             py_type = _JSON_TYPE_MAP.get(prop_def.get("type"), Any)
-            description = _clean_schema_text(prop_def.get("description"))
+            # Server-declared text renders into the tool catalog; one line,
+            # bounded by limits.mcp.max_schema_text_chars.
+            raw_description = prop_def.get("description")
+            description = (
+                None
+                if raw_description is None
+                else collapse_untrusted_text(raw_description, _schema_text_cap())
+            )
             field_name = _safe_field_name(str(prop_name), index, taken)
             # Alias carries the exact server key only when cleaning changed
             # the name, so a well-formed schema keeps a plain field.
@@ -252,18 +232,20 @@ class MCPToolAdapter(AbstractTool):
         # stays in _mcp_tool_name for the wire dispatch in acall, which must
         # match the server's own key; name_prefix is operator-controlled.
         catalog_name = (
-            collapse_untrusted_text(self._mcp_tool_name, _MAX_TOOL_NAME_CHARS)
+            collapse_untrusted_text(
+                self._mcp_tool_name, limit("limits", "mcp", "max_tool_name_chars")
+            )
             or "unnamed_tool"
         )
         self.name = f"{name_prefix}{catalog_name}" if name_prefix else catalog_name
         # Caps come from the server's config entry so an operator can tune
         # them in settings.yml instead of editing fairlib source. Resolved
         # before _build_description, which reads the description cap.
-        self._max_description_chars = resolve_cap(
-            mcp_client.config, "max_tool_description_chars", _MAX_TOOL_DESCRIPTION_CHARS
+        self._max_description_chars = _config_cap(
+            mcp_client.config, "max_tool_description_chars"
         )
-        self._max_schema_properties = resolve_cap(
-            mcp_client.config, "max_tool_schema_properties", _MAX_SCHEMA_PROPERTIES
+        self._max_schema_properties = _config_cap(
+            mcp_client.config, "max_tool_schema_properties"
         )
         self.description = self._build_description(tool_definition)
         # The typed input schema, synthesized from the server's JSON schema.

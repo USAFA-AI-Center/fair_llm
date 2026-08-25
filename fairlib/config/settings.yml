@@ -92,9 +92,6 @@ rag_system:
   document_processing:
     supported_extensions: [".pdf", ".docx", ".txt", ".csv", ".xlsx", ".sql", ".pptx", ".md"]
     max_chunk_chars: 1500
-    # Ceiling on a single uploaded file's content (bytes). save_uploaded_file
-    # rejects anything larger before decoding or writing it. 100 MiB.
-    max_upload_bytes: 104857600
     # Off by default: OCR needs the optional documents extra plus poppler and
     # tesseract system binaries. Set true only after installing those.
     enable_ocr: false

@@ -100,23 +100,8 @@ class DocumentProcessingSettings(BaseModel):
     max_chunk_chars: int = Field(default=1500, ge=100)
     """Maximum characters per chunk when splitting documents"""
 
-    max_upload_bytes: int = Field(default=104_857_600, ge=1)
-    """Maximum size in bytes of a single uploaded file's content.
-
-    save_uploaded_file rejects content over this cap before decoding or
-    writing, so a caller (a downstream upload endpoint) cannot force an
-    unbounded in-memory allocation or disk write. Default 100 MiB. This is
-    the content-size counterpart to the filename hygiene on the same path;
-    the two bound the two axes of an untrusted upload."""
-
     enable_ocr: bool = False
-    """Enable OCR for image-based PDFs and images in documents.
-
-    Off by default: OCR needs the optional 'documents' extra plus the poppler
-    and tesseract system binaries (which pip cannot install), so enabling it
-    is an explicit opt-in. When set True without those libs present, the
-    DocumentProcessor fails loudly at construction rather than silently
-    yielding image-only pages with zero text."""
+    """Enable OCR for image-based PDFs; needs the documents extra plus poppler and tesseract."""
     
     ocr_dpi: int = Field(default=200, ge=72, le=600)
     """DPI setting for OCR processing"""
@@ -245,26 +230,15 @@ class MCPServerConfig(BaseModel):
     enabled: bool = True
     """Whether this server is enabled."""
 
-    max_tool_description_chars: int = Field(default=1024, ge=1)
-    """Cap on characters of a server-declared tool description rendered into
-    the tool catalog. The description is always collapsed to one visible line
-    (a hostile server must not open a new instruction block in the prompt);
-    this bounds the length of that line."""
+    max_tool_description_chars: int = Field(default=0, ge=0)
+    """Characters of this server's tool descriptions kept in the catalog. 0 = unlimited."""
 
-    max_tool_schema_properties: int = Field(default=64, ge=1)
-    """Cap on the number of properties in a server-declared tool input
-    schema turned into typed fields. Each property costs a bounded
-    text-cleaning scan during model synthesis, so a per-property length cap
-    alone leaves total work proportional to the property count; a schema
-    past this cap falls back to the permissive input model instead. The same
-    cap bounds the schema's required list."""
+    max_tool_schema_properties: int = Field(default=0, ge=0)
+    """Properties of a tool input schema turned into typed fields; a schema past
+    this falls back to a permissive model. 0 = unlimited."""
 
-    max_tools_per_server: int = Field(default=256, ge=1)
-    """Cap on the number of tools registered from one server's discovery
-    response. Each tool costs a model synthesis and lives in the catalog
-    every prompt turn, so an uncapped tool count lets a hostile server buy
-    unbounded discovery-time work and prompt-token cost; tools past this cap
-    are dropped with a warning."""
+    max_tools_per_server: int = Field(default=0, ge=0)
+    """Tools registered from this server; the overflow is dropped with a warning. 0 = unlimited."""
 
 
 class MCPSettings(BaseModel):

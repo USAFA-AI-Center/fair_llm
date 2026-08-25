@@ -11,19 +11,12 @@ from fairlib.core.config_schemas import MCPServerConfig
 from fairlib.core.errors import ConfigurationError, MCPError
 from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry
 from fairlib.core.log import get_logger
-from ._caps import resolve_cap
 from .mcp_client import MCPClient
 from .mcp_tool_adapter import MCPToolAdapter
 
 logger = get_logger(__name__)
 
 
-# Default cap on tools registered from one server lives in MCPServerConfig so
-# the schema is the single source of truth; this is the fallback for a config
-# object (or test double) that does not carry the field. The positive-int
-# resolution against a config field is shared with the adapter's per-tool
-# caps (resolve_cap in _caps), so the fallback rule stays in one place.
-_MAX_TOOLS_PER_SERVER = MCPServerConfig.model_fields["max_tools_per_server"].default
 
 
 class MCPToolRegistry(AbstractToolRegistry):
@@ -111,15 +104,12 @@ class MCPToolRegistry(AbstractToolRegistry):
         """Discover and register tools from a single server."""
         tools = await client.list_tools()
 
-        # The tool count is server-declared and otherwise unbounded: each tool
-        # costs a model synthesis and renders into the catalog every turn, so a
-        # hostile server returning a huge list buys unbounded discovery work and
-        # prompt-token cost. Drop the overflow with a warning rather than let it
-        # in.
-        tool_cap = resolve_cap(
-            client.config, "max_tools_per_server", _MAX_TOOLS_PER_SERVER
-        )
-        if len(tools) > tool_cap:
+        # Each tool costs a model synthesis and renders into the catalog every
+        # turn, so a server config may cap how many are registered; the
+        # overflow is dropped with a warning. 0 registers them all.
+        tool_cap = getattr(client.config, "max_tools_per_server", None)
+        tool_cap = tool_cap if isinstance(tool_cap, int) and tool_cap > 0 else 0
+        if tool_cap and len(tools) > tool_cap:
             logger.warning(
                 "MCP server %s declared %d tools (cap %d); registering the "
                 "first %d and dropping the rest.",
