@@ -14,9 +14,8 @@ _CHAT_ROLE_PREFIX_RE = re.compile(r"(?is)^(?:\s|assistant|user|system|tool|:|\*)
 def strip_chat_role_prefix(text: str) -> str:
     """Drop leading chat role labels some local adapters echo into content.
 
-    Ollama completions frequently start with a bare assistant line before
-    the planner JSON object. Only prefixes made of role tokens / whitespace
-    are removed so mid-response prose is left alone.
+    Only a prefix made of role tokens and whitespace is removed, so
+    mid-response prose is left alone.
     """
     stripped = text.lstrip()
     match = _CHAT_ROLE_PREFIX_RE.match(stripped)
@@ -28,10 +27,9 @@ def strip_chat_role_prefix(text: str) -> str:
 def _find_line_label(text: str, label: str, start: int = 0) -> int:
     """Find label at start-of-line with optional indent, case-insensitive.
 
-    The span from the previous newline (or text start) to the label may
-    contain only whitespace. That accepts indented Action blocks while
-    rejecting JSON lines such as '    \"thought\": ...' where a quote sits
-    between indent and the key name.
+    Only whitespace may sit between the previous newline and the label,
+    which accepts indented Action blocks and rejects JSON lines where a
+    quote precedes the key name.
     """
     lower = text.lower()
     needle = label.lower()
@@ -63,9 +61,9 @@ def _find_label_after_ws(text: str, label: str, start: int) -> int:
 def _find_tool_input_label(text: str, start: int) -> int:
     """Find tool_input: after a tool_name: value.
 
-    Accepts a new line (optional indent) or the same-line form
-    'tool_name: NAME tool_input: ...'. Rejects mid-line embeddings that are
-    not the same-line clause (e.g. prose after a newline).
+    Accepts a new line with optional indent or the same-line form
+    'tool_name: NAME tool_input: ...'; other mid-line embeddings are
+    rejected.
     """
     lower = text.lower()
     needle = "tool_input:"
@@ -131,14 +129,11 @@ def match_simple_react_kv(
     """Match Thought/Action/tool_name/tool_input KV lines via linear finds.
 
     Returns (thought, tool_name, tool_input) strings when the SimpleReAct
-    wire format is present; None when it is not or response_text is not a
-    string.
-
-    Thought: and Action: must begin a line (optional indent). tool_name:
-    may follow Action: across whitespace (including same-line). tool_input:
-    follows the tool name on the next line or the same line. When anchored
-    is True, a leading chat role prefix is stripped and the remaining text
-    must start with Thought: so mid-prose format descriptions cannot
+    wire format is present, else None. Thought: and Action: must begin a
+    line; tool_name: may follow Action: across whitespace; tool_input:
+    follows the tool name on the same or the next line. When anchored is
+    True, a leading chat role prefix is stripped and the remaining text
+    must start with Thought:, so mid-prose format descriptions cannot
     dispatch tools.
     """
     located = _locate_kv_fields(response_text, anchored=anchored)

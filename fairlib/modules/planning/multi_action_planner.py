@@ -1,29 +1,21 @@
 # fairlib.modules.planning/multi_action_planner.py
-"""
-Multi-action ReAct planner.
+"""Multi-action ReAct planner.
 
-A planner whose per-turn output can carry several tool calls under one Thought,
-so an agent can issue independent tool calls in a single turn and let the
-executor dispatch them side-effect-aware (read-only calls in parallel, mutating
-and external calls as sequential barriers). It is the producer that makes the
-batch path in SimpleAgent load-bearing.
+A planner whose per-turn output carries several tool calls under one
+Thought, so an agent can issue independent calls in one turn and let the
+executor dispatch them side-effect-aware.
 
-The contract is JSON: one object with a 'thought' string and an 'actions' array,
-each element an object with 'tool_name' and 'tool_input'. A turn with one element
-returns a ToolCallBatch like any other - a single-action turn is a batch of
-one, and every turn takes the agent loop's one dispatch path. The final
-answer is a single action whose tool_name is 'final_answer'.
+The contract is JSON: one object with a 'thought' string and an 'actions'
+array, each element an object with 'tool_name' and 'tool_input'. A turn
+with one element is a batch of one, and the final answer is a single action
+whose tool_name is 'final_answer'.
 
-This is a text planner - it emits actions from one completion and needs no
-provider-native tool-calling, so the demo runs on a local model. Normalizing a
-provider's native tool_calls into actions at the MAL boundary is a separate,
-future capability; the contract here already accepts N actions regardless of
-where they originate.
+This is a text planner: it emits actions from one completion and needs no
+provider-native tool calling, so it runs on a local model.
 
 fairlib ships no prompt content for this planner: applications supply role,
 examples, and workflow text through prompt_builder. Only the parser-coupled
-mandatory format rules live here,
-next to the parser that depends on them.
+mandatory format rules live here.
 """
 
 import json
@@ -60,12 +52,11 @@ class MultiActionReActPlanner(BaseTextPlanner):
 
     Returns a ToolCallBatch for every tool-calling turn (a single-call turn
     is a batch of one) and a FinalAnswer when the model emits the
-    'final_answer' action. If a custom prompt_builder is provided, the mandatory
-    JSON format instructions are merged so the parser stays compatible.
+    'final_answer' action. A custom prompt_builder has the mandatory JSON
+    format instructions merged automatically.
     """
 
-    # Enforced by the base tool_registry setter: None is rejected at
-    # construction and on any later re-assignment.
+    # The base tool_registry setter rejects None.
     _registry_required = True
 
     def __init__(
@@ -78,10 +69,8 @@ class MultiActionReActPlanner(BaseTextPlanner):
         provider: Optional[str] = None,
         stream: Optional[bool] = None,
     ):
-        # Fall back to the centralized config so the per-turn ceiling lives
-        # in the Pydantic schema, not in ad-hoc call sites. The ceiling is
-        # int()'d downstream, so required=True turns a missing value into a
-        # typed ConfigurationError rather than a raw conversion TypeError.
+        # Resolve the per-turn ceiling from the centralized config;
+        # required=True turns a missing value into a typed ConfigurationError.
         from fairlib.core.config import resolve_setting
 
         max_actions_per_turn = resolve_setting(
@@ -90,9 +79,8 @@ class MultiActionReActPlanner(BaseTextPlanner):
             "max_actions_per_turn",
             required=True,
         )
-        # Resolved before the base constructor runs: _mandatory_instructions
-        # states the ceiling to the model, so the limit the parser enforces
-        # is one the model was actually told.
+        # Set before the base constructor runs because _mandatory_instructions
+        # states the ceiling to the model.
         self._max_actions_per_turn = max(1, int(max_actions_per_turn))
         super().__init__(
             llm,
@@ -104,13 +92,12 @@ class MultiActionReActPlanner(BaseTextPlanner):
         )
 
     def _mandatory_instructions(self) -> List[FormatInstruction]:
-        """The format rules _parse_multi_action_response depends on.
+        """The format rules _parse_response depends on.
 
-        Parser-coupled, so they live here in code rather than in the prompt
-        file: the parser and the agent dispatch boundary both reject an
-        oversized turn, and a ceiling the prompt never mentions cannot be
-        self-corrected. The ceiling is frozen at construction because the
-        prepared prompt is cached and this hook is not part of the cache key.
+        They live in code next to the parser, and they state the per-turn
+        ceiling so an oversized turn is something the model was told
+        about. The ceiling is frozen at construction because the prepared
+        prompt is cached.
         """
         return [
             FormatInstruction(
@@ -167,14 +154,12 @@ class MultiActionReActPlanner(BaseTextPlanner):
     ) -> Message:
         """Tag each observation with its tool so N results pair to N calls.
 
-        The tag sits AFTER the "Observation: " marker, and the metadata
-        marker rides along: memory sanitation and the summarization tail
-        walk-back recognize observations by the marker (or by the bare
-        prefix), so dropping either would silently hide these
-        messages from summarization in long sessions.
+        The tag follows the "Observation: " marker and the metadata marker
+        rides along, because memory sanitation and summarization recognize
+        observations by them.
         """
-        # role="system" text shape; tool_call_id belongs only on role="tool"
-        # (see the base contract), so it is not carried here.
+        # tool_call_id belongs only on role="tool" messages, so it is not
+        # carried here.
         return Message(
             role="system",
             content=f"{OBSERVATION_PREFIX}[{tool_name}] {observation}",
@@ -193,9 +178,8 @@ class MultiActionReActPlanner(BaseTextPlanner):
             PlannerParseError: on invalid JSON, a missing thought or actions,
                 an empty actions array, more actions than
                 max_actions_per_turn, a malformed action, or 'final_answer'
-                mixed with other actions. A missing or non-string completion
-                is rejected upstream by the base parse preamble. The original
-                text is preserved on raw_output (the error type caps it).
+                mixed with other actions. The original text is preserved on
+                raw_output.
         """
         try:
             data, leading_retained = load_json_with_degenerate_fallback(
@@ -205,9 +189,8 @@ class MultiActionReActPlanner(BaseTextPlanner):
                 event_bus=getattr(self, "_event_bus", None),
             )
         except (json.JSONDecodeError, AttributeError) as exc:
-            # AttributeError: a non-string reached the parser directly (the
-            # base preamble guards the plan path, not direct callers) -
-            # .strip() on None. Typed, so the retry loop still routes it.
+            # AttributeError: a non-string reached the parser directly; the
+            # base preamble guards only the plan path.
             logger.warning("MultiActionReActPlanner: response was not valid JSON.")
             raise PlannerParseError(
                 "MultiActionReActPlanner: LLM response was not valid JSON. The "
@@ -226,8 +209,8 @@ class MultiActionReActPlanner(BaseTextPlanner):
 
         thought_text = data.get("thought")
         actions_data = data.get("actions")
-        # An empty thought string is a usable turn; only a missing thought is a
-        # contract violation, matching the tool_input is-None rule below.
+        # Only a missing thought is a contract violation; an empty string
+        # is accepted.
         if (
             thought_text is None
             or not isinstance(actions_data, list)
@@ -239,8 +222,7 @@ class MultiActionReActPlanner(BaseTextPlanner):
                 raw_output=response_text,
             )
 
-        # Enforce the per-turn ceiling before any element is examined, so an
-        # oversized turn costs one length check, never a walk of the payload.
+        # Check the ceiling before examining any element.
         if len(actions_data) > self._max_actions_per_turn:
             raise PlannerParseError(
                 "MultiActionReActPlanner: the turn requested "
@@ -271,9 +253,9 @@ class MultiActionReActPlanner(BaseTextPlanner):
                     f"got {type(tool_name).__name__}.",
                     raw_output=response_text,
                 )
-            # Strip tool_name whitespace: the sentinel comparison strips, so
-            # a padded tool name must dispatch equally cleanly instead of
-            # missing the registry.
+            # The sentinel comparison strips whitespace, so a padded tool
+            # name must dispatch equally cleanly instead of missing the
+            # registry.
             parsed.append(Action(tool_name=tool_name.strip(), tool_input=tool_input))
 
         thought = Thought(text=str(thought_text))

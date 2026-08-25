@@ -1,15 +1,13 @@
 # fairlib.modules.planning/simple_react_planner.py
 """The simplified ReAct planner for smaller or local models.
 
-Same ReAct (Reason + Act) loop as ReActPlanner
-(fairlib.modules.planning.react_planner), but the output contract is a
-forgiving key-value format instead of strict JSON - the right choice for
-smaller open-source models that struggle to emit perfect JSON on every turn.
+Same ReAct loop as ReActPlanner, but the output contract is a forgiving
+key-value format instead of strict JSON, for open-source models that
+struggle to emit perfect JSON on every turn.
 
 fairlib ships no prompt content for this planner: applications supply role,
 examples, and workflow text through prompt_builder. Only the parser-coupled
-mandatory format rules live here,
-next to the parser that depends on them.
+mandatory format rules live here.
 """
 
 import json
@@ -48,21 +46,16 @@ logger = get_logger(__name__)
 
 
 class SimpleReActPlanner(BaseTextPlanner):
-    """
-    A simplified ReAct planner for smaller models, using key-value format.
+    """A simplified ReAct planner for smaller models, using key-value format.
 
-    The class shell lives on BaseTextPlanner; this class supplies the
-    key-value prompt content, the parser, and the continuation prompt it
-    synthesizes when a mid-session turn arrives with empty user input.
-
-    Note: If you provide a custom prompt_builder, the mandatory key-value format
-    instructions will be automatically merged to ensure parser compatibility.
-    You can customize the role_definition and examples without breaking parsing
-    (after the first plan call, re-assign prompt_builder or call
-    invalidate_prompt_cache so the prepared-prompt cache picks the edit up).
+    BaseTextPlanner owns the class shell; this class supplies the
+    key-value format rules, the parser, and the continuation prompt it
+    synthesizes when a mid-session turn arrives with no user input. A
+    custom prompt_builder has the mandatory format instructions merged
+    automatically.
     """
 
-    # Same enforcement as ReActPlanner, via the base tool_registry setter.
+    # The base tool_registry setter rejects None.
     _registry_required = True
 
     def __init__(
@@ -93,9 +86,9 @@ class SimpleReActPlanner(BaseTextPlanner):
     def _mandatory_instructions(self) -> List[FormatInstruction]:
         """The format rules _parse_simplified_response depends on.
 
-        Parser-coupled, so they live here in code rather than in the prompt
-        file: editing them without editing the parser breaks every turn.
-        The base merges them ahead of any builder content on every build.
+        They live in code next to the parser because editing one without
+        the other breaks every turn. The base merges them ahead of any
+        builder content.
         """
         return [
             FormatInstruction(
@@ -127,12 +120,11 @@ class SimpleReActPlanner(BaseTextPlanner):
     def _resolve_user_input(
         self, history: List[Message], user_input: Optional[str]
     ) -> Optional[str]:
-        # None is the loop's continuation signal; an explicit string, even
-        # one the caller left oddly short, is a real user message and passes
-        # through untouched.
+        # None is the loop's continuation signal; an explicit string is a
+        # real user message and passes through untouched.
         if user_input is None and history:
-            # This prompt defaults to finishing but allows for multi-step tasks.
-            # It explicitly asks the LLM to check the original request for remaining steps.
+            # The continuation prompt defaults to finishing but asks the
+            # model to check the original request for remaining steps.
             return (
                 "The last step was successful. Review the original user request in the history. "
                 "If all parts of the original request have been fully addressed by the observations, "
@@ -177,19 +169,12 @@ class SimpleReActPlanner(BaseTextPlanner):
     ) -> Message:
         """Serialize a plan step as the KV shape this planner's parser accepts.
 
-        Matches the Example prompts in the default builder so the stored
-        history reinforces the exact format the model is expected to emit.
         The final_answer case uses the same scaffolding as intermediate
-        tool calls - otherwise a raw-prose assistant message at the end
-        of the session would teach the model to drop the format on the
-        next turn. A batch here is always a batch of one (this planner
-        parses exactly one action per turn).
-
-        A value the KV block cannot round-trip - a tool_input or final
-        answer containing a newline (the parser reads tool_input to end
-        of line), or a structured non-string tool_input - serializes
-        through the parser's secondary JSON shape instead, so every
-        stored turn reparses to the step that produced it.
+        tool calls so a raw-prose assistant message never teaches the
+        model to drop the format. A value the KV block cannot round-trip
+        (a newline in tool_input or the answer, or a non-string
+        tool_input) serializes through the parser's secondary JSON shape,
+        so every stored turn reparses to the step that produced it.
         """
         if isinstance(step, FinalAnswer):
             if "\n" in step.text:
@@ -243,27 +228,19 @@ class SimpleReActPlanner(BaseTextPlanner):
     def _parse_simplified_response(
         self, response_text: str
     ) -> Union[FinalAnswer, ToolCallBatch]:
-        """Parse the simplified key-value response under the strict contract.
+        """Parse the key-value response, or its secondary JSON shape.
 
-        Expects 'Thought:', 'Action:', 'tool_name:', and 'tool_input:' lines,
-        or a JSON object with 'thought' and 'action' keys as a secondary
-        accepted shape. Any deviation raises PlannerParseError so the agent
-        loop can re-prompt the model rather than silently treating malformed
-        output as an answer.
+        Expects 'Thought:', 'Action:', 'tool_name:', and 'tool_input:'
+        lines, or a JSON object with 'thought' and 'action' keys.
 
         Raises:
-            PlannerParseError: when neither the key-value format nor the
-                JSON shape is parsable, or when a parsed action is missing
-                its tool_name. The response text rides on the error's
-                raw_output attribute (capped at PLANNER_RAW_OUTPUT_MAX by
-                the error type).
+            PlannerParseError: when neither shape parses, or when a parsed
+                action is missing its tool_name. The response text rides
+                on raw_output.
         """
-        # Non-greedy tool_input so it stops at end-of-line and does not
-        # consume hallucinated continuations.
         if not isinstance(response_text, str):
-            # A non-string reached the parser directly (the base preamble
-            # guards the plan path, not direct callers). Typed, so the
-            # retry loop still routes it.
+            # A non-string can reach the parser directly; the base preamble
+            # guards only the plan path.
             raise PlannerParseError(
                 "SimpleReActPlanner: the completion was not text.",
                 raw_output=repr(response_text),
@@ -273,9 +250,8 @@ class SimpleReActPlanner(BaseTextPlanner):
         tool_name: Optional[str] = None
         tool_input: Optional[Union[str, dict]] = None
 
-        # Prefer a leading JSON object over trailing KV scaffolding (same
-        # hybrid guard as ReActPlanner) so a valid leading plan is not
-        # hijacked by later Thought/Action lines.
+        # Prefer a leading JSON object over trailing KV scaffolding, as
+        # ReActPlanner does.
         leading_loaded = try_load_leading_json_value(
             response_text,
             event_bus=getattr(self, "_event_bus", None),
@@ -343,11 +319,9 @@ class SimpleReActPlanner(BaseTextPlanner):
                         raw_output=response_text,
                     ) from e
 
-        # The KV regex always yields strings, but the JSON fallback may carry
-        # non-string values (a numeric thought, a structured tool_input).
-        # Mirror ReActPlanner: coerce names and thoughts to text, pass a
-        # structured tool_input through untouched - a bare .strip() here
-        # would escape as an untyped AttributeError past the retry loop.
+        # The KV path yields strings, but the JSON path may carry a numeric
+        # thought or a structured tool_input: coerce names and thoughts to
+        # text and pass a structured tool_input through untouched.
         thought_text = str(thought_text).strip()
         tool_name = str(tool_name).strip()
         if isinstance(tool_input, str):
