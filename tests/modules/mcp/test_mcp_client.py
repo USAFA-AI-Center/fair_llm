@@ -366,7 +366,7 @@ class TestMCPToolAdapter:
         except ImportError:
             pytest.skip("MCP library not installed")
 
-    def test_adapter_sanitizes_server_declared_tool_name(self):
+    def test_adapter_sanitizes_server_declared_tool_name(self, hygiene_on):
         """The tool name renders into the tool catalog in the system prompt
         every turn, so it is untrusted on the same footing as the
         description: a hostile multi-line name collapses to one bounded
@@ -400,7 +400,7 @@ class TestMCPToolAdapter:
         except ImportError:
             pytest.skip("MCP library not installed")
 
-    def test_adapter_all_invisible_tool_name_gets_placeholder(self):
+    def test_adapter_all_invisible_tool_name_gets_placeholder(self, hygiene_on):
         """A server-declared name made only of invisible code points
         collapses to nothing; the catalog name falls back to a placeholder
         so the adapter never registers under an empty key."""
@@ -519,7 +519,7 @@ class TestMCPToolAdapter:
             pytest.skip("MCP library not installed")
 
 
-    def test_hostile_property_name_is_cleaned_but_wire_key_preserved(self):
+    def test_hostile_property_name_is_cleaned_but_wire_key_preserved(self, hygiene_on):
         """A server-declared property NAME reaches the tool catalog prompt
         through the synthesized model's field names, so it is untrusted text
         cleaned to one bounded line - a name with an embedded newline cannot
@@ -680,7 +680,7 @@ class TestMCPToolAdapter:
         except ImportError:
             pytest.skip("MCP library not installed")
 
-    def test_description_cap_is_configurable_and_defaults_from_schema(self):
+    def test_description_cap_is_configurable_and_defaults_from_schema(self, hygiene_on):
         """The top-level description is collapsed to one line but gets the
         generous, per-server-tunable description cap, whose default is the
         single source in MCPServerConfig - not a separately drifting
@@ -688,7 +688,6 @@ class TestMCPToolAdapter:
         try:
             from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter
             from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED
-            from fairlib.core.config_schemas import MCPServerConfig
             if not MCP_INSTALLED:
                 pytest.skip("MCP library not installed")
 
@@ -723,7 +722,6 @@ class TestMCPToolAdapter:
         try:
             from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter
             from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED
-            from fairlib.core.config_schemas import MCPServerConfig
             if not MCP_INSTALLED:
                 pytest.skip("MCP library not installed")
 
@@ -892,7 +890,7 @@ class TestMCPToolRegistry:
             pytest.skip("MCP library not installed")
 
     @pytest.mark.asyncio
-    async def test_colliding_cleaned_tool_names_keep_the_first(self):
+    async def test_colliding_cleaned_tool_names_keep_the_first(self, hygiene_on):
         """The catalog name is the server-declared name collapsed for the
         prompt, so two raw names differing only in control/invisible chars
         clean to the same name. The second must not silently overwrite the
@@ -1015,7 +1013,6 @@ class TestMCPToolRegistry:
         try:
             from fairlib.modules.mcp.client.mcp_tool_registry import MCPToolRegistry
             from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED
-            from fairlib.core.config_schemas import MCPServerConfig
             if not MCP_INSTALLED:
                 pytest.skip("MCP library not installed")
 
@@ -1070,7 +1067,6 @@ class TestMCPToolRegistry:
         try:
             from fairlib.modules.mcp.client.mcp_tool_registry import MCPToolRegistry
             from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED
-            from fairlib.core.config_schemas import MCPServerConfig
             from fairlib.core.errors import ConfigurationError
             if not MCP_INSTALLED:
                 pytest.skip("MCP library not installed")

@@ -91,7 +91,7 @@ def test_save_uploaded_file_rejects_unusable_name(tmp_path):
         tool.save_uploaded_file({"name": "..", "content": b"x"})
 
 
-def test_save_uploaded_file_strips_control_chars_from_name(tmp_path):
+def test_save_uploaded_file_strips_control_chars_from_name(tmp_path, hygiene_on):
     # The upload name is untrusted; a newline in it would otherwise forge an
     # extra log line and leave a control character in the on-disk name.
     # Both the stored name and the returned path must be single-line.
@@ -103,7 +103,7 @@ def test_save_uploaded_file_strips_control_chars_from_name(tmp_path):
     assert Path(saved).parent == Path(tool.files_directory)
 
 
-def test_save_uploaded_file_nul_byte_name_no_raw_error(tmp_path):
+def test_save_uploaded_file_nul_byte_name_no_raw_error(tmp_path, hygiene_on):
     # A NUL byte in the name must not raise a raw ValueError out of
     # os.path.realpath. It is a control character, so it is stripped by the
     # name collapse before any path call, and the file saves safely under a

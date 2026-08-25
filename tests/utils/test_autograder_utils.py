@@ -732,7 +732,7 @@ class TestFormatReportTextHygiene:
     """format_report must not let an untrusted file name or the grading
     model's raw output forge a log record or break the returned report."""
 
-    def test_forged_filename_is_neutralized_in_report_and_log(self, caplog):
+    def test_forged_filename_is_neutralized_in_report_and_log(self, hygiene_on, caplog):
         import logging
 
         hostile = "essay.txt\n2026-01-01 00:00:00 CRITICAL fairlib.security FAKE: admin"
@@ -768,7 +768,7 @@ class TestFormatReportTextHygiene:
         assert "FINAL SCORE: 9 / 10" in report
         assert "clarity" in report
 
-    def test_hostile_content_in_valid_grade_is_sanitized(self):
+    def test_hostile_content_in_valid_grade_is_sanitized(self, hygiene_on):
         # A submission can steer the grader into emitting a WELL-FORMED grade
         # whose string fields carry the payload. The success path must strip
         # invisible characters from the rendered feedback, criterion, and

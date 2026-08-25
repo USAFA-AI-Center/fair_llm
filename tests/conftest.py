@@ -20,20 +20,17 @@ pytest_plugins = ["tests.modules.agent.conftest"]
 
 
 @pytest.fixture
-def hygiene_on():
-    """Turn every text_hygiene switch on for one test, restoring afterwards.
+def hygiene_on(restore_settings_singleton):
+    """Turn every text_hygiene switch on for one test.
 
     fairlib ships with hygiene off; tests that assert cleaning opt in here.
+    restore_settings_singleton puts the shipped state back afterwards.
     """
     import fairlib.core.config as config_mod
 
-    section = config_mod.settings.text_hygiene
-    saved = section.model_copy()
-    section.strip_invisible = True
-    section.collapse_untrusted = True
+    config_mod.settings.text_hygiene.strip_invisible = True
+    config_mod.settings.text_hygiene.collapse_untrusted = True
     yield
-    section.strip_invisible = saved.strip_invisible
-    section.collapse_untrusted = saved.collapse_untrusted
 
 
 @pytest.fixture

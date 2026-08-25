@@ -195,7 +195,7 @@ class TestKnowledgeBaseQueryToolHardening:
             assert "\n" not in r.getMessage()
             assert "\r" not in r.getMessage()
 
-    def test_invisible_payload_in_content_is_stripped(self):
+    def test_invisible_payload_in_content_is_stripped(self, hygiene_on):
         # A retrieved body carrying zero-width / bidi-override characters is
         # invisible-stripped before it is grounded, so the smuggling channel
         # is closed inside the numbered observation.
