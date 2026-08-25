@@ -1,5 +1,5 @@
 # tests/modules/memory/test_smarter_compaction.py
-"""Issue #52 smarter compaction: cheap snip, token trigger, reinjection,
+"""Smarter compaction: cheap snip, token trigger, reinjection,
 artifact re-grounding, and incremental pin counter.
 """
 
