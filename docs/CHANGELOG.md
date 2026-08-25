@@ -179,6 +179,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   into the prompt, and `demo_mcp_single_agent.py` shows the catalog and a
   flood observation under the shipped settings, then under
   `hostile_demo_settings.yml`, asserting each difference.
+- `SimpleAgent`'s per-step machinery lives in sibling modules under
+  `fairlib.modules.agent`: `turn_normalize` (input and plan shapes),
+  `hooks` (the three lifecycle points), `tool_retry` (re-dispatch of
+  retryable failures), `verification` (post-action checks), and `screening`
+  (the shared outcome shape). The public class surface is unchanged.
+- Comments and docstrings across `fairlib/` say what the code does and why
+  in plain prose; no markdown, no history, no threat-model essays.
 - README: the install section is split into "Use fairlib in a project"
   (`pip install fair-llm` and the extras) and "Develop fairlib" (clone and
   `pip install -e ".[all,test]"`).

@@ -9,21 +9,13 @@ build_worker_manager and a turn delegating to several independent workers
 is an ordinary ToolCallBatch, with the batch loop's scheduling,
 observations, events, and guards applying to delegation unchanged.
 
-Two hazards of agents-as-tools are handled here rather than left to the
-caller. First, a worker agent instance is not reentrant (its memory is
-shared mutable state), so delegations serialize on a per-WORKER lock
-shared by every adapter wrapping that agent - the same agent registered
-under two tool names cannot run concurrently either; distinct workers
-still run concurrently.
-Second, a delegation chain that reaches the same worker tool again (a
-manager wired as its own worker, directly or through another manager) is a
-cycle with a fresh step budget per level and would recurse unboundedly;
-the adapter tracks the active delegation chain in a context variable and
-fails a cycle with a typed error instead.
-
-Workers-as-tools is the framework's one multi-agent path: delegation
-rides the same batch dispatch loop as any other tool call, so
-scheduling, events, and error handling apply to delegations unchanged.
+The adapter handles two hazards of agents as tools. A worker agent is not
+reentrant (its memory is shared state), so delegations to one worker
+serialize on a lock shared by every adapter wrapping it. A delegation chain
+that reaches the same worker tool again (a manager wired as its own worker,
+directly or through another manager) would recurse without bound, so the
+adapter tracks the active chain in a context variable and fails a cycle
+with a typed error.
 """
 
 import asyncio
@@ -45,12 +37,9 @@ from fairlib.core.log import get_logger
 
 logger = get_logger(__name__)
 
-# The set of WorkerAgentTool instances (by id) currently on the delegation
-# chain of the running task. A context variable rather than an instance
-# flag because the batch executor dispatches each call in its own task:
-# task creation copies the caller's context, so the chain propagates down
-# through nested managers, while sibling delegations in one batch start
-# from the same parent chain and do not see each other.
+# WorkerAgentTool ids on the running task's delegation chain. A context
+# variable, so the chain follows nested managers into their dispatch tasks
+# while sibling delegations in one batch do not see each other.
 _DELEGATION_CHAIN: ContextVar[FrozenSet[int]] = ContextVar(
     "worker_delegation_chain", default=frozenset()
 )
@@ -191,13 +180,8 @@ class WorkerAgentTool(AbstractTool):
         if network_egress is not None:
             self.network_egress = network_egress
             self.reaches_network = True
-        # Serializes delegations to this WORKER: one agent instance means
-        # one memory and one loop, which two concurrent aruns would
-        # corrupt. The lock is keyed on the worker agent, not on this
-        # adapter, so two adapters wrapping the same agent (one worker
-        # registered under two names or two managers) share one lock and
-        # cannot run the agent concurrently. Distinct workers still run
-        # concurrently.
+        # Delegations to one worker agent serialize on a lock keyed by the
+        # agent, not the adapter, so two adapters over the same agent share it.
         self._delegation_lock = _worker_lock(worker)
 
     def _validate_input_schema(self, input_schema: Type[BaseModel]) -> None:
