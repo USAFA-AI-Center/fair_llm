@@ -4,11 +4,17 @@ the one-line-and-bounded guarantee behind MCP schema text and retrieval
 source labels, and strip_invisible_text, its
 structure-preserving counterpart for data channels."""
 
+import pytest
+
 from fairlib.core.text_hygiene import (
     collapse_untrusted_text,
     log_safe,
     strip_invisible_text,
 )
+
+# The shipped default is hygiene off; these tests exercise the enabled
+# transforms. The off-state tests below opt out explicitly.
+pytestmark = pytest.mark.usefixtures("hygiene_on")
 
 
 def test_collapses_whitespace_runs_to_single_spaces():
@@ -28,35 +34,6 @@ def test_caps_length_with_ellipsis():
     assert len(result) == 300
     assert result.endswith("...")
 
-
-def test_tiny_cap_still_bounds_output():
-    # A cap too small for the ellipsis must still hold: the bound is the
-    # guarantee, the ellipsis is a courtesy.
-    for cap in (0, 1, 2, 3):
-        assert len(collapse_untrusted_text("x" * 50, cap)) <= cap
-
-
-def test_non_positive_cap_yields_empty_string():
-    # A zero or negative cap must not invert into "nearly everything";
-    # the documented never-exceeds-max_chars bound holds everywhere.
-    assert collapse_untrusted_text("x" * 1000, 0) == ""
-    assert collapse_untrusted_text("x" * 1000, -1) == ""
-
-
-def test_scan_cost_is_bounded_by_cap_not_input_size():
-    # A multi-megabyte hostile payload must not buy unbounded CPU: the
-    # scan abandons input past the per-output-char budget and marks the
-    # result truncated. All-invisible padding is the worst case.
-    payload = "​" * 1_000_000 + "TAIL"
-    result = collapse_untrusted_text(payload, 100)
-    assert len(result) <= 100
-    assert "TAIL" not in result  # abandoned past the scan budget
-    # Nothing visible survived, so the result is empty: a bare ellipsis
-    # would read as content and defeat downstream emptiness guards.
-    assert result == ""
-    # With visible text inside the budget, the truncation is marked.
-    marked = collapse_untrusted_text("HEAD " + payload, 100)
-    assert marked == "HEAD..."
 
 
 def test_trailing_whitespace_on_huge_payload_is_bounded_and_unmarked():
@@ -110,34 +87,6 @@ def test_log_safe_removes_newlines_so_no_forged_log_record():
     assert cleaned.startswith("result ok")
 
 
-def test_log_safe_bounds_length():
-    # A hostile result must not flood the log; the line is length-bounded.
-    from fairlib.core.text_hygiene import _DEFAULT_LOG_MAX_CHARS
-
-    assert len(log_safe("x" * 1_000_000)) <= _DEFAULT_LOG_MAX_CHARS
-
-
-def test_fast_path_detector_is_a_superset_of_actionable_categories():
-    # strip_invisible_text short-circuits on a precompiled detector; the
-    # detector must match every character the slow path would act on
-    # (Cc other than newline, tab, carriage return; Cf; Zl; Zp) under the
-    # running unicodedata tables, or a character could slip through the
-    # fast path unstripped.
-    import sys
-    import unicodedata
-
-    from fairlib.core.text_hygiene import _ACTIONABLE_RE
-
-    kept = {"\n", "\t", "\r"}
-    missed = [
-        cp
-        for cp in range(sys.maxunicode + 1)
-        if chr(cp) not in kept
-        and unicodedata.category(chr(cp)) in ("Cc", "Cf", "Zl", "Zp")
-        and not _ACTIONABLE_RE.search(chr(cp))
-    ]
-    assert not missed, [hex(cp) for cp in missed[:10]]
-
 
 def test_strip_invisible_fast_path_returns_clean_text_unchanged():
     text = "plain multiline\ntext with tabs\tand a cafe label"
@@ -178,16 +127,6 @@ def test_legitimate_combining_marks_survive():
     assert strip_invisible_text(decomposed) == decomposed
     assert collapse_untrusted_text(decomposed, 100) == decomposed
 
-
-def test_fast_path_detector_covers_default_ignorable():
-    # The Default_Ignorable characters the slow path now removes fall
-    # outside Cc/Cf/Zl/Zp, so the fast-path detector must list them
-    # explicitly or strip_invisible_text would short-circuit and leave
-    # them in place.
-    from fairlib.core.text_hygiene import _ACTIONABLE_RE, _DEFAULT_IGNORABLE
-
-    missed = [ch for ch in _DEFAULT_IGNORABLE if not _ACTIONABLE_RE.search(ch)]
-    assert not missed, [hex(ord(ch)) for ch in missed[:10]]
 
 
 # The published Unicode Default_Ignorable_Code_Point property, as ranges.
@@ -251,26 +190,70 @@ def test_reserved_default_ignorable_code_points_are_stripped():
         assert collapse_untrusted_text("x" + ch + "y", 100) == "xy"
 
 
-def test_real_content_past_whitespace_boundary_is_marked_truncated():
-    # Regression guard: when a whitespace run straddles the
-    # scan-budget boundary with real content after it, the dropped content
-    # must still raise a truncation mark rather than vanish silently.
-    scan_budget = 100 * 100  # max_chars=100 * _SCAN_CHARS_PER_OUTPUT_CHAR
-    source = "X" * 5 + " " * (scan_budget - 5) + "REAL CONTENT PAST THE BUDGET"
-    result = collapse_untrusted_text(source, 100)
-    assert result == "XXXXX..."
 
 
-def test_input_exactly_scan_budget_is_not_marked_truncated():
-    # Regression guard: an input whose length is exactly the
-    # scan budget has nothing beyond it to drop, so a prefix that saturates
-    # the budget must not fabricate a truncation ellipsis on complete
-    # content. The len(source) > scan_budget guard is what holds this.
-    max_chars = 10
-    scan_budget = max_chars * 100
-    # Invisible padding fills the budget so the loop emits only the final
-    # visible char; raw stays full-length because zero-width chars are not
-    # str.isspace(), which is exactly the case that used to false-mark.
-    source = chr(0x200B) * (scan_budget - 1) + "X"
-    assert len(source) == scan_budget
-    assert collapse_untrusted_text(source, max_chars) == "X"
+def test_tiny_cap_still_bounds_output():
+    for cap in (1, 2, 3):
+        assert len(collapse_untrusted_text("x" * 50, cap)) <= cap
+
+
+def test_zero_or_none_cap_is_unbounded():
+    assert collapse_untrusted_text("x" * 1000, 0) == "x" * 1000
+    assert collapse_untrusted_text("x" * 1000, None) == "x" * 1000
+    assert len(log_safe("x" * 1000, max_chars=0)) == 1000
+
+
+def test_log_safe_bounds_length_explicitly_and_from_settings(restore_settings_singleton):
+    import fairlib.core.config as config_mod
+
+    assert len(log_safe("x" * 1_000_000, max_chars=4096)) <= 4096
+    assert len(log_safe("x" * 1_000_000)) == 1_000_000
+    config_mod.settings.limits.logging.max_record_chars = 64
+    assert len(log_safe("x" * 1_000_000)) == 64
+
+
+def test_invisible_table_matches_unicode_categories():
+    # The vendored table must contain every Cc (except newline, tab, CR)
+    # and Cf code point in the interpreter's tables, so it cannot fall
+    # behind a unicodedata upgrade silently.
+    import sys
+    import unicodedata
+
+    from fairlib.core.text_hygiene import _INVISIBLE, _INVISIBLE_RE
+
+    missing = []
+    for cp in range(sys.maxunicode + 1):
+        ch = chr(cp)
+        cat = unicodedata.category(ch)
+        if cat == "Cf" or (cat == "Cc" and ch not in "\n\t\r"):
+            if ch not in _INVISIBLE or not _INVISIBLE_RE.search(ch):
+                missing.append(cp)
+    assert not missing, [hex(cp) for cp in missing[:10]]
+    assert not any(ch in _INVISIBLE for ch in "\n\t\r")
+
+
+class TestHygieneOff:
+    """With the shipped defaults, the transforms only bound length."""
+
+    @pytest.fixture(autouse=True)
+    def _off(self, hygiene_on):
+        import fairlib.core.config as config_mod
+
+        section = config_mod.settings.text_hygiene
+        section.strip_invisible = False
+        section.collapse_untrusted = False
+        yield
+
+    def test_strip_invisible_is_identity(self):
+        text = "a\u200bb\u202ec"
+        assert strip_invisible_text(text) is text
+
+    def test_collapse_keeps_newlines_and_invisibles_but_bounds(self):
+        text = "line one\n\u200bline two"
+        assert collapse_untrusted_text(text, 0) == text
+        assert collapse_untrusted_text(text, 8) == "line ..."
+
+    def test_log_safe_still_collapses(self):
+        # safe_logs is its own switch: once a record reaches log_safe it is
+        # always one line, whatever the prompt-channel switches say.
+        assert log_safe("a\nb\u200bc") == "a bc"

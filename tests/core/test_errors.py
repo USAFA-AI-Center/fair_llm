@@ -476,7 +476,7 @@ class TestRenderObservation:
         err = ToolInputValidationError("bad", tool_name="t")
         assert err.render_observation() == "Error in tool 't': bad"
 
-    def test_hostile_failure_text_is_collapsed_and_bounded(self):
+    def test_hostile_failure_text_is_collapsed_and_bounded(self, hygiene_on):
         """Failure detail can quote text authored by whatever the tool
         talked to (an MCP server's error message, an HTTP error body), so
         render_observation collapses the line centrally: no newlines, no
