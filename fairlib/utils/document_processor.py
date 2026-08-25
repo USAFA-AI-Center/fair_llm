@@ -1,6 +1,4 @@
-"""
-Document Processor
-"""
+"""Text extraction, optional OCR, and chunking for files fed into RAG ingestion."""
 
 import errno
 import os
@@ -46,21 +44,24 @@ except ImportError:
 
 
 class DocumentProcessor:
-    """
-    Handles document processing, text extraction, and chunking using FAIR-LLM configuration
+    """Extract text from supported file types and split it into Document chunks.
+
+    Defaults come from the rag_system section of the global settings when
+    that import succeeds; an explicit config dict overrides them key by key.
     """
     
     def __init__(self, config: Optional[Dict[str, Any]] = None):
-        """
-        Initialize the document processor
-        
+        """Set up paths, chunking, and OCR options.
+
         Args:
-            config: Optional configuration dictionary
+            config: Optional overrides for files_directory, supported_extensions,
+                max_chunk_chars, chunking_strategy, enable_ocr, ocr_dpi, and
+                ocr_grayscale.
         """
         self.config = config or {}
 
-        # Safe defaults keep the processor usable in tests and lightweight
-        # deployments where the global FAIR settings object is unavailable.
+        # Defaults keep the processor usable in tests and lightweight
+        # deployments where the global settings object is unavailable.
         self.files_directory = self.config.get("files_directory", "./files")
         self.supported_extensions = self.config.get(
             "supported_extensions",
@@ -80,11 +81,9 @@ class DocumentProcessor:
             self.config.get("chunking_strategy", self.config.get("chunking", "semantic"))
         )
         
-        # Load configuration from settings if available
         if CONFIG_AVAILABLE and hasattr(settings, 'rag_system'):
             rag_config = settings.rag_system
             
-            # Configuration
             self.files_directory = self.config.get(
                 "files_directory",
                 rag_config.paths.files_directory
@@ -101,7 +100,6 @@ class DocumentProcessor:
                 self.config.get("chunking_strategy", self.config.get("chunking", "semantic"))
             )
             
-            # OCR configuration
             self.enable_ocr = self.config.get(
                 "enable_ocr",
                 rag_config.document_processing.enable_ocr
@@ -127,7 +125,6 @@ class DocumentProcessor:
         if isinstance(self.supported_extensions, list):
             self.supported_extensions = set(self.supported_extensions)
         
-        # Processing statistics
         self.stats = {
             "files_processed": 0,
             "extraction_errors": 0,
@@ -137,26 +134,28 @@ class DocumentProcessor:
             "ocr_successes": 0
         }
         
-        # Ensure files directory exists
         self.ensure_files_directory()
         
         logger.info(f"DocumentProcessor initialized with directory: {self.files_directory}")
     
     def ensure_files_directory(self) -> None:
-        """Ensure the files directory exists"""
+        """Create the files directory if it is missing."""
         os.makedirs(self.files_directory, exist_ok=True)
         logger.info(f"Ensured files directory exists: {self.files_directory}")
     
     def save_uploaded_file(self, file_data: Dict[str, Any]) -> str:
-        """
-        Save an uploaded file from pipeline data
-        
+        """Write an uploaded file into the files directory.
+
         Args:
-            file_data: Dictionary containing file information
-                      Expected keys: 'name', 'content' or 'data'
-        
+            file_data: Mapping with a 'name' key and the payload under
+                'content' or 'data', as raw bytes or a base64 string.
+
         Returns:
-            Path to the saved file
+            Path to the saved file.
+
+        Raises:
+            DocumentProcessingError: If the payload is neither bytes nor
+                valid base64.
         """
         filename = file_data.get('name', 'unnamed_file')
         # The name is caller-supplied (an upload's original filename in a
@@ -215,7 +214,6 @@ class DocumentProcessor:
                 logger.error(f"Failed to decode base64 content: {e}")
                 raise DocumentProcessingError(f"Invalid base64 content: {e}")
         elif isinstance(content, bytes):
-            # Already bytes
             pass
         else:
             raise DocumentProcessingError(f"Unsupported file content type: {type(content)}")
@@ -229,7 +227,6 @@ class DocumentProcessor:
                 f"({self.max_upload_bytes} bytes)."
             )
         
-        # Create subdirectories if needed
         os.makedirs(os.path.dirname(file_path), exist_ok=True)
 
         # O_NOFOLLOW makes the open itself refuse a symlink at the target,
@@ -260,14 +257,15 @@ class DocumentProcessor:
         return file_path
     
     def extract_text_with_fallback(self, file_path: str) -> List[Dict[str, Any]]:
-        """
-        Extract text from various file formats
-        
+        """Extract text segments from a file, dispatching on its extension.
+
         Args:
-            file_path: Path to the file to process
-            
+            file_path: Path to the file to process.
+
         Returns:
-            List of segments with text and metadata
+            Dicts with 'text' and 'metadata' keys, one per page, slide,
+            sheet, or whole file. Unsupported extensions and extraction
+            failures yield an empty list and are counted in stats.
         """
         logger.info(f"Extracting text from: {file_path}")
         
@@ -278,7 +276,6 @@ class DocumentProcessor:
             logger.warning(f"Unsupported file extension: {ext}")
             return []
         
-        # Route to appropriate extraction method
         extraction_methods = {
             ".pdf": self._extract_pdf,
             ".docx": self._extract_docx,
@@ -309,7 +306,7 @@ class DocumentProcessor:
             return []
     
     def _extract_pdf(self, file_path: str, filename: str) -> List[Dict[str, Any]]:
-        """Extract text from PDF files"""
+        """Extract text per PDF page, using OCR on pages that have no text layer."""
         if not PDF_LIBS_AVAILABLE:
             missing_extra_error(
                 extra="documents",
@@ -324,7 +321,6 @@ class DocumentProcessor:
                 for page_index, page in enumerate(pdf.pages):
                     text = page.extract_text(x_tolerance=1, y_tolerance=3) or ""
                     
-                    # Try OCR if no text found and OCR is enabled
                     if not text.strip() and self.enable_ocr and pytesseract:
                         text = self._ocr_pdf_page(file_path, page_index)
                     
@@ -344,7 +340,7 @@ class DocumentProcessor:
         return segments
     
     def _ocr_pdf_page(self, file_path: str, page_index: int) -> str:
-        """Perform OCR on a PDF page"""
+        """Rasterize one PDF page and run tesseract on it; empty string on failure."""
         self.stats["ocr_attempts"] += 1
         try:
             imgs = convert_from_path(
@@ -363,14 +359,13 @@ class DocumentProcessor:
         return ""
     
     def _extract_docx(self, file_path: str, filename: str) -> List[Dict[str, Any]]:
-        """Extract text from DOCX files"""
+        """Extract paragraph text from a DOCX file, plus OCR text from its images when enabled."""
         segments = []
         
         try:
             doc = docx.Document(file_path)
             full_text_parts = [par.text for par in doc.paragraphs if par.text.strip()]
             
-            # Extract text from images if OCR is enabled
             if self.enable_ocr and pytesseract:
                 ocr_texts = self._extract_docx_images(file_path)
                 if ocr_texts:
@@ -391,7 +386,7 @@ class DocumentProcessor:
         return segments
     
     def _extract_docx_images(self, file_path: str) -> List[str]:
-        """Extract text from images in DOCX files using OCR"""
+        """OCR every image under word/media/ in the DOCX archive."""
         ocr_texts = []
         
         try:
@@ -414,7 +409,7 @@ class DocumentProcessor:
         return ocr_texts
     
     def _extract_pptx(self, file_path: str, filename: str) -> List[Dict[str, Any]]:
-        """Extract text from PPTX files"""
+        """Extract text per slide from its shapes, plus OCR text from pictures when enabled."""
         segments = []
         
         try:
@@ -422,12 +417,10 @@ class DocumentProcessor:
             for slide_index, slide in enumerate(prs.slides):
                 slide_text_parts = []
                 
-                # Extract text from shapes
                 for shape in slide.shapes:
                     if hasattr(shape, "text") and shape.text:
                         slide_text_parts.append(shape.text.strip())
                 
-                # Extract text from images if OCR is enabled
                 if self.enable_ocr and pytesseract:
                     ocr_texts = self._extract_pptx_slide_images(slide)
                     if ocr_texts:
@@ -449,7 +442,7 @@ class DocumentProcessor:
         return segments
     
     def _extract_pptx_slide_images(self, slide) -> List[str]:
-        """Extract text from images in a PowerPoint slide"""
+        """OCR the picture shapes on one slide."""
         ocr_texts = []
         
         for shape in slide.shapes:
@@ -468,7 +461,7 @@ class DocumentProcessor:
         return ocr_texts
     
     def _extract_xlsx(self, file_path: str, filename: str) -> List[Dict[str, Any]]:
-        """Extract text from XLSX files"""
+        """Render each sheet of a workbook as a text table, one segment per sheet."""
         segments = []
         
         try:
@@ -498,15 +491,13 @@ class DocumentProcessor:
         return segments
     
     def _extract_text(self, file_path: str, filename: str) -> List[Dict[str, Any]]:
-        """Extract text from plain text files (txt, csv, sql, etc.)"""
+        """Read a plain-text file (txt, csv, sql) as one segment."""
         segments = []
         
         try:
-            # Try UTF-8 first
             with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
                 text = f.read()
         except Exception:
-            # Fallback to latin-1
             try:
                 with open(file_path, "rb") as f_bin:
                     text = f_bin.read().decode('latin-1', errors='replace')
@@ -548,7 +539,7 @@ class DocumentProcessor:
         return result
 
     def split_text_semantic(self, text: str, max_chars: Optional[int] = None) -> List[str]:
-        """Backward-compatible alias for semantic chunking."""
+        """Alias for split_text with the semantic strategy."""
 
         return self.split_text(text, max_chars=max_chars, strategy="semantic")
 
@@ -557,8 +548,10 @@ class DocumentProcessor:
         folder_path: Optional[str] = None,
         progress_callback: Optional[Callable[[float, str], None]] = None
     ) -> List[Document]:
-        """
-        Load all supported files from a folder and return a flat list of Documents.
+        """Process every supported file under a folder into chunk Documents.
+
+        progress_callback, when given, receives (fraction_done, status_text)
+        once per file and once at completion.
         """
 
         folder_path = folder_path or self.files_directory
@@ -605,9 +598,11 @@ class DocumentProcessor:
 
     
     def process_file(self, file_path: str) -> List[Document]:
-        """
-        Process a single file and return a list of Document objects.
-        Each Document contains one chunk in page_content and a rich metadata.
+        """Extract and chunk one file into Document objects.
+
+        Each Document holds one chunk as page_content, with metadata that
+        traces it back to the file, page or slide or sheet, segment, and
+        chunk it came from.
         """
         documents: List[Document] = []
 
@@ -619,12 +614,11 @@ class DocumentProcessor:
 
             seg_chunks = self.split_text(txt)
             for chunk_idx, chunk in enumerate(seg_chunks):
-                # Build source identifier and metadata
-                meta = dict(seg.get("metadata", {}))  # copy
-                # Add contextual metadata for traceability
+                meta = dict(seg.get("metadata", {}))
                 meta["segment_index"] = seg_idx
                 meta["chunk_index"] = chunk_idx
-                # Optional human-readable source label
+                # Human-readable source label for citations, such as
+                # notes.pdf - Page 3 (Chunk 2).
                 src_label = meta.get("filename", "unknown")
                 for key in ["page", "slide", "sheet"]:
                     if key in meta:
@@ -728,7 +722,7 @@ class DocumentProcessor:
         return paths
 
     def get_stats(self) -> Dict[str, Any]:
-        """Get processing statistics"""
+        """Return a copy of the processing counters."""
         return self.stats.copy()
 
     def reset_stats(self) -> None:

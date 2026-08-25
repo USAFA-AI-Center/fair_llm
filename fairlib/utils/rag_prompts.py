@@ -1,5 +1,3 @@
-# rag_prompts.py
-
 from fairlib.core.prompts import (
     PromptBuilder, 
     RoleDefinition, 
@@ -12,7 +10,7 @@ from typing import List, Optional, Dict, Any
 from fairlib.core.message import Message
 
 class RAGPromptBuilder:
-    """Specialized prompt builder for RAG-based library assistant with comprehensive capabilities"""
+    """Prompt builders for the RAG library assistant, one per user intent."""
     
     @staticmethod
     def create_analysis_prompt_builder() -> PromptBuilder:
@@ -569,7 +567,7 @@ You help users understand:
     
     @classmethod
     def create_prompt_builder_for_intent(cls, intent: str) -> PromptBuilder:
-        """Factory method to create appropriate prompt builder based on intent"""
+        """Return the builder for an intent name; unknown intents get question answering."""
         builders = {
             "analysis": cls.create_analysis_prompt_builder,
             "summary": cls.create_summary_prompt_builder,
@@ -594,18 +592,18 @@ You help users understand:
         additional_context: Optional[Dict[str, Any]] = None,
         messages: Optional[List[Message]] = None
     ) -> List[Message]:
-        """
-        Build a complete prompt with context using the provided builder
-        
+        """Assemble the LLM message list for a query using the given builder.
+
         Args:
-            prompt_builder: The configured prompt builder
-            query: User's query
-            context: Retrieved document context
-            additional_context: Optional additional context (e.g., EDA results, metadata)
-            messages: Conversation history
-            
+            prompt_builder: The configured prompt builder.
+            query: The user's query.
+            context: Retrieved document context.
+            additional_context: Optional extra context such as EDA results
+                or metadata.
+            messages: Prior conversation history.
+
         Returns:
-            List of messages formatted for the LLM
+            Messages ready to send to the LLM.
         """
         user_message_parts = [f"Query: {query}"]
         

@@ -1,5 +1,3 @@
-# fairlib.utils.math_expression_parser.py
-
 import re
 
 def parse_math_expression(expr: str) -> str:

@@ -1,22 +1,8 @@
-# fairlib.utils.autograder_utils.py
-"""
-Shared utilities for the multi-agent autograder framework.
+"""Shared helpers for the essay and programming autograders.
 
-This module contains shared, reusable components for both the essay and
-programming autograders. Centralizing common logic keeps the overall framework
-modular, maintainable, and easier to extend, and ensures that improvements to
-core functionality benefit all tools that use them.
-
-Components:
-
-- RAG knowledge base setup: a function to create and populate a vector store
-  from course materials, used for context-aware grading.
-- Pydantic schemas: data models (GradingCriterion, FinalGrade) that provide a
-  standardized, structured format for grading output.
-- Agent factory: a helper function (create_agent) that simplifies agent
-  instantiation by encapsulating their standard setup.
-- Reporting: a function (format_report) that turns the final structured JSON
-  grade into a human-readable text report.
+Covers knowledge-base setup from course materials, a SimpleAgent factory,
+grade aggregation across repeated runs, and rendering a FinalGrade as a
+plain-text report.
 """
 
 from __future__ import annotations
@@ -26,7 +12,6 @@ from typing import List, Optional, Dict
 
 from pydantic import ValidationError
 
-# Framework imports
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.limits import bounded, limit
 from fairlib.core.text_hygiene import (
@@ -49,8 +34,7 @@ from fairlib import (
 )
 from fairlib.core.log import get_logger
 
-# Chroma is optional; setup_knowledge_base will error if missing.
-
+# chromadb is optional; setup_knowledge_base returns None without it.
 try:
     import chromadb
     _CHROMA_AVAILABLE = True
@@ -77,15 +61,12 @@ def _safe_display(text: object) -> str:
     )
 
 
-# ------------------------------------------------------------------------------
-# RAG Knowledge Base Setup
-# ------------------------------------------------------------------------------
-
 def setup_knowledge_base(materials_path: str) -> Optional[LongTermMemory]:
-    """
-    Creates and populates a RAG knowledge base from course materials.
-    This enables agents to perform fact-checking against course-specific context.
-    This method uses the ChromaDBVectorStore backend.
+    """Build a LongTermMemory over course materials for context-aware grading.
+
+    Chunks the folder with DocumentProcessor and embeds it into an in-memory
+    ChromaDB collection. Returns None when chromadb is not installed, no
+    materials are found, or setup fails.
     """
     if not _CHROMA_AVAILABLE or chromadb is None:
         logger.error("Cannot set up knowledge base because `chromadb` is not installed.")
@@ -93,17 +74,14 @@ def setup_knowledge_base(materials_path: str) -> Optional[LongTermMemory]:
 
     logger.info("Setting up course knowledge base from: %s", materials_path)
     try:
-        # 1) Parse + chunk with DocumentProcessor
         dp = DocumentProcessor({"files_directory": materials_path})
         docs: List[Document] = dp.load_documents_from_folder(materials_path)
         if not docs:
             logger.warning("No course materials found to build knowledge base.")
             return None
 
-        # 2) Embedder
         embedder = SentenceTransformerEmbedder()
 
-        # 3) Chroma vector store (in-memory client by default)
         chroma_client = chromadb.Client()
         vector_store = ChromaDBVectorStore(
             client=chroma_client,
@@ -111,10 +89,8 @@ def setup_knowledge_base(materials_path: str) -> Optional[LongTermMemory]:
             embedder=embedder
         )
 
-        # 4) Ingest Documents into Chroma (the store embeds and stores them)
         vector_store.add_documents(docs)
 
-        # 5) Wrap in LongTermMemory
         long_term_memory = LongTermMemory(vector_store)
         logger.info("Knowledge base created successfully with %d chunks.", len(docs))
         return long_term_memory
@@ -124,16 +100,6 @@ def setup_knowledge_base(materials_path: str) -> Optional[LongTermMemory]:
         return None
 
 
-# ------------------------------------------------------------------------------
-# Pydantic Schemas for Standardized Grading
-# ------------------------------------------------------------------------------
-# Note: GradingCriterion and FinalGrade are now imported from fairlib.core.types
-
-
-# ------------------------------------------------------------------------------
-# Agent Factory
-# ------------------------------------------------------------------------------
-
 def create_agent(
     llm,
     role_description: str,
@@ -141,14 +107,12 @@ def create_agent(
     stateless: bool = False,
     events: Optional[AgentEventBus] = None,
 ) -> SimpleAgent:
-    """Helper factory to simplify agent creation.
+    """Build a SimpleAgent with a ReActPlanner, ToolExecutor, and WorkingMemory.
 
-    Encapsulates the standard setup for a SimpleAgent, ensuring
-    consistency. A toolless agent gets a ToolExecutor over an empty
-    ToolRegistry, which SimpleAgent requires. Stateless suits committee
-    workers whose every delegation must be planned fresh; passing events
-    shares one bus across the agent and its executor so tool events land
-    where the caller's subscribers listen.
+    A toolless agent still gets a ToolExecutor over an empty ToolRegistry.
+    Stateless suits committee workers that plan every delegation fresh.
+    Passing events shares one bus between the agent and its executor so
+    tool events reach the caller's subscribers.
     """
     tool_registry = ToolRegistry()
     for tool in tools or []:
@@ -163,10 +127,6 @@ def create_agent(
         events=events,
     )
 
-
-# ------------------------------------------------------------------------------
-# Reporting Utility
-# ------------------------------------------------------------------------------
 
 def format_report(grade_json_str: str, filename: str) -> str:
     """Formats the final JSON grade into a human-readable report."""
@@ -183,9 +143,7 @@ def format_report(grade_json_str: str, filename: str) -> str:
     try:
         raw_data = json.loads(grade_json_str)
 
-        # A model that answers with a bare score or list parses as JSON but
-        # is not an evaluation; report that plainly instead of letting the
-        # membership test below raise a misleading TypeError.
+        # A bare score or list parses as JSON but is not an evaluation.
         if not isinstance(raw_data, dict):
             return (
                 f"GRADE REPORT FOR: {safe_name}\n\n[ERROR]\n"
@@ -199,10 +157,9 @@ def format_report(grade_json_str: str, filename: str) -> str:
                 f"{_safe_display(raw_data['error'])}"
             )
 
-        # The rubric aligner tools return GradeResult, which nests the
-        # FinalGrade under a single "grade" key. A manager that echoes the
-        # tool observation verbatim hands us that shape, so unwrap it
-        # before validating against FinalGrade.
+        # Rubric aligner tools return a GradeResult that nests the FinalGrade
+        # under a single "grade" key; a manager echoing that observation
+        # verbatim hands over that shape, so unwrap it first.
         if set(raw_data) == {"grade"} and isinstance(raw_data["grade"], dict):
             raw_data = raw_data["grade"]
 
@@ -211,10 +168,8 @@ def format_report(grade_json_str: str, filename: str) -> str:
         report_lines = [f"GRADE REPORT FOR: {safe_name}\n", "=" * 40]
 
         total_max_score = sum(item.max_score for item in data.graded_criteria)
-        # The itemized criteria are the ground truth for the total. The
-        # model also declares final_score, but its arithmetic can drift
-        # from its own breakdown, so the report derives the sum instead of
-        # echoing the declared value.
+        # The itemized criteria are the ground truth for the total; the
+        # model's declared final_score can drift from its own breakdown.
         final_score = sum(item.score for item in data.graded_criteria)
 
         report_lines.append(f"FINAL SCORE: {final_score} / {total_max_score}\n")
@@ -305,25 +260,21 @@ def format_report(grade_json_str: str, filename: str) -> str:
         )
 
 
-# ------------------------------------------------------------------------------
-# Grade Aggregator
-# ------------------------------------------------------------------------------
-
 class GradeAggregator:
-    """A utility class for aggregating multiple grades using various statistical methods."""
+    """Combine several FinalGrade results for one submission into a single grade."""
     
     @staticmethod
     def aggregate(grades: List[FinalGrade], method: str = "median", consistency_threshold: float = 0.7) -> FinalGrade:
-        """
-        Aggregate multiple grades using the specified method.
-        
+        """Aggregate grades criterion by criterion with the named method.
+
         Args:
-            grades: List of FinalGrade objects to aggregate
-            method: Aggregation method ("median", "mean", "trimmed_mean", "robust_median")
-            consistency_threshold: Threshold for consistency warnings (0.0 to 1.0)
-            
+            grades: FinalGrade objects to combine.
+            method: One of "median", "mean", "trimmed_mean", "robust_median".
+            consistency_threshold: Criteria whose consistency falls below this
+                value (0.0 to 1.0) are flagged in the overall feedback.
+
         Returns:
-            FinalGrade: Aggregated grade
+            The aggregated FinalGrade.
         """
         if not grades:
             raise ConfigurationError("No grades provided for aggregation")
@@ -331,7 +282,6 @@ class GradeAggregator:
         if method not in ["median", "mean", "trimmed_mean", "robust_median"]:
             raise ConfigurationError(f"Unsupported aggregation method: {method}")
             
-        # Get all unique criteria
         all_criteria = set()
         for grade in grades:
             for criterion in grade.graded_criteria:
@@ -341,7 +291,6 @@ class GradeAggregator:
         consistency_warnings = []
         
         for criterion_name in all_criteria:
-            # Collect scores for this criterion
             scores = []
             max_scores = []
             justifications = []
@@ -357,7 +306,6 @@ class GradeAggregator:
             if not scores:
                 continue
                 
-            # Calculate aggregated score
             if method == "median":
                 aggregated_score = GradeAggregator._calculate_median(scores)
             elif method == "mean":
@@ -367,16 +315,14 @@ class GradeAggregator:
             elif method == "robust_median":
                 aggregated_score = GradeAggregator._calculate_robust_median(scores)
             
-            # Use the most common max_score
+            # Graders should agree on max_score; take the most common value.
             max_score = max(set(max_scores), key=max_scores.count)
             
-            # Check consistency
             if len(scores) > 1:
                 consistency = GradeAggregator._calculate_consistency(scores)
                 if consistency < consistency_threshold:
                     consistency_warnings.append(f"Low consistency for '{criterion_name}' (consistency: {consistency:.2f})")
             
-            # Create aggregated criterion
             aggregated_criterion = GradingCriterion(
                 criterion=criterion_name,
                 score=aggregated_score,
@@ -385,10 +331,8 @@ class GradeAggregator:
             )
             aggregated_criteria.append(aggregated_criterion)
         
-        # Calculate final score
         final_score = sum(criterion.score for criterion in aggregated_criteria)
         
-        # Create overall feedback
         feedback_parts = []
         if consistency_warnings:
             feedback_parts.append("CONSISTENCY WARNINGS:")
@@ -407,16 +351,15 @@ class GradeAggregator:
     
     @staticmethod
     def aggregate_from_json(json_list: List[str], method: str = "median", consistency_threshold: float = 0.7) -> FinalGrade:
-        """
-        Aggregate grades from JSON strings.
-        
+        """Parse FinalGrade JSON strings and aggregate the ones that validate.
+
         Args:
-            json_list: List of JSON strings representing FinalGrade objects
-            method: Aggregation method
-            consistency_threshold: Threshold for consistency warnings
-            
+            json_list: JSON strings, each a serialized FinalGrade.
+            method: Aggregation method, as for aggregate.
+            consistency_threshold: As for aggregate.
+
         Returns:
-            FinalGrade: Aggregated grade
+            The aggregated FinalGrade.
         """
         grades = []
         for json_str in json_list:
@@ -436,18 +379,16 @@ class GradeAggregator:
     
     @staticmethod
     def calculate_grade_statistics(grades: List[FinalGrade]) -> Dict[str, Dict[str, float]]:
-        """
-        Calculate statistics for each criterion across grades.
-        
+        """Return mean, median, min, max, and count of scores per criterion.
+
         Args:
-            grades: List of FinalGrade objects
-            
+            grades: FinalGrade objects to summarize.
+
         Returns:
-            Dict: Statistics for each criterion
+            A mapping of criterion name to its statistics.
         """
         stats = {}
         
-        # Collect all criteria
         all_criteria = set()
         for grade in grades:
             for criterion in grade.graded_criteria:
@@ -509,7 +450,7 @@ class GradeAggregator:
         if len(scores) <= 2:
             return GradeAggregator._calculate_median(scores)
             
-        # Simple outlier detection using IQR
+        # Drop scores outside 1.5 IQR of the quartiles, then take the median.
         sorted_scores = sorted(scores)
         n = len(sorted_scores)
         
@@ -520,7 +461,6 @@ class GradeAggregator:
         q3 = sorted_scores[q3_idx]
         iqr = q3 - q1
         
-        # Remove outliers
         filtered_scores = []
         for score in scores:
             if q1 - 1.5 * iqr <= score <= q3 + 1.5 * iqr:
@@ -541,29 +481,24 @@ class GradeAggregator:
         variance = sum((score - mean_score) ** 2 for score in scores) / len(scores)
         std_dev = variance ** 0.5
         
-        # Normalize consistency (higher std_dev = lower consistency)
+        # Scale the spread by the score range so 1.0 means perfect agreement.
         max_possible_std = max(scores) - min(scores) if max(scores) != min(scores) else 1
         consistency = max(0.0, 1.0 - (std_dev / max_possible_std))
         
         return consistency
 
 
-# ------------------------------------------------------------------------------
-# Aggregation and Formatting
-# ------------------------------------------------------------------------------
-
 def aggregate_and_format_report(json_list: List[str], filename: str, method: str = "median", consistency_threshold: float = 0.7) -> str:
-    """
-    Aggregate grades from JSON list and format as a report.
-    
+    """Aggregate FinalGrade JSON strings and render the result with format_report.
+
     Args:
-        json_list: List of JSON strings representing FinalGrade objects
-        filename: Name of the file being graded
-        method: Aggregation method
-        consistency_threshold: Threshold for consistency warnings
-        
+        json_list: JSON strings, each a serialized FinalGrade.
+        filename: Name of the graded file, shown in the report header.
+        method: Aggregation method, as for GradeAggregator.aggregate.
+        consistency_threshold: As for GradeAggregator.aggregate.
+
     Returns:
-        str: Formatted report
+        The formatted report, or an error report if aggregation fails.
     """
     try:
         aggregated_grade = GradeAggregator.aggregate_from_json(json_list, method, consistency_threshold)
@@ -581,16 +516,11 @@ def aggregate_and_format_report(json_list: List[str], filename: str, method: str
         return f"GRADE REPORT FOR: {safe_name}\n\n[ERROR]\nFailed to aggregate grades: {e}"
 
 
-# ------------------------------------------------------------------------------
-# Determinism Utilities
-# ------------------------------------------------------------------------------
-
 def set_global_seed(seed: Optional[int] = None):
-    """
-    Set global random seed for reproducibility.
-    
+    """Seed random, numpy, and torch (when installed) for reproducibility.
+
     Args:
-        seed: Random seed to use. If None, no seed is set.
+        seed: Seed value. None leaves every generator untouched.
     """
     import random
     import numpy as np
@@ -599,7 +529,6 @@ def set_global_seed(seed: Optional[int] = None):
         random.seed(seed)
         np.random.seed(seed)
         
-        # Try to set PyTorch seed if available
         try:
             import torch
             torch.manual_seed(seed)
@@ -612,29 +541,22 @@ def set_global_seed(seed: Optional[int] = None):
 
 
 def configure_llm_deterministic(llm, temperature: float = 0.0, top_p: float = 1.0, seed: Optional[int] = None):
-    """
-    Configure an LLM for deterministic behavior.
-    
+    """Set sampling attributes on an LLM for deterministic output.
+
     Args:
-        llm: LLM instance to configure
-        temperature: Temperature setting (0.0 for deterministic)
-        top_p: Top-p setting (1.0 for deterministic)
-        seed: Random seed
+        llm: The adapter to configure.
+        temperature: Sampling temperature; 0.0 is deterministic.
+        top_p: Nucleus sampling cutoff; 1.0 disables it.
+        seed: Optional provider-side seed.
     """
-    # Set basic parameters
     llm.temperature = temperature
     llm.top_p = top_p
     if seed is not None:
         llm.seed = seed
     
-    # Try to use configuration method if available
     if hasattr(llm, 'set_sampling_params'):
         llm.set_sampling_params(temperature=temperature, top_p=top_p, seed=seed)
 
-
-# ------------------------------------------------------------------------------
-# Consistent Grading
-# ------------------------------------------------------------------------------
 
 async def run_consistent_grading(
     grading_function,
@@ -644,22 +566,22 @@ async def run_consistent_grading(
     aggregation_method: str = "robust_median",
     consistency_threshold: float = 0.7
 ) -> FinalGrade:
-    """
-    Run grading multiple times and aggregate results for consistency.
-    
+    """Grade a submission num_runs times and aggregate the results.
+
     Args:
-        grading_function: Async function that takes (submission, rubric) and returns JSON string
-        submission: Submission to grade
-        rubric: Grading rubric
-        num_runs: Number of times to run grading
-        aggregation_method: Method to aggregate results
-        consistency_threshold: Threshold for consistency warnings
-        
+        grading_function: Async callable taking (submission, rubric) and
+            returning a FinalGrade JSON string.
+        submission: The work being graded.
+        rubric: The grading rubric.
+        num_runs: How many grading passes to run.
+        aggregation_method: Method for GradeAggregator.aggregate.
+        consistency_threshold: As for GradeAggregator.aggregate.
+
     Returns:
-        FinalGrade: Aggregated grade
+        The aggregated FinalGrade, or an empty zero-score grade when every
+        pass fails or aggregation fails.
     """
-    
-    # Set deterministic seed for reproducibility
+
     set_global_seed(42)
     
     results = []
@@ -673,7 +595,6 @@ async def run_consistent_grading(
             continue
     
     if not results:
-        # Return fallback grade if all attempts failed
         return FinalGrade(
             graded_criteria=[],
             overall_feedback="All grading attempts failed",
@@ -681,7 +602,6 @@ async def run_consistent_grading(
         )
     
     try:
-        # Aggregate results
         aggregated_grade = GradeAggregator.aggregate_from_json(
             results, 
             method=aggregation_method, 
@@ -690,7 +610,6 @@ async def run_consistent_grading(
         return aggregated_grade
     except Exception as e:
         logger.error(f"Failed to aggregate grading results: {e}")
-        # Return fallback grade
         return FinalGrade(
             graded_criteria=[],
             overall_feedback=f"Failed to aggregate results: {e}",

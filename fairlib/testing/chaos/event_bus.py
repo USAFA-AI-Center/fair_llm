@@ -16,10 +16,10 @@ _logger = get_logger(__name__)
 
 
 class ChaosEventBus(AbstractEventBus):
-    """Test-support bus wrapper that can drop the next emit on schedule.
+    """Test-support bus wrapper that drops the next emit when armed.
 
-    Drops defeat audit logging guarantees - use only in chaos/resilience tests.
-    This bus can silently suppress audit events when armed.
+    A dropped event never reaches subscribers, audit loggers included, so
+    use this only in chaos and resilience tests.
     """
 
     def __init__(self, inner: AgentEventBus | None = None) -> None:
