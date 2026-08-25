@@ -56,8 +56,20 @@ RENDERED_SYSTEM_PROMPT_KEY = "rendered_system_prompt"
 
 DATE_CONTEXT_MARKER = "# --- Current Date Information ---"
 _NON_DETERMINISTIC_KEYS = frozenset({"exported_at", "snapshot_id"})
-MAX_CONFIG_NESTING_DEPTH = 64
-MAX_WORKERS_PER_LEVEL = 256
+
+
+def max_config_nesting_depth_limit() -> int:
+    """Configured max nesting depth for agent config trees; 0 = unlimited."""
+    from fairlib.core.config import settings
+
+    return settings.multi_agent.max_config_nesting_depth
+
+
+def max_workers_per_level_limit() -> int:
+    """Configured max worker siblings per level; 0 = unlimited."""
+    from fairlib.core.config import settings
+
+    return settings.multi_agent.max_workers_per_level
 
 
 def strip_date_context(text: str) -> str:
@@ -162,9 +174,10 @@ def _strip_non_deterministic_config(
     *,
     depth: int,
 ) -> Dict[str, Any]:
-    if depth > MAX_CONFIG_NESTING_DEPTH:
+    max_depth = max_config_nesting_depth_limit()
+    if max_depth > 0 and depth > max_depth:
         raise ConfigurationError(
-            f"Config nesting exceeds the maximum depth of {MAX_CONFIG_NESTING_DEPTH}."
+            f"Config nesting exceeds the maximum depth of {max_depth}."
         )
     data = dict(payload)
     for key in _NON_DETERMINISTIC_KEYS:

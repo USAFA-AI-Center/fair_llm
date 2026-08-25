@@ -162,3 +162,12 @@ sanitizer:
 # call is consumed and observed.
 streaming:
   enabled: false
+
+# --- Multi-Agent Config Load Bounds ---
+# Caps for agent config files (save_agent_config / load_agent / load_multi_agent).
+# 0 = unlimited. Set non-zero when loading untrusted or hand-edited files.
+multi_agent:
+  # Max nesting depth for workers/manager sections (YAML anchor cycles, deep trees).
+  max_config_nesting_depth: 0
+  # Max sibling workers per nesting level (width bomb protection).
+  max_workers_per_level: 0

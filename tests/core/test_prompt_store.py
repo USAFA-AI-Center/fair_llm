@@ -25,8 +25,8 @@ from fairlib.core.prompts.items import (
     WorkerInstruction,
 )
 from fairlib.core.prompts.store import (
-    MAX_CONFIG_NESTING_DEPTH,
     deterministic_view,
+    max_config_nesting_depth_limit,
     parse_prompts_text,
 )
 
@@ -186,17 +186,24 @@ def test_extract_prompts_rejects_unserializable_entry():
         extract_prompts(builder)
 
 
-def test_deterministic_view_deep_manager_raises_configuration_error():
+def test_deterministic_view_deep_manager_raises_configuration_error(monkeypatch):
+    import fairlib.core.config as config_mod
+
+    monkeypatch.setattr(config_mod.settings.multi_agent, "max_config_nesting_depth", 64)
+    limit = max_config_nesting_depth_limit()
     node = {"prompts": {}, "agent": {"tools": []}}
-    for _ in range(MAX_CONFIG_NESTING_DEPTH + 2):
+    for _ in range(limit + 2):
         node = {"manager": node, "prompts": {}, "agent": {"tools": []}}
     with pytest.raises(ConfigurationError, match="maximum depth"):
         deterministic_view(node)
 
 
-def test_deterministic_view_yaml_anchor_cycle_raises_configuration_error():
+def test_deterministic_view_yaml_anchor_cycle_raises_configuration_error(monkeypatch):
     import yaml
 
+    import fairlib.core.config as config_mod
+
+    monkeypatch.setattr(config_mod.settings.multi_agent, "max_config_nesting_depth", 64)
     text = "manager: &a\n  workers:\n    b: *a\n"
     config = yaml.safe_load(text)
     with pytest.raises(ConfigurationError, match="maximum depth"):

@@ -18,7 +18,7 @@ import yaml
 from fairlib.core.base_agent import BaseAgent
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.prompts.store import (
-    MAX_CONFIG_NESTING_DEPTH,
+    max_config_nesting_depth_limit,
     extract_prompts,
     extract_rendered_prompt_document,
 )
@@ -126,9 +126,10 @@ def _extract_config_recursive(
             "Cycle detected while exporting worker agent configs; "
             "a worker tool references an agent already being exported."
         )
-    if depth > MAX_CONFIG_NESTING_DEPTH:
+    max_depth = max_config_nesting_depth_limit()
+    if max_depth > 0 and depth > max_depth:
         raise ConfigurationError(
-            f"Worker nesting exceeds the maximum depth of {MAX_CONFIG_NESTING_DEPTH}."
+            f"Worker nesting exceeds the maximum depth of {max_depth}."
         )
     stack = stack + (agent_id,)
 

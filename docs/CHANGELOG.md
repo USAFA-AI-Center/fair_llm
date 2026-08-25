@@ -24,7 +24,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   on load when `role_definition` is omitted from the prompts section.
   Export omits `role_definition` from the prompts section when it is empty.
   Nested workers loaded via `load_agent` are always stateless regardless of
-  the saved `stateless` value.
+  the saved `stateless` value (warning only when `stateless: false` is explicit).
+  Agent config nesting depth and per-level worker width are configured via
+  `multi_agent.max_config_nesting_depth` and `multi_agent.max_workers_per_level`
+  in `settings.yml` (0 = unlimited; set non-zero to harden untrusted file loads).
 
 - Smarter SummarizingMemory compaction (issue #52): cheap deterministic
   snip of long tool observations before an LLM summary; optional

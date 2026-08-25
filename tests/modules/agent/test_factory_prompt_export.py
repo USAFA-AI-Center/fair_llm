@@ -1,6 +1,7 @@
 """Tests for agent config prompt export via factory (issue #81, B-3)."""
 
 import json
+import logging
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -18,7 +19,6 @@ from fairlib.core.message import FinalAnswer, Message
 from fairlib.core.prompts import RoleDefinition
 from fairlib.core.prompts.store import (
     DATE_CONTEXT_MARKER,
-    MAX_WORKERS_PER_LEVEL,
     deterministic_view,
     strip_date_context,
 )
@@ -35,6 +35,15 @@ from fairlib.modules.agent.factory import (
 )
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
+
+
+def _patch_multi_agent_limits(monkeypatch, depth: int = 64, width: int = 256) -> None:
+    import fairlib.core.config as config_mod
+
+    monkeypatch.setattr(
+        config_mod.settings.multi_agent, "max_config_nesting_depth", depth
+    )
+    monkeypatch.setattr(config_mod.settings.multi_agent, "max_workers_per_level", width)
 
 
 def _fixed_output_tool(tool_name, schema, output):
@@ -260,8 +269,9 @@ def test_deterministic_view_strips_nested_worker_metadata():
     assert "snapshot_id" not in view["workers"]["alpha"]
 
 
-def test_load_deep_workers_chain_raises_configuration_error(tmp_path):
+def test_load_deep_workers_chain_raises_configuration_error(tmp_path, monkeypatch):
     """Hostile nested workers file must raise ConfigurationError, not RecursionError."""
+    _patch_multi_agent_limits(monkeypatch, depth=64)
 
     def _deep_node(depth: int) -> dict:
         node: dict = {
@@ -353,7 +363,143 @@ def test_load_null_workers_raises_typed(tmp_path):
         load_agent_config(str(path))
 
 
-def test_load_too_many_workers_raises_typed(tmp_path):
+def test_load_null_agent_raises_typed(tmp_path):
+    path = tmp_path / "null_agent.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": "1.0",
+                "type": "agent",
+                "prompts": {},
+                "agent": None,
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigurationError, match="'agent' must be a JSON object"):
+        load_agent_config(str(path))
+
+
+def test_load_null_manager_raises_typed(tmp_path):
+    path = tmp_path / "null_manager.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": "1.0",
+                "type": "multi_agent",
+                "manager": None,
+                "workers": {
+                    "w": {
+                        "version": "1.0",
+                        "type": "agent",
+                        "prompts": {},
+                        "agent": {"tools": []},
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigurationError, match="'manager' must be a JSON object"):
+        load_agent_config(str(path))
+
+
+def test_load_nested_null_agent_raises_typed(tmp_path):
+    path = tmp_path / "nested_null_agent.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": "1.0",
+                "type": "agent",
+                "prompts": {},
+                "agent": {"tools": []},
+                "workers": {
+                    "alpha": {
+                        "version": "1.0",
+                        "type": "agent",
+                        "prompts": {},
+                        "agent": None,
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigurationError, match=r"workers\['alpha'\].agent"):
+        load_agent_config(str(path))
+
+
+def test_load_agent_string_tools_raises_typed(tmp_path):
+    path = tmp_path / "string_tools.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": "1.0",
+                "type": "agent",
+                "prompts": {},
+                "agent": {"tools": "SafeCalculatorTool"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigurationError, match="'agent'.tools must be a JSON array"):
+        load_agent_config(str(path))
+
+
+def test_force_stateless_warns_only_when_explicit_false(tmp_path, caplog):
+    caplog.set_level(logging.WARNING)
+    llm = MagicMock(spec=AbstractChatModel)
+    path = tmp_path / "team.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": "1.0",
+                "type": "multi_agent",
+                "manager": {"prompts": {}, "agent": {"tools": []}},
+                "workers": {
+                    "Researcher": {
+                        "version": "1.0",
+                        "type": "agent",
+                        "prompts": {},
+                        "agent": {"tools": [], "stateless": False},
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    load_multi_agent(str(path), llm)
+    assert any("stateless=False" in r.message for r in caplog.records)
+
+
+def test_force_stateless_silent_when_key_absent(tmp_path, caplog):
+    caplog.set_level(logging.WARNING)
+    llm = MagicMock(spec=AbstractChatModel)
+    path = tmp_path / "team.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": "1.0",
+                "type": "multi_agent",
+                "manager": {"prompts": {}, "agent": {"tools": []}},
+                "workers": {
+                    "Researcher": {
+                        "version": "1.0",
+                        "type": "agent",
+                        "prompts": {},
+                        "agent": {"tools": []},
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    load_multi_agent(str(path), llm)
+    assert not any("stateless" in r.message for r in caplog.records)
+
+
+def test_load_too_many_workers_raises_typed(tmp_path, monkeypatch):
+    _patch_multi_agent_limits(monkeypatch, width=256)
     workers = {
         f"w{i}": {
             "version": "1.0",
@@ -361,7 +507,7 @@ def test_load_too_many_workers_raises_typed(tmp_path):
             "prompts": {},
             "agent": {"tools": []},
         }
-        for i in range(MAX_WORKERS_PER_LEVEL + 1)
+        for i in range(257)
     }
     path = tmp_path / "wide.json"
     path.write_text(
@@ -464,7 +610,9 @@ def test_load_agent_preserves_default_role_description_when_role_absent(tmp_path
     assert loaded.role_description == "A helpful AI assistant."
 
 
-def test_load_deep_manager_chain_raises_configuration_error(tmp_path):
+def test_load_deep_manager_chain_raises_configuration_error(tmp_path, monkeypatch):
+    _patch_multi_agent_limits(monkeypatch, depth=64)
+
     def _deep_manager(depth: int) -> dict:
         node = {
             "version": "1.0",

@@ -32,8 +32,8 @@ from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.tools import AbstractToolRegistry
 from fairlib.core.prompts import PromptBuilder
 from fairlib.core.prompts.store import (
-    MAX_CONFIG_NESTING_DEPTH,
-    MAX_WORKERS_PER_LEVEL,
+    max_config_nesting_depth_limit,
+    max_workers_per_level_limit,
     ROLE_DEFINITION_KEY,
     apply_prompts,
 )
@@ -110,6 +110,18 @@ def _sync_role_description_from_builder(
         agent.role_description = getattr(role_def, "text", str(role_def))
 
 
+def _validate_agent_section(agent: Any, label: str) -> None:
+    if not isinstance(agent, Mapping):
+        raise ConfigurationError(
+            f"{label} must be a JSON object; got {type(agent).__name__}."
+        )
+    tools = agent.get("tools")
+    if tools is not None and not isinstance(tools, list):
+        raise ConfigurationError(
+            f"{label}.tools must be a JSON array; got {type(tools).__name__}."
+        )
+
+
 def _validate_nested_worker_configs(
     value: Any,
     label: str = "workers",
@@ -120,14 +132,15 @@ def _validate_nested_worker_configs(
         raise ConfigurationError(
             f"'{label}' must be a JSON object; got {type(value).__name__}."
         )
-    if depth > MAX_CONFIG_NESTING_DEPTH:
+    max_depth = max_config_nesting_depth_limit()
+    if max_depth > 0 and depth > max_depth:
         raise ConfigurationError(
-            f"{label} exceeds the maximum worker nesting depth of "
-            f"{MAX_CONFIG_NESTING_DEPTH}."
+            f"{label} exceeds the maximum worker nesting depth of {max_depth}."
         )
-    if len(value) > MAX_WORKERS_PER_LEVEL:
+    max_width = max_workers_per_level_limit()
+    if max_width > 0 and len(value) > max_width:
         raise ConfigurationError(
-            f"{label} exceeds the maximum of {MAX_WORKERS_PER_LEVEL} "
+            f"{label} exceeds the maximum of {max_width} "
             f"worker entries per level; got {len(value)}."
         )
     for worker_name, worker_payload in value.items():
@@ -137,11 +150,10 @@ def _validate_nested_worker_configs(
                 f"{entry_label} must be a JSON object; "
                 f"got {type(worker_payload).__name__}."
             )
-        agent = worker_payload.get("agent")
-        if agent is not None and not isinstance(agent, Mapping):
-            raise ConfigurationError(
-                f"{entry_label}.agent must be a JSON object; "
-                f"got {type(agent).__name__}."
+        if "agent" in worker_payload:
+            _validate_agent_section(
+                worker_payload["agent"],
+                f"{entry_label}.agent",
             )
         nested = worker_payload.get("workers")
         if nested is not None:
@@ -159,9 +171,10 @@ def _validate_agent_config_tree(
     depth: int = 0,
 ) -> None:
     """Validate workers and manager nesting in a loaded agent config."""
-    if depth > MAX_CONFIG_NESTING_DEPTH:
+    max_depth = max_config_nesting_depth_limit()
+    if max_depth > 0 and depth > max_depth:
         raise ConfigurationError(
-            f"{label} exceeds the maximum nesting depth of {MAX_CONFIG_NESTING_DEPTH}."
+            f"{label} exceeds the maximum nesting depth of {max_depth}."
         )
     if "workers" in config:
         workers = config["workers"]
@@ -170,13 +183,10 @@ def _validate_agent_config_tree(
                 f"'workers' must be a JSON object; got {type(workers).__name__}."
             )
         _validate_nested_worker_configs(workers, "workers", depth=depth)
-    agent = config.get("agent")
-    if agent is not None and not isinstance(agent, Mapping):
-        raise ConfigurationError(
-            f"'agent' must be a JSON object; got {type(agent).__name__}."
-        )
-    manager = config.get("manager")
-    if manager is not None:
+    if "agent" in config:
+        _validate_agent_section(config["agent"], "'agent'")
+    if "manager" in config:
+        manager = config["manager"]
         if not isinstance(manager, Mapping):
             raise ConfigurationError(
                 f"'manager' must be a JSON object; got {type(manager).__name__}."
@@ -266,6 +276,21 @@ def _build_tool_registry(agent_spec: Dict[str, Any]) -> AbstractToolRegistry:
     return tool_registry
 
 
+def _force_worker_stateless(
+    worker_name: str,
+    worker_config: Mapping[str, Any],
+    worker: BaseAgent,
+) -> None:
+    """Nested and fan-out workers are always stateless; the parent owns memory."""
+    agent_section = worker_config.get("agent")
+    if isinstance(agent_section, Mapping) and agent_section.get("stateless") is False:
+        logger.warning(
+            "Worker %r had stateless=False in config; forcing stateless=True",
+            worker_name,
+        )
+    worker.stateless = True
+
+
 def _register_worker_tools_from_config(
     config: Dict[str, Any],
     tool_registry: ToolRegistry,
@@ -274,14 +299,7 @@ def _register_worker_tools_from_config(
     workers = config.get("workers") or {}
     for worker_name, worker_config in workers.items():
         worker = load_agent_from_config_dict(worker_config, llm)
-        # Nested workers are always stateless so the parent owns session memory.
-        if not worker.stateless:
-            logger.warning(
-                "Nested worker %r had stateless=%s in config; forcing stateless=True",
-                worker_name,
-                worker.stateless,
-            )
-        worker.stateless = True
+        _force_worker_stateless(worker_name, worker_config, worker)
         description = worker.role_description or worker_name
         tool_registry.register_tool(
             WorkerAgentTool(worker, name=worker_name, description=description)
@@ -320,8 +338,8 @@ def load_agent_from_config_dict(
     """Build an agent from a config dict (not a file path)."""
     _validate_agent_config_tree(config)
 
-    prompts = config.get("prompts", {})
-    agent_spec = config.get("agent", {})
+    prompts = config.get("prompts") or {}
+    agent_spec = config.get("agent") or {}
 
     tool_registry = _build_tool_registry(agent_spec)
     _register_worker_tools_from_config(config, tool_registry, llm)
@@ -384,14 +402,7 @@ def load_multi_agent(path: str, llm: AbstractChatModel) -> SimpleAgent:
     workers = config.get("workers") or {}
     for worker_name, worker_config in workers.items():
         worker = load_agent_from_config_dict(worker_config, llm)
-        # Workers in a fan-out team are always stateless; the manager owns memory.
-        if not worker.stateless:
-            logger.warning(
-                "Worker %r had stateless=%s in config; forcing stateless=True",
-                worker_name,
-                worker.stateless,
-            )
-        worker.stateless = True
+        _force_worker_stateless(worker_name, worker_config, worker)
         worker_tools.append(
             WorkerAgentTool(
                 worker,
@@ -402,7 +413,7 @@ def load_multi_agent(path: str, llm: AbstractChatModel) -> SimpleAgent:
     if not worker_tools:
         raise ConfigurationError(f"Multi-agent config {path} defines no workers.")
 
-    manager_config = config.get("manager", {})
+    manager_config = config.get("manager") or {}
     manager_prompts = manager_config.get("prompts", {})
 
     prompt_builder = PromptBuilder()
