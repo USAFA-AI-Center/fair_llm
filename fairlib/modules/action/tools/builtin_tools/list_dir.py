@@ -1,13 +1,11 @@
 # action/tools/builtin_tools/list_dir.py
 
 """
-The file-navigation tool: list a directory with relevance signals.
+The list-directory tool.
 
-A directory listing surfaces the environmental signals that let an agent
-assemble understanding layer by layer rather than reading blind: each entry
-carries whether it is a directory, its size, and its modification time. The
-agent scans the listing, then opens the few entries that matter. Directories
-sort first, then by name, so a listing reads predictably.
+Each entry carries whether it is a directory, its size, and its modification
+time, so an agent can decide what to open without a second call. Directories
+sort first, then by name.
 """
 
 import time
@@ -30,11 +28,7 @@ class ListDirInput(BaseModel):
 
 
 class DirEntry(BaseModel):
-    """One directory entry and its navigation signals.
-
-    modified is the modification time as epoch seconds, the raw recency signal;
-    render formats it for reading.
-    """
+    """One directory entry. modified is the modification time as epoch seconds."""
 
     name: str
     is_dir: bool

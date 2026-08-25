@@ -2,20 +2,10 @@
 """
 Structured grading tools.
 
-This module provides the specialized tools responsible for the final, most
-critical step of the autograding process: generating a structured, JSON-based
-grade report.
-
-These tools take all the qualitative and quantitative analyses from the other
-worker agents (content analysis, test results, style feedback, etc.) and use a
-large language model to synthesize them into a single, validated Pydantic
-object (FinalGrade). This enforces consistency and ensures that every
-criterion in the rubric is explicitly addressed.
-
-This module contains two distinct tools:
-
-- GradeEssayFromRubricTool — tailored for grading written essays.
-- GradeCodeFromRubricTool  — tailored for grading programming assignments.
+These tools take the analyses produced by other worker agents (content, style,
+fact checks, test results) and use the LLM to synthesize them into a validated
+FinalGrade, so every rubric criterion is addressed. GradeEssayFromRubricTool
+grades written essays; GradeCodeFromRubricTool grades programming assignments.
 """
 import json
 from typing import Optional, Sequence, Tuple
@@ -33,8 +23,7 @@ logger = get_logger(__name__)
 
 
 class GradeResult(ToolOutput):
-    """A validated grade. Rendered as the grade's indented JSON, the same
-    observation a string-returning grader produced before the typed contract."""
+    """A validated grade, rendered as indented JSON."""
     grade: FinalGrade
 
     def render(self) -> str:
@@ -91,9 +80,8 @@ class GradeEssayFromRubricTool(AbstractTool):
     side_effect = SideEffect.EXTERNAL
     reaches_network = True
 
-    # This prompt is a carefully engineered instruction set for the LLM. It constrains
-    # the model to act as a data-entry assistant, reducing the chance of creative
-    # or unformatted output.
+    # The prompt casts the model as a form-filling assistant so its output is
+    # the JSON object and nothing else.
     EXTRACTION_PROMPT_TEMPLATE = """
 You are a meticulous teaching assistant filling out a JSON grading form for an essay. Your response MUST be ONLY the JSON object conforming to the schema. Evaluate the essay against each criterion using the rubric and all provided analyses.
 
@@ -121,7 +109,7 @@ Your JSON Output:
 
     async def acall(self, tool_input: GradeEssayInput) -> ToolOutput:
         """
-        Executes the structured JSON generation with a retry mechanism.
+        Generate the structured grade, retrying once on invalid JSON.
 
         Args:
             tool_input: The essay and analyses needed to grade it.
@@ -145,13 +133,10 @@ Your JSON Output:
                 )
                 response_text = self.llm.chat([Message(role="system", content=prompt)])
 
-                # LLMs occasionally wrap their JSON output in markdown backticks.
-                # This line robustly removes them if they exist.
+                # Strip the markdown fence an LLM sometimes wraps JSON in.
                 if response_text.strip().startswith("```json"):
                     response_text = response_text.strip()[7:-3]
 
-                # Pydantic validates the structure and types of the JSON data.
-                # If this line fails, it raises a ValidationError.
                 validated_grade = FinalGrade.model_validate_json(response_text)
                 return GradeResult(grade=validated_grade)
             except (ValidationError, json.JSONDecodeError) as e:
@@ -211,7 +196,7 @@ Your JSON Output:
 
     async def acall(self, tool_input: GradeCodeInput) -> ToolOutput:
         """
-        Executes the structured JSON generation for the code grade.
+        Generate the structured grade, retrying once on invalid JSON.
 
         Args:
             tool_input: The code submission and analyses needed to grade it.

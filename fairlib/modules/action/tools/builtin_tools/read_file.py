@@ -3,12 +3,10 @@
 """
 The read tool: return a window of a text file's contents.
 
-A read is bounded in two ways. A line offset and limit select a window, so an
-agent can open the part of a large file it cares about rather than the whole
-thing, and a byte cap bounds how much is ever pulled into context. The output
-carries the true byte size and a truncated flag, so the agent always knows
-whether there is more to fetch. A binary file is refused rather than decoded
-into noise.
+A line offset and limit select a window, and a byte cap bounds how much is
+ever pulled into context. The output carries the true byte size and a
+truncated flag, so the agent knows whether there is more to fetch. A binary
+file is refused.
 """
 
 from typing import Optional

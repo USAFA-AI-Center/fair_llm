@@ -3,10 +3,9 @@
 """
 The write tool: create a new text file, confined to the root.
 
-Write is create-only: it refuses to overwrite an existing file, so an agent
-cannot clobber a file it has not first read. Changing an existing file is the
-edit tool's job. Missing parent directories within the root are created so the
-agent can lay down a new path in one step.
+Write is create-only, so an agent cannot clobber a file it has not read;
+changing an existing file is the edit tool's job. Missing parent directories
+within the root are created.
 """
 
 from pydantic import BaseModel, Field
@@ -56,9 +55,8 @@ class WriteFileTool(RootedWriteTool):
         self._check_size(data, tool_input.path)
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
-            # Exclusive create: the OS refuses atomically if the path already
-            # exists, so create-only holds even if another writer races us
-            # between a check and the write.
+            # Exclusive create: the OS refuses atomically if the path exists,
+            # so create-only holds even against a racing writer.
             with target.open("xb") as handle:
                 handle.write(data)
         except FileExistsError as exc:

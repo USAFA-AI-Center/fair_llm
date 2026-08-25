@@ -16,8 +16,8 @@ class CalculatorInput(BaseModel):
 
 class SafeCalculatorTool(AbstractTool):
     """
-    A calculator tool that safely evaluates mathematical expressions
-    using Python's AST (Abstract Syntax Tree). Supports +, -, *, /, and parentheses.
+    Evaluates arithmetic expressions by walking their AST, so no code is
+    executed. Supports +, -, *, /, and parentheses.
     """
 
     name = "safe_calculator"
@@ -30,23 +30,19 @@ class SafeCalculatorTool(AbstractTool):
     side_effect = SideEffect.READ_ONLY
 
     def __init__(self):
-        # Supported operators mapped to their actual implementations
         self._operators = {
             ast.Add: op.add,
             ast.Sub: op.sub,
             ast.Mult: op.mul,
             ast.Div: op.truediv,
-            ast.USub: op.neg,  # Unary minus
-            ast.UAdd: op.pos   # Unary plus
+            ast.USub: op.neg,
+            ast.UAdd: op.pos
         }
 
     async def acall(self, tool_input: CalculatorInput) -> ToolOutput:
-        """
-        Evaluates a mathematical expression using the AST module.
-        """
+        """Evaluate the expression and return the result as a TextResult."""
         expression = tool_input.expression
         try:
-            # Parse the expression into an AST
             expr_ast = ast.parse(expression, mode='eval')
             result = self._eval(expr_ast.body)
         except ToolInvocationError:
@@ -60,10 +56,7 @@ class SafeCalculatorTool(AbstractTool):
         return TextResult(result=f"The result of '{expression}' is {result}")
 
     def _eval(self, node):
-        """
-        Recursively evaluates an AST node.
-        Only allows safe operations: numbers, binary and unary math.
-        """
+        """Recursively evaluate an AST node, allowing only numbers and the supported operators."""
         if isinstance(node, ast.BinOp):
             left = self._eval(node.left)
             right = self._eval(node.right)

@@ -5,12 +5,10 @@ from fairlib.core.interfaces.tools import AbstractTool, SideEffect, StringInput,
 """
 The final-answer tool.
 
-Note that the live final-answer path in the framework is a planner sentinel:
-the ReAct planners and the manager runner intercept a tool_name of
-"final_answer" directly and treat its input as the terminal answer, so this
-tool is not normally dispatched through the executor. It is kept as a
-contract-conforming tool so a consumer that wants final_answer as a real,
-registerable tool has one, and so every tool in the package meets the typed
+The live final-answer path is a planner sentinel: the ReAct planners and the
+manager runner intercept a tool_name of "final_answer" directly, so this tool
+is not normally dispatched through the executor. It exists so a consumer that
+wants final_answer as a registerable tool has one that meets the typed
 contract.
 """
 

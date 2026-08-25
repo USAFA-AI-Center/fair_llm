@@ -3,20 +3,11 @@
 """
 The shell tool: run a shell command, confined and security-screened.
 
-A shell command is the broadest effector an agent has, so this tool is wrapped
-on two sides. The command is screened by an injected security manager before it
-runs - a command the manager rejects never reaches the shell - and it executes
-with the granted root as its working directory under a wall-clock timeout, with
-output captured rather than streamed to the host. This is the seam the security
-model mounts to: exec tools route through modules/security rather than calling
-out on their own. The capability hook is declared here; its enforcement arrives
-with a later task.
-
-CRITICAL SECURITY NOTE - containment here is command screening plus a working
-directory and a timeout, not kernel-level isolation. A shell command can still
-reach paths outside the root by absolute path. Strong isolation (Docker, gVisor,
-microVMs) belongs behind this same security-manager seam and is tracked as
-future work, the same way the code-execution tool documents it.
+The command is screened by the injected security manager before it runs, and
+it executes with the granted root as its working directory under a wall-clock
+timeout with output captured. Containment is command screening plus a working
+directory and a timeout, not kernel-level isolation: a command can still reach
+paths outside the root by absolute path.
 """
 
 import subprocess
@@ -95,8 +86,7 @@ class ShellTool(_RootedTool):
     )
     input_schema = ShellInput
     output_schema = ShellResult
-    # Runs an arbitrary command, so it mutates local state: the most restrictive
-    # class. Enforcement of the capability hook arrives with a later task.
+    # Runs an arbitrary command, so it is MUTATING, the most restrictive class.
     side_effect = SideEffect.MUTATING
     required_capability = "shell.exec"
 
@@ -105,8 +95,7 @@ class ShellTool(_RootedTool):
 
         Args:
             root: the directory a command runs in (its working directory).
-            security: the security manager that screens each command before it
-                runs - the seam exec tools route through.
+            security: the security manager that screens each command before it runs.
 
         Raises:
             ConfigurationError: if root is missing or not a directory, or if no

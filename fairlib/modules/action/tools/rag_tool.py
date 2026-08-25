@@ -48,8 +48,8 @@ class RAGQueryTool(AbstractTool):
     )
     input_schema = RAGQueryInput
     output_schema = TextResult
-    # Retrieval reads from the vector store. Session marker state is guarded by
-    # a threading.Lock so parallel READ_ONLY batches cannot assign duplicate [S#].
+    # Retrieval only reads the vector store; the session marker state is lock
+    # guarded so parallel READ_ONLY batches cannot assign duplicate [S#].
     side_effect = SideEffect.READ_ONLY
 
     def __init__(
@@ -61,12 +61,9 @@ class RAGQueryTool(AbstractTool):
         event_bus: AbstractEventBus | None = None,
     ) -> None:
         """
-        Initializes the tool with a retriever instance. The retriever is the
-        component that directly communicates with the vector store.
-
         Args:
-            retriever: Any object implementing the AbstractRetriever interface.
-            top_k: The number of results from the vector store to return.
+            retriever: The retriever that queries the vector store.
+            top_k: The number of results to return.
             grounder: Optional builder that numbers hits and adds a cite-only
                 instruction. Defaults to GroundedContextBuilder.
             event_bus: Optional bus forwarded to the default grounder.
@@ -76,19 +73,16 @@ class RAGQueryTool(AbstractTool):
         self.grounder = grounder or GroundedContextBuilder(event_bus=event_bus)
         self._session_sources: list[GroundedSource] = []
         self._next_index = 1
-        # threading.Lock: marker assignment has no await points, and an
-        # asyncio.Lock would bind to one loop and deadlock if the same
-        # tool instance is used from another event loop.
+        # A threading.Lock rather than asyncio.Lock: marker assignment has no
+        # await points, and an asyncio.Lock would bind to one event loop.
         self._session_lock = threading.Lock()
 
     @property
     def grounded_context(self) -> Optional[GroundedContext]:
         """Accumulated sources for post-generation CitationVerifier checks.
 
-        Verification-only: prompt_block is always empty. Per-retrieval
-        cite-only blocks live in the Observation strings returned by each
-        acall. Callers that need a prompt should use those observations
-        (or rebuild from sources), not this property's prompt_block.
+        prompt_block is always empty here; the per-retrieval cite-only blocks
+        live in the Observation strings each acall returns.
         """
         if not self._session_sources:
             return None
@@ -98,11 +92,10 @@ class RAGQueryTool(AbstractTool):
         )
 
     def reset_grounding(self) -> None:
-        """Clear accumulated sources so the next retrieve starts at [S1].
+        """Clear accumulated sources so the next retrieval starts at [S1].
 
-        Call at the start of each agent run (or task). The tool instance is
-        typically long-lived in a ToolRegistry; without a reset, markers from
-        a previous run remain in grounded_context.
+        Call at the start of each agent run; the instance is long-lived in a
+        ToolRegistry, so markers otherwise carry over between runs.
         """
         self._session_sources.clear()
         self._next_index = 1
@@ -118,7 +111,7 @@ class RAGQueryTool(AbstractTool):
 
     async def acall(self, tool_input: RAGQueryInput) -> ToolOutput:
         """
-        Executes the RAG query against the knowledge base.
+        Run the RAG query against the knowledge base.
 
         Args:
             tool_input: The query carrying the natural language claim to verify.

@@ -3,12 +3,10 @@
 """
 The grep tool: search file contents by regular expression.
 
-The search is pure Python over the file tree - it never shells out, so there is
-no command-injection surface and the result is deterministic and cross
-platform. The output leads with a per-file match-count summary before the
-matching lines themselves, so an agent reads the shape of the result (which
-files, how many hits) before the bodies, and can narrow with the path or glob
-filter on a follow-up call. Binary files are skipped.
+The search is pure Python over the file tree and never shells out, so there is
+no command-injection surface. The output leads with a per-file match-count
+summary before the matching lines, so an agent can narrow with the path or
+glob filter on a follow-up call. Binary files are skipped.
 """
 
 import re

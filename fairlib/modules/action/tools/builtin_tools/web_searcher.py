@@ -27,7 +27,7 @@ logger = get_logger(__name__)
 
 
 class SearchProvider(ABC):
-    """Base class for search providers"""
+    """Interface for a search backend."""
     
     @abstractmethod
     def search(self, query: str, **kwargs) -> List[Dict[str, Any]]:
@@ -40,7 +40,7 @@ class SearchProvider(ABC):
 
 
 class GooglePSEProvider(SearchProvider):
-    """Google Programmable Search Engine provider using sync requests"""
+    """Google Programmable Search Engine backend over synchronous requests."""
     
     def __init__(self, api_key: str, search_engine_id: str):
         self.api_key = api_key
@@ -63,7 +63,6 @@ class GooglePSEProvider(SearchProvider):
             "safe": kwargs.get("safe_search", "active"),
         }
         
-        # Add optional parameters
         if kwargs.get("date_restrict"):
             params["dateRestrict"] = kwargs["date_restrict"]
         if kwargs.get("site"):
@@ -108,7 +107,7 @@ class GooglePSEProvider(SearchProvider):
                 "original_query": query
             }
             
-            # Extract metadata from pagemap if available
+            # Publication metadata lives in the pagemap when the page exposes it.
             if "pagemap" in item:
                 pagemap = item["pagemap"]
                 if "metatags" in pagemap and pagemap["metatags"]:
@@ -126,7 +125,7 @@ class GooglePSEProvider(SearchProvider):
         return results
 
 class SearchCache:
-    """Thread-safe in-memory cache for search results"""
+    """Thread-safe in-memory cache of search results with a TTL."""
     
     def __init__(self, ttl_seconds: int = 3600, max_size: int = 1000):
         self.cache = {}
@@ -151,9 +150,8 @@ class SearchCache:
             key = self._get_cache_key(query)
             self.cache[key] = (results, datetime.now())
             
-            # Implement LRU eviction if cache is too large
+            # Evict the oldest entries once the cache outgrows max_size.
             if len(self.cache) > self.max_size:
-                # Remove oldest entries
                 sorted_items = sorted(self.cache.items(), key=lambda x: x[1][1])
                 for old_key, _ in sorted_items[:100]:
                     del self.cache[old_key]
@@ -172,9 +170,8 @@ class SearchType(Enum):
 
 class WebSearcherTool(AbstractTool):
     """
-    A robust web searching tool that works reliably in any execution context.
-    Uses synchronous HTTP requests to avoid event loop issues while maintaining
-    high performance through connection pooling and caching.
+    Web search over synchronous HTTP, run in a worker thread, with connection
+    pooling and a result cache.
     """
     
     name = "web_searcher"
@@ -200,7 +197,7 @@ class WebSearcherTool(AbstractTool):
         self.date_context_mix = DateContextMixin()
         
     def _initialize_providers(self) -> List[SearchProvider]:
-        """Initialize search providers based on configuration"""
+        """Build the configured providers; at least one is required."""
         providers = []
         
         if "google_api_key" in self.config and "google_search_engine_id" in self.config:
@@ -220,11 +217,7 @@ class WebSearcherTool(AbstractTool):
         return providers
     
     async def acall(self, tool_input: WebSearchInput) -> ToolOutput:
-        """Run a web search over the validated input and wrap the JSON results.
-
-        Returns a TextResult carrying the JSON results string, the same
-        observation the tool produced before the typed contract.
-        """
+        """Run the search in a worker thread and return the JSON results as a TextResult."""
         result = await asyncio.to_thread(
             self._search,
             tool_input.query,
@@ -235,21 +228,19 @@ class WebSearcherTool(AbstractTool):
 
     def _search(self, tool_input: str, search_type: str = "general", extract_content: bool = False) -> str:
         """
-        Performs a web search with the given query.
+        Perform a web search for the query.
 
         Args:
-            tool_input: The search query
-            search_type: Type of search (general, news, academic, etc.)
-            extract_content: Whether to extract full content (not implemented in sync version)
+            tool_input: The search query.
+            search_type: Type of search (general, news, academic, etc.).
+            extract_content: Accepted for the schema; page content is not fetched.
 
         Returns:
-            JSON string with search results
+            JSON string with search results, or with an error.
         """
         try:
-            # First, add context to current date/time
             tool_input = self.date_context_mix.enhance_with_date(tool_input)
 
-            # Check cache first
             cached = self.cache.get(tool_input)
             if cached:
                 return json.dumps({
@@ -258,7 +249,6 @@ class WebSearcherTool(AbstractTool):
                     "timestamp": datetime.now().isoformat()
                 }, indent=2)
             
-            # Enhance query based on type and content
             enhanced_query = self._enhance_query(tool_input, search_type)
             logger.info("Searching for: %s", enhanced_query)
             
@@ -289,10 +279,8 @@ class WebSearcherTool(AbstractTool):
                     "query": tool_input
                 }, indent=2)
             
-            # Rank and process results
             ranked_results = self._rank_results(results, tool_input)
             
-            # Cache successful results
             self.cache.set(tool_input, ranked_results)
             
             # ensure_ascii is load-bearing here, not cosmetic: the results
@@ -317,9 +305,8 @@ class WebSearcherTool(AbstractTool):
             }, indent=2)
     
     def _enhance_query(self, query: str, search_type: str) -> str:
-        """Enhance query based on search type and content analysis"""
+        """Add search-type keywords and, for "past N years" queries, a year range."""
         
-        # Base enhancements by search type
         enhancements = {
             SearchType.NEWS.value: f"{query} news {datetime.now().year}",
             SearchType.ACADEMIC.value: f"{query} research paper scholarly",
@@ -329,10 +316,8 @@ class WebSearcherTool(AbstractTool):
         
         enhanced = enhancements.get(search_type, query)
         
-        # Additional enhancements for specific topics
         query_lower = query.lower()
         
-        # Time-based queries
         if "past" in query_lower or "last" in query_lower:
             import re
             years_match = re.search(r'(\d+)\s*years?', query_lower)
@@ -343,13 +328,12 @@ class WebSearcherTool(AbstractTool):
         return enhanced
     
     def _rank_results(self, results: List[Dict], original_query: str) -> List[Dict]:
-        """Rank results based on relevance, authority, and freshness"""
+        """Score results by term overlap, trusted domain, and data-source hints, then sort."""
         query_terms = set(original_query.lower().split())
         
         for result in results:
             score = 0
 
-            # Text relevance scoring
             text = (result.get("title", "") + " " + result.get("snippet", "")).lower()
             
             # Term frequency
@@ -385,5 +369,4 @@ class WebSearcherTool(AbstractTool):
             
             result["relevance_score"] = score
         
-        # Sort by relevance score
         return sorted(results, key=lambda x: x.get("relevance_score", 0), reverse=True)

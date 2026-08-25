@@ -32,7 +32,7 @@ logger = get_logger(__name__)
 
 
 class ExtractedData(BaseModel):
-    """Standard format for extracted data"""
+    """One extracted dataset and where it came from."""
     source_url: str = Field(..., description="URL where data was extracted from")
     data_type: str = Field(..., description="Type of data (table, time_series, etc.)")
     columns: List[str] = Field(..., description="Column names of the extracted data")
@@ -42,19 +42,17 @@ class ExtractedData(BaseModel):
     confidence_score: float = Field(default=1.0, description="Confidence in extraction quality")
 
 class URLCleaner:
-    """Comprehensive URL cleaning utilities"""
+    """URL cleanup helpers."""
     
     @staticmethod
     def clean_url(url: str) -> str:
-        """Clean URL by removing trailing punctuation and artifacts"""
+        """Strip quotes and trailing punctuation from a URL and ensure it has a scheme."""
         if not url:
             return url
             
-        # Remove surrounding quotes
         url = url.strip('"\'')
         
-        # Remove trailing punctuation that's definitely not part of URL
-        # But preserve query parameters that might end with punctuation
+        # Trailing punctuation is stripped from the base only, so a query string keeps its own.
         if '?' in url:
             base, params = url.split('?', 1)
             base = base.rstrip(';:,.')
@@ -62,26 +60,21 @@ class URLCleaner:
         else:
             url = url.rstrip(';:,.')
         
-        # Fix common artifacts
-        url = re.sub(r'/;$', '/', url)  # Remove /; at end
-        url = re.sub(r';\s*$', '', url)  # Remove trailing semicolon with whitespace
-        url = re.sub(r',\s*$', '', url)  # Remove trailing comma with whitespace
+        url = re.sub(r'/;$', '/', url)
+        url = re.sub(r';\s*$', '', url)
+        url = re.sub(r',\s*$', '', url)
         
-        # URL decode if needed
         try:
             from urllib.parse import unquote
             url = unquote(url)
         except Exception:
             pass
         
-        # Validate and normalize
         try:
             parsed = urlparse(url)
-            # Ensure scheme
             if not parsed.scheme:
                 url = 'https://' + url
                 parsed = urlparse(url)
-            # Reconstruct
             url = urlunparse(parsed)
         except Exception:
             logger.warning(f"Could not parse URL: {url}")
@@ -90,12 +83,11 @@ class URLCleaner:
     
     @staticmethod
     def extract_urls_from_text(text: str) -> List[str]:
-        """Extract and clean URLs from text"""
-        # More precise regex that stops at common delimiters
+        """Find the URLs in free text and return them cleaned and de-duplicated."""
+        # The pattern stops at whitespace and common sentence delimiters.
         url_pattern = r'https?://[^\s<>"{}|\\^`\[\]]+(?=[;\s,.]|$)'
         urls = re.findall(url_pattern, text)
         
-        # Clean each URL
         cleaned_urls = []
         for url in urls:
             cleaned = URLCleaner.clean_url(url)
@@ -106,7 +98,7 @@ class URLCleaner:
 
 
 class ContentFetcher:
-    """Fetches content from URLs with proper error handling"""
+    """Fetches URL content with a size cap and network-egress validation."""
     
     def __init__(
         self,
@@ -115,7 +107,7 @@ class ContentFetcher:
         security_manager: Optional[AbstractSecurityManager] = None,
         *,
         tool_name: str,
-    ) -> None:  # 10MB max
+    ) -> None:
         self.timeout = timeout
         self.max_size = max_size
         self.security_manager = security_manager
@@ -126,9 +118,10 @@ class ContentFetcher:
         })
     
     def fetch(self, url: str) -> Tuple[Optional[bytes], Optional[str], Dict[str, Any]]:
-        """
-        Fetch content from URL
-        Returns: (content_bytes, content_type, metadata)
+        """Fetch a URL.
+
+        Returns (content_bytes, content_type, metadata). On a fetch failure the
+        first two are None and metadata carries the error.
         """
         if self.security_manager is not None:
             parsed = urlparse(url)
@@ -160,7 +153,6 @@ class ContentFetcher:
                 )
             response.raise_for_status()
             
-            # Check content size
             content_length = response.headers.get('Content-Length')
             if content_length and int(content_length) > self.max_size:
                 raise DocumentProcessingError(f"Content too large: {content_length} bytes")
@@ -194,18 +186,14 @@ class ContentFetcher:
 
 
 class GenericAPIConstructor:
-    """Constructs API endpoints from documentation for ANY type of API"""
+    """Uses the LLM to turn API documentation, a data portal, or a form into a data-retrieval request."""
     
     def __init__(self, llm: AbstractChatModel):
         self.llm = llm
     
     def analyze_and_construct_url(self, base_url: str, extracted_content: Dict[str, Any], 
                                  user_context: str) -> Optional[Dict[str, Any]]:
-        """
-        Analyze extracted content and construct appropriate data retrieval strategy
-        """
-        
-        # First, determine what type of content we have
+        """Classify the extracted content and build a retrieval strategy for it, or None."""
         content_type = self._identify_content_type(extracted_content)
         
         if content_type == "api_documentation":
@@ -218,26 +206,20 @@ class GenericAPIConstructor:
             return None
     
     def _identify_content_type(self, content: Dict[str, Any]) -> str:
-        """Identify what type of content we're dealing with"""
-        
-        # Check if it's API documentation
+        """Classify content as API documentation, a data portal, a form interface, or unknown."""
         if self._looks_like_api_docs(content):
             return "api_documentation"
         
-        # Check if it's a data portal with download links
         if self._has_download_indicators(content):
             return "data_portal"
         
-        # Check if it's a form-based interface
         if self._looks_like_form_params(content):
             return "form_interface"
         
         return "unknown"
     
     def _looks_like_api_docs(self, content: Dict[str, Any]) -> bool:
-        """Check if content appears to be API documentation"""
-        
-        # Look for common API documentation patterns
+        """Check if content appears to be API documentation."""
         api_indicators = [
             'parameter', 'endpoint', 'request', 'response', 'format',
             'api', 'method', 'authorization', 'query', 'param'
@@ -255,16 +237,15 @@ class GenericAPIConstructor:
         return False
     
     def _has_download_indicators(self, content: Dict[str, Any]) -> bool:
-        """Check if content has download links or buttons"""
+        """Check if content mentions downloads or exportable files."""
         
         download_indicators = ['download', 'export', 'csv', 'json', 'excel', 'pdf', 'get data']
         
-        # Check in any string content
         content_str = json.dumps(content).lower()
         return any(indicator in content_str for indicator in download_indicators)
     
     def _looks_like_form_params(self, content: Dict[str, Any]) -> bool:
-        """Check if content appears to be form parameters"""
+        """Check if content appears to be form parameters."""
         
         form_indicators = ['select', 'choose', 'option', 'dropdown', 'checkbox', 'input']
         
@@ -273,7 +254,7 @@ class GenericAPIConstructor:
     
     def _handle_api_documentation(self, base_url: str, content: Dict[str, Any], 
                                  user_context: str) -> Optional[Dict[str, Any]]:
-        """Handle API documentation to construct valid API calls"""
+        """Ask the LLM to construct an API URL from documentation."""
         
         prompt = f"""
 Analyze this API documentation and construct a valid API URL to fetch data.
@@ -310,7 +291,7 @@ Output a JSON object with:
             return None
     
     def _handle_data_portal(self, content: Dict[str, Any], user_context: str) -> Optional[Dict[str, Any]]:
-        """Handle data portal pages with multiple download options"""
+        """Ask the LLM to pick the best download links from a data portal page."""
         
         prompt = f"""
 Analyze this data portal content and identify the best data source to download.
@@ -345,7 +326,7 @@ Output a JSON object with:
     
     def _handle_form_interface(self, base_url: str, content: Dict[str, Any], 
                               user_context: str) -> Optional[Dict[str, Any]]:
-        """Handle form-based interfaces"""
+        """Ask the LLM to construct a form submission."""
         
         prompt = f"""
 This appears to be a form-based data interface. Construct the appropriate form submission.
@@ -383,27 +364,23 @@ Output a JSON object with:
         
 
 class HTMLDataParser:
-    """Extracts structured data from HTML pages"""
+    """Extracts tables and definition lists from HTML."""
     
     def extract_tables(self, html: str, url: str) -> List[ExtractedData]:
-        """Extract all tables from HTML"""
+        """Extract every table in the HTML as an ExtractedData."""
         soup = BeautifulSoup(html, 'html.parser')
         extracted_data = []
         
-        # Find all tables
         tables = soup.find_all('table')
         for i, table in enumerate(tables):
             try:
-                # Use pandas to parse HTML table
                 df = pd.read_html(StringIO(str(table)))[0]
                 
-                # Clean column names
                 if df.columns.nlevels > 1:
                     df.columns = [' '.join(col).strip() for col in df.columns.values]
                 else:
                     df.columns = [str(col).strip() for col in df.columns]
                 
-                # Convert to our format
                 extracted = ExtractedData(
                     source_url=url,
                     data_type="table",
@@ -425,11 +402,11 @@ class HTMLDataParser:
         return extracted_data
     
     def extract_structured_lists(self, html: str, url: str) -> List[ExtractedData]:
-        """Extract structured data from lists and definition lists"""
+        """Extract definition lists as term and definition pairs."""
         soup = BeautifulSoup(html, 'html.parser')
         extracted_data = []
         
-        # Look for definition lists (often used for key-value data)
+        # Definition lists are commonly used for key-value data.
         for dl in soup.find_all('dl'):
             terms = [dt.get_text(strip=True) for dt in dl.find_all('dt')]
             definitions = [dd.get_text(strip=True) for dd in dl.find_all('dd')]
@@ -450,20 +427,17 @@ class HTMLDataParser:
 
 
 class CSVDataParser:
-    """Handles CSV data from URLs or embedded in pages"""
+    """Parses CSV content."""
     
     def parse_csv_url(self, content: bytes, url: str, encoding: str = 'utf-8') -> Optional[ExtractedData]:
-        """Parse CSV content"""
+        """Parse CSV bytes into an ExtractedData, or None on failure."""
         try:
-            # Try to decode content
             text = content.decode(encoding)
             
-            # Use pandas to parse CSV
             df = pd.read_csv(StringIO(text))
             
-            # Handle common CSV issues
-            df = df.dropna(how='all')  # Remove empty rows
-            df.columns = [str(col).strip() for col in df.columns]  # Clean column names
+            df = df.dropna(how='all')
+            df.columns = [str(col).strip() for col in df.columns]
             
             return ExtractedData(
                 source_url=url,
@@ -485,16 +459,15 @@ class CSVDataParser:
 
 
 class JSONDataParser:
-    """Handles JSON and API responses"""
+    """Parses JSON content into tabular form."""
     
     def parse_json(self, content: bytes, url: str) -> Optional[ExtractedData]:
-        """Parse JSON content into tabular format"""
+        """Parse JSON bytes into an ExtractedData, or None on failure."""
         try:
             data = json.loads(content.decode('utf-8'))
             
-            # Handle different JSON structures
             if isinstance(data, list) and data and isinstance(data[0], dict):
-                # Array of objects - common API response
+                # An array of objects, the common API response shape.
                 df = pd.DataFrame(data)
                 return ExtractedData(
                     source_url=url,
@@ -507,9 +480,8 @@ class JSONDataParser:
                 )
             
             elif isinstance(data, dict):
-                # Check for specific data structures
                 
-                # Handle nested data arrays
+                # The first list-of-records value under any key.
                 for key, value in data.items():
                     if isinstance(value, list) and value:
                         if isinstance(value[0], (dict, list)):
@@ -524,12 +496,11 @@ class JSONDataParser:
                                 confidence_score=0.9
                             )
                 
-                # Handle time series data (e.g., {"dates": [...], "values": [...]})
+                # Parallel arrays of equal length, such as {"dates": [...], "values": [...]}.
                 keys = list(data.keys())
                 if len(keys) >= 2 and all(isinstance(data[k], list) for k in keys):
-                    # Try to create a table from parallel arrays
                     first_key = keys[0]
-                    if len(set(len(data[k]) for k in keys)) == 1:  # All arrays same length
+                    if len(set(len(data[k]) for k in keys)) == 1:
                         rows = []
                         for i in range(len(data[first_key])):
                             row = [data[k][i] for k in keys]
@@ -545,7 +516,7 @@ class JSONDataParser:
                             confidence_score=0.85
                         )
             
-            # Fallback: flatten the JSON
+            # Fallback: flatten whatever shape remains.
             flattened = pd.json_normalize(data)
             return ExtractedData(
                 source_url=url,
@@ -563,15 +534,13 @@ class JSONDataParser:
 
 
 class LLMDataExtractor:
-    """Uses LLM to extract structured data from unstructured text"""
+    """Uses the LLM to extract structured data from unstructured text."""
     
     def __init__(self, llm: AbstractChatModel):
         self.llm = llm
     
     def extract_from_text(self, text: str, context: str, url: str) -> Optional[ExtractedData]:
-        """Use LLM to extract ANY type of structured data from text"""
-        
-        # Dynamically create extraction instructions based on context
+        """Ask the LLM for columns and rows found in the text, or None on failure."""
         prompt = f"""
 You are a data extraction expert. Analyze the following text and extract structured data.
 
@@ -600,12 +569,10 @@ Output JSON:
             response = _strip_code_fences(response)
             data = json.loads(response)
             
-            # Validate the response has required fields
             if 'columns' not in data or 'rows' not in data:
                 logger.error("LLM response missing required fields")
                 return None
             
-            # Auto-detect data type based on columns
             data_type = self._infer_data_type(data['columns'])
             
             return ExtractedData(
@@ -627,10 +594,9 @@ Output JSON:
             return None
     
     def _infer_data_type(self, columns: List[str]) -> str:
-        """Infer the type of data based on column names"""
+        """Infer the type of data from the column names."""
         columns_lower = [col.lower() for col in columns]
-        
-        # Check for common patterns
+
         if any(term in ' '.join(columns_lower) for term in ['date', 'time', 'year', 'month']):
             return "time_series"
         elif any(term in ' '.join(columns_lower) for term in ['category', 'type', 'class']):
@@ -645,8 +611,9 @@ Output JSON:
 
 class WebDataExtractor(AbstractTool):
     """
-    A generic data extractor that works with any type of web data source.
-    Uses intelligent multi-strategy approach to extract actual data values.
+    Extracts structured data from a web source, trying a chain of strategies
+    (direct parse, LLM-constructed URL, linked files, LLM extraction) until
+    one yields data.
     """
     
     name = "web_data_extractor"
@@ -688,19 +655,12 @@ class WebDataExtractor(AbstractTool):
         self.date_context = DateContextMixin()
     
     async def acall(self, tool_input: StringInput) -> ToolOutput:
-        """Extract data over the validated input and wrap the JSON result.
-
-        Returns a TextResult carrying the JSON results string, the same
-        observation the tool produced before the typed contract.
-        """
+        """Extract data for the input and return the JSON results as a TextResult."""
         return TextResult(result=self._extract(tool_input.input))
 
     def _extract(self, tool_input: str) -> str:
-        """
-        Extract data using intelligent strategy selection
-        """
+        """Run the extraction for every URL in the input and format the results as JSON."""
         try:
-            # Parse input to get URLs and context
             input_data = self._parse_input(tool_input)
             
             all_extracted_data = []
@@ -712,7 +672,6 @@ class WebDataExtractor(AbstractTool):
                 
                 logger.info(f"Processing URL: {url}")
                 
-                # Try intelligent extraction
                 extracted, strategies = self._intelligent_extract(url, context, tool_input)
                 
                 strategies_tried.extend(strategies)
@@ -720,7 +679,6 @@ class WebDataExtractor(AbstractTool):
                 if extracted:
                     all_extracted_data.extend(extracted)
                 else:
-                    # If all strategies failed, add to errors
                     strategies_tried.append(f"Failed to extract from {url}")
             
             return self._format_results(all_extracted_data, strategies_tried)
@@ -732,7 +690,7 @@ class WebDataExtractor(AbstractTool):
             return json.dumps({"error": f"Data extraction failed: {str(e)}"})
     
     def _parse_input(self, tool_input: str) -> Dict[str, Any]:
-        """Parse input and preserve full context"""
+        """Parse the tool input, JSON or plain text, into URLs, context, and date context."""
         result = {
             'urls': [],
             'context': '',
@@ -740,11 +698,10 @@ class WebDataExtractor(AbstractTool):
             'task_description': ''
         }
         
-        # Try JSON parsing first
         try:
             data = json.loads(tool_input)
             
-            # From Researcher results
+            # Search results handed on from a researcher agent.
             if 'results' in data:
                 result['original_query'] = data.get('query', '')
                 
@@ -766,14 +723,13 @@ class WebDataExtractor(AbstractTool):
                 result['context'] = data.get('context', '')
             
             else:
-                # Plain text input - extract URLs and preserve context
+                # JSON of another shape is treated as plain text below.
                 raise json.JSONDecodeError("Not JSON", "", 0)
-                
+
         except json.JSONDecodeError:
-            # Parse as text
             urls = URLCleaner.extract_urls_from_text(tool_input)
             
-            # Extract task description (everything that's not a URL)
+            # The task description is everything that is not a URL.
             task_text = tool_input
             for url in urls:
                 task_text = task_text.replace(url, '')
@@ -784,42 +740,37 @@ class WebDataExtractor(AbstractTool):
             result['context'] = task_text
             result['original_query'] = tool_input
         
-        # Add date context
         date_info = self.date_context.get_current_date_context()
         result['date_context'] = date_info
         
         return result
     
     def _intelligent_extract(self, url: str, context: str, original_input: str) -> Tuple[List[ExtractedData], List[str]]:
-        """
-        Use intelligent strategy selection based on content analysis
-        """
+        """Try each extraction strategy in turn; return the data and the strategies tried."""
         strategies_tried = []
         
-        # Strategy 1: Direct fetch and analyze
+        # Strategy 1: fetch the URL and parse it directly.
         strategies_tried.append("Direct content fetch")
         content, content_type, metadata = self.content_fetcher.fetch(url)
         
         if not content:
             return [], strategies_tried
         
-        # Try direct parsing first
         initial_extract = self._extract_data(url, content, content_type, context)
         
-        # Check if we got actual data or just documentation/interface
+        # Documentation or an interface page is not data; keep going.
         if initial_extract and self._contains_actual_data(initial_extract[0]):
             strategies_tried.append("SUCCESS: Found data in initial fetch")
             return initial_extract, strategies_tried
         
-        # Strategy 2: Analyze content for next steps
+        # Strategy 2: let the LLM construct an API URL, download list, or form submission.
         strategies_tried.append("Analyzing content type")
         
-        # Convert first extraction to dict for analysis
         extracted_dict = {}
         if initial_extract:
             extracted_dict = {
                 'columns': initial_extract[0].columns,
-                'rows': initial_extract[0].rows[:10],  # First 10 rows for analysis
+                'rows': initial_extract[0].rows[:10],
                 'metadata': initial_extract[0].metadata
             }
         
@@ -832,11 +783,9 @@ class WebDataExtractor(AbstractTool):
         logger.debug(f"Got constructed URL from LLM: {content_analysis}")
 
         if content_analysis:
-            # Try the suggested approach
             if 'url' in content_analysis:
                 strategies_tried.append(f"Trying constructed URL: {content_analysis.get('explanation', '')}")
                 
-                # Fetch from constructed URL
                 new_content, new_type, _ = self.content_fetcher.fetch(content_analysis['url'])
                 if new_content:
                     new_extract = self._extract_data(
@@ -850,7 +799,6 @@ class WebDataExtractor(AbstractTool):
                         return new_extract, strategies_tried
             
             elif 'download_urls' in content_analysis:
-                # Try download URLs
                 for dl_url in content_analysis['download_urls'][:3]:
                     strategies_tried.append(f"Trying download: {dl_url}")
                     dl_content, dl_type, _ = self.content_fetcher.fetch(dl_url)
@@ -860,13 +808,13 @@ class WebDataExtractor(AbstractTool):
                             strategies_tried.append("SUCCESS: Got data from download")
                             return dl_extract, strategies_tried
         
-        # Strategy 3: Look for any links in the page that might be data
+        # Strategy 3: follow links in the page that look like data files.
         if content:
             strategies_tried.append("Searching for data links in page")
             html_content = content.decode('utf-8', errors='ignore')
             data_links = self._find_potential_data_links(html_content, url)
             
-            for link_info in data_links[:5]:  # Try up to 5 links
+            for link_info in data_links[:5]:
                 strategies_tried.append(f"Trying potential data link: {link_info['text']}")
                 link_content, link_type, _ = self.content_fetcher.fetch(link_info['url'])
                 if link_content:
@@ -880,7 +828,7 @@ class WebDataExtractor(AbstractTool):
                         strategies_tried.append("SUCCESS: Found data in linked file")
                         return link_extract, strategies_tried
         
-        # Strategy 4: Use LLM to extract any data from the page
+        # Strategy 4: ask the LLM to extract whatever data the page holds.
         if content and (not initial_extract or not self._contains_actual_data(initial_extract[0])):
             strategies_tried.append("Using LLM to extract any available data")
             html_content = content.decode('utf-8', errors='ignore')
@@ -889,15 +837,14 @@ class WebDataExtractor(AbstractTool):
                 strategies_tried.append("SUCCESS: LLM extracted data from page")
                 return [llm_extract], strategies_tried
         
-        # Return whatever we got, even if it's just documentation
+        # Return whatever was found, even if it is only documentation.
         strategies_tried.append("Returning best available content")
         return initial_extract or [], strategies_tried
     
     def _extract_data(self, url: str, content: bytes, content_type: str, context: str) -> List[ExtractedData]:
-        """Extract data based on content type - GENERAL PURPOSE"""
+        """Route content to the parser for its content type."""
         extracted_data = []
         
-        # Route based on content type
         if 'csv' in content_type or url.endswith('.csv'):
             data = self.csv_parser.parse_csv_url(content, url)
             if data:
@@ -911,60 +858,53 @@ class WebDataExtractor(AbstractTool):
         elif 'html' in content_type or url.endswith('.html') or 'text/html' in content_type:
             html = content.decode('utf-8', errors='ignore')
             
-            # Try to extract tables first (most structured)
+            # Tables first, as the most structured source.
             tables = self.html_parser.extract_tables(html, url)
             extracted_data.extend(tables)
             
-            # Also try structured lists
             lists = self.html_parser.extract_structured_lists(html, url)
             extracted_data.extend(lists)
             
-            # If no structured data found, use LLM to intelligently extract
+            # With no structured data, fall back to the LLM over the page text.
             if not extracted_data:
                 soup = BeautifulSoup(html, 'html.parser')
-                
-                # Remove script and style elements
+
                 for script in soup(["script", "style"]):
                     script.decompose()
-                
+
                 text = soup.get_text(separator=' ', strip=True)
 
-                # Let LLM figure out what data to extract based on context
                 llm_data = self.llm_extractor.extract_from_text(
-                    text[:5000],  # Increased limit for better context
+                    text[:5000],
                     context,
                     url
                 )
                 if llm_data:
                     extracted_data.append(llm_data)
         
-        # Handle PDF files
         elif 'pdf' in content_type or url.endswith('.pdf'):
             extracted_data.extend(self._extract_from_pdf(content, url, context))
         
-        # Handle Excel files
         elif any(url.endswith(ext) for ext in ['.xlsx', '.xls']) or 'spreadsheet' in content_type:
             extracted_data.extend(self._extract_from_excel(content, url))
         
         return extracted_data
     
     def _extract_from_pdf(self, content: bytes, url: str, context: str) -> List[ExtractedData]:
-        """Extract data from PDF files"""
+        """Extract the PDF text and hand it to the LLM extractor."""
         extracted_data = []
         
         try:
             pdf_file = BytesIO(content)
             pdf_reader = PyPDF2.PdfReader(pdf_file)
             
-            # Extract text from all pages
             text = ""
             for page in pdf_reader.pages:
                 text += page.extract_text() + "\n"
             
-            # Use LLM to extract structured data
             if text.strip():
                 llm_data = self.llm_extractor.extract_from_text(
-                    text[:5000],  # Limit for LLM context
+                    text[:5000],
                     context,
                     url
                 )
@@ -979,15 +919,13 @@ class WebDataExtractor(AbstractTool):
         return extracted_data
     
     def _extract_from_excel(self, content: bytes, url: str) -> List[ExtractedData]:
-        """Extract data from Excel files"""
+        """Extract every non-empty sheet of an Excel workbook."""
         extracted_data = []
         
         try:
-            # Read Excel file
             excel_file = BytesIO(content)
             excel_data = pd.read_excel(excel_file, sheet_name=None)
             
-            # Process each sheet
             for sheet_name, df in excel_data.items():
                 if not df.empty:
                     data = ExtractedData(
@@ -1011,12 +949,11 @@ class WebDataExtractor(AbstractTool):
         return extracted_data
     
     def _contains_actual_data(self, extracted: ExtractedData) -> bool:
-        """Check if extracted content contains actual data vs just documentation"""
+        """Heuristic: does this look like data values rather than parameter documentation?"""
         
         if not extracted.rows:
             return False
         
-        # Check for documentation indicators
         doc_indicators = [
             'parameter', 'description', 'type', 'format', 'example',
             'required', 'optional', 'accepted', 'values', 'api'
@@ -1025,7 +962,7 @@ class WebDataExtractor(AbstractTool):
         if extracted.columns:
             columns_lower = [str(col).lower() for col in extracted.columns]
             
-            # If more than half the columns are documentation-related, it's probably docs
+            # Mostly documentation-flavored column names means a parameter table.
             doc_column_count = sum(1 for col in columns_lower 
                                  for indicator in doc_indicators 
                                  if indicator in col)
@@ -1033,10 +970,10 @@ class WebDataExtractor(AbstractTool):
             if doc_column_count >= len(columns_lower) / 2:
                 return False
         
-        # Check if the data has numeric values (usually indicates real data)
+        # A good share of numeric values indicates real data.
         numeric_values = 0
         total_values = 0
-        for row in extracted.rows[:10]:  # Check first 10 rows
+        for row in extracted.rows[:10]:
             for value in row:
                 total_values += 1
                 try:
@@ -1045,22 +982,18 @@ class WebDataExtractor(AbstractTool):
                 except Exception:
                     pass
         
-        # If we have a good proportion of numeric values, it's likely data
         if total_values > 0 and numeric_values > total_values * 0.3:
             return True
         
-        # Check data patterns
         if extracted.data_type in ['time_series', 'financial', 'statistical', 'csv', 'excel_sheet']:
             return True
         
-        # Check if rows contain actual data values (not just descriptions)
         if extracted.rows:
-            # Look for patterns that indicate real data
             first_row = extracted.rows[0]
             if any(isinstance(val, (int, float)) for val in first_row):
                 return True
             
-            # Check for date-like values
+            # Date-like values also indicate data.
             for val in first_row:
                 try:
                     pd.to_datetime(str(val))
@@ -1071,26 +1004,23 @@ class WebDataExtractor(AbstractTool):
         return False
     
     def _find_potential_data_links(self, html: str, base_url: str) -> List[Dict[str, str]]:
-        """Find links that might lead to actual data"""
+        """Find links, forms, and iframes on the page that might lead to data."""
         
         soup = BeautifulSoup(html, 'html.parser')
         potential_links = []
         
-        # Data-related keywords
         data_keywords = [
             'download', 'export', 'csv', 'json', 'excel', 'data', 'dataset',
             'file', 'raw', 'bulk', 'api', 'feed', 'stream', 'report', 'xlsx',
             'get', 'fetch', 'retrieve', 'access'
         ]
         
-        # Check all links
         for element in soup.find_all(['a', 'button']):
             href = element.get('href', '')
             text = element.get_text().strip().lower()
             onclick = element.get('onclick', '').lower()
             title = element.get('title', '').lower()
             
-            # Check if link text, href, or attributes contain data keywords
             combined_text = f"{text} {href.lower()} {onclick} {title}"
             if any(keyword in combined_text for keyword in data_keywords):
                 
@@ -1101,7 +1031,6 @@ class WebDataExtractor(AbstractTool):
                         'text': element.get_text().strip()
                     })
         
-        # Look for data-url attributes
         for element in soup.find_all(attrs={'data-url': True}):
             data_url = element.get('data-url')
             if data_url:
@@ -1110,7 +1039,7 @@ class WebDataExtractor(AbstractTool):
                     'text': element.get_text().strip() or 'Data Link'
                 })
         
-        # Look for forms that might submit to data endpoints
+        # Forms whose action looks like a data endpoint.
         for form in soup.find_all('form'):
             action = form.get('action', '')
             if action and any(keyword in action.lower() for keyword in ['data', 'download', 'export']):
@@ -1119,7 +1048,7 @@ class WebDataExtractor(AbstractTool):
                     'text': 'Form submission endpoint'
                 })
         
-        # Look for iframe sources that might be data
+        # Iframes that embed a chart, table, or dashboard.
         for iframe in soup.find_all('iframe'):
             src = iframe.get('src')
             if src and any(keyword in src.lower() for keyword in ['data', 'chart', 'table', 'dashboard']):
@@ -1128,7 +1057,6 @@ class WebDataExtractor(AbstractTool):
                     'text': 'Embedded Data Frame'
                 })
         
-        # Remove duplicates and return
         seen = set()
         unique_links = []
         for link in potential_links:
@@ -1136,15 +1064,13 @@ class WebDataExtractor(AbstractTool):
                 seen.add(link['url'])
                 unique_links.append(link)
         
-        return unique_links[:10]  # Limit to 10 links
+        return unique_links[:10]
     
     def _llm_extract_any_data(self, html: str, url: str, context: str) -> Optional[ExtractedData]:
-        """Use LLM to extract any data present in the HTML"""
-        
-        # Clean HTML
+        """Ask the LLM to extract any data present in the page text, or None."""
+
         soup = BeautifulSoup(html, 'html.parser')
-        
-        # Remove script and style elements
+
         for script in soup(["script", "style"]):
             script.decompose()
         
@@ -1182,7 +1108,6 @@ If no actual data is found, return:
         try:
             response = self.llm.chat([Message(role="system", content=prompt)])
             
-            # Clean response
             if response.strip().startswith("```json"):
                 response = response.strip()[7:-3]
             elif response.strip().startswith("```"):
@@ -1207,9 +1132,8 @@ If no actual data is found, return:
     
     def _format_results(self, extracted_data: List[ExtractedData], 
                        strategies: List[str]) -> str:
-        """Format results with strategy information"""
+        """Build the JSON result: data, documentation, strategies tried, summary, and suggestions."""
         
-        # Separate actual data from documentation
         actual_data = [d for d in extracted_data if self._contains_actual_data(d)]
         documentation = [d for d in extracted_data if not self._contains_actual_data(d)]
         
@@ -1222,22 +1146,19 @@ If no actual data is found, return:
             "summary": ""
         }
         
-        # Format actual data
         for data in actual_data:
             data_dict = data.model_dump()
             
-            # Add data quality indicators
             if data.rows:
                 data_dict['row_count'] = len(data.rows)
                 data_dict['column_count'] = len(data.columns)
                 
-                # For time series data, add range info
+                # Time series data also reports its date range.
                 if any('year' in col.lower() or 'date' in col.lower() for col in data.columns):
                     data_dict['metadata']['data_range'] = self._get_date_range(data)
             
             result['extracted_data'].append(data_dict)
         
-        # Format documentation (if no actual data found)
         if not actual_data and documentation:
             for doc in documentation:
                 doc_dict = doc.model_dump()
@@ -1245,10 +1166,8 @@ If no actual data is found, return:
                 doc_dict['column_count'] = len(doc.columns)
                 result['documentation_found'].append(doc_dict)
         
-        # Generate summary
         result['summary'] = self._generate_summary(actual_data, documentation, strategies)
         
-        # Add suggestions if only documentation was found
         if not actual_data and documentation:
             result['suggestions'] = [
                 "Try searching for direct download links (CSV, JSON, Excel)",
@@ -1267,7 +1186,7 @@ If no actual data is found, return:
     def _generate_summary(self, data: List[ExtractedData], 
                          docs: List[ExtractedData], 
                          strategies: List[str]) -> str:
-        """Generate a helpful summary of what was found"""
+        """Summarize what was found in one sentence."""
         
         successful_strategies = [s for s in strategies if 'SUCCESS' in s]
         
@@ -1285,8 +1204,7 @@ If no actual data is found, return:
             return f"No data or documentation found at the provided URL. Strategies attempted: {len(strategies)}"
     
     def _get_date_range(self, data: ExtractedData) -> Dict[str, Any]:
-        """Extract date range from data"""
-        # Find date/year column
+        """The start, end, and count of the first date or year column."""
         date_col_idx = None
         for i, col in enumerate(data.columns):
             if 'year' in col.lower() or 'date' in col.lower():
@@ -1307,7 +1225,7 @@ If no actual data is found, return:
 def _strip_code_fences(text: str) -> str:
     s = text.strip()
     if s.startswith("```"):
-        # drop the first line (the opening code fence, optionally json-tagged)
+        # Drop the opening fence line, which may carry a language tag.
         parts = s.split("\n", 1)
         s = parts[1] if len(parts) > 1 else ""
         if s.endswith("```"):
