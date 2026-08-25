@@ -10,7 +10,6 @@ tool behaves identically whether an agent calls it in process or an external
 client calls it over MCP.
 """
 import asyncio
-import logging
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -43,8 +42,9 @@ except ImportError:
 from fairlib.core.errors import ToolInvocationError
 from fairlib.core.interfaces.tools import AbstractToolRegistry
 from fairlib.modules.action.executor import ToolExecutor
+from fairlib.core.log import get_logger
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 
 @dataclass(frozen=True)

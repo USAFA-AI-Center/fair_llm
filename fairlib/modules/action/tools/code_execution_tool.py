@@ -23,7 +23,6 @@ robust sandboxing technology. Options include:
 
 Do not use this tool in a production environment as-is.
 """
-import logging
 import subprocess
 import sys
 from pathlib import Path
@@ -32,8 +31,9 @@ from pydantic import BaseModel, Field
 
 from fairlib import AbstractTool
 from fairlib.core.interfaces.tools import SideEffect, TextResult, ToolOutput
+from fairlib.core.log import get_logger
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 
 class CodeExecutionInput(BaseModel):

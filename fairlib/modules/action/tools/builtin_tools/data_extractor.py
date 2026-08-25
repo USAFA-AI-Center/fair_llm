@@ -1,5 +1,4 @@
 import json
-import logging
 import re
 import requests
 from typing import List, Dict, Any, Optional, Tuple, Sequence
@@ -25,10 +24,10 @@ from fairlib.core.errors import (
     NetworkEgressDeniedError,
     ToolInvocationError,
 )
-from fairlib.core.text_hygiene import log_safe
 from fairlib import Message
+from fairlib.core.log import get_logger
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 # Default ceiling on the result string this tool returns as the agent's next
 # observation. The body is scraped third-party content (HTML tables, JSON
@@ -101,7 +100,7 @@ class URLCleaner:
             # Reconstruct
             url = urlunparse(parsed)
         except Exception:
-            logger.warning(f"Could not parse URL: {log_safe(url)}")
+            logger.warning(f"Could not parse URL: {url}")
         
         return url
     
@@ -206,7 +205,7 @@ class ContentFetcher:
         except ToolInvocationError:
             raise
         except Exception as e:
-            logger.error(f"Failed to fetch {log_safe(url)}: {log_safe(str(e))}")
+            logger.error(f"Failed to fetch {url}: {str(e)}")
             return None, None, {'error': str(e)}
 
 
@@ -323,7 +322,7 @@ Output a JSON object with:
             result = json.loads(response)
             return result
         except Exception as e:
-            logger.error(f"Failed to construct API URL: {log_safe(str(e))}")
+            logger.error(f"Failed to construct API URL: {str(e)}")
             return None
     
     def _handle_data_portal(self, content: Dict[str, Any], user_context: str) -> Optional[Dict[str, Any]]:
@@ -357,7 +356,7 @@ Output a JSON object with:
             result = json.loads(response)
             return result
         except Exception as e:
-            logger.error(f"Failed to identify download links: {log_safe(str(e))}")
+            logger.error(f"Failed to identify download links: {str(e)}")
             return None
     
     def _handle_form_interface(self, base_url: str, content: Dict[str, Any], 
@@ -395,7 +394,7 @@ Output a JSON object with:
             result = json.loads(response)
             return result
         except Exception as e:
-            logger.error(f"Failed to construct form submission: {log_safe(str(e))}")
+            logger.error(f"Failed to construct form submission: {str(e)}")
             return None
         
 
@@ -437,7 +436,7 @@ class HTMLDataParser:
                 extracted_data.append(extracted)
                 
             except Exception as e:
-                logger.warning(f"Failed to parse table {i} from {log_safe(url)}: {log_safe(str(e))}")
+                logger.warning(f"Failed to parse table {i} from {url}: {str(e)}")
         
         return extracted_data
     
@@ -497,7 +496,7 @@ class CSVDataParser:
             )
             
         except Exception as e:
-            logger.error(f"Failed to parse CSV from {log_safe(url)}: {log_safe(str(e))}")
+            logger.error(f"Failed to parse CSV from {url}: {str(e)}")
             return None
 
 
@@ -575,7 +574,7 @@ class JSONDataParser:
             )
             
         except Exception as e:
-            logger.error(f"Failed to parse JSON from {log_safe(url)}: {log_safe(str(e))}")
+            logger.error(f"Failed to parse JSON from {url}: {str(e)}")
             return None
 
 
@@ -640,7 +639,7 @@ Output JSON:
             )
             
         except Exception as e:
-            logger.error(f"LLM extraction failed: {log_safe(str(e))}")
+            logger.error(f"LLM extraction failed: {str(e)}")
             return None
     
     def _infer_data_type(self, columns: List[str]) -> str:
@@ -734,7 +733,7 @@ class WebDataExtractor(AbstractTool):
                 url = url_info['url']
                 context = url_info.get('context', input_data.get('context', ''))
                 
-                logger.info(f"Processing URL: {log_safe(url)}")
+                logger.info(f"Processing URL: {url}")
                 
                 # Try intelligent extraction
                 extracted, strategies = self._intelligent_extract(url, context, tool_input)
@@ -752,7 +751,7 @@ class WebDataExtractor(AbstractTool):
         except ToolInvocationError:
             raise
         except Exception as e:
-            logger.error(f"WebDataExtractor error: {log_safe(str(e))}", exc_info=True)
+            logger.error(f"WebDataExtractor error: {str(e)}", exc_info=True)
             return json.dumps({"error": f"Data extraction failed: {str(e)}"})
     
     def _parse_input(self, tool_input: str) -> Dict[str, Any]:
@@ -853,7 +852,7 @@ class WebDataExtractor(AbstractTool):
             context
         )
         
-        logger.debug(f"Got constructed URL from LLM: {log_safe(content_analysis)}")
+        logger.debug(f"Got constructed URL from LLM: {content_analysis}")
 
         if content_analysis:
             # Try the suggested approach
@@ -998,7 +997,7 @@ class WebDataExtractor(AbstractTool):
                     extracted_data.append(llm_data)
                     
         except Exception as e:
-            logger.error(f"PDF extraction failed for {log_safe(url)}: {log_safe(str(e))}")
+            logger.error(f"PDF extraction failed for {url}: {str(e)}")
         
         return extracted_data
     
@@ -1030,7 +1029,7 @@ class WebDataExtractor(AbstractTool):
                     extracted_data.append(data)
                     
         except Exception as e:
-            logger.error(f"Excel extraction failed for {log_safe(url)}: {log_safe(str(e))}")
+            logger.error(f"Excel extraction failed for {url}: {str(e)}")
         
         return extracted_data
     
@@ -1225,7 +1224,7 @@ If no actual data is found, return:
                     confidence_score=0.7
                 )
         except Exception as e:
-            logger.error(f"LLM extraction failed: {log_safe(str(e))}")
+            logger.error(f"LLM extraction failed: {str(e)}")
         
         return None
     

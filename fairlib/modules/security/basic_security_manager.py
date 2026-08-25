@@ -2,14 +2,14 @@
 """
 This module provides a basic implementation of the AbstractSecurityManager.
 """
-import logging
 import re
 from typing import Any, List, Optional, Pattern, Sequence, Tuple
 
 from fairlib.core.errors import ConfigurationError, EgressPolicyDeniedError
 from fairlib.core.interfaces.security import AbstractSecurityManager
+from fairlib.core.log import get_logger
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 
 def _normalize_allowed_egress(

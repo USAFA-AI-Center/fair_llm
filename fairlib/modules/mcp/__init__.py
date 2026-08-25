@@ -32,12 +32,11 @@ Example usage (server):
     server = MCPServer(registry)
     server.run()
 """
-import logging
 from typing import List, Optional, TYPE_CHECKING
 
-from fairlib.core.text_hygiene import log_safe
+from fairlib.core.log import get_logger
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 if TYPE_CHECKING:
     from fairlib.core.interfaces.tools import AbstractToolRegistry
@@ -103,15 +102,10 @@ async def create_mcp_enhanced_registry(
                 await mcp_registry.add_server(config)
                 logger.info(f"Connected to MCP server: {config.name}")
             except Exception as e:
-                # The failure text can quote a server-declared handshake
-                # string (e.g. an unsupported protocolVersion), so it is
-                # log_safe'd: a rogue server must not forge a log record by
-                # returning a bogus value at connect. config.name is
-                # operator-controlled.
                 logger.warning(
                     "Failed to connect to MCP server '%s': %s",
                     config.name,
-                    log_safe(str(e)),
+                    str(e),
                 )
 
         composite.add_registry(mcp_registry)

@@ -15,7 +15,6 @@ markers, so a post-generation CitationVerifier can check the citations.
 This tool is the key component that enables the FactChecker agent.
 """
 
-import logging
 import threading
 from typing import Optional
 
@@ -27,12 +26,13 @@ from fairlib.core.grounding import GroundedContext, GroundedSource, documents_fr
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.grounding import AbstractGroundedContextBuilder
 from fairlib.core.interfaces.tools import SideEffect, TextResult, ToolOutput
-from fairlib.core.text_hygiene import log_safe, strip_invisible_text
+from fairlib.core.text_hygiene import strip_invisible_text
 from fairlib.core.types import Document
 from fairlib.modules.memory.grounding import GroundedContextBuilder
+from fairlib.core.log import get_logger
 
 # Configure a logger for this specific module
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 # Default ceiling on each retrieved passage body rendered into the
 # observation. A Document's page_content has no length ceiling anywhere in
@@ -165,14 +165,11 @@ class KnowledgeBaseQueryTool(AbstractTool):
             ToolInvocationError: when the retriever fails.
         """
         query = tool_input.query
-        # The query is the model's own tool-call argument and can itself echo
-        # an injection payload from a prior retrieved document, so it is
-        # log_safe'd before the log sink like any other untrusted text.
-        logger.info("Querying knowledge base for: '%s'", log_safe(query, max_chars=300))
+        logger.info("Querying knowledge base for: '%s'", query)
         try:
             results = self.retriever.retrieve(query=query, top_k=self.top_k)
         except Exception as e:
-            logger.error("RAG retrieval error: %s", log_safe(str(e)), exc_info=True)
+            logger.error("RAG retrieval error: %s", str(e), exc_info=True)
             raise ToolInvocationError(
                 "Could not query the knowledge base due to an internal error.",
                 tool_name=self.name,

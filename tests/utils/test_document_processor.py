@@ -495,11 +495,9 @@ def test_base_install_default_config_constructs_without_ocr_libs(monkeypatch):
     assert tool.enable_ocr is False
 
 
-def test_folder_loader_log_lines_are_newline_safe(tmp_path, caplog):
-    # Filenames come off a directory walk over ingested content, so a hostile
-    # name with an embedded newline is untrusted text on the log channel; a
-    # raw log line would let it forge a spoofed second record. Every log line
-    # the folder loader emits must stay on one physical line.
+def test_folder_loader_log_lines_are_newline_safe(tmp_path, caplog, safe_logs_on):
+    # With logging.safe_logs on, a hostile filename from a directory walk
+    # cannot put a newline into any folder-loader log line.
     import logging
 
     tool = _mk_proc(tmp_path, exts=[".txt"])

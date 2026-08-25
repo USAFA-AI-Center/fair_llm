@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import logging
 from typing import Optional, Sequence
 
 from fairlib.core.errors import ConfigurationError
@@ -20,8 +19,9 @@ from fairlib.core.grounding import (
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.grounding import AbstractGroundedContextBuilder
 from fairlib.core.types import Document
+from fairlib.core.log import get_logger
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 _CITE_ONLY_INSTRUCTION = (
     "Cite only the sources listed below, using their markers (for example "

@@ -45,3 +45,12 @@ def restore_settings_singleton():
     yield
     for field_name in type(original).model_fields:
         setattr(config_mod.settings, field_name, getattr(original, field_name))
+
+
+@pytest.fixture
+def safe_logs_on(restore_settings_singleton):
+    """Turn logging.safe_logs on for one test."""
+    import fairlib.core.config as config_mod
+
+    config_mod.settings.logging.safe_logs = True
+    yield

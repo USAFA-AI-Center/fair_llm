@@ -11,7 +11,6 @@ You can install it with: pip install httpx
 """
 import asyncio
 import json
-import logging
 from typing import Any, AsyncIterator, Dict, Iterator, List, Optional
 
 from fairlib.core.errors import DegradedResponse
@@ -19,8 +18,9 @@ from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import Message
 from fairlib.modules.mal.resilience import Resilience
+from fairlib.core.log import get_logger
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 # Guard for optional dependency
 try:

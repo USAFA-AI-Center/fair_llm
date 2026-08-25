@@ -7,17 +7,17 @@ contaminate each other's subscriptions.
 """
 
 import itertools
-import logging
 from collections import defaultdict
 from typing import Callable, Dict, List, Tuple, TypeVar
 
 from fairlib.core.errors import EventBusError
 from fairlib.core.events import FairlibEvent
 from fairlib.core.interfaces.event_bus import AbstractEventBus, SubscriptionHandle
+from fairlib.core.log import get_logger
 
 E = TypeVar("E", bound=FairlibEvent)
 
-_logger = logging.getLogger(__name__)
+_logger = get_logger(__name__)
 
 # Per-event-type subscriber count at which the bus logs a one-time
 # warning. A subscriber count this high in a single bus almost always

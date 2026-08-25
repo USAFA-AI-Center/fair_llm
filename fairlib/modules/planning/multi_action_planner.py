@@ -27,7 +27,6 @@ next to the parser that depends on them.
 """
 
 import json
-import logging
 from typing import List, Optional, Union
 
 from fairlib.core.errors import PlannerParseError
@@ -51,8 +50,9 @@ from fairlib.modules.planning.json_recovery import (
     emit_leading_json_recovered,
     load_json_with_degenerate_fallback,
 )
+from fairlib.core.log import get_logger
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 
 class MultiActionReActPlanner(BaseTextPlanner):

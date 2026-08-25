@@ -5,17 +5,17 @@ Tool registry that discovers and manages tools from MCP servers.
 Implements AbstractToolRegistry to integrate with existing code.
 """
 import asyncio
-import logging
 from typing import Dict, List, Set
 
 from fairlib.core.config_schemas import MCPServerConfig
 from fairlib.core.errors import ConfigurationError, MCPError
 from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry
+from fairlib.core.log import get_logger
 from ._caps import resolve_cap
 from .mcp_client import MCPClient
 from .mcp_tool_adapter import MCPToolAdapter
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 
 # Default cap on tools registered from one server lives in MCPServerConfig so

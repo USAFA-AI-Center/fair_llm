@@ -8,11 +8,11 @@ This file includes a DummyEmbedder for testing and a functional
 SentenceTransformerEmbedder for production use.
 """
 
-import logging
 from typing import List
 from fairlib.core.interfaces.embedder import AbstractEmbedder
+from fairlib.core.log import get_logger
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 # Handle Optional Dependency
 # This block safely imports the 'sentence_transformers' library. If the library

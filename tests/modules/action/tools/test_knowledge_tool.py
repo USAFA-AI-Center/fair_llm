@@ -175,10 +175,9 @@ class TestKnowledgeBaseQueryToolHardening:
     log line is newline-safe, and each retrieved body is invisible-stripped
     and length-bounded before it is numbered and framed by the grounder."""
 
-    def test_query_log_line_is_newline_safe(self, caplog):
-        # The query is the model's own tool-call argument and can echo an
-        # injection payload; logging it raw would let a newline forge a
-        # spoofed log record. The query log line must stay on one line.
+    def test_query_log_line_is_newline_safe(self, caplog, safe_logs_on):
+        # With logging.safe_logs on, the model-authored query cannot put a
+        # newline into the query log line.
         import logging
 
         retriever = _FakeRetriever()

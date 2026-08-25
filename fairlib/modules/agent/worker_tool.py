@@ -27,7 +27,6 @@ scheduling, events, and error handling apply to delegations unchanged.
 """
 
 import asyncio
-import logging
 from contextvars import ContextVar
 from typing import FrozenSet, Optional, Sequence, Tuple, Type
 from weakref import WeakKeyDictionary
@@ -42,9 +41,9 @@ from fairlib.core.interfaces.tools import (
     TextResult,
     ToolOutput,
 )
-from fairlib.core.text_hygiene import log_safe
+from fairlib.core.log import get_logger
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 # The set of WorkerAgentTool instances (by id) currently on the delegation
 # chain of the running task. A context variable rather than an instance
@@ -292,16 +291,12 @@ class WorkerAgentTool(AbstractTool):
         try:
             async with self._delegation_lock:
                 subtask = self._compose_task(tool_input)
-                # The subtask can carry arbitrary user or retrieved content,
-                # which belongs on the audited event channel (ToolCallPreEvent
-                # carries the full input), not unbounded in application logs.
-                # log_safe both bounds the length and strips the newlines a
-                # bare %.200s truncation would leave in, so the subtask cannot
-                # forge a spoofed log record.
+                # The full subtask travels on the audited event channel
+                # (ToolCallPreEvent); the log line is a trace.
                 logger.info(
                     "Delegating to worker tool '%s': %s",
                     self.name,
-                    log_safe(subtask, max_chars=200),
+                    subtask,
                 )
                 answer = await self.worker.arun(subtask)
                 if not isinstance(answer, str):

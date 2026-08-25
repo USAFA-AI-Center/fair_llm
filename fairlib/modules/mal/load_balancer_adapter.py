@@ -15,7 +15,6 @@ Features:
 """
 
 import asyncio
-import logging
 import time
 
 import requests
@@ -25,8 +24,9 @@ from fairlib.core.errors import AdapterError, DegradedResponse
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import Message
 from fairlib.modules.mal.resilience import Resilience
+from fairlib.core.log import get_logger
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 
 class LoadBalancerAdapter(AbstractChatModel):

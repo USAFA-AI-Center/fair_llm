@@ -7,13 +7,12 @@ from abc import ABC, abstractmethod
 from datetime import datetime, timedelta
 from typing import List, Dict, Optional, Any
 from enum import Enum
-import logging
 from fairlib.core.prompts import DateContextMixin
 
 from pydantic import BaseModel, Field
 from fairlib.core.interfaces.tools import AbstractTool, SideEffect, TextResult, ToolOutput
 from fairlib.core.errors import ConfigurationError, ToolInvocationError
-from fairlib.core.text_hygiene import log_safe
+from fairlib.core.log import get_logger
 
 
 class WebSearchInput(BaseModel):
@@ -23,7 +22,7 @@ class WebSearchInput(BaseModel):
     extract_content: bool = Field(default=False, description="Whether to extract full page content.")
 
 # Configure logging
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 # Default ceiling on the result string this tool returns as the agent's next
 # observation. The body is third-party search content (titles, snippets,
@@ -157,7 +156,7 @@ class SearchCache:
             if key in self.cache:
                 entry, timestamp = self.cache[key]
                 if datetime.now() - timestamp < self.ttl:
-                    logger.debug("Cache hit for query: %s", log_safe(query, max_chars=50))
+                    logger.debug("Cache hit for query: %s", query)
                     return entry
                 else:
                     del self.cache[key]
@@ -283,11 +282,7 @@ class WebSearcherTool(AbstractTool):
             
             # Enhance query based on type and content
             enhanced_query = self._enhance_query(tool_input, search_type)
-            # The query is the model's own tool-call argument (an injection
-            # payload from a retrieved document can steer it), so it is
-            # log_safe'd before the log sink: a bare slice bounds length but
-            # leaves an embedded newline that would forge a spoofed record.
-            logger.info("Searching for: %s", log_safe(enhanced_query, max_chars=100))
+            logger.info("Searching for: %s", enhanced_query)
             
             # Try each provider until one succeeds
             results = None
@@ -303,19 +298,13 @@ class WebSearcherTool(AbstractTool):
                         break
                         
                 except Exception as e:
-                    # str(e) can quote the provider's remote error body,
-                    # which reflects the model-supplied query, so the log
-                    # copy is log_safe'd to keep an embedded newline from
-                    # forging a spoofed record. The unsanitized error_msg
-                    # still goes into the errors list, which is returned as
-                    # JSON (json.dumps escapes newlines) and stays faithful.
                     error_msg = f"{provider.name}: {str(e)}"
-                    logger.warning("%s", log_safe(error_msg))
+                    logger.warning("%s", error_msg)
                     errors.append(error_msg)
                     continue
 
             if not results:
-                logger.error("All providers failed. Errors: %s", log_safe(str(errors)))
+                logger.error("All providers failed. Errors: %s", str(errors))
                 return json.dumps({
                     "error": "All search providers failed",
                     "details": errors,
@@ -342,7 +331,7 @@ class WebSearcherTool(AbstractTool):
             }, indent=2, ensure_ascii=True)
             
         except Exception as e:
-            logger.error("Unexpected error in search: %s", log_safe(str(e)), exc_info=True)
+            logger.error("Unexpected error in search: %s", str(e), exc_info=True)
             return json.dumps({
                 "error": "Search failed",
                 "details": str(e),

@@ -286,10 +286,9 @@ def test_use_all_providers_fail_and_error_shape(monkeypatch):
     assert payload["query"].startswith("query that fails")
 
 
-def test_query_log_line_is_newline_safe(monkeypatch, caplog):
-    # The query is the model's own tool-call argument; a bare length slice
-    # left an embedded newline that could forge a spoofed log record. The
-    # search log line must stay on one physical line.
+def test_query_log_line_is_newline_safe(monkeypatch, caplog, safe_logs_on):
+    # With logging.safe_logs on, the model-authored query cannot put a
+    # newline into the search log line.
     import logging
 
     tool = ws.WebSearcherTool(

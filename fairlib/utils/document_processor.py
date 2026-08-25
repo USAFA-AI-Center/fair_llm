@@ -9,7 +9,6 @@ import zipfile
 from typing import List, Dict, Any, Optional, Callable, Iterator, TypeVar
 from PIL import Image
 import traceback
-import logging
 import base64
 
 try:
@@ -29,9 +28,10 @@ import pandas as pd
 from fairlib.core.config_schemas import DocumentProcessingSettings
 from fairlib.core.errors import DocumentProcessingError
 from fairlib.core.optional_deps import MissingExtraError, missing_extra_error
-from fairlib.core.text_hygiene import collapse_untrusted_text, log_safe
+from fairlib.core.text_hygiene import collapse_untrusted_text
 from fairlib.core.types import Document
 from fairlib.utils.chunking import ChunkingStrategy, resolve_chunking_strategy
+from fairlib.core.log import get_logger
 
 _T = TypeVar("_T")
 
@@ -47,7 +47,7 @@ _DEFAULT_MAX_UPLOAD_BYTES = DocumentProcessingSettings.model_fields[
     "max_upload_bytes"
 ].default
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 try:
     from fairlib import settings
@@ -282,17 +282,13 @@ class DocumentProcessor:
         Returns:
             List of segments with text and metadata
         """
-        # Paths reaching these log lines come from a directory walk over
-        # ingested content, so a hostile filename is untrusted text on the
-        # log channel; log_safe'd so a newline in a name cannot forge a
-        # spoofed log record. The real path is still used unchanged for I/O.
-        logger.info(f"Extracting text from: {log_safe(file_path)}")
+        logger.info(f"Extracting text from: {file_path}")
         
         filename = os.path.basename(file_path)
         ext = os.path.splitext(file_path)[1].lower()
         
         if ext not in self.supported_extensions:
-            logger.warning(f"Unsupported file extension: {log_safe(ext)}")
+            logger.warning(f"Unsupported file extension: {ext}")
             return []
         
         # Route to appropriate extraction method
@@ -321,7 +317,7 @@ class DocumentProcessor:
             # below and is counted as an extraction error with its traceback.
             raise
         except Exception:
-            logger.error(f"Error extracting text from {log_safe(filename)}: {traceback.format_exc()}")
+            logger.error(f"Error extracting text from {filename}: {traceback.format_exc()}")
             self.stats["extraction_errors"] += 1
             return []
     
@@ -355,7 +351,7 @@ class DocumentProcessor:
                             }
                         })
         except Exception as e:
-            logger.error(f"PDF processing error for {log_safe(filename)}: {e}")
+            logger.error(f"PDF processing error for {filename}: {e}")
             raise
         
         return segments
@@ -402,7 +398,7 @@ class DocumentProcessor:
                     }
                 })
         except Exception as e:
-            logger.error(f"DOCX processing error for {log_safe(filename)}: {e}")
+            logger.error(f"DOCX processing error for {filename}: {e}")
             raise
         
         return segments
@@ -424,7 +420,7 @@ class DocumentProcessor:
                                 ocr_texts.append(text)
                                 self.stats["ocr_successes"] += 1
                         except Exception as img_e:
-                            logger.warning(f"Could not OCR image {log_safe(name)}: {img_e}")
+                            logger.warning(f"Could not OCR image {name}: {img_e}")
         except Exception as zip_e:
             logger.warning(f"Could not process zip for docx images: {zip_e}")
         
@@ -460,7 +456,7 @@ class DocumentProcessor:
                         }
                     })
         except Exception as e:
-            logger.error(f"PPTX processing error for {log_safe(filename)}: {e}")
+            logger.error(f"PPTX processing error for {filename}: {e}")
             raise
         
         return segments
@@ -507,9 +503,9 @@ class DocumentProcessor:
                         }
                     })
                 except Exception as sheet_e:
-                    logger.warning(f"Error reading sheet '{log_safe(sheet_name)}' from {log_safe(filename)}: {sheet_e}")
+                    logger.warning(f"Error reading sheet '{sheet_name}' from {filename}: {sheet_e}")
         except Exception as e:
-            logger.error(f"XLSX processing error for {log_safe(filename)}: {e}")
+            logger.error(f"XLSX processing error for {filename}: {e}")
             raise
         
         return segments
@@ -528,7 +524,7 @@ class DocumentProcessor:
                 with open(file_path, "rb") as f_bin:
                     text = f_bin.read().decode('latin-1', errors='replace')
             except Exception as e:
-                logger.error(f"Text file processing error for {log_safe(filename)}: {e}")
+                logger.error(f"Text file processing error for {filename}: {e}")
                 raise
         
         if text.strip():
@@ -579,7 +575,7 @@ class DocumentProcessor:
         """
 
         folder_path = folder_path or self.files_directory
-        logger.info(f"Loading documents from folder: {log_safe(folder_path)}")
+        logger.info(f"Loading documents from folder: {folder_path}")
 
         all_docs: List[Document] = []
         total_size_bytes = 0
@@ -589,7 +585,7 @@ class DocumentProcessor:
             try:
                 total_size_bytes += os.path.getsize(p)
             except OSError as e:
-                logger.warning(f"Could not get size of {log_safe(p)}: {e}")
+                logger.warning(f"Could not get size of {p}: {e}")
 
         if not paths:
             logger.warning("No supported files found in the document directory.")
@@ -605,7 +601,7 @@ class DocumentProcessor:
             nonlocal progressed
             progressed += 1
             i = progressed
-            logger.info(f"Processing file {i}/{len(paths)}: {log_safe(p)}")
+            logger.info(f"Processing file {i}/{len(paths)}: {p}")
             if progress_callback:
                 progress_callback(
                     i / len(paths), f"Processing {os.path.basename(p)}..."
@@ -723,7 +719,7 @@ class DocumentProcessor:
                 skipped += 1
                 guidance.add(str(e))
                 self.stats["files_skipped_missing_deps"] += 1
-                logger.warning(f"Skipping {log_safe(path)}: {e}")
+                logger.warning(f"Skipping {path}: {e}")
                 continue
             yield result
         if skipped:

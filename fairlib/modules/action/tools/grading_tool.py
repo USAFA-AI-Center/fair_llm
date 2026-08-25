@@ -18,7 +18,6 @@ This module contains two distinct tools:
 - GradeCodeFromRubricTool  — tailored for grading programming assignments.
 """
 import json
-import logging
 from typing import Optional, Sequence, Tuple
 
 from pydantic import BaseModel, Field, ValidationError
@@ -28,8 +27,9 @@ from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.tools import SideEffect, ToolOutput
 from fairlib.core.message import Message
 from fairlib.modules.mal.egress_targets import declared_egress_for_llm, is_local_llm_adapter
+from fairlib.core.log import get_logger
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 
 class GradeResult(ToolOutput):

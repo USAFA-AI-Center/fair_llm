@@ -3,7 +3,6 @@
 This module provides a concrete implementation of the AbstractToolRegistry.
 """
 
-import logging
 from typing import Dict, Iterable, Tuple
 
 from fairlib.core.errors import ConfigurationError, ToolGroupNotFoundError
@@ -13,8 +12,9 @@ from fairlib.core.interfaces.tools import (
     SideEffect,
     validate_network_egress_declaration,
 )
+from fairlib.core.log import get_logger
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 
 class ToolRegistry(AbstractToolRegistry):

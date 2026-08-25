@@ -3,13 +3,13 @@
 This module provides a concrete implementation of the AbstractRetriever interface.
 Retrievers are responsible for fetching relevant information from a vector store.
 """
-import logging
 from dataclasses import dataclass
 from typing import List, Any, Mapping, Optional
 from fairlib.core.interfaces.memory import AbstractRetriever, AbstractVectorStore
 from fairlib.core.types import Document
+from fairlib.core.log import get_logger
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 
 @dataclass(frozen=True)

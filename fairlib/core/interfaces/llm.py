@@ -13,7 +13,7 @@ framework's Model Abstraction Layer (MAL).
 """
 
 import abc
-import logging
+from fairlib.core.log import get_logger
 from typing import TYPE_CHECKING, Any, AsyncGenerator, AsyncIterator, Dict, Generator, Iterator, List
 
 if TYPE_CHECKING:
@@ -21,7 +21,7 @@ if TYPE_CHECKING:
 
 from ..message import Message
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 class AbstractLanguageModel(abc.ABC):
     """

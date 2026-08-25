@@ -744,7 +744,7 @@ class TestFormatReportTextHygiene:
         for record in caplog.records:
             assert "\n" not in record.getMessage()
 
-    def test_forged_raw_output_is_stripped_and_bounded(self, caplog):
+    def test_forged_raw_output_is_stripped_and_bounded(self, caplog, safe_logs_on):
         import logging
 
         hostile = (

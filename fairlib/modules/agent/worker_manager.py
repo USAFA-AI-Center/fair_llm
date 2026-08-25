@@ -16,7 +16,6 @@ stateless construction transform with no state or polymorphism to earn a
 class.
 """
 
-import logging
 from typing import Any, Optional, Sequence
 
 from fairlib.core.errors import ConfigurationError
@@ -33,12 +32,13 @@ from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.agent.worker_tool import WorkerAgentTool
 from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.planning.multi_action_planner import MultiActionReActPlanner
+from fairlib.core.log import get_logger
 
 # Components the helper constructs itself; forwarding one via agent_kwargs
 # would otherwise surface as a raw TypeError from an internal frame.
 _HELPER_OWNED_KWARGS = ("llm", "planner", "tool_executor", "memory")
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 
 def _propagate_security_manager(

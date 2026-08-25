@@ -1,12 +1,12 @@
 # fairlib.modules.communication/in_memory_communicator.py
 
-import logging
 from typing import Optional, List, Dict
 from collections import defaultdict
 from fairlib.core.interfaces.communicator import AbstractCommunicator
 from fairlib.core.message import Message
+from fairlib.core.log import get_logger
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 class InMemoryCommunicator(AbstractCommunicator):
     """

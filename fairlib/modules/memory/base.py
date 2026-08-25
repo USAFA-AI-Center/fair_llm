@@ -1,12 +1,12 @@
 # memory/base.py
 
-import logging
 from typing import List, Union, Optional, Dict, Any
 from fairlib.core.message import Message
 from fairlib.core.types import Document
 from fairlib.core.interfaces.memory import AbstractMemory, AbstractVectorStore
+from fairlib.core.log import get_logger
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 
 class WorkingMemory(AbstractMemory):

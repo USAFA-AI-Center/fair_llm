@@ -3,7 +3,6 @@
 This module provides a robust, asynchronous-first adapter for interacting with
 OpenAI's chat completion models, conforming to the AbstractChatModel interface.
 """
-import logging
 import os
 from typing import List, Dict, Any, AsyncIterator, Iterator, Optional
 
@@ -23,8 +22,9 @@ from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import Message
 from fairlib.modules.mal.resilience import Resilience
+from fairlib.core.log import get_logger
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 class OpenAIAdapter(AbstractChatModel):
     """

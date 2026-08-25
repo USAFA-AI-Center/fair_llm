@@ -13,7 +13,6 @@ next to the parser that depends on them.
 """
 
 import json
-import logging
 from typing import List, Optional, Tuple, Union
 
 from fairlib.core.errors import PlannerParseError
@@ -43,8 +42,9 @@ from fairlib.modules.planning.kv_repair import (
     should_repair_kv_tool_input,
 )
 from fairlib.modules.planning.simple_react_kv import match_simple_react_kv
+from fairlib.core.log import get_logger
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 
 class SimpleReActPlanner(BaseTextPlanner):

@@ -702,12 +702,12 @@ def test_single_action_call_id_reaches_the_observation_formatter(mock_components
     assert solo and solo[0].kwargs.get("call_id") == "call_solo"
 
 
-def test_success_observation_log_line_is_sanitized(mock_components, build_agent, caplog):
-    """A successful tool observation carries the tool result verbatim, with
-    newlines preserved for the model. Logging it must not let a hostile
-    result forge a log record: the observation log line is log_safe'd, so no
-    newline survives into the log sink and a scanner sees one record, not a
-    spoofed second one."""
+def test_success_observation_log_line_is_sanitized(
+    mock_components, build_agent, caplog, safe_logs_on
+):
+    """With logging.safe_logs on, the observation log line keeps no newline
+    from the tool result, so a hostile result cannot forge a second log
+    record. The observation itself reaches the model verbatim."""
     import logging
 
     agent = build_agent(mock_components)

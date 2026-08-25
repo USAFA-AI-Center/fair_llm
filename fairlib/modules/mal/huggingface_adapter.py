@@ -16,7 +16,6 @@ This module also includes:
 """
 
 import asyncio
-import logging
 import argparse
 import os
 import queue
@@ -54,6 +53,7 @@ from fairlib.core.errors import DegradedResponse
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import Message
 from fairlib.modules.mal.resilience import Resilience
+from fairlib.core.log import get_logger
 
 # [v5 CHANGE] Version detection - gates all v5-specific behavior in this module.
 # Transformers v5 introduced several breaking changes:
@@ -71,7 +71,7 @@ if TRANSFORMERS_INSTALLED:
     except Exception:
         pass
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 # Optional aliases for popular models
 MODEL_REGISTRY = {
@@ -729,7 +729,7 @@ def run_cli():
     """
     Simple command-line interface to interact with a local LLM using the adapter.
     """
-    cli_logger = logging.getLogger(__name__ + ".cli")
+    cli_logger = get_logger(__name__ + ".cli")
     parser = argparse.ArgumentParser(description="Run HuggingFace LLM in CLI")
     parser.add_argument("--model", type=str, default="mistral-7b", help="Model name or alias")
     parser.add_argument("--quant", action="store_true", help="Use quantized (4-bit) model")

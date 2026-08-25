@@ -8,14 +8,14 @@ no real vector math - it just keeps the Documents it is given and returns the fi
 search - but it honours the AbstractVectorStore contract (Documents in, Documents out).
 """
 
-import logging
 from typing import Any, Dict, List, Mapping, Optional
 
 from fairlib.core.interfaces.memory import AbstractVectorStore
 from fairlib.core.types import Document
 from fairlib.modules.memory.filters import metadata_matches
+from fairlib.core.log import get_logger
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 
 class InMemoryVectorStore(AbstractVectorStore):

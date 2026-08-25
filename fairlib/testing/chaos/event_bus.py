@@ -2,17 +2,17 @@
 
 from __future__ import annotations
 
-import logging
 from typing import Callable, TypeVar
 
 from fairlib.core.errors import EventBusError
 from fairlib.core.event_bus import AgentEventBus, SubscriptionHandle
 from fairlib.core.events import FairlibEvent
 from fairlib.core.interfaces.event_bus import AbstractEventBus
+from fairlib.core.log import get_logger
 
 E = TypeVar("E", bound=FairlibEvent)
 
-_logger = logging.getLogger(__name__)
+_logger = get_logger(__name__)
 
 
 class ChaosEventBus(AbstractEventBus):

@@ -14,12 +14,12 @@ core; JSON recovery is part of the PlannerParseError contract.
 
 import json
 import re
-import logging
 from typing import Any
 
 from fairlib.core.errors import PlannerParseError
+from fairlib.core.log import get_logger
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 # Valid JSON escape sequences after the backslash character:
 # " \ / b f n r t uXXXX

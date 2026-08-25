@@ -1392,11 +1392,10 @@ class TestMCPIntegrationScenarios:
 
 
 @pytest.mark.asyncio
-async def test_connect_failure_log_line_is_newline_safe(caplog):
-    """A server-declared handshake string (e.g. an unsupported protocol
-    version) reaches the connect-failure log via the exception message. It
-    must be log_safe'd so a rogue server cannot forge a spoofed log record
-    by returning a bogus value at connect."""
+async def test_connect_failure_log_line_is_newline_safe(caplog, safe_logs_on):
+    """With logging.safe_logs on, a server-declared handshake string that
+    reaches the connect-failure log through the exception message keeps no
+    newline, so a rogue server cannot forge a second log record."""
     import logging
     from unittest.mock import AsyncMock
     from fairlib.modules.mcp import create_mcp_enhanced_registry

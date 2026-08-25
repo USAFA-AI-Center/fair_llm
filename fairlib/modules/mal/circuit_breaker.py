@@ -8,7 +8,6 @@ breaker state unless they share a Resilience instance.
 
 from __future__ import annotations
 
-import logging
 import threading
 import time
 import weakref
@@ -17,8 +16,9 @@ from enum import Enum
 from typing import Awaitable, Callable, Dict, List, Optional, Set, TypeVar
 
 from fairlib.core.errors import DegradedResponse
+from fairlib.core.log import get_logger
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 T = TypeVar("T")
 

@@ -76,7 +76,6 @@ The whitespace token cost is the accepted price.
 import abc
 import asyncio
 import json
-import logging
 from typing import List, Optional, Tuple, Union
 
 from fairlib.core.errors import ConfigurationError, PlannerParseError
@@ -97,8 +96,9 @@ from fairlib.modules.planning.parse_helpers import (
     provider_from_llm,
     sanitizer_enabled_from_settings,
 )
+from fairlib.core.log import get_logger
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 PlanStep = Union[FinalAnswer, ToolCallBatch]
 

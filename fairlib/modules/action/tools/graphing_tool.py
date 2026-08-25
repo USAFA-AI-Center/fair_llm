@@ -1,5 +1,4 @@
 import json
-import logging
 import base64
 from typing import Dict, Any, List, Optional, Tuple
 from datetime import datetime
@@ -14,8 +13,9 @@ from fairlib.core.interfaces.tools import AbstractTool, SideEffect, StringInput,
 from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.errors import ToolInvocationError
+from fairlib.core.log import get_logger
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 
 class GraphingTool(AbstractTool):

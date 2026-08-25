@@ -22,7 +22,6 @@ Components:
 from __future__ import annotations
 
 import json
-import logging
 from typing import List, Optional, Dict
 
 from pydantic import ValidationError
@@ -31,7 +30,6 @@ from pydantic import ValidationError
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.text_hygiene import (
     collapse_untrusted_text,
-    log_safe,
     strip_invisible_text,
 )
 from fairlib.core.types import Document, FinalGrade, GradingCriterion
@@ -48,6 +46,7 @@ from fairlib import (
     LongTermMemory,
     WorkingMemory,
 )
+from fairlib.core.log import get_logger
 
 # Chroma is optional; setup_knowledge_base will error if missing.
 
@@ -58,7 +57,7 @@ except Exception:
     chromadb = None
     _CHROMA_AVAILABLE = False
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 # Bounds for untrusted text rendered into a grade report or its log line: the
 # graded file name and the grading model's output (the raw string and, on the
@@ -253,8 +252,8 @@ def format_report(grade_json_str: str, filename: str) -> str:
             "Could not validate the final JSON evaluation against schema for "
             "%s. Error: %s. Raw output: %s",
             safe_name,
-            log_safe(str(e), max_chars=500),
-            log_safe(grade_json_str, max_chars=500),
+            str(e),
+            grade_json_str,
         )
         return (
             f"GRADE REPORT FOR: {safe_name}\n\n[ERROR]\n"
@@ -273,8 +272,8 @@ def format_report(grade_json_str: str, filename: str) -> str:
             "Could not parse the final JSON evaluation for %s. Error: %s. "
             "Raw output: %s",
             safe_name,
-            log_safe(str(e), max_chars=500),
-            log_safe(grade_json_str, max_chars=500),
+            str(e),
+            grade_json_str,
         )
         return (
             f"GRADE REPORT FOR: {safe_name}\n\n[ERROR]\n"
@@ -297,13 +296,13 @@ def format_report(grade_json_str: str, filename: str) -> str:
         # fairlib boundary. The branches above name the failure shapes the
         # model has produced; this net catches any other one it invents so a
         # new shape degrades to a marked error report instead of crashing a
-        # caller. The unexpected type is logged (log_safe) so a genuine code
-        # defect stays visible rather than being silently swallowed.
+        # caller. The unexpected type is logged so a genuine code defect
+        # stays visible rather than being silently swallowed.
         logger.error(
             "Unexpected error rendering the grade report for %s: %s: %s",
             safe_name,
             type(e).__name__,
-            log_safe(str(e), max_chars=500),
+            str(e),
         )
         return (
             f"GRADE REPORT FOR: {safe_name}\n\n[ERROR]\n"
@@ -583,7 +582,7 @@ def aggregate_and_format_report(json_list: List[str], filename: str, method: str
         logger.error(
             "Failed to aggregate grades for %s: %s",
             safe_name,
-            log_safe(str(e), max_chars=500),
+            str(e),
         )
         return f"GRADE REPORT FOR: {safe_name}\n\n[ERROR]\nFailed to aggregate grades: {e}"
 

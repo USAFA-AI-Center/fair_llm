@@ -4,7 +4,6 @@ This module provides a robust, asynchronous-first adapter for interacting with
 Anthropic's Claude models, conforming to the AbstractChatModel interface.
 """
 import asyncio
-import logging
 import os
 from typing import List, Dict, Any, Iterator, AsyncIterator, Tuple, Optional
 
@@ -21,8 +20,9 @@ from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import Message
 from fairlib.modules.mal.resilience import Resilience
+from fairlib.core.log import get_logger
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 class AnthropicAdapter(AbstractChatModel):
     """

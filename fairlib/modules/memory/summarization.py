@@ -25,7 +25,6 @@ context-budget responsibility; the framework does not silently drop pinned
 messages even when over-pinning would defeat compression.
 """
 
-import logging
 from dataclasses import replace
 from typing import List, Optional, Sequence, Tuple
 
@@ -47,8 +46,9 @@ from fairlib.modules.memory._compaction_text import (
     SUMMARY_BANNER_OPEN,
     clean_untrusted_body,
 )
+from fairlib.core.log import get_logger
 
-_logger = logging.getLogger(__name__)
+_logger = get_logger(__name__)
 
 _PINNING_WARNING_FRACTION = 0.8
 

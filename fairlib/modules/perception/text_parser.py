@@ -3,11 +3,11 @@
 This module provides a foundational perception component for cleaning and
 normalizing raw text input.
 """
-import logging
 from typing import Any
 from fairlib.core.interfaces.perception import AbstractPerception
+from fairlib.core.log import get_logger
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 class TextParser(AbstractPerception):
     """

@@ -2,7 +2,6 @@
 
 import asyncio
 import json
-import logging
 from typing import List, Optional, Sequence, Tuple
 
 from pydantic import BaseModel, ValidationError
@@ -37,8 +36,9 @@ from fairlib.core.interfaces.tools import (
 from fairlib.core.message import Action
 from fairlib.core.prompts.schema_render import render_schema_hint
 from fairlib.core.tool_observations import synthetic_tool_observation
+from fairlib.core.log import get_logger
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 
 class ToolExecutor(AbstractToolExecutor):

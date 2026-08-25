@@ -18,7 +18,6 @@ a zero-width payload into a pinned message nor forge a framework boundary.
 
 from __future__ import annotations
 
-import logging
 from pathlib import Path
 from typing import Iterable, List, Optional, Sequence, Union
 
@@ -30,8 +29,9 @@ from fairlib.modules.memory._compaction_text import (
     RE_GROUND_BANNER_OPEN_PREFIX,
     scrub_untrusted_body,
 )
+from fairlib.core.log import get_logger
 
-_logger = logging.getLogger(__name__)
+_logger = get_logger(__name__)
 
 # Default per-file character budget for the re-injected message body.
 _DEFAULT_MAX_CHARS = 8000

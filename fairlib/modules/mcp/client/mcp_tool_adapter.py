@@ -13,7 +13,6 @@ back into the MCP arguments dict, and calls the server.
 
 from typing import Any, Dict, Optional, Type, TYPE_CHECKING
 from urllib.parse import urlparse
-import logging
 
 from pydantic import BaseModel, ConfigDict, Field, create_model
 
@@ -28,13 +27,14 @@ from fairlib.core.interfaces.tools import (
     is_verified_no_agent_side_egress,
 )
 from fairlib.core.text_hygiene import collapse_untrusted_text, strip_invisible_text
+from fairlib.core.log import get_logger
 
 from ._caps import resolve_cap
 
 if TYPE_CHECKING:
     from .mcp_client import MCPClient
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 
 # JSON-schema primitive types mapped to Python types for model synthesis.

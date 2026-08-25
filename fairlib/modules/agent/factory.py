@@ -19,7 +19,6 @@ runtime.
 """
 
 import json
-import logging
 from pathlib import Path
 from datetime import datetime
 from typing import Dict, Any
@@ -45,8 +44,9 @@ from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.planning.react_planner import ReActPlanner
 from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
 from fairlib.modules.planning.parse_helpers import provider_from_llm
+from fairlib.core.log import get_logger
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 def _get_tool_registry() -> Dict[str, type]:
     """
