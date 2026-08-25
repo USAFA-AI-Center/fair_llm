@@ -1,8 +1,7 @@
 # fairlib/modules/mcp/client/mcp_client.py
 """
-MCP Client for connecting to Model Context Protocol servers.
-
-Handles connection lifecycle, tool discovery, and tool invocation.
+Client for one Model Context Protocol server: connection lifecycle, tool
+discovery, and tool invocation.
 """
 from typing import Any, Dict, List, Optional, TYPE_CHECKING
 import asyncio
@@ -12,7 +11,7 @@ from fairlib.core.errors import ConfigurationError, MCPError
 if TYPE_CHECKING:
     from fairlib.core.config_schemas import MCPServerConfig
 
-# Guard for optional dependency
+# The mcp package is an optional dependency.
 try:
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
@@ -23,7 +22,7 @@ except ImportError:
     StdioServerParameters = None
     stdio_client = None
 
-# Try to import SSE client (may not be available in all mcp versions)
+# The SSE client is missing from older mcp releases.
 try:
     from mcp.client.sse import sse_client
     SSE_AVAILABLE = True
@@ -34,19 +33,10 @@ except ImportError:
 
 class MCPClient:
     """
-    A client for connecting to and interacting with MCP servers.
-
-    This class manages the connection lifecycle, tool discovery, and
-    tool invocation for a single MCP server.
+    A client for a single MCP server. The connection lives in a background
+    task so the transport's async context managers stay open between calls.
 
     Usage:
-        client = MCPClient(config)
-        await client.connect()
-        tools = await client.list_tools()
-        result = await client.call_tool("tool_name", {"arg": "value"})
-        await client.disconnect()
-
-    Or as async context manager:
         async with MCPClient(config) as client:
             tools = await client.list_tools()
             result = await client.call_tool("tool_name", {"arg": "value"})
@@ -54,13 +44,11 @@ class MCPClient:
 
     def __init__(self, config: 'MCPServerConfig'):
         """
-        Initialize the MCP client with server configuration.
-
         Args:
             config: MCPServerConfig with connection details.
 
         Raises:
-            ImportError: If the 'mcp' library is not installed.
+            ImportError: If the mcp library is not installed.
         """
         if not MCP_INSTALLED:
             raise ImportError(
@@ -73,7 +61,6 @@ class MCPClient:
         self._connected = False
         self._tools_cache: Optional[List[Dict[str, Any]]] = None
 
-        # Background task management for proper context lifecycle
         self._connection_task: Optional[asyncio.Task] = None
         self._shutdown_event: Optional[asyncio.Event] = None
         self._ready_event: Optional[asyncio.Event] = None
@@ -86,27 +73,24 @@ class MCPClient:
 
     @property
     def is_connected(self) -> bool:
-        """Check if client is connected."""
+        """Return True when the session is established."""
         return self._connected and self.session is not None
 
     async def connect(self) -> None:
         """
-        Establish connection to the MCP server.
+        Start the connection task and wait until the session is ready.
 
         Raises:
-            ConnectionError: If connection fails.
-            TimeoutError: If connection times out.
-            ConfigurationError: If transport type is unknown or SSE not available.
+            ConfigurationError: If the transport type is unknown.
+            MCPError: If the connection fails or times out.
         """
         if self._connected:
             return
 
-        # Create events for coordination
         self._shutdown_event = asyncio.Event()
         self._ready_event = asyncio.Event()
         self._connection_error = None
 
-        # Start background task that manages the connection lifecycle
         if self.config.transport == "stdio":
             self._connection_task = asyncio.create_task(
                 self._run_stdio_connection(),
@@ -120,7 +104,6 @@ class MCPClient:
         else:
             raise ConfigurationError(f"Unknown transport: {self.config.transport}")
 
-        # Wait for connection to be ready or fail
         try:
             await asyncio.wait_for(
                 self._ready_event.wait(),
@@ -134,7 +117,8 @@ class MCPClient:
             raise MCPError(f"Failed to connect to MCP server '{self.name}': {self._connection_error}")
 
     async def _run_stdio_connection(self) -> None:
-        """Run the stdio connection lifecycle in a dedicated task."""
+        """Hold the stdio transport and session open until the shutdown event
+        fires. A failure is stored in _connection_error for connect to raise."""
         if not self.config.command:
             self._connection_error = ValueError("stdio transport requires 'command' in config")
             self._ready_event.set()
@@ -154,7 +138,6 @@ class MCPClient:
                     self._connected = True
                     self._ready_event.set()
 
-                    # Wait for shutdown signal
                     await self._shutdown_event.wait()
 
         except Exception as e:
@@ -165,7 +148,7 @@ class MCPClient:
             self._connected = False
 
     async def _run_sse_connection(self) -> None:
-        """Run the SSE connection lifecycle in a dedicated task."""
+        """SSE counterpart of _run_stdio_connection."""
         if not SSE_AVAILABLE:
             self._connection_error = ValueError(
                 "SSE transport not available. "
@@ -187,7 +170,6 @@ class MCPClient:
                     self._connected = True
                     self._ready_event.set()
 
-                    # Wait for shutdown signal
                     await self._shutdown_event.wait()
 
         except Exception as e:
@@ -198,16 +180,15 @@ class MCPClient:
             self._connected = False
 
     async def disconnect(self) -> None:
-        """Close the connection to the MCP server."""
+        """Signal the connection task to shut down, cancelling it if it does
+        not finish within five seconds, and reset all connection state."""
         if not self._connected and self._connection_task is None:
             return
 
         try:
-            # Signal the connection task to shut down
             if self._shutdown_event is not None:
                 self._shutdown_event.set()
 
-            # Wait for the connection task to complete with timeout
             if self._connection_task is not None:
                 try:
                     await asyncio.wait_for(
@@ -215,7 +196,6 @@ class MCPClient:
                         timeout=5.0
                     )
                 except asyncio.TimeoutError:
-                    # Force cancel if it doesn't shut down gracefully
                     self._connection_task.cancel()
                     try:
                         await self._connection_task
@@ -234,16 +214,16 @@ class MCPClient:
 
     async def list_tools(self, refresh: bool = False) -> List[Dict[str, Any]]:
         """
-        List all tools available from the MCP server.
+        List the tools the server offers, cached after the first call.
 
         Args:
-            refresh: If True, bypass cache and fetch fresh list.
+            refresh: If True, bypass the cache and fetch a fresh list.
 
         Returns:
-            List of tool definitions with name, description, and inputSchema.
+            Tool definitions with name, description, and inputSchema.
 
         Raises:
-            ConnectionError: If not connected to MCP server.
+            MCPError: If not connected.
         """
         if not self.is_connected:
             raise MCPError("Not connected to MCP server")
@@ -266,18 +246,15 @@ class MCPClient:
 
     async def call_tool(self, tool_name: str, arguments: Dict[str, Any]) -> str:
         """
-        Call a tool on the MCP server.
+        Call a tool on the server and return its content as one string, with
+        text parts joined by newlines.
 
         Args:
             tool_name: Name of the tool to call.
-            arguments: Dictionary of arguments to pass to the tool.
-
-        Returns:
-            String result from the tool.
+            arguments: Arguments to pass to the tool.
 
         Raises:
-            ConnectionError: If not connected.
-            TimeoutError: If tool execution times out.
+            MCPError: If not connected or the call exceeds the configured timeout.
         """
         if not self.is_connected:
             raise MCPError("Not connected to MCP server")
@@ -288,7 +265,6 @@ class MCPClient:
                 timeout=self.config.timeout
             )
 
-            # Convert result to string
             if hasattr(result, 'content'):
                 contents = result.content
                 if isinstance(contents, list):
@@ -307,10 +283,8 @@ class MCPClient:
             raise MCPError(f"Tool '{tool_name}' timed out after {self.config.timeout}s")
 
     async def __aenter__(self) -> 'MCPClient':
-        """Async context manager entry."""
         await self.connect()
         return self
 
     async def __aexit__(self, exc_type, exc_val, exc_tb) -> None:
-        """Async context manager exit."""
         await self.disconnect()

@@ -1,8 +1,7 @@
 # fairlib/modules/mcp/client/mcp_tool_registry.py
 """
-Tool registry that discovers and manages tools from MCP servers.
-
-Implements AbstractToolRegistry to integrate with existing code.
+Tool registry that discovers and manages tools from MCP servers, implementing
+AbstractToolRegistry so ToolExecutor can use it directly.
 """
 import asyncio
 from typing import Dict, List, Set
@@ -21,29 +20,20 @@ logger = get_logger(__name__)
 
 class MCPToolRegistry(AbstractToolRegistry):
     """
-    A tool registry that discovers tools from connected MCP servers.
-
-    This registry manages multiple MCPClient connections and exposes
-    discovered tools as AbstractTool instances via the standard
-    AbstractToolRegistry interface.
+    A tool registry that manages MCPClient connections and exposes the tools
+    discovered on each server as AbstractTool instances.
 
     Usage:
         registry = MCPToolRegistry()
         await registry.add_server(config)
-        await registry.discover_tools()
-        # Discovered tools are available via get_by_name() and get_all_tools()
-
-    The registry can be used directly with ToolExecutor:
         executor = ToolExecutor(registry)
     """
 
     def __init__(self, tool_prefix: str = "mcp"):
         """
-        Initialize the MCP tool registry.
-
         Args:
-            tool_prefix: Prefix to add to all MCP tool names to avoid conflicts
-                        with local tools. Set to empty string for no prefix.
+            tool_prefix: Prefix added to every MCP tool name so it cannot
+                collide with a local tool. An empty string disables it.
         """
         self._clients: Dict[str, MCPClient] = {}
         self._tools: Dict[str, MCPToolAdapter] = {}
@@ -59,14 +49,14 @@ class MCPToolRegistry(AbstractToolRegistry):
 
     async def add_server(self, config: 'MCPServerConfig') -> None:
         """
-        Add and connect to an MCP server.
+        Connect to an MCP server and register its tools.
 
         Args:
             config: Server configuration.
 
         Raises:
-            ConfigurationError: If server with same name already registered.
-            ConnectionError: If connection fails.
+            ConfigurationError: If a server with the same name is already registered.
+            MCPError: If the connection fails or times out.
         """
         if config.name in self._clients:
             raise ConfigurationError(f"Server '{config.name}' already registered")
@@ -97,11 +87,11 @@ class MCPToolRegistry(AbstractToolRegistry):
         await client.connect()
         self._clients[config.name] = client
 
-        # Discover tools from this server
         await self._discover_server_tools(client)
 
     async def _discover_server_tools(self, client: MCPClient) -> None:
-        """Discover and register tools from a single server."""
+        """Register every tool on one server under the prefix
+        "<tool_prefix>_<server>_", or "<server>_" when there is no global prefix."""
         tools = await client.list_tools()
 
         # Each tool costs a model synthesis and renders into the catalog every
@@ -187,10 +177,10 @@ class MCPToolRegistry(AbstractToolRegistry):
 
     async def discover_tools(self, refresh: bool = False) -> None:
         """
-        Discover tools from all connected servers.
+        Discover tools from every connected server.
 
         Args:
-            refresh: If True, re-discover even if already done.
+            refresh: If True, re-discover even when discovery already ran.
         """
         if self._discovered and not refresh:
             return
@@ -202,7 +192,7 @@ class MCPToolRegistry(AbstractToolRegistry):
 
     async def remove_server(self, name: str) -> None:
         """
-        Disconnect and remove an MCP server.
+        Disconnect an MCP server and drop its tools.
 
         Args:
             name: Server name to remove.
@@ -219,28 +209,23 @@ class MCPToolRegistry(AbstractToolRegistry):
         await client.disconnect()
 
     async def close_all(self) -> None:
-        """Close all server connections."""
+        """Close every server connection and clear the registry. Cleanup is
+        best effort; BaseException is included so an anyio ExceptionGroup
+        cannot stop the loop."""
         for client in self._clients.values():
             try:
                 await client.disconnect()
             except (Exception, BaseException):
-                # Catch BaseException too for ExceptionGroup from anyio
-                pass  # Best effort cleanup
+                pass
 
         self._clients.clear()
         self._tools.clear()
         self._server_tools.clear()
         self._discovered = False
 
-    # AbstractToolRegistry Implementation
-
     def register_tool(self, tool: AbstractTool) -> None:
-        """
-        Register a tool manually (not typical for MCP registry).
-
-        Note: Normally tools come from MCP servers via discovery,
-        but this supports manual registration if needed.
-        """
+        """Register a tool by hand. Tools normally arrive through discovery;
+        this exists to satisfy the AbstractToolRegistry contract."""
         if not tool.name:
             raise ConfigurationError("Tool must have a name attribute.")
         # A manual registration that reuses a live name would silently
@@ -261,13 +246,10 @@ class MCPToolRegistry(AbstractToolRegistry):
 
     def get_tools_by_server(self, server_name: str) -> Dict[str, AbstractTool]:
         """
-        Get all tools from a specific server.
+        Return the tools registered from one server, keyed by prefixed name.
 
         Args:
             server_name: Name of the MCP server.
-
-        Returns:
-            Dictionary of tools from that server.
         """
         owned = self._server_tools.get(server_name, set())
         return {name: self._tools[name] for name in owned if name in self._tools}
@@ -283,9 +265,7 @@ class MCPToolRegistry(AbstractToolRegistry):
         return len(self._tools)
 
     async def __aenter__(self) -> 'MCPToolRegistry':
-        """Async context manager entry."""
         return self
 
     async def __aexit__(self, exc_type, exc_val, exc_tb) -> None:
-        """Async context manager exit - closes all connections."""
         await self.close_all()

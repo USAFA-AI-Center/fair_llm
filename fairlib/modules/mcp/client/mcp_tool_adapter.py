@@ -2,13 +2,11 @@
 """
 Adapter that wraps an MCP tool as a fair_llm AbstractTool.
 
-An MCP tool is presented to the rest of the framework through the same typed
-contract as a native tool: a Pydantic input schema synthesized from the
-server's JSON schema, a side-effect class, a capability hook, and an async
-call. An agent cannot tell that the tool lives behind an MCP server rather
-than in process. The executor owns input normalization, so this adapter no longer
-parses raw strings itself; acall receives the validated input model, turns it
-back into the MCP arguments dict, and calls the server.
+An MCP tool is presented through the same typed contract as a native tool: a
+Pydantic input schema synthesized from the server's JSON schema, a side-effect
+class, and an async call. The executor owns input normalization; acall receives
+the validated input model, turns it back into the MCP arguments dict, and calls
+the server.
 """
 
 from typing import Any, Dict, Optional, Type, TYPE_CHECKING
@@ -168,7 +166,8 @@ def _model_from_json_schema(
 
 
 def _mcp_static_egress(mcp_client: "MCPClient") -> object:
-    """Declare static SSE server host when known; stdio uses verified-no-TCP sentinel."""
+    """Return the tool's static egress: the SSE host and port when the URL names
+    one, the verified-no-egress sentinel for stdio, and None when unknown."""
     config = mcp_client.config
     transport = getattr(config, "transport", None)
     if transport == "stdio":
@@ -184,16 +183,13 @@ def _mcp_static_egress(mcp_client: "MCPClient") -> object:
 
 class MCPToolAdapter(AbstractTool):
     """
-    Wraps an MCP tool to conform to the AbstractTool interface.
-
-    This adapter allows tools discovered from MCP servers to work with
-    fair_llm's existing ToolExecutor without any modifications.
+    Wraps an MCP tool as an AbstractTool so ToolExecutor can run it like any
+    native tool.
     """
 
     output_schema = TextResult
-    # An MCP tool runs on a remote server, so it is always external from the
-    # agent's point of view. What it actually does to the world is the server's
-    # concern; the conservative class keeps it sequential and uncached.
+    # An MCP tool runs on a remote server, so it is external from the agent's
+    # point of view; the conservative class keeps it sequential and uncached.
     side_effect = SideEffect.EXTERNAL
 
     def __init__(
@@ -203,12 +199,10 @@ class MCPToolAdapter(AbstractTool):
         name_prefix: str = "",
     ):
         """
-        Initialize the adapter.
-
         Args:
             mcp_client: The MCPClient connected to the tool's server.
             tool_definition: Tool definition from MCP (name, description, inputSchema).
-            name_prefix: Optional prefix for the tool name (e.g., "mcp_filesystem_").
+            name_prefix: Optional prefix for the tool name, for example "mcp_filesystem_".
         """
         self._client = mcp_client
         # The name is the one field the adapter cannot degrade around: it is
@@ -248,7 +242,6 @@ class MCPToolAdapter(AbstractTool):
             mcp_client.config, "max_tool_schema_properties"
         )
         self.description = self._build_description(tool_definition)
-        # The typed input schema, synthesized from the server's JSON schema.
         self.input_schema = _model_from_json_schema(
             f"MCPInput_{self.name}",
             self._raw_input_schema,
@@ -281,7 +274,8 @@ class MCPToolAdapter(AbstractTool):
 
     async def acall(self, tool_input: BaseModel) -> ToolOutput:
         """
-        Execute the MCP tool over the validated input model.
+        Call the MCP tool with the validated input model and return its result
+        as a TextResult.
 
         The input model is turned back into the arguments dict the MCP server
         expects (unset optional fields are dropped). Only keys declared on the
@@ -369,5 +363,5 @@ class MCPToolAdapter(AbstractTool):
 
     @property
     def mcp_tool_name(self) -> str:
-        """Return the original MCP tool name (without prefix)."""
+        """Return the original MCP tool name without the registry prefix."""
         return self._mcp_tool_name

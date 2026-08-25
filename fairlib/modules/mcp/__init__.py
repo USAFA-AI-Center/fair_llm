@@ -1,36 +1,15 @@
 # fairlib/modules/mcp/__init__.py
 """
-MCP (Model Context Protocol) module for fair_llm.
+Model Context Protocol support for fair_llm: a client side that connects to
+external MCP servers and exposes their tools, and a server side that serves
+fair_llm tools to external MCP clients.
 
-This module provides both client and server capabilities for MCP:
-- Client: Connect to external MCP servers and use their tools
-- Server: Expose fair_llm tools as an MCP server
-
-Example usage (client):
-    from fairlib import ToolRegistry, SafeCalculatorTool
-    from fairlib.modules.mcp import create_mcp_enhanced_registry
-    from fairlib.core.config_schemas import MCPServerConfig
-
-    local = ToolRegistry()
-    local.register_tool(SafeCalculatorTool())
-
-    configs = [MCPServerConfig(
-        name="filesystem",
-        command="npx",
-        args=["-y", "@modelcontextprotocol/server-filesystem", "/home/user"]
-    )]
-
+Client usage:
+    configs = [MCPServerConfig(name="filesystem", command="npx", args=[...])]
     registry = await create_mcp_enhanced_registry(local, mcp_configs=configs)
 
-Example usage (server):
-    from fairlib import ToolRegistry, SafeCalculatorTool
-    from fairlib.modules.mcp import MCPServer
-
-    registry = ToolRegistry()
-    registry.register_tool(SafeCalculatorTool())
-
-    server = MCPServer(registry)
-    server.run()
+Server usage:
+    MCPServer(registry).run()
 """
 from typing import List, Optional, TYPE_CHECKING
 
@@ -52,37 +31,25 @@ async def create_mcp_enhanced_registry(
     tool_prefix: str = "mcp"
 ) -> 'CompositeToolRegistry':
     """
-    Create a composite registry with both local and MCP tools.
-
-    This is the recommended way to set up MCP client support. It combines
-    your existing local tools with tools discovered from MCP servers.
+    Build a CompositeToolRegistry holding the local tools plus the tools
+    discovered from MCP servers. A server that fails to connect is logged and
+    skipped.
 
     Args:
-        local_registry: Your existing ToolRegistry with local tools.
-        mcp_configs: Optional list of MCP server configs. If not provided
-                    and auto_load_from_settings is True, loads from settings.yml.
-        auto_load_from_settings: Whether to load MCP config from settings.
-        tool_prefix: Prefix for MCP tool names (default: "mcp").
+        local_registry: Registry of local tools.
+        mcp_configs: MCP server configs. When None and auto_load_from_settings
+            is True, the enabled servers from settings.yml are used.
+        auto_load_from_settings: Whether to read MCP config from settings.
+        tool_prefix: Prefix for MCP tool names.
 
     Returns:
         CompositeToolRegistry with both local and MCP tools.
-
-    Example:
-        from fairlib import ToolRegistry, SafeCalculatorTool
-        from fairlib.modules.mcp import create_mcp_enhanced_registry
-
-        local = ToolRegistry()
-        local.register_tool(SafeCalculatorTool())
-
-        registry = await create_mcp_enhanced_registry(local)
-        executor = ToolExecutor(registry)
     """
     from .client.mcp_tool_registry import MCPToolRegistry
     from ..action.tools.composite_registry import CompositeToolRegistry
 
     composite = CompositeToolRegistry([local_registry])
 
-    # Load configs from settings if enabled and no explicit configs provided
     if auto_load_from_settings and mcp_configs is None:
         try:
             from fairlib.core.config import settings
@@ -91,7 +58,7 @@ async def create_mcp_enhanced_registry(
                 mcp_configs = [c for c in mcp_settings.servers if c.enabled]
                 tool_prefix = mcp_settings.tool_prefix
         except Exception:
-            # Settings not configured or MCP not enabled
+            # Settings are absent or have no MCP section.
             pass
 
     if mcp_configs:
@@ -113,9 +80,9 @@ async def create_mcp_enhanced_registry(
     return composite
 
 
-# Lazy imports for convenience
 def __getattr__(name: str):
-    """Lazy loading of MCP components."""
+    """Import the MCP classes lazily so the optional mcp package is only
+    loaded on first use."""
     if name == "MCPClient":
         from .client.mcp_client import MCPClient
         return MCPClient
