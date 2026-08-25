@@ -14,6 +14,7 @@ E = TypeVar("E", bound=FairlibEvent)
 
 _logger = get_logger(__name__)
 
+
 class AgentEventBus(AbstractEventBus):
     """Per-agent typed event bus.
 

@@ -37,7 +37,9 @@ def test_classify_validation_not_retryable() -> None:
 
 
 def test_wrap_preserves_existing_tool_invocation_error() -> None:
-    original = ToolInvocationError("fail", tool_name="t", kind=ToolInvocationError.Kind.UNKNOWN)
+    original = ToolInvocationError(
+        "fail", tool_name="t", kind=ToolInvocationError.Kind.UNKNOWN
+    )
     wrapped = ToolInvocationError.wrap("t", original)
     assert wrapped is original
 
@@ -91,7 +93,9 @@ def test_network_egress_denied_classify_does_not_raise() -> None:
 
 
 def test_validation_error_classify_delegates_to_base() -> None:
-    err = ToolInputValidationError.classify(TimeoutError("timed out"), tool_name="probe")
+    err = ToolInputValidationError.classify(
+        TimeoutError("timed out"), tool_name="probe"
+    )
     assert type(err) is ToolInvocationError
     assert not isinstance(err, ToolInputValidationError)
     assert err.kind is ToolInvocationError.Kind.TIMEOUT
@@ -118,7 +122,9 @@ def test_classify_file_not_found_not_retryable() -> None:
 
 
 def test_classify_relabels_existing_tool_invocation_error() -> None:
-    inner = ToolInvocationError("fail", tool_name="inner", kind=ToolInvocationError.Kind.UNKNOWN)
+    inner = ToolInvocationError(
+        "fail", tool_name="inner", kind=ToolInvocationError.Kind.UNKNOWN
+    )
     relabeled = ToolInvocationError.classify(inner, tool_name="outer")
     assert relabeled.tool_name == "outer"
 
@@ -155,8 +161,6 @@ def test_classify_httpx_timeout_is_retryable() -> None:
 def test_classify_httpx_transport_is_retryable() -> None:
     import httpx
 
-    err = ToolInvocationError.classify(
-        httpx.ConnectError("refused"), tool_name="probe"
-    )
+    err = ToolInvocationError.classify(httpx.ConnectError("refused"), tool_name="probe")
     assert err.kind is ToolInvocationError.Kind.CONNECTION
     assert err.retryable is True

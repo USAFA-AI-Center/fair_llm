@@ -55,7 +55,9 @@ def test_limit_and_switch_read_shipped_defaults() -> None:
     assert switch("text_hygiene", "collapse_untrusted") is False
 
 
-def test_limit_tracks_configure_settings(tmp_path: Path, restore_settings: None) -> None:
+def test_limit_tracks_configure_settings(
+    tmp_path: Path, restore_settings: None
+) -> None:
     path = tmp_path / "hardened.yml"
     path.write_text(_HARDENED, encoding="utf-8")
     configure_settings(path)

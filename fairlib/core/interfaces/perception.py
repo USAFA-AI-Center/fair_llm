@@ -7,6 +7,7 @@ agent's planning and reasoning components.
 import abc
 from typing import Any
 
+
 class AbstractPerception(abc.ABC):
     """
     An abstract interface for a class that processes raw input data.
@@ -16,6 +17,7 @@ class AbstractPerception(abc.ABC):
     (images, audio) into a form the language model accepts, or apply initial
     security checks.
     """
+
     @abc.abstractmethod
     def process_input(self, raw_input: Any, **kwargs) -> Any:
         """

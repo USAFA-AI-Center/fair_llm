@@ -57,7 +57,11 @@ class FileContent(ToolOutput):
     def render(self) -> str:
         first = self.start_line + 1
         last = self.start_line + self.returned_lines
-        span = f"lines {first}-{last} of {self.total_lines}" if self.returned_lines else "no lines"
+        span = (
+            f"lines {first}-{last} of {self.total_lines}"
+            if self.returned_lines
+            else "no lines"
+        )
         header = f"{self.path} ({span}, {self.size_bytes} bytes"
         if self.truncated:
             header += ", truncated"

@@ -48,27 +48,36 @@ class PromptBuilder:
         """Build the system prompt string from all configured items."""
         prompt_parts = []
         if self.role_definition:
-            prompt_parts.append(f"# --- Role and Goal ---\n{self.role_definition.render()}")
+            prompt_parts.append(
+                f"# --- Role and Goal ---\n{self.role_definition.render()}"
+            )
         if self.tool_instructions:
-            prompt_parts.append(f"# --- Available Tools ---\n{self.render_tool_catalog()}")
+            prompt_parts.append(
+                f"# --- Available Tools ---\n{self.render_tool_catalog()}"
+            )
         if self.worker_instructions:
-            rendered_workers = "\n".join([item.render() for item in self.worker_instructions])
+            rendered_workers = "\n".join(
+                [item.render() for item in self.worker_instructions]
+            )
             prompt_parts.append(f"# --- Available Workers ---\n{rendered_workers}")
         if self.format_instructions:
-            rendered_formats = "\n".join([item.render() for item in self.format_instructions])
+            rendered_formats = "\n".join(
+                [item.render() for item in self.format_instructions]
+            )
             prompt_parts.append(f"# --- Output Format ---\n{rendered_formats}")
         if self.examples:
             rendered_examples = "\n\n".join(
-                [f"--- Example {i + 1} ---\n{item.render()}" for i, item in enumerate(self.examples)]
+                [
+                    f"--- Example {i + 1} ---\n{item.render()}"
+                    for i, item in enumerate(self.examples)
+                ]
             )
             prompt_parts.append(f"# --- Example Workflows ---\n{rendered_examples}")
         if self.date_context:
             # Only the date line, so prompt bytes stay stable within a day
             # for provider prompt caching. Set date_context to None to disable.
             date_line = self.date_context.get_current_date_context()["date_context"]
-            prompt_parts.append(
-                f"# --- Current Date Information ---\n{date_line}"
-            )
+            prompt_parts.append(f"# --- Current Date Information ---\n{date_line}")
 
         return "\n\n".join(prompt_parts)
 

@@ -18,7 +18,6 @@ from fairlib.core.errors import PlannerParseError
 from fairlib.modules.planning.react_planner import ReActPlanner
 from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
 
-
 MALFORMED_RESPONSES = [
     # Leading Thought: prefix followed by usable prose.
     "Thought: ruminations\nGood answer content for the user that is long enough.",

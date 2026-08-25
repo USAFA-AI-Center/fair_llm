@@ -126,7 +126,9 @@ class TestStreamAsync:
         received = []
         start = time.monotonic()
         with pytest.raises(DegradedResponse) as exc:
-            async for chunk in Resilience(provider="test", timeout=0.2).stream_async(gen):
+            async for chunk in Resilience(provider="test", timeout=0.2).stream_async(
+                gen
+            ):
                 received.append(chunk.content)
         elapsed = time.monotonic() - start
 
@@ -139,5 +141,7 @@ class TestStreamAsync:
         async def gen():
             yield Message(role="assistant", content="only")
 
-        chunks = [c async for c in Resilience(provider="test", timeout=None).stream_async(gen)]
+        chunks = [
+            c async for c in Resilience(provider="test", timeout=None).stream_async(gen)
+        ]
         assert [c.content for c in chunks] == ["only"]

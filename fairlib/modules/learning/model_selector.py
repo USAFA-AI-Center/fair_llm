@@ -1,5 +1,6 @@
-from fairlib.modules.learning.base import AbstractModelManager
 from typing import Optional
+
+from fairlib.modules.learning.base import AbstractModelManager
 
 
 class ModelSelector:
@@ -8,7 +9,9 @@ class ModelSelector:
     def __init__(self, model_manager: AbstractModelManager):
         self.model_manager = model_manager
 
-    def select_model(self, task_type: str = "general", user_id: Optional[str] = None) -> str:
+    def select_model(
+        self, task_type: str = "general", user_id: Optional[str] = None
+    ) -> str:
         """Return the first model id containing task_type, else the first model or None.
 
         user_id is accepted for the interface and not used.

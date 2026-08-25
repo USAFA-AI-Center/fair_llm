@@ -35,7 +35,6 @@ def test_caps_length_with_ellipsis():
     assert result.endswith("...")
 
 
-
 def test_trailing_whitespace_on_huge_payload_is_bounded_and_unmarked():
     # A trailing-whitespace payload must not be rstripped in full: the
     # strip is bounded to the scan prefix, and pure trailing padding never
@@ -87,7 +86,6 @@ def test_log_safe_removes_newlines_so_no_forged_log_record():
     assert cleaned.startswith("result ok")
 
 
-
 def test_strip_invisible_fast_path_returns_clean_text_unchanged():
     text = "plain multiline\ntext with tabs\tand a cafe label"
     assert strip_invisible_text(text) is text
@@ -126,7 +124,6 @@ def test_legitimate_combining_marks_survive():
     decomposed = "cafe" + chr(0x0301)  # 'e' plus a combining acute accent
     assert strip_invisible_text(decomposed) == decomposed
     assert collapse_untrusted_text(decomposed, 100) == decomposed
-
 
 
 # The published Unicode Default_Ignorable_Code_Point property, as ranges.
@@ -190,8 +187,6 @@ def test_reserved_default_ignorable_code_points_are_stripped():
         assert collapse_untrusted_text("x" + ch + "y", 100) == "xy"
 
 
-
-
 def test_tiny_cap_still_bounds_output():
     for cap in (1, 2, 3):
         assert len(collapse_untrusted_text("x" * 50, cap)) <= cap
@@ -203,7 +198,9 @@ def test_zero_or_none_cap_is_unbounded():
     assert len(log_safe("x" * 1000, max_chars=0)) == 1000
 
 
-def test_log_safe_bounds_length_explicitly_and_from_settings(restore_settings_singleton):
+def test_log_safe_bounds_length_explicitly_and_from_settings(
+    restore_settings_singleton,
+):
     import fairlib.core.config as config_mod
 
     assert len(log_safe("x" * 1_000_000, max_chars=4096)) <= 4096

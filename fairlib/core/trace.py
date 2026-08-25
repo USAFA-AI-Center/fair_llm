@@ -113,14 +113,22 @@ class AgentRunTrace(AbstractAgentRunTrace):
     def save(self, path: str | Path) -> Path:
         target = Path(path)
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(json.dumps(self.to_dict(), indent=2, sort_keys=True), encoding="utf-8")
+        target.write_text(
+            json.dumps(self.to_dict(), indent=2, sort_keys=True), encoding="utf-8"
+        )
         return target
 
 
 class TraceRecorder(AbstractTraceRecorder):
     """Subscribe to an event bus and build an append-only run trace."""
 
-    def __init__(self, bus: AbstractEventBus, *, run_id: Optional[str] = None, metadata: Optional[dict[str, Any]] = None) -> None:
+    def __init__(
+        self,
+        bus: AbstractEventBus,
+        *,
+        run_id: Optional[str] = None,
+        metadata: Optional[dict[str, Any]] = None,
+    ) -> None:
         self.bus = bus
         self.run_id = run_id or uuid4().hex
         self.metadata = dict(metadata or {})
@@ -187,7 +195,10 @@ def _group_steps(records: Iterable[TraceEventRecord]) -> list[TraceStepRecord]:
         step = record.payload.get("step")
         if isinstance(step, int):
             by_step.setdefault(step, []).append(record)
-    return [TraceStepRecord(step=step, events=tuple(events)) for step, events in sorted(by_step.items())]
+    return [
+        TraceStepRecord(step=step, events=tuple(events))
+        for step, events in sorted(by_step.items())
+    ]
 
 
 def _to_trace_payload(value: Any) -> Any:

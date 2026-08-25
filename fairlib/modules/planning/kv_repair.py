@@ -9,17 +9,17 @@ from typing import TYPE_CHECKING, Optional
 
 from fairlib.core.events import ToolInputRepairedEvent
 from fairlib.core.interfaces.event_bus import AbstractEventBus
-from fairlib.core.limits import bounded, limit
 from fairlib.core.interfaces.tools import StringInput
+from fairlib.core.limits import bounded, limit
 
 if TYPE_CHECKING:
     from fairlib.core.interfaces.tools import AbstractToolRegistry
 
 
-
 def _event_text(text: str) -> str:
     """Bound text carried on a repair event by limits.planner.max_event_text_chars."""
     return bounded(text, limit("limits", "planner", "max_event_text_chars"))
+
 
 # Small local models sometimes pack several schema fields into one
 # tool_input line (host=foo, port=502). Repair requires at least two pairs.

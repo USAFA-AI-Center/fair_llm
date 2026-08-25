@@ -1,7 +1,10 @@
 # fairlib.modules.perception/echo_preprocessor.py
 """A pass-through implementation of AbstractPerception."""
+
 from typing import Any
+
 from fairlib.core.interfaces.perception import AbstractPerception
+
 
 class EchoPreprocessor(AbstractPerception):
     """

@@ -16,6 +16,7 @@ from typing import List, Optional, Tuple, Union
 from fairlib.core.errors import PlannerParseError
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.tools import AbstractToolRegistry
+from fairlib.core.log import get_logger
 from fairlib.core.message import (
     FINAL_ANSWER_TOOL,
     Action,
@@ -40,7 +41,6 @@ from fairlib.modules.planning.kv_repair import (
     should_repair_kv_tool_input,
 )
 from fairlib.modules.planning.simple_react_kv import match_simple_react_kv
-from fairlib.core.log import get_logger
 
 logger = get_logger(__name__)
 

@@ -179,8 +179,15 @@ class TestValidatorError:
 # --- Helpers for DegradedResponse.classify() tests: fake provider exceptions ----------------
 
 
-def _exc(name, *, status=None, response_status=None, retry_after=None,
-         headers=None, message="boom"):
+def _exc(
+    name,
+    *,
+    status=None,
+    response_status=None,
+    retry_after=None,
+    headers=None,
+    message="boom",
+):
     """Build a throwaway exception that looks like a provider error.
 
     Lets the DegradedResponse.classify() tests exercise the heuristics (status code,
@@ -260,38 +267,80 @@ class TestClassify:
         assert e.provider == "openai"
 
     def test_rate_limit_by_class_name(self):
-        assert DegradedResponse.classify(_exc("RateLimitError")).kind is DegradedResponse.Kind.RATE_LIMIT
+        assert (
+            DegradedResponse.classify(_exc("RateLimitError")).kind
+            is DegradedResponse.Kind.RATE_LIMIT
+        )
 
     def test_timeout_by_status_and_text(self):
-        assert DegradedResponse.classify(_exc("X", status=408)).kind is DegradedResponse.Kind.TIMEOUT
-        assert DegradedResponse.classify(_exc("APITimeoutError")).kind is DegradedResponse.Kind.TIMEOUT
-        assert DegradedResponse.classify(_exc("X", message="request timed out")).kind is DegradedResponse.Kind.TIMEOUT
+        assert (
+            DegradedResponse.classify(_exc("X", status=408)).kind
+            is DegradedResponse.Kind.TIMEOUT
+        )
+        assert (
+            DegradedResponse.classify(_exc("APITimeoutError")).kind
+            is DegradedResponse.Kind.TIMEOUT
+        )
+        assert (
+            DegradedResponse.classify(_exc("X", message="request timed out")).kind
+            is DegradedResponse.Kind.TIMEOUT
+        )
 
     def test_connection(self):
-        assert DegradedResponse.classify(_exc("ConnectError")).kind is DegradedResponse.Kind.CONNECTION
-        assert DegradedResponse.classify(_exc("APIConnectionError")).kind is DegradedResponse.Kind.CONNECTION
+        assert (
+            DegradedResponse.classify(_exc("ConnectError")).kind
+            is DegradedResponse.Kind.CONNECTION
+        )
+        assert (
+            DegradedResponse.classify(_exc("APIConnectionError")).kind
+            is DegradedResponse.Kind.CONNECTION
+        )
 
     def test_server_error(self):
-        assert DegradedResponse.classify(_exc("X", status=500)).kind is DegradedResponse.Kind.SERVER_ERROR
-        assert DegradedResponse.classify(_exc("X", response_status=503)).kind is DegradedResponse.Kind.SERVER_ERROR
-        assert DegradedResponse.classify(_exc("X", message="Service unavailable after retry")).kind is DegradedResponse.Kind.SERVER_ERROR
+        assert (
+            DegradedResponse.classify(_exc("X", status=500)).kind
+            is DegradedResponse.Kind.SERVER_ERROR
+        )
+        assert (
+            DegradedResponse.classify(_exc("X", response_status=503)).kind
+            is DegradedResponse.Kind.SERVER_ERROR
+        )
+        assert (
+            DegradedResponse.classify(
+                _exc("X", message="Service unavailable after retry")
+            ).kind
+            is DegradedResponse.Kind.SERVER_ERROR
+        )
 
     def test_auth(self):
         for status in (401, 403):
             e = DegradedResponse.classify(_exc("X", status=status))
             assert e.kind is DegradedResponse.Kind.AUTH
             assert e.retryable is False
-        assert DegradedResponse.classify(_exc("AuthenticationError")).kind is DegradedResponse.Kind.AUTH
-        assert DegradedResponse.classify(_exc("PermissionDeniedError")).kind is DegradedResponse.Kind.AUTH
+        assert (
+            DegradedResponse.classify(_exc("AuthenticationError")).kind
+            is DegradedResponse.Kind.AUTH
+        )
+        assert (
+            DegradedResponse.classify(_exc("PermissionDeniedError")).kind
+            is DegradedResponse.Kind.AUTH
+        )
 
     def test_quota(self):
-        e = DegradedResponse.classify(_exc("X", message="You exceeded your current quota"))
+        e = DegradedResponse.classify(
+            _exc("X", message="You exceeded your current quota")
+        )
         assert e.kind is DegradedResponse.Kind.QUOTA
         assert e.retryable is False
 
     def test_context_length_sets_compress(self):
-        e = DegradedResponse.classify(_exc("BadRequestError", status=400,
-                          message="This model's maximum context length is 8192 tokens"))
+        e = DegradedResponse.classify(
+            _exc(
+                "BadRequestError",
+                status=400,
+                message="This model's maximum context length is 8192 tokens",
+            )
+        )
         assert e.kind is DegradedResponse.Kind.CONTEXT_LENGTH
         # should_compress and retryable are independent axes: an overflow is
         # not fixed by resending the same oversized prompt unchanged, so it is
@@ -300,7 +349,9 @@ class TestClassify:
         assert e.should_compress is True
 
     def test_bad_request(self):
-        e = DegradedResponse.classify(_exc("X", status=400, message="invalid 'messages' field"))
+        e = DegradedResponse.classify(
+            _exc("X", status=400, message="invalid 'messages' field")
+        )
         assert e.kind is DegradedResponse.Kind.BAD_REQUEST
         assert e.retryable is False
 
@@ -310,23 +361,40 @@ class TestClassify:
         assert e.retryable is False
 
     def test_retry_after_from_attribute(self):
-        assert DegradedResponse.classify(_exc("RateLimitError", retry_after=12)).retry_after == 12.0
+        assert (
+            DegradedResponse.classify(
+                _exc("RateLimitError", retry_after=12)
+            ).retry_after
+            == 12.0
+        )
 
     def test_retry_after_from_header(self):
-        e = DegradedResponse.classify(_exc("RateLimitError", status=429, headers={"retry-after": "30"}))
+        e = DegradedResponse.classify(
+            _exc("RateLimitError", status=429, headers={"retry-after": "30"})
+        )
         assert e.retry_after == 30.0
 
     def test_retry_after_absent_is_none(self):
-        assert DegradedResponse.classify(_exc("RateLimitError", status=429)).retry_after is None
+        assert (
+            DegradedResponse.classify(_exc("RateLimitError", status=429)).retry_after
+            is None
+        )
 
     def test_retry_after_uncoercible_is_none(self):
-        assert DegradedResponse.classify(_exc("RateLimitError", retry_after="soon")).retry_after is None
+        assert (
+            DegradedResponse.classify(
+                _exc("RateLimitError", retry_after="soon")
+            ).retry_after
+            is None
+        )
 
     def test_status_code_preserved_from_attribute(self):
         assert DegradedResponse.classify(_exc("X", status=429)).status_code == 429
 
     def test_status_code_preserved_from_response(self):
-        assert DegradedResponse.classify(_exc("X", response_status=503)).status_code == 503
+        assert (
+            DegradedResponse.classify(_exc("X", response_status=503)).status_code == 503
+        )
 
     def test_status_code_absent_is_none(self):
         # A failure with no HTTP status (e.g. a local error) leaves it None.
@@ -378,7 +446,9 @@ class TestClassify:
         # No HTTP status on a local OOM; the text fallback must resolve it
         # (covers load-time OOM routed through classify()).
         e = DegradedResponse.classify(
-            _exc("RuntimeError", message="CUDA out of memory. Tried to allocate 2.00 GiB")
+            _exc(
+                "RuntimeError", message="CUDA out of memory. Tried to allocate 2.00 GiB"
+            )
         )
         assert e.kind is DegradedResponse.Kind.RESOURCE_EXHAUSTED
         assert e.should_compress is True
@@ -418,16 +488,23 @@ class TestDegradedFor:
 
     def test_resource_exhausted_is_compress_not_retry(self):
         # GPU OOM maps here: distinct kind from CONTEXT_LENGTH, same recovery.
-        e = DegradedResponse.for_kind(DegradedResponse.Kind.RESOURCE_EXHAUSTED, "GPU OOM")
+        e = DegradedResponse.for_kind(
+            DegradedResponse.Kind.RESOURCE_EXHAUSTED, "GPU OOM"
+        )
         assert e.kind is DegradedResponse.Kind.RESOURCE_EXHAUSTED
         assert e.retryable is False
         assert e.should_compress is True
 
     def test_resource_exhausted_shares_context_length_policy(self):
         # The two compress-then-retry kinds resolve to the same policy.
-        ctx = DegradedResponse.for_kind(DegradedResponse.Kind.CONTEXT_LENGTH, "overflow")
+        ctx = DegradedResponse.for_kind(
+            DegradedResponse.Kind.CONTEXT_LENGTH, "overflow"
+        )
         oom = DegradedResponse.for_kind(DegradedResponse.Kind.RESOURCE_EXHAUSTED, "oom")
-        assert (ctx.retryable, ctx.should_compress) == (oom.retryable, oom.should_compress)
+        assert (ctx.retryable, ctx.should_compress) == (
+            oom.retryable,
+            oom.should_compress,
+        )
 
     def test_passes_through_metadata(self):
         e = DegradedResponse.for_kind(
@@ -501,9 +578,7 @@ class TestRenderObservation:
         from fairlib.core.errors import ToolInputValidationError
 
         huge_hint = "\n".join(f"    field_{i} (str, required): x" for i in range(5000))
-        err = ToolInputValidationError(
-            "bad", tool_name="t", schema_hint=huge_hint
-        )
+        err = ToolInputValidationError("bad", tool_name="t", schema_hint=huge_hint)
         assert huge_hint in err.render_observation()
         config_mod.settings.limits.observation.max_schema_hint_chars = 4096
         rendered = err.render_observation()
@@ -517,12 +592,13 @@ class TestRenderObservation:
         assert "q (str, required): the query" in ok.render_observation()
 
 
-
 class TestPlannerRawOutputCap:
     def test_raw_output_is_kept_whole_by_default(self):
         from fairlib.core.errors import PlannerParseError
 
-        assert PlannerParseError("x", raw_output="y" * 10_000).raw_output == "y" * 10_000
+        assert (
+            PlannerParseError("x", raw_output="y" * 10_000).raw_output == "y" * 10_000
+        )
 
     def test_raw_output_is_bounded_by_setting(self, restore_settings_singleton):
         import fairlib.core.config as config_mod

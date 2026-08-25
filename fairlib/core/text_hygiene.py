@@ -136,5 +136,9 @@ def log_safe(text: object, max_chars: Optional[int] = None) -> str:
     switch applies this to every fairlib log record automatically.
     """
     source = text if isinstance(text, str) else str(text)
-    cap = max_chars if max_chars is not None else limit("limits", "logging", "max_record_chars")
+    cap = (
+        max_chars
+        if max_chars is not None
+        else limit("limits", "logging", "max_record_chars")
+    )
     return _truncate(_one_line(source), cap)

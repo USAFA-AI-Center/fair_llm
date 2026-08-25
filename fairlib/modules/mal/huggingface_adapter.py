@@ -6,15 +6,16 @@ with a plain-text fallback, and both transformers v4 and v5. run_cli offers
 an interactive command-line loop.
 """
 
-import asyncio
 import argparse
+import asyncio
 import os
 import queue
 from threading import Thread
-from typing import List, Dict, Any, AsyncIterator, Iterator, Optional
+from typing import Any, AsyncIterator, Dict, Iterator, List, Optional
 
 try:
     import torch
+
     TORCH_INSTALLED = True
 except ImportError:
     torch = None
@@ -25,10 +26,11 @@ try:
     from transformers import (
         AutoModelForCausalLM,
         AutoTokenizer,
+        BitsAndBytesConfig,
         TextIteratorStreamer,
         pipeline,
-        BitsAndBytesConfig
     )
+
     TRANSFORMERS_INSTALLED = True
 except ImportError:
     transformers = None
@@ -41,9 +43,9 @@ except ImportError:
 
 from fairlib.core.errors import DegradedResponse
 from fairlib.core.interfaces.llm import AbstractChatModel
+from fairlib.core.log import get_logger
 from fairlib.core.message import Message
 from fairlib.modules.mal.resilience import Resilience
-from fairlib.core.log import get_logger
 
 # Transformers v5 differs from v4 in ways this module branches on:
 # apply_chat_template may return a BatchEncoding, chat templates reject
@@ -54,7 +56,10 @@ TRANSFORMERS_V5 = False
 if TRANSFORMERS_INSTALLED:
     try:
         from packaging.version import parse as parse_version
-        TRANSFORMERS_V5 = parse_version(transformers.__version__) >= parse_version("5.0.0")
+
+        TRANSFORMERS_V5 = parse_version(transformers.__version__) >= parse_version(
+            "5.0.0"
+        )
     except Exception:
         pass
 
@@ -62,52 +67,43 @@ logger = get_logger(__name__)
 
 # Short aliases for popular models.
 MODEL_REGISTRY = {
-
     # Dolphin models
     "dolphin3-llama32-3b": "cognitivecomputations/Dolphin3.0-Llama3.2-3B",
     "dolphin3-llama31-8b": "cognitivecomputations/Dolphin3.0-Llama3.1-8B",
     "dolphin3-qwen25-0.5b": "cognitivecomputations/Dolphin3.0-Qwen2.5-0.5B",
     "dolphin3-qwen25-3b": "cognitivecomputations/Dolphin3.0-Qwen2.5-3b",
     "dolphin27-mixtral-8x7b": "cognitivecomputations/dolphin-2.7-mixtral-8x7b",
-
     # Mistral and Mixtral
     "mistral-7b": "mistralai/Mistral-7B-Instruct-v0.1",
     "mistral-8b": "mistralai/Ministral-8B-Instruct-2410",
     "mistral-nemo": "mistralai/Mistral-Nemo-Instruct-2407",
     "openhermes": "teknium/OpenHermes-2.5-Mistral-7B",
     "nous": "NousResearch/Nous-Hermes-2-Mixtral-8x7B-DPO",
-
     # Tiny and fast models
     "tinyllama": "TinyLlama/TinyLlama-1.1B-Chat-v1.0",
     "phi": "microsoft/phi-2",
     "phi4-mini-r": "microsoft/Phi-4-mini-reasoning",
     "phi4": "microsoft/phi-4",
-
     # LLaMA 2 and 3
     "llama2-7b": "meta-llama/Llama-2-7b-chat-hf",
     "llama2-13b": "meta-llama/Llama-2-13b-chat-hf",
     "llama3-8b": "meta-llama/Meta-Llama-3-8B-Instruct",
     "llama3-70b": "meta-llama/Llama-3.3-70B-Instruct",
-
     # Zephyr, RedPajama, DeepSeek
     "zephyr": "HuggingFaceH4/zephyr-7b-beta",
     "redpajama": "togethercomputer/RedPajama-INCITE-Chat-3B-v1",
     "deepseek-coder": "deepseek-ai/deepseek-coder-6.7b-instruct",
-
     # Reka R1 family
     "reka-r1": "reka-ai/R1",
     "reka-mini": "reka-ai/R1-Mini",
-
     # Qwen 2.5
     "qwen25-7b": "Qwen/Qwen2.5-7B-Instruct",
     "qwen25-14b": "Qwen/Qwen2.5-14B-Instruct",
     "qwen25-coder-7b": "Qwen/Qwen2.5-Coder-7B-Instruct",
-
     # Gemma 2 and 3
     "gemma": "google/gemma-7b-it",
     "gemma2-9b": "google/gemma-2-9b-it",
     "gemma3-12b": "google/gemma-3-12b-it",
-
     # Other models
     "openchat": "openchat/openchat-3.5-1210",
 }
@@ -115,9 +111,15 @@ MODEL_REGISTRY = {
 
 class HuggingFaceAdapter(AbstractChatModel):
     """Chat adapter for local HuggingFace causal language models on transformers v4 or v5."""
-    def __init__(self, model_name: str = "dolphin3-llama32-3b",
-                 quantized: bool = False, stream: bool = False,
-                 auth_token: Optional[str] = None, **kwargs):
+
+    def __init__(
+        self,
+        model_name: str = "dolphin3-llama32-3b",
+        quantized: bool = False,
+        stream: bool = False,
+        auth_token: Optional[str] = None,
+        **kwargs,
+    ):
 
         self.model_name = MODEL_REGISTRY.get(model_name.lower(), model_name)
         self.verbose = kwargs.pop("verbose", True)
@@ -128,7 +130,9 @@ class HuggingFaceAdapter(AbstractChatModel):
 
         # HF_TOKEN is the env var huggingface_hub reads; HUGGING_FACE_HUB_TOKEN
         # is the older name and remains accepted.
-        self.auth_token = auth_token or os.getenv("HF_TOKEN") or os.getenv("HUGGING_FACE_HUB_TOKEN")
+        self.auth_token = (
+            auth_token or os.getenv("HF_TOKEN") or os.getenv("HUGGING_FACE_HUB_TOKEN")
+        )
 
         if not TORCH_INSTALLED or not TRANSFORMERS_INSTALLED:
             from fairlib.core.optional_deps import missing_extra_error
@@ -191,11 +195,13 @@ class HuggingFaceAdapter(AbstractChatModel):
             "max_new_tokens": kwargs.pop("max_new_tokens", 2048),
             "temperature": kwargs.pop("temperature", 0.7),
             "top_p": kwargs.pop("top_p", 0.9),
-            "do_sample": True
+            "do_sample": True,
         }
 
         try:
-            self.generator = pipeline("text-generation", model=self.model, tokenizer=self.tokenizer, **kwargs)
+            self.generator = pipeline(
+                "text-generation", model=self.model, tokenizer=self.tokenizer, **kwargs
+            )
         except Exception as e:
             self._log_and_raise(
                 f"Failed to create text-generation pipeline for '{self.model_name}': {e}\n\n"
@@ -269,8 +275,9 @@ class HuggingFaceAdapter(AbstractChatModel):
                     "  1. Go to https://huggingface.co/{model} and accept the license agreement\n"
                     "  2. Create an access token at https://huggingface.co/settings/tokens\n"
                     "  3. Set the token: export HF_TOKEN=your_token_here\n"
-                    "     Or pass it directly: HuggingFaceAdapter('model', auth_token='your_token')"
-                    .format(model=self.model_name),
+                    "     Or pass it directly: HuggingFaceAdapter('model', auth_token='your_token')".format(
+                        model=self.model_name
+                    ),
                     cause=e,
                 )
             if "404" in err or "not found" in err:
@@ -311,7 +318,9 @@ class HuggingFaceAdapter(AbstractChatModel):
             )
         except RuntimeError as e:
             err = str(e).lower()
-            if "cuda out of memory" in err or ("cuda" in err and "out of memory" in err):
+            if "cuda out of memory" in err or (
+                "cuda" in err and "out of memory" in err
+            ):
                 self._log_and_raise(
                     f"GPU out of memory while loading '{self.model_name}'.\n\n"
                     "The model is too large for your available GPU memory. Try:\n"
@@ -349,8 +358,9 @@ class HuggingFaceAdapter(AbstractChatModel):
                     "  1. Go to https://huggingface.co/{model} and accept the license agreement\n"
                     "  2. Create an access token at https://huggingface.co/settings/tokens\n"
                     "  3. Set the token: export HF_TOKEN=your_token_here\n"
-                    "     Or pass it directly: HuggingFaceAdapter('model', auth_token='your_token')"
-                    .format(model=self.model_name),
+                    "     Or pass it directly: HuggingFaceAdapter('model', auth_token='your_token')".format(
+                        model=self.model_name
+                    ),
                     cause=e,
                 )
             if "404" in err or "not found" in err:
@@ -376,7 +386,11 @@ class HuggingFaceAdapter(AbstractChatModel):
 
     # torch.cuda.OutOfMemoryError exists on PyTorch 1.13 and later.
     _OOM_EXCEPTIONS = (RuntimeError,)
-    if TORCH_INSTALLED and hasattr(torch, "cuda") and hasattr(torch.cuda, "OutOfMemoryError"):
+    if (
+        TORCH_INSTALLED
+        and hasattr(torch, "cuda")
+        and hasattr(torch.cuda, "OutOfMemoryError")
+    ):
         _OOM_EXCEPTIONS = (RuntimeError, torch.cuda.OutOfMemoryError)
 
     def _reconcile_model_dtypes(self):
@@ -406,8 +420,7 @@ class HuggingFaceAdapter(AbstractChatModel):
             target_name = max(non_fp8, key=non_fp8.get)
             # Map the string back to a torch dtype
             target_dtype = next(
-                p.dtype for p in self.model.parameters()
-                if str(p.dtype) == target_name
+                p.dtype for p in self.model.parameters() if str(p.dtype) == target_name
             )
         else:
             target_dtype = torch.bfloat16
@@ -465,7 +478,9 @@ class HuggingFaceAdapter(AbstractChatModel):
             if isinstance(templated, str):
                 return templated
             if hasattr(templated, "input_ids"):
-                return self.tokenizer.decode(templated.input_ids[0], skip_special_tokens=False)
+                return self.tokenizer.decode(
+                    templated.input_ids[0], skip_special_tokens=False
+                )
             return str(templated)
         except Exception:
             # Fallback for models without a chat template
@@ -517,17 +532,28 @@ class HuggingFaceAdapter(AbstractChatModel):
             prompt_string = self._format_prompt(messages)
             if TRANSFORMERS_V5:
                 from transformers import GenerationConfig
-                merged_kwargs = {**self.default_gen_kwargs, **kwargs, "max_length": None}
+
+                merged_kwargs = {
+                    **self.default_gen_kwargs,
+                    **kwargs,
+                    "max_length": None,
+                }
                 if self.timeout is not None:
                     merged_kwargs.setdefault("max_time", self.timeout)
                 gen_config = GenerationConfig(**merged_kwargs)
-                result = self.generator(prompt_string, generation_config=gen_config, return_full_text=False)
+                result = self.generator(
+                    prompt_string, generation_config=gen_config, return_full_text=False
+                )
             else:
-                generation_args = {**self.default_gen_kwargs, **kwargs, "return_full_text": False}
+                generation_args = {
+                    **self.default_gen_kwargs,
+                    **kwargs,
+                    "return_full_text": False,
+                }
                 if self.timeout is not None:
                     generation_args.setdefault("max_time", self.timeout)
                 result = self.generator(prompt_string, **generation_args)
-            assistant_reply = result[0]['generated_text'].strip()
+            assistant_reply = result[0]["generated_text"].strip()
             return Message(role="assistant", content=assistant_reply)
         except Exception as e:
             raise self._degraded(e, phase="inference") from e
@@ -553,7 +579,9 @@ class HuggingFaceAdapter(AbstractChatModel):
         # queue.Empty when no chunk arrives in time.
         try:
             prompt_string = self._format_prompt(messages)
-            inputs = self.tokenizer(prompt_string, return_tensors="pt").to(self.model.device)
+            inputs = self.tokenizer(prompt_string, return_tensors="pt").to(
+                self.model.device
+            )
             # skip_special_tokens keeps streamed text identical to the
             # invoke output, which strips specials when decoding.
             streamer = TextIteratorStreamer(
@@ -567,7 +595,9 @@ class HuggingFaceAdapter(AbstractChatModel):
             if self.timeout is not None:
                 generation_args.setdefault("max_time", self.timeout)
             generation_args["streamer"] = streamer
-            thread = Thread(target=self.model.generate, kwargs={**inputs, **generation_args})
+            thread = Thread(
+                target=self.model.generate, kwargs={**inputs, **generation_args}
+            )
             thread.start()
             for text_chunk in streamer:
                 if text_chunk:
@@ -582,7 +612,9 @@ class HuggingFaceAdapter(AbstractChatModel):
         except Exception as e:
             raise self._degraded(e, phase="streaming") from e
 
-    async def astream(self, messages: List[Message], **kwargs) -> AsyncIterator[Message]:
+    async def astream(
+        self, messages: List[Message], **kwargs
+    ) -> AsyncIterator[Message]:
         """
         Stream response chunks asynchronously.
 
@@ -598,7 +630,9 @@ class HuggingFaceAdapter(AbstractChatModel):
                 from transformers import AsyncTextIteratorStreamer
 
                 prompt_string = self._format_prompt(messages)
-                inputs = self.tokenizer(prompt_string, return_tensors="pt").to(self.model.device)
+                inputs = self.tokenizer(prompt_string, return_tensors="pt").to(
+                    self.model.device
+                )
 
                 # Same deadlines and special-token stripping as stream.
                 async_streamer = AsyncTextIteratorStreamer(
@@ -613,7 +647,9 @@ class HuggingFaceAdapter(AbstractChatModel):
                     generation_args.setdefault("max_time", self.timeout)
                 generation_args["streamer"] = async_streamer
 
-                thread = Thread(target=self.model.generate, kwargs={**inputs, **generation_args})
+                thread = Thread(
+                    target=self.model.generate, kwargs={**inputs, **generation_args}
+                )
                 thread.start()
 
                 async for text_chunk in async_streamer:
@@ -651,7 +687,8 @@ class HuggingFaceAdapter(AbstractChatModel):
         config_max = getattr(model_config, "max_position_embeddings", None)
 
         candidates = [
-            v for v in (tokenizer_max, config_max)
+            v
+            for v in (tokenizer_max, config_max)
             if isinstance(v, int) and 0 < v < 10_000_000
         ]
         if candidates:
@@ -665,10 +702,16 @@ def run_cli():
     """
     cli_logger = get_logger(__name__ + ".cli")
     parser = argparse.ArgumentParser(description="Run HuggingFace LLM in CLI")
-    parser.add_argument("--model", type=str, default="mistral-7b", help="Model name or alias")
-    parser.add_argument("--quant", action="store_true", help="Use quantized (4-bit) model")
+    parser.add_argument(
+        "--model", type=str, default="mistral-7b", help="Model name or alias"
+    )
+    parser.add_argument(
+        "--quant", action="store_true", help="Use quantized (4-bit) model"
+    )
     parser.add_argument("--stream", action="store_true", help="Enable streaming output")
-    parser.add_argument("--token", type=str, default=None, help="Hugging Face Hub authentication token.")
+    parser.add_argument(
+        "--token", type=str, default=None, help="Hugging Face Hub authentication token."
+    )
     args = parser.parse_args()
 
     cli_logger.info("Using model: %s (quantized=%s)", args.model, args.quant)
@@ -676,7 +719,7 @@ def run_cli():
         model_name=args.model,
         quantized=args.quant,
         stream=args.stream,
-        auth_token=args.token
+        auth_token=args.token,
     )
 
     cli_logger.info("Type 'exit' to quit.")
@@ -702,6 +745,7 @@ def run_cli():
             break
         except Exception as e:
             cli_logger.error("An unexpected error occurred: %s", e)
+
 
 if __name__ == "__main__":
     run_cli()

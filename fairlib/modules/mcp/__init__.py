@@ -11,25 +11,27 @@ Client usage:
 Server usage:
     MCPServer(registry).run()
 """
-from typing import List, Optional, TYPE_CHECKING
+
+from typing import TYPE_CHECKING, List, Optional
 
 from fairlib.core.log import get_logger
 
 logger = get_logger(__name__)
 
 if TYPE_CHECKING:
-    from fairlib.core.interfaces.tools import AbstractToolRegistry
     from fairlib.core.config_schemas import MCPServerConfig
-    from .client.mcp_tool_registry import MCPToolRegistry
+    from fairlib.core.interfaces.tools import AbstractToolRegistry
+
     from ..action.tools.composite_registry import CompositeToolRegistry
+    from .client.mcp_tool_registry import MCPToolRegistry
 
 
 async def create_mcp_enhanced_registry(
-    local_registry: 'AbstractToolRegistry',
-    mcp_configs: Optional[List['MCPServerConfig']] = None,
+    local_registry: "AbstractToolRegistry",
+    mcp_configs: Optional[List["MCPServerConfig"]] = None,
     auto_load_from_settings: bool = True,
-    tool_prefix: str = "mcp"
-) -> 'CompositeToolRegistry':
+    tool_prefix: str = "mcp",
+) -> "CompositeToolRegistry":
     """
     Build a CompositeToolRegistry holding the local tools plus the tools
     discovered from MCP servers. A server that fails to connect is logged and
@@ -45,15 +47,16 @@ async def create_mcp_enhanced_registry(
     Returns:
         CompositeToolRegistry with both local and MCP tools.
     """
-    from .client.mcp_tool_registry import MCPToolRegistry
     from ..action.tools.composite_registry import CompositeToolRegistry
+    from .client.mcp_tool_registry import MCPToolRegistry
 
     composite = CompositeToolRegistry([local_registry])
 
     if auto_load_from_settings and mcp_configs is None:
         try:
             from fairlib.core.config import settings
-            mcp_settings = getattr(settings, 'mcp', None)
+
+            mcp_settings = getattr(settings, "mcp", None)
             if mcp_settings and mcp_settings.enabled:
                 mcp_configs = [c for c in mcp_settings.servers if c.enabled]
                 tool_prefix = mcp_settings.tool_prefix
@@ -85,15 +88,19 @@ def __getattr__(name: str):
     loaded on first use."""
     if name == "MCPClient":
         from .client.mcp_client import MCPClient
+
         return MCPClient
     elif name == "MCPToolAdapter":
         from .client.mcp_tool_adapter import MCPToolAdapter
+
         return MCPToolAdapter
     elif name == "MCPToolRegistry":
         from .client.mcp_tool_registry import MCPToolRegistry
+
         return MCPToolRegistry
     elif name == "MCPServer":
         from .server.mcp_server import MCPServer
+
         return MCPServer
     raise AttributeError(f"module 'fairlib.modules.mcp' has no attribute '{name}'")
 

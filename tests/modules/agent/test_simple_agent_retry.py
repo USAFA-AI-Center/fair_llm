@@ -2,9 +2,9 @@
 """Tests for SimpleAgent retry-on-PlannerParseError behavior."""
 
 import asyncio
+from unittest.mock import AsyncMock
 
 import pytest
-from unittest.mock import AsyncMock
 
 from fairlib.core.errors import PlannerParseError
 from fairlib.core.message import FinalAnswer

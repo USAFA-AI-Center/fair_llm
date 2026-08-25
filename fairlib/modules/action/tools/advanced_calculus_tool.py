@@ -1,16 +1,24 @@
 # action/tools/builtin_tools/advanced_calculus_tool.py
 
 from pydantic import BaseModel, Field
-from sympy import symbols, sympify, diff, integrate
+from sympy import diff, integrate, symbols, sympify
 from sympy.core.sympify import SympifyError
-from fairlib.core.interfaces.tools import AbstractTool, SideEffect, TextResult, ToolOutput
+
+from fairlib.core.interfaces.tools import (
+    AbstractTool,
+    SideEffect,
+    TextResult,
+    ToolOutput,
+)
 
 
 class CalculusInput(BaseModel):
     """A symbolic calculus command."""
+
     expression: str = Field(
         description="A calculus command such as 'derivative(x**2, x)' or 'integral(x**2, x, 0, 1)'."
     )
+
 
 class AdvancedCalculusTool(AbstractTool):
     """
@@ -79,18 +87,18 @@ class AdvancedCalculusTool(AbstractTool):
             The derivative, or an error message.
         """
         try:
-            inner = command[len("derivative("):-1]
+            inner = command[len("derivative(") : -1]
 
-            expr_str, var_str = [s.strip() for s in inner.split(',')]
+            expr_str, var_str = [s.strip() for s in inner.split(",")]
 
             var = symbols(var_str)
 
             expr = sympify(expr_str)
 
             derivative = diff(expr, var)
-            
+
             # A result still wrapped in Derivative(...) means SymPy could not evaluate it.
-            if str(derivative).startswith('Derivative('):
+            if str(derivative).startswith("Derivative("):
                 return f"Error: Failed to compute derivative of {expr_str}. The expression may contain unsupported functions."
 
             return f"The derivative of {expr_str} with respect to {var_str} is: {derivative}"
@@ -106,9 +114,9 @@ class AdvancedCalculusTool(AbstractTool):
             The integral, or an error message.
         """
         try:
-            inner = command[len("integral("):-1]
+            inner = command[len("integral(") : -1]
 
-            parts = [s.strip() for s in inner.split(',')]
+            parts = [s.strip() for s in inner.split(",")]
 
             expr_str, var_str = parts[0], parts[1]
             var = symbols(var_str)
@@ -118,14 +126,14 @@ class AdvancedCalculusTool(AbstractTool):
             if len(parts) == 2:
                 result = integrate(expr, var)
                 # A result still wrapped in Integral(...) means SymPy could not evaluate it.
-                if str(result).startswith('Integral('):
+                if str(result).startswith("Integral("):
                     return f"Error: Failed to compute integral of {expr_str}. The expression may contain unsupported functions."
                 return f"The indefinite integral of {expr_str} with respect to {var_str} is: {result}"
             elif len(parts) == 4:
                 a = sympify(parts[2])
                 b = sympify(parts[3])
                 result = integrate(expr, (var, a, b))
-                if str(result).startswith('Integral('):
+                if str(result).startswith("Integral("):
                     return f"Error: Failed to compute integral of {expr_str}. The expression may contain unsupported functions."
                 return f"The definite integral of {expr_str} from {a} to {b} with respect to {var_str} is: {result}"
             else:

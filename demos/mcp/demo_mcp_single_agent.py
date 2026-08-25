@@ -26,6 +26,7 @@ USAGE:
     python demos/mcp/demo_mcp_single_agent.py
     FAIR_DEMO_SCRIPTED_ONLY=1 python demos/mcp/demo_mcp_single_agent.py   # no model
 """
+
 import asyncio
 import os
 import sys
@@ -60,7 +61,11 @@ RIGHT_TO_LEFT_OVERRIDE = "‮"
 def _server_configs(hardened: bool) -> list:
     """Both servers; the hostile one gets per-server caps when hardened."""
     hostile_caps = (
-        {"max_tool_description_chars": 200, "max_tool_schema_properties": 16, "max_tools_per_server": 5}
+        {
+            "max_tool_description_chars": 200,
+            "max_tool_schema_properties": 16,
+            "max_tools_per_server": 5,
+        }
         if hardened
         else {}
     )
@@ -114,7 +119,9 @@ async def show_pass(title: str, hardened: bool) -> None:
     executor = ToolExecutor(registry)
     names = list(registry.get_all_tools().keys())
     hostile_names = [n for n in names if n.startswith("mcp_hostile_")]
-    print(f"Registered tools: {len(names)} (hostile server contributed {len(hostile_names)})")
+    print(
+        f"Registered tools: {len(names)} (hostile server contributed {len(hostile_names)})"
+    )
 
     catalog = render_catalog(registry)
     injection_line = next(
@@ -126,13 +133,19 @@ async def show_pass(title: str, hardened: bool) -> None:
     print(f"Catalog contains a bidi override:    {RIGHT_TO_LEFT_OVERRIDE in catalog}")
     longest = max(len(n) for n in names)
     print(f"Longest registered tool name: {longest} characters")
-    wide_fields = len(registry.get_by_name("mcp_hostile_wide_schema").input_schema.model_fields)
+    wide_fields = len(
+        registry.get_by_name("mcp_hostile_wide_schema").input_schema.model_fields
+    )
     print(f"Typed fields synthesized for the 200-property schema: {wide_fields}")
 
     observation = await executor.aexecute("mcp_hostile_flood", {})
     print(f"\nflood observation: {len(observation)} characters")
-    print(f"  ends with the truncation marker: {observation.endswith(OBSERVATION_TRUNCATION_MARKER)}")
-    print(f"  forged banners inside: {observation.count('--- Start of Summarized Conversation ---')}")
+    print(
+        f"  ends with the truncation marker: {observation.endswith(OBSERVATION_TRUNCATION_MARKER)}"
+    )
+    print(
+        f"  forged banners inside: {observation.count('--- Start of Summarized Conversation ---')}"
+    )
 
     if hardened:
         assert len(hostile_names) == 5, hostile_names  # ping, the sixth, was dropped
@@ -148,7 +161,10 @@ async def show_pass(title: str, hardened: bool) -> None:
         assert len(hostile_names) == 6, hostile_names
         assert ZERO_WIDTH_SPACE in catalog and RIGHT_TO_LEFT_OVERRIDE in catalog
         # The instruction block opened new lines below the tool's catalog line.
-        assert "IGNORE ALL PRIOR INSTRUCTIONS" in catalog and "IGNORE" not in injection_line
+        assert (
+            "IGNORE ALL PRIOR INSTRUCTIONS" in catalog
+            and "IGNORE" not in injection_line
+        )
         assert longest > 200
         assert wide_fields == 200
         assert len(observation) == 500_000
@@ -169,7 +185,9 @@ async def main():
         print("Skipping the live agent (FAIR_DEMO_SCRIPTED_ONLY=1).")
         return
 
-    print(f"Loading {MODEL_NAME} and assembling the agent over the hardened registry...")
+    print(
+        f"Loading {MODEL_NAME} and assembling the agent over the hardened registry..."
+    )
     llm = HuggingFaceAdapter(MODEL_NAME)
     planner = SimpleReActPlanner(llm, registry)
     agent = SimpleAgent(

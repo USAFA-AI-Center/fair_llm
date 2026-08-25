@@ -1,11 +1,13 @@
-from pydantic import BaseModel, Field, ConfigDict
-from typing import Optional, Dict, List, Literal, Tuple
+from typing import Dict, List, Literal, Optional, Tuple
+
+from pydantic import BaseModel, ConfigDict, Field
 
 """Pydantic schemas for settings.yml; AppSettings is the validated root."""
 
 
 class APIKeys(BaseModel):
     """Third-party API keys; all optional so local-only setups work."""
+
     openai_api_key: Optional[str] = None
     """The OpenAI API key."""
 
@@ -15,12 +17,13 @@ class APIKeys(BaseModel):
 
 class SearchEngineSettings(BaseModel):
     """Web search credentials and cache knobs."""
+
     google_cse_search_api: Optional[str] = None
     """The Google Custom Search API key."""
 
     google_cse_search_engine_id: Optional[str] = None
     """The Google Custom Search engine id."""
-    
+
     web_search_cache_ttl: Optional[int] = 3600
     web_search_cache_max_size: Optional[int] = 1000
     web_search_max_results: Optional[int] = 10
@@ -28,6 +31,7 @@ class SearchEngineSettings(BaseModel):
 
 class ModelSettings(BaseModel):
     """One named model entry in the models map."""
+
     provider: str
     """The provider name, such as openai, anthropic, or ollama."""
 
@@ -43,6 +47,7 @@ class ModelSettings(BaseModel):
 
 class SecuritySettings(BaseModel):
     """Security feature switches."""
+
     model_config = ConfigDict(extra="forbid")
 
     enable_input_validation: bool = True
@@ -57,110 +62,131 @@ class SecuritySettings(BaseModel):
 
 # RAG system configuration
 
+
 class RAGPathSettings(BaseModel):
     """Schema for RAG system paths."""
+
     files_directory: str = "/app/docs"
     """Directory for storing uploaded documents"""
-    
+
     vector_store_dir: str = "/app/vector_store"
     """Directory for vector store files (e.g., FAISS)"""
 
 
 class DocumentProcessingSettings(BaseModel):
     """Schema for document processing configuration."""
+
     supported_extensions: List[str] = Field(
-        default_factory=lambda: [".pdf", ".docx", ".txt", ".csv", ".xlsx", ".sql", ".pptx"]
+        default_factory=lambda: [
+            ".pdf",
+            ".docx",
+            ".txt",
+            ".csv",
+            ".xlsx",
+            ".sql",
+            ".pptx",
+        ]
     )
     """List of supported file extensions for processing"""
-    
+
     max_chunk_chars: int = Field(default=1500, ge=100)
     """Maximum characters per chunk when splitting documents"""
 
     enable_ocr: bool = False
     """Enable OCR for image-based PDFs; needs the documents extra plus poppler and tesseract."""
-    
+
     ocr_dpi: int = Field(default=200, ge=72, le=600)
     """DPI setting for OCR processing"""
 
 
 class EmbeddingSettings(BaseModel):
     """Schema for embedding model configuration."""
+
     embedding_model: str = "sentence-transformers/multi-qa-mpnet-base-dot-v1"
     """Model for generating document embeddings"""
-    
+
     cross_encoder_model: str = "cross-encoder/ms-marco-MiniLM-L-6-v2"
     """Model for re-ranking retrieved documents"""
-    
+
     batch_size: int = Field(default=64, ge=1)
     """Batch size for embedding generation"""
 
 
 class RetrievalSettings(BaseModel):
     """Schema for retrieval configuration."""
+
     default_top_k: int = Field(default=15, ge=1)
     """Default number of documents to retrieve"""
-    
+
     pool_multiplier: int = Field(default=3, ge=1)
     """Multiplier for initial retrieval pool size"""
-    
+
     max_initial_retrieval_docs: int = Field(default=75, ge=1)
     """Maximum documents in initial retrieval"""
-    
+
     rerank_enabled: bool = True
     """Enable cross-encoder reranking"""
 
 
 class VectorStoreSettings(BaseModel):
     """Schema for vector store configuration."""
+
     backend: str = Field(default="faiss", pattern="^(faiss|chroma|qdrant|pinecone)$")
     """Vector store backend to use"""
-    
+
     use_gpu: bool = True
     """Attempt to use GPU acceleration if available"""
-    
+
     index_type: str = "IVF"
     """FAISS index type (for FAISS backend)"""
 
 
 class RAGSystemSettings(BaseModel):
     """Schema for the complete RAG system, usable by any retrieval pipeline."""
+
     paths: RAGPathSettings = Field(default_factory=RAGPathSettings)
     """File and storage paths"""
-    
-    document_processing: DocumentProcessingSettings = Field(default_factory=DocumentProcessingSettings)
+
+    document_processing: DocumentProcessingSettings = Field(
+        default_factory=DocumentProcessingSettings
+    )
     """Document processing settings"""
-    
+
     embeddings: EmbeddingSettings = Field(default_factory=EmbeddingSettings)
     """Embedding model configuration"""
-    
+
     retrieval: RetrievalSettings = Field(default_factory=RetrievalSettings)
     """Retrieval parameters"""
-    
+
     vector_store: VectorStoreSettings = Field(default_factory=VectorStoreSettings)
     """Vector store configuration"""
 
 
 # Cache configuration
 
+
 class CacheSettings(BaseModel):
     """Schema for system-wide cache configuration."""
+
     query_cache_enabled: bool = True
     """Enable query result caching"""
-    
+
     max_cache_size: int = Field(default=1000, ge=1)
     """Maximum number of cached items"""
-    
+
     cache_ttl: int = Field(default=3600, ge=0)
     """Cache time-to-live in seconds (0 = no expiry)"""
-    
+
     redis_url: Optional[str] = None
     """Redis URL for distributed caching (optional)"""
 
 
 # LLM configuration
 
+
 class LLMSettings(BaseModel):
     """Schema for LLM-specific settings."""
+
     max_retries: int = Field(default=3, ge=0)
     """Maximum retry attempts for LLM calls"""
 
@@ -170,8 +196,10 @@ class LLMSettings(BaseModel):
 
 # MCP configuration
 
+
 class MCPServerConfig(BaseModel):
     """One MCP server connection, over stdio (subprocess) or SSE (HTTP)."""
+
     name: str
     """Unique identifier for this MCP server."""
 
@@ -212,6 +240,7 @@ class MCPServerConfig(BaseModel):
 
 class MCPSettings(BaseModel):
     """Model Context Protocol configuration: external tool servers and the tool prefix."""
+
     enabled: bool = False
     """Master switch for MCP support."""
 
@@ -226,6 +255,7 @@ class MCPSettings(BaseModel):
 
 
 # Main application settings
+
 
 class ToolDispatchSettings(BaseModel):
     """How a turn's batch of tool calls is scheduled.
@@ -279,8 +309,8 @@ class StreamingSettings(BaseModel):
     """If False, model calls use ainvoke and no stream events are emitted."""
 
 
-
 # Limits and hygiene switches (opt-in)
+
 
 class ObservationLimits(BaseModel):
     """Caps on what one tool call may put into the agent's observation. 0 = unlimited."""
@@ -440,6 +470,7 @@ class TextHygieneSettings(BaseModel):
 
 class AppSettings(BaseModel):
     """Top-level settings schema aggregating every section."""
+
     api_keys: APIKeys
     """Third-party API keys."""
 

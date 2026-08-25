@@ -25,7 +25,11 @@ def _warn_threshold(restore_settings_singleton):
     """The warning is off by default; these tests turn it on at 100."""
     import fairlib.core.config as config_mod
 
-    config_mod.settings.limits.events.subscriber_warn_threshold = _SUBSCRIBER_WARN_THRESHOLD
+    config_mod.settings.limits.events.subscriber_warn_threshold = (
+        _SUBSCRIBER_WARN_THRESHOLD
+    )
+
+
 from fairlib.core.events import MemorySummarizedEvent
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.message import Message
@@ -57,6 +61,7 @@ class TestAbstractEventBusContract:
         # be instantiated.
         class Incomplete(AbstractEventBus):
             pass
+
         with pytest.raises(TypeError):
             Incomplete()  # type: ignore[abstract]
 
@@ -102,6 +107,7 @@ class TestSubscribeAndEmit:
         events subscribe to each leaf type explicitly. Keeps the contract
         predictable - no surprise fires from inheritance.
         """
+
         @dataclasses.dataclass(frozen=True)
         class _SampleSubclass(_SampleEvent):
             extra: str = "x"
@@ -322,6 +328,7 @@ class TestExistingEventsAreFairlibEvents:
 
     def test_response_repeat_event_inherits_fairlib_event(self):
         from fairlib.core.events import ResponseRepeatEvent
+
         assert issubclass(ResponseRepeatEvent, FairlibEvent)
 
     def test_existing_event_fields_preserved(self):
@@ -343,14 +350,17 @@ class TestExistingEventsAreFairlibEvents:
 class TestPublicAPIExports:
     def test_fairlib_event_exported_at_top_level(self):
         from fairlib import FairlibEvent as Exported
+
         assert Exported is FairlibEvent
 
     def test_agent_event_bus_exported(self):
         from fairlib import AgentEventBus as Exported
+
         assert Exported is AgentEventBus
 
     def test_abstract_event_bus_exported(self):
         from fairlib import AbstractEventBus as Exported
+
         assert Exported is AbstractEventBus
 
 
@@ -389,9 +399,7 @@ class TestSubscriberHygiene:
             for _ in range(_SUBSCRIBER_WARN_THRESHOLD):
                 bus.subscribe(_SampleEvent, lambda e: None)
 
-        warnings = [
-            r for r in caplog.records if "subscribers for" in r.getMessage()
-        ]
+        warnings = [r for r in caplog.records if "subscribers for" in r.getMessage()]
         # Edge-triggered: exactly one warning on the crossing, naming the type.
         assert len(warnings) == 1
         assert _SampleEvent.__name__ in warnings[0].getMessage()
@@ -402,7 +410,5 @@ class TestSubscriberHygiene:
             for _ in range(_SUBSCRIBER_WARN_THRESHOLD - 1):
                 bus.subscribe(_SampleEvent, lambda e: None)
 
-        warnings = [
-            r for r in caplog.records if "subscribers for" in r.getMessage()
-        ]
+        warnings = [r for r in caplog.records if "subscribers for" in r.getMessage()]
         assert warnings == []

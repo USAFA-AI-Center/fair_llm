@@ -8,7 +8,6 @@ serialization, without knowing the concrete planner subclass.
 
 import json
 
-
 from fairlib.core.message import Action, FinalAnswer, Thought, ToolCallBatch
 from fairlib.modules.planning.react_planner import ReActPlanner
 from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner

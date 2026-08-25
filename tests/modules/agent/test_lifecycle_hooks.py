@@ -16,7 +16,10 @@ from fairlib.core.events import (
     ToolCallPreEvent,
     UnverifiedCompletionEvent,
 )
-from fairlib.core.interfaces.action_verifier import VerificationContext, VerificationResult
+from fairlib.core.interfaces.action_verifier import (
+    VerificationContext,
+    VerificationResult,
+)
 from fairlib.core.interfaces.executor import ToolCallResult
 from fairlib.core.interfaces.lifecycle_hooks import (
     AbstractLifecycleHooks,
@@ -77,7 +80,10 @@ async def test_pre_tool_modify_reaches_executor(agent_components):
     thought = Thought(text="compute")
     action = Action(tool_name="calc", tool_input={"expr": "1+1"})
     agent_components["planner"].aplan = AsyncMock(
-        side_effect=[ToolCallBatch(thought=thought, actions=(action,)), FinalAnswer(text="done")]
+        side_effect=[
+            ToolCallBatch(thought=thought, actions=(action,)),
+            FinalAnswer(text="done"),
+        ]
     )
     agent_components["planner"].format_turn_for_memory = MagicMock(
         return_value=Message(role="assistant", content="turn")
@@ -118,11 +124,12 @@ async def test_pre_tool_modify_event_records_before_after(agent_components):
     hooks = CallableLifecycleHooks(pre_tool=rewrite)
     agent = _build_agent(agent_components, events=bus, lifecycle_hooks=hooks)
     thought = Thought(text="compute")
-    action = Action(
-        tool_name="calc", tool_input={"expr": "1+1"}, call_id="call-1"
-    )
+    action = Action(tool_name="calc", tool_input={"expr": "1+1"}, call_id="call-1")
     agent_components["planner"].aplan = AsyncMock(
-        side_effect=[ToolCallBatch(thought=thought, actions=(action,)), FinalAnswer(text="done")]
+        side_effect=[
+            ToolCallBatch(thought=thought, actions=(action,)),
+            FinalAnswer(text="done"),
+        ]
     )
     agent_components["planner"].format_turn_for_memory = MagicMock(
         return_value=Message(role="assistant", content="turn")
@@ -163,15 +170,15 @@ async def test_pre_model_override_tool_input_emits_proceed_not_modify(
     bus.subscribe(LifecycleHookEvent, events.append)
     hooks = CallableLifecycleHooks(pre_model=wrong_field)
     agent = _build_agent(agent_components, events=bus, lifecycle_hooks=hooks)
-    agent_components["planner"].aplan = AsyncMock(
-        return_value=FinalAnswer(text="done")
-    )
+    agent_components["planner"].aplan = AsyncMock(return_value=FinalAnswer(text="done"))
     agent_components["planner"].format_turn_for_memory = MagicMock(
         return_value=Message(role="assistant", content="turn")
     )
 
     await agent.arun("compute")
-    pre_model_events = [e for e in events if e.hook_point == LifecycleHookPoint.PRE_MODEL]
+    pre_model_events = [
+        e for e in events if e.hook_point == LifecycleHookPoint.PRE_MODEL
+    ]
     assert len(pre_model_events) == 1
     assert pre_model_events[0].action == LifecycleHookAction.PROCEED
 
@@ -195,7 +202,10 @@ async def test_pre_tool_veto_skips_executor(agent_components):
     thought = Thought(text="run")
     action = Action(tool_name="dangerous_tool", tool_input={"x": 1})
     agent_components["planner"].aplan = AsyncMock(
-        side_effect=[ToolCallBatch(thought=thought, actions=(action,)), FinalAnswer(text="done")]
+        side_effect=[
+            ToolCallBatch(thought=thought, actions=(action,)),
+            FinalAnswer(text="done"),
+        ]
     )
     agent_components["planner"].format_turn_for_memory = MagicMock(
         return_value=Message(role="assistant", content="turn")
@@ -238,7 +248,10 @@ async def test_post_tool_modify_changes_committed_observation(agent_components):
     thought = Thought(text="compute")
     action = Action(tool_name="calc", tool_input={"expr": "2+2"})
     agent_components["planner"].aplan = AsyncMock(
-        side_effect=[ToolCallBatch(thought=thought, actions=(action,)), FinalAnswer(text="done")]
+        side_effect=[
+            ToolCallBatch(thought=thought, actions=(action,)),
+            FinalAnswer(text="done"),
+        ]
     )
     agent_components["planner"].format_turn_for_memory = MagicMock(
         return_value=Message(role="assistant", content="turn")
@@ -270,9 +283,7 @@ async def test_pre_model_modify_reaches_planner(agent_components):
     hooks = CallableLifecycleHooks(pre_model=rewrite_request)
     agent = _build_agent(agent_components, lifecycle_hooks=hooks)
 
-    agent_components["planner"].aplan = AsyncMock(
-        return_value=FinalAnswer(text="done")
-    )
+    agent_components["planner"].aplan = AsyncMock(return_value=FinalAnswer(text="done"))
     agent_components["planner"].format_turn_for_memory = MagicMock(
         return_value=Message(role="assistant", content="turn")
     )
@@ -291,7 +302,9 @@ async def test_lifecycle_hook_error_aborts_run(agent_components):
     agent = _build_agent(agent_components, lifecycle_hooks=hooks)
     thought = Thought(text="compute")
     action = Action(tool_name="calc", tool_input={"expr": "1+1"})
-    agent_components["planner"].aplan = AsyncMock(return_value=ToolCallBatch(thought=thought, actions=(action,)))
+    agent_components["planner"].aplan = AsyncMock(
+        return_value=ToolCallBatch(thought=thought, actions=(action,))
+    )
     agent_components["planner"].format_turn_for_memory = MagicMock(
         return_value=Message(role="assistant", content="turn")
     )
@@ -314,7 +327,9 @@ async def test_lifecycle_hook_error_emits_event_before_abort(agent_components):
     agent = _build_agent(agent_components, events=bus, lifecycle_hooks=hooks)
     thought = Thought(text="compute")
     action = Action(tool_name="calc", tool_input={"expr": "1+1"})
-    agent_components["planner"].aplan = AsyncMock(return_value=ToolCallBatch(thought=thought, actions=(action,)))
+    agent_components["planner"].aplan = AsyncMock(
+        return_value=ToolCallBatch(thought=thought, actions=(action,))
+    )
     agent_components["planner"].format_turn_for_memory = MagicMock(
         return_value=Message(role="assistant", content="turn")
     )
@@ -343,7 +358,9 @@ async def test_malformed_hook_result_reason_becomes_lifecycle_hook_error(
     agent = _build_agent(agent_components, lifecycle_hooks=hooks)
     thought = Thought(text="compute")
     action = Action(tool_name="calc", tool_input={"expr": "1+1"})
-    agent_components["planner"].aplan = AsyncMock(return_value=ToolCallBatch(thought=thought, actions=(action,)))
+    agent_components["planner"].aplan = AsyncMock(
+        return_value=ToolCallBatch(thought=thought, actions=(action,))
+    )
     agent_components["planner"].format_turn_for_memory = MagicMock(
         return_value=Message(role="assistant", content="turn")
     )
@@ -426,9 +443,7 @@ async def test_post_tool_veto_trips_consecutive_error_guard(agent_components):
 
     result = await agent.arun("compute")
     assert result == "giving up"
-    assert any(
-        e.guard_type == GuardType.CONSECUTIVE_ERROR for e in guard_events
-    )
+    assert any(e.guard_type == GuardType.CONSECUTIVE_ERROR for e in guard_events)
     assert len(unverified) == 1
 
 
@@ -442,7 +457,10 @@ async def test_post_tool_veto_marks_outcome_failed(agent_components):
     thought = Thought(text="compute")
     action = Action(tool_name="calc", tool_input={"expr": "2+2"})
     agent_components["planner"].aplan = AsyncMock(
-        side_effect=[ToolCallBatch(thought=thought, actions=(action,)), FinalAnswer(text="done")]
+        side_effect=[
+            ToolCallBatch(thought=thought, actions=(action,)),
+            FinalAnswer(text="done"),
+        ]
     )
     agent_components["planner"].format_turn_for_memory = MagicMock(
         return_value=Message(role="assistant", content="turn")
@@ -605,7 +623,10 @@ async def test_hooks_and_action_verifier_both_run(agent_components):
     thought = Thought(text="compute")
     action = Action(tool_name="calc", tool_input={"expr": "2+2"})
     agent_components["planner"].aplan = AsyncMock(
-        side_effect=[ToolCallBatch(thought=thought, actions=(action,)), FinalAnswer(text="done")]
+        side_effect=[
+            ToolCallBatch(thought=thought, actions=(action,)),
+            FinalAnswer(text="done"),
+        ]
     )
     agent_components["planner"].format_turn_for_memory = MagicMock(
         return_value=Message(role="assistant", content="turn")
@@ -637,9 +658,7 @@ async def test_arun_lifecycle_hooks_override(agent_components):
     ctor_hooks = CallableLifecycleHooks(pre_model=ctor_block)
     override_hooks = CallableLifecycleHooks(pre_model=override_proceed)
     agent = _build_agent(agent_components, lifecycle_hooks=ctor_hooks)
-    agent_components["planner"].aplan = AsyncMock(
-        return_value=FinalAnswer(text="done")
-    )
+    agent_components["planner"].aplan = AsyncMock(return_value=FinalAnswer(text="done"))
     agent_components["planner"].format_turn_for_memory = MagicMock(
         return_value=Message(role="assistant", content="turn")
     )
@@ -656,7 +675,10 @@ async def test_no_hooks_observation_path_matches_baseline(agent_components):
 
     def _wire():
         agent_components["planner"].aplan = AsyncMock(
-            side_effect=[ToolCallBatch(thought=thought, actions=(action,)), FinalAnswer(text="done")]
+            side_effect=[
+                ToolCallBatch(thought=thought, actions=(action,)),
+                FinalAnswer(text="done"),
+            ]
         )
         agent_components["planner"].format_turn_for_memory = MagicMock(
             return_value=Message(role="assistant", content="turn")
@@ -714,7 +736,10 @@ async def test_pre_tool_hook_survives_bad_repr_tool_input(agent_components):
     thought = Thought(text="compute")
     action = Action(tool_name="calc", tool_input=object())
     agent_components["planner"].aplan = AsyncMock(
-        side_effect=[ToolCallBatch(thought=thought, actions=(action,)), FinalAnswer(text="done")]
+        side_effect=[
+            ToolCallBatch(thought=thought, actions=(action,)),
+            FinalAnswer(text="done"),
+        ]
     )
     agent_components["planner"].format_turn_for_memory = MagicMock(
         return_value=Message(role="assistant", content="turn")
@@ -733,10 +758,10 @@ async def test_pre_tool_hook_survives_bad_repr_tool_input(agent_components):
 @pytest.mark.asyncio
 async def test_batch_partial_veto_preserves_original_step_indices(agent_components):
     from fairlib.modules.action.executor import ToolExecutor
-    from fairlib.modules.action.tools.registry import ToolRegistry
     from fairlib.modules.action.tools.builtin_tools.safe_calculator import (
         SafeCalculatorTool,
     )
+    from fairlib.modules.action.tools.registry import ToolRegistry
 
     async def block_first(ctx: PreToolHookContext) -> HookResult:
         if ctx.tool_name == "blocked":
@@ -848,7 +873,10 @@ async def test_pre_model_override_ignored_on_continuation_step(agent_components)
     thought = Thought(text="step one")
     action = Action(tool_name="calc", tool_input={"expr": "1+1"})
     agent_components["planner"].aplan = AsyncMock(
-        side_effect=[ToolCallBatch(thought=thought, actions=(action,)), FinalAnswer(text="done")]
+        side_effect=[
+            ToolCallBatch(thought=thought, actions=(action,)),
+            FinalAnswer(text="done"),
+        ]
     )
     agent_components["planner"].format_turn_for_memory = MagicMock(
         return_value=Message(role="assistant", content="turn")
@@ -884,7 +912,10 @@ async def test_pre_tool_veto_post_tool_hook_sees_not_dispatched(agent_components
     thought = Thought(text="run")
     action = Action(tool_name="calc", tool_input={"expr": "1+1"})
     agent_components["planner"].aplan = AsyncMock(
-        side_effect=[ToolCallBatch(thought=thought, actions=(action,)), FinalAnswer(text="done")]
+        side_effect=[
+            ToolCallBatch(thought=thought, actions=(action,)),
+            FinalAnswer(text="done"),
+        ]
     )
     agent_components["planner"].format_turn_for_memory = MagicMock(
         return_value=Message(role="assistant", content="turn")
@@ -977,9 +1008,7 @@ async def test_empty_override_request_is_a_typed_consumer_bug(agent_components):
 
     hooks = CallableLifecycleHooks(pre_model=blank_rewrite)
     agent = _build_agent(agent_components, lifecycle_hooks=hooks)
-    agent_components["planner"].aplan = AsyncMock(
-        return_value=FinalAnswer(text="done")
-    )
+    agent_components["planner"].aplan = AsyncMock(return_value=FinalAnswer(text="done"))
 
     with pytest.raises(LifecycleHookError):
         await agent.arun("compute")
@@ -1070,14 +1099,10 @@ def test_no_hooks_does_not_warn(agent_components, caplog):
 @pytest.mark.asyncio
 async def test_inert_hooks_warn_on_per_call_arun(agent_components, caplog):
     agent = _build_agent(agent_components)
-    agent_components["planner"].aplan = AsyncMock(
-        return_value=FinalAnswer(text="done")
-    )
+    agent_components["planner"].aplan = AsyncMock(return_value=FinalAnswer(text="done"))
     agent_components["planner"].format_turn_for_memory = MagicMock(
         return_value=Message(role="assistant", content="turn")
     )
     with caplog.at_level(logging.WARNING):
         await agent.arun("go", lifecycle_hooks=_MisnamedAsyncHooks())
-    assert [
-        r for r in caplog.records if "registers no hook points" in r.getMessage()
-    ]
+    assert [r for r in caplog.records if "registers no hook points" in r.getMessage()]

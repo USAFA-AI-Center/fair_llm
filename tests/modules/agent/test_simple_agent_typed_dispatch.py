@@ -16,9 +16,9 @@ _last_error mirror - implementors catch the typed exception.
 """
 
 import asyncio
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from unittest.mock import AsyncMock, MagicMock
 
 from fairlib.core.errors import (
     AdapterError,
@@ -28,8 +28,8 @@ from fairlib.core.errors import (
 )
 from fairlib.core.message import Action, FinalAnswer, Message, Thought, ToolCallBatch
 
-
 # AdapterError dispatch
+
 
 def test_adapter_error_propagates_with_typed_cause(mock_components, build_agent):
     """When the planner raises AdapterError, arun propagates it.
@@ -55,6 +55,7 @@ def test_adapter_error_propagates_with_typed_cause(mock_components, build_agent)
 
 
 # ToolInvocationError dispatch
+
 
 def test_tool_invocation_error_surfaces_tool_name_in_observation(
     mock_components, build_agent
@@ -99,10 +100,9 @@ def test_tool_invocation_error_surfaces_tool_name_in_observation(
         for call in mock_components["memory"].add_message.call_args_list
         if isinstance(call.args[0], Message)
     ]
-    assert any(
-        "calculator" in c and "Error" in c
-        for c in added_contents
-    ), f"Expected typed observation referencing 'calculator'; got {added_contents}"
+    assert any("calculator" in c and "Error" in c for c in added_contents), (
+        f"Expected typed observation referencing 'calculator'; got {added_contents}"
+    )
 
 
 def test_validation_error_echoes_expected_input_into_observation(
@@ -184,12 +184,13 @@ def test_bare_executor_exception_is_wrapped_as_tool_invocation_error(
         for call in mock_components["memory"].add_message.call_args_list
         if isinstance(call.args[0], Message)
     ]
-    assert any(
-        "web_search" in c and "network is down" in c for c in added_contents
-    ), f"Expected wrapped observation referencing 'web_search'; got {added_contents}"
+    assert any("web_search" in c and "network is down" in c for c in added_contents), (
+        f"Expected wrapped observation referencing 'web_search'; got {added_contents}"
+    )
 
 
 # MaxStepsExceeded dispatch
+
 
 def test_max_steps_exhausted_raises_with_partial_history(mock_components, build_agent):
     """When the loop runs out of steps without a FinalAnswer, arun raises

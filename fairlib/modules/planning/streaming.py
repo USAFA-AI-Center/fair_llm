@@ -46,7 +46,6 @@ _TOOL_INPUT_START_RE = re.compile(r"\s*tool_input:", re.IGNORECASE)
 _TOOL_INPUT_ANY_RE = re.compile(r"tool_input:", re.IGNORECASE)
 
 
-
 def _over_hold(text: str) -> bool:
     """Whether held text exceeds limits.planner.max_stream_hold_chars.
 

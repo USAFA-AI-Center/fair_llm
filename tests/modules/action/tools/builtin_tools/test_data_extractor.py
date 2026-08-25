@@ -1,7 +1,8 @@
 # tests/modules/tools/builtin_tools/test_data_extractor.py
 import json
-import types
 import sys
+import types
+
 import pandas as pd
 
 # Stub PyPDF2 before the SUT is imported, so no real module is loaded
@@ -12,8 +13,16 @@ import fairlib.modules.action.tools.builtin_tools.data_extractor as de_mod  # no
 
 class FakeLLM:
     """Minimal LLM double returning a JSON string; can inject fenced output."""
-    def __init__(self, payload: dict | None = None, fenced: bool = False, raise_err: bool = False):
-        self.payload = payload or {"url": "https://api.example.com?q=x", "method": "GET", "headers": {}, "explanation": "ok"}
+
+    def __init__(
+        self, payload: dict | None = None, fenced: bool = False, raise_err: bool = False
+    ):
+        self.payload = payload or {
+            "url": "https://api.example.com?q=x",
+            "method": "GET",
+            "headers": {},
+            "explanation": "ok",
+        }
         self.fenced = fenced
         self.raise_err = raise_err
         self.calls = []
@@ -30,7 +39,17 @@ class FakeLLM:
 
 class FakeResp:
     """Fake requests.Response for ContentFetcher; supports streaming + headers."""
-    def __init__(self, body: bytes, status=200, headers=None, url="https://ex", encoding="utf-8", raise_for_status_ok=True, chunk=4096):
+
+    def __init__(
+        self,
+        body: bytes,
+        status=200,
+        headers=None,
+        url="https://ex",
+        encoding="utf-8",
+        raise_for_status_ok=True,
+        chunk=4096,
+    ):
         self._body = body
         self.status_code = status
         self.headers = headers or {"Content-Type": "text/plain"}
@@ -41,13 +60,15 @@ class FakeResp:
 
     def raise_for_status(self):
         if not self._raise_ok:
+
             class E(Exception): ...
+
             raise E("HTTP error")
 
     def iter_content(self, chunk_size=8192):
         b = self._body
         for i in range(0, len(b), self._chunk):
-            yield b[i:i+self._chunk]
+            yield b[i : i + self._chunk]
 
     def json(self):
         return json.loads(self._body.decode(self.encoding))
@@ -55,13 +76,14 @@ class FakeResp:
 
 CSV_BYTES = b"year,value\n2020,1\n2021,2\n"
 
+
 def test_urlcleaner_clean_and_extract():
-    raw = 'https://example.com/path?x=1, and also http://foo.bar/a/b.;'
+    raw = "https://example.com/path?x=1, and also http://foo.bar/a/b.;"
     urls = de_mod.URLCleaner.extract_urls_from_text(raw)
     assert urls == ["https://example.com/path?x=1", "http://foo.bar/a/b"]
 
     # trailing punctuation + missing scheme
-    cleaned = de_mod.URLCleaner.clean_url('example.org/path?y=2,')
+    cleaned = de_mod.URLCleaner.clean_url("example.org/path?y=2,")
     assert cleaned.startswith("https://example.org/path?y=2")
 
 
@@ -69,7 +91,11 @@ def test_contentfetcher_fetch_ok(monkeypatch):
     cf = de_mod.ContentFetcher(timeout=5, max_size=1024 * 1024, tool_name="test_fetch")
     # Patch the instance session.get
     body = b"<html><body>ok</body></html>"
-    resp = FakeResp(body, headers={"Content-Type": "text/html; charset=utf-8"}, url="https://site/page")
+    resp = FakeResp(
+        body,
+        headers={"Content-Type": "text/html; charset=utf-8"},
+        url="https://site/page",
+    )
     monkeypatch.setattr(cf.session, "get", lambda *a, **k: resp)
 
     content, ctype, meta = cf.fetch("https://site/page")
@@ -83,7 +109,11 @@ def test_contentfetcher_size_limit(monkeypatch):
     cf = de_mod.ContentFetcher(timeout=5, max_size=10, tool_name="test_fetch")
     big = b"x" * 50
     # stream that exceeds size
-    resp = FakeResp(big, headers={"Content-Type": "text/plain", "Content-Length": f"{len(big)}"}, url="https://x")
+    resp = FakeResp(
+        big,
+        headers={"Content-Type": "text/plain", "Content-Length": f"{len(big)}"},
+        url="https://x",
+    )
     monkeypatch.setattr(cf.session, "get", lambda *a, **k: resp)
 
     content, ctype, meta = cf.fetch("https://x")
@@ -120,7 +150,15 @@ def test_generic_api_identify_types():
 
 
 def test_generic_api_handlers_success_and_fenced_json():
-    llm = FakeLLM(payload={"url": "https://api.ex/data?x=1", "method": "GET", "headers": {}, "explanation": "demo"}, fenced=True)
+    llm = FakeLLM(
+        payload={
+            "url": "https://api.ex/data?x=1",
+            "method": "GET",
+            "headers": {},
+            "explanation": "demo",
+        },
+        fenced=True,
+    )
     api = de_mod.GenericAPIConstructor(llm)
 
     # api docs path
@@ -132,13 +170,27 @@ def test_generic_api_handlers_success_and_fenced_json():
     assert llm.calls
 
     # data portal path
-    llm2 = FakeLLM(payload={"download_urls": ["https://ex/file.csv"], "format": "csv", "explanation": "best"})
+    llm2 = FakeLLM(
+        payload={
+            "download_urls": ["https://ex/file.csv"],
+            "format": "csv",
+            "explanation": "best",
+        }
+    )
     api2 = de_mod.GenericAPIConstructor(llm2)
     portal = api2._handle_data_portal({"links": ["csv"]}, "dl")
     assert "download_urls" in portal
 
     # form interface
-    llm3 = FakeLLM(payload={"url": "https://ex/form?y=1", "method": "GET", "params": {"y": 1}, "data": {}, "explanation": "ok"})
+    llm3 = FakeLLM(
+        payload={
+            "url": "https://ex/form?y=1",
+            "method": "GET",
+            "params": {"y": 1},
+            "data": {},
+            "explanation": "ok",
+        }
+    )
     api3 = de_mod.GenericAPIConstructor(llm3)
     form = api3._handle_form_interface("https://ex", {"select": ["A"]}, "fill form")
     assert form["url"].startswith("https://")
@@ -169,13 +221,22 @@ def test_html_data_parser_tables_and_lists(monkeypatch):
     tables = parser.extract_tables(html, "https://site")
     lists = parser.extract_structured_lists(html, "https://site")
     assert tables and tables[0].data_type == "table" and tables[0].rows[0] == [2020, 1]
-    assert lists and lists[0].data_type == "definition_list" and lists[0].rows == [["City", "Paris"], ["Country", "France"]]
+    assert (
+        lists
+        and lists[0].data_type == "definition_list"
+        and lists[0].rows == [["City", "Paris"], ["Country", "France"]]
+    )
 
 
 def test_csv_parser_ok_and_error(caplog):
     p = de_mod.CSVDataParser()
     out = p.parse_csv_url(CSV_BYTES, "https://f.csv")
-    assert out and out.data_type == "csv" and out.columns == ["year", "value"] and out.rows == [[2020, 1],[2021, 2]]
+    assert (
+        out
+        and out.data_type == "csv"
+        and out.columns == ["year", "value"]
+        and out.rows == [[2020, 1], [2021, 2]]
+    )
 
     # bad content causes None
     with caplog.at_level("ERROR"):
@@ -198,7 +259,11 @@ def test_json_parser_variants_and_fallback():
     # parallel arrays
     data3 = b'{"dates":["2020","2021"], "values":[1,2]}'
     out3 = jp.parse_json(data3, "https://x.json")
-    assert out3 and out3.data_type == "json_parallel_arrays" and out3.columns == ["dates", "values"]
+    assert (
+        out3
+        and out3.data_type == "json_parallel_arrays"
+        and out3.columns == ["dates", "values"]
+    )
 
     # fallback flatten
     data4 = b'{"k":{"m":1}}'
@@ -206,7 +271,7 @@ def test_json_parser_variants_and_fallback():
     assert out4 and out4.data_type == "json_flattened"
 
     # error path
-    assert jp.parse_json(b'{bad json}', "https://x.json") is None
+    assert jp.parse_json(b"{bad json}", "https://x.json") is None
 
 
 def test_llm_data_extractor_happy_and_fenced_and_infer():
@@ -221,7 +286,10 @@ def test_llm_data_extractor_happy_and_fenced_and_infer():
     llm2 = FakeLLM(payload=payload2)
     ext2 = de_mod.LLMDataExtractor(llm2)
     out2 = ext2.extract_from_text("t", "c", "https://s")
-    assert out2.data_type in ("key_value_pairs", "general_data")  # len==2 tends to key_value_pairs
+    assert out2.data_type in (
+        "key_value_pairs",
+        "general_data",
+    )  # len==2 tends to key_value_pairs
 
     # error
     ext_err = de_mod.LLMDataExtractor(FakeLLM(raise_err=True))
@@ -230,19 +298,20 @@ def test_llm_data_extractor_happy_and_fenced_and_infer():
 
 def test_parse_input_from_search_results_json(monkeypatch):
     wd = de_mod.WebDataExtractor(FakeLLM())
+
     # make date context deterministic
     class FakeDC:
-        def get_current_date_context(self): return {"now": "2025-01-01"}
+        def get_current_date_context(self):
+            return {"now": "2025-01-01"}
+
     monkeypatch.setattr(wd, "date_context", FakeDC())
 
     data = {
         "query": "sea surface temperature",
         "results": [
-            {"url": "https://ex.com/a,",
-             "title": "T1",
-             "snippet": "S1"},
-            {"url": "http://foo.bar/b", "title": "T2", "snippet": "S2"}
-        ]
+            {"url": "https://ex.com/a,", "title": "T1", "snippet": "S1"},
+            {"url": "http://foo.bar/b", "title": "T2", "snippet": "S2"},
+        ],
     }
     parsed = wd._parse_input(json.dumps(data))
     assert parsed["original_query"] == "sea surface temperature"
@@ -253,11 +322,16 @@ def test_parse_input_from_search_results_json(monkeypatch):
 
 def test_parse_input_direct_url_json_and_plain_text(monkeypatch):
     wd = de_mod.WebDataExtractor(FakeLLM())
+
     class FakeDC:
-        def get_current_date_context(self): return {"now": "X"}
+        def get_current_date_context(self):
+            return {"now": "X"}
+
     monkeypatch.setattr(wd, "date_context", FakeDC())
 
-    parsed1 = wd._parse_input(json.dumps({"url": "example.org/x?y=1", "context": "need data"}))
+    parsed1 = wd._parse_input(
+        json.dumps({"url": "example.org/x?y=1", "context": "need data"})
+    )
     assert parsed1["urls"][0]["url"].startswith("https://example.org/x")
     assert parsed1["context"] == "need data"
 
@@ -269,7 +343,9 @@ def test_parse_input_direct_url_json_and_plain_text(monkeypatch):
 
 
 def test_extract_data_routes_csv_json_html(monkeypatch):
-    wd = de_mod.WebDataExtractor(FakeLLM(payload={"columns": [], "rows": []}))  # LLM returns no data
+    wd = de_mod.WebDataExtractor(
+        FakeLLM(payload={"columns": [], "rows": []})
+    )  # LLM returns no data
     # CSV
     out_csv = wd._extract_data("https://s.csv", CSV_BYTES, "text/csv", "ctx")
     assert out_csv and out_csv[0].data_type == "csv"
@@ -277,7 +353,11 @@ def test_extract_data_routes_csv_json_html(monkeypatch):
     # JSON
     js = b'[{"a":1},{"a":2}]'
     out_json = wd._extract_data("https://s.json", js, "application/json", "ctx")
-    assert out_json and out_json[0].data_type in ("json_array", "json_nested", "json_flattened")
+    assert out_json and out_json[0].data_type in (
+        "json_array",
+        "json_nested",
+        "json_flattened",
+    )
 
     # HTML → tables + lists (and no LLM since tables exist)
     html = b"<table><tr><th>x</th></tr><tr><td>1</td></tr></table><dl><dt>A</dt><dd=B></dd></dl>"
@@ -286,31 +366,48 @@ def test_extract_data_routes_csv_json_html(monkeypatch):
 
 
 def test_extract_pdf_and_excel(monkeypatch):
-    wd = de_mod.WebDataExtractor(FakeLLM(payload={"columns": ["item","value"], "rows":[["a","1"]]}))
+    wd = de_mod.WebDataExtractor(
+        FakeLLM(payload={"columns": ["item", "value"], "rows": [["a", "1"]]})
+    )
 
     # Mock PyPDF2.PdfReader
     class FakePage:
-        def extract_text(self): return "Some PDF text 123"
+        def extract_text(self):
+            return "Some PDF text 123"
+
     class FakeReader:
-        def __init__(self, _): self.pages = [FakePage(), FakePage()]
+        def __init__(self, _):
+            self.pages = [FakePage(), FakePage()]
+
     # Patch the PyPDF2 object that the SUT already imported
     monkeypatch.setattr(de_mod, "PyPDF2", types.SimpleNamespace(PdfReader=FakeReader))
 
     pdf_bytes = b"%PDF anything"  # arbitrary; it won’t be parsed by real PyPDF2 now
     pdf_out = wd._extract_data("https://s.pdf", pdf_bytes, "application/pdf", "ctx")
-    assert pdf_out and pdf_out[0].metadata["source_type"] == "pdf" and pdf_out[0].metadata["page_count"] == 2
+    assert (
+        pdf_out
+        and pdf_out[0].metadata["source_type"] == "pdf"
+        and pdf_out[0].metadata["page_count"] == 2
+    )
 
     # Mock pandas.read_excel to avoid real Excel parsing
     def fake_read_excel(_bytes, sheet_name=None):
-        return {
-            "Sheet1": pd.DataFrame({"a": [1, 2]}),
-            "Empty": pd.DataFrame({"a": []})
-        }
+        return {"Sheet1": pd.DataFrame({"a": [1, 2]}), "Empty": pd.DataFrame({"a": []})}
+
     monkeypatch.setattr(de_mod.pd, "read_excel", fake_read_excel)
 
     xlsx = b"PK\x03\x04fake"  # arbitrary bytes; parser is mocked
-    xl = wd._extract_data("https://s.xlsx", xlsx, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "ctx")
-    assert xl and xl[0].data_type == "excel_sheet" and xl[0].metadata["sheet_name"] == "Sheet1"
+    xl = wd._extract_data(
+        "https://s.xlsx",
+        xlsx,
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "ctx",
+    )
+    assert (
+        xl
+        and xl[0].data_type == "excel_sheet"
+        and xl[0].metadata["sheet_name"] == "Sheet1"
+    )
 
 
 def test_contains_actual_data_and_date_range():
@@ -319,7 +416,9 @@ def test_contains_actual_data_and_date_range():
         data_type="csv",
         columns=["year", "value"],
         rows=[["2020", "10"], ["2021", "11"]],
-        metadata={}, extraction_method="t", confidence_score=1.0
+        metadata={},
+        extraction_method="t",
+        confidence_score=1.0,
     )
     wd = de_mod.WebDataExtractor(FakeLLM())
     assert wd._contains_actual_data(data) is True
@@ -329,10 +428,12 @@ def test_contains_actual_data_and_date_range():
 
 def test_intelligent_extract_direct_success(monkeypatch):
     wd = de_mod.WebDataExtractor(FakeLLM())
+
     # Direct fetch returns CSV bytes
     class CF:
         def fetch(self, url):
             return (CSV_BYTES, "text/csv", {"url": url})
+
     monkeypatch.setattr(wd, "content_fetcher", CF())
 
     extracted, strategies = wd._intelligent_extract("https://x/data.csv", "ctx", "orig")
@@ -342,12 +443,20 @@ def test_intelligent_extract_direct_success(monkeypatch):
 
 def test_intelligent_extract_direct_fetch_then_success(monkeypatch):
     # initial fetch returns HTML with no structured data; then constructor gives a URL
-    llm = FakeLLM(payload={"url": "https://x/data.json", "method": "GET", "headers": {}, "explanation": "try api"})
+    llm = FakeLLM(
+        payload={
+            "url": "https://x/data.json",
+            "method": "GET",
+            "headers": {},
+            "explanation": "try api",
+        }
+    )
     wd = de_mod.WebDataExtractor(llm)
 
     class CF2:
         def __init__(self):
             self.calls = []
+
         def fetch(self, url):
             self.calls.append(url)
             if url == "https://x/data.json":
@@ -355,8 +464,14 @@ def test_intelligent_extract_direct_fetch_then_success(monkeypatch):
             return (None, None, {})
 
     monkeypatch.setattr(wd, "content_fetcher", CF2())
-    extracted, strategies = wd._intelligent_extract("https://x/data.json", "ctx", "orig")
-    assert extracted and extracted[0].data_type in ("json_array", "json_nested", "json_flattened")
+    extracted, strategies = wd._intelligent_extract(
+        "https://x/data.json", "ctx", "orig"
+    )
+    assert extracted and extracted[0].data_type in (
+        "json_array",
+        "json_nested",
+        "json_flattened",
+    )
     assert any("SUCCESS: Found data in initial fetch" in s for s in strategies)
 
 
@@ -368,14 +483,18 @@ def test_format_results_success_and_docs_only():
         data_type="time_series",
         columns=["date", "v"],
         rows=[["2020", 1], ["2021", 2]],
-        metadata={}, extraction_method="x", confidence_score=1.0
+        metadata={},
+        extraction_method="x",
+        confidence_score=1.0,
     )
     docs = de_mod.ExtractedData(
         source_url="u2",
         data_type="general_data",
         columns=["Parameter", "Type"],
         rows=[["q", "str"]],
-        metadata={}, extraction_method="x", confidence_score=1.0
+        metadata={},
+        extraction_method="x",
+        confidence_score=1.0,
     )
     # success path
     s = wd._format_results([data], ["Direct content fetch", "SUCCESS: Found data"])
@@ -389,4 +508,3 @@ def test_format_results_success_and_docs_only():
     j2 = json.loads(s2)
     assert j2["status"] in ("partial",) and j2["data_found"] is False
     assert "suggestions" in j2
-

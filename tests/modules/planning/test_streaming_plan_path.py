@@ -167,7 +167,11 @@ async def test_stream_accumulates_and_parses_identically():
 
 @pytest.mark.asyncio
 async def test_stream_event_shapes():
-    deltas = ["Thought: done\n", "Action:\ntool_name: final_answer\n", "tool_input: ok\n"]
+    deltas = [
+        "Thought: done\n",
+        "Action:\ntool_name: final_answer\n",
+        "tool_input: ok\n",
+    ]
     llm = StreamStubModel(scripts=[deltas])
     bus = AgentEventBus()
     events = collect_stream_events(bus)
@@ -367,7 +371,12 @@ async def test_empty_stream_emits_end_then_parse_error():
 
 @pytest.mark.asyncio
 async def test_empty_deltas_are_skipped_without_index_gaps():
-    deltas = ["", "Thought: done\n", "", "Action:\ntool_name: final_answer\ntool_input: ok\n"]
+    deltas = [
+        "",
+        "Thought: done\n",
+        "",
+        "Action:\ntool_name: final_answer\ntool_input: ok\n",
+    ]
     llm = StreamStubModel(scripts=[deltas])
     bus = AgentEventBus()
     events = collect_stream_events(bus)
@@ -437,7 +446,11 @@ async def test_none_chunk_fails_loudly_and_closes_the_generator():
     # failure a caller routes by type), and the abandoned generator is
     # finalized (aclose), so adapter cleanup runs.
     llm = _NoneChunkModel(
-        [Message(role="assistant", content="a"), None, Message(role="assistant", content="b")]
+        [
+            Message(role="assistant", content="a"),
+            None,
+            Message(role="assistant", content="b"),
+        ]
     )
     bus = AgentEventBus()
     events = collect_stream_events(bus)
@@ -485,7 +498,9 @@ async def test_concurrent_streams_get_unique_ids():
     bus = AgentEventBus()
     events = collect_stream_events(bus)
     planners = [
-        make_planner(StreamStubModel(scripts=[[KV_COMPLETION[:i], KV_COMPLETION[i:]]]), bus=bus)
+        make_planner(
+            StreamStubModel(scripts=[[KV_COMPLETION[:i], KV_COMPLETION[i:]]]), bus=bus
+        )
         for i in (5, 9, 13)
     ]
 

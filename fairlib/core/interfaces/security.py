@@ -7,6 +7,7 @@ an agent.
 import abc
 from typing import Any, Optional
 
+
 class AbstractSecurityManager(abc.ABC):
     """
     An abstract interface for a class that handles security-sensitive operations.
@@ -16,6 +17,7 @@ class AbstractSecurityManager(abc.ABC):
     the host; and input validation, inspecting data from external sources
     (users, tools) so it is safe and conforms to the expected format.
     """
+
     @abc.abstractmethod
     def sandbox_code_execution(self, code: str, language: str = "python") -> Any:
         """

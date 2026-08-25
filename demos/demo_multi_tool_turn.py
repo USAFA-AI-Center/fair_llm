@@ -122,10 +122,14 @@ async def _verify_scheduling_contract() -> None:
     write_log: list = []
     registry = ToolRegistry()
     registry.register_tool(
-        _SlowLookupTool("get_capital", "Return the capital city of a country.", _CAPITALS)
+        _SlowLookupTool(
+            "get_capital", "Return the capital city of a country.", _CAPITALS
+        )
     )
     registry.register_tool(
-        _SlowLookupTool("get_population", "Return the population of a country.", _POPULATIONS)
+        _SlowLookupTool(
+            "get_population", "Return the population of a country.", _POPULATIONS
+        )
     )
     registry.register_tool(_ReportWriterTool(write_log))
 
@@ -153,19 +157,27 @@ async def _verify_scheduling_contract() -> None:
 
 
 def _on_schedule(event: ToolBatchScheduledEvent) -> None:
-    print(f"\n[scheduler] {event.batch_size} calls, max parallel {event.max_parallel_tools}:")
+    print(
+        f"\n[scheduler] {event.batch_size} calls, max parallel {event.max_parallel_tools}:"
+    )
     for i, group in enumerate(event.groups, start=1):
         how = "PARALLEL" if group.parallel else "sequential"
-        print(f"  group {i}: {how:11} [{group.side_effect.value}] {', '.join(group.tool_names)}")
+        print(
+            f"  group {i}: {how:11} [{group.side_effect.value}] {', '.join(group.tool_names)}"
+        )
 
 
 async def main() -> None:
     registry = ToolRegistry()
     registry.register_tool(
-        _SlowLookupTool("get_capital", "Return the capital city of a country.", _CAPITALS)
+        _SlowLookupTool(
+            "get_capital", "Return the capital city of a country.", _CAPITALS
+        )
     )
     registry.register_tool(
-        _SlowLookupTool("get_population", "Return the population of a country.", _POPULATIONS)
+        _SlowLookupTool(
+            "get_population", "Return the population of a country.", _POPULATIONS
+        )
     )
 
     # One bus shared by the executor (which owns batch-path emission) and the agent.
@@ -173,10 +185,14 @@ async def main() -> None:
     bus.subscribe(ToolBatchScheduledEvent, _on_schedule)
     bus.subscribe(
         ToolCallPostEvent,
-        lambda e: print(f"  [done] {e.tool_name} -> {e.observation} (ok={e.succeeded})"),
+        lambda e: print(
+            f"  [done] {e.tool_name} -> {e.observation} (ok={e.succeeded})"
+        ),
     )
 
-    print(f"Loading {MODEL_NAME} via the HuggingFaceAdapter (first run downloads weights)...")
+    print(
+        f"Loading {MODEL_NAME} via the HuggingFaceAdapter (first run downloads weights)..."
+    )
     llm = HuggingFaceAdapter(MODEL_NAME, max_new_tokens=512)
     executor = ToolExecutor(registry, events=bus)
     planner = MultiActionReActPlanner(llm, registry)
@@ -192,7 +208,9 @@ async def main() -> None:
     elapsed = time.perf_counter() - started
 
     print(f"\nFinal answer: {answer}")
-    print(f"\nWall-clock: {elapsed:.2f}s. Peak concurrent tool calls: {_in_flight['max']}.")
+    print(
+        f"\nWall-clock: {elapsed:.2f}s. Peak concurrent tool calls: {_in_flight['max']}."
+    )
     if _in_flight["max"] >= 2:
         print(
             "The model issued the two independent lookups in one turn and they ran "

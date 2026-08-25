@@ -67,8 +67,11 @@ def _llm_returns_in_sequence(comps, *response_texts):
 
 # -- validator=None preserves v0.3.2 arun() contract ----------------
 
+
 @pytest.mark.asyncio
-async def test_validator_none_default_runs_v0_3_2_arun(real_memory_components, build_agent):
+async def test_validator_none_default_runs_v0_3_2_arun(
+    real_memory_components, build_agent
+):
     """validator defaults to None: arun("hello") works exactly as v0.3.2."""
     agent = build_agent(real_memory_components)
     _planner_returns_final_answer(real_memory_components, "the answer")
@@ -85,7 +88,9 @@ async def test_validator_none_default_runs_v0_3_2_arun(real_memory_components, b
 
 
 @pytest.mark.asyncio
-async def test_validator_none_explicit_runs_v0_3_2_arun(real_memory_components, build_agent):
+async def test_validator_none_explicit_runs_v0_3_2_arun(
+    real_memory_components, build_agent
+):
     """Passing validator=None explicitly is identical to omitting it."""
     agent = build_agent(real_memory_components)
     _planner_returns_final_answer(real_memory_components, "the answer")
@@ -98,8 +103,11 @@ async def test_validator_none_explicit_runs_v0_3_2_arun(real_memory_components, 
 
 # -- Approve on first try -----------------------------------------
 
+
 @pytest.mark.asyncio
-async def test_approve_on_first_try_returns_response_no_retries(real_memory_components, build_agent):
+async def test_approve_on_first_try_returns_response_no_retries(
+    real_memory_components, build_agent
+):
     agent = build_agent(real_memory_components)
     _planner_returns_final_answer(real_memory_components, "first response")
 
@@ -125,6 +133,7 @@ async def test_approve_on_first_try_returns_response_no_retries(real_memory_comp
 
 # -- Reject then approve on retry -----------------------------------
 
+
 @pytest.mark.asyncio
 async def test_reject_then_approve_on_retry(real_memory_components, build_agent):
     """First attempt via planner is rejected; retry via direct llm.ainvoke
@@ -134,10 +143,12 @@ async def test_reject_then_approve_on_retry(real_memory_components, build_agent)
     _planner_returns_final_answer(real_memory_components, "rejected response")
     _llm_returns_in_sequence(real_memory_components, "approved retry response")
 
-    verdicts = iter([
-        Verdict.reject("contains the answer"),
-        Verdict.approve(),
-    ])
+    verdicts = iter(
+        [
+            Verdict.reject("contains the answer"),
+            Verdict.approve(),
+        ]
+    )
 
     async def _validator(response):
         return next(verdicts)
@@ -160,7 +171,8 @@ async def test_reject_then_approve_on_retry(real_memory_components, build_agent)
     assert any(m.content == "approved retry response" for m in assistant_msgs)
 
     feedback_in_memory = [
-        m for m in history
+        m
+        for m in history
         if m.role == "system"
         and (getattr(m, "metadata", None) or {}).get("validator_feedback") is True
     ]
@@ -175,8 +187,11 @@ async def test_reject_then_approve_on_retry(real_memory_components, build_agent)
 
 # -- All rejects raises -----------------------------------------
 
+
 @pytest.mark.asyncio
-async def test_all_rejects_exhausts_retries_and_raises(real_memory_components, build_agent):
+async def test_all_rejects_exhausts_retries_and_raises(
+    real_memory_components, build_agent
+):
     """When every attempt is rejected, ValidatorRejectedError carries
     the last response, last feedback, and total attempt count."""
     agent = build_agent(real_memory_components)
@@ -207,15 +222,17 @@ async def test_all_rejects_exhausts_retries_and_raises(real_memory_components, b
     assert len([m for m in history if m.role == "user"]) == 1
     assert len([m for m in history if m.role == "assistant"]) == 0
     assert not any(
-        (getattr(m, "metadata", None) or {}).get("validator_feedback")
-        for m in history
+        (getattr(m, "metadata", None) or {}).get("validator_feedback") for m in history
     )
 
 
 # -- Validator raises -----------------------------------------
 
+
 @pytest.mark.asyncio
-async def test_validator_raises_bubbles_as_validator_error(real_memory_components, build_agent):
+async def test_validator_raises_bubbles_as_validator_error(
+    real_memory_components, build_agent
+):
     agent = build_agent(real_memory_components)
     _planner_returns_final_answer(real_memory_components, "response")
 
@@ -239,7 +256,9 @@ async def test_validator_raises_bubbles_as_validator_error(real_memory_component
 
 
 @pytest.mark.asyncio
-async def test_validator_raises_fairlib_error_propagates_uncaught(real_memory_components, build_agent):
+async def test_validator_raises_fairlib_error_propagates_uncaught(
+    real_memory_components, build_agent
+):
     """A validator that raises a FairlibError subclass (e.g. AdapterError
     from a nested LLM call inside the validator) surfaces as that type,
     NOT wrapped in ValidatorError. The framework's typed-error contract
@@ -265,7 +284,9 @@ async def test_validator_raises_fairlib_error_propagates_uncaught(real_memory_co
 
 
 @pytest.mark.asyncio
-async def test_validator_raises_planner_parse_error_propagates_uncaught(real_memory_components, build_agent):
+async def test_validator_raises_planner_parse_error_propagates_uncaught(
+    real_memory_components, build_agent
+):
     """Same propagation contract for PlannerParseError raised inside the
     validator. The validator is a consumer-side oracle; if it bubbles up
     a typed framework error, that's a structured signal the caller wants
@@ -287,23 +308,28 @@ async def test_validator_raises_planner_parse_error_propagates_uncaught(real_mem
 
 # -- Retry uses llm.ainvoke with correct prompt shape ----------------
 
+
 @pytest.mark.asyncio
-async def test_retry_passes_correct_prompt_shape_to_llm_ainvoke(real_memory_components, build_agent):
+async def test_retry_passes_correct_prompt_shape_to_llm_ainvoke(
+    real_memory_components, build_agent
+):
     """On rejection, llm.ainvoke receives:
-        [system msg with role_description,
-         *history (user msg + any intermediate steps),
-         assistant msg with the rejected response (ephemeral),
-         user msg with feedback + framing]
+    [system msg with role_description,
+     *history (user msg + any intermediate steps),
+     assistant msg with the rejected response (ephemeral),
+     user msg with feedback + framing]
     """
     agent = build_agent(real_memory_components)
     agent.role_description = "TUTOR_ROLE"
     _planner_returns_final_answer(real_memory_components, "rejected text")
     _llm_returns_in_sequence(real_memory_components, "approved retry")
 
-    verdicts = iter([
-        Verdict.reject("the reason for rejection"),
-        Verdict.approve(),
-    ])
+    verdicts = iter(
+        [
+            Verdict.reject("the reason for rejection"),
+            Verdict.approve(),
+        ]
+    )
 
     async def _validator(response):
         return next(verdicts)
@@ -338,17 +364,17 @@ async def test_retry_passes_correct_prompt_shape_to_llm_ainvoke(real_memory_comp
     # only appears as the ephemeral assistant_msg at -2.
     history_slice = messages[1:-2]
     assert any(
-        m.role == "user" and m.content == "hello user request"
-        for m in history_slice
+        m.role == "user" and m.content == "hello user request" for m in history_slice
     )
     assert not any(
-        m.role == "assistant" and m.content == "rejected text"
-        for m in history_slice
+        m.role == "assistant" and m.content == "rejected text" for m in history_slice
     )
 
 
 @pytest.mark.asyncio
-async def test_multi_retry_only_shows_most_recent_rejected_response(real_memory_components, build_agent):
+async def test_multi_retry_only_shows_most_recent_rejected_response(
+    real_memory_components, build_agent
+):
     """On retry 2 (third overall attempt), llm.ainvoke sees retry 1's
     rejected response as the ephemeral assistant turn — NOT the chain of
     all prior rejections. Avoids ballooning context and anchoring on
@@ -361,11 +387,13 @@ async def test_multi_retry_only_shows_most_recent_rejected_response(real_memory_
         "third approved",
     )
 
-    verdicts = iter([
-        Verdict.reject("reason 1"),
-        Verdict.reject("reason 2"),
-        Verdict.approve(),
-    ])
+    verdicts = iter(
+        [
+            Verdict.reject("reason 1"),
+            Verdict.reject("reason 2"),
+            Verdict.approve(),
+        ]
+    )
 
     async def _validator(response):
         return next(verdicts)
@@ -396,13 +424,13 @@ async def test_multi_retry_only_shows_most_recent_rejected_response(real_memory_
     assert not any(
         m.content == "first rejected" for m in second_call_messages if m.content
     )
-    assert not any(
-        "reason 1" in (m.content or "") for m in second_call_messages
-    )
+    assert not any("reason 1" in (m.content or "") for m in second_call_messages)
 
 
 @pytest.mark.asyncio
-async def test_approved_retry_committed_via_planner_format_turn_for_memory(real_memory_components, build_agent):
+async def test_approved_retry_committed_via_planner_format_turn_for_memory(
+    real_memory_components, build_agent
+):
     """The approved retry response is serialized through the planner's
     format_turn_for_memory(FinalAnswer(text=...)) so the next turn's
     planner sees a consistent history shape."""
@@ -432,19 +460,22 @@ async def test_approved_retry_committed_via_planner_format_turn_for_memory(real_
     # At least one FinalAnswer carrying the approved text was formatted
     # for memory commit.
     final_answer_steps = [
-        step for step in format_calls
+        step
+        for step in format_calls
         if isinstance(step, FinalAnswer) and step.text == "approved"
     ]
     assert final_answer_steps, (
-        "approved retry response was not serialized as a FinalAnswer "
-        "for memory commit"
+        "approved retry response was not serialized as a FinalAnswer for memory commit"
     )
 
 
 # -- response_repeat event firing -----------------------------------
 
+
 @pytest.mark.asyncio
-async def test_response_repeat_event_fires_on_near_duplicate(real_memory_components, build_agent):
+async def test_response_repeat_event_fires_on_near_duplicate(
+    real_memory_components, build_agent
+):
     fired_events: list = []
     agent = build_agent(real_memory_components)
     agent.events.subscribe(ResponseRepeatEvent, fired_events.append)
@@ -482,7 +513,9 @@ async def test_response_repeat_event_fires_on_near_duplicate(real_memory_compone
 
 
 @pytest.mark.asyncio
-async def test_response_repeat_event_fires_on_bus_without_kwarg(real_memory_components, build_agent):
+async def test_response_repeat_event_fires_on_bus_without_kwarg(
+    real_memory_components, build_agent
+):
     """The bus is the sole surface: a ResponseRepeatEvent subscriber
     registered on agent.events receives the event emitted during validator
     retries.
@@ -521,7 +554,9 @@ async def test_response_repeat_event_fires_on_bus_without_kwarg(real_memory_comp
 
 
 @pytest.mark.asyncio
-async def test_response_repeat_event_not_fired_on_divergent(real_memory_components, build_agent):
+async def test_response_repeat_event_not_fired_on_divergent(
+    real_memory_components, build_agent
+):
     fired_events: list = []
     agent = build_agent(real_memory_components)
     agent.events.subscribe(ResponseRepeatEvent, fired_events.append)
@@ -551,7 +586,9 @@ async def test_response_repeat_event_not_fired_on_divergent(real_memory_componen
 
 
 @pytest.mark.asyncio
-async def test_response_repeat_event_fires_with_custom_low_threshold(real_memory_components, build_agent):
+async def test_response_repeat_event_fires_with_custom_low_threshold(
+    real_memory_components, build_agent
+):
     """Threshold knob: lowering it makes the event fire on weaker similarity."""
     fired_events: list = []
     agent = build_agent(real_memory_components)
@@ -581,7 +618,9 @@ async def test_response_repeat_event_fires_with_custom_low_threshold(real_memory
 
 
 @pytest.mark.asyncio
-async def test_subscriber_isolation_repeat_event_mutation(real_memory_components, build_agent, caplog):
+async def test_subscriber_isolation_repeat_event_mutation(
+    real_memory_components, build_agent, caplog
+):
     """A subscriber that tries to mutate ResponseRepeatEvent fields gets a
     FrozenInstanceError; a subscriber that raises is caught and logged so
     the agent loop continues; the framework's return value is unaffected.
@@ -623,19 +662,21 @@ async def test_subscriber_isolation_repeat_event_mutation(real_memory_components
     assert result == "Take a deep breath and try again with the chain rule."
     # Subscriber was called and event was captured immutable.
     assert len(captured) == 1
-    assert captured[0].previous == "Take a deep breath and try again with the power rule."
+    assert (
+        captured[0].previous == "Take a deep breath and try again with the power rule."
+    )
     # The bus logged the subscriber raise without crashing.
-    relevant = [
-        r for r in caplog.records
-        if "subscriber" in r.getMessage().lower()
-    ]
+    relevant = [r for r in caplog.records if "subscriber" in r.getMessage().lower()]
     assert relevant, "subscriber failure was not logged"
 
 
 # -- max_retries edge cases --------------------
 
+
 @pytest.mark.asyncio
-async def test_max_retries_zero_one_attempt_then_raise_on_reject(real_memory_components, build_agent):
+async def test_max_retries_zero_one_attempt_then_raise_on_reject(
+    real_memory_components, build_agent
+):
     agent = build_agent(real_memory_components)
     _planner_returns_final_answer(real_memory_components, "the only response")
 
@@ -652,7 +693,9 @@ async def test_max_retries_zero_one_attempt_then_raise_on_reject(real_memory_com
 
 
 @pytest.mark.asyncio
-async def test_max_retries_zero_approves_in_one_attempt(real_memory_components, build_agent):
+async def test_max_retries_zero_approves_in_one_attempt(
+    real_memory_components, build_agent
+):
     agent = build_agent(real_memory_components)
     _planner_returns_final_answer(real_memory_components, "good first try")
 
@@ -664,7 +707,9 @@ async def test_max_retries_zero_approves_in_one_attempt(real_memory_components, 
 
 
 @pytest.mark.asyncio
-async def test_negative_max_retries_raises_invalid_input(real_memory_components, build_agent):
+async def test_negative_max_retries_raises_invalid_input(
+    real_memory_components, build_agent
+):
     agent = build_agent(real_memory_components)
     _planner_returns_final_answer(real_memory_components, "x")
 
@@ -676,6 +721,7 @@ async def test_negative_max_retries_raises_invalid_input(real_memory_components,
 
 
 # -- Error propagation ----------------------------
+
 
 @pytest.mark.asyncio
 async def test_max_steps_exceeded_propagates(real_memory_components, build_agent):
@@ -726,7 +772,9 @@ async def test_planner_parse_error_propagates(real_memory_components, build_agen
 
 
 @pytest.mark.asyncio
-async def test_adapter_error_from_first_attempt_propagates(real_memory_components, build_agent):
+async def test_adapter_error_from_first_attempt_propagates(
+    real_memory_components, build_agent
+):
     """AdapterError from the planner (first attempt) propagates uncaught."""
     agent = build_agent(real_memory_components)
 
@@ -772,8 +820,11 @@ async def test_adapter_error_from_retry_propagates(real_memory_components, build
 
 # -- Input-shape parity with arun ------------------------
 
+
 @pytest.mark.asyncio
-async def test_accepts_message_input_with_pinned_importance(real_memory_components, build_agent):
+async def test_accepts_message_input_with_pinned_importance(
+    real_memory_components, build_agent
+):
     """The validator path accepts Union[str, Message] just like the
     no-validator path. A pinned user message survives memory verbatim."""
     agent = build_agent(real_memory_components)

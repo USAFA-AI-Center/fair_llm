@@ -28,36 +28,39 @@ reconstruction:
   makes to gate toolsets per user or session phase, and the one an MCP
   re-discovery makes when it rebuilds the registry.
 """
+
 import asyncio
 import json
 import logging
 from pathlib import Path
 
 from fairlib import (
+    Example,
+    FormatInstruction,
     HuggingFaceAdapter,
-    ToolRegistry,
+    ReActPlanner,
+    RoleDefinition,
     SafeCalculatorTool,
+    SimpleAgent,
     ToolExecutor,
+    ToolRegistry,
     WeatherTool,
     WorkingMemory,
-    ReActPlanner,
-    SimpleAgent,
-    RoleDefinition,
-    FormatInstruction,
-    Example,
-)
-
-# The agent factory: build agents from config files, save them back
-from fairlib.modules.agent.factory import (
-    save_agent_config,
-    load_agent,
-    load_agent_config,
 )
 
 # The prompt store: PromptBuilder content as a JSON file.
 from fairlib.core.prompts import PromptBuilder, load_builder, save_builder
 
-logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
+# The agent factory: build agents from config files, save them back
+from fairlib.modules.agent.factory import (
+    load_agent,
+    load_agent_config,
+    save_agent_config,
+)
+
+logging.basicConfig(
+    level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s"
+)
 logger = logging.getLogger(__name__)
 
 # --- Configuration ---
@@ -92,22 +95,22 @@ def build_calculator_prompts() -> PromptBuilder:
     builder.examples.append(
         Example(
             "User: What is 15 plus 27?\n"
-            "{\"thought\": \"I need to add 15 and 27 with the calculator.\", "
-            "\"action\": {\"tool_name\": \"safe_calculator\", \"tool_input\": \"15 + 27\"}}\n"
+            '{"thought": "I need to add 15 and 27 with the calculator.", '
+            '"action": {"tool_name": "safe_calculator", "tool_input": "15 + 27"}}\n'
             "Observation: 42\n"
-            "{\"thought\": \"The calculator returned 42, so I can answer.\", "
-            "\"action\": {\"tool_name\": \"final_answer\", \"tool_input\": \"42\"}}"
+            '{"thought": "The calculator returned 42, so I can answer.", '
+            '"action": {"tool_name": "final_answer", "tool_input": "42"}}'
         )
     )
 
     builder.examples.append(
         Example(
             "User: Calculate 8 times 9\n"
-            "{\"thought\": \"I need to multiply 8 by 9.\", "
-            "\"action\": {\"tool_name\": \"safe_calculator\", \"tool_input\": \"8 * 9\"}}\n"
+            '{"thought": "I need to multiply 8 by 9.", '
+            '"action": {"tool_name": "safe_calculator", "tool_input": "8 * 9"}}\n'
             "Observation: 72\n"
-            "{\"thought\": \"The result is 72, so I can answer.\", "
-            "\"action\": {\"tool_name\": \"final_answer\", \"tool_input\": \"72\"}}"
+            '{"thought": "The result is 72, so I can answer.", '
+            '"action": {"tool_name": "final_answer", "tool_input": "72"}}'
         )
     )
 
@@ -135,7 +138,7 @@ def build_calculator_agent(llm, prompt_builder: PromptBuilder) -> SimpleAgent:
         planner=planner,
         tool_executor=ToolExecutor(tool_registry),
         memory=WorkingMemory(),
-        max_steps=5
+        max_steps=5,
     )
 
     return agent
@@ -143,16 +146,16 @@ def build_calculator_agent(llm, prompt_builder: PromptBuilder) -> SimpleAgent:
 
 async def test_agent(agent: SimpleAgent, label: str):
     """Run a quick test on the agent."""
-    
+
     print(f"\n{'─' * 60}")
     print(f"Testing: {label}")
-    print('─' * 60)
-    
+    print("─" * 60)
+
     test_queries = [
         "What is 25 times 4?",
         "Calculate 150 divided by 6",
     ]
-    
+
     for query in test_queries:
         print(f"\nQuery: {query}")
         try:
@@ -167,26 +170,26 @@ async def main():
     print("=" * 70)
     print("FAIR-LLM: Agent Configuration Save/Load Demo")
     print("=" * 70)
-    
+
     # Create output directory
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     config_path = OUTPUT_DIR / "calculator_agent.json"
-    
+
     print("\n" + "=" * 60)
     print("INITIALIZING LLM")
     print("=" * 60)
-    
+
     llm = HuggingFaceAdapter(MODEL_NAME)
 
     original_agent = build_calculator_agent(llm, build_calculator_prompts())
     await test_agent(original_agent, "Original Agent")
-    
+
     print("\n" + "=" * 60)
     print("SAVING AGENT CONFIGURATION")
     print("=" * 60)
-    
+
     config = save_agent_config(original_agent, str(config_path))
-    
+
     print(f"\nSaved to: {config_path}")
     print("\nConfiguration contents:")
     print(f"• Role: {config['prompts']['role_definition'][:50]}...")
@@ -194,18 +197,18 @@ async def main():
     print(f"• Examples: {len(config['prompts']['examples'])}")
     print(f"• Max steps: {config['agent']['max_steps']}")
     print(f"• Model: {config['model']['model_name']}")
-    
+
     print("\n" + "=" * 60)
     print("LOADING AGENT FROM CONFIGURATION")
     print("=" * 60)
-    
+
     loaded_agent = load_agent(str(config_path), llm)
     await test_agent(loaded_agent, "Loaded Agent")
-    
+
     print("\n" + "=" * 60)
     print("INSPECTING CONFIGURATION")
     print("=" * 60)
-    
+
     config_dict = load_agent_config(str(config_path))
 
     print("\nMetadata:")

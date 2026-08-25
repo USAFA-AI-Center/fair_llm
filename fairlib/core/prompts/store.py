@@ -100,9 +100,7 @@ def _section_list(prompts: Dict[str, Any], key: str) -> List[Any]:
 def _entry_str(value: Any, key: str) -> str:
     """One string entry of a list section, validated."""
     if not isinstance(value, str):
-        raise ConfigurationError(
-            f"Each '{key}' entry must be a string; got {value!r}."
-        )
+        raise ConfigurationError(f"Each '{key}' entry must be a string; got {value!r}.")
     return value
 
 

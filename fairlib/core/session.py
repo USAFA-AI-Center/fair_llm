@@ -88,7 +88,9 @@ class SessionRecord(AbstractSessionRecord):
         return cls(
             session_id=str(raw["session_id"]),
             messages=tuple(Message.from_dict(m) for m in raw.get("messages", [])),
-            checkpoints=tuple(AgentCheckpoint.from_dict(c) for c in raw.get("checkpoints", [])),
+            checkpoints=tuple(
+                AgentCheckpoint.from_dict(c) for c in raw.get("checkpoints", [])
+            ),
             metadata=dict(raw.get("metadata", {})),
             status=status,
             version=int(raw.get("version", SESSION_RECORD_VERSION)),
@@ -105,9 +107,13 @@ class JsonSessionStore(AbstractSessionStore):
         self.directory.mkdir(parents=True, exist_ok=True)
 
     def _path(self, session_id: str) -> Path:
-        safe = "".join(ch if ch.isalnum() or ch in {"-", "_", "."} else "_" for ch in session_id)
+        safe = "".join(
+            ch if ch.isalnum() or ch in {"-", "_", "."} else "_" for ch in session_id
+        )
         if not safe:
-            raise ConfigurationError("session_id must contain at least one safe character.")
+            raise ConfigurationError(
+                "session_id must contain at least one safe character."
+            )
         return self.directory / f"{safe}.json"
 
     def save(
@@ -140,7 +146,9 @@ class JsonSessionStore(AbstractSessionStore):
             updated_at=_utc_now(),
         )
         path = self._path(session_id)
-        path.write_text(json.dumps(record.to_dict(), indent=2, sort_keys=True), encoding="utf-8")
+        path.write_text(
+            json.dumps(record.to_dict(), indent=2, sort_keys=True), encoding="utf-8"
+        )
         return record
 
     def load(self, session_id: str) -> AbstractSessionRecord:
@@ -149,7 +157,9 @@ class JsonSessionStore(AbstractSessionStore):
     def _load_record(self, session_id: str) -> SessionRecord:
         """Load with the concrete SessionRecord type for internal field access."""
 
-        return SessionRecord.from_dict(json.loads(self._path(session_id).read_text(encoding="utf-8")))
+        return SessionRecord.from_dict(
+            json.loads(self._path(session_id).read_text(encoding="utf-8"))
+        )
 
     def exists(self, session_id: str) -> bool:
         return self._path(session_id).exists()
@@ -173,7 +183,13 @@ class JsonSessionStore(AbstractSessionStore):
     ) -> AbstractSessionRecord:
         history = _read_agent_history(agent)
         checkpoints = tuple(getattr(agent, "_checkpoints", ()))
-        return self.save(session_id, history, checkpoints=checkpoints, metadata=metadata, status=status)
+        return self.save(
+            session_id,
+            history,
+            checkpoints=checkpoints,
+            metadata=metadata,
+            status=status,
+        )
 
     def restore_agent(self, session_id: str, agent: BaseAgent) -> AbstractSessionRecord:
         record = self._load_record(session_id)
@@ -182,7 +198,9 @@ class JsonSessionStore(AbstractSessionStore):
             setattr(agent, "_checkpoints", list(record.checkpoints))
         return record
 
-    def search(self, query: str, *, limit: int | None = None) -> list[AbstractSessionRecord]:
+    def search(
+        self, query: str, *, limit: int | None = None
+    ) -> list[AbstractSessionRecord]:
         """Return sessions whose message content contains the query (case-insensitive)."""
 
         needle = query.strip().lower()
@@ -192,7 +210,10 @@ class JsonSessionStore(AbstractSessionStore):
         for session_id in self.list_sessions():
             record = self._load_record(session_id)
             haystack = " ".join(m.content for m in record.messages).lower()
-            if needle in haystack or needle in json.dumps(record.metadata, sort_keys=True).lower():
+            if (
+                needle in haystack
+                or needle in json.dumps(record.metadata, sort_keys=True).lower()
+            ):
                 matches.append(record)
         if limit is not None:
             return matches[:limit]
@@ -231,7 +252,9 @@ class SessionRegistry(AbstractSessionRegistry):
         self._agents: MutableMapping[str, BaseAgent] = {}
         self._lock = threading.Lock()
 
-    def register(self, session_id: str, agent: BaseAgent, *, recover: bool = False) -> BaseAgent:
+    def register(
+        self, session_id: str, agent: BaseAgent, *, recover: bool = False
+    ) -> BaseAgent:
         with self._lock:
             self._agents[session_id] = agent
             if recover and self.store is not None and self.store.exists(session_id):
@@ -258,14 +281,20 @@ class SessionRegistry(AbstractSessionRegistry):
         status: SessionStatus = SessionStatus.RUNNING,
     ) -> AbstractSessionRecord:
         if self.store is None:
-            raise ConfigurationError("SessionRegistry.persist requires a session store.")
+            raise ConfigurationError(
+                "SessionRegistry.persist requires a session store."
+            )
         with self._lock:
             agent = self._agents[session_id]
-            return self.store.save_agent(session_id, agent, metadata=metadata, status=status)
+            return self.store.save_agent(
+                session_id, agent, metadata=metadata, status=status
+            )
 
     def recover(self, session_id: str, agent: BaseAgent) -> AbstractSessionRecord:
         if self.store is None:
-            raise ConfigurationError("SessionRegistry.recover requires a session store.")
+            raise ConfigurationError(
+                "SessionRegistry.recover requires a session store."
+            )
         with self._lock:
             self._agents[session_id] = agent
             return self.store.restore_agent(session_id, agent)

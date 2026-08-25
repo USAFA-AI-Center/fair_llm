@@ -13,7 +13,9 @@ def _mk_proc(tmp_path, exts=None, max_chars=80, enable_ocr=False):
     """Create a DocumentProcessor with explicit config to avoid relying on fairlib.settings."""
     cfg = {
         "files_directory": str(tmp_path / "files"),
-        "supported_extensions": set(exts or [".txt", ".csv", ".sql", ".pdf", ".docx", ".pptx", ".xlsx"]),
+        "supported_extensions": set(
+            exts or [".txt", ".csv", ".sql", ".pdf", ".docx", ".pptx", ".xlsx"]
+        ),
         "max_chunk_chars": max_chars,
         "enable_ocr": enable_ocr,
         "ocr_dpi": 150,
@@ -127,9 +129,7 @@ def test_save_uploaded_file_strips_directory_components(tmp_path):
     # A name carrying directory components is reduced to its basename and
     # lands inside files_directory, not at the nested path.
     tool = _mk_proc(tmp_path, exts=[".txt"])
-    saved = tool.save_uploaded_file(
-        {"name": "sub/dir/report.txt", "content": b"ok"}
-    )
+    saved = tool.save_uploaded_file({"name": "sub/dir/report.txt", "content": b"ok"})
     assert Path(saved).parent == Path(tool.files_directory)
     assert Path(saved).name == "report.txt"
     assert Path(saved).read_text() == "ok"
@@ -164,9 +164,7 @@ def test_save_uploaded_file_accepts_content_within_cap(tmp_path):
     assert Path(saved).read_bytes() == b"hello"
 
 
-@pytest.mark.skipif(
-    not hasattr(os, "O_NOFOLLOW"), reason="platform lacks O_NOFOLLOW"
-)
+@pytest.mark.skipif(not hasattr(os, "O_NOFOLLOW"), reason="platform lacks O_NOFOLLOW")
 def test_save_uploaded_file_refuses_symlink_target(tmp_path):
     # The write itself must refuse a symlink at the target name, so a link
     # planted between the containment check and the open cannot redirect
@@ -212,7 +210,9 @@ def test_split_text_semantic_chunks_respect_max(tmp_path):
 
 def test_process_file_builds_documents_and_metadata(tmp_path):
     tool = _mk_proc(tmp_path, exts=[".txt"], max_chars=15)
-    p = _write(tmp_path, "files/many.txt", b"Sentence one. Sentence two. Sentence three.")
+    p = _write(
+        tmp_path, "files/many.txt", b"Sentence one. Sentence two. Sentence three."
+    )
     docs = tool.process_file(p)
     # should split into multiple chunks
     assert len(docs) >= 2
@@ -246,12 +246,18 @@ def test_pdf_with_ocr_fallback(monkeypatch, tmp_path):
     class _FakePDF:
         def __init__(self, _):
             self.pages = [_FakePage(), _FakePage()]
-        def __enter__(self): return self
-        def __exit__(self, *a): return False
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
 
     # Fake convert_from_path returns list of PIL-like images
     class _FakeIMG:
-        def __init__(self): self._bytes = b"fake"
+        def __init__(self):
+            self._bytes = b"fake"
+
         # pytesseract reads images via PIL.Image, but we’ll pass object directly to mocked pytesseract
 
     def _fake_convert_from_path(file_path, **kwargs):
@@ -281,10 +287,12 @@ def test_docx_extraction_basic(monkeypatch, tmp_path):
     tool = _mk_proc(tmp_path, exts=[".docx"])
 
     class _Para:  # simulate python-docx paragraph
-        def __init__(self, t): self.text = t
+        def __init__(self, t):
+            self.text = t
 
     class _FakeDoc:
-        def __init__(self, _): self.paragraphs = [_Para("Hello"), _Para("World")]
+        def __init__(self, _):
+            self.paragraphs = [_Para("Hello"), _Para("World")]
 
     # monkeypatch the docx.Document callable used in module
     monkeypatch.setattr(dp_mod.docx, "Document", _FakeDoc)
@@ -298,13 +306,16 @@ def test_pptx_extraction_basic(monkeypatch, tmp_path):
     tool = _mk_proc(tmp_path, exts=[".pptx"])
 
     class _Shape:
-        def __init__(self, text=None): self.text = text
+        def __init__(self, text=None):
+            self.text = text
 
     class _Slide:
-        def __init__(self, shapes): self.shapes = shapes
+        def __init__(self, shapes):
+            self.shapes = shapes
 
     class _FakePresentation:
-        def __init__(self, _): self.slides = [_Slide([_Shape("Title"), _Shape("Bullet 1")])]
+        def __init__(self, _):
+            self.slides = [_Slide([_Shape("Title"), _Shape("Bullet 1")])]
 
     monkeypatch.setattr(dp_mod, "Presentation", _FakePresentation)
 
@@ -318,10 +329,12 @@ def test_xlsx_extraction_basic(monkeypatch, tmp_path):
 
     # Fake pandas.ExcelFile and read_excel
     class _FakeExcelFile:
-        def __init__(self, _): self.sheet_names = ["Sheet1", "Empty"]
+        def __init__(self, _):
+            self.sheet_names = ["Sheet1", "Empty"]
 
     def _fake_read_excel(xls, sheet_name=None, engine=None):
         import pandas as pd
+
         if sheet_name == "Empty":
             return pd.DataFrame({"a": []})
         return pd.DataFrame({"Year": [2020, 2021], "Value": [1, 2]})
@@ -333,10 +346,14 @@ def test_xlsx_extraction_basic(monkeypatch, tmp_path):
     segs = tool.extract_text_with_fallback(p)
     assert segs and any("Year" in s["text"] for s in segs)
     # includes an "Empty" sheet representation
-    assert any("Empty" in s["text"] or "Sheet 'Empty' is empty." in s["text"] for s in segs)
+    assert any(
+        "Empty" in s["text"] or "Sheet 'Empty' is empty." in s["text"] for s in segs
+    )
 
 
-def test_load_documents_from_folder_uses_process_file_and_progress(tmp_path, monkeypatch):
+def test_load_documents_from_folder_uses_process_file_and_progress(
+    tmp_path, monkeypatch
+):
     tool = _mk_proc(tmp_path, exts=[".txt"])
 
     _write(tmp_path, "files/f1.txt", b"alpha")
@@ -344,15 +361,19 @@ def test_load_documents_from_folder_uses_process_file_and_progress(tmp_path, mon
     _write(tmp_path, "files/sub/f3.txt", b"gamma")
 
     class _Doc:
-        def __init__(self, pc, md): self.page_content, self.metadata = pc, md
+        def __init__(self, pc, md):
+            self.page_content, self.metadata = pc, md
 
     def fake_process(file_path):
-        return [_Doc("c1", {"filename": os.path.basename(file_path)}),
-                _Doc("c2", {"filename": os.path.basename(file_path)})]
+        return [
+            _Doc("c1", {"filename": os.path.basename(file_path)}),
+            _Doc("c2", {"filename": os.path.basename(file_path)}),
+        ]
 
     monkeypatch.setattr(tool, "process_file", fake_process)
 
     calls = []
+
     def progress_cb(progress, status):
         calls.append((progress, status))
 
@@ -363,7 +384,9 @@ def test_load_documents_from_folder_uses_process_file_and_progress(tmp_path, mon
     assert calls and any(abs(p - 1.0) < 1e-9 for p, _ in calls)
 
 
-def test_load_documents_from_folder_mixed_missing_extra_keeps_batch(tmp_path, monkeypatch, caplog):
+def test_load_documents_from_folder_mixed_missing_extra_keeps_batch(
+    tmp_path, monkeypatch, caplog
+):
     # One PDF in a mixed folder without the documents extra must not lose
     # the rest of the corpus: the PDF is skipped with the install guidance
     # logged, and the text files still load.
@@ -428,9 +451,11 @@ def test_unrelated_importerror_is_extraction_error_not_skip(tmp_path, monkeypatc
     assert tool.stats["extraction_errors"] == 1
     assert tool.stats["files_skipped_missing_deps"] == 0
 
+
 # ---- whole-document loading -------------------------------------------------
 # process_file/load_documents_from_folder chunk for RAG; consumers like the
 # autograders read whole files back through the same extractor stack.
+
 
 def test_read_file_text_returns_full_unchunked_text(tmp_path):
     tool = _mk_proc(tmp_path, exts=[".txt"], max_chars=10)

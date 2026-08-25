@@ -11,8 +11,8 @@ paths outside the root by absolute path.
 """
 
 import subprocess
-from typing import Optional
 from pathlib import Path
+from typing import Optional
 
 from pydantic import BaseModel, Field
 
@@ -21,6 +21,7 @@ from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.interfaces.tools import SideEffect, ToolOutput
 from fairlib.core.limits import limit
 from fairlib.modules.action.tools.builtin_tools._rooted_file_tool import _RootedTool
+
 
 def _to_text(value: "str | bytes | None") -> str:
     """Decode captured subprocess output to text.
@@ -38,7 +39,9 @@ def _to_text(value: "str | bytes | None") -> str:
 class ShellInput(BaseModel):
     """A shell command and an optional wall-clock timeout."""
 
-    command: str = Field(description="The shell command line to run from the tool's root directory.")
+    command: str = Field(
+        description="The shell command line to run from the tool's root directory."
+    )
     timeout: Optional[int] = Field(
         default=None,
         ge=1,
@@ -90,7 +93,9 @@ class ShellTool(_RootedTool):
     side_effect = SideEffect.MUTATING
     required_capability = "shell.exec"
 
-    def __init__(self, root: "str | Path | None", security: AbstractSecurityManager) -> None:
+    def __init__(
+        self, root: "str | Path | None", security: AbstractSecurityManager
+    ) -> None:
         """Confine the tool to root and screen each command through security.
 
         Args:

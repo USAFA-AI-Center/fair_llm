@@ -6,9 +6,10 @@ All tests mock the Anthropic client — no real API calls needed.
 Requires the 'anthropic' package to be installed (optional dependency).
 """
 
-import pytest
 import asyncio
-from unittest.mock import MagicMock, AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
 
 # Skip the entire module if the anthropic SDK is not installed.
 # The adapter guards this with try/except ImportError, so Anthropic and
@@ -18,23 +19,25 @@ pytest.importorskip("anthropic", reason="anthropic SDK not installed")
 from fairlib.core.errors import AdapterError
 from fairlib.core.message import Message
 
-
 # ---------------------------------------------------------------------------
 # Helper to build a mock adapter
 # ---------------------------------------------------------------------------
 
+
 def _make_adapter(api_key="test-key", model_name="claude-3-opus-20240229"):
     """Construct an AnthropicAdapter with mocked clients."""
-    with patch("fairlib.modules.mal.anthropic_adapter.ANTHROPIC_INSTALLED", True), \
-         patch("fairlib.modules.mal.anthropic_adapter.Anthropic") as mock_sync_cls, \
-         patch("fairlib.modules.mal.anthropic_adapter.AsyncAnthropic") as mock_async_cls:
-
+    with (
+        patch("fairlib.modules.mal.anthropic_adapter.ANTHROPIC_INSTALLED", True),
+        patch("fairlib.modules.mal.anthropic_adapter.Anthropic") as mock_sync_cls,
+        patch("fairlib.modules.mal.anthropic_adapter.AsyncAnthropic") as mock_async_cls,
+    ):
         mock_sync_client = MagicMock()
         mock_async_client = MagicMock()
         mock_sync_cls.return_value = mock_sync_client
         mock_async_cls.return_value = mock_async_client
 
         from fairlib.modules.mal.anthropic_adapter import AnthropicAdapter
+
         adapter = AnthropicAdapter(api_key=api_key, model_name=model_name)
 
         return adapter, {
@@ -45,29 +48,36 @@ def _make_adapter(api_key="test-key", model_name="claude-3-opus-20240229"):
 
 # TestConstructor
 
-class TestConstructor:
 
+class TestConstructor:
     def test_import_error_without_anthropic(self):
         with patch("fairlib.modules.mal.anthropic_adapter.ANTHROPIC_INSTALLED", False):
             from fairlib.modules.mal.anthropic_adapter import AnthropicAdapter
+
             with pytest.raises(ImportError, match="anthropic"):
                 AnthropicAdapter(api_key="key")
 
     def test_missing_api_key_raises(self):
-        with patch("fairlib.modules.mal.anthropic_adapter.ANTHROPIC_INSTALLED", True), \
-             patch("fairlib.modules.mal.anthropic_adapter.Anthropic"), \
-             patch("fairlib.modules.mal.anthropic_adapter.AsyncAnthropic"), \
-             patch.dict("os.environ", {}, clear=True):
+        with (
+            patch("fairlib.modules.mal.anthropic_adapter.ANTHROPIC_INSTALLED", True),
+            patch("fairlib.modules.mal.anthropic_adapter.Anthropic"),
+            patch("fairlib.modules.mal.anthropic_adapter.AsyncAnthropic"),
+            patch.dict("os.environ", {}, clear=True),
+        ):
             from fairlib.modules.mal.anthropic_adapter import AnthropicAdapter
+
             with pytest.raises(AdapterError, match="API key"):
                 AnthropicAdapter(api_key=None)
 
     def test_api_key_from_env(self):
-        with patch.dict("os.environ", {"ANTHROPIC_API_KEY": "env-key"}, clear=False), \
-             patch("fairlib.modules.mal.anthropic_adapter.ANTHROPIC_INSTALLED", True), \
-             patch("fairlib.modules.mal.anthropic_adapter.Anthropic") as mock_sync, \
-             patch("fairlib.modules.mal.anthropic_adapter.AsyncAnthropic"):
+        with (
+            patch.dict("os.environ", {"ANTHROPIC_API_KEY": "env-key"}, clear=False),
+            patch("fairlib.modules.mal.anthropic_adapter.ANTHROPIC_INSTALLED", True),
+            patch("fairlib.modules.mal.anthropic_adapter.Anthropic") as mock_sync,
+            patch("fairlib.modules.mal.anthropic_adapter.AsyncAnthropic"),
+        ):
             from fairlib.modules.mal.anthropic_adapter import AnthropicAdapter
+
             AnthropicAdapter()
             assert mock_sync.call_args.kwargs["api_key"] == "env-key"
 
@@ -78,8 +88,8 @@ class TestConstructor:
 
 # TestPrepareMessages
 
-class TestPrepareMessages:
 
+class TestPrepareMessages:
     def test_extracts_system_prompt(self):
         adapter, _ = _make_adapter()
         msgs = [
@@ -120,8 +130,8 @@ class TestPrepareMessages:
 
 # TestAInvoke
 
-class TestAInvoke:
 
+class TestAInvoke:
     def test_ainvoke_returns_message(self):
         adapter, mocks = _make_adapter()
         mock_response = MagicMock()
@@ -141,10 +151,14 @@ class TestAInvoke:
         mock_response.content[0].text = "reply"
         mocks["async_client"].messages.create = AsyncMock(return_value=mock_response)
 
-        asyncio.run(adapter.ainvoke([
-            Message(role="system", content="Be brief."),
-            Message(role="user", content="hi"),
-        ]))
+        asyncio.run(
+            adapter.ainvoke(
+                [
+                    Message(role="system", content="Be brief."),
+                    Message(role="user", content="hi"),
+                ]
+            )
+        )
         call_kwargs = mocks["async_client"].messages.create.call_args.kwargs
         assert call_kwargs["system"] == "Be brief."
         assert len(call_kwargs["messages"]) == 1
@@ -164,7 +178,8 @@ class TestAInvoke:
         adapter, mocks = _make_adapter()
         # Simulate a generic exception (anthropic.APIError requires complex setup)
         mocks["async_client"].messages.create = AsyncMock(
-            side_effect=Exception("API error"))
+            side_effect=Exception("API error")
+        )
 
         # The adapter catches anthropic.APIError specifically, but generic Exception
         # will propagate — test that the adapter doesn't crash silently
@@ -174,8 +189,8 @@ class TestAInvoke:
 
 # TestInvoke
 
-class TestInvoke:
 
+class TestInvoke:
     def test_invoke_delegates_to_ainvoke(self):
         """invoke() should call ainvoke() via asyncio.run."""
         adapter, mocks = _make_adapter()
@@ -194,8 +209,8 @@ class TestInvoke:
 
 # TestAStream
 
-class TestAStream:
 
+class TestAStream:
     def test_astream_yields_chunks(self):
         adapter, mocks = _make_adapter()
 
@@ -212,7 +227,9 @@ class TestAStream:
         mock_stream_cm.__aexit__ = AsyncMock(return_value=False)
         mocks["async_client"].messages.stream.return_value = mock_stream_cm
 
-        results = asyncio.run(_collect_astream(adapter, [Message(role="user", content="hi")]))
+        results = asyncio.run(
+            _collect_astream(adapter, [Message(role="user", content="hi")])
+        )
         assert len(results) == 3
         assert results[0].content == "Hello"
         assert results[1].content == " from"
@@ -229,8 +246,8 @@ async def _collect_astream(adapter, messages, **kwargs):
 
 # TestGetModelCapabilities
 
-class TestGetModelCapabilities:
 
+class TestGetModelCapabilities:
     def test_capabilities(self):
         adapter, _ = _make_adapter()
         caps = adapter.get_model_capabilities()
@@ -242,8 +259,8 @@ class TestGetModelCapabilities:
 
 # TestChat
 
-class TestChat:
 
+class TestChat:
     def test_chat_returns_string(self):
         adapter, _ = _make_adapter()
         with patch.object(adapter, "invoke") as mock_invoke:

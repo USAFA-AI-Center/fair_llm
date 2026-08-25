@@ -6,7 +6,9 @@ application from how model adapters are instantiated and configured.
 
 import abc
 from typing import List, Union
+
 from .llm import AbstractChatModel, AbstractLanguageModel
+
 
 class AbstractModelManager(abc.ABC):
     """
@@ -15,8 +17,11 @@ class AbstractModelManager(abc.ABC):
     A concrete implementation loads model-specific configuration (API keys,
     model names) and hands out initialized adapter instances on demand.
     """
+
     @abc.abstractmethod
-    def get_model(self, model_id: str, model_type: str = "chat") -> Union[AbstractChatModel, AbstractLanguageModel]:
+    def get_model(
+        self, model_id: str, model_type: str = "chat"
+    ) -> Union[AbstractChatModel, AbstractLanguageModel]:
         """
         Retrieves an initialized instance of a specified language model.
 

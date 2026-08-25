@@ -41,7 +41,9 @@ class FixedSizeChunker:
         if not clean:
             return []
         step = max_chars - self.overlap
-        return _clean_chunks(clean[i : i + max_chars] for i in range(0, len(clean), step))
+        return _clean_chunks(
+            clean[i : i + max_chars] for i in range(0, len(clean), step)
+        )
 
 
 @dataclass(frozen=True)
@@ -78,7 +80,9 @@ class SemanticChunker:
         return _pack_units(units, max_chars=max_chars)
 
 
-def resolve_chunking_strategy(strategy: str | ChunkingStrategy | None) -> ChunkingStrategy:
+def resolve_chunking_strategy(
+    strategy: str | ChunkingStrategy | None,
+) -> ChunkingStrategy:
     """Resolve a strategy name or object into a chunker instance."""
 
     if strategy is None:

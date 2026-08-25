@@ -50,6 +50,7 @@ class SideEffect(str, Enum):
     event to say so. A tool whose body blocks must hand the blocking work to
     a thread (asyncio.to_thread) to run in parallel with its siblings.
     """
+
     READ_ONLY = "read_only"
     MUTATING = "mutating"
     EXTERNAL = "external"
@@ -74,6 +75,7 @@ class ToolOutput(BaseModel):
 class TextResult(ToolOutput):
     """The shared output schema for a tool whose result is plain text. Its
     rendering is the text verbatim."""
+
     result: str
 
     def render(self) -> str:
@@ -82,6 +84,7 @@ class TextResult(ToolOutput):
 
 class StringInput(BaseModel):
     """The shared input schema for a tool that takes a single string."""
+
     input: str
 
 
@@ -119,7 +122,11 @@ def validate_network_egress_declaration(
                 f"(host: str, port: int); expected Sequence[Tuple[str, int]]"
             )
         host, port = item
-        if not isinstance(host, str) or not isinstance(port, int) or isinstance(port, bool):
+        if (
+            not isinstance(host, str)
+            or not isinstance(port, int)
+            or isinstance(port, bool)
+        ):
             raise ConfigurationError(
                 f"Tool '{tool_name}' network_egress[{idx}] must be "
                 f"(host: str, port: int)"
@@ -142,6 +149,7 @@ class AbstractTool(ABC):
     the returned output, so a tool never sees a raw string and never returns
     one.
     """
+
     name: str
     description: str
     input_schema: Type[BaseModel]

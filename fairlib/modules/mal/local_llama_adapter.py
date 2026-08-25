@@ -3,6 +3,7 @@
 Requires a running Ollama instance (for example, ollama run llama3) and
 the httpx library.
 """
+
 import asyncio
 import json
 from typing import Any, AsyncIterator, Dict, Iterator, List, Optional
@@ -10,14 +11,15 @@ from typing import Any, AsyncIterator, Dict, Iterator, List, Optional
 from fairlib.core.errors import DegradedResponse
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel
+from fairlib.core.log import get_logger
 from fairlib.core.message import Message
 from fairlib.modules.mal.resilience import Resilience
-from fairlib.core.log import get_logger
 
 logger = get_logger(__name__)
 
 try:
     import httpx
+
     HTTPX_INSTALLED = True
 except ImportError:
     HTTPX_INSTALLED = False
@@ -28,7 +30,13 @@ class OllamaAdapter(AbstractChatModel):
 
     Supports single-shot and streaming calls, both sync and async.
     """
-    def __init__(self, model_name: str = "llama3", host: str = "http://localhost:11434", timeout: Optional[float] = None):
+
+    def __init__(
+        self,
+        model_name: str = "llama3",
+        host: str = "http://localhost:11434",
+        timeout: Optional[float] = None,
+    ):
         """
         Args:
             model_name: Name of a model served by Ollama, such as llama3.
@@ -61,7 +69,9 @@ class OllamaAdapter(AbstractChatModel):
             self.api_url,
         )
 
-    def _prepare_payload(self, messages: List[Message], stream: bool, **kwargs: Any) -> Dict[str, Any]:
+    def _prepare_payload(
+        self, messages: List[Message], stream: bool, **kwargs: Any
+    ) -> Dict[str, Any]:
         """Build the JSON payload for the Ollama chat endpoint."""
         # A role="tool" observation is sent as system text: local chat
         # templates do not reliably support a tool role, and the text
@@ -73,12 +83,12 @@ class OllamaAdapter(AbstractChatModel):
             }
             for msg in messages
         ]
-        
+
         return {
             "model": self.model_name,
             "messages": dict_messages,
             "stream": stream,
-            "options": kwargs
+            "options": kwargs,
         }
 
     async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
@@ -89,6 +99,7 @@ class OllamaAdapter(AbstractChatModel):
             DegradedResponse: on connection failure, transport timeout, or
                 a non-2xx response; the original exception is chained.
         """
+
         async def _call() -> Message:
             payload = self._prepare_payload(messages, stream=False, **kwargs)
             try:
@@ -98,11 +109,15 @@ class OllamaAdapter(AbstractChatModel):
                 assistant_message = response_data.get("message", {})
                 return Message(
                     role=assistant_message.get("role", "assistant"),
-                    content=assistant_message.get("content", "").strip()
+                    content=assistant_message.get("content", "").strip(),
                 )
             # httpx's own timeout must surface as the same typed TIMEOUT
             # as the outer wait_for deadline.
-            except (httpx.ConnectError, httpx.HTTPStatusError, httpx.TimeoutException) as e:
+            except (
+                httpx.ConnectError,
+                httpx.HTTPStatusError,
+                httpx.TimeoutException,
+            ) as e:
                 raise DegradedResponse.classify(e, provider="ollama") from e
 
         return await self._resilience.invoke_async(_call)
@@ -111,7 +126,9 @@ class OllamaAdapter(AbstractChatModel):
         """Synchronous wrapper around ainvoke."""
         return asyncio.run(self.ainvoke(messages, **kwargs))
 
-    async def astream(self, messages: List[Message], **kwargs: Any) -> AsyncIterator[Message]:
+    async def astream(
+        self, messages: List[Message], **kwargs: Any
+    ) -> AsyncIterator[Message]:
         """
         Stream chunks of the model's response asynchronously.
 
@@ -119,10 +136,13 @@ class OllamaAdapter(AbstractChatModel):
             DegradedResponse: on connection failure, transport timeout, or
                 a non-2xx response, rather than yielding an error chunk.
         """
+
         async def _call() -> AsyncIterator[Message]:
             payload = self._prepare_payload(messages, stream=True, **kwargs)
             try:
-                async with self.client.stream("POST", self.api_url, json=payload) as response:
+                async with self.client.stream(
+                    "POST", self.api_url, json=payload
+                ) as response:
                     response.raise_for_status()
                     async for line in response.aiter_lines():
                         if line:
@@ -132,7 +152,11 @@ class OllamaAdapter(AbstractChatModel):
                                 yield Message(role="assistant", content=delta)
             # As in ainvoke, transport timeouts classify to the same typed
             # TIMEOUT as the per-chunk deadline.
-            except (httpx.ConnectError, httpx.HTTPStatusError, httpx.TimeoutException) as e:
+            except (
+                httpx.ConnectError,
+                httpx.HTTPStatusError,
+                httpx.TimeoutException,
+            ) as e:
                 raise DegradedResponse.classify(e, provider="ollama") from e
 
         async for msg in self._resilience.stream_async(_call):
@@ -140,6 +164,7 @@ class OllamaAdapter(AbstractChatModel):
 
     def stream(self, messages: List[Message], **kwargs: Any) -> Iterator[Message]:
         """Synchronous generator wrapping astream."""
+
         async def get_chunks():
             async for chunk in self.astream(messages, **kwargs):
                 yield chunk

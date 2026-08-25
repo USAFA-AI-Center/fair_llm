@@ -116,8 +116,7 @@ def test_multi_action_planner_strips_tool_name_whitespace():
     planner._event_bus = None
     planner._max_actions_per_turn = 5
     step = planner._parse_response(
-        '{"thought": "t", "actions": ['
-        '{"tool_name": " read_a ", "tool_input": "x"}]}'
+        '{"thought": "t", "actions": [{"tool_name": " read_a ", "tool_input": "x"}]}'
     )
     assert isinstance(step, ToolCallBatch)
     assert step.actions[0].tool_name == "read_a"

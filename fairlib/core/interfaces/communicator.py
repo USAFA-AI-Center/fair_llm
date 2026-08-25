@@ -1,6 +1,8 @@
 import abc
 from typing import Optional
+
 from fairlib.core.message import Message
+
 
 class AbstractCommunicator(abc.ABC):
     """

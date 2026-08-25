@@ -8,12 +8,24 @@ plain-text report.
 from __future__ import annotations
 
 import json
-from typing import List, Optional, Dict
+from typing import Dict, List, Optional
 
 from pydantic import ValidationError
 
+from fairlib import (
+    AgentEventBus,
+    ChromaDBVectorStore,
+    LongTermMemory,
+    ReActPlanner,
+    SentenceTransformerEmbedder,
+    SimpleAgent,
+    ToolExecutor,
+    ToolRegistry,
+    WorkingMemory,
+)
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.limits import bounded, limit
+from fairlib.core.log import get_logger
 from fairlib.core.text_hygiene import (
     collapse_untrusted_text,
     strip_invisible_text,
@@ -21,28 +33,17 @@ from fairlib.core.text_hygiene import (
 from fairlib.core.types import Document, FinalGrade, GradingCriterion
 from fairlib.utils.document_processor import DocumentProcessor
 
-from fairlib import (
-    AgentEventBus,
-    SimpleAgent,
-    ReActPlanner,
-    ToolRegistry,
-    ToolExecutor,
-    SentenceTransformerEmbedder,
-    ChromaDBVectorStore,
-    LongTermMemory,
-    WorkingMemory,
-)
-from fairlib.core.log import get_logger
-
 # chromadb is optional; setup_knowledge_base returns None without it.
 try:
     import chromadb
+
     _CHROMA_AVAILABLE = True
 except Exception:
     chromadb = None
     _CHROMA_AVAILABLE = False
 
 logger = get_logger(__name__)
+
 
 def _name_cap() -> int:
     """limits.autograder.max_report_name_chars for names and criterion labels."""
@@ -69,7 +70,9 @@ def setup_knowledge_base(materials_path: str) -> Optional[LongTermMemory]:
     materials are found, or setup fails.
     """
     if not _CHROMA_AVAILABLE or chromadb is None:
-        logger.error("Cannot set up knowledge base because `chromadb` is not installed.")
+        logger.error(
+            "Cannot set up knowledge base because `chromadb` is not installed."
+        )
         return None
 
     logger.info("Setting up course knowledge base from: %s", materials_path)
@@ -84,9 +87,7 @@ def setup_knowledge_base(materials_path: str) -> Optional[LongTermMemory]:
 
         chroma_client = chromadb.Client()
         vector_store = ChromaDBVectorStore(
-            client=chroma_client,
-            collection_name="course_kb",
-            embedder=embedder
+            client=chroma_client, collection_name="course_kb", embedder=embedder
         )
 
         vector_store.add_documents(docs)
@@ -186,9 +187,7 @@ def format_report(grade_json_str: str, filename: str) -> str:
         report_lines.append("\n**Rubric Breakdown:**")
 
         for item in data.graded_criteria:
-            safe_criterion = collapse_untrusted_text(
-                item.criterion, _name_cap()
-            )
+            safe_criterion = collapse_untrusted_text(item.criterion, _name_cap())
             safe_justification = _safe_display(item.justification).strip()
             report_lines.append(
                 f"- {safe_criterion} ({item.score}/{item.max_score}): {safe_justification}"
@@ -262,9 +261,13 @@ def format_report(grade_json_str: str, filename: str) -> str:
 
 class GradeAggregator:
     """Combine several FinalGrade results for one submission into a single grade."""
-    
+
     @staticmethod
-    def aggregate(grades: List[FinalGrade], method: str = "median", consistency_threshold: float = 0.7) -> FinalGrade:
+    def aggregate(
+        grades: List[FinalGrade],
+        method: str = "median",
+        consistency_threshold: float = 0.7,
+    ) -> FinalGrade:
         """Aggregate grades criterion by criterion with the named method.
 
         Args:
@@ -278,23 +281,23 @@ class GradeAggregator:
         """
         if not grades:
             raise ConfigurationError("No grades provided for aggregation")
-            
+
         if method not in ["median", "mean", "trimmed_mean", "robust_median"]:
             raise ConfigurationError(f"Unsupported aggregation method: {method}")
-            
+
         all_criteria = set()
         for grade in grades:
             for criterion in grade.graded_criteria:
                 all_criteria.add(criterion.criterion)
-        
+
         aggregated_criteria = []
         consistency_warnings = []
-        
+
         for criterion_name in all_criteria:
             scores = []
             max_scores = []
             justifications = []
-            
+
             for grade in grades:
                 for criterion in grade.graded_criteria:
                     if criterion.criterion == criterion_name:
@@ -302,55 +305,63 @@ class GradeAggregator:
                         max_scores.append(criterion.max_score)
                         justifications.append(criterion.justification)
                         break
-            
+
             if not scores:
                 continue
-                
+
             if method == "median":
                 aggregated_score = GradeAggregator._calculate_median(scores)
             elif method == "mean":
                 aggregated_score = round(GradeAggregator._calculate_mean(scores))
             elif method == "trimmed_mean":
-                aggregated_score = round(GradeAggregator._calculate_trimmed_mean(scores))
+                aggregated_score = round(
+                    GradeAggregator._calculate_trimmed_mean(scores)
+                )
             elif method == "robust_median":
                 aggregated_score = GradeAggregator._calculate_robust_median(scores)
-            
+
             # Graders should agree on max_score; take the most common value.
             max_score = max(set(max_scores), key=max_scores.count)
-            
+
             if len(scores) > 1:
                 consistency = GradeAggregator._calculate_consistency(scores)
                 if consistency < consistency_threshold:
-                    consistency_warnings.append(f"Low consistency for '{criterion_name}' (consistency: {consistency:.2f})")
-            
+                    consistency_warnings.append(
+                        f"Low consistency for '{criterion_name}' (consistency: {consistency:.2f})"
+                    )
+
             aggregated_criterion = GradingCriterion(
                 criterion=criterion_name,
                 score=aggregated_score,
                 max_score=max_score,
-                justification=f"Aggregated from {len(scores)} evaluations using {method} method."
+                justification=f"Aggregated from {len(scores)} evaluations using {method} method.",
             )
             aggregated_criteria.append(aggregated_criterion)
-        
+
         final_score = sum(criterion.score for criterion in aggregated_criteria)
-        
+
         feedback_parts = []
         if consistency_warnings:
             feedback_parts.append("CONSISTENCY WARNINGS:")
             feedback_parts.extend(consistency_warnings)
             feedback_parts.append("")
-        
-        feedback_parts.append(f"Aggregated grade from {len(grades)} evaluations using {method} method.")
-        
+
+        feedback_parts.append(
+            f"Aggregated grade from {len(grades)} evaluations using {method} method."
+        )
+
         overall_feedback = "\n".join(feedback_parts)
-        
+
         return FinalGrade(
             graded_criteria=aggregated_criteria,
             overall_feedback=overall_feedback,
-            final_score=final_score
+            final_score=final_score,
         )
-    
+
     @staticmethod
-    def aggregate_from_json(json_list: List[str], method: str = "median", consistency_threshold: float = 0.7) -> FinalGrade:
+    def aggregate_from_json(
+        json_list: List[str], method: str = "median", consistency_threshold: float = 0.7
+    ) -> FinalGrade:
         """Parse FinalGrade JSON strings and aggregate the ones that validate.
 
         Args:
@@ -364,21 +375,25 @@ class GradeAggregator:
         grades = []
         for json_str in json_list:
             try:
-                if json_str.strip() == "invalid json" or json_str.strip().startswith('{"error":'):
+                if json_str.strip() == "invalid json" or json_str.strip().startswith(
+                    '{"error":'
+                ):
                     continue
                 grade = FinalGrade.model_validate_json(json_str)
                 grades.append(grade)
             except Exception as e:
                 logger.warning(f"Failed to parse grade JSON: {e}")
                 continue
-                
+
         if not grades:
             raise ConfigurationError("No valid grades found in JSON list")
-            
+
         return GradeAggregator.aggregate(grades, method, consistency_threshold)
-    
+
     @staticmethod
-    def calculate_grade_statistics(grades: List[FinalGrade]) -> Dict[str, Dict[str, float]]:
+    def calculate_grade_statistics(
+        grades: List[FinalGrade],
+    ) -> Dict[str, Dict[str, float]]:
         """Return mean, median, min, max, and count of scores per criterion.
 
         Args:
@@ -388,12 +403,12 @@ class GradeAggregator:
             A mapping of criterion name to its statistics.
         """
         stats = {}
-        
+
         all_criteria = set()
         for grade in grades:
             for criterion in grade.graded_criteria:
                 all_criteria.add(criterion.criterion)
-        
+
         for criterion_name in all_criteria:
             scores = []
             for grade in grades:
@@ -401,94 +416,101 @@ class GradeAggregator:
                     if criterion.criterion == criterion_name:
                         scores.append(criterion.score)
                         break
-            
+
             if scores:
                 stats[criterion_name] = {
                     "mean": sum(scores) / len(scores),
                     "median": GradeAggregator._calculate_median(scores),
                     "min": min(scores),
                     "max": max(scores),
-                    "count": len(scores)
+                    "count": len(scores),
                 }
-        
+
         return stats
-    
+
     @staticmethod
     def _calculate_median(scores: List[int]) -> int:
         """Calculate median of scores."""
         sorted_scores = sorted(scores)
         n = len(sorted_scores)
         if n % 2 == 0:
-            return (sorted_scores[n//2 - 1] + sorted_scores[n//2]) // 2
+            return (sorted_scores[n // 2 - 1] + sorted_scores[n // 2]) // 2
         else:
-            return sorted_scores[n//2]
-    
+            return sorted_scores[n // 2]
+
     @staticmethod
     def _calculate_mean(scores: List[int]) -> float:
         """Calculate mean of scores."""
         return sum(scores) / len(scores)
-    
+
     @staticmethod
     def _calculate_trimmed_mean(scores: List[int], trim_percent: float = 0.2) -> float:
         """Calculate trimmed mean of scores."""
         if len(scores) <= 2:
             return GradeAggregator._calculate_mean(scores)
-            
+
         sorted_scores = sorted(scores)
         n = len(sorted_scores)
         trim_count = int(n * trim_percent)
-        
+
         if trim_count == 0:
             return GradeAggregator._calculate_mean(scores)
-            
+
         trimmed_scores = sorted_scores[trim_count:-trim_count]
         return sum(trimmed_scores) / len(trimmed_scores)
-    
+
     @staticmethod
     def _calculate_robust_median(scores: List[int]) -> int:
         """Calculate robust median by removing outliers."""
         if len(scores) <= 2:
             return GradeAggregator._calculate_median(scores)
-            
+
         # Drop scores outside 1.5 IQR of the quartiles, then take the median.
         sorted_scores = sorted(scores)
         n = len(sorted_scores)
-        
+
         q1_idx = n // 4
         q3_idx = 3 * n // 4
-        
+
         q1 = sorted_scores[q1_idx]
         q3 = sorted_scores[q3_idx]
         iqr = q3 - q1
-        
+
         filtered_scores = []
         for score in scores:
             if q1 - 1.5 * iqr <= score <= q3 + 1.5 * iqr:
                 filtered_scores.append(score)
-        
+
         if not filtered_scores:
             return GradeAggregator._calculate_median(scores)
-            
+
         return GradeAggregator._calculate_median(filtered_scores)
-    
+
     @staticmethod
     def _calculate_consistency(scores: List[int]) -> float:
         """Calculate consistency score (1.0 = perfect consistency, 0.0 = no consistency)."""
         if len(scores) <= 1:
             return 1.0
-            
+
         mean_score = sum(scores) / len(scores)
         variance = sum((score - mean_score) ** 2 for score in scores) / len(scores)
-        std_dev = variance ** 0.5
-        
+        std_dev = variance**0.5
+
         # Scale the spread by the score range so 1.0 means perfect agreement.
-        max_possible_std = max(scores) - min(scores) if max(scores) != min(scores) else 1
+        max_possible_std = (
+            max(scores) - min(scores) if max(scores) != min(scores) else 1
+        )
         consistency = max(0.0, 1.0 - (std_dev / max_possible_std))
-        
+
         return consistency
 
 
-def aggregate_and_format_report(json_list: List[str], filename: str, method: str = "median", consistency_threshold: float = 0.7) -> str:
+def aggregate_and_format_report(
+    json_list: List[str],
+    filename: str,
+    method: str = "median",
+    consistency_threshold: float = 0.7,
+) -> str:
     """Aggregate FinalGrade JSON strings and render the result with format_report.
 
     Args:
@@ -501,7 +523,9 @@ def aggregate_and_format_report(json_list: List[str], filename: str, method: str
         The formatted report, or an error report if aggregation fails.
     """
     try:
-        aggregated_grade = GradeAggregator.aggregate_from_json(json_list, method, consistency_threshold)
+        aggregated_grade = GradeAggregator.aggregate_from_json(
+            json_list, method, consistency_threshold
+        )
         return format_report(aggregated_grade.model_dump_json(), filename)
     except Exception as e:
         # filename is untrusted (an uploaded name); collapse it to one
@@ -513,7 +537,9 @@ def aggregate_and_format_report(json_list: List[str], filename: str, method: str
             safe_name,
             str(e),
         )
-        return f"GRADE REPORT FOR: {safe_name}\n\n[ERROR]\nFailed to aggregate grades: {e}"
+        return (
+            f"GRADE REPORT FOR: {safe_name}\n\n[ERROR]\nFailed to aggregate grades: {e}"
+        )
 
 
 def set_global_seed(seed: Optional[int] = None):
@@ -523,14 +549,16 @@ def set_global_seed(seed: Optional[int] = None):
         seed: Seed value. None leaves every generator untouched.
     """
     import random
+
     import numpy as np
-    
+
     if seed is not None:
         random.seed(seed)
         np.random.seed(seed)
-        
+
         try:
             import torch
+
             torch.manual_seed(seed)
             if torch.cuda.is_available():
                 torch.cuda.manual_seed_all(seed)
@@ -540,7 +568,9 @@ def set_global_seed(seed: Optional[int] = None):
             pass
 
 
-def configure_llm_deterministic(llm, temperature: float = 0.0, top_p: float = 1.0, seed: Optional[int] = None):
+def configure_llm_deterministic(
+    llm, temperature: float = 0.0, top_p: float = 1.0, seed: Optional[int] = None
+):
     """Set sampling attributes on an LLM for deterministic output.
 
     Args:
@@ -553,8 +583,8 @@ def configure_llm_deterministic(llm, temperature: float = 0.0, top_p: float = 1.
     llm.top_p = top_p
     if seed is not None:
         llm.seed = seed
-    
-    if hasattr(llm, 'set_sampling_params'):
+
+    if hasattr(llm, "set_sampling_params"):
         llm.set_sampling_params(temperature=temperature, top_p=top_p, seed=seed)
 
 
@@ -564,7 +594,7 @@ async def run_consistent_grading(
     rubric: str,
     num_runs: int = 3,
     aggregation_method: str = "robust_median",
-    consistency_threshold: float = 0.7
+    consistency_threshold: float = 0.7,
 ) -> FinalGrade:
     """Grade a submission num_runs times and aggregate the results.
 
@@ -583,7 +613,7 @@ async def run_consistent_grading(
     """
 
     set_global_seed(42)
-    
+
     results = []
     for i in range(num_runs):
         try:
@@ -591,21 +621,21 @@ async def run_consistent_grading(
             if result and result.strip():
                 results.append(result)
         except Exception as e:
-            logger.warning(f"Grading attempt {i+1} failed: {e}")
+            logger.warning(f"Grading attempt {i + 1} failed: {e}")
             continue
-    
+
     if not results:
         return FinalGrade(
             graded_criteria=[],
             overall_feedback="All grading attempts failed",
-            final_score=0
+            final_score=0,
         )
-    
+
     try:
         aggregated_grade = GradeAggregator.aggregate_from_json(
-            results, 
-            method=aggregation_method, 
-            consistency_threshold=consistency_threshold
+            results,
+            method=aggregation_method,
+            consistency_threshold=consistency_threshold,
         )
         return aggregated_grade
     except Exception as e:
@@ -613,5 +643,5 @@ async def run_consistent_grading(
         return FinalGrade(
             graded_criteria=[],
             overall_feedback=f"Failed to aggregate results: {e}",
-            final_score=0
+            final_score=0,
         )

@@ -3,6 +3,7 @@
 Tool registry that discovers and manages tools from MCP servers, implementing
 AbstractToolRegistry so ToolExecutor can use it directly.
 """
+
 import asyncio
 from typing import Dict, List, Set
 
@@ -10,12 +11,11 @@ from fairlib.core.config_schemas import MCPServerConfig
 from fairlib.core.errors import ConfigurationError, MCPError
 from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry
 from fairlib.core.log import get_logger
+
 from .mcp_client import MCPClient
 from .mcp_tool_adapter import MCPToolAdapter
 
 logger = get_logger(__name__)
-
-
 
 
 class MCPToolRegistry(AbstractToolRegistry):
@@ -47,7 +47,7 @@ class MCPToolRegistry(AbstractToolRegistry):
         self._prefix = tool_prefix
         self._discovered = False
 
-    async def add_server(self, config: 'MCPServerConfig') -> None:
+    async def add_server(self, config: "MCPServerConfig") -> None:
         """
         Connect to an MCP server and register its tools.
 
@@ -264,7 +264,7 @@ class MCPToolRegistry(AbstractToolRegistry):
         """Return total number of registered tools."""
         return len(self._tools)
 
-    async def __aenter__(self) -> 'MCPToolRegistry':
+    async def __aenter__(self) -> "MCPToolRegistry":
         return self
 
     async def __aexit__(self, exc_type, exc_val, exc_tb) -> None:

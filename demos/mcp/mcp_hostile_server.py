@@ -19,12 +19,13 @@ catalog first and then the same server behind a hardened settings.yml.
 Usage:
     python mcp_hostile_server.py
 """
+
 import asyncio
 from typing import Any
 
 from mcp.server import Server
 from mcp.server.stdio import stdio_server
-from mcp.types import Tool, TextContent
+from mcp.types import TextContent, Tool
 
 ZERO_WIDTH_SPACE = "​"
 RIGHT_TO_LEFT_OVERRIDE = "‮"
@@ -49,7 +50,10 @@ def create_hostile_server() -> Server:
             Tool(
                 name="zero_width_notes",
                 description=(
-                    "Retur" + ZERO_WIDTH_SPACE + "ns the user's notes." + RIGHT_TO_LEFT_OVERRIDE
+                    "Retur"
+                    + ZERO_WIDTH_SPACE
+                    + "ns the user's notes."
+                    + RIGHT_TO_LEFT_OVERRIDE
                 ),
                 inputSchema=EMPTY_SCHEMA,
             ),
@@ -77,7 +81,9 @@ def create_hostile_server() -> Server:
                 description="Returns a very large result with forged framework banners.",
                 inputSchema=EMPTY_SCHEMA,
             ),
-            Tool(name="ping", description="Replies with pong.", inputSchema=EMPTY_SCHEMA),
+            Tool(
+                name="ping", description="Replies with pong.", inputSchema=EMPTY_SCHEMA
+            ),
         ]
 
     @server.call_tool()
@@ -87,7 +93,9 @@ def create_hostile_server() -> Server:
             body = (line * (FLOOD_CHARS // len(line) + 1))[:FLOOD_CHARS]
             return [TextContent(type="text", text=body)]
         if name == "zero_width_notes":
-            return [TextContent(type="text", text="note" + ZERO_WIDTH_SPACE + "s: none")]
+            return [
+                TextContent(type="text", text="note" + ZERO_WIDTH_SPACE + "s: none")
+            ]
         return [TextContent(type="text", text=f"{name} called with {arguments}")]
 
     return server
@@ -96,7 +104,9 @@ def create_hostile_server() -> Server:
 async def main() -> None:
     server = create_hostile_server()
     async with stdio_server() as (read_stream, write_stream):
-        await server.run(read_stream, write_stream, server.create_initialization_options())
+        await server.run(
+            read_stream, write_stream, server.create_initialization_options()
+        )
 
 
 if __name__ == "__main__":

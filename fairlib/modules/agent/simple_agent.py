@@ -19,6 +19,7 @@ import difflib
 from typing import List, Optional, Tuple, Union
 
 from fairlib.core.base_agent import BaseAgent
+from fairlib.core.capabilities import AgentCapability
 from fairlib.core.errors import (
     ConfigurationError,
     DegradedResponse,
@@ -30,7 +31,6 @@ from fairlib.core.errors import (
     ValidatorError,
     ValidatorRejectedError,
 )
-from fairlib.core.tool_observations import synthetic_tool_observation
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
     AgentStepEvent,
@@ -49,23 +49,23 @@ from fairlib.core.interfaces.action_verifier import (
     AbstractActionVerifier,
     ActionVerifier,
 )
-from fairlib.core.interfaces.lifecycle_hooks import (
-    AbstractLifecycleHooks,
-    LifecycleHookRunner,
-)
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.executor import (
     AbstractToolExecutor,
     ToolCallResult,
 )
+from fairlib.core.interfaces.lifecycle_hooks import (
+    AbstractLifecycleHooks,
+    LifecycleHookRunner,
+)
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.interfaces.planner import AbstractPlanner
-from fairlib.core.message import Action, FinalAnswer, Message
-from fairlib.core.streaming import consume_model_stream
-from fairlib.core.capabilities import AgentCapability
 from fairlib.core.limits import bounded, limit
 from fairlib.core.log import get_logger
+from fairlib.core.message import Action, FinalAnswer, Message
+from fairlib.core.streaming import consume_model_stream
+from fairlib.core.tool_observations import synthetic_tool_observation
 from fairlib.modules.agent.hooks import (
     apply_post_tool_hook,
     run_pre_model_hook,
@@ -75,11 +75,12 @@ from fairlib.modules.agent.hooks import (
 from fairlib.modules.agent.screening import ToolCallScreeningOutcome, feedback_cap
 from fairlib.modules.agent.tool_retry import retry_retryable_tool_failures
 from fairlib.modules.agent.turn_normalize import normalize_step, normalize_user_input
-from fairlib.modules.agent.verification import coerce_action_verifier, verify_observation
+from fairlib.modules.agent.verification import (
+    coerce_action_verifier,
+    verify_observation,
+)
 
 logger = get_logger(__name__)
-
-
 
 
 class SimpleAgent(BaseAgent):
@@ -545,7 +546,8 @@ class SimpleAgent(BaseAgent):
                 raw_output = getattr(exc, "raw_output", None)
                 if raw_output is not None:
                     raw_output = bounded(
-                        raw_output, limit("limits", "agent", "max_event_raw_output_chars")
+                        raw_output,
+                        limit("limits", "agent", "max_event_raw_output_chars"),
                     )
                 self.events.emit(
                     PlannerParseErrorEvent(

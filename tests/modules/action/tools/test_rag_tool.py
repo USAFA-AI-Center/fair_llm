@@ -1,12 +1,13 @@
 import asyncio
 
 import pytest
-from fairlib.modules.action.tools.rag_tool import (
-    RAGQueryTool,
-    RAGQueryInput,
-)
+
 from fairlib.core.errors import ToolInvocationError
 from fairlib.core.types import Document
+from fairlib.modules.action.tools.rag_tool import (
+    RAGQueryInput,
+    RAGQueryTool,
+)
 
 
 def _use(tool, query: str) -> str:
@@ -188,7 +189,9 @@ class TestRAGQueryToolHardening:
         ):
             _use(tool, hostile)
         query_lines = [
-            r for r in caplog.records if r.getMessage().startswith("Querying knowledge base")
+            r
+            for r in caplog.records
+            if r.getMessage().startswith("Querying knowledge base")
         ]
         assert query_lines
         for r in query_lines:

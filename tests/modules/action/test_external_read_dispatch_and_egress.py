@@ -8,16 +8,21 @@ from typing import List, Optional
 import pytest
 from pydantic import BaseModel
 
-from fairlib.core.errors import ConfigurationError, EgressPolicyDeniedError, NetworkEgressDeniedError, ToolInvocationError
+from fairlib.core.errors import (
+    ConfigurationError,
+    EgressPolicyDeniedError,
+    NetworkEgressDeniedError,
+    ToolInvocationError,
+)
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import NetworkEgressDeniedEvent, ToolBatchScheduledEvent
 from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.interfaces.tools import (
+    VERIFIED_NO_AGENT_SIDE_EGRESS,
     AbstractTool,
     SideEffect,
     TextResult,
     ToolOutput,
-    VERIFIED_NO_AGENT_SIDE_EGRESS,
 )
 from fairlib.core.message import Action
 from fairlib.modules.action.executor import ToolExecutor
@@ -98,7 +103,9 @@ def test_external_read_parallel_calls_overlap_in_time() -> None:
     registry.register_tool(_SlowReadA())
     registry.register_tool(_SlowReadB())
     mgr = BasicSecurityManager(allowed_egress=[("plc.local", 502)])
-    ex = ToolExecutor(registry, security_manager=mgr, parallel_read_only=True, max_parallel_tools=4)
+    ex = ToolExecutor(
+        registry, security_manager=mgr, parallel_read_only=True, max_parallel_tools=4
+    )
     calls = [
         Action(tool_name="slow_a", tool_input={"host": "ok"}),
         Action(tool_name="slow_b", tool_input={"host": "ok"}),
@@ -403,7 +410,9 @@ def test_content_fetcher_denies_off_allowlist_host() -> None:
         fetcher.fetch("https://blocked.host/path")
 
 
-def test_content_fetcher_redirect_raises_typed_error(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_content_fetcher_redirect_raises_typed_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from unittest.mock import MagicMock
 
     fetcher = ContentFetcher(tool_name="content_fetcher")
@@ -437,9 +446,7 @@ def test_validate_network_egress_rejects_bool_port() -> None:
     with pytest.raises(ConfigurationError, match="port"):
         from fairlib.core.interfaces.tools import validate_network_egress_declaration
 
-        validate_network_egress_declaration(
-            [("host.example", True)], tool_name="probe"
-        )
+        validate_network_egress_declaration([("host.example", True)], tool_name="probe")
 
 
 def test_validate_network_egress_rejects_out_of_range_port() -> None:
@@ -583,7 +590,9 @@ def test_grading_tool_huggingface_adapter_allowed_under_allowlist() -> None:
 def test_web_data_extractor_denied_without_static_declaration() -> None:
     from unittest.mock import MagicMock
 
-    from fairlib.modules.action.tools.builtin_tools.data_extractor import WebDataExtractor
+    from fairlib.modules.action.tools.builtin_tools.data_extractor import (
+        WebDataExtractor,
+    )
 
     llm = MagicMock()
     mgr = BasicSecurityManager(allowed_egress=[("example.com", 443)])
@@ -599,7 +608,9 @@ def test_web_data_extractor_denied_without_static_declaration() -> None:
 def test_web_data_extractor_acall_propagates_runtime_egress_denial() -> None:
     from unittest.mock import MagicMock
 
-    from fairlib.modules.action.tools.builtin_tools.data_extractor import WebDataExtractor
+    from fairlib.modules.action.tools.builtin_tools.data_extractor import (
+        WebDataExtractor,
+    )
 
     llm = MagicMock()
     mgr = BasicSecurityManager(allowed_egress=[("allowed.host", 443)])
@@ -645,7 +656,9 @@ def test_legacy_network_egress_denied_error_relabels_tool_name() -> None:
     events = AgentEventBus()
     denied_events: list[NetworkEgressDeniedEvent] = []
     events.subscribe(NetworkEgressDeniedEvent, denied_events.append)
-    ex = ToolExecutor(registry, security_manager=_LegacyNetworkEgressManager(), events=events)
+    ex = ToolExecutor(
+        registry, security_manager=_LegacyNetworkEgressManager(), events=events
+    )
     with pytest.raises(NetworkEgressDeniedError) as ei:
         asyncio.run(ex.aexecute("read_a", {"host": "x"}))
     assert ei.value.tool_name == "read_a"

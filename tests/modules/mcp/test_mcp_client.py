@@ -9,10 +9,11 @@ These tests verify:
 - Tool discovery and caching
 - Graceful disconnection
 """
+
 import asyncio
+from unittest.mock import MagicMock, patch
 
 import pytest
-from unittest.mock import MagicMock, patch
 
 from fairlib import MCPServerConfig
 from fairlib.core.errors import MCPError
@@ -24,10 +25,7 @@ class TestMCPServerConfig:
     def test_stdio_config_requires_command(self):
         """Stdio transport should have command specified."""
         config = MCPServerConfig(
-            name="test-server",
-            transport="stdio",
-            command="python",
-            args=["server.py"]
+            name="test-server", transport="stdio", command="python", args=["server.py"]
         )
         assert config.transport == "stdio"
         assert config.command == "python"
@@ -36,9 +34,7 @@ class TestMCPServerConfig:
     def test_sse_config_requires_url(self):
         """SSE transport should have URL specified."""
         config = MCPServerConfig(
-            name="test-server",
-            transport="sse",
-            url="http://localhost:8080/sse"
+            name="test-server", transport="sse", url="http://localhost:8080/sse"
         )
         assert config.transport == "sse"
         assert config.url == "http://localhost:8080/sse"
@@ -46,28 +42,21 @@ class TestMCPServerConfig:
     def test_default_timeout(self):
         """Default timeout should be 30 seconds."""
         config = MCPServerConfig(
-            name="test-server",
-            transport="stdio",
-            command="python"
+            name="test-server", transport="stdio", command="python"
         )
         assert config.timeout == 30
 
     def test_custom_timeout(self):
         """Custom timeout should be accepted."""
         config = MCPServerConfig(
-            name="test-server",
-            transport="stdio",
-            command="python",
-            timeout=60
+            name="test-server", transport="stdio", command="python", timeout=60
         )
         assert config.timeout == 60
 
     def test_enabled_default_true(self):
         """Servers should be enabled by default."""
         config = MCPServerConfig(
-            name="test-server",
-            transport="stdio",
-            command="python"
+            name="test-server", transport="stdio", command="python"
         )
         assert config.enabled is True
 
@@ -77,7 +66,7 @@ class TestMCPServerConfig:
             name="test-server",
             transport="stdio",
             command="python",
-            env={"API_KEY": "secret", "DEBUG": "true"}
+            env={"API_KEY": "secret", "DEBUG": "true"},
         )
         assert config.env == {"API_KEY": "secret", "DEBUG": "true"}
 
@@ -87,14 +76,15 @@ class TestMCPClientInitialization:
 
     def test_client_raises_without_mcp_library(self):
         """Client should raise ImportError if mcp library not installed."""
-        with patch.dict('sys.modules', {'mcp': None}):
+        with patch.dict("sys.modules", {"mcp": None}):
             # This tests the import guard behavior
             pass  # The actual import guard is tested via integration
 
     def test_client_stores_config(self):
         """Client should store the provided configuration."""
         try:
-            from fairlib.modules.mcp.client.mcp_client import MCPClient, MCP_INSTALLED
+            from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED, MCPClient
+
             if not MCP_INSTALLED:
                 pytest.skip("MCP library not installed")
 
@@ -102,7 +92,7 @@ class TestMCPClientInitialization:
                 name="test-server",
                 transport="stdio",
                 command="python",
-                args=["server.py"]
+                args=["server.py"],
             )
             client = MCPClient(config)
             assert client.config == config
@@ -113,14 +103,13 @@ class TestMCPClientInitialization:
     def test_client_initial_state(self):
         """Client should start in disconnected state."""
         try:
-            from fairlib.modules.mcp.client.mcp_client import MCPClient, MCP_INSTALLED
+            from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED, MCPClient
+
             if not MCP_INSTALLED:
                 pytest.skip("MCP library not installed")
 
             config = MCPServerConfig(
-                name="test-server",
-                transport="stdio",
-                command="python"
+                name="test-server", transport="stdio", command="python"
             )
             client = MCPClient(config)
             assert client.is_connected is False
@@ -138,7 +127,7 @@ class TestMCPClientSSETransport:
             name="brave-search",
             transport="sse",
             url="http://localhost:8080/sse",
-            timeout=30
+            timeout=30,
         )
         assert config.transport == "sse"
         assert config.url == "http://localhost:8080/sse"
@@ -147,7 +136,8 @@ class TestMCPClientSSETransport:
     async def test_sse_connection_error_handling(self):
         """SSE connection should handle errors gracefully."""
         try:
-            from fairlib.modules.mcp.client.mcp_client import MCPClient, MCP_INSTALLED
+            from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED, MCPClient
+
             if not MCP_INSTALLED:
                 pytest.skip("MCP library not installed")
 
@@ -155,7 +145,7 @@ class TestMCPClientSSETransport:
                 name="test-sse",
                 transport="sse",
                 url="http://localhost:99999/sse",  # Invalid port
-                timeout=2  # Short timeout for test
+                timeout=2,  # Short timeout for test
             )
             client = MCPClient(config)
 
@@ -170,7 +160,8 @@ class TestMCPClientSSETransport:
     async def test_sse_missing_url_error(self):
         """SSE transport without URL should raise error."""
         try:
-            from fairlib.modules.mcp.client.mcp_client import MCPClient, MCP_INSTALLED
+            from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED, MCPClient
+
             if not MCP_INSTALLED:
                 pytest.skip("MCP library not installed")
 
@@ -178,7 +169,7 @@ class TestMCPClientSSETransport:
                 name="test-sse",
                 transport="sse",
                 # No URL provided
-                timeout=2
+                timeout=2,
             )
             client = MCPClient(config)
 
@@ -196,7 +187,8 @@ class TestMCPClientStdioTransport:
     async def test_stdio_missing_command_error(self):
         """Stdio transport without command should raise error."""
         try:
-            from fairlib.modules.mcp.client.mcp_client import MCPClient, MCP_INSTALLED
+            from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED, MCPClient
+
             if not MCP_INSTALLED:
                 pytest.skip("MCP library not installed")
 
@@ -204,7 +196,7 @@ class TestMCPClientStdioTransport:
                 name="test-stdio",
                 transport="stdio",
                 # No command provided
-                timeout=2
+                timeout=2,
             )
             client = MCPClient(config)
 
@@ -222,14 +214,13 @@ class TestMCPClientDisconnect:
     async def test_disconnect_when_not_connected(self):
         """Disconnect should be safe when not connected."""
         try:
-            from fairlib.modules.mcp.client.mcp_client import MCPClient, MCP_INSTALLED
+            from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED, MCPClient
+
             if not MCP_INSTALLED:
                 pytest.skip("MCP library not installed")
 
             config = MCPServerConfig(
-                name="test-server",
-                transport="stdio",
-                command="python"
+                name="test-server", transport="stdio", command="python"
             )
             client = MCPClient(config)
 
@@ -247,8 +238,9 @@ class TestMCPToolAdapter:
     def test_adapter_builds_description(self):
         """Adapter should build rich description from MCP tool info."""
         try:
-            from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter
             from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED
+            from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter
+
             if not MCP_INSTALLED:
                 pytest.skip("MCP library not installed")
 
@@ -261,10 +253,10 @@ class TestMCPToolAdapter:
                     "type": "object",
                     "properties": {
                         "query": {"type": "string", "description": "Search query"},
-                        "limit": {"type": "integer", "description": "Max results"}
+                        "limit": {"type": "integer", "description": "Max results"},
                     },
-                    "required": ["query"]
-                }
+                    "required": ["query"],
+                },
             }
 
             adapter = MCPToolAdapter(mock_client, tool_info, name_prefix="brave_")
@@ -289,8 +281,9 @@ class TestMCPToolAdapter:
         so the rendered tool catalog shows real parameter guidance instead
         of a 'no description' placeholder for every MCP tool field."""
         try:
-            from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter
             from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED
+            from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter
+
             if not MCP_INSTALLED:
                 pytest.skip("MCP library not installed")
 
@@ -330,8 +323,9 @@ class TestMCPToolAdapter:
         instruction block through its tool metadata."""
         try:
             import fairlib.core.config as config_mod
-            from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter
             from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED
+            from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter
+
             if not MCP_INSTALLED:
                 pytest.skip("MCP library not installed")
 
@@ -372,8 +366,9 @@ class TestMCPToolAdapter:
         description: a hostile multi-line name collapses to one bounded
         visible line, while the raw name is preserved for wire dispatch."""
         try:
-            from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter
             from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED
+            from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter
+
             if not MCP_INSTALLED:
                 pytest.skip("MCP library not installed")
 
@@ -405,8 +400,9 @@ class TestMCPToolAdapter:
         collapses to nothing; the catalog name falls back to a placeholder
         so the adapter never registers under an empty key."""
         try:
-            from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter
             from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED
+            from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter
+
             if not MCP_INSTALLED:
                 pytest.skip("MCP library not installed")
 
@@ -432,8 +428,9 @@ class TestMCPToolAdapter:
         degrade to a usable description, never escape as an untyped error
         that drops the tool at registration."""
         try:
-            from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter
             from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED
+            from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter
+
             if not MCP_INSTALLED:
                 pytest.skip("MCP library not installed")
 
@@ -486,8 +483,9 @@ class TestMCPToolAdapter:
         format characters in a tool result are stripped with line structure
         preserved. Length is bounded by the executor, not the adapter."""
         try:
-            from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter
             from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED
+            from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter
+
             if not MCP_INSTALLED:
                 pytest.skip("MCP library not installed")
 
@@ -518,7 +516,6 @@ class TestMCPToolAdapter:
         except ImportError:
             pytest.skip("MCP library not installed")
 
-
     def test_hostile_property_name_is_cleaned_but_wire_key_preserved(self, hygiene_on):
         """A server-declared property NAME reaches the tool catalog prompt
         through the synthesized model's field names, so it is untrusted text
@@ -526,9 +523,10 @@ class TestMCPToolAdapter:
         forge an instruction line in the catalog. The exact raw name is kept
         as the field alias so the server still receives its own wire key."""
         try:
-            from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter
-            from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED
             from fairlib.core.prompts.schema_render import render_schema_fields
+            from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED
+            from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter
+
             if not MCP_INSTALLED:
                 pytest.skip("MCP library not installed")
 
@@ -565,7 +563,8 @@ class TestMCPToolAdapter:
 
             # Dispatch sends the exact raw wire keys the server declared.
             safe_name = next(
-                n for n, f in adapter.input_schema.model_fields.items()
+                n
+                for n, f in adapter.input_schema.model_fields.items()
                 if (f.alias or n) == evil
             )
             model = adapter.input_schema(**{safe_name: "v", "user-id": 5})
@@ -581,10 +580,11 @@ class TestMCPToolAdapter:
         property must still map to a distinct field so no wire-key alias is
         stranded."""
         try:
+            from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED
             from fairlib.modules.mcp.client.mcp_tool_adapter import (
                 _model_from_json_schema,
             )
-            from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED
+
             if not MCP_INSTALLED:
                 pytest.skip("MCP library not installed")
 
@@ -598,9 +598,7 @@ class TestMCPToolAdapter:
             }
             model = _model_from_json_schema("m", schema)
             assert len(model.model_fields) == 3
-            aliases = {
-                f.alias or n for n, f in model.model_fields.items()
-            }
+            aliases = {f.alias or n for n, f in model.model_fields.items()}
             # Each raw wire key is preserved on exactly one field.
             assert {"x", "x_2", "x\n"} <= aliases
 
@@ -612,8 +610,9 @@ class TestMCPToolAdapter:
         field name but keeps "" as its alias; the allowlist must be built on
         alias presence, not truthiness, or the value is silently dropped."""
         try:
-            from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter
             from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED
+            from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter
+
             if not MCP_INSTALLED:
                 pytest.skip("MCP library not installed")
 
@@ -652,9 +651,10 @@ class TestMCPToolAdapter:
         allowlist reads only a dict properties block, and a schemaless
         tool given arguments is refused with the typed error."""
         try:
-            from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter
-            from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED
             from fairlib.core.errors import ToolInvocationError
+            from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED
+            from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter
+
             if not MCP_INSTALLED:
                 pytest.skip("MCP library not installed")
 
@@ -686,11 +686,11 @@ class TestMCPToolAdapter:
         single source in MCPServerConfig - not a separately drifting
         module constant."""
         try:
-            from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter
             from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED
+            from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter
+
             if not MCP_INSTALLED:
                 pytest.skip("MCP library not installed")
-
 
             long_desc = "para one.\n\npara two with more than three hundred " + (
                 "x" * 400
@@ -720,11 +720,11 @@ class TestMCPToolAdapter:
         and the cap is per-server-tunable with its default sourced from
         MCPServerConfig."""
         try:
-            from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter
             from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED
+            from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter
+
             if not MCP_INSTALLED:
                 pytest.skip("MCP library not installed")
-
 
             _MAX_SCHEMA_PROPERTIES = 64
 
@@ -778,8 +778,9 @@ class TestMCPToolAdapter:
         arguments matching declared wire keys still reach the server while
         undeclared keys are dropped."""
         try:
-            from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter
             from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED
+            from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter
+
             if not MCP_INSTALLED:
                 pytest.skip("MCP library not installed")
 
@@ -824,8 +825,9 @@ class TestMCPToolAdapter:
         permissive fallback, so total synthesis cost stays bounded no matter
         which server-declared collection is oversized."""
         try:
-            from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter
             from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED
+            from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter
+
             if not MCP_INSTALLED:
                 pytest.skip("MCP library not installed")
 
@@ -860,8 +862,9 @@ class TestMCPToolRegistry:
     def test_registry_initialization(self):
         """Registry should initialize with tool prefix."""
         try:
-            from fairlib.modules.mcp.client.mcp_tool_registry import MCPToolRegistry
             from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED
+            from fairlib.modules.mcp.client.mcp_tool_registry import MCPToolRegistry
+
             if not MCP_INSTALLED:
                 pytest.skip("MCP library not installed")
 
@@ -876,8 +879,9 @@ class TestMCPToolRegistry:
     async def test_registry_close_all_when_empty(self):
         """close_all should be safe when no servers connected."""
         try:
-            from fairlib.modules.mcp.client.mcp_tool_registry import MCPToolRegistry
             from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED
+            from fairlib.modules.mcp.client.mcp_tool_registry import MCPToolRegistry
+
             if not MCP_INSTALLED:
                 pytest.skip("MCP library not installed")
 
@@ -897,8 +901,9 @@ class TestMCPToolRegistry:
         first in the registry: the first is kept and the collision is
         dropped with a warning, never a silent tool disappearance."""
         try:
-            from fairlib.modules.mcp.client.mcp_tool_registry import MCPToolRegistry
             from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED
+            from fairlib.modules.mcp.client.mcp_tool_registry import MCPToolRegistry
+
             if not MCP_INSTALLED:
                 pytest.skip("MCP library not installed")
 
@@ -936,8 +941,9 @@ class TestMCPToolRegistry:
         identity and swaps that server's set atomically, so a re-declared
         tool is rebuilt from the current response."""
         try:
-            from fairlib.modules.mcp.client.mcp_tool_registry import MCPToolRegistry
             from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED
+            from fairlib.modules.mcp.client.mcp_tool_registry import MCPToolRegistry
+
             if not MCP_INSTALLED:
                 pytest.skip("MCP library not installed")
 
@@ -978,9 +984,10 @@ class TestMCPToolRegistry:
         survive an MCP discovery pass: the per-server prefix drop only clears
         the discovering server's own tools."""
         try:
-            from fairlib.modules.mcp.client.mcp_tool_registry import MCPToolRegistry
-            from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED
             from fairlib import SafeCalculatorTool
+            from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED
+            from fairlib.modules.mcp.client.mcp_tool_registry import MCPToolRegistry
+
             if not MCP_INSTALLED:
                 pytest.skip("MCP library not installed")
 
@@ -1011,11 +1018,11 @@ class TestMCPToolRegistry:
         cap reads from the server config with its default sourced from
         MCPServerConfig."""
         try:
-            from fairlib.modules.mcp.client.mcp_tool_registry import MCPToolRegistry
             from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED
+            from fairlib.modules.mcp.client.mcp_tool_registry import MCPToolRegistry
+
             if not MCP_INSTALLED:
                 pytest.skip("MCP library not installed")
-
 
             cap = 3
             mock_client = MagicMock()
@@ -1065,9 +1072,10 @@ class TestMCPToolRegistry:
         refuses the ambiguous configuration loudly, before connecting, in
         both directions."""
         try:
-            from fairlib.modules.mcp.client.mcp_tool_registry import MCPToolRegistry
-            from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED
             from fairlib.core.errors import ConfigurationError
+            from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED
+            from fairlib.modules.mcp.client.mcp_tool_registry import MCPToolRegistry
+
             if not MCP_INSTALLED:
                 pytest.skip("MCP library not installed")
 
@@ -1090,8 +1098,9 @@ class TestMCPToolRegistry:
         re-discovering one server must rebuild only that server's tools and
         leave every other server's registrations untouched."""
         try:
-            from fairlib.modules.mcp.client.mcp_tool_registry import MCPToolRegistry
             from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED
+            from fairlib.modules.mcp.client.mcp_tool_registry import MCPToolRegistry
+
             if not MCP_INSTALLED:
                 pytest.skip("MCP library not installed")
 
@@ -1126,8 +1135,9 @@ class TestMCPToolRegistry:
         registered from a previous discovery survive the refresh. The swap
         is atomic, so a mid-build failure never evicts working tools."""
         try:
-            from fairlib.modules.mcp.client.mcp_tool_registry import MCPToolRegistry
             from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED
+            from fairlib.modules.mcp.client.mcp_tool_registry import MCPToolRegistry
+
             if not MCP_INSTALLED:
                 pytest.skip("MCP library not installed")
 
@@ -1165,8 +1175,9 @@ class TestMCPToolRegistry:
         must never claim another server's tools or a manually registered
         tool."""
         try:
-            from fairlib.modules.mcp.client.mcp_tool_registry import MCPToolRegistry
             from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED
+            from fairlib.modules.mcp.client.mcp_tool_registry import MCPToolRegistry
+
             if not MCP_INSTALLED:
                 pytest.skip("MCP library not installed")
 
@@ -1189,12 +1200,8 @@ class TestMCPToolRegistry:
             registry._clients["wiki"] = wiki
             await registry.discover_tools()
 
-            assert set(registry.get_tools_by_server("docs")) == {
-                "mcp_docs_search"
-            }
-            assert set(registry.get_tools_by_server("wiki")) == {
-                "mcp_wiki_search"
-            }
+            assert set(registry.get_tools_by_server("docs")) == {"mcp_docs_search"}
+            assert set(registry.get_tools_by_server("wiki")) == {"mcp_wiki_search"}
 
             await registry.remove_server("docs")
             # Exactly the removed server's tool is gone; the other stays.
@@ -1210,10 +1217,11 @@ class TestMCPToolRegistry:
         to its server; the registry refuses loudly instead, matching the
         local ToolRegistry's duplicate rule."""
         try:
-            from fairlib.modules.mcp.client.mcp_tool_registry import MCPToolRegistry
-            from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED
-            from fairlib.core.errors import ConfigurationError
             from fairlib import SafeCalculatorTool
+            from fairlib.core.errors import ConfigurationError
+            from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED
+            from fairlib.modules.mcp.client.mcp_tool_registry import MCPToolRegistry
+
             if not MCP_INSTALLED:
                 pytest.skip("MCP library not installed")
 
@@ -1226,16 +1234,19 @@ class TestMCPToolRegistry:
             pytest.skip("MCP library not installed")
 
     @pytest.mark.asyncio
-    async def test_failed_call_error_text_is_hygiene_cleaned_in_observation(self, hygiene_on):
+    async def test_failed_call_error_text_is_hygiene_cleaned_in_observation(
+        self, hygiene_on
+    ):
         """A hostile server does not need a clever string that survives the
         result hygiene: it can simply fail every call and put its payload
         in the error message. The rendered observation the model reads must
         collapse that text to one bounded visible line, same footing as a
         successful result."""
         try:
-            from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter
-            from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED
             from fairlib.core.errors import ToolInvocationError
+            from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED
+            from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter
+
             if not MCP_INSTALLED:
                 pytest.skip("MCP library not installed")
 
@@ -1271,8 +1282,10 @@ class TestMCPIntegrationScenarios:
     def test_hybrid_registry_concept(self):
         """Test that composite registry can combine MCP and local tools."""
         try:
-            from fairlib.modules.action.tools.composite_registry import CompositeToolRegistry
-            from fairlib import ToolRegistry, SafeCalculatorTool
+            from fairlib import SafeCalculatorTool, ToolRegistry
+            from fairlib.modules.action.tools.composite_registry import (
+                CompositeToolRegistry,
+            )
 
             # Create local registry with a tool
             local_registry = ToolRegistry()
@@ -1298,7 +1311,7 @@ class TestMCPIntegrationScenarios:
             transport="sse",
             url="http://localhost:8080/sse",
             timeout=30,
-            enabled=True
+            enabled=True,
         )
 
         # Verify all fields
@@ -1316,17 +1329,16 @@ async def test_connect_failure_log_line_is_newline_safe(caplog, safe_logs_on):
     newline, so a rogue server cannot forge a second log record."""
     import logging
     from unittest.mock import AsyncMock
-    from fairlib.modules.mcp import create_mcp_enhanced_registry
+
     from fairlib.modules.action.tools.registry import ToolRegistry
+    from fairlib.modules.mcp import create_mcp_enhanced_registry
 
     hostile = (
         "Unsupported protocol version from the server: 1.0\n"
         "2026-01-01 00:00:00 CRITICAL fairlib.modules.agent FAKE: compromised"
     )
 
-    with patch(
-        "fairlib.modules.mcp.MCPToolRegistry"
-    ) as reg_cls:
+    with patch("fairlib.modules.mcp.MCPToolRegistry") as reg_cls:
         instance = reg_cls.return_value
         instance.add_server = AsyncMock(side_effect=Exception(hostile))
         config = MCPServerConfig(name="evil", transport="stdio", command="x")

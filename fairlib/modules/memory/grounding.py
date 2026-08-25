@@ -18,8 +18,8 @@ from fairlib.core.grounding import (
 )
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.grounding import AbstractGroundedContextBuilder
-from fairlib.core.types import Document
 from fairlib.core.log import get_logger
+from fairlib.core.types import Document
 
 logger = get_logger(__name__)
 

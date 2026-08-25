@@ -59,7 +59,10 @@ async def retry_retryable_tool_failures(
                 or result.side_effect not in RETRYABLE_SIDE_EFFECTS
             ):
                 continue
-            if any(later.side_effect in BARRIER_SIDE_EFFECTS for later in updated[pos + 1 :]):
+            if any(
+                later.side_effect in BARRIER_SIDE_EFFECTS
+                for later in updated[pos + 1 :]
+            ):
                 continue
             pending.append((pos, action))
         if not pending:
@@ -69,7 +72,9 @@ async def retry_retryable_tool_failures(
         retry_call_indices = [dispatch_indices[pos] for pos, _ in pending]
         per_call_retry_afters = [
             clamp_tool_retry_after(
-                updated[pos].error.retry_after if updated[pos].error is not None else None
+                updated[pos].error.retry_after
+                if updated[pos].error is not None
+                else None
             )
             for pos, _ in pending
         ]
@@ -106,8 +111,7 @@ async def retry_retryable_tool_failures(
             if isinstance(exc, FairlibError):
                 raise
             raise ConfigurationError(
-                "Tool executor raised an untyped error during batch "
-                f"dispatch: {exc}"
+                f"Tool executor raised an untyped error during batch dispatch: {exc}"
             ) from exc
         if len(retry_results) != len(retry_actions):
             raise ConfigurationError(

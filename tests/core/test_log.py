@@ -49,7 +49,9 @@ def test_on_bounds_each_string_arg(caplog, bounded_records):
     assert len(caplog.records[-1].getMessage()) == 64
 
 
-def test_switch_flipped_after_logger_creation_takes_effect(caplog, restore_settings_singleton):
+def test_switch_flipped_after_logger_creation_takes_effect(
+    caplog, restore_settings_singleton
+):
     logger = get_logger("fairlib.test.log.late")
     with caplog.at_level(logging.INFO, logger="fairlib.test.log.late"):
         logger.info("a\nb")

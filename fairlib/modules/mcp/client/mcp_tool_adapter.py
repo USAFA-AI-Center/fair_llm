@@ -9,24 +9,23 @@ the validated input model, turns it back into the MCP arguments dict, and calls
 the server.
 """
 
-from typing import Any, Dict, Optional, Type, TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Dict, Optional, Type
 from urllib.parse import urlparse
 
 from pydantic import BaseModel, ConfigDict, Field, create_model
 
 from fairlib.core.errors import MCPError, ToolInvocationError
 from fairlib.core.interfaces.tools import (
+    VERIFIED_NO_AGENT_SIDE_EGRESS,
     AbstractTool,
     SideEffect,
     TextResult,
     ToolOutput,
-    VERIFIED_NO_AGENT_SIDE_EGRESS,
     is_verified_no_agent_side_egress,
 )
 from fairlib.core.limits import limit
-from fairlib.core.text_hygiene import collapse_untrusted_text, strip_invisible_text
 from fairlib.core.log import get_logger
-
+from fairlib.core.text_hygiene import collapse_untrusted_text, strip_invisible_text
 
 if TYPE_CHECKING:
     from .mcp_client import MCPClient
@@ -45,7 +44,6 @@ _JSON_TYPE_MAP: Dict[str, type] = {
 }
 
 
-
 def _schema_text_cap() -> int:
     return limit("limits", "mcp", "max_schema_text_chars")
 
@@ -54,8 +52,6 @@ def _config_cap(config: object, field: str) -> int:
     """A positive integer cap from the server config, else 0 (unlimited)."""
     value = getattr(config, field, None)
     return value if isinstance(value, int) and value > 0 else 0
-
-
 
 
 def _safe_field_name(raw_name: str, index: int, taken: set[str]) -> str:
@@ -114,8 +110,12 @@ def _model_from_json_schema(
     # cap is a hostile oversize whose set() would cost unbounded CPU/memory
     # even though only the (capped) properties can carry a required field.
     # len() is O(1) on a sized collection, so this guard is cheap.
-    required_len = len(required_raw) if isinstance(required_raw, (list, tuple, set)) else 0
-    if max_properties > 0 and (len(properties) > max_properties or required_len > max_properties):
+    required_len = (
+        len(required_raw) if isinstance(required_raw, (list, tuple, set)) else 0
+    )
+    if max_properties > 0 and (
+        len(properties) > max_properties or required_len > max_properties
+    ):
         logger.warning(
             "MCP schema for %s declares %d properties / %d required entries "
             "(cap %d); using the permissive input model.",

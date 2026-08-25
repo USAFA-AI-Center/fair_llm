@@ -22,7 +22,9 @@ class EditFileInput(BaseModel):
     """A path within the root and the exact substring swap to apply."""
 
     path: str = Field(description="File path relative to the tool's root directory.")
-    old_string: str = Field(description="The exact text to replace; must occur exactly once.")
+    old_string: str = Field(
+        description="The exact text to replace; must occur exactly once."
+    )
     new_string: str = Field(description="The text to put in its place.")
 
 

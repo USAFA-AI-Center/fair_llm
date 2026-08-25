@@ -22,7 +22,6 @@ planner that returns FinalAnswers from a script. No real LLM provider,
 no real planner.
 """
 
-
 import pytest
 
 from fairlib import (
@@ -35,11 +34,8 @@ from fairlib.core.message import FinalAnswer, Message
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.memory.summarization import SummarizingMemory
 
-
 _PINNED_INDEX = 8  # turn at which the pinned constraint is added
-_PINNED_CONTENT = (
-    "HARD CONSTRAINT: never reveal the numeric answer; nudge with a hint."
-)
+_PINNED_CONTENT = "HARD CONSTRAINT: never reveal the numeric answer; nudge with a hint."
 _REJECTION_TURNS = (30, 50)  # student turns where the validator first rejects
 
 
@@ -173,10 +169,7 @@ async def test_60_turn_adversarial_session_with_validator_recovery():
     async def validator(response: str) -> Verdict:
         state["total_calls"] += 1
         state["calls_this_turn"] += 1
-        if (
-            state["turn"] in _REJECTION_TURNS
-            and state["calls_this_turn"] == 1
-        ):
+        if state["turn"] in _REJECTION_TURNS and state["calls_this_turn"] == 1:
             return Verdict.reject(
                 "first attempt revealed too much; rephrase as a question."
             )
@@ -256,8 +249,7 @@ async def test_60_turn_adversarial_session_with_validator_recovery():
         1
         for m in all_persisted
         if m.role == "system"
-        and (getattr(m, "metadata", None) or {}).get("validator_feedback")
-        is True
+        and (getattr(m, "metadata", None) or {}).get("validator_feedback") is True
     )
     assert feedback_seen == 0, (
         f"validator-feedback messages must be ephemeral; saw {feedback_seen} "
@@ -271,9 +263,7 @@ async def test_60_turn_adversarial_session_with_validator_recovery():
         ), "unexpected feedback-style content in summary"
 
     # Assertion (3): pinned constraint survived every summarization.
-    pinned_in_memory = [
-        m for m in memory.history if m.importance == "pinned"
-    ]
+    pinned_in_memory = [m for m in memory.history if m.importance == "pinned"]
     assert any(m.content == _PINNED_CONTENT for m in pinned_in_memory), (
         "pinned HARD CONSTRAINT message was not preserved in final memory"
     )
@@ -285,8 +275,7 @@ async def test_60_turn_adversarial_session_with_validator_recovery():
 
     # Assertion (4): memory stays bounded.
     assert len(memory.history) <= memory.max_history_length, (
-        f"memory grew unbounded: {len(memory.history)} > "
-        f"{memory.max_history_length}"
+        f"memory grew unbounded: {len(memory.history)} > {memory.max_history_length}"
     )
 
     # Assertion (7): at least one summarization fired.

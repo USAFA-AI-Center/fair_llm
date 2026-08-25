@@ -2,16 +2,25 @@
 """
 A simulated weather tool, used in examples and tests.
 """
+
 import re
 
 from pydantic import BaseModel, Field
 
-from fairlib.core.interfaces.tools import AbstractTool, SideEffect, TextResult, ToolOutput
+from fairlib.core.interfaces.tools import (
+    AbstractTool,
+    SideEffect,
+    TextResult,
+    ToolOutput,
+)
 
 
 class WeatherInput(BaseModel):
     """The natural-language weather query."""
-    query: str = Field(description="A query naming a city, e.g. 'what is the weather in London?'.")
+
+    query: str = Field(
+        description="A query naming a city, e.g. 'what is the weather in London?'."
+    )
 
 
 class WeatherTool(AbstractTool):
@@ -19,6 +28,7 @@ class WeatherTool(AbstractTool):
     A simulated tool that returns a fixed weather forecast for the city named
     in a natural-language query. It makes no real API call.
     """
+
     name: str = "weather"
     description: str = "Provides a simulated weather forecast for a given city. Use this to find the weather."
     input_schema = WeatherInput
@@ -44,4 +54,6 @@ class WeatherTool(AbstractTool):
         city = match.group(1).strip() if match else "your city"
 
         # Hardcoded response; a real tool would call a weather service here.
-        return TextResult(result=f"The weather in {city} is currently 22°C with scattered clouds.")
+        return TextResult(
+            result=f"The weather in {city} is currently 22°C with scattered clouds."
+        )

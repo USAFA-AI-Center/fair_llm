@@ -20,7 +20,6 @@ from fairlib.modules.action.tools.grading_tool import (
     GradeEssayInput,
 )
 
-
 _GRADE_JSON = json.dumps(
     {
         "graded_criteria": [

@@ -33,10 +33,10 @@ from fairlib.core.interfaces.tools import (
     is_verified_no_agent_side_egress,
     validate_network_egress_declaration,
 )
+from fairlib.core.log import get_logger
 from fairlib.core.message import Action
 from fairlib.core.prompts.schema_render import render_schema_hint
 from fairlib.core.tool_observations import synthetic_tool_observation
-from fairlib.core.log import get_logger
 
 logger = get_logger(__name__)
 
@@ -62,6 +62,7 @@ class ToolExecutor(AbstractToolExecutor):
     back in the original call order, and a failed call is a typed result
     rather than an exception across the batch boundary.
     """
+
     _PARALLEL_SAFE = frozenset({SideEffect.READ_ONLY, SideEffect.EXTERNAL_READ})
 
     def __init__(
@@ -135,7 +136,10 @@ class ToolExecutor(AbstractToolExecutor):
         cap = self._max_observation_chars
         if cap <= 0 or len(text) <= cap:
             return text
-        return text[: max(0, cap - len(OBSERVATION_TRUNCATION_MARKER))] + OBSERVATION_TRUNCATION_MARKER
+        return (
+            text[: max(0, cap - len(OBSERVATION_TRUNCATION_MARKER))]
+            + OBSERVATION_TRUNCATION_MARKER
+        )
 
     @property
     def event_bus(self) -> Optional[AbstractEventBus]:
@@ -226,7 +230,9 @@ class ToolExecutor(AbstractToolExecutor):
 
         # The security scanner inspects strings, so scan the normalized model's
         # serialized form, which carries every field's text.
-        if self.security_manager and not self.security_manager.validate_input(model.model_dump_json()):
+        if self.security_manager and not self.security_manager.validate_input(
+            model.model_dump_json()
+        ):
             raise ToolInvocationError(
                 f"Input validation failed for tool '{tool_name}'.",
                 tool_name=tool_name,
@@ -296,15 +302,16 @@ class ToolExecutor(AbstractToolExecutor):
                 "call_indices must match the number of calls when provided."
             )
         event_indices = (
-            list(call_indices)
-            if call_indices is not None
-            else list(range(len(calls)))
+            list(call_indices) if call_indices is not None else list(range(len(calls)))
         )
 
         side_effects = [self._scheduling_side_effect(call) for call in calls]
         groups = self._group_calls(side_effects)
         self._emit_batch_scheduled(
-            calls, side_effects, groups, step,
+            calls,
+            side_effects,
+            groups,
+            step,
             original_batch_size=original_batch_size,
         )
 
@@ -315,8 +322,11 @@ class ToolExecutor(AbstractToolExecutor):
                 gathered = await asyncio.gather(
                     *(
                         self._dispatch_indexed(
-                            calls[i], side_effects[i], event_indices[i],
-                            semaphore, step,
+                            calls[i],
+                            side_effects[i],
+                            event_indices[i],
+                            semaphore,
+                            step,
                         )
                         for i in indices
                     )
@@ -326,8 +336,11 @@ class ToolExecutor(AbstractToolExecutor):
             else:
                 for i in indices:
                     results[i] = await self._dispatch_indexed(
-                        calls[i], side_effects[i], event_indices[i],
-                        None, step,
+                        calls[i],
+                        side_effects[i],
+                        event_indices[i],
+                        None,
+                        step,
                     )
         # Every index is assigned exactly once above; the filter is a type guard.
         return [result for result in results if result is not None]
@@ -358,7 +371,9 @@ class ToolExecutor(AbstractToolExecutor):
         self._emit_tool_post(action, call_index, result, step)
         return result
 
-    async def _arun_one(self, action: Action, side_effect: SideEffect) -> ToolCallResult:
+    async def _arun_one(
+        self, action: Action, side_effect: SideEffect
+    ) -> ToolCallResult:
         """Run one call to a typed result, never raising across the batch boundary.
 
         A ToolInvocationError is captured verbatim so its subclass, tool_name,
@@ -493,7 +508,9 @@ class ToolExecutor(AbstractToolExecutor):
                 tool_name=tool.name,
                 kind=ToolInvocationError.Kind.EGRESS_DENIED,
             ) from exc
-        validate_egress = getattr(self.security_manager, "validate_network_egress", None)
+        validate_egress = getattr(
+            self.security_manager, "validate_network_egress", None
+        )
         if not callable(validate_egress):
             logger.warning(
                 "security_manager %s does not implement validate_network_egress; "
@@ -599,9 +616,7 @@ class ToolExecutor(AbstractToolExecutor):
             )
         )
 
-    def _emit_tool_pre(
-        self, action: Action, index: int, step: Optional[int]
-    ) -> None:
+    def _emit_tool_pre(self, action: Action, index: int, step: Optional[int]) -> None:
         """Emit a ToolCallPreEvent for one batch member, if a bus is set."""
         if self._events is None:
             return
@@ -721,9 +736,7 @@ class ToolExecutor(AbstractToolExecutor):
     @staticmethod
     def _has_no_required_fields(schema: type) -> bool:
         """Whether every field on schema has a default, so an empty dict satisfies it."""
-        return not any(
-            field.is_required() for field in schema.model_fields.values()
-        )
+        return not any(field.is_required() for field in schema.model_fields.values())
 
     @staticmethod
     def _maybe_json_object(text: str) -> Optional[dict]:

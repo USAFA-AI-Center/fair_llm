@@ -7,7 +7,6 @@ from typing import Optional, Tuple
 
 from fairlib.core.limits import limit
 
-
 _CHAT_ROLE_PREFIX_RE = re.compile(r"(?is)^(?:\s|assistant|user|system|tool|:|\*)+\n+")
 
 

@@ -6,7 +6,8 @@ sub-components are interchangeable.
 
 import abc
 import asyncio
-from typing import Any, Mapping, List, Optional, Sequence
+from typing import Any, List, Mapping, Optional, Sequence
+
 from ..message import Message
 from ..types import Document
 
@@ -15,6 +16,7 @@ class AbstractMemory(abc.ABC):
     """
     A high-level interface for an agent's conversational memory.
     """
+
     @abc.abstractmethod
     def add_message(self, message: Message):
         """Adds a message to the memory."""
@@ -64,6 +66,7 @@ class AbstractEmbedder(abc.ABC):
     """
     An interface for a class that can convert text into numerical vectors.
     """
+
     @abc.abstractmethod
     def embed_documents(self, texts: List[str]) -> List[List[float]]:
         """Synchronously embeds a list of documents."""
@@ -88,6 +91,7 @@ class AbstractVectorStore(abc.ABC):
     An interface for a vector database that stores documents and their
     embeddings for efficient similarity searching.
     """
+
     @abc.abstractmethod
     def add_documents(self, documents: List[Document]):
         """
@@ -136,6 +140,7 @@ class AbstractRetriever(abc.ABC):
     An interface for retrieving relevant documents from a vector store.
     This acts as a bridge between the agent's tools and the vector store.
     """
+
     @abc.abstractmethod
     def retrieve(self, query: str, top_k: int = 5, **kwargs) -> List[Document]:
         """Synchronously retrieves the top_k relevant documents for a query."""

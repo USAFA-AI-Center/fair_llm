@@ -78,7 +78,9 @@ async def main() -> None:
             status=SessionStatus.RUNNING,
         )
         interrupted = store.recover_interrupted_sessions()
-        print("\nInterrupted sessions after restart:", [r.session_id for r in interrupted])
+        print(
+            "\nInterrupted sessions after restart:", [r.session_id for r in interrupted]
+        )
 
         # --- Recovery: hydrate a brand-new agent from disk ---
         print(f"\nLoading {MODEL_NAME} for the recovered session...")

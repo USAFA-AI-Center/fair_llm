@@ -1,19 +1,22 @@
 # tests/modules/memory/test_vector_faiss.py
+import importlib
 import os
 import pickle
+import sys
 import types
+
 import numpy as np
 import pytest
-import importlib
-import sys
 
 import fairlib.modules.memory.vector_faiss as vf_mod
 from fairlib.core.errors import ConfigurationError
+
 
 class _Doc:
     def __init__(self, page_content, metadata=None):
         self.page_content = page_content
         self.metadata = metadata or {}
+
 
 class _DummyEmbedder:
     def __init__(self, dim=3):
@@ -23,7 +26,7 @@ class _DummyEmbedder:
         # Simple deterministic embedding:
         v = np.zeros(self.dim, dtype=np.float32)
         v[0] = float(len(t))
-        v[1] = float(sum(1 for c in t.lower() if c == 'a'))
+        v[1] = float(sum(1 for c in t.lower() if c == "a"))
         v[2] = 1.0
         return v.tolist()
 
@@ -40,6 +43,7 @@ class _FakeIndexFlatIP:
         self._vecs = np.zeros((0, d), dtype=np.float32)
         self.ntotal = 0
 
+
 class _FakeIndexIDMap:
     def __init__(self, base: _FakeIndexFlatIP):
         self.base = base
@@ -55,13 +59,17 @@ class _FakeIndexIDMap:
         if self.base._vecs.size == 0:
             self.base._vecs = embs.astype(np.float32, copy=True)
         else:
-            self.base._vecs = np.vstack([self.base._vecs, embs.astype(np.float32, copy=False)])
+            self.base._vecs = np.vstack(
+                [self.base._vecs, embs.astype(np.float32, copy=False)]
+            )
         self._ids = np.concatenate([self._ids, ids.astype(np.int64, copy=False)])
 
     def search(self, q: np.ndarray, k: int):
         # inner product search
         if self.ntotal == 0:
-            return np.empty((q.shape[0], 0), dtype=np.float32), np.empty((q.shape[0], 0), dtype=np.int64)
+            return np.empty((q.shape[0], 0), dtype=np.float32), np.empty(
+                (q.shape[0], 0), dtype=np.int64
+            )
         # q: (1, d); vecs: (N, d)
         sims = self.base._vecs @ q[0].astype(np.float32)
         # top-k indices in descending order
@@ -69,6 +77,7 @@ class _FakeIndexIDMap:
         indices = self._ids[order][None, :]  # shape (1, k)
         D = sims[order][None, :].astype(np.float32)
         return D, indices
+
 
 def _normalize_L2(arr: np.ndarray):
     # Normalize each row to unit L2 norm (in place)
@@ -79,6 +88,7 @@ def _normalize_L2(arr: np.ndarray):
     norms = np.linalg.norm(arr, axis=1, keepdims=True) + 1e-12
     arr /= norms
 
+
 def _write_index(index: _FakeIndexIDMap, path: str):
     payload = {
         "d": index.d,
@@ -87,6 +97,7 @@ def _write_index(index: _FakeIndexIDMap, path: str):
     }
     with open(path, "wb") as f:
         pickle.dump(payload, f)
+
 
 def _read_index(path: str) -> _FakeIndexIDMap:
     with open(path, "rb") as f:
@@ -97,8 +108,10 @@ def _read_index(path: str) -> _FakeIndexIDMap:
     idx._ids = payload["ids"]
     return idx
 
+
 class _FakeGpuResources:
     pass
+
 
 def _index_cpu_to_gpu(resources, device, index_obj):
     # Just return the same object (pretend GPU mirror)
@@ -120,7 +133,6 @@ def _install_fake_faiss():
     importlib.reload(vf_mod)
 
 
-
 def _install_no_torch(monkeypatch):
     monkeypatch.setattr(vf_mod, "_TORCH_AVAILABLE", False, raising=True)
 
@@ -130,8 +142,10 @@ def _install_torch_cuda_available(monkeypatch, available=True):
         @staticmethod
         def is_available():
             return available
+
     class _Torch:
         cuda = _Cuda()
+
     monkeypatch.setattr(vf_mod, "_TORCH_AVAILABLE", True, raising=True)
     monkeypatch.setattr(vf_mod, "torch", _Torch(), raising=True)
 
@@ -152,7 +166,9 @@ def test_add_and_search_cpu_basic(tmp_path, monkeypatch):
     _patch_document(monkeypatch)
 
     emb = _DummyEmbedder(dim=3)
-    store = vf_mod.FaissVectorStore(embedder=emb, index_dir=str(tmp_path), use_gpu=False, normalize=True)
+    store = vf_mod.FaissVectorStore(
+        embedder=emb, index_dir=str(tmp_path), use_gpu=False, normalize=True
+    )
 
     docs = [
         _Doc("alpha", {"id": 1}),
@@ -211,7 +227,9 @@ def test_dimension_mismatch_raises(tmp_path, monkeypatch):
 
     # New embedder with different dim used indirectly via store._encode_documents
     class _Embedder4(_DummyEmbedder):
-        def __init__(self): super().__init__(dim=4)
+        def __init__(self):
+            super().__init__(dim=4)
+
     store.embedder = _Embedder4()
 
     with pytest.raises(ConfigurationError):

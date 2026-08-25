@@ -17,10 +17,10 @@ from fairlib.modules.mal.degenerate_output import sanitize_degenerate_output
 from fairlib.modules.planning.simple_react_kv import strip_chat_role_prefix
 
 
-
 def _event_text(text: str) -> str:
     """Bound text carried on a repair event by limits.planner.max_event_text_chars."""
     return bounded(text, limit("limits", "planner", "max_event_text_chars"))
+
 
 # Leading fence only (opening line + body + closing fence). Trailing text after
 # the close fence is ignored so ReAct can prefer fenced JSON over trailing KV.

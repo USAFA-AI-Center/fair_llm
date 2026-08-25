@@ -20,12 +20,16 @@ def test_counts_against_breaker_health_kinds_only():
         DegradedResponse.for_kind(DegradedResponse.Kind.TIMEOUT, "t", provider="x")
     )
     assert not counts_against_breaker(
-        DegradedResponse.for_kind(DegradedResponse.Kind.CONTEXT_LENGTH, "c", provider="x")
+        DegradedResponse.for_kind(
+            DegradedResponse.Kind.CONTEXT_LENGTH, "c", provider="x"
+        )
     )
 
 
 def test_breaker_opens_after_threshold():
-    breaker = CircuitBreaker(failure_threshold=2, window_seconds=60, cooldown_seconds=30)
+    breaker = CircuitBreaker(
+        failure_threshold=2, window_seconds=60, cooldown_seconds=30
+    )
     breaker.record_failure("demo")
     breaker.record_failure("demo")
     with pytest.raises(DegradedResponse) as tripped:
@@ -34,7 +38,9 @@ def test_breaker_opens_after_threshold():
 
 
 def test_context_length_failures_do_not_open_breaker():
-    registry = CircuitBreakerRegistry(enabled=True,failure_threshold=2, window_seconds=60)
+    registry = CircuitBreakerRegistry(
+        enabled=True, failure_threshold=2, window_seconds=60
+    )
     exc = DegradedResponse.for_kind(
         DegradedResponse.Kind.CONTEXT_LENGTH, "too long", provider="openai"
     )
@@ -50,8 +56,12 @@ def test_context_length_failures_do_not_open_breaker():
 
 
 def test_breaker_recovers_after_success():
-    registry = CircuitBreakerRegistry(enabled=True,failure_threshold=1, cooldown_seconds=0.01)
-    exc = DegradedResponse.for_kind(DegradedResponse.Kind.SERVER_ERROR, "fail", provider="demo")
+    registry = CircuitBreakerRegistry(
+        enabled=True, failure_threshold=1, cooldown_seconds=0.01
+    )
+    exc = DegradedResponse.for_kind(
+        DegradedResponse.Kind.SERVER_ERROR, "fail", provider="demo"
+    )
 
     async def fail():
         raise exc
@@ -69,8 +79,12 @@ def test_breaker_recovers_after_success():
 
 
 def test_half_open_allows_only_one_probe():
-    registry = CircuitBreakerRegistry(enabled=True,failure_threshold=1, cooldown_seconds=0.01)
-    exc = DegradedResponse.for_kind(DegradedResponse.Kind.SERVER_ERROR, "fail", provider="demo")
+    registry = CircuitBreakerRegistry(
+        enabled=True, failure_threshold=1, cooldown_seconds=0.01
+    )
+    exc = DegradedResponse.for_kind(
+        DegradedResponse.Kind.SERVER_ERROR, "fail", provider="demo"
+    )
 
     async def fail():
         raise exc
@@ -100,7 +114,9 @@ def test_half_open_allows_only_one_probe():
 
 
 def test_probe_failure_reopens_with_fresh_cooldown():
-    registry = CircuitBreakerRegistry(enabled=True,failure_threshold=1, cooldown_seconds=0.05)
+    registry = CircuitBreakerRegistry(
+        enabled=True, failure_threshold=1, cooldown_seconds=0.05
+    )
 
     async def raise_fail():
         raise DegradedResponse.for_kind(
@@ -126,7 +142,9 @@ def test_probe_failure_reopens_with_fresh_cooldown():
 
 
 def test_failures_age_out_of_window():
-    registry = CircuitBreakerRegistry(enabled=True,failure_threshold=3, window_seconds=0.05, cooldown_seconds=1.0)
+    registry = CircuitBreakerRegistry(
+        enabled=True, failure_threshold=3, window_seconds=0.05, cooldown_seconds=1.0
+    )
 
     async def fail():
         raise DegradedResponse.for_kind(
@@ -146,8 +164,12 @@ def test_failures_age_out_of_window():
 
 
 def test_per_provider_isolation():
-    registry = CircuitBreakerRegistry(enabled=True,failure_threshold=1, cooldown_seconds=30)
-    exc = DegradedResponse.for_kind(DegradedResponse.Kind.SERVER_ERROR, "fail", provider="openai")
+    registry = CircuitBreakerRegistry(
+        enabled=True, failure_threshold=1, cooldown_seconds=30
+    )
+    exc = DegradedResponse.for_kind(
+        DegradedResponse.Kind.SERVER_ERROR, "fail", provider="openai"
+    )
 
     async def fail():
         raise exc
@@ -160,8 +182,12 @@ def test_per_provider_isolation():
 
 
 def test_circuit_open_carries_retry_after():
-    registry = CircuitBreakerRegistry(enabled=True,failure_threshold=1, cooldown_seconds=0.5)
-    exc = DegradedResponse.for_kind(DegradedResponse.Kind.SERVER_ERROR, "fail", provider="demo")
+    registry = CircuitBreakerRegistry(
+        enabled=True, failure_threshold=1, cooldown_seconds=0.5
+    )
+    exc = DegradedResponse.for_kind(
+        DegradedResponse.Kind.SERVER_ERROR, "fail", provider="demo"
+    )
 
     async def fail():
         raise exc
@@ -178,7 +204,9 @@ def test_circuit_open_carries_retry_after():
 
 
 def test_interleaved_success_does_not_reset_failure_window():
-    registry = CircuitBreakerRegistry(enabled=True,failure_threshold=3, window_seconds=60, cooldown_seconds=30)
+    registry = CircuitBreakerRegistry(
+        enabled=True, failure_threshold=3, window_seconds=60, cooldown_seconds=30
+    )
 
     async def fail():
         raise DegradedResponse.for_kind(
@@ -227,12 +255,15 @@ def test_open_straggler_failure_does_not_extend_cooldown():
 
 def test_state_change_listener():
     events = []
-    registry = CircuitBreakerRegistry(enabled=True,
+    registry = CircuitBreakerRegistry(
+        enabled=True,
         failure_threshold=1,
         cooldown_seconds=0.01,
         on_state_change=lambda p, old, new, count: events.append((p, old, new, count)),
     )
-    exc = DegradedResponse.for_kind(DegradedResponse.Kind.SERVER_ERROR, "fail", provider="demo")
+    exc = DegradedResponse.for_kind(
+        DegradedResponse.Kind.SERVER_ERROR, "fail", provider="demo"
+    )
 
     async def fail():
         raise exc
@@ -245,8 +276,12 @@ def test_state_change_listener():
 
 @pytest.mark.asyncio
 async def test_half_open_probe_cancelled_releases_slot():
-    registry = CircuitBreakerRegistry(enabled=True,failure_threshold=1, cooldown_seconds=0.01)
-    exc = DegradedResponse.for_kind(DegradedResponse.Kind.SERVER_ERROR, "fail", provider="demo")
+    registry = CircuitBreakerRegistry(
+        enabled=True, failure_threshold=1, cooldown_seconds=0.01
+    )
+    exc = DegradedResponse.for_kind(
+        DegradedResponse.Kind.SERVER_ERROR, "fail", provider="demo"
+    )
 
     async def fail():
         raise exc
@@ -273,7 +308,9 @@ async def test_half_open_probe_cancelled_releases_slot():
 
 @pytest.mark.asyncio
 async def test_invoke_async_wait_for_timeout_records_failure():
-    registry = CircuitBreakerRegistry(enabled=True,failure_threshold=2, window_seconds=60)
+    registry = CircuitBreakerRegistry(
+        enabled=True, failure_threshold=2, window_seconds=60
+    )
     resilience = Resilience(provider="test", timeout=0.05, breaker=registry)
 
     async def slow():
@@ -288,7 +325,9 @@ async def test_invoke_async_wait_for_timeout_records_failure():
 
 @pytest.mark.asyncio
 async def test_invoke_async_transport_timeout_records_once_via_acall():
-    registry = CircuitBreakerRegistry(enabled=True,failure_threshold=2, window_seconds=60)
+    registry = CircuitBreakerRegistry(
+        enabled=True, failure_threshold=2, window_seconds=60
+    )
     resilience = Resilience(provider="test", timeout=120.0, breaker=registry)
 
     async def transport_timeout():
@@ -328,7 +367,9 @@ async def test_bind_event_bus_emits_open_and_closed():
     events: list = []
     bus.subscribe(BreakerStateChangeEvent, events.append)
 
-    registry = CircuitBreakerRegistry(enabled=True, failure_threshold=1, cooldown_seconds=0.01)
+    registry = CircuitBreakerRegistry(
+        enabled=True, failure_threshold=1, cooldown_seconds=0.01
+    )
     resilience = Resilience(provider="openai", timeout=1.0, breaker=registry)
     resilience.bind_event_bus(bus)
 
@@ -354,7 +395,9 @@ async def test_bind_event_bus_emits_open_and_closed():
 
 
 def test_state_change_listener_outside_lock_no_deadlock():
-    registry = CircuitBreakerRegistry(enabled=True, failure_threshold=1, cooldown_seconds=30)
+    registry = CircuitBreakerRegistry(
+        enabled=True, failure_threshold=1, cooldown_seconds=30
+    )
     breaker = registry.get("demo")
     reentered = []
 
@@ -372,7 +415,9 @@ def test_state_change_listener_outside_lock_no_deadlock():
 
 @pytest.mark.asyncio
 async def test_raising_listener_does_not_mask_degraded_response():
-    registry = CircuitBreakerRegistry(enabled=True, failure_threshold=1, cooldown_seconds=30)
+    registry = CircuitBreakerRegistry(
+        enabled=True, failure_threshold=1, cooldown_seconds=30
+    )
     received = []
 
     def raising_listener(provider, old_state, new_state, failure_count):
@@ -408,7 +453,9 @@ async def test_shared_adapter_different_buses_both_receive_events():
     bus_a.subscribe(BreakerStateChangeEvent, events_a.append)
     bus_b.subscribe(BreakerStateChangeEvent, events_b.append)
 
-    registry = CircuitBreakerRegistry(enabled=True, failure_threshold=1, cooldown_seconds=0.01)
+    registry = CircuitBreakerRegistry(
+        enabled=True, failure_threshold=1, cooldown_seconds=0.01
+    )
     resilience = Resilience(provider="openai", timeout=1.0, breaker=registry)
     resilience.bind_event_bus(bus_a)
     resilience.bind_event_bus(bus_b)
@@ -436,7 +483,9 @@ async def test_shared_adapter_same_bus_dedupes_events():
     events: list = []
     bus.subscribe(BreakerStateChangeEvent, events.append)
 
-    registry = CircuitBreakerRegistry(enabled=True, failure_threshold=1, cooldown_seconds=0.01)
+    registry = CircuitBreakerRegistry(
+        enabled=True, failure_threshold=1, cooldown_seconds=0.01
+    )
     resilience = Resilience(provider="openai", timeout=1.0, breaker=registry)
     resilience.bind_event_bus(bus)
     resilience.bind_event_bus(bus)
@@ -499,7 +548,9 @@ def test_simple_agent_wires_event_bus_to_llm():
 
 def test_concurrent_interleaving_does_not_double_count():
     """Deterministic interleaving from auswein7 round-2 NEW-2 PoC."""
-    breaker = CircuitBreakerRegistry(enabled=True,failure_threshold=10, window_seconds=60).get("test")
+    breaker = CircuitBreakerRegistry(
+        enabled=True, failure_threshold=10, window_seconds=60
+    ).get("test")
     exc = DegradedResponse.for_kind(
         DegradedResponse.Kind.SERVER_ERROR, "fail", provider="test"
     )
@@ -513,7 +564,9 @@ def test_concurrent_interleaving_does_not_double_count():
 
 
 def test_half_open_recovery_clears_failure_window():
-    registry = CircuitBreakerRegistry(enabled=True,failure_threshold=3, cooldown_seconds=0.01)
+    registry = CircuitBreakerRegistry(
+        enabled=True, failure_threshold=3, cooldown_seconds=0.01
+    )
 
     async def fail():
         raise DegradedResponse.for_kind(
@@ -539,7 +592,9 @@ def test_half_open_recovery_clears_failure_window():
 
 @pytest.mark.asyncio
 async def test_stream_async_chunk_timeout_counts_once():
-    registry = CircuitBreakerRegistry(enabled=True,failure_threshold=10, window_seconds=60)
+    registry = CircuitBreakerRegistry(
+        enabled=True, failure_threshold=10, window_seconds=60
+    )
     resilience = Resilience(provider="test", timeout=0.05, breaker=registry)
 
     async def stalling_stream():
@@ -556,7 +611,9 @@ async def test_stream_async_chunk_timeout_counts_once():
 
 @pytest.mark.asyncio
 async def test_stream_async_midstream_failure_counts_once():
-    registry = CircuitBreakerRegistry(enabled=True,failure_threshold=10, window_seconds=60)
+    registry = CircuitBreakerRegistry(
+        enabled=True, failure_threshold=10, window_seconds=60
+    )
     resilience = Resilience(provider="test", timeout=None, breaker=registry)
     fail = DegradedResponse.for_kind(
         DegradedResponse.Kind.CONNECTION, "conn", provider="test"
@@ -575,7 +632,9 @@ async def test_stream_async_midstream_failure_counts_once():
 
 @pytest.mark.asyncio
 async def test_stream_async_success_on_stop_iteration():
-    registry = CircuitBreakerRegistry(enabled=True,failure_threshold=1, window_seconds=60)
+    registry = CircuitBreakerRegistry(
+        enabled=True, failure_threshold=1, window_seconds=60
+    )
     resilience = Resilience(provider="test", timeout=None, breaker=registry)
 
     async def ok_stream():

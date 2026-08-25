@@ -70,8 +70,6 @@ class FairlibError(Exception):
     """Base class for all framework-raised errors."""
 
 
-
-
 class PlannerParseError(FairlibError):
     """Raised when the planner cannot extract usable content from the model response.
 
@@ -140,18 +138,20 @@ class DegradedResponse(AdapterError):
         Subclasses str so a kind compares equal to its plain string value.
         """
 
-        RATE_LIMIT = "rate_limit"          # HTTP 429
-        TIMEOUT = "timeout"                # HTTP 408 or a transport timeout
-        CONNECTION = "connection"          # could not reach the provider
-        SERVER_ERROR = "server_error"      # provider-side 5xx
-        AUTH = "auth"                      # HTTP 401/403
-        QUOTA = "quota"                    # account quota or billing exhausted
+        RATE_LIMIT = "rate_limit"  # HTTP 429
+        TIMEOUT = "timeout"  # HTTP 408 or a transport timeout
+        CONNECTION = "connection"  # could not reach the provider
+        SERVER_ERROR = "server_error"  # provider-side 5xx
+        AUTH = "auth"  # HTTP 401/403
+        QUOTA = "quota"  # account quota or billing exhausted
         CONTEXT_LENGTH = "context_length"  # prompt exceeded the context window
         RESOURCE_EXHAUSTED = "resource_exhausted"  # local capacity such as GPU memory
-        BAD_REQUEST = "bad_request"        # HTTP 400
-        MALFORMED_RESPONSE = "malformed_response"  # provider replied with unusable content
-        CIRCUIT_OPEN = "circuit_open"      # fail-fast while the provider breaker is open
-        UNKNOWN = "unknown"                # could not be classified
+        BAD_REQUEST = "bad_request"  # HTTP 400
+        MALFORMED_RESPONSE = (
+            "malformed_response"  # provider replied with unusable content
+        )
+        CIRCUIT_OPEN = "circuit_open"  # fail-fast while the provider breaker is open
+        UNKNOWN = "unknown"  # could not be classified
 
     # Per-kind recovery policy: (retryable, should_compress). CONTEXT_LENGTH
     # and RESOURCE_EXHAUSTED are not retryable as-is; the fix is to shrink
@@ -270,7 +270,9 @@ class DegradedResponse(AdapterError):
             return None
 
     @classmethod
-    def _kind_of(cls, exc: Any, status: Optional[int] = None) -> "DegradedResponse.Kind":
+    def _kind_of(
+        cls, exc: Any, status: Optional[int] = None
+    ) -> "DegradedResponse.Kind":
         """Map a raw provider exception to a Kind without importing any provider SDK.
 
         The HTTP status is authoritative; the exception class name and
@@ -320,7 +322,11 @@ class DegradedResponse(AdapterError):
             return cls.Kind.AUTH
         if "connect" in name or "connection" in text:
             return cls.Kind.CONNECTION
-        if "internalservererror" in name or "serviceunavailable" in name or "unavailable" in text:
+        if (
+            "internalservererror" in name
+            or "serviceunavailable" in name
+            or "unavailable" in text
+        ):
             return cls.Kind.SERVER_ERROR
         if "badrequest" in name:
             return cls.Kind.BAD_REQUEST
@@ -470,7 +476,9 @@ class ToolInvocationError(FairlibError):
         text_hygiene.collapse_untrusted is on the line is collapsed to one
         visible line here. Length is bounded by the executor, not here.
         """
-        return collapse_untrusted_text(f"Error in tool '{self.tool_name}': {self}", None)
+        return collapse_untrusted_text(
+            f"Error in tool '{self.tool_name}': {self}", None
+        )
 
 
 class EgressPolicyDeniedError(FairlibError):
@@ -692,9 +700,7 @@ class LifecycleHookError(FairlibError):
         hook_point: Which lifecycle transition was being intercepted.
     """
 
-    def __init__(
-        self, message: str, *, step: int, hook_point: str
-    ) -> None:
+    def __init__(self, message: str, *, step: int, hook_point: str) -> None:
         super().__init__(message)
         self.step = step
         self.hook_point = hook_point

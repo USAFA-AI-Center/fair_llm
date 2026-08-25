@@ -44,7 +44,9 @@ class UserProfile(BaseModel):
     age: int = Field(..., description="The age of the user.")
     city: str = Field(..., description="The city where the user resides.")
     interests: List[str] = Field(..., description="The user's interests or hobbies.")
-    is_student: bool = Field(..., description="Whether the user is currently a student.")
+    is_student: bool = Field(
+        ..., description="Whether the user is currently a student."
+    )
 
 
 def _json_object(text: str) -> str:
@@ -76,7 +78,13 @@ async def main() -> None:
     tool_registry = ToolRegistry()  # no tools: this agent only reads and writes
     planner = SimpleReActPlanner(llm, tool_registry)
     template = json.dumps(
-        {"name": "Full Name", "age": 0, "city": "City", "interests": ["one", "two"], "is_student": False}
+        {
+            "name": "Full Name",
+            "age": 0,
+            "city": "City",
+            "interests": ["one", "two"],
+            "is_student": False,
+        }
     )
     planner.prompt_builder.role_definition = RoleDefinition(
         "You are a data extraction engine. Read the text the user gives you "

@@ -29,6 +29,7 @@ from fairlib.core.events import (
 )
 from fairlib.core.message import Message
 
+
 def _bounded(text: str, max_len: int) -> str:
     return text[:max_len] if max_len > 0 else text
 
@@ -341,8 +342,7 @@ class LifecycleHookRunner:
             raise
         except Exception as exc:
             raise LifecycleHookError(
-                f"Lifecycle hook raised on step {step} at "
-                f"{spec.point.value}: {exc!r}.",
+                f"Lifecycle hook raised on step {step} at {spec.point.value}: {exc!r}.",
                 step=step,
                 hook_point=spec.point.value,
             ) from exc

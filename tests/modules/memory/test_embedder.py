@@ -1,6 +1,6 @@
 # tests/modules/memory/test_embedder.py
-import pytest
 import numpy as np
+import pytest
 
 import fairlib.modules.memory.embedder as embedder_mod
 import fairlib.modules.memory.retriever as retriever_mod
@@ -43,7 +43,9 @@ async def test_dummy_embedder_async_methods_match_sync():
 
 
 def test_sentence_transformer_embedder_import_error_when_missing(monkeypatch):
-    monkeypatch.setattr(embedder_mod, "SENTENCE_TRANSFORMERS_AVAILABLE", False, raising=True)
+    monkeypatch.setattr(
+        embedder_mod, "SENTENCE_TRANSFORMERS_AVAILABLE", False, raising=True
+    )
     with pytest.raises(ImportError, match="fair-llm\\[rag\\]"):
         embedder_mod.SentenceTransformerEmbedder()
 
@@ -56,6 +58,7 @@ class _FakeSentenceTransformer:
 
     Created so we dont have to invoke model from scentence transformers.
     """
+
     def __init__(self, model_name):
         self.model_name = model_name
         self.calls = []
@@ -69,8 +72,12 @@ class _FakeSentenceTransformer:
 
 
 def _install_fake_sentence_transformer(monkeypatch):
-    monkeypatch.setattr(embedder_mod, "SENTENCE_TRANSFORMERS_AVAILABLE", True, raising=True)
-    monkeypatch.setattr(embedder_mod, "SentenceTransformer", _FakeSentenceTransformer, raising=True)
+    monkeypatch.setattr(
+        embedder_mod, "SENTENCE_TRANSFORMERS_AVAILABLE", True, raising=True
+    )
+    monkeypatch.setattr(
+        embedder_mod, "SentenceTransformer", _FakeSentenceTransformer, raising=True
+    )
 
 
 def test_sentence_transformer_embedder_documents(monkeypatch):
@@ -105,6 +112,7 @@ async def test_sentence_transformer_embedder_async(monkeypatch):
 def test_retrieve_with_inmemory_vector_store():
     from fairlib.core.types import Document
     from fairlib.modules.memory.vector_inmemory import InMemoryVectorStore
+
     vs = InMemoryVectorStore()
     # Add some docs; InMemoryVectorStore ignores query and returns first k docs
     vs.add_documents([Document(page_content=t) for t in ["D0", "D1", "D2", "D3"]])
@@ -115,4 +123,3 @@ def test_retrieve_with_inmemory_vector_store():
 
     assert [d.page_content for d in out3] == ["D0", "D1", "D2"]
     assert [d.page_content for d in out_default] == ["D0", "D1"]
-

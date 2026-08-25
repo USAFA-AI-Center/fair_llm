@@ -43,7 +43,9 @@ class Resilience:
     ) -> None:
         self.provider = provider
         self.timeout = self.normalize_timeout(timeout)
-        self._breaker_registry = breaker if breaker is not None else build_breaker_registry()
+        self._breaker_registry = (
+            breaker if breaker is not None else build_breaker_registry()
+        )
         self._bound_buses: list[AbstractEventBus] = []
 
     def bind_event_bus(self, bus: AbstractEventBus) -> None:
@@ -106,6 +108,7 @@ class Resilience:
         operation: str = "ainvoke",
     ) -> Message:
         """Await fn() under an asyncio.wait_for wall-clock deadline."""
+
         async def _guarded() -> Message:
             return await self._breaker_registry.acall(self.provider, fn)
 

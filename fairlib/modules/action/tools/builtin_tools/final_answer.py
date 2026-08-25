@@ -1,6 +1,12 @@
 # action/tools/builtin_tools/final_answer.py
 
-from fairlib.core.interfaces.tools import AbstractTool, SideEffect, StringInput, TextResult, ToolOutput
+from fairlib.core.interfaces.tools import (
+    AbstractTool,
+    SideEffect,
+    StringInput,
+    TextResult,
+    ToolOutput,
+)
 
 """
 The final-answer tool.

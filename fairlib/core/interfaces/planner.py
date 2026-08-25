@@ -1,10 +1,11 @@
 import abc
 from typing import TYPE_CHECKING, List, Optional, Union
+
 from fairlib.core.message import (
-    Message,
     OBSERVATION_MARKER_KEY,
     OBSERVATION_PREFIX,
     FinalAnswer,
+    Message,
     ToolCallBatch,
 )
 

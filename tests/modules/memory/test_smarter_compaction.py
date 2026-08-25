@@ -16,7 +16,7 @@ import fairlib.modules.memory.summarization as summ_mod
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import MemorySummarizedEvent, SummarizationReason
-from fairlib.core.message import Message, OBSERVATION_MARKER_KEY
+from fairlib.core.message import OBSERVATION_MARKER_KEY, Message
 from fairlib.modules.memory.artifact_re_grounding import PathArtifactReGrounder
 
 
@@ -1069,7 +1069,9 @@ def test_neutralize_compaction_banners_rewrites_spelling_variants():
     assert "plain --- prose --- with bars survives" in out
 
 
-def test_clean_untrusted_body_strips_invisible_then_neutralizes_split_banner(hygiene_on):
+def test_clean_untrusted_body_strips_invisible_then_neutralizes_split_banner(
+    hygiene_on,
+):
     # A banner split with zero-width characters must reconstitute under the
     # invisible strip and then be caught by the neutralizer.
     split = _ZWSP.join("--- Start of Summarized Conversation ---")
@@ -1159,10 +1161,6 @@ def test_summarizing_memory_rejects_bad_max_summary_chars():
 import time  # noqa: E402
 
 
-
-
-
-
 def test_neutralizer_rewrites_ascii_spelling_variants():
     text = (
         "--- Start of Summarised Conversation ---\n"
@@ -1191,12 +1189,8 @@ def test_neutralizer_absorbs_adjacent_bars_and_is_idempotent():
     once = neutralize_compaction_banners(text)
     assert "Start-of-Summarized-Conversation" in once
     # No run of two or more bar characters may touch the rewritten phrase.
-    assert not re.search(
-        r"-{2,}[ \t]*Start-of-Summarized-Conversation", once
-    )
-    assert not re.search(
-        r"Start-of-Summarized-Conversation[ \t]*-{2,}", once
-    )
+    assert not re.search(r"-{2,}[ \t]*Start-of-Summarized-Conversation", once)
+    assert not re.search(r"Start-of-Summarized-Conversation[ \t]*-{2,}", once)
     assert neutralize_compaction_banners(once) == once
     assert "tail" in once
 
@@ -1211,8 +1205,6 @@ def test_neutralizer_is_linear_on_long_dash_runs():
     # Ordinary prose with dashes is untouched.
     prose = "a --- b --- c \u2014 d"
     assert neutralize_compaction_banners(prose) == prose
-
-
 
 
 # --- Regex cost guard: every hostile input shape must scan in linear time ----
@@ -1242,12 +1234,13 @@ def test_neutralizer_cost_is_linear_on_hostile_shapes(shape: str):
     elapsed = time.perf_counter() - started
     assert elapsed < 2.0, (shape, elapsed)
     # None of these shapes spells a banner, so nothing may be rewritten.
-    assert "Start-of-Summarized-Conversation" not in out or shape == "rewritten_token_run"
+    assert (
+        "Start-of-Summarized-Conversation" not in out or shape == "rewritten_token_run"
+    )
     assert "grounded-artifact" not in out
 
 
 # --- Adjacent banners sharing one bar run ------------------------------------
-
 
 
 @pytest.mark.parametrize(
@@ -1267,13 +1260,10 @@ def test_neutralizer_rewrites_both_banners_sharing_one_bar(text: str):
         "Re-grounded artifact",
     ):
         assert phrase not in out, (text, out)
-    assert out.count("-of-Summarized-Conversation") + out.count(
-        "grounded-artifact"
-    ) == 2
+    assert (
+        out.count("-of-Summarized-Conversation") + out.count("grounded-artifact") == 2
+    )
     assert neutralize_compaction_banners(out) == out
-
-
-
 
 
 # --- Idempotence holds generally, not only on hand-picked fixtures -----------
@@ -1284,8 +1274,7 @@ _IDEMPOTENCE_INPUTS = [
     "End-re-grounded-artifactre-grounded artifact",
     "--- End of Summarized Conversation --- Start of Summarized Conversation ---",
     "xstart of summarized conversation---end of summarized conversationx",
-    "Start-of-Summarized-Conversation" * 3
-    + "start of summarized conversation" * 2,
+    "Start-of-Summarized-Conversation" * 3 + "start of summarized conversation" * 2,
     "-- --- Start of Summarized Conversation --- --",
     "plain --- prose --- with bars survives",
     "",

@@ -14,7 +14,7 @@ import asyncio
 import contextlib
 import queue
 import time
-from unittest.mock import MagicMock, AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 import requests as _real_requests
@@ -22,22 +22,24 @@ import requests as _real_requests
 from fairlib.core.errors import ConfigurationError, DegradedResponse
 from fairlib.core.message import Message
 
-
 # ---------------------------------------------------------------------------
 # OpenAI
 # ---------------------------------------------------------------------------
 
+
 def _openai_adapter(**init_kwargs):
-    with patch("fairlib.modules.mal.openai_adapter.OPENAI_INSTALLED", True), \
-         patch("fairlib.modules.mal.openai_adapter.OpenAI") as mock_sync_cls, \
-         patch("fairlib.modules.mal.openai_adapter.AsyncOpenAI") as mock_async_cls:
+    with (
+        patch("fairlib.modules.mal.openai_adapter.OPENAI_INSTALLED", True),
+        patch("fairlib.modules.mal.openai_adapter.OpenAI") as mock_sync_cls,
+        patch("fairlib.modules.mal.openai_adapter.AsyncOpenAI") as mock_async_cls,
+    ):
         from fairlib.modules.mal.openai_adapter import OpenAIAdapter
+
         adapter = OpenAIAdapter(api_key="test-key", **init_kwargs)
         return adapter, mock_sync_cls, mock_async_cls
 
 
 class TestOpenAITimeout:
-
     def test_timeout_forwarded_to_both_sdk_clients(self):
         adapter, sync_cls, async_cls = _openai_adapter(timeout=7)
         assert sync_cls.call_args.kwargs["timeout"] == 7.0
@@ -80,17 +82,22 @@ class TestOpenAITimeout:
 # Anthropic (skipped when the optional SDK is absent)
 # ---------------------------------------------------------------------------
 
-class TestAnthropicTimeout:
 
+class TestAnthropicTimeout:
     @pytest.fixture(autouse=True)
     def _require_sdk(self):
         pytest.importorskip("anthropic", reason="anthropic SDK not installed")
 
     def _adapter(self, **init_kwargs):
-        with patch("fairlib.modules.mal.anthropic_adapter.ANTHROPIC_INSTALLED", True), \
-             patch("fairlib.modules.mal.anthropic_adapter.Anthropic") as mock_sync_cls, \
-             patch("fairlib.modules.mal.anthropic_adapter.AsyncAnthropic") as mock_async_cls:
+        with (
+            patch("fairlib.modules.mal.anthropic_adapter.ANTHROPIC_INSTALLED", True),
+            patch("fairlib.modules.mal.anthropic_adapter.Anthropic") as mock_sync_cls,
+            patch(
+                "fairlib.modules.mal.anthropic_adapter.AsyncAnthropic"
+            ) as mock_async_cls,
+        ):
             from fairlib.modules.mal.anthropic_adapter import AnthropicAdapter
+
             adapter = AnthropicAdapter(api_key="test-key", **init_kwargs)
             return adapter, mock_sync_cls, mock_async_cls
 
@@ -115,12 +122,16 @@ class TestAnthropicTimeout:
 # Ollama
 # ---------------------------------------------------------------------------
 
+
 def _ollama_adapter(**init_kwargs):
-    with patch("fairlib.modules.mal.local_llama_adapter.HTTPX_INSTALLED", True), \
-         patch("fairlib.modules.mal.local_llama_adapter.httpx") as mock_httpx:
+    with (
+        patch("fairlib.modules.mal.local_llama_adapter.HTTPX_INSTALLED", True),
+        patch("fairlib.modules.mal.local_llama_adapter.httpx") as mock_httpx,
+    ):
         mock_client = MagicMock()
         mock_httpx.AsyncClient.return_value = mock_client
         from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
+
         adapter = OllamaAdapter(**init_kwargs)
         return adapter, mock_httpx, mock_client
 
@@ -151,6 +162,7 @@ class _StallingStreamCM:
 class _TimeoutStreamCM:
     async def __aenter__(self):
         import httpx
+
         raise httpx.ReadTimeout("read timed out")
 
     async def __aexit__(self, *args):
@@ -158,7 +170,6 @@ class _TimeoutStreamCM:
 
 
 class TestOllamaTimeout:
-
     def test_timeout_forwarded_to_httpx_client(self):
         adapter, mock_httpx, _ = _ollama_adapter(timeout=9)
         assert mock_httpx.AsyncClient.call_args.kwargs["timeout"] == 9.0
@@ -178,6 +189,7 @@ class TestOllamaTimeout:
         # Regression for the two-timer race: when httpx's own timer wins,
         # the raw ReadTimeout must not escape the MAL typed contract.
         import httpx
+
         adapter, _, mock_client = _ollama_adapter()
         mock_client.post = AsyncMock(side_effect=httpx.ReadTimeout("read timed out"))
 
@@ -193,6 +205,7 @@ class TestOllamaTimeout:
         mock_client.stream = MagicMock(return_value=_TimeoutStreamCM())
 
         with pytest.raises(DegradedResponse) as ei:
+
             async def run():
                 async for _ in adapter.astream([Message(role="user", content="hi")]):
                     pass
@@ -222,9 +235,13 @@ class TestOllamaTimeout:
         received = []
         start = time.monotonic()
         with pytest.raises(DegradedResponse) as ei:
+
             async def run():
-                async for chunk in adapter.astream([Message(role="user", content="hi")]):
+                async for chunk in adapter.astream(
+                    [Message(role="user", content="hi")]
+                ):
                     received.append(chunk.content)
+
             asyncio.run(run())
         elapsed = time.monotonic() - start
 
@@ -250,6 +267,7 @@ def _lb_adapter(**init_kwargs):
         mock_requests.get.return_value = mock_validate
 
         from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
+
         adapter = LoadBalancerAdapter(
             manager_ip="10.0.0.1",
             model="m",
@@ -261,7 +279,6 @@ def _lb_adapter(**init_kwargs):
 
 
 class TestLoadBalancerTimeout:
-
     def test_timeout_forwarded_to_requests_post(self):
         with _lb_adapter(timeout=11) as (adapter, mock_requests):
             resp = MagicMock()
@@ -286,15 +303,19 @@ class TestLoadBalancerTimeout:
 # HuggingFace
 # ---------------------------------------------------------------------------
 
-def _hf_adapter(**init_kwargs):
-    with patch("fairlib.modules.mal.huggingface_adapter.AutoTokenizer") as mock_tok_cls, \
-         patch("fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM") as mock_model_cls, \
-         patch("fairlib.modules.mal.huggingface_adapter.pipeline") as mock_pipeline, \
-         patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch, \
-         patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True), \
-         patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", True), \
-         patch("fairlib.modules.mal.huggingface_adapter.BitsAndBytesConfig"):
 
+def _hf_adapter(**init_kwargs):
+    with (
+        patch("fairlib.modules.mal.huggingface_adapter.AutoTokenizer") as mock_tok_cls,
+        patch(
+            "fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM"
+        ) as mock_model_cls,
+        patch("fairlib.modules.mal.huggingface_adapter.pipeline") as mock_pipeline,
+        patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch,
+        patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True),
+        patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", True),
+        patch("fairlib.modules.mal.huggingface_adapter.BitsAndBytesConfig"),
+    ):
         mock_torch.float16 = "float16"
 
         mock_tokenizer = MagicMock()
@@ -313,6 +334,7 @@ def _hf_adapter(**init_kwargs):
         defaults.update(init_kwargs)
 
         from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
+
         adapter = HuggingFaceAdapter(**defaults)
 
         return adapter, {
@@ -323,7 +345,6 @@ def _hf_adapter(**init_kwargs):
 
 
 class TestHuggingFaceTimeout:
-
     def test_invoke_v4_generation_args_include_max_time(self):
         adapter, mocks = _hf_adapter(timeout=3)
         with patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_V5", False):
@@ -342,11 +363,13 @@ class TestHuggingFaceTimeout:
         mock_streamer = MagicMock()
         mock_streamer.__iter__ = MagicMock(return_value=iter(["chunk"]))
 
-        with patch(
-            "fairlib.modules.mal.huggingface_adapter.TextIteratorStreamer",
-            return_value=mock_streamer,
-        ) as mock_streamer_cls, \
-             patch("fairlib.modules.mal.huggingface_adapter.Thread") as mock_thread:
+        with (
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.TextIteratorStreamer",
+                return_value=mock_streamer,
+            ) as mock_streamer_cls,
+            patch("fairlib.modules.mal.huggingface_adapter.Thread") as mock_thread,
+        ):
             chunks = list(adapter.stream([Message(role="user", content="hi")]))
 
         assert [c.content for c in chunks] == ["chunk"]
@@ -358,10 +381,13 @@ class TestHuggingFaceTimeout:
         mock_streamer = MagicMock()
         mock_streamer.__iter__ = MagicMock(side_effect=queue.Empty)
 
-        with patch(
-            "fairlib.modules.mal.huggingface_adapter.TextIteratorStreamer",
-            return_value=mock_streamer,
-        ), patch("fairlib.modules.mal.huggingface_adapter.Thread"):
+        with (
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.TextIteratorStreamer",
+                return_value=mock_streamer,
+            ),
+            patch("fairlib.modules.mal.huggingface_adapter.Thread"),
+        ):
             with pytest.raises(DegradedResponse) as ei:
                 list(adapter.stream([Message(role="user", content="hi")]))
 
@@ -379,12 +405,20 @@ class TestHuggingFaceTimeout:
             async def __anext__(self):
                 raise queue.Empty
 
-        with patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_V5", True), \
-             patch("transformers.AsyncTextIteratorStreamer", return_value=_StallingAsyncStreamer()), \
-             patch("fairlib.modules.mal.huggingface_adapter.Thread"):
+        with (
+            patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_V5", True),
+            patch(
+                "transformers.AsyncTextIteratorStreamer",
+                return_value=_StallingAsyncStreamer(),
+            ),
+            patch("fairlib.modules.mal.huggingface_adapter.Thread"),
+        ):
             with pytest.raises(DegradedResponse) as ei:
+
                 async def run():
-                    async for chunk in adapter.astream([Message(role="user", content="hi")]):
+                    async for chunk in adapter.astream(
+                        [Message(role="user", content="hi")]
+                    ):
                         return chunk
 
                 asyncio.run(run())
@@ -408,12 +442,17 @@ class TestHuggingFaceTimeout:
             async def __anext__(self):
                 raise StopAsyncIteration
 
-        with patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_V5", True), \
-             patch("transformers.AsyncTextIteratorStreamer", _FakeAsyncStreamer), \
-             patch("fairlib.modules.mal.huggingface_adapter.Thread") as mock_thread:
+        with (
+            patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_V5", True),
+            patch("transformers.AsyncTextIteratorStreamer", _FakeAsyncStreamer),
+            patch("fairlib.modules.mal.huggingface_adapter.Thread") as mock_thread,
+        ):
 
             async def run():
-                return [c async for c in adapter.astream([Message(role="user", content="hi")])]
+                return [
+                    c
+                    async for c in adapter.astream([Message(role="user", content="hi")])
+                ]
 
             chunks = asyncio.run(run())
 

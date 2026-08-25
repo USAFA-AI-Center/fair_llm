@@ -15,9 +15,7 @@ from fairlib.core.log import get_logger
 logger = get_logger(__name__)
 
 # The escape sequences JSON allows after a backslash.
-_VALID_JSON_ESCAPES = re.compile(
-    r'\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4})'
-)
+_VALID_JSON_ESCAPES = re.compile(r'\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4})')
 
 
 def sanitize_json_string(text: str) -> str:
@@ -26,26 +24,26 @@ def sanitize_json_string(text: str) -> str:
     LaTeX such as \\(x\\) becomes \\\\(x\\\\); valid escapes like \\n and
     \\" are left untouched.
     """
-    if '\\' not in text:
+    if "\\" not in text:
         return text
 
     result = []
     i = 0
     while i < len(text):
-        if text[i] == '\\':
+        if text[i] == "\\":
             remaining = text[i:]
             match = _VALID_JSON_ESCAPES.match(remaining)
             if match:
                 result.append(match.group())
                 i += match.end()
             else:
-                result.append('\\\\')
+                result.append("\\\\")
                 i += 1
         else:
             result.append(text[i])
             i += 1
 
-    return ''.join(result)
+    return "".join(result)
 
 
 def safe_json_loads(text: str) -> Any:
@@ -68,7 +66,7 @@ def safe_json_loads(text: str) -> Any:
         try:
             return json.loads(text)
         except json.JSONDecodeError as original_error:
-            if '\\' in text:
+            if "\\" in text:
                 sanitized = sanitize_json_string(text)
                 try:
                     result = json.loads(sanitized)

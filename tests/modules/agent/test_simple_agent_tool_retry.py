@@ -2,9 +2,9 @@
 
 import asyncio
 from typing import List
+from unittest.mock import AsyncMock
 
 import pytest
-from unittest.mock import AsyncMock
 
 from fairlib.core.errors import ToolInvocationError
 from fairlib.core.event_bus import AgentEventBus

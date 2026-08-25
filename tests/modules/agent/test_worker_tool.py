@@ -219,9 +219,7 @@ def test_delegation_cycle_raises_typed_error():
 
     class _CyclingWorker(BaseAgent):
         async def arun(self, user_input):
-            result = await holder["tool"].acall(
-                WorkerSubtaskInput(subtask="again")
-            )
+            result = await holder["tool"].acall(WorkerSubtaskInput(subtask="again"))
             return result.render()
 
     tool = _tool(_CyclingWorker(), name="ouroboros")

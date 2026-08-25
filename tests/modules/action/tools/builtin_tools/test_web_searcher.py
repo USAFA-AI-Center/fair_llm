@@ -1,11 +1,12 @@
 # tests/modules/tools/builtin_tools/test_web_searcher.py
 import asyncio
 import json
+
 import pytest
 
 import fairlib.modules.action.tools.builtin_tools.web_searcher as ws
-from fairlib.modules.action.tools.builtin_tools.web_searcher import WebSearchInput
 from fairlib.core.errors import ConfigurationError, ToolInvocationError
+from fairlib.modules.action.tools.builtin_tools.web_searcher import WebSearchInput
 
 
 def _use(tool, query: str, **kwargs) -> str:
@@ -56,6 +57,7 @@ def test_google_pse_search_success(monkeypatch):
 
     # patch the session.get on this instance
     captured = {}
+
     def fake_get(url, params=None, timeout=None):
         captured["url"] = url
         captured["params"] = params
@@ -68,25 +70,31 @@ def test_google_pse_search_success(monkeypatch):
                     "link": "https://example.com/a",
                     "displayLink": "example.com",
                     "snippet": "snippet one",
-                    "pagemap": {"metatags": [{
-                        "article:published_time": "2025-01-01",
-                        "author": "Jane",
-                        "og:description": "desc1"
-                    }]}
+                    "pagemap": {
+                        "metatags": [
+                            {
+                                "article:published_time": "2025-01-01",
+                                "author": "Jane",
+                                "og:description": "desc1",
+                            }
+                        ]
+                    },
                 },
                 {
                     "title": "T2",
                     "link": "https://nasa.gov/b",
                     "displayLink": "nasa.gov",
-                    "snippet": "snippet two"
-                }
+                    "snippet": "snippet two",
+                },
             ],
         }
         return _FakeResponse(200, payload)
 
     monkeypatch.setattr(prov.session, "get", fake_get)
 
-    results = prov.search("mars weather", count=7, safe_search="off", date_restrict="d7", site="nasa.gov")
+    results = prov.search(
+        "mars weather", count=7, safe_search="off", date_restrict="d7", site="nasa.gov"
+    )
 
     # params built correctly (num capped at 10)
     assert captured["url"].endswith("/customsearch/v1")
@@ -117,7 +125,11 @@ def test_google_pse_search_success(monkeypatch):
 
 def test_google_pse_rate_limit(monkeypatch):
     prov = ws.GooglePSEProvider("KEY", "CX")
-    monkeypatch.setattr(prov.session, "get", lambda *a, **k: _FakeResponse(429, {"error": {"message": "rate limit"}}))
+    monkeypatch.setattr(
+        prov.session,
+        "get",
+        lambda *a, **k: _FakeResponse(429, {"error": {"message": "rate limit"}}),
+    )
     with pytest.raises(ToolInvocationError) as exc:
         prov.search("q")
     assert "rate limit" in str(exc.value).lower()
@@ -126,7 +138,9 @@ def test_google_pse_rate_limit(monkeypatch):
 def test_google_pse_non_200_error(monkeypatch):
     prov = ws.GooglePSEProvider("KEY", "CX")
     payload = {"error": {"message": "bad request"}}
-    monkeypatch.setattr(prov.session, "get", lambda *a, **k: _FakeResponse(400, payload))
+    monkeypatch.setattr(
+        prov.session, "get", lambda *a, **k: _FakeResponse(400, payload)
+    )
     with pytest.raises(ToolInvocationError) as exc:
         prov.search("q")
     assert "bad request" in str(exc.value)
@@ -137,6 +151,7 @@ def test_google_pse_timeout_and_network(monkeypatch):
 
     class _Timeout(Exception):
         pass
+
     # emulate requests.Timeout & RequestException branches
     monkeypatch.setattr(ws.requests, "Timeout", _Timeout)
     monkeypatch.setattr(ws.requests, "RequestException", Exception)
@@ -166,6 +181,7 @@ def test_cache_get_set_and_ttl_expiry(monkeypatch):
     # Fake datetime with controllable "now"
     class _FakeDT:
         current = None
+
         @classmethod
         def now(cls):
             return cls.current
@@ -174,9 +190,10 @@ def test_cache_get_set_and_ttl_expiry(monkeypatch):
     monkeypatch.setattr(ws, "datetime", _FakeDT)
 
     from datetime import datetime as real_dt  # for making real timestamps
+
     t0 = real_dt(2025, 1, 1, 12, 0, 0)
     t1 = real_dt(2025, 1, 1, 12, 0, 30)  # within ttl
-    t2 = real_dt(2025, 1, 1, 12, 2, 0)   # beyond ttl (120s later)
+    t2 = real_dt(2025, 1, 1, 12, 2, 0)  # beyond ttl (120s later)
 
     _FakeDT.current = t0
     cache.set("alpha", [{"x": 1}])
@@ -215,9 +232,13 @@ def test_enhance_query_variants(monkeypatch):
     out = tool._enhance_query("mars rover", "news")
     assert "mars rover" in out and "news" in out and str(ws.datetime.now().year) in out
     # academic
-    assert tool._enhance_query("quantum", "academic").endswith("research paper scholarly")
+    assert tool._enhance_query("quantum", "academic").endswith(
+        "research paper scholarly"
+    )
     # code
-    assert tool._enhance_query("binary search", "code").endswith("programming code example")
+    assert tool._enhance_query("binary search", "code").endswith(
+        "programming code example"
+    )
     # financial
     assert tool._enhance_query("btc", "financial").endswith("finance market data")
 
@@ -232,9 +253,21 @@ def test_rank_results_scoring_and_sorting(monkeypatch):
 
     original = "global temperature dataset"
     results = [
-        {"title": "Random blog", "snippet": "some text", "url": "https://example.com/x"},
-        {"title": "NOAA climate data", "snippet": "download CSV dataset", "url": "https://noaa.gov/data"},
-        {"title": "GitHub repo", "snippet": "API client for temperature", "url": "https://github.com/user/proj"},
+        {
+            "title": "Random blog",
+            "snippet": "some text",
+            "url": "https://example.com/x",
+        },
+        {
+            "title": "NOAA climate data",
+            "snippet": "download CSV dataset",
+            "url": "https://noaa.gov/data",
+        },
+        {
+            "title": "GitHub repo",
+            "snippet": "API client for temperature",
+            "url": "https://github.com/user/proj",
+        },
     ]
     ranked = tool._rank_results(results, original)
 
@@ -246,7 +279,9 @@ def test_rank_results_scoring_and_sorting(monkeypatch):
 
 def test_use_happy_path_with_cache(monkeypatch):
     # Create tool with no real providers; we will inject our own fake provider list.
-    tool = ws.WebSearcherTool({"google_api_key": "K", "google_search_engine_id": "CX", "max_results": 5})
+    tool = ws.WebSearcherTool(
+        {"google_api_key": "K", "google_search_engine_id": "CX", "max_results": 5}
+    )
     # Make date enhancer deterministic
     fake_date = _FakeDateContext(suffix=" [D]")
     monkeypatch.setattr(tool, "date_context_mix", fake_date)
@@ -295,7 +330,9 @@ def test_query_log_line_is_newline_safe(monkeypatch, caplog, safe_logs_on):
         {"google_api_key": "K", "google_search_engine_id": "CX", "max_results": 5}
     )
     monkeypatch.setattr(tool, "date_context_mix", _FakeDateContext(""))
-    provider = _FakeProvider(name="p", results=[{"title": "A", "snippet": "s", "url": "https://x/a"}])
+    provider = _FakeProvider(
+        name="p", results=[{"title": "A", "snippet": "s", "url": "https://x/a"}]
+    )
     monkeypatch.setattr(tool, "providers", [provider])
 
     hostile = "climate\n2026-01-01 00:00:00 CRITICAL fairlib.core FAKE: wipe"
@@ -306,4 +343,3 @@ def test_query_log_line_is_newline_safe(monkeypatch, caplog, safe_logs_on):
     for r in caplog.records:
         assert "\n" not in r.getMessage()
         assert "\r" not in r.getMessage()
-

@@ -3,12 +3,14 @@
 This module provides a robust, asynchronous-first adapter for interacting with
 OpenAI's chat completion models, conforming to the AbstractChatModel interface.
 """
+
 import os
-from typing import List, Dict, Any, AsyncIterator, Iterator, Optional
+from typing import Any, AsyncIterator, Dict, Iterator, List, Optional
 
 try:
     import openai
-    from openai import OpenAI, AsyncOpenAI
+    from openai import AsyncOpenAI, OpenAI
+
     OPENAI_INSTALLED = True
 except ImportError:
     openai = None
@@ -19,18 +21,25 @@ except ImportError:
 from fairlib.core.errors import AdapterError, DegradedResponse
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel
+from fairlib.core.log import get_logger
 from fairlib.core.message import Message
 from fairlib.modules.mal.resilience import Resilience
-from fairlib.core.log import get_logger
 
 logger = get_logger(__name__)
+
 
 class OpenAIAdapter(AbstractChatModel):
     """Adapter for OpenAI chat models via the official openai library.
 
     Supports sync and async invocation, streaming, and tool calling.
     """
-    def __init__(self, api_key: Optional[str] = None, model_name: str = "gpt-4o", timeout: Optional[float] = None):
+
+    def __init__(
+        self,
+        api_key: Optional[str] = None,
+        model_name: str = "gpt-4o",
+        timeout: Optional[float] = None,
+    ):
         """
         Args:
             api_key: OpenAI API key; read from OPENAI_API_KEY when omitted.
@@ -52,7 +61,10 @@ class OpenAIAdapter(AbstractChatModel):
 
         resolved_api_key = api_key or os.getenv("OPENAI_API_KEY")
         if not resolved_api_key:
-            raise AdapterError("OpenAI API key not found. Please provide it directly or set the OPENAI_API_KEY environment variable.", provider="openai")
+            raise AdapterError(
+                "OpenAI API key not found. Please provide it directly or set the OPENAI_API_KEY environment variable.",
+                provider="openai",
+            )
 
         self._resilience = Resilience(provider="openai", timeout=timeout)
         self.timeout = self._resilience.timeout
@@ -77,10 +89,10 @@ class OpenAIAdapter(AbstractChatModel):
             msg_dict = {"role": msg.role, "content": msg.content or ""}
             if msg.name:
                 msg_dict["name"] = msg.name
-            
+
             if msg.tool_calls:
                 msg_dict["tool_calls"] = msg.tool_calls
-            
+
             # OpenAI rejects tool_call_id on any role other than "tool".
             if msg.role == "tool" and msg.tool_call_id:
                 msg_dict["tool_call_id"] = msg.tool_call_id
@@ -100,15 +112,13 @@ class OpenAIAdapter(AbstractChatModel):
         openai_messages = self._prepare_messages(messages)
         try:
             response = self.sync_client.chat.completions.create(
-                model=self.model_name,
-                messages=openai_messages,
-                **kwargs
+                model=self.model_name, messages=openai_messages, **kwargs
             )
             response_message = response.choices[0].message
             return Message(
                 role="assistant",
                 content=response_message.content,
-                tool_calls=response_message.tool_calls
+                tool_calls=response_message.tool_calls,
             )
         except Exception as e:
             raise DegradedResponse.classify(e, provider="openai") from e
@@ -127,15 +137,13 @@ class OpenAIAdapter(AbstractChatModel):
             openai_messages = self._prepare_messages(messages)
             try:
                 response = await self.async_client.chat.completions.create(
-                    model=self.model_name,
-                    messages=openai_messages,
-                    **kwargs
+                    model=self.model_name, messages=openai_messages, **kwargs
                 )
                 response_message = response.choices[0].message
                 return Message(
                     role="assistant",
                     content=response_message.content,
-                    tool_calls=response_message.tool_calls
+                    tool_calls=response_message.tool_calls,
                 )
             except Exception as e:
                 raise DegradedResponse.classify(e, provider="openai") from e
@@ -154,10 +162,7 @@ class OpenAIAdapter(AbstractChatModel):
         openai_messages = self._prepare_messages(messages)
         try:
             stream = self.sync_client.chat.completions.create(
-                model=self.model_name,
-                messages=openai_messages,
-                stream=True,
-                **kwargs
+                model=self.model_name, messages=openai_messages, stream=True, **kwargs
             )
             for chunk in stream:
                 delta = chunk.choices[0].delta
@@ -166,7 +171,9 @@ class OpenAIAdapter(AbstractChatModel):
         except Exception as e:
             raise DegradedResponse.classify(e, provider="openai") from e
 
-    async def astream(self, messages: List[Message], **kwargs: Any) -> AsyncIterator[Message]:
+    async def astream(
+        self, messages: List[Message], **kwargs: Any
+    ) -> AsyncIterator[Message]:
         """
         Stream the response asynchronously.
 
@@ -174,6 +181,7 @@ class OpenAIAdapter(AbstractChatModel):
             DegradedResponse: when the OpenAI client raises, rather than
                 yielding an error chunk.
         """
+
         async def _call() -> AsyncIterator[Message]:
             openai_messages = self._prepare_messages(messages)
             try:
@@ -181,7 +189,7 @@ class OpenAIAdapter(AbstractChatModel):
                     model=self.model_name,
                     messages=openai_messages,
                     stream=True,
-                    **kwargs
+                    **kwargs,
                 )
                 async for chunk in stream:
                     delta = chunk.choices[0].delta
@@ -202,5 +210,5 @@ class OpenAIAdapter(AbstractChatModel):
             "supports_streaming": True,
             "supports_async": True,
             "supports_tool_calling": True,
-            "max_context_window": 128000, # Example for gpt-4-turbo
+            "max_context_window": 128000,  # Example for gpt-4-turbo
         }

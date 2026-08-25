@@ -171,10 +171,14 @@ async def part2_live() -> None:
         except PlannerParseError as exc:
             # A small model sometimes breaks the planner format; the typed
             # error is the framework's signal, and the note is still in memory.
-            print(f"Agent: (planner could not parse the reply: {exc.__class__.__name__})")
+            print(
+                f"Agent: (planner could not parse the reply: {exc.__class__.__name__})"
+            )
     hist = await memory.aget_history()
-    print(f"\nAfter 5 turns the history holds {len(hist)} messages; "
-          "the compaction event above fired from the agent's bus.")
+    print(
+        f"\nAfter 5 turns the history holds {len(hist)} messages; "
+        "the compaction event above fired from the agent's bus."
+    )
     print("Part 2 OK.\n")
 
 

@@ -315,10 +315,7 @@ class ChaosScenario:
                         call_index=1,
                     )
                 )
-                outcome = (
-                    f"dropped:{len(bus.dropped_events)}:"
-                    f"seen:{','.join(seen)}"
-                )
+                outcome = f"dropped:{len(bus.dropped_events)}:seen:{','.join(seen)}"
             elif kind is FaultKind.RUN_ABORT:
                 raise ChaosRunAbortError(
                     f"chaos schedule step {step} requested run abort",

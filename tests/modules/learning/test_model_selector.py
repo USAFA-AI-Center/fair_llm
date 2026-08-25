@@ -3,6 +3,7 @@ from fairlib.modules.learning.model_selector import ModelSelector
 
 class FakeModelManager:
     """Fake model manager for testing ModelSelector"""
+
     def __init__(self, models):
         self._models = models
 

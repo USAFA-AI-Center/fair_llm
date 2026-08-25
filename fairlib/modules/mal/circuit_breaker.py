@@ -23,12 +23,14 @@ logger = get_logger(__name__)
 T = TypeVar("T")
 
 # Provider-health kinds that increment the rolling failure window.
-_HEALTH_KINDS = frozenset({
-    DegradedResponse.Kind.CONNECTION,
-    DegradedResponse.Kind.TIMEOUT,
-    DegradedResponse.Kind.SERVER_ERROR,
-    DegradedResponse.Kind.RATE_LIMIT,
-})
+_HEALTH_KINDS = frozenset(
+    {
+        DegradedResponse.Kind.CONNECTION,
+        DegradedResponse.Kind.TIMEOUT,
+        DegradedResponse.Kind.SERVER_ERROR,
+        DegradedResponse.Kind.RATE_LIMIT,
+    }
+)
 
 _all_registries: Set["CircuitBreakerRegistry"] = weakref.WeakSet()
 
@@ -81,7 +83,9 @@ class CircuitBreaker:
     _failure_times: List[float] = field(default_factory=list, init=False, repr=False)
     _opened_at: Optional[float] = field(default=None, init=False, repr=False)
     _probe_in_flight: bool = field(default=False, init=False, repr=False)
-    _lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
+    _lock: threading.Lock = field(
+        default_factory=threading.Lock, init=False, repr=False
+    )
     _listeners_ref: List[StateChangeListener] = field(
         default_factory=list, init=False, repr=False
     )
@@ -284,6 +288,7 @@ def build_breaker_registry(settings=None) -> CircuitBreakerRegistry:
     if settings is None:
         try:
             from fairlib.core.config import settings as app_settings
+
             settings = app_settings.breaker
         except (ImportError, FileNotFoundError, AttributeError):
             settings = None

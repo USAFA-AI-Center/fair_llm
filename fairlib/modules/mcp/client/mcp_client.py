@@ -3,8 +3,9 @@
 Client for one Model Context Protocol server: connection lifecycle, tool
 discovery, and tool invocation.
 """
-from typing import Any, Dict, List, Optional, TYPE_CHECKING
+
 import asyncio
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from fairlib.core.errors import ConfigurationError, MCPError
 
@@ -15,6 +16,7 @@ if TYPE_CHECKING:
 try:
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
+
     MCP_INSTALLED = True
 except ImportError:
     MCP_INSTALLED = False
@@ -25,6 +27,7 @@ except ImportError:
 # The SSE client is missing from older mcp releases.
 try:
     from mcp.client.sse import sse_client
+
     SSE_AVAILABLE = True
 except ImportError:
     SSE_AVAILABLE = False
@@ -42,7 +45,7 @@ class MCPClient:
             result = await client.call_tool("tool_name", {"arg": "value"})
     """
 
-    def __init__(self, config: 'MCPServerConfig'):
+    def __init__(self, config: "MCPServerConfig"):
         """
         Args:
             config: MCPServerConfig with connection details.
@@ -93,41 +96,42 @@ class MCPClient:
 
         if self.config.transport == "stdio":
             self._connection_task = asyncio.create_task(
-                self._run_stdio_connection(),
-                name=f"mcp-connection-{self.name}"
+                self._run_stdio_connection(), name=f"mcp-connection-{self.name}"
             )
         elif self.config.transport == "sse":
             self._connection_task = asyncio.create_task(
-                self._run_sse_connection(),
-                name=f"mcp-connection-{self.name}"
+                self._run_sse_connection(), name=f"mcp-connection-{self.name}"
             )
         else:
             raise ConfigurationError(f"Unknown transport: {self.config.transport}")
 
         try:
             await asyncio.wait_for(
-                self._ready_event.wait(),
-                timeout=self.config.timeout
+                self._ready_event.wait(), timeout=self.config.timeout
             )
         except asyncio.TimeoutError:
             self._shutdown_event.set()
             raise MCPError(f"Connection to MCP server '{self.name}' timed out")
 
         if self._connection_error:
-            raise MCPError(f"Failed to connect to MCP server '{self.name}': {self._connection_error}")
+            raise MCPError(
+                f"Failed to connect to MCP server '{self.name}': {self._connection_error}"
+            )
 
     async def _run_stdio_connection(self) -> None:
         """Hold the stdio transport and session open until the shutdown event
         fires. A failure is stored in _connection_error for connect to raise."""
         if not self.config.command:
-            self._connection_error = ValueError("stdio transport requires 'command' in config")
+            self._connection_error = ValueError(
+                "stdio transport requires 'command' in config"
+            )
             self._ready_event.set()
             return
 
         server_params = StdioServerParameters(
             command=self.config.command,
             args=self.config.args or [],
-            env=self.config.env
+            env=self.config.env,
         )
 
         try:
@@ -158,7 +162,9 @@ class MCPClient:
             return
 
         if not self.config.url:
-            self._connection_error = ValueError("SSE transport requires 'url' in config")
+            self._connection_error = ValueError(
+                "SSE transport requires 'url' in config"
+            )
             self._ready_event.set()
             return
 
@@ -192,8 +198,7 @@ class MCPClient:
             if self._connection_task is not None:
                 try:
                     await asyncio.wait_for(
-                        asyncio.shield(self._connection_task),
-                        timeout=5.0
+                        asyncio.shield(self._connection_task), timeout=5.0
                     )
                 except asyncio.TimeoutError:
                     self._connection_task.cancel()
@@ -237,7 +242,9 @@ class MCPClient:
             {
                 "name": tool.name,
                 "description": tool.description or "",
-                "inputSchema": tool.inputSchema if hasattr(tool, 'inputSchema') else {"type": "object", "properties": {}}
+                "inputSchema": tool.inputSchema
+                if hasattr(tool, "inputSchema")
+                else {"type": "object", "properties": {}},
             }
             for tool in response.tools
         ]
@@ -262,15 +269,15 @@ class MCPClient:
         try:
             result = await asyncio.wait_for(
                 self.session.call_tool(tool_name, arguments),
-                timeout=self.config.timeout
+                timeout=self.config.timeout,
             )
 
-            if hasattr(result, 'content'):
+            if hasattr(result, "content"):
                 contents = result.content
                 if isinstance(contents, list):
                     text_parts = []
                     for c in contents:
-                        if hasattr(c, 'text'):
+                        if hasattr(c, "text"):
                             text_parts.append(c.text)
                         else:
                             text_parts.append(str(c))
@@ -282,7 +289,7 @@ class MCPClient:
         except asyncio.TimeoutError:
             raise MCPError(f"Tool '{tool_name}' timed out after {self.config.timeout}s")
 
-    async def __aenter__(self) -> 'MCPClient':
+    async def __aenter__(self) -> "MCPClient":
         await self.connect()
         return self
 

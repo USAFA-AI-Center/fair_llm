@@ -25,6 +25,7 @@ from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.log import get_logger
 from fairlib.core.prompts import PromptBuilder
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
@@ -32,7 +33,6 @@ from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.agent.worker_tool import WorkerAgentTool
 from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.planning.multi_action_planner import MultiActionReActPlanner
-from fairlib.core.log import get_logger
 
 # Components the helper constructs itself; forwarding one via agent_kwargs
 # would otherwise surface as a raw TypeError from an internal frame.

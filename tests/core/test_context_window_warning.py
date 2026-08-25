@@ -1,8 +1,7 @@
 """Tests for AbstractChatModel context window usage warning."""
 
 import logging
-from typing import Any, Dict, Generator, AsyncGenerator
-
+from typing import Any, AsyncGenerator, Dict, Generator
 
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import Message
@@ -73,7 +72,7 @@ class TestCheckContextWindowUsage:
         model = FakeChatModel(max_context_window=100)
         messages = [
             Message(role="system", content="s" * 200),  # ~50 tokens
-            Message(role="user", content="u" * 80),     # ~20 tokens → total ~70
+            Message(role="user", content="u" * 80),  # ~20 tokens → total ~70
         ]
         with caplog.at_level(logging.WARNING):
             model._check_context_window_usage(messages)

@@ -74,6 +74,7 @@ def __dir__() -> list[str]:
 
 if TYPE_CHECKING:
     from fairlib.core.capabilities import AgentCapability
+    from fairlib.core.history import History
     from fairlib.core.prompts.builders import PromptBuilder
     from fairlib.core.prompts.items import (
         DateContextMixin,
@@ -96,4 +97,3 @@ if TYPE_CHECKING:
         load_builder,
         save_builder,
     )
-    from fairlib.core.history import History

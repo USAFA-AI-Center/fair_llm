@@ -54,9 +54,10 @@ def test_resolve_setting_prefers_explicit_over_settings():
 def test_resolve_setting_falls_back_to_settings_default():
     from fairlib.core.config import resolve_setting, settings
 
-    assert resolve_setting(
-        None, "tool_dispatch", "max_actions_per_turn"
-    ) == settings.tool_dispatch.max_actions_per_turn
+    assert (
+        resolve_setting(None, "tool_dispatch", "max_actions_per_turn")
+        == settings.tool_dispatch.max_actions_per_turn
+    )
 
 
 def test_resolve_setting_required_missing_raises_configuration_error(monkeypatch):
@@ -71,6 +72,4 @@ def test_resolve_setting_required_missing_raises_configuration_error(monkeypatch
     fake = SimpleNamespace(tool_dispatch=SimpleNamespace(max_actions_per_turn=None))
     monkeypatch.setattr(config_module, "settings", fake)
     with pytest.raises(ConfigurationError, match="Required setting"):
-        resolve_setting(
-            None, "tool_dispatch", "max_actions_per_turn", required=True
-        )
+        resolve_setting(None, "tool_dispatch", "max_actions_per_turn", required=True)

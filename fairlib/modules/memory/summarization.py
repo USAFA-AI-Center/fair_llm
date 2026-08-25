@@ -33,20 +33,20 @@ from fairlib.core.events import MemorySummarizedEvent, SummarizationReason
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractArtifactReGrounder, AbstractMemory
+from fairlib.core.log import get_logger
 from fairlib.core.message import (
-    Message,
     OBSERVATION_MARKER_KEY,
     OBSERVATION_PREFIX,
     RE_GROUND_MARKER_KEY,
     SUMMARY_BODY_KEY,
     SUMMARY_MARKER_KEY,
+    Message,
 )
 from fairlib.modules.memory._compaction_text import (
     SUMMARY_BANNER_CLOSE,
     SUMMARY_BANNER_OPEN,
     clean_untrusted_body,
 )
-from fairlib.core.log import get_logger
 
 _logger = get_logger(__name__)
 
@@ -268,7 +268,9 @@ class SummarizingMemory(AbstractMemory):
         if self.overhead_token_count < 0:
             raise ConfigurationError("overhead_token_count must be >= 0")
         if self.observation_snip_chars < 0:
-            raise ConfigurationError("observation_snip_chars must be >= 0 (0 = never snip)")
+            raise ConfigurationError(
+                "observation_snip_chars must be >= 0 (0 = never snip)"
+            )
 
     def add_message(self, message: Message) -> None:
         """Adds a message to the conversation history."""
@@ -544,11 +546,7 @@ class SummarizingMemory(AbstractMemory):
         forge a second banner pair, or exceed the history it replaced.
         """
         body = clean_untrusted_body(assistant_body, self.max_summary_chars)
-        summary_content = (
-            f"{SUMMARY_BANNER_OPEN}\n"
-            f"{body}\n"
-            f"{SUMMARY_BANNER_CLOSE}"
-        )
+        summary_content = f"{SUMMARY_BANNER_OPEN}\n{body}\n{SUMMARY_BANNER_CLOSE}"
         summary_body_meta = {SUMMARY_MARKER_KEY: True, SUMMARY_BODY_KEY: True}
         if preceding_role == "user" and following_role == "assistant":
             return (

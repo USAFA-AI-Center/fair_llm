@@ -7,8 +7,18 @@ messages and is the primary interface for agentic workflows.
 """
 
 import abc
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    AsyncGenerator,
+    AsyncIterator,
+    Dict,
+    Generator,
+    Iterator,
+    List,
+)
+
 from fairlib.core.log import get_logger
-from typing import TYPE_CHECKING, Any, AsyncGenerator, AsyncIterator, Dict, Generator, Iterator, List
 
 if TYPE_CHECKING:
     from fairlib.core.interfaces.event_bus import AbstractEventBus
@@ -17,11 +27,13 @@ from ..message import Message
 
 logger = get_logger(__name__)
 
+
 class AbstractLanguageModel(abc.ABC):
     """
     An abstract interface for a text-completion language model: a single
     string prompt in, a single string completion out.
     """
+
     @abc.abstractmethod
     def invoke(self, prompt: str, **kwargs: Any) -> str:
         """Makes a single, synchronous call to the language model."""
@@ -55,6 +67,7 @@ class AbstractChatModel(abc.ABC):
     of Message objects carrying conversational history and roles (system,
     user, assistant, tool).
     """
+
     @abc.abstractmethod
     def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
         """
@@ -117,7 +130,9 @@ class AbstractChatModel(abc.ABC):
         ...
 
     @abc.abstractmethod
-    async def astream(self, messages: List[Message], **kwargs: Any) -> AsyncIterator[Message]:
+    async def astream(
+        self, messages: List[Message], **kwargs: Any
+    ) -> AsyncIterator[Message]:
         """
         Creates an asynchronous iterator that streams chunks of the model's response.
 
@@ -155,7 +170,9 @@ class AbstractChatModel(abc.ABC):
         """
         return len(text) // 4
 
-    def _check_context_window_usage(self, messages: List[Message], threshold: float = 0.5) -> None:
+    def _check_context_window_usage(
+        self, messages: List[Message], threshold: float = 0.5
+    ) -> None:
         """
         Logs a warning if the messages consume a large portion of the model's
         context window.
@@ -171,8 +188,7 @@ class AbstractChatModel(abc.ABC):
             return
 
         total_tokens = sum(
-            self.estimate_token_count(msg.content or "")
-            for msg in messages
+            self.estimate_token_count(msg.content or "") for msg in messages
         )
 
         usage_ratio = total_tokens / max_context

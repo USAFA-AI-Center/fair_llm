@@ -1,12 +1,14 @@
 # fairlib.modules.communication/in_memory_communicator.py
 
-from typing import Optional, List, Dict
 from collections import defaultdict
+from typing import Dict, List, Optional
+
 from fairlib.core.interfaces.communicator import AbstractCommunicator
-from fairlib.core.message import Message
 from fairlib.core.log import get_logger
+from fairlib.core.message import Message
 
 logger = get_logger(__name__)
+
 
 class InMemoryCommunicator(AbstractCommunicator):
     """
@@ -28,7 +30,9 @@ class InMemoryCommunicator(AbstractCommunicator):
     def send_message(self, recipient_agent_id: str, message: Message):
         """Append a message to the recipient's queue."""
         sender_id = message.metadata.get("sender_id", "unknown")
-        logger.info(f"COMMUNICATOR: Queuing message from {sender_id} to {recipient_agent_id}")
+        logger.info(
+            f"COMMUNICATOR: Queuing message from {sender_id} to {recipient_agent_id}"
+        )
         self._message_queues[recipient_agent_id].append(message)
 
     async def asend_message(self, recipient_agent_id: str, message: Message):
@@ -40,18 +44,22 @@ class InMemoryCommunicator(AbstractCommunicator):
         if self._message_queues[agent_id]:
             message = self._message_queues[agent_id].pop(0)
             sender_id = message.metadata.get("sender_id", "unknown")
-            logger.info(f"COMMUNICATOR: Agent {agent_id} received message from {sender_id}")
+            logger.info(
+                f"COMMUNICATOR: Agent {agent_id} received message from {sender_id}"
+            )
             return message
         return None
 
     async def areceive_message(self, agent_id: str) -> Optional[Message]:
         """Async form of receive_message."""
         return self.receive_message(agent_id)
-        
+
     def broadcast(self, message: Message):
         """Send a message to every registered agent except the sender."""
         sender_id = message.metadata.get("sender_id", "unknown")
-        logger.info(f"COMMUNICATOR: Broadcasting message from {sender_id} to all agents.")
+        logger.info(
+            f"COMMUNICATOR: Broadcasting message from {sender_id} to all agents."
+        )
         for agent_id in self._registered_agents:
             if agent_id != sender_id:
                 self.send_message(agent_id, message)

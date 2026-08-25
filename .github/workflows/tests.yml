@@ -24,7 +24,9 @@ jobs:
         run: pip install -e ".[all,test]"
 
       - name: Ruff lint (full tree)
-        run: ruff check fairlib/ tests/
+        run: ruff check fairlib/ tests/ demos/
+      - name: Ruff format check (full tree)
+        run: ruff format --check fairlib/ tests/ demos/
 
       - name: Run test suite
         run: pytest tests/ -v
@@ -44,7 +46,9 @@ jobs:
         run: pip install -e ".[test]"
 
       - name: Ruff lint (full tree)
-        run: ruff check fairlib/ tests/
+        run: ruff check fairlib/ tests/ demos/
+      - name: Ruff format check (full tree)
+        run: ruff format --check fairlib/ tests/ demos/
 
       - name: Run slim-install tests
         run: pytest tests/test_optional_install.py tests/test_public_api_exports.py -v

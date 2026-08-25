@@ -44,8 +44,14 @@ RE_GROUND_BANNER_CLOSE = "--- End re-grounded artifact ---"
 _SUMMARIZED = r"(?:the\s+)?summari[sz]ed\s+conversations?"
 _RE_GROUNDED = r"re[\s-]{0,3}grounded\s+artifacts?"
 _BANNER_REWRITES: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"\bstart\s+of\s+" + _SUMMARIZED + r"\b", re.I), "Start-of-Summarized-Conversation"),
-    (re.compile(r"\bend\s+of\s+" + _SUMMARIZED + r"\b", re.I), "End-of-Summarized-Conversation"),
+    (
+        re.compile(r"\bstart\s+of\s+" + _SUMMARIZED + r"\b", re.I),
+        "Start-of-Summarized-Conversation",
+    ),
+    (
+        re.compile(r"\bend\s+of\s+" + _SUMMARIZED + r"\b", re.I),
+        "End-of-Summarized-Conversation",
+    ),
     (
         re.compile(r"\bend\s+(?:of\s+)?(?:the\s+)?" + _RE_GROUNDED + r"\b", re.I),
         "End-re-grounded-artifact",

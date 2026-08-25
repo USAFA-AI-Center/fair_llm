@@ -56,14 +56,19 @@ def test_file_to_builder_to_file_round_trip(tmp_path):
     # file's content exactly. The fairlib_version stamp is provenance
     # metadata the loader ignores and extract does not emit, so it is the
     # one key excluded from the comparison.
-    text = json.dumps({
-        "fairlib_version": "9.9.9",
-        "role_definition": "An externally authored role.",
-        "tool_instructions": [{"name": "a_tool", "description": "Does a thing."}],
-        "worker_instructions": [{"name": "a_worker", "role_description": "Researches."}],
-        "format_instructions": ["Rule one.", "Rule two."],
-        "examples": ["user: hi\nassistant: hello"],
-    }, indent=2)
+    text = json.dumps(
+        {
+            "fairlib_version": "9.9.9",
+            "role_definition": "An externally authored role.",
+            "tool_instructions": [{"name": "a_tool", "description": "Does a thing."}],
+            "worker_instructions": [
+                {"name": "a_worker", "role_description": "Researches."}
+            ],
+            "format_instructions": ["Rule one.", "Rule two."],
+            "examples": ["user: hi\nassistant: hello"],
+        },
+        indent=2,
+    )
     original = json.loads(text)
     original.pop("fairlib_version")
     out_path = tmp_path / "authored.json"

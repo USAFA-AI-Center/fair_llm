@@ -54,7 +54,9 @@ def part1_adapter() -> None:
         print("No DegradedResponse was raised - the call completed unexpectedly.")
     else:
         print(f"Typed signal: kind={caught.kind.value}, retryable={caught.retryable}")
-    print(f"Elapsed: {elapsed:.2f}s (timeout={TIMEOUT_SECONDS}s, hang={HANG_SECONDS}s)\n")
+    print(
+        f"Elapsed: {elapsed:.2f}s (timeout={TIMEOUT_SECONDS}s, hang={HANG_SECONDS}s)\n"
+    )
 
 
 def part2_agent() -> None:
@@ -82,7 +84,9 @@ def part2_agent() -> None:
     if caught is None:
         print("No DegradedResponse was raised - the run completed unexpectedly.")
     else:
-        print(f"Typed signal out of arun(): kind={caught.kind.value}, retryable={caught.retryable}")
+        print(
+            f"Typed signal out of arun(): kind={caught.kind.value}, retryable={caught.retryable}"
+        )
     print(f"DegradedResponseEvents emitted on the agent's bus: {len(events)}")
     print(f"Elapsed: {elapsed:.2f}s (timeout={TIMEOUT_SECONDS}s, hang={HANG_SECONDS}s)")
     print("Hard timeout demo complete.")

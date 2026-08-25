@@ -44,7 +44,9 @@ class AgentCheckpoint(AbstractCheckpoint):
 
         target = Path(path)
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(json.dumps(self.to_dict(), indent=2, sort_keys=True), encoding="utf-8")
+        target.write_text(
+            json.dumps(self.to_dict(), indent=2, sort_keys=True), encoding="utf-8"
+        )
         return target
 
     @classmethod
@@ -60,7 +62,9 @@ class AgentCheckpoint(AbstractCheckpoint):
         if version == 0:
             raw = {
                 "version": CHECKPOINT_VERSION,
-                "history_length": int(raw.get("history_length", raw.get("position", 0))),
+                "history_length": int(
+                    raw.get("history_length", raw.get("position", 0))
+                ),
                 "checkpoint_id": str(raw.get("checkpoint_id", uuid4().hex)),
                 "created_at": str(raw.get("created_at", _utc_now())),
                 "metadata": dict(raw.get("metadata", {})),

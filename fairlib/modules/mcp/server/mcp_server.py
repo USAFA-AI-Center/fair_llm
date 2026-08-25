@@ -4,6 +4,7 @@ MCP server that exposes fair_llm tools, prompts, and resources to external MCP
 clients such as Claude Desktop. Tool calls go through the same ToolExecutor the
 agent uses, so a tool behaves the same in process and over MCP.
 """
+
 import asyncio
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -21,6 +22,7 @@ try:
         TextContent,
         Tool,
     )
+
     MCP_INSTALLED = True
 except ImportError:
     MCP_INSTALLED = False
@@ -36,8 +38,8 @@ except ImportError:
 
 from fairlib.core.errors import ToolInvocationError
 from fairlib.core.interfaces.tools import AbstractToolRegistry
-from fairlib.modules.action.executor import ToolExecutor
 from fairlib.core.log import get_logger
+from fairlib.modules.action.executor import ToolExecutor
 
 logger = get_logger(__name__)
 
@@ -45,6 +47,7 @@ logger = get_logger(__name__)
 @dataclass(frozen=True)
 class MCPPromptArgument:
     """One argument a prompt accepts, advertised to the client."""
+
     name: str
     description: str = ""
     required: bool = False
@@ -55,12 +58,15 @@ class MCPPromptSpec:
     """A prompt the server exposes. messages holds (role, text) pairs with role
     "user" or "assistant"; each text may contain {name} placeholders filled
     from the arguments the client passes to prompts/get."""
+
     name: str
     description: str
     messages: Tuple[Tuple[str, str], ...]
     arguments: Tuple[MCPPromptArgument, ...] = field(default_factory=tuple)
 
-    def render(self, arguments: Optional[Dict[str, str]]) -> Tuple[Tuple[str, str], ...]:
+    def render(
+        self, arguments: Optional[Dict[str, str]]
+    ) -> Tuple[Tuple[str, str], ...]:
         """Return the messages with placeholders filled from arguments. A
         placeholder with no matching argument leaves that text unchanged."""
         values = arguments or {}
@@ -78,6 +84,7 @@ class MCPResourceSpec:
     """A text resource the server exposes. uri must include a scheme, for
     example "fairlib://policy/grading", because MCP identifies a resource by
     its URI."""
+
     uri: str
     name: str
     text: str
@@ -126,7 +133,9 @@ class MCPServer:
         self._name = name
         self._version = version
         self._prompts: Dict[str, MCPPromptSpec] = {p.name: p for p in (prompts or [])}
-        self._resources: Dict[str, MCPResourceSpec] = {r.uri: r for r in (resources or [])}
+        self._resources: Dict[str, MCPResourceSpec] = {
+            r.uri: r for r in (resources or [])
+        }
         self._server: Optional[Server] = None
         self._setup_server()
 
@@ -155,7 +164,9 @@ class MCPServer:
             ]
 
         @self._server.call_tool()
-        async def handle_call_tool(name: str, arguments: Dict[str, Any]) -> Sequence[TextContent]:
+        async def handle_call_tool(
+            name: str, arguments: Dict[str, Any]
+        ) -> Sequence[TextContent]:
             """Run the tool through ToolExecutor, which validates the arguments
             and renders the output. A ToolInvocationError is reported back to
             the client as text."""
@@ -163,7 +174,11 @@ class MCPServer:
                 result = await self._executor.aexecute(name, arguments)
                 return [TextContent(type="text", text=result)]
             except ToolInvocationError as exc:
-                return [TextContent(type="text", text=f"Error executing tool '{name}': {exc}")]
+                return [
+                    TextContent(
+                        type="text", text=f"Error executing tool '{name}': {exc}"
+                    )
+                ]
 
     def _setup_prompt_handlers(self) -> None:
         @self._server.list_prompts()
@@ -185,7 +200,9 @@ class MCPServer:
             ]
 
         @self._server.get_prompt()
-        async def handle_get_prompt(name: str, arguments: Optional[Dict[str, str]]) -> GetPromptResult:
+        async def handle_get_prompt(
+            name: str, arguments: Optional[Dict[str, str]]
+        ) -> GetPromptResult:
             spec = self._prompts.get(name)
             if spec is None:
                 raise ToolInvocationError(f"Prompt '{name}' not found.", tool_name=name)
@@ -212,7 +229,9 @@ class MCPServer:
         async def handle_read_resource(uri) -> str:
             spec = self._resources.get(str(uri))
             if spec is None:
-                raise ToolInvocationError(f"Resource '{uri}' not found.", tool_name=str(uri))
+                raise ToolInvocationError(
+                    f"Resource '{uri}' not found.", tool_name=str(uri)
+                )
             return spec.text
 
     def _get_input_schema(self, tool) -> Dict[str, Any]:
@@ -229,11 +248,7 @@ class MCPServer:
         """Run the stdio server inside an existing event loop."""
         async with stdio_server() as (read_stream, write_stream):
             init_options = self._server.create_initialization_options()
-            await self._server.run(
-                read_stream,
-                write_stream,
-                init_options
-            )
+            await self._server.run(read_stream, write_stream, init_options)
 
     @property
     def name(self) -> str:

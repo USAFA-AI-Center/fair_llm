@@ -54,23 +54,37 @@ def _type_label(annotation: object, _depth: int = 0) -> str:
         if members:
             return " or ".join(_type_label(arg, _depth) for arg in members)
     if origin is Literal:
-        return "one of " + ", ".join(_format_default(value) for value in get_args(annotation))
+        return "one of " + ", ".join(
+            _format_default(value) for value in get_args(annotation)
+        )
     if origin is not None:
-        container = _PRIMITIVE_TYPE_LABELS.get(origin, getattr(origin, "__name__", str(origin)))
+        container = _PRIMITIVE_TYPE_LABELS.get(
+            origin, getattr(origin, "__name__", str(origin))
+        )
         if origin in _SEQUENCE_ORIGINS:
-            elements = [arg for arg in get_args(annotation) if arg not in (Ellipsis, type(None))]
+            elements = [
+                arg for arg in get_args(annotation) if arg not in (Ellipsis, type(None))
+            ]
             if len(elements) == 1:
                 return f"{container} of {_type_label(elements[0], _depth)}"
         return container
     if isinstance(annotation, type) and issubclass(annotation, enum.Enum):
-        return "one of " + ", ".join(_format_default(member.value) for member in annotation)
-    if isinstance(annotation, type) and issubclass(annotation, BaseModel) and _depth == 0:
+        return "one of " + ", ".join(
+            _format_default(member.value) for member in annotation
+        )
+    if (
+        isinstance(annotation, type)
+        and issubclass(annotation, BaseModel)
+        and _depth == 0
+    ):
         inner = ", ".join(
             f"{field_name} ({_type_label(field.annotation, _depth + 1)})"
             for field_name, field in annotation.model_fields.items()
         )
         return f"object {{{inner}}}" if inner else "object"
-    return _PRIMITIVE_TYPE_LABELS.get(annotation, getattr(annotation, "__name__", str(annotation)))
+    return _PRIMITIVE_TYPE_LABELS.get(
+        annotation, getattr(annotation, "__name__", str(annotation))
+    )
 
 
 def _format_default(value: object) -> str:
@@ -127,7 +141,9 @@ def _example_value(annotation: object, _depth: int = 0) -> object:
         args = get_args(annotation)
         return args[0] if args else "value"
     if origin in _SEQUENCE_ORIGINS:
-        elements = [arg for arg in get_args(annotation) if arg not in (Ellipsis, type(None))]
+        elements = [
+            arg for arg in get_args(annotation) if arg not in (Ellipsis, type(None))
+        ]
         return [_example_value(elements[0], _depth)] if len(elements) == 1 else []
     if origin is not None:
         # dict and other generics
@@ -135,7 +151,11 @@ def _example_value(annotation: object, _depth: int = 0) -> object:
     if isinstance(annotation, type) and issubclass(annotation, enum.Enum):
         members = list(annotation)
         return members[0].value if members else "value"
-    if isinstance(annotation, type) and issubclass(annotation, BaseModel) and _depth < 1:
+    if (
+        isinstance(annotation, type)
+        and issubclass(annotation, BaseModel)
+        and _depth < 1
+    ):
         return {
             field_name: _example_value(field.annotation, _depth + 1)
             for field_name, field in annotation.model_fields.items()

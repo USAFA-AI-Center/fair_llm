@@ -19,13 +19,14 @@ from fairlib.core.grounding import GroundedContext, GroundedSource, documents_fr
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.grounding import AbstractGroundedContextBuilder
 from fairlib.core.interfaces.tools import SideEffect, TextResult, ToolOutput
+from fairlib.core.log import get_logger
 from fairlib.core.text_hygiene import strip_invisible_text
 from fairlib.core.types import Document
 from fairlib.modules.memory.grounding import GroundedContextBuilder
-from fairlib.core.log import get_logger
 
 # Configure a logger for this specific module
 logger = get_logger(__name__)
+
 
 class RAGQueryInput(BaseModel):
     """The claim or topic to look up in the knowledge base."""
@@ -145,7 +146,10 @@ class RAGQueryTool(AbstractTool):
         # smuggle an invisible payload or an unbounded chunk into the grounded
         # observation. Metadata (including any source locator) is preserved.
         cleaned = [
-            Document(page_content=self._clean_body(doc.page_content or ""), metadata=doc.metadata)
+            Document(
+                page_content=self._clean_body(doc.page_content or ""),
+                metadata=doc.metadata,
+            )
             for doc in documents_from_hits(results)
         ]
         # Serialize marker assignment: ToolExecutor may run READ_ONLY tools in

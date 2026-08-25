@@ -45,7 +45,9 @@ class ResponsePool(AbstractResponsePool):
         if any(not isinstance(item, str) for item in items):
             raise ConfigurationError("ResponsePool templates must all be strings.")
         if any(item == "" for item in items):
-            raise ConfigurationError("ResponsePool templates must not be empty strings.")
+            raise ConfigurationError(
+                "ResponsePool templates must not be empty strings."
+            )
         self._templates: tuple[str, ...] = items
         self._index = int(start_index) % len(self._templates)
 

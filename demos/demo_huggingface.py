@@ -46,6 +46,7 @@ async def main():
 
     try:
         import transformers
+
         print(f"  transformers version: {transformers.__version__}")
     except Exception:
         print("  transformers: not available")
@@ -57,7 +58,9 @@ async def main():
         print("     - AsyncTextIteratorStreamer for async streaming")
         print("     - BatchEncoding handling in _format_prompt()")
     else:
-        print("  -> v4 codepath ACTIVE (upgrade to transformers>=5.0.0 for v5 features)")
+        print(
+            "  -> v4 codepath ACTIVE (upgrade to transformers>=5.0.0 for v5 features)"
+        )
     print()
 
     # --- Step 3: Load the model with v5-relevant constructor arguments ---
@@ -210,6 +213,7 @@ async def main():
         except KeyboardInterrupt:
             print("\nExiting...")
             break
+
 
 if __name__ == "__main__":
     asyncio.run(main())

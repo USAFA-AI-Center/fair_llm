@@ -3,11 +3,14 @@
 This module provides a foundational perception component for cleaning and
 normalizing raw text input.
 """
+
 from typing import Any
+
 from fairlib.core.interfaces.perception import AbstractPerception
 from fairlib.core.log import get_logger
 
 logger = get_logger(__name__)
+
 
 class TextParser(AbstractPerception):
     """A perception module that normalizes raw text input.
@@ -15,6 +18,7 @@ class TextParser(AbstractPerception):
     Puts text in a consistent shape (stripped, lowercased) before it
     reaches the planner or a RAG pipeline.
     """
+
     def __init__(self, do_strip: bool = True, do_lowercase: bool = True):
         """
         Args:

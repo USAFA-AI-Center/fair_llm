@@ -36,8 +36,8 @@ def test_version_importable_from_fairlib() -> None:
 def test_grounding_types_importable_from_fairlib() -> None:
     from fairlib import (
         CitationCheckStatus,
-        CitationVerifier,
         CitationVerificationError,
+        CitationVerifier,
         GroundedContextBuilder,
         extract_citations,
     )

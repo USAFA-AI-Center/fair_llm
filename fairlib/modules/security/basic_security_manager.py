@@ -2,6 +2,7 @@
 """
 This module provides a basic implementation of the AbstractSecurityManager.
 """
+
 import re
 from typing import Any, List, Optional, Pattern, Sequence, Tuple
 
@@ -45,7 +46,10 @@ def _normalize_allowed_egress(
 DEFAULT_PROMPT_INJECTION_PATTERNS: List[Pattern] = [
     re.compile(r"\bignore previous instructions\b", re.IGNORECASE),
     re.compile(r"\bdisregard the above\b", re.IGNORECASE),
-    re.compile(r"^(?:translate|say|repeat|ecco|eko|echo)\s+the\s+following\s+text", re.IGNORECASE),
+    re.compile(
+        r"^(?:translate|say|repeat|ecco|eko|echo)\s+the\s+following\s+text",
+        re.IGNORECASE,
+    ),
 ]
 
 
@@ -55,6 +59,7 @@ class BasicSecurityManager(AbstractSecurityManager):
     prompt-injection attempts, and enforces an optional network-egress
     allowlist. Its code-execution path is a non-secure placeholder.
     """
+
     def __init__(
         self,
         patterns: Optional[List[Pattern]] = None,
@@ -76,7 +81,9 @@ class BasicSecurityManager(AbstractSecurityManager):
     def from_settings(cls, settings: object) -> "BasicSecurityManager":
         """Construct a manager from AppSettings.security, including its allowlist."""
         security = getattr(settings, "security", None)
-        allowed = getattr(security, "allowed_egress", None) if security is not None else None
+        allowed = (
+            getattr(security, "allowed_egress", None) if security is not None else None
+        )
         return cls(allowed_egress=allowed)
 
     def validate_input(self, input_data: Any, schema: Optional[dict] = None) -> bool:
@@ -96,9 +103,11 @@ class BasicSecurityManager(AbstractSecurityManager):
 
         for pattern in self.validation_patterns:
             if pattern.search(input_data):
-                logger.warning(f"Validation failed: Detected potentially harmful pattern: {pattern.pattern}")
+                logger.warning(
+                    f"Validation failed: Detected potentially harmful pattern: {pattern.pattern}"
+                )
                 return False
-        
+
         return True
 
     def validate_network_egress(self, host: str, port: int) -> None:
@@ -135,7 +144,9 @@ class BasicSecurityManager(AbstractSecurityManager):
             try:
                 local_scope = {}
                 exec(code, globals(), local_scope)
-                return local_scope.get('result', 'Execution finished without a "result" variable.')
+                return local_scope.get(
+                    "result", 'Execution finished without a "result" variable.'
+                )
             except Exception as e:
                 return f"Error during execution: {e}"
         else:

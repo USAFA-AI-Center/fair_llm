@@ -4,7 +4,7 @@ Thought, Action, Observation, FinalAnswer, and ToolCallBatch are the transient
 objects the planner and agent loop exchange before a Message is committed.
 """
 
-from dataclasses import dataclass, field, asdict
+from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, List, Literal, Optional, Tuple
 
 from fairlib.core.errors import PlannerParseError

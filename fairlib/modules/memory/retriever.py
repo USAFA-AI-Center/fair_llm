@@ -3,11 +3,13 @@
 This module provides a concrete implementation of the AbstractRetriever interface.
 Retrievers are responsible for fetching relevant information from a vector store.
 """
+
 from dataclasses import dataclass
-from typing import List, Any, Mapping, Optional
+from typing import Any, List, Mapping, Optional
+
 from fairlib.core.interfaces.memory import AbstractRetriever, AbstractVectorStore
-from fairlib.core.types import Document
 from fairlib.core.log import get_logger
+from fairlib.core.types import Document
 
 logger = get_logger(__name__)
 
@@ -32,6 +34,7 @@ class SimpleRetriever(AbstractRetriever):
     It aligns with the design that the Vector Store itself handles the embedding
     of queries.
     """
+
     def __init__(self, vector_store: AbstractVectorStore):
         """
         Initializes the SimpleRetriever.
@@ -69,7 +72,9 @@ class SimpleRetriever(AbstractRetriever):
         """
         # Preserve the historical contract: arbitrary kwargs are ignored. Only
         # explicit metadata filters are forwarded to stores that support them.
-        filter_value = metadata_filter if metadata_filter is not None else kwargs.get("filters")
+        filter_value = (
+            metadata_filter if metadata_filter is not None else kwargs.get("filters")
+        )
         if filter_value is None:
             return self.vector_store.similarity_search(query, k=top_k)
         return self.vector_store.similarity_search(
@@ -101,7 +106,9 @@ class SimpleRetriever(AbstractRetriever):
             A list of Document objects.
         """
         # Await the asynchronous search method of the vector store.
-        filter_value = metadata_filter if metadata_filter is not None else kwargs.get("filters")
+        filter_value = (
+            metadata_filter if metadata_filter is not None else kwargs.get("filters")
+        )
         if filter_value is None:
             return await self.vector_store.asimilarity_search(query, k=top_k)
         return await self.vector_store.asimilarity_search(
@@ -109,6 +116,7 @@ class SimpleRetriever(AbstractRetriever):
             k=top_k,
             metadata_filter=filter_value,
         )
+
     def retrieve_hybrid(
         self,
         query: str,

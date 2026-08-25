@@ -1,9 +1,10 @@
 import asyncio
-import json
 import base64
+import json
 from pathlib import Path
-from PIL import Image
+
 import pytest
+from PIL import Image
 
 import fairlib.modules.action.tools.graphing_tool as gt_mod
 from fairlib.core.errors import ToolInvocationError
@@ -21,6 +22,7 @@ class FakeSecurityManager:
     Simulates sandboxed code execution. Instead of executing the code,
     it just creates a valid PNG at the path (which GraphingTool already substituted).
     """
+
     def __init__(self, should_raise=False):
         self.should_raise = should_raise
         self.calls = []
@@ -52,7 +54,7 @@ class FakeSecurityManager:
                     first = s.find(q)
                     last = s.find(q, first + 1)
                     if first != -1 and last != -1:
-                        target = s[first + 1:last]
+                        target = s[first + 1 : last]
                         break
 
         # If we found a plot path, write a small PNG
@@ -68,6 +70,7 @@ class FakeSecurityManager:
 
 class FakeLLM:
     """Returns raw or fenced code for the LLM-driven path."""
+
     def __init__(self, code: str):
         self.code = code
         self.calls = []
@@ -78,7 +81,9 @@ class FakeLLM:
 
 
 def test_parse_input_from_extracted_data():
-    tool = gt_mod.GraphingTool(security_manager=FakeSecurityManager(), output_dir="test_out")
+    tool = gt_mod.GraphingTool(
+        security_manager=FakeSecurityManager(), output_dir="test_out"
+    )
     payload = {
         "extracted_data": [
             {
@@ -138,7 +143,10 @@ def _assert_common_plot_elements(code: str):
 
 def test_generate_line_code_from_time_series():
     tool = gt_mod.GraphingTool(security_manager=FakeSecurityManager())
-    data = {"columns": ["date", "value"], "rows": [["2020-01-01", 1], ["2020-02-01", 2]]}
+    data = {
+        "columns": ["date", "value"],
+        "rows": [["2020-01-01", 1], ["2020-02-01", 2]],
+    }
     analysis = tool._analyze_data(data)
     assert analysis["suggested_plot_type"] == "line"
     code = tool._generate_plot_code(data, analysis, instructions="", title="Line")
@@ -207,7 +215,6 @@ def test_generate_default_code_when_heatmap_suggested():
     assert "numeric_cols = df.select_dtypes" in code
 
 
-
 def test_execute_plot_code_success_creates_file(tmp_path):
     # Fake sandbox writes a PNG file at the path inside code
     sec = FakeSecurityManager()
@@ -236,11 +243,15 @@ def test_generate_plot_code_with_llm_prepends_data_when_missing(tmp_path):
     # LLM returns fenced code without "data ="
     fenced = "```python\nimport matplotlib.pyplot as plt\nplt.figure(); plt.savefig('__PLOT_PATH__')\nresult='Plot saved successfully'\n```"
     llm = FakeLLM(fenced)
-    tool = gt_mod.GraphingTool(security_manager=FakeSecurityManager(), llm=llm, output_dir=str(tmp_path))
+    tool = gt_mod.GraphingTool(
+        security_manager=FakeSecurityManager(), llm=llm, output_dir=str(tmp_path)
+    )
 
     data = {"columns": ["a", "b"], "rows": [[1, 2], [3, 4]]}
     analysis = tool._analyze_data({"columns": ["a", "b"], "rows": [[1, 2], [3, 4]]})
-    code = tool._generate_plot_code(data, analysis, instructions="custom", title="LLM Plot")
+    code = tool._generate_plot_code(
+        data, analysis, instructions="custom", title="LLM Plot"
+    )
 
     assert code.lstrip().startswith("data = ")
     assert "__PLOT_PATH__" in code
@@ -253,7 +264,9 @@ def test_save_plot_and_preview(tmp_path):
     img = Image.new("RGB", (100, 50), (200, 100, 50))
     img.save(img_path, format="PNG")
 
-    tool = gt_mod.GraphingTool(security_manager=FakeSecurityManager(), output_dir=str(tmp_path))
+    tool = gt_mod.GraphingTool(
+        security_manager=FakeSecurityManager(), output_dir=str(tmp_path)
+    )
     input_data = {"data": {"columns": ["x", "y"], "rows": [[1, 2]]}, "title": "T"}
     analysis = {"suggested_plot_type": "line"}
 
@@ -270,12 +283,21 @@ def test_save_plot_and_preview(tmp_path):
 
 
 def test_generate_preview_handles_errors(tmp_path, monkeypatch):
-    tool = gt_mod.GraphingTool(security_manager=FakeSecurityManager(), output_dir=str(tmp_path))
+    tool = gt_mod.GraphingTool(
+        security_manager=FakeSecurityManager(), output_dir=str(tmp_path)
+    )
+
     # Monkeypatch PIL to raise when opening
     class BadImage:
-        def __enter__(self): raise OSError("bad image")
-        def __exit__(self, *a): pass
-    monkeypatch.setattr(gt_mod, "Image", type("ImgNS", (), {"open": lambda *a, **k: BadImage()}))
+        def __enter__(self):
+            raise OSError("bad image")
+
+        def __exit__(self, *a):
+            pass
+
+    monkeypatch.setattr(
+        gt_mod, "Image", type("ImgNS", (), {"open": lambda *a, **k: BadImage()})
+    )
     assert tool._generate_preview(str(tmp_path / "nope.png")) == ""
 
 
@@ -286,11 +308,11 @@ def test_use_happy_path_end_to_end(tmp_path):
     payload = {
         "data": {
             "columns": ["year", "value"],
-            "rows": [[2020, 1], [2021, 3], [2022, 2]]
+            "rows": [[2020, 1], [2021, 3], [2022, 2]],
         },
-        "title": "Demo"
+        "title": "Demo",
     }
-    
+
     result = _use(tool, json.dumps(payload))
     j = json.loads(result)
     assert j["status"] == "success"
@@ -304,9 +326,7 @@ def test_use_returns_error_when_execution_fails(tmp_path):
     sec = FakeSecurityManager(should_raise=True)
     tool = gt_mod.GraphingTool(security_manager=sec, output_dir=str(tmp_path))
 
-    payload = {
-        "data": {"columns": ["x", "y"], "rows": [[1, 2], [2, 3]]}
-    }
+    payload = {"data": {"columns": ["x", "y"], "rows": [[1, 2], [2, 3]]}}
     result = _use(tool, json.dumps(payload))
     j = json.loads(result)
     assert j["status"] == "error"

@@ -23,13 +23,13 @@ from typing import Iterable, List, Optional, Sequence, Union
 
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.memory import AbstractArtifactReGrounder
-from fairlib.core.message import Message, RE_GROUND_MARKER_KEY
+from fairlib.core.log import get_logger
+from fairlib.core.message import RE_GROUND_MARKER_KEY, Message
 from fairlib.modules.memory._compaction_text import (
     RE_GROUND_BANNER_CLOSE,
     RE_GROUND_BANNER_OPEN_PREFIX,
     scrub_untrusted_body,
 )
-from fairlib.core.log import get_logger
 
 _logger = get_logger(__name__)
 
@@ -62,7 +62,9 @@ class PathArtifactReGrounder(AbstractArtifactReGrounder):
         from fairlib.core.config import resolve_setting
 
         max_chars = int(
-            resolve_setting(max_chars_per_file, "limits", "memory", "max_artifact_chars")
+            resolve_setting(
+                max_chars_per_file, "limits", "memory", "max_artifact_chars"
+            )
             or 0
         )
         if max_chars < 0:
@@ -115,7 +117,9 @@ class PathArtifactReGrounder(AbstractArtifactReGrounder):
                     exc,
                 )
                 continue
-            truncated_on_read = bool(self._max_bytes) and len(raw_bytes) > self._max_bytes
+            truncated_on_read = (
+                bool(self._max_bytes) and len(raw_bytes) > self._max_bytes
+            )
             if truncated_on_read:
                 raw_bytes = raw_bytes[: self._max_bytes]
                 # Back up to the last valid UTF-8 start byte so a cut mid-character

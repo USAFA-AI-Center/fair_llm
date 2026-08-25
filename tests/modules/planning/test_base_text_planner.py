@@ -213,7 +213,6 @@ def test_final_answer_sentinel_is_case_insensitive_everywhere():
     assert isinstance(step, FinalAnswer)
 
 
-
 # Independent-review regressions.
 
 
@@ -255,9 +254,7 @@ def test_tool_calling_planners_reject_missing_registry():
     with pytest.raises(ConfigurationError):
         SimpleReActPlanner(llm=None, tool_registry=None)
     with pytest.raises(ConfigurationError):
-        MultiActionReActPlanner(
-            llm=None, tool_registry=None, max_actions_per_turn=4
-        )
+        MultiActionReActPlanner(llm=None, tool_registry=None, max_actions_per_turn=4)
 
     planner = ReActPlanner(llm=None, tool_registry=_registry(1))
     with pytest.raises(ConfigurationError):
@@ -286,7 +283,7 @@ def test_invalidate_prompt_cache_picks_up_in_place_mutation():
     [
         '["step one"]',
         '"done"',
-        'null',
+        "null",
         '{"thought": "done", "action": "final_answer"}',
     ],
 )

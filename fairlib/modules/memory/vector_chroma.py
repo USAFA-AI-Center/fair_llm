@@ -12,8 +12,8 @@ and metadata dicts are mapped to and from Document objects at the boundary.
 from typing import Any, List, Mapping, Optional
 
 from fairlib.core.interfaces.memory import AbstractEmbedder, AbstractVectorStore
-from fairlib.core.types import Document
 from fairlib.core.optional_deps import missing_extra_error
+from fairlib.core.types import Document
 
 try:
     import chromadb  # noqa: F401
@@ -36,7 +36,12 @@ class ChromaDBVectorStore(AbstractVectorStore):
         - Run similarity search against stored vectors
     """
 
-    def __init__(self, embedder: AbstractEmbedder, client: Any, collection_name: str = "fair_llm_collection"):
+    def __init__(
+        self,
+        embedder: AbstractEmbedder,
+        client: Any,
+        collection_name: str = "fair_llm_collection",
+    ):
         """
         Constructor for ChromaDBVectorStore.
 
@@ -68,8 +73,10 @@ class ChromaDBVectorStore(AbstractVectorStore):
         texts = [doc.page_content for doc in documents]
         embeddings = self.embedder.embed_documents(texts)
         ids = [str(hash(text)) for text in texts]
-        metadatas = [doc.metadata if doc.metadata else {"source": f"chunk_{i}"}
-                     for i, doc in enumerate(documents)]
+        metadatas = [
+            doc.metadata if doc.metadata else {"source": f"chunk_{i}"}
+            for i, doc in enumerate(documents)
+        ]
 
         self.collection.add(
             embeddings=embeddings,
@@ -113,6 +120,9 @@ class ChromaDBVectorStore(AbstractVectorStore):
         meta_lists = results.get("metadatas") if results else None
         metas = meta_lists[0] if meta_lists else []
         return [
-            Document(page_content=text, metadata=(metas[i] if i < len(metas) and metas[i] else {}))
+            Document(
+                page_content=text,
+                metadata=(metas[i] if i < len(metas) and metas[i] else {}),
+            )
             for i, text in enumerate(docs)
         ]

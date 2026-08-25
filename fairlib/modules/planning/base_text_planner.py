@@ -46,6 +46,7 @@ from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.tools import AbstractToolRegistry
+from fairlib.core.log import get_logger
 from fairlib.core.message import (
     FINAL_ANSWER_TOOL,
     FinalAnswer,
@@ -58,7 +59,6 @@ from fairlib.modules.planning.parse_helpers import (
     provider_from_llm,
     sanitizer_enabled_from_settings,
 )
-from fairlib.core.log import get_logger
 
 logger = get_logger(__name__)
 
@@ -137,9 +137,7 @@ class BaseTextPlanner(AbstractPlanner):
         """
 
     @abc.abstractmethod
-    def _parse_response(
-        self, response_text: str
-    ) -> Union[FinalAnswer, ToolCallBatch]:
+    def _parse_response(self, response_text: str) -> Union[FinalAnswer, ToolCallBatch]:
         """Parse the LLM text under this planner's contract.
 
         Returns a ToolCallBatch (one shared Thought and N actions; a

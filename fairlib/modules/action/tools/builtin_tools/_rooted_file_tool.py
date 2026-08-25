@@ -117,7 +117,9 @@ class RootedWriteTool(_RootedTool):
     side_effect = SideEffect.MUTATING
     required_capability = "filesystem.write"
 
-    def __init__(self, root: "str | Path | None", max_bytes: "int | None" = None) -> None:
+    def __init__(
+        self, root: "str | Path | None", max_bytes: "int | None" = None
+    ) -> None:
         """Confine the tool to root and cap how many bytes a write may commit.
 
         max_bytes defaults to limits.files.max_write_bytes; 0 means unlimited.
