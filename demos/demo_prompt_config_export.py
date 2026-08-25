@@ -69,11 +69,13 @@ async def main() -> None:
     json_path = OUTPUT_DIR / "agent_config.json"
     yaml_path = OUTPUT_DIR / "agent_config.yaml"
     save_agent_config(agent, str(json_path))
-    save_agent_config(agent, str(yaml_path), format="yaml")
+    save_agent_config(agent, str(yaml_path), output_format="yaml")
 
     prompts = pre_run_config["prompts"]
     print("\n--- Prompt export summary ---")
-    print("Mandatory instruction count:", len(prompts.get("mandatory_instructions", [])))
+    print(
+        "Mandatory instruction count:", len(prompts.get("mandatory_instructions", []))
+    )
     catalog = prompts.get("rendered_tool_catalog", "")
     print("Rendered catalog preview:", catalog[:120], "...")
     print("Model section:", pre_run_config.get("model"))

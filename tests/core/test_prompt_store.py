@@ -24,7 +24,11 @@ from fairlib.core.prompts.items import (
     ToolInstruction,
     WorkerInstruction,
 )
-from fairlib.core.prompts.store import parse_prompts_text
+from fairlib.core.prompts.store import (
+    parse_prompts_text,
+    deterministic_view,
+    MAX_CONFIG_NESTING_DEPTH,
+)
 
 
 def _sample_builder() -> PromptBuilder:
@@ -56,14 +60,19 @@ def test_file_to_builder_to_file_round_trip(tmp_path):
     # file's content exactly. The fairlib_version stamp is provenance
     # metadata the loader ignores and extract does not emit, so it is the
     # one key excluded from the comparison.
-    text = json.dumps({
-        "fairlib_version": "9.9.9",
-        "role_definition": "An externally authored role.",
-        "tool_instructions": [{"name": "a_tool", "description": "Does a thing."}],
-        "worker_instructions": [{"name": "a_worker", "role_description": "Researches."}],
-        "format_instructions": ["Rule one.", "Rule two."],
-        "examples": ["user: hi\nassistant: hello"],
-    }, indent=2)
+    text = json.dumps(
+        {
+            "fairlib_version": "9.9.9",
+            "role_definition": "An externally authored role.",
+            "tool_instructions": [{"name": "a_tool", "description": "Does a thing."}],
+            "worker_instructions": [
+                {"name": "a_worker", "role_description": "Researches."}
+            ],
+            "format_instructions": ["Rule one.", "Rule two."],
+            "examples": ["user: hi\nassistant: hello"],
+        },
+        indent=2,
+    )
     original = json.loads(text)
     original.pop("fairlib_version")
     out_path = tmp_path / "authored.json"
@@ -175,3 +184,20 @@ def test_extract_prompts_rejects_unserializable_entry():
     builder.tool_instructions.append({"name": "raw-dict"})
     with pytest.raises(ConfigurationError):
         extract_prompts(builder)
+
+
+def test_deterministic_view_deep_manager_raises_configuration_error():
+    node = {"prompts": {}, "agent": {"tools": []}}
+    for _ in range(MAX_CONFIG_NESTING_DEPTH + 2):
+        node = {"manager": node, "prompts": {}, "agent": {"tools": []}}
+    with pytest.raises(ConfigurationError, match="maximum depth"):
+        deterministic_view(node)
+
+
+def test_deterministic_view_yaml_anchor_cycle_raises_configuration_error():
+    import yaml
+
+    text = "manager: &a\n  workers:\n    b: *a\n"
+    config = yaml.safe_load(text)
+    with pytest.raises(ConfigurationError, match="maximum depth"):
+        deterministic_view(config)

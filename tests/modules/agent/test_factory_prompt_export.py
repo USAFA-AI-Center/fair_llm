@@ -26,6 +26,7 @@ from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.agent.factory import (
     extract_config,
     extract_prompt_relevant_settings,
+    load_agent,
     load_agent_config,
     load_prompts_into_agent,
     save_agent_config,
@@ -133,7 +134,7 @@ def test_save_and_load_agent_config_json_round_trip(tmp_path):
 def test_save_and_load_agent_config_yaml_round_trip(tmp_path):
     agent = _build_agent()
     path = tmp_path / "agent.yaml"
-    save_agent_config(agent, str(path), format="yaml")
+    save_agent_config(agent, str(path), output_format="yaml")
     loaded = load_agent_config(str(path))
     assert "prompts" in loaded
     assert loaded["prompts"]["role_definition"] == "You are a test agent."
@@ -290,7 +291,7 @@ def test_load_non_object_root_raises_typed(tmp_path):
         load_agent_config(str(path))
 
 
-def test_extract_prompt_relevant_settings_attribute_error_propagates(monkeypatch):
+def test_extract_prompt_relevant_settings_attribute_error_raises_typed(monkeypatch):
     class _Sanitizer:
         enabled = False
 
@@ -306,8 +307,77 @@ def test_extract_prompt_relevant_settings_attribute_error_propagates(monkeypatch
     import fairlib.core.config as config_mod
 
     monkeypatch.setattr(config_mod, "settings", _BrokenSettings())
-    with pytest.raises(AttributeError, match="schema drift"):
+    with pytest.raises(ConfigurationError, match="prompt-relevant settings"):
         extract_prompt_relevant_settings()
+
+
+def test_save_agent_config_rejects_unknown_output_format(tmp_path):
+    agent = _build_agent()
+    path = tmp_path / "agent.json"
+    with pytest.raises(ConfigurationError, match="output format"):
+        save_agent_config(agent, str(path), output_format="yamlx")
+
+
+def test_load_agent_preserves_default_role_description_when_role_absent(tmp_path):
+    llm = MagicMock(spec=AbstractChatModel)
+    planner = SimpleReActPlanner(llm, ToolRegistry())
+    agent = SimpleAgent(
+        llm,
+        planner,
+        _real_executor(),
+        _ListMemory(),
+    )
+    path = tmp_path / "config.json"
+    save_agent_config(agent, str(path))
+    loaded = load_agent(str(path), llm)
+    assert loaded.role_description == "A helpful AI assistant."
+
+
+def test_load_deep_manager_chain_raises_configuration_error(tmp_path):
+    def _deep_manager(depth: int) -> dict:
+        node = {
+            "version": "1.0",
+            "type": "multi_agent",
+            "prompts": {},
+            "agent": {"tools": []},
+        }
+        for _ in range(depth):
+            node = {
+                "version": "1.0",
+                "type": "multi_agent",
+                "manager": node,
+                "prompts": {},
+                "agent": {"tools": []},
+            }
+        return node
+
+    path = tmp_path / "deep_manager.json"
+    path.write_text(json.dumps(_deep_manager(100)), encoding="utf-8")
+    with pytest.raises(ConfigurationError, match="nesting depth"):
+        load_agent_config(str(path))
+
+
+def test_load_agent_round_trips_nested_workers(tmp_path):
+    from fairlib.modules.agent.worker_manager import build_worker_manager
+    from fairlib.modules.agent.worker_tool import WorkerAgentTool
+
+    llm = MagicMock(spec=AbstractChatModel)
+    dummy_worker = SimpleAgent(
+        llm,
+        SimpleReActPlanner(llm, ToolRegistry()),
+        _real_executor(),
+        _ListMemory(),
+        stateless=True,
+        role_description="alpha worker",
+    )
+    worker_tool = WorkerAgentTool(
+        dummy_worker, name="alpha", description="alpha worker"
+    )
+    manager = build_worker_manager(llm, [worker_tool])
+    path = tmp_path / "manager.json"
+    save_agent_config(manager, str(path))
+    loaded = load_agent(str(path), llm)
+    assert "alpha" in loaded.planner.tool_registry.get_all_tools()
 
 
 @pytest.mark.asyncio

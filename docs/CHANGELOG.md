@@ -13,7 +13,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `save_agent_config` on the agent factory capture the full prompt surface
   (application content, mandatory planner rules, rendered tool catalog,
   model overlay, resolved settings) to deterministic JSON or YAML via the
-  prompts store. Demo: `demos/demo_prompt_config_export.py`.
+  prompts store. Export helpers live in `fairlib.modules.agent.config_export`;
+  `load_agent` restores nested worker tools from the `workers` section.
+  Demo: `demos/demo_prompt_config_export.py`.
+
+### Changed
+
+- `save_agent_config(..., output_format=...)` replaces the `format=` keyword
+  (N-12). Role-less configs no longer clear the default `role_description`
+  on load when `role_definition` is omitted from the prompts section.
 
 - Smarter SummarizingMemory compaction (issue #52): cheap deterministic
   snip of long tool observations before an LLM summary; optional

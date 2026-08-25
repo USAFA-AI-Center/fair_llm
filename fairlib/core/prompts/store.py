@@ -54,6 +54,7 @@ RENDERED_SYSTEM_PROMPT_KEY = "rendered_system_prompt"
 
 DATE_CONTEXT_MARKER = "# --- Current Date Information ---"
 _NON_DETERMINISTIC_KEYS = frozenset({"exported_at", "snapshot_id"})
+MAX_CONFIG_NESTING_DEPTH = 64
 
 
 def strip_date_context(text: str) -> str:
@@ -108,13 +109,15 @@ def extract_prompts(builder: PromptBuilder) -> Dict[str, Any]:
     for ex in builder.examples:
         examples.append(ex.text if hasattr(ex, "text") else str(ex))
 
-    return {
-        ROLE_DEFINITION_KEY: role_definition_text,
+    payload = {
         TOOL_INSTRUCTIONS_KEY: tool_instructions,
         WORKER_INSTRUCTIONS_KEY: worker_instructions,
         FORMAT_INSTRUCTIONS_KEY: format_instructions,
         EXAMPLES_KEY: examples,
     }
+    if role_definition_text:
+        payload[ROLE_DEFINITION_KEY] = role_definition_text
+    return payload
 
 
 def extract_rendered_prompt_document(planner: Any) -> Dict[str, Any]:
@@ -141,16 +144,24 @@ def deterministic_view(config: Mapping[str, Any]) -> Dict[str, Any]:
     """Return an agent config with run-scoped noise removed for comparison.
 
     Strips snapshot_id, exported_at, metadata, and the date-context section from
-    rendered_system_prompt at every nesting level in workers maps.
+    rendered_system_prompt at every nesting level in workers and manager maps.
     """
     if not isinstance(config, Mapping):
         raise ConfigurationError(
             f"Config must be a JSON object; got {type(config).__name__}."
         )
-    return _strip_non_deterministic_config(dict(config))
+    return _strip_non_deterministic_config(dict(config), depth=0)
 
 
-def _strip_non_deterministic_config(payload: Dict[str, Any]) -> Dict[str, Any]:
+def _strip_non_deterministic_config(
+    payload: Dict[str, Any],
+    *,
+    depth: int,
+) -> Dict[str, Any]:
+    if depth > MAX_CONFIG_NESTING_DEPTH:
+        raise ConfigurationError(
+            f"Config nesting exceeds the maximum depth of {MAX_CONFIG_NESTING_DEPTH}."
+        )
     data = dict(payload)
     for key in _NON_DETERMINISTIC_KEYS:
         data.pop(key, None)
@@ -165,14 +176,16 @@ def _strip_non_deterministic_config(payload: Dict[str, Any]) -> Dict[str, Any]:
     workers = data.get("workers")
     if isinstance(workers, dict):
         data["workers"] = {
-            name: _strip_non_deterministic_config(worker)
+            name: _strip_non_deterministic_config(dict(worker), depth=depth + 1)
             if isinstance(worker, Mapping)
             else worker
             for name, worker in workers.items()
         }
     manager = data.get("manager")
     if isinstance(manager, Mapping):
-        data["manager"] = _strip_non_deterministic_config(dict(manager))
+        data["manager"] = _strip_non_deterministic_config(
+            dict(manager), depth=depth + 1
+        )
     return data
 
 
@@ -191,9 +204,7 @@ def _section_list(prompts: Dict[str, Any], key: str) -> List[Any]:
 def _entry_str(value: Any, key: str) -> str:
     """One string entry of a list section, validated."""
     if not isinstance(value, str):
-        raise ConfigurationError(
-            f"Each '{key}' entry must be a string; got {value!r}."
-        )
+        raise ConfigurationError(f"Each '{key}' entry must be a string; got {value!r}.")
     return value
 
 
