@@ -214,11 +214,14 @@ def test_load_agent_rejects_non_int_max_steps(tmp_path) -> None:
         load_agent(str(config), _FakeLLM())
 
 
-def test_load_agent_rejects_out_of_range_max_steps(tmp_path) -> None:
+def test_load_agent_rejects_out_of_range_max_steps(tmp_path, restore_settings_singleton) -> None:
     import pytest
 
+    import fairlib.core.config as config_mod
     from fairlib.core.errors import ConfigurationError
 
+    # Below 1 is always rejected; above the ceiling only once one is set.
+    config_mod.settings.limits.agent.max_steps_ceiling = 1000
     for bad in (0, -5, 999_999_999):
         config = tmp_path / "agent.json"
         config.write_text(json.dumps({

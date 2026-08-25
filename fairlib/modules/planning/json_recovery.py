@@ -12,10 +12,15 @@ from fairlib.core.events import (
     MarkdownFenceStrippedEvent,
 )
 from fairlib.core.interfaces.event_bus import AbstractEventBus
+from fairlib.core.limits import bounded, limit
 from fairlib.modules.mal.degenerate_output import sanitize_degenerate_output
 from fairlib.modules.planning.simple_react_kv import strip_chat_role_prefix
 
-_EVENT_TEXT_MAX = 500
+
+
+def _event_text(text: str) -> str:
+    """Bound text carried on a repair event by limits.planner.max_event_text_chars."""
+    return bounded(text, limit("limits", "planner", "max_event_text_chars"))
 
 # Leading fence only (opening line + body + closing fence). Trailing text after
 # the close fence is ignored so ReAct can prefer fenced JSON over trailing KV.
@@ -75,7 +80,7 @@ def emit_leading_json_recovered(
             provider=provider,
             original_length=len(original),
             retained_length=len(retained),
-            original_text=original[:_EVENT_TEXT_MAX],
+            original_text=_event_text(original),
         )
     )
 
@@ -245,7 +250,7 @@ def load_json_with_degenerate_fallback(
                         provider=provider,
                         original_length=len(unfenced),
                         retained_length=len(cleaned),
-                        original_text=unfenced[:_EVENT_TEXT_MAX],
+                        original_text=_event_text(unfenced),
                     )
                 )
 
@@ -256,7 +261,7 @@ def load_json_with_degenerate_fallback(
                 provider=provider,
                 original_length=len(response_text),
                 retained_length=len(unfenced),
-                original_text=response_text[:_EVENT_TEXT_MAX],
+                original_text=_event_text(response_text),
             )
         )
     return data, recovered_retained

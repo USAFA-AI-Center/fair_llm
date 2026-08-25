@@ -64,7 +64,7 @@ from typing import Any, List, Optional
 
 from pydantic import ValidationError
 
-from fairlib.core.limits import limit
+from fairlib.core.limits import bounded, limit
 from fairlib.core.text_hygiene import collapse_untrusted_text
 
 __all__ = [
@@ -101,12 +101,6 @@ class FairlibError(Exception):
     """
 
 
-# Upper bound on the raw model output carried on a PlannerParseError's
-# raw_output attribute. Enforced in PlannerParseError.__init__, so the cap
-# holds at every raise site by construction; raisers pass raw_output
-# untruncated. The agent's event payload applies its own, deliberately
-# tighter exposure cap before fan-out (see simple_agent._RAW_OUTPUT_EVENT_MAX).
-PLANNER_RAW_OUTPUT_MAX = 2000
 
 
 class PlannerParseError(FairlibError):
@@ -119,16 +113,17 @@ class PlannerParseError(FairlibError):
 
     Attributes:
         raw_output: The unparsed LLM response, preserved so callers can
-            log it or feed it back as context on retry, capped at
-            PLANNER_RAW_OUTPUT_MAX characters here so a runaway completion
-            never rides the exception through logs and retry context. None
-            when the raiser did not pass one.
+            log it or feed it back as context on retry. Bounded by
+            limits.planner.max_raw_output_chars when set. None when the
+            raiser did not pass one.
     """
 
     def __init__(self, message: str = "", *, raw_output: Optional[str] = None) -> None:
         super().__init__(message)
         self.raw_output = (
-            raw_output[:PLANNER_RAW_OUTPUT_MAX] if raw_output is not None else None
+            bounded(raw_output, limit("limits", "planner", "max_raw_output_chars"))
+            if raw_output is not None
+            else None
         )
 
 

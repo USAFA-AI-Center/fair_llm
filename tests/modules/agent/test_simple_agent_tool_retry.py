@@ -20,7 +20,8 @@ from fairlib.core.interfaces.tools import (
 from fairlib.core.message import Action, FinalAnswer, Thought, ToolCallBatch
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
-from fairlib.modules.agent.simple_agent import _MAX_TOOL_RETRY_AFTER_SECONDS
+
+_MAX_TOOL_RETRY_AFTER_SECONDS = 60.0
 
 
 def _make_flaky_tool(tool_name: str, attempts: dict[str, int]) -> AbstractTool:
@@ -225,8 +226,13 @@ async def test_agent_honors_retry_after_before_redispatch(
 
 @pytest.mark.asyncio
 async def test_agent_clamps_retry_after_to_ceiling(
-    real_memory_components, build_agent, monkeypatch
+    real_memory_components, build_agent, monkeypatch, restore_settings_singleton
 ):
+    import fairlib.core.config as config_mod
+
+    config_mod.settings.limits.agent.max_tool_retry_after_seconds = (
+        _MAX_TOOL_RETRY_AFTER_SECONDS
+    )
     sleeps: list[float] = []
 
     async def fake_sleep(seconds: float) -> None:

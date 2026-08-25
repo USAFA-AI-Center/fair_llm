@@ -5,8 +5,8 @@ from __future__ import annotations
 import re
 from typing import Optional, Tuple
 
-# Bound KV matching so repeated Thought: tokens cannot stall the event loop.
-_SIMPLE_REACT_KV_MAX_CHARS = 65536
+from fairlib.core.limits import limit
+
 
 _CHAT_ROLE_PREFIX_RE = re.compile(r"(?is)^(?:\s|assistant|user|system|tool|:|\*)+\n+")
 
@@ -94,7 +94,9 @@ def _locate_kv_fields(
     """
     if not isinstance(response_text, str):
         return None
-    if len(response_text) > _SIMPLE_REACT_KV_MAX_CHARS:
+    # Bound KV matching so repeated Thought: tokens cannot stall the event loop.
+    cap = limit("limits", "planner", "max_kv_response_chars")
+    if cap > 0 and len(response_text) > cap:
         return None
 
     text = response_text

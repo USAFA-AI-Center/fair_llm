@@ -44,6 +44,7 @@ from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.planning.react_planner import ReActPlanner
 from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
 from fairlib.modules.planning.parse_helpers import provider_from_llm
+from fairlib.core.limits import limit
 from fairlib.core.log import get_logger
 
 logger = get_logger(__name__)
@@ -181,12 +182,6 @@ def load_agent_config(path: str) -> Dict[str, Any]:
     return config
 
 
-# Ceiling on config-supplied step counts. Every step is an LLM call, so an
-# oversized value in a hand-edited config is a cost and availability hazard,
-# not a tuning choice.
-_MAX_STEPS_CEILING = 1000
-
-
 def _validated_steps(value: Any, key: str, default: int) -> int:
     """A config-supplied step count as a bounded positive int.
 
@@ -200,9 +195,13 @@ def _validated_steps(value: Any, key: str, default: int) -> int:
         raise ConfigurationError(
             f"'{key}' must be an integer; got {value!r}."
         )
-    if not 1 <= value <= _MAX_STEPS_CEILING:
+    if value < 1:
+        raise ConfigurationError(f"'{key}' must be at least 1; got {value}.")
+    # Every step is an LLM call, so a config may set a ceiling on step counts.
+    ceiling = limit("limits", "agent", "max_steps_ceiling")
+    if ceiling and value > ceiling:
         raise ConfigurationError(
-            f"'{key}' must be between 1 and {_MAX_STEPS_CEILING}; got {value}."
+            f"'{key}' must be at most {ceiling} (limits.agent.max_steps_ceiling); got {value}."
         )
     return value
 

@@ -13,20 +13,12 @@ from typing import Callable, Dict, List, Tuple, TypeVar
 from fairlib.core.errors import EventBusError
 from fairlib.core.events import FairlibEvent
 from fairlib.core.interfaces.event_bus import AbstractEventBus, SubscriptionHandle
+from fairlib.core.limits import limit
 from fairlib.core.log import get_logger
 
 E = TypeVar("E", bound=FairlibEvent)
 
 _logger = get_logger(__name__)
-
-# Per-event-type subscriber count at which the bus logs a one-time
-# warning. A subscriber count this high in a single bus almost always
-# means a caller is registering on every request without a matching
-# unsubscribe in a finally block - a leak that slows dispatch and grows
-# memory without bound. The warning is advisory; subscription is not
-# capped.
-_SUBSCRIBER_WARN_THRESHOLD = 100
-
 
 class AgentEventBus(AbstractEventBus):
     """Per-agent typed event bus.
@@ -55,14 +47,16 @@ class AgentEventBus(AbstractEventBus):
         handle = SubscriptionHandle(next(self._handle_counter))
         subs = self._subscribers[event_type]
         subs.append((handle, callback))
-        # Fire exactly once, on the crossing, so a leaking caller gets a
-        # single signal rather than a warning per registration.
-        if len(subs) == _SUBSCRIBER_WARN_THRESHOLD:
+        # A subscriber count this high usually means a caller registers on
+        # every request without unsubscribing. Warn once, on the crossing;
+        # subscription is never capped. Off when the threshold is 0.
+        threshold = limit("limits", "events", "subscriber_warn_threshold")
+        if threshold and len(subs) == threshold:
             _logger.warning(
                 "event-bus has %d subscribers for %s; this usually means a "
                 "caller is not unsubscribing. Call unsubscribe() in a finally "
                 "block.",
-                _SUBSCRIBER_WARN_THRESHOLD,
+                threshold,
                 event_type.__name__,
             )
         return handle

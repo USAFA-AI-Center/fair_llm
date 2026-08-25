@@ -91,19 +91,12 @@ from fairlib.core.interfaces.tools import SideEffect
 from fairlib.core.message import Action, FinalAnswer, Message, Thought, ToolCallBatch
 from fairlib.core.streaming import consume_model_stream
 from fairlib.core.capabilities import AgentCapability
-from fairlib.core.limits import limit
+from fairlib.core.limits import bounded, limit, limit_float
 from fairlib.core.log import get_logger
 
 logger = get_logger(__name__)
 
 
-# Upper bound on the raw planner output carried on PlannerParseErrorEvent.
-# The verbatim model output can be large and may echo system or user
-# context that triggered the parse failure; truncating before the event
-# fans out to subscribers bounds both payload size and exposure. The full
-# output remains on the raised PlannerParseError for in-process handling.
-_RAW_OUTPUT_EVENT_MAX = 500
-_MAX_TOOL_RETRY_AFTER_SECONDS = 60.0
 
 
 def _feedback_cap() -> int:
@@ -113,8 +106,7 @@ def _feedback_cap() -> int:
 
 def _bound_feedback(text: str) -> str:
     """Bound hook and verifier feedback text carried on events and observations."""
-    cap = _feedback_cap()
-    return text[:cap] if cap > 0 else text
+    return bounded(text, _feedback_cap())
 _RETRYABLE_SIDE_EFFECTS = frozenset({SideEffect.READ_ONLY, SideEffect.EXTERNAL_READ})
 _BARRIER_SIDE_EFFECTS = frozenset({SideEffect.MUTATING, SideEffect.EXTERNAL})
 
@@ -124,7 +116,8 @@ def _clamp_tool_retry_after(retry_after: Optional[float]) -> Optional[float]:
         return None
     if not math.isfinite(retry_after) or retry_after <= 0:
         return None
-    return min(retry_after, _MAX_TOOL_RETRY_AFTER_SECONDS)
+    cap = limit_float("limits", "agent", "max_tool_retry_after_seconds")
+    return min(retry_after, cap) if cap > 0 else retry_after
 
 
 def _warn_if_hooks_register_no_points(
@@ -749,8 +742,12 @@ class SimpleAgent(BaseAgent):
                 )
                 will_retry = retry_budget_remaining and step < self.max_steps - 1
                 raw_output = getattr(exc, "raw_output", None)
-                if raw_output is not None and len(raw_output) > _RAW_OUTPUT_EVENT_MAX:
-                    raw_output = raw_output[:_RAW_OUTPUT_EVENT_MAX]
+                if raw_output is not None:
+                    # Bounded before fan-out so a huge completion does not
+                    # ride the event to every subscriber.
+                    raw_output = bounded(
+                        raw_output, limit("limits", "agent", "max_event_raw_output_chars")
+                    )
                 self.events.emit(
                     PlannerParseErrorEvent(
                         attempt=_consecutive_parse_failures,

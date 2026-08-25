@@ -12,7 +12,7 @@ override keep using resolve_setting instead.
 
 from typing import Optional
 
-__all__ = ["limit", "switch", "unlimited"]
+__all__ = ["bounded", "limit", "limit_float", "switch", "unlimited"]
 
 
 def _read(path: tuple[str, ...]) -> object:
@@ -41,6 +41,12 @@ def limit(*path: str) -> int:
     return int(value) if value else 0
 
 
+def limit_float(*path: str) -> float:
+    """Return the float cap at path under settings; 0 means unlimited."""
+    value = _read(path)
+    return float(value) if value else 0.0
+
+
 def switch(*path: str) -> bool:
     """Return the boolean switch at path under settings; missing means off."""
     return bool(_read(path))
@@ -49,3 +55,8 @@ def switch(*path: str) -> bool:
 def unlimited(cap: Optional[int]) -> bool:
     """Whether a cap value means no bound (None or non-positive)."""
     return cap is None or cap <= 0
+
+
+def bounded(text: str, cap: Optional[int]) -> str:
+    """Return text cut to cap characters, or unchanged when cap is unlimited."""
+    return text if unlimited(cap) else text[:cap]

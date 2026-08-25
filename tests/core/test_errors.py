@@ -515,3 +515,18 @@ class TestRenderObservation:
             "bad", tool_name="t", schema_hint="    q (str, required): the query"
         )
         assert "q (str, required): the query" in ok.render_observation()
+
+
+
+class TestPlannerRawOutputCap:
+    def test_raw_output_is_kept_whole_by_default(self):
+        from fairlib.core.errors import PlannerParseError
+
+        assert PlannerParseError("x", raw_output="y" * 10_000).raw_output == "y" * 10_000
+
+    def test_raw_output_is_bounded_by_setting(self, restore_settings_singleton):
+        import fairlib.core.config as config_mod
+        from fairlib.core.errors import PlannerParseError
+
+        config_mod.settings.limits.planner.max_raw_output_chars = 2000
+        assert len(PlannerParseError("x", raw_output="y" * 10_000).raw_output) == 2000

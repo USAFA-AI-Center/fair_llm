@@ -112,8 +112,12 @@ def test_should_repair_requires_two_required_fields():
     assert should_repair_kv_tool_input("search", registry) is False
 
 
-def test_match_simple_react_kv_rejects_oversized_input():
+def test_match_simple_react_kv_rejects_oversized_input(restore_settings_singleton):
+    import fairlib.core.config as config_mod
+
     huge = ("Thought: x\n" * 20000) + "Action:\ntool_name: t\ntool_input: y"
+    assert match_simple_react_kv(huge) is not None
+    config_mod.settings.limits.planner.max_kv_response_chars = 65536
     assert match_simple_react_kv(huge) is None
 
 

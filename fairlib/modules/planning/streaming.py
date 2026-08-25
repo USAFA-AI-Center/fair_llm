@@ -48,6 +48,7 @@ import re
 from enum import Enum, auto
 
 from fairlib.core.interfaces.streaming import AbstractStreamFilter
+from fairlib.core.limits import limit
 from fairlib.core.message import FINAL_ANSWER_TOOL
 from fairlib.modules.planning.simple_react_kv import strip_chat_role_prefix
 
@@ -60,13 +61,17 @@ _TOOL_NAME_START_RE = re.compile(r"\s*tool_name:", re.IGNORECASE)
 _TOOL_INPUT_START_RE = re.compile(r"\s*tool_input:", re.IGNORECASE)
 _TOOL_INPUT_ANY_RE = re.compile(r"tool_input:", re.IGNORECASE)
 
-# Upper bound on a single partial line held while scanning for markers,
-# and on a withheld trailing-whitespace run inside the answer. Marker
-# lines are tens of characters and no real answer carries tens of
-# kilobytes of contiguous whitespace; past the cap the stream is treated
-# as malformed, because holding more would let untrusted model output
-# grow memory without limit.
-_MAX_HELD = 65536
+
+
+def _over_hold(text: str) -> bool:
+    """Whether held text exceeds limits.planner.max_stream_hold_chars.
+
+    Applies to a partial line held while scanning for markers and to a
+    withheld trailing-whitespace run; past the cap the stream is treated
+    as malformed. 0 holds without limit.
+    """
+    cap = limit("limits", "planner", "max_stream_hold_chars")
+    return cap > 0 and len(text) > cap
 
 
 def _is_leading_role_line(line: str) -> bool:
@@ -143,7 +148,7 @@ class KVFinalAnswerStreamFilter(AbstractStreamFilter):
                         self._buffer = self._buffer[match.end() :]
                         self._state = _FilterState.STREAMING
                         continue
-                if len(self._buffer) > _MAX_HELD:
+                if _over_hold(self._buffer):
                     # Untrusted output with no newline is not a marker
                     # line; stop holding it (and any later text).
                     self._buffer = ""
@@ -220,7 +225,7 @@ class KVFinalAnswerStreamFilter(AbstractStreamFilter):
             self._buffer = ""
             kept = combined.rstrip("\n")
             self._held_whitespace = combined[len(kept) :]
-            if len(self._held_whitespace) > _MAX_HELD:
+            if _over_hold(self._held_whitespace):
                 self._held_whitespace = ""
                 self._state = _FilterState.DONE
             if kept:
@@ -232,7 +237,7 @@ class KVFinalAnswerStreamFilter(AbstractStreamFilter):
             kept = combined.rstrip()
             self._held_whitespace = combined[len(kept) :]
             self._buffer = ""
-            if len(self._held_whitespace) > _MAX_HELD:
+            if _over_hold(self._held_whitespace):
                 # A whitespace flood is not answer text; drop it and end
                 # the stream rather than holding it unbounded.
                 self._held_whitespace = ""
