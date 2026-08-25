@@ -390,16 +390,3 @@ def test_format_results_success_and_docs_only():
     assert j2["status"] in ("partial",) and j2["data_found"] is False
     assert "suggestions" in j2
 
-
-def test_result_is_length_capped(monkeypatch):
-    # The returned observation carries scraped third-party content; an
-    # unbounded payload is a context-exhaustion vector, so acall caps it with
-    # a truncation marker.
-    import asyncio
-    from fairlib.core.interfaces.tools import StringInput
-
-    wd = de_mod.WebDataExtractor(FakeLLM(), max_result_chars=500)
-    monkeypatch.setattr(wd, "_extract", lambda _input: "x" * 100_000)
-    out = asyncio.run(wd.acall(StringInput(input="http://example.com")))
-    assert len(out.result) <= 500
-    assert out.result.endswith("[result truncated]")

@@ -40,6 +40,9 @@ from fairlib.core.log import get_logger
 
 logger = get_logger(__name__)
 
+# Appended to an observation cut at max_observation_chars; the cap counts it.
+OBSERVATION_TRUNCATION_MARKER = "\n... [observation truncated]"
+
 
 class ToolExecutor(AbstractToolExecutor):
     """
@@ -74,6 +77,7 @@ class ToolExecutor(AbstractToolExecutor):
         events: Optional[AbstractEventBus] = None,
         parallel_read_only: Optional[bool] = None,
         max_parallel_tools: Optional[int] = None,
+        max_observation_chars: Optional[int] = None,
     ):
         """
         Initializes the ToolExecutor.
@@ -94,6 +98,10 @@ class ToolExecutor(AbstractToolExecutor):
                     config when not given.
             max_parallel_tools: The concurrency ceiling for a parallel group.
                     Defaults to the centralized tool_dispatch config when not given.
+            max_observation_chars: Cap on the characters of any observation
+                    (a tool result or a rendered failure) handed back to the
+                    agent. Defaults to limits.observation.max_result_chars;
+                    0 means unlimited.
         """
         self.tool_registry = tool_registry
         self.security_manager = security_manager
@@ -118,6 +126,24 @@ class ToolExecutor(AbstractToolExecutor):
         )
         self._parallel_read_only = bool(parallel_read_only)
         self._max_parallel_tools = max(1, int(max_parallel_tools))
+        self._max_observation_chars = int(
+            resolve_setting(
+                max_observation_chars, "limits", "observation", "max_result_chars"
+            )
+            or 0
+        )
+
+    def _cap_observation(self, text: str) -> str:
+        """Bound an observation to max_observation_chars, marking the cut.
+
+        This is the one place observation length is bounded: every tool
+        result and every rendered failure passes through it, so no tool has
+        to cap its own output. A cap of 0 leaves the text untouched.
+        """
+        cap = self._max_observation_chars
+        if cap <= 0 or len(text) <= cap:
+            return text
+        return text[: max(0, cap - len(OBSERVATION_TRUNCATION_MARKER))] + OBSERVATION_TRUNCATION_MARKER
 
     @property
     def event_bus(self) -> Optional[AbstractEventBus]:
@@ -167,7 +193,7 @@ class ToolExecutor(AbstractToolExecutor):
                 0,
                 ToolCallResult(
                     tool_name=tool_name,
-                    observation=exc.render_observation(),
+                    observation=self._cap_observation(exc.render_observation()),
                     succeeded=False,
                     side_effect=side_effect,
                     error=exc,
@@ -251,7 +277,7 @@ class ToolExecutor(AbstractToolExecutor):
                 tool_name=tool_name,
                 raw_output=type(result).__name__,
             )
-        return rendered
+        return self._cap_observation(rendered)
 
     async def aexecute_batch(
         self,
@@ -377,7 +403,7 @@ class ToolExecutor(AbstractToolExecutor):
         except ToolInvocationError as exc:
             return ToolCallResult(
                 tool_name=action.tool_name,
-                observation=exc.render_observation(),
+                observation=self._cap_observation(exc.render_observation()),
                 succeeded=False,
                 side_effect=side_effect,
                 error=exc,
@@ -387,7 +413,7 @@ class ToolExecutor(AbstractToolExecutor):
             wrapped = ToolInvocationError.wrap(action.tool_name, exc)
             return ToolCallResult(
                 tool_name=action.tool_name,
-                observation=wrapped.render_observation(),
+                observation=self._cap_observation(wrapped.render_observation()),
                 succeeded=False,
                 side_effect=side_effect,
                 error=wrapped,

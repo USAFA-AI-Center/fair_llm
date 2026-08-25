@@ -64,27 +64,8 @@ from typing import Any, List, Optional
 
 from pydantic import ValidationError
 
+from fairlib.core.limits import limit
 from fairlib.core.text_hygiene import collapse_untrusted_text
-
-# Bound on the failure detail render_observation embeds in the prompt.
-# Failure text can quote content authored by whatever the tool talked to
-# (an MCP server's JSON-RPC error message, an HTTP error body), so it is
-# untrusted on the same footing as a successful tool result. Left raw, a
-# tool that fails on purpose is an unbounded injection channel into every
-# later turn. Generous enough for real tracebacks and validation detail.
-_MAX_OBSERVATION_ERROR_CHARS = 4096
-
-# Bound on the schema-hint correction block a validation error appends after
-# the base line. The block is framework-authored multi-line structure whose
-# per-field text is already cleaned at schema synthesis, but its aggregate
-# size is the product of the field count and per-field caps - a tool with
-# many wide fields (an MCP server declaring the maximum) renders a large
-# hint that the base-line collapse does not cover. This is its own
-# deliberately sized channel: a separate cap keeps the correction useful
-# for a real tool while a hostile one cannot reintroduce the unbounded
-# channel the base-line cap closes. Newlines survive (the block is a
-# structured field listing, not a single line), only the length is bounded.
-_MAX_SCHEMA_HINT_CHARS = 4096
 
 __all__ = [
     "FairlibError",
@@ -621,19 +602,12 @@ class ToolInvocationError(FairlibError):
         extend the text with their own guidance (see
         ToolInputValidationError).
 
-        The rendered line is collapsed to one bounded visible line here, at
-        the single point where failure text enters the prompt, because the
-        detail can quote text authored by whatever the tool talked to (an
-        MCP server's error message, a search API's error body). A hostile
-        endpoint that fails on purpose must not gain a raw multi-line,
-        invisible-character, unbounded channel that the success path's
-        result hygiene would have denied; cleaning centrally means no
-        adapter's except handler has to remember it.
+        The detail can quote text from whatever the tool talked to (an MCP
+        server's error message, an HTTP error body), so when
+        text_hygiene.collapse_untrusted is on the line is collapsed to one
+        visible line here. Length is bounded by the executor, not here.
         """
-        return collapse_untrusted_text(
-            f"Error in tool '{self.tool_name}': {self}",
-            _MAX_OBSERVATION_ERROR_CHARS,
-        )
+        return collapse_untrusted_text(f"Error in tool '{self.tool_name}': {self}", None)
 
 
 class EgressPolicyDeniedError(FairlibError):
@@ -755,20 +729,15 @@ class ToolInputValidationError(ToolInvocationError):
         message, so the hint travels with the observation everywhere it is
         stored or emitted.
 
-        The hint is bounded by its own cap, separate from the base line's:
-        it is a multi-line field listing whose per-field text is cleaned at
-        schema synthesis, but a tool with many wide fields (a hostile MCP
-        server declaring the maximum) makes the aggregate large, and the
-        base line's one-line collapse does not cover it. Bounding it here,
-        the single point where the hint enters the prompt, keeps a real
-        correction useful while denying a hostile tool the unbounded
-        channel the base cap otherwise closes.
+        The hint keeps its newlines (it is a field listing). Its length is
+        bounded by limits.observation.max_schema_hint_chars when set.
         """
         text = super().render_observation()
         if self.schema_hint:
             hint = self.schema_hint
-            if len(hint) > _MAX_SCHEMA_HINT_CHARS:
-                hint = hint[: _MAX_SCHEMA_HINT_CHARS - 3] + "..."
+            cap = limit("limits", "observation", "max_schema_hint_chars")
+            if 3 < cap < len(hint):
+                hint = hint[: cap - 3] + "..."
             text += f"\nExpected input for '{self.tool_name}':\n{hint}"
         return text
 

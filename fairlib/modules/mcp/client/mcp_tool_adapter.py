@@ -68,7 +68,6 @@ _MAX_TOOL_NAME_CHARS = 128
 # Defaults for the per-server caps live in MCPServerConfig so the schema
 # is the single source of truth; these constants are the fallback for a
 # config object (or test double) that does not carry the field.
-_MAX_TOOL_RESULT_CHARS = MCPServerConfig.model_fields["max_tool_result_chars"].default
 _MAX_TOOL_DESCRIPTION_CHARS = MCPServerConfig.model_fields[
     "max_tool_description_chars"
 ].default
@@ -260,9 +259,6 @@ class MCPToolAdapter(AbstractTool):
         # Caps come from the server's config entry so an operator can tune
         # them in settings.yml instead of editing fairlib source. Resolved
         # before _build_description, which reads the description cap.
-        self._max_result_chars = resolve_cap(
-            mcp_client.config, "max_tool_result_chars", _MAX_TOOL_RESULT_CHARS
-        )
         self._max_description_chars = resolve_cap(
             mcp_client.config, "max_tool_description_chars", _MAX_TOOL_DESCRIPTION_CHARS
         )
@@ -377,13 +373,6 @@ class MCPToolAdapter(AbstractTool):
                 raw_output=str(e),
             ) from e
         text = result if isinstance(result, str) else str(result)
-        if len(text) > self._max_result_chars:
-            # Reserve room for the marker so the emitted text stays within
-            # the configured cap. The config schema floors the cap above the
-            # marker length, so body_room is always positive.
-            marker = f"\n[mcp result truncated at {self._max_result_chars} characters]"
-            body_room = self._max_result_chars - len(marker)
-            text = text[:body_room] + marker
         return TextResult(result=strip_invisible_text(text))
 
     @property

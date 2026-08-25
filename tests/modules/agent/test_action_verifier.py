@@ -479,8 +479,14 @@ async def test_no_verifier_observation_path_matches_baseline(agent_components):
 
 
 @pytest.mark.asyncio
-async def test_verification_feedback_truncated_in_observation(agent_components):
-    """Observation feedback is capped at 500 chars, same as the event."""
+async def test_verification_feedback_truncated_in_observation(
+    agent_components, restore_settings_singleton
+):
+    """With limits.agent.max_verification_feedback_chars set, observation
+    feedback and the event carry the same bounded text."""
+    import fairlib.core.config as config_mod
+
+    config_mod.settings.limits.agent.max_verification_feedback_chars = 500
     long_feedback = "x" * 600
     truncated = long_feedback[:500]
 

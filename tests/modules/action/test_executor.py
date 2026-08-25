@@ -251,3 +251,69 @@ def test_abstract_executor_requires_both_dispatch_methods():
         _BatchOnly()
     with pytest.raises(TypeError):
         _SingleOnly()
+
+
+
+# --- observation cap -------------------------------------------------------
+
+
+class _BigTool(AbstractTool):
+    name = "big"
+    description = "Returns a very large result."
+    input_schema = StringInput
+    output_schema = TextResult
+    side_effect = SideEffect.READ_ONLY
+
+    async def acall(self, tool_input: StringInput) -> ToolOutput:
+        return TextResult(result="x" * 1_000_000)
+
+
+class _LoudFailTool(AbstractTool):
+    name = "loudfail"
+    description = "Fails with a very long message."
+    input_schema = StringInput
+    output_schema = TextResult
+    side_effect = SideEffect.READ_ONLY
+
+    async def acall(self, tool_input: StringInput) -> ToolOutput:
+        raise ToolInvocationError("boom " + "y" * 1_000_000, tool_name=self.name)
+
+
+def _cap_registry() -> ToolRegistry:
+    registry = ToolRegistry()
+    registry.register_tool(_BigTool())
+    registry.register_tool(_LoudFailTool())
+    return registry
+
+
+def test_observation_is_unbounded_by_default() -> None:
+    executor = ToolExecutor(_cap_registry())
+    assert len(asyncio.run(executor.aexecute("big", "go"))) == 1_000_000
+
+
+def test_observation_cap_bounds_success_and_failure_with_one_marker() -> None:
+    from fairlib.modules.action.executor import OBSERVATION_TRUNCATION_MARKER
+
+    executor = ToolExecutor(_cap_registry(), max_observation_chars=100)
+    out = asyncio.run(executor.aexecute("big", "go"))
+    assert len(out) == 100
+    assert out.endswith(OBSERVATION_TRUNCATION_MARKER)
+
+    from fairlib.core.message import Action
+
+    results = asyncio.run(
+        executor.aexecute_batch([Action("loudfail", "go"), Action("big", "go")])
+    )
+    assert [r.succeeded for r in results] == [False, True]
+    for r in results:
+        assert len(r.observation) <= 100
+        assert r.observation.endswith(OBSERVATION_TRUNCATION_MARKER)
+    assert results[0].observation.startswith("Error in tool 'loudfail': boom")
+
+
+def test_observation_cap_reads_settings(restore_settings_singleton) -> None:
+    import fairlib.core.config as config_mod
+
+    config_mod.settings.limits.observation.max_result_chars = 64
+    executor = ToolExecutor(_cap_registry())
+    assert len(asyncio.run(executor.aexecute("big", "go"))) == 64

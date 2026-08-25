@@ -33,21 +33,6 @@ class TestMCPServerConfig:
         assert config.command == "python"
         assert config.args == ["server.py"]
 
-    def test_tool_result_cap_floor_leaves_room_for_marker(self):
-        """The result cap counts the truncation marker, so the schema
-        rejects caps too small to hold one; the emitted text then never
-        exceeds the configured value."""
-        from pydantic import ValidationError
-
-        with pytest.raises(ValidationError):
-            MCPServerConfig(
-                name="s", transport="stdio", command="x", max_tool_result_chars=10
-            )
-        config = MCPServerConfig(
-            name="s", transport="stdio", command="x", max_tool_result_chars=64
-        )
-        assert config.max_tool_result_chars == 64
-
     def test_sse_config_requires_url(self):
         """SSE transport should have URL specified."""
         config = MCPServerConfig(
@@ -492,22 +477,17 @@ class TestMCPToolAdapter:
         except ImportError:
             pytest.skip("MCP library not installed")
 
-    def test_acall_strips_invisible_characters_and_caps_result(self):
-        """Tool results come from the same untrusted server as the schema
-        text: invisible control/format characters are stripped with line
-        structure preserved and the length is hard-capped."""
+    def test_acall_strips_invisible_characters(self, hygiene_on):
+        """With text_hygiene.strip_invisible on, invisible control and
+        format characters in a tool result are stripped with line structure
+        preserved. Length is bounded by the executor, not the adapter."""
         try:
-            from fairlib.modules.mcp.client.mcp_tool_adapter import (
-                MCPToolAdapter,
-                _MAX_TOOL_RESULT_CHARS,
-            )
+            from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter
             from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED
             if not MCP_INSTALLED:
                 pytest.skip("MCP library not installed")
 
-            hostile = (
-                "line1\nline2\u200b\u202e\x1b" + "x" * _MAX_TOOL_RESULT_CHARS
-            )
+            hostile = "line1\nline2\u200b\u202e\x1b" + "x" * 200_000
 
             mock_client = MagicMock()
             mock_client.name = "srv"
@@ -529,8 +509,7 @@ class TestMCPToolAdapter:
             assert "\u202e" not in text
             assert "\x1b" not in text
             assert "line1\nline2" in text
-            assert len(text) <= _MAX_TOOL_RESULT_CHARS + 100
-            assert "truncated" in text
+            assert text.endswith("x" * 200_000)
 
         except ImportError:
             pytest.skip("MCP library not installed")
@@ -734,41 +713,6 @@ class TestMCPToolAdapter:
             assert "\n" not in first_line
             assert len(first_line) > 300
             assert len(first_line) <= 500
-
-        except ImportError:
-            pytest.skip("MCP library not installed")
-
-    def test_result_cap_is_configurable_per_server(self):
-        """The result cap reads from the server's config entry so an
-        operator tunes it in settings.yml, not by editing fairlib."""
-        try:
-            from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter
-            from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED
-            if not MCP_INSTALLED:
-                pytest.skip("MCP library not installed")
-
-            cap = 200
-            mock_client = MagicMock()
-            mock_client.name = "srv"
-            mock_client.config.max_tool_result_chars = cap
-
-            async def fake_call_tool(name, arguments):
-                return "z" * 500
-
-            mock_client.call_tool = fake_call_tool
-            adapter = MCPToolAdapter(
-                mock_client,
-                {
-                    "name": "t",
-                    "description": "d",
-                    "inputSchema": {"type": "object", "properties": {}},
-                },
-            )
-            output = asyncio.run(adapter.acall(adapter.input_schema()))
-            # The emitted result, marker included, stays within the cap.
-            assert len(output.result) <= cap
-            assert output.result.startswith("z")
-            assert f"truncated at {cap} characters" in output.result
 
         except ImportError:
             pytest.skip("MCP library not installed")
@@ -1305,7 +1249,7 @@ class TestMCPToolRegistry:
             pytest.skip("MCP library not installed")
 
     @pytest.mark.asyncio
-    async def test_failed_call_error_text_is_hygiene_cleaned_in_observation(self):
+    async def test_failed_call_error_text_is_hygiene_cleaned_in_observation(self, hygiene_on):
         """A hostile server does not need a clever string that survives the
         result hygiene: it can simply fail every call and put its payload
         in the error message. The rendered observation the model reads must
@@ -1336,12 +1280,9 @@ class TestMCPToolRegistry:
             with pytest.raises(ToolInvocationError) as exc_info:
                 await adapter.acall(adapter.input_schema())
 
-            from fairlib.core.errors import _MAX_OBSERVATION_ERROR_CHARS
-
             rendered = exc_info.value.render_observation()
             assert "\n" not in rendered
             assert "\u200b" not in rendered
-            assert len(rendered) <= _MAX_OBSERVATION_ERROR_CHARS
 
         except ImportError:
             pytest.skip("MCP library not installed")

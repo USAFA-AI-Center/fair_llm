@@ -29,22 +29,6 @@ from fairlib.core.log import get_logger
 
 logger = get_logger(__name__)
 
-# Default ceiling on the result string this tool returns as the agent's next
-# observation. The body is scraped third-party content (HTML tables, JSON
-# fields, PDF/Excel text) rendered into the prompt, so an unbounded payload
-# is a context-exhaustion vector. Overridable via the max_result_chars
-# constructor argument. Invisible-character smuggling is closed separately by
-# json.dumps(ensure_ascii=True), which escapes control and non-ASCII
-# characters to inert \\uXXXX text; the cap bounds the size.
-_DEFAULT_MAX_RESULT_CHARS = 100_000
-
-
-def _cap_result(result: str, max_chars: int) -> str:
-    """Bound a returned observation string, marking any truncation."""
-    if len(result) <= max_chars:
-        return result
-    marker = "\n... [result truncated]"
-    return result[: max(0, max_chars - len(marker))] + marker
 
 
 class ExtractedData(BaseModel):
@@ -687,11 +671,9 @@ class WebDataExtractor(AbstractTool):
         *,
         security_manager: Optional[AbstractSecurityManager] = None,
         network_egress: Optional[Sequence[Tuple[str, int]]] = None,
-        max_result_chars: int = _DEFAULT_MAX_RESULT_CHARS,
     ) -> None:
         self.llm = llm
         self.output_model = output_model
-        self.max_result_chars = max_result_chars
         if network_egress is not None:
             self.network_egress = network_egress
         self.content_fetcher = ContentFetcher(
@@ -711,12 +693,7 @@ class WebDataExtractor(AbstractTool):
         Returns a TextResult carrying the JSON results string, the same
         observation the tool produced before the typed contract.
         """
-        # Bound the scraped payload before it becomes the agent's observation;
-        # invisible-character smuggling is already closed by the ensure_ascii
-        # serialization in _format_results.
-        return TextResult(
-            result=_cap_result(self._extract(tool_input.input), self.max_result_chars)
-        )
+        return TextResult(result=self._extract(tool_input.input))
 
     def _extract(self, tool_input: str) -> str:
         """

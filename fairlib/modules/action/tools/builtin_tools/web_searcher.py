@@ -24,22 +24,6 @@ class WebSearchInput(BaseModel):
 # Configure logging
 logger = get_logger(__name__)
 
-# Default ceiling on the result string this tool returns as the agent's next
-# observation. The body is third-party search content (titles, snippets,
-# URLs) rendered into the prompt every turn, so an unbounded payload is a
-# context-exhaustion vector. Overridable per tool via the "max_result_chars"
-# config key. The invisible-character smuggling channel is closed separately,
-# by json.dumps(ensure_ascii=True), which escapes control and non-ASCII
-# characters to inert \\uXXXX text; the cap bounds the size.
-_DEFAULT_MAX_RESULT_CHARS = 100_000
-
-
-def _cap_result(result: str, max_chars: int) -> str:
-    """Bound a returned observation string, marking any truncation."""
-    if len(result) <= max_chars:
-        return result
-    marker = "\n... [result truncated]"
-    return result[: max(0, max_chars - len(marker))] + marker
 
 
 class SearchProvider(ABC):
@@ -212,9 +196,6 @@ class WebSearcherTool(AbstractTool):
             max_size=config.get("cache_max_size", 1000)
         )
         self.max_results = config.get("max_results", 10)
-        self.max_result_chars = config.get(
-            "max_result_chars", _DEFAULT_MAX_RESULT_CHARS
-        )
         self.providers = self._initialize_providers()
         self.date_context_mix = DateContextMixin()
         
@@ -250,10 +231,7 @@ class WebSearcherTool(AbstractTool):
             search_type=tool_input.search_type,
             extract_content=tool_input.extract_content,
         )
-        # Bound the third-party search payload before it becomes the agent's
-        # observation; invisible-character smuggling is already closed by the
-        # ensure_ascii serialization in _search.
-        return TextResult(result=_cap_result(result, self.max_result_chars))
+        return TextResult(result=result)
 
     def _search(self, tool_input: str, search_type: str = "general", extract_content: bool = False) -> str:
         """

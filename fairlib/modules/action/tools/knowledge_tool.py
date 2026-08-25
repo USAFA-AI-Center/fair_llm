@@ -34,15 +34,6 @@ from fairlib.core.log import get_logger
 # Configure a logger for this specific module
 logger = get_logger(__name__)
 
-# Default ceiling on each retrieved passage body rendered into the
-# observation. A Document's page_content has no length ceiling anywhere in
-# fairlib (a whole-file ingest is stored verbatim), so without this a single
-# retrieved chunk could inject an unbounded string into the prompt, the same
-# context-exhaustion vector the MCP and web tools cap. Bounding per body keeps
-# the total bounded by top_k times this cap. Tunable via the constructor.
-_DEFAULT_MAX_RESULT_CHARS = 50_000
-
-
 class KnowledgeQueryInput(BaseModel):
     """The claim or topic to look up in the knowledge base."""
 
@@ -75,7 +66,6 @@ class KnowledgeBaseQueryTool(AbstractTool):
         self,
         retriever: AbstractRetriever,
         top_k: int = 2,
-        max_result_chars: int = _DEFAULT_MAX_RESULT_CHARS,
         *,
         grounder: AbstractGroundedContextBuilder | None = None,
         event_bus: AbstractEventBus | None = None,
@@ -87,16 +77,12 @@ class KnowledgeBaseQueryTool(AbstractTool):
         Args:
             retriever: Any object implementing the AbstractRetriever interface.
             top_k: The number of results from the vector store to return.
-            max_result_chars: Ceiling on each retrieved passage body rendered
-                into the observation, so one oversized chunk cannot flood the
-                prompt.
             grounder: Optional builder that numbers hits and adds a cite-only
                 instruction. Defaults to GroundedContextBuilder.
             event_bus: Optional bus forwarded to the default grounder.
         """
         self.retriever = retriever
         self.top_k = top_k
-        self.max_result_chars = max_result_chars
         self.grounder = grounder or GroundedContextBuilder(event_bus=event_bus)
         self._session_sources: list[GroundedSource] = []
         self._next_index = 1
@@ -132,23 +118,13 @@ class KnowledgeBaseQueryTool(AbstractTool):
         self._next_index = 1
 
     def _clean_body(self, text: str) -> str:
-        """Invisible-strip a retrieved passage body and bound its length.
+        """Strip invisible characters from a retrieved passage body.
 
-        Retrieved content is untrusted: a poisoned document can carry a
-        zero-width payload or an unbounded chunk. The input is sliced to the
-        cap before stripping so the scan cost is bounded by the cap, not by
-        the length of an unbounded (whole-file) Document; strip_invisible_text
-        carries no length bound of its own. A body over the cap is marked
-        truncated. Applied before the content is numbered and framed by the
-        grounder, so the grounded observation cannot carry a smuggled
-        invisible payload or flood the prompt.
+        Retrieved content is untrusted; a poisoned document can carry a
+        zero-width payload. Applied before the grounder numbers and frames
+        the passage. Length is bounded by the executor's observation cap.
         """
-        raw = text or ""
-        truncated = len(raw) > self.max_result_chars
-        body = strip_invisible_text(raw[: self.max_result_chars])
-        if truncated:
-            body += "\n... [passage truncated]"
-        return body
+        return strip_invisible_text(text or "")
 
     async def acall(self, tool_input: KnowledgeQueryInput) -> ToolOutput:
         """

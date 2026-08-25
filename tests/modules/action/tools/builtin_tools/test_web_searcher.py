@@ -307,20 +307,3 @@ def test_query_log_line_is_newline_safe(monkeypatch, caplog, safe_logs_on):
         assert "\n" not in r.getMessage()
         assert "\r" not in r.getMessage()
 
-
-def test_result_is_length_capped(monkeypatch):
-    # The returned observation carries third-party search content; an
-    # unbounded payload is a context-exhaustion vector, so it is capped with
-    # a truncation marker.
-    tool = ws.WebSearcherTool(
-        {"google_api_key": "K", "google_search_engine_id": "CX", "max_result_chars": 500}
-    )
-    monkeypatch.setattr(tool, "date_context_mix", _FakeDateContext(""))
-    huge = "x" * 100_000
-    provider = _FakeProvider(
-        name="p", results=[{"title": huge, "snippet": huge, "url": "https://x/a"}]
-    )
-    monkeypatch.setattr(tool, "providers", [provider])
-    out = asyncio.run(tool.acall(WebSearchInput(query="q", search_type="general")))
-    assert len(out.result) <= 500
-    assert out.result.endswith("[result truncated]")

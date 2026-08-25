@@ -91,6 +91,7 @@ from fairlib.core.interfaces.tools import SideEffect
 from fairlib.core.message import Action, FinalAnswer, Message, Thought, ToolCallBatch
 from fairlib.core.streaming import consume_model_stream
 from fairlib.core.capabilities import AgentCapability
+from fairlib.core.limits import limit
 from fairlib.core.log import get_logger
 
 logger = get_logger(__name__)
@@ -102,8 +103,18 @@ logger = get_logger(__name__)
 # fans out to subscribers bounds both payload size and exposure. The full
 # output remains on the raised PlannerParseError for in-process handling.
 _RAW_OUTPUT_EVENT_MAX = 500
-_VERIFICATION_FEEDBACK_EVENT_MAX = 500
 _MAX_TOOL_RETRY_AFTER_SECONDS = 60.0
+
+
+def _feedback_cap() -> int:
+    """limits.agent.max_verification_feedback_chars; 0 means unbounded."""
+    return limit("limits", "agent", "max_verification_feedback_chars")
+
+
+def _bound_feedback(text: str) -> str:
+    """Bound hook and verifier feedback text carried on events and observations."""
+    cap = _feedback_cap()
+    return text[:cap] if cap > 0 else text
 _RETRYABLE_SIDE_EFFECTS = frozenset({SideEffect.READ_ONLY, SideEffect.EXTERNAL_READ})
 _BARRIER_SIDE_EFFECTS = frozenset({SideEffect.MUTATING, SideEffect.EXTERNAL})
 
@@ -637,7 +648,7 @@ class SimpleAgent(BaseAgent):
         # entirely - no context, no invocation, no spurious PROCEED event.
         hook_runner = LifecycleHookRunner(
             emit=self.events.emit,
-            audit_max_len=_VERIFICATION_FEEDBACK_EVENT_MAX,
+            audit_max_len=_feedback_cap(),
         )
         active_points: "frozenset[LifecycleHookPoint]" = (
             lifecycle_hooks.registered_points()
@@ -1250,9 +1261,7 @@ class SimpleAgent(BaseAgent):
             original_source=current_request,
         )
         if not result.proceed:
-            blocked = (result.reason or "Blocked by lifecycle hook")[
-                :_VERIFICATION_FEEDBACK_EVENT_MAX
-            ]
+            blocked = _bound_feedback(result.reason or "Blocked by lifecycle hook")
             return current_request, FinalAnswer(text=blocked)
         # override_request is honored only on a step that carries a real
         # user request. current_request is None on continuation steps (the
@@ -1392,9 +1401,7 @@ class SimpleAgent(BaseAgent):
             batch_index=batch_index,
         )
         if not result.proceed:
-            reason = (result.reason or "blocked by lifecycle hook")[
-                :_VERIFICATION_FEEDBACK_EVENT_MAX
-            ]
+            reason = _bound_feedback(result.reason or "blocked by lifecycle hook")
             return action, synthetic_tool_observation(action.tool_name, reason)
         if result.override_tool_input is not None:
             return Action(
@@ -1436,9 +1443,7 @@ class SimpleAgent(BaseAgent):
             batch_index=batch_index,
         )
         if not result.proceed:
-            reason = (result.reason or "blocked by lifecycle hook")[
-                :_VERIFICATION_FEEDBACK_EVENT_MAX
-            ]
+            reason = _bound_feedback(result.reason or "blocked by lifecycle hook")
             observation = synthetic_tool_observation(outcome.tool_name, reason)
             return _ToolCallScreeningOutcome(
                 tool_name=outcome.tool_name,
@@ -1516,12 +1521,12 @@ class SimpleAgent(BaseAgent):
                     step=step,
                     tool_name=outcome.tool_name,
                     passed=False,
-                    feedback=str(exc)[:_VERIFICATION_FEEDBACK_EVENT_MAX],
+                    feedback=_bound_feedback(str(exc)),
                     call_id=outcome.call_id,
                 )
             )
             raise
-        feedback = result.feedback[:_VERIFICATION_FEEDBACK_EVENT_MAX]
+        feedback = _bound_feedback(result.feedback)
         self.events.emit(
             ActionVerificationEvent(
                 step=step,

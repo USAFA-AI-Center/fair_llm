@@ -245,12 +245,6 @@ class MCPServerConfig(BaseModel):
     enabled: bool = True
     """Whether this server is enabled."""
 
-    max_tool_result_chars: int = Field(default=100_000, ge=64)
-    """Cap on characters of one tool result forwarded into the observation,
-    counting the truncation marker. Longer results are truncated with a
-    visible marker. The floor of 64 leaves room for the marker itself, so
-    the emitted text never exceeds the cap."""
-
     max_tool_description_chars: int = Field(default=1024, ge=1)
     """Cap on characters of a server-declared tool description rendered into
     the tool catalog. The description is always collapsed to one visible line

@@ -206,15 +206,3 @@ class TestKnowledgeBaseQueryToolHardening:
         assert "\u200b" not in rendered
         assert "\u202e" not in rendered
         assert "[S1]" in rendered
-
-    def test_oversized_passage_body_is_capped(self):
-        # A Document's page_content has no length ceiling upstream, so one
-        # oversized chunk could flood the prompt. Each body is bounded before
-        # grounding, marked truncated, and the grounded structure stays intact.
-        huge = "x" * 500_000
-        retriever = _FakeRetriever(docs=[Document(page_content=huge)])
-        tool = KnowledgeBaseQueryTool(retriever, top_k=1, max_result_chars=1000)
-        rendered = _use(tool, "q")
-        assert "[passage truncated]" in rendered
-        assert len(rendered) < 5000
-        assert "[S1]" in rendered

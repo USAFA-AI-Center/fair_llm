@@ -29,13 +29,14 @@ from fairlib.core.events import (
 )
 from fairlib.core.message import Message
 
-_HOOK_AUDIT_VALUE_MAX = 500
+def _bounded(text: str, max_len: int) -> str:
+    return text[:max_len] if max_len > 0 else text
 
 
-def serialize_hook_audit_value(value: Any, *, max_len: int = _HOOK_AUDIT_VALUE_MAX) -> str:
-    """Serialize a hook before/after value for audit events, truncated."""
+def serialize_hook_audit_value(value: Any, *, max_len: int = 0) -> str:
+    """Serialize a hook before/after value for audit events; max_len 0 is unbounded."""
     if isinstance(value, str):
-        return value[:max_len]
+        return _bounded(value, max_len)
     try:
         serialized = json.dumps(value, default=str)
     except Exception:
@@ -43,7 +44,7 @@ def serialize_hook_audit_value(value: Any, *, max_len: int = _HOOK_AUDIT_VALUE_M
             serialized = repr(value)
         except Exception:
             serialized = f"<unserializable {type(value).__name__}>"
-    return serialized[:max_len]
+    return _bounded(serialized, max_len)
 
 
 def _validate_hook_result_fields(
@@ -270,7 +271,7 @@ class LifecycleHookRunner:
         self,
         *,
         emit: Callable[["LifecycleHookEvent"], None],
-        audit_max_len: int = _HOOK_AUDIT_VALUE_MAX,
+        audit_max_len: int = 0,
     ) -> None:
         self._emit = emit
         self._audit_max_len = audit_max_len
@@ -373,7 +374,7 @@ class LifecycleHookRunner:
                 step=step,
                 hook_point=spec.point,
                 action=spec.classify(result),
-                reason=result.reason[: self._audit_max_len],
+                reason=_bounded(result.reason, self._audit_max_len),
                 tool_name=tool_name,
                 call_id=call_id,
                 batch_index=batch_index,
