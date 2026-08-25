@@ -173,11 +173,6 @@ def test_concrete_platform_types_implement_abstract_interfaces():
     assert issubclass(AgentRunTrace, AbstractAgentRunTrace)
     assert issubclass(TraceRecorder, AbstractTraceRecorder)
 
-    from fairlib.core.interfaces.prompt_snapshot import AbstractPromptRunSnapshot
-    from fairlib.core.prompt_snapshot import PromptRunSnapshot
-
-    assert issubclass(PromptRunSnapshot, AbstractPromptRunSnapshot)
-
     checkpoint = AgentCheckpoint(history_length=1)
     assert isinstance(checkpoint, AbstractCheckpoint)
 

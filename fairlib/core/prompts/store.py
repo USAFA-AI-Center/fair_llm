@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any, Dict, List, Union
+from typing import Any, Dict, List, Mapping, Union
 
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.prompts.builders import PromptBuilder
@@ -46,6 +46,21 @@ TOOL_INSTRUCTIONS_KEY = "tool_instructions"
 WORKER_INSTRUCTIONS_KEY = "worker_instructions"
 FORMAT_INSTRUCTIONS_KEY = "format_instructions"
 EXAMPLES_KEY = "examples"
+
+# Rendered prompt surface fields (issue #81); ignored by apply_prompts on load.
+MANDATORY_INSTRUCTIONS_KEY = "mandatory_instructions"
+RENDERED_TOOL_CATALOG_KEY = "rendered_tool_catalog"
+RENDERED_SYSTEM_PROMPT_KEY = "rendered_system_prompt"
+
+DATE_CONTEXT_MARKER = "# --- Current Date Information ---"
+_NON_DETERMINISTIC_KEYS = frozenset({"exported_at", "snapshot_id"})
+
+
+def strip_date_context(text: str) -> str:
+    """Remove the run-scoped date-context section from a rendered system prompt."""
+    if DATE_CONTEXT_MARKER in text:
+        return text.split(DATE_CONTEXT_MARKER, 1)[0]
+    return text
 
 
 def extract_prompts(builder: PromptBuilder) -> Dict[str, Any]:
@@ -100,6 +115,65 @@ def extract_prompts(builder: PromptBuilder) -> Dict[str, Any]:
         FORMAT_INSTRUCTIONS_KEY: format_instructions,
         EXAMPLES_KEY: examples,
     }
+
+
+def extract_rendered_prompt_document(planner: Any) -> Dict[str, Any]:
+    """Extract application prompt content plus the rendered prompt surface.
+
+    Returns the five store keys plus mandatory_instructions, rendered_tool_catalog,
+    and rendered_system_prompt. apply_prompts ignores the rendered keys on load.
+    """
+    capture = getattr(planner, "capture_prompt_configuration", None)
+    if not callable(capture):
+        raise ConfigurationError(
+            "Planner does not support prompt configuration capture; "
+            "expected capture_prompt_configuration()."
+        )
+    captured = capture()
+    document = dict(captured["application_content"])
+    document[MANDATORY_INSTRUCTIONS_KEY] = list(captured["mandatory_instructions"])
+    document[RENDERED_TOOL_CATALOG_KEY] = str(captured["rendered_tool_catalog"])
+    document[RENDERED_SYSTEM_PROMPT_KEY] = str(captured["rendered_system_prompt"])
+    return document
+
+
+def deterministic_view(config: Mapping[str, Any]) -> Dict[str, Any]:
+    """Return an agent config with run-scoped noise removed for comparison.
+
+    Strips snapshot_id, exported_at, metadata, and the date-context section from
+    rendered_system_prompt at every nesting level in workers maps.
+    """
+    if not isinstance(config, Mapping):
+        raise ConfigurationError(
+            f"Config must be a JSON object; got {type(config).__name__}."
+        )
+    return _strip_non_deterministic_config(dict(config))
+
+
+def _strip_non_deterministic_config(payload: Dict[str, Any]) -> Dict[str, Any]:
+    data = dict(payload)
+    for key in _NON_DETERMINISTIC_KEYS:
+        data.pop(key, None)
+    data.pop("metadata", None)
+    prompts = data.get("prompts")
+    if isinstance(prompts, dict):
+        prompts_copy = dict(prompts)
+        rendered = prompts_copy.get(RENDERED_SYSTEM_PROMPT_KEY)
+        if isinstance(rendered, str):
+            prompts_copy[RENDERED_SYSTEM_PROMPT_KEY] = strip_date_context(rendered)
+        data["prompts"] = prompts_copy
+    workers = data.get("workers")
+    if isinstance(workers, dict):
+        data["workers"] = {
+            name: _strip_non_deterministic_config(worker)
+            if isinstance(worker, Mapping)
+            else worker
+            for name, worker in workers.items()
+        }
+    manager = data.get("manager")
+    if isinstance(manager, Mapping):
+        data["manager"] = _strip_non_deterministic_config(dict(manager))
+    return data
 
 
 def _section_list(prompts: Dict[str, Any], key: str) -> List[Any]:

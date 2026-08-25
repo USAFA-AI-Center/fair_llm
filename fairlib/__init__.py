@@ -162,7 +162,6 @@ _LAZY_LOAD_MAP = {
     "GradingCriterion": "fairlib.core.types",
     "AgentCheckpoint": "fairlib.core.checkpoint",
     "AgentRunTrace": "fairlib.core.trace",
-    "PromptRunSnapshot": "fairlib.core.prompt_snapshot",
     "JsonSessionStore": "fairlib.core.session",
     "ResponsePool": "fairlib.utils.response_pool",
     "ResponsePoolState": "fairlib.core.interfaces.response_pool",
@@ -203,7 +202,6 @@ _LAZY_LOAD_MAP = {
     "AbstractSessionRegistry": "fairlib.core.interfaces.session",
     "AbstractSessionStore": "fairlib.core.interfaces.session",
     "AbstractAgentRunTrace": "fairlib.core.interfaces.trace",
-    "AbstractPromptRunSnapshot": "fairlib.core.interfaces.prompt_snapshot",
     "AbstractTraceEventRecord": "fairlib.core.interfaces.trace",
     "AbstractTraceRecorder": "fairlib.core.interfaces.trace",
     "AbstractTraceStepRecord": "fairlib.core.interfaces.trace",
@@ -214,9 +212,6 @@ _LAZY_LOAD_MAP = {
     "WorkerAgentTool": "fairlib.modules.agent.worker_tool",
     "WorkerSubtaskInput": "fairlib.modules.agent.worker_tool",
     "build_worker_manager": "fairlib.modules.agent.worker_manager",
-    "export_prompt_snapshot": "fairlib.core.prompt_snapshot",
-    "save_prompt_snapshot": "fairlib.modules.agent.prompt_snapshot_export",
-    "apply_prompt_snapshot": "fairlib.modules.agent.prompt_snapshot_export",
     # Planners
     "ReActPlanner": "fairlib.modules.planning.react_planner",
     "SimpleReActPlanner": "fairlib.modules.planning.simple_react_planner",
@@ -393,7 +388,6 @@ __all__ = [
     "GradingCriterion",
     "AgentCheckpoint",
     "AgentRunTrace",
-    "PromptRunSnapshot",
     "JsonSessionStore",
     "ResponsePool",
     "ResponsePoolState",
@@ -431,7 +425,6 @@ __all__ = [
     "AbstractSessionRegistry",
     "AbstractSessionStore",
     "AbstractAgentRunTrace",
-    "AbstractPromptRunSnapshot",
     "AbstractTraceEventRecord",
     "AbstractTraceRecorder",
     "AbstractTraceStepRecord",
@@ -442,9 +435,6 @@ __all__ = [
     "WorkerAgentTool",
     "WorkerSubtaskInput",
     "build_worker_manager",
-    "export_prompt_snapshot",
-    "save_prompt_snapshot",
-    "apply_prompt_snapshot",
     # Planners
     "ReActPlanner",
     "SimpleReActPlanner",
@@ -538,7 +528,6 @@ if TYPE_CHECKING:
         TraceRecorder,
         TraceStepRecord,
     )
-    from fairlib.core.prompt_snapshot import PromptRunSnapshot
 
     # Prompt Engineering
     from fairlib.core.prompts import (
@@ -580,7 +569,6 @@ if TYPE_CHECKING:
         AbstractTraceRecorder,
         AbstractTraceStepRecord,
     )
-    from fairlib.core.interfaces.prompt_snapshot import AbstractPromptRunSnapshot
     from fairlib.core.interfaces.action_verifier import (
         AbstractActionVerifier,
         ActionVerifier,

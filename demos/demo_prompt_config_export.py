@@ -3,15 +3,14 @@
 """
 Prompt configuration export demonstration.
 
-A run's trace records what happened; the prompt snapshot records the
+A run's trace records what happened; the agent config export records the
 configuration that shaped the prompt surface - role and system content,
 mandatory planner rules, rendered tool catalog, model overlay, and the
 resolved settings slice that influenced assembly.
 
-You will see a minimal calculator agent, a call to
-BaseAgent.arun_with_prompt_snapshot (same arun behavior, plus a
-PromptRunSnapshot), JSON and YAML export, and a deterministic diff between
-two identical snapshots.
+You will see a minimal calculator agent, a call to arun, JSON and YAML
+export via save_agent_config, and a deterministic diff between two identical
+captures.
 
 Run: PYTHONPATH=. python demos/demo_prompt_config_export.py
 Requires a GPU and local HuggingFace weights. Set FAIR_LLM_DEMO_MODEL to
@@ -32,6 +31,8 @@ from fairlib import (
     ToolRegistry,
     WorkingMemory,
 )
+from fairlib.core.prompts.store import deterministic_view
+from fairlib.modules.agent.factory import extract_config, save_agent_config
 
 MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 OUTPUT_DIR = Path(
@@ -60,29 +61,27 @@ async def main() -> None:
 
     question = "What is 12 + 30?"
     print(f"\nUser: {question}")
-    snapshot = await agent.arun_with_prompt_snapshot(
-        question,
-        snapshot_metadata={"demo": "prompt-config-export"},
-    )
+    pre_run_config = extract_config(agent)
+    answer = await agent.arun(question)
+    print(f"Agent: {answer}")
 
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    json_path = OUTPUT_DIR / "prompt_snapshot.json"
-    yaml_path = OUTPUT_DIR / "prompt_snapshot.yaml"
-    # Persist the run-scoped snapshot returned above (includes snapshot_metadata),
-    # not a fresh live export which would mint new ids and drop run metadata.
-    snapshot.save(json_path)
-    snapshot.save(yaml_path, format="yaml")
+    json_path = OUTPUT_DIR / "agent_config.json"
+    yaml_path = OUTPUT_DIR / "agent_config.yaml"
+    save_agent_config(agent, str(json_path))
+    save_agent_config(agent, str(yaml_path), format="yaml")
 
-    print("\n--- Prompt snapshot summary ---")
-    print("Planner:", snapshot.planner)
-    print("Mandatory instruction count:", len(snapshot.mandatory_instructions))
-    print("Rendered catalog preview:", snapshot.rendered_tool_catalog[:120], "...")
-    print("Model overlay:", snapshot.model_overlay)
+    prompts = pre_run_config["prompts"]
+    print("\n--- Prompt export summary ---")
+    print("Mandatory instruction count:", len(prompts.get("mandatory_instructions", [])))
+    catalog = prompts.get("rendered_tool_catalog", "")
+    print("Rendered catalog preview:", catalog[:120], "...")
+    print("Model section:", pre_run_config.get("model"))
     print("Saved JSON:", json_path)
     print("Saved YAML:", yaml_path)
 
-    duplicate = await agent.arun_with_prompt_snapshot(question)
-    if snapshot.deterministic_dict() == duplicate.deterministic_dict():
+    duplicate = extract_config(agent)
+    if deterministic_view(pre_run_config) == deterministic_view(duplicate):
         print("\nDeterministic diff: identical prompt surfaces match.")
 
 

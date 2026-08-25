@@ -1,0 +1,342 @@
+"""Tests for agent config prompt export via factory (issue #81, B-3)."""
+
+import json
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+from pydantic import BaseModel
+
+from fairlib.core.errors import ConfigurationError
+from fairlib.core.interfaces.llm import AbstractChatModel
+from fairlib.core.interfaces.tools import (
+    AbstractTool,
+    SideEffect,
+    TextResult,
+    ToolOutput,
+)
+from fairlib.core.message import FinalAnswer, Message
+from fairlib.core.prompts import RoleDefinition
+from fairlib.core.prompts.store import (
+    DATE_CONTEXT_MARKER,
+    deterministic_view,
+    strip_date_context,
+)
+from fairlib.modules.action.executor import ToolExecutor
+from fairlib.modules.action.tools.registry import ToolRegistry
+from fairlib.modules.agent.factory import (
+    extract_config,
+    extract_prompt_relevant_settings,
+    load_agent_config,
+    load_prompts_into_agent,
+    save_agent_config,
+)
+from fairlib.modules.agent.simple_agent import SimpleAgent
+from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
+
+
+def _fixed_output_tool(tool_name, schema, output):
+    class _Tool(AbstractTool):
+        name = tool_name
+        description = "A read-only tool with a fixed output."
+        input_schema = schema
+        output_schema = TextResult
+        side_effect = SideEffect.READ_ONLY
+
+        async def acall(self, tool_input) -> ToolOutput:
+            return TextResult(result=output)
+
+    return _Tool()
+
+
+def _real_executor(*tools):
+    registry = ToolRegistry()
+    for tool in tools:
+        registry.register_tool(tool)
+    return ToolExecutor(registry)
+
+
+class _QueryInput(BaseModel):
+    q: str
+
+
+class _ListMemory:
+    def __init__(self):
+        self.history = []
+
+    def add_message(self, message):
+        self.history.append(message)
+
+    async def aget_history(self):
+        return list(self.history)
+
+    def get_history(self):
+        return list(self.history)
+
+    def clear(self):
+        self.history = []
+
+
+def _render_without_date(planner) -> str:
+    return strip_date_context(planner.render_system_prompt())
+
+
+def _build_agent() -> SimpleAgent:
+    llm = MagicMock(spec=AbstractChatModel)
+    tool = _fixed_output_tool("lookup", _QueryInput, "x")
+    registry = ToolRegistry()
+    registry.register_tool(tool)
+    planner = SimpleReActPlanner(llm, registry)
+    planner.prompt_builder.role_definition = RoleDefinition("You are a test agent.")
+    return SimpleAgent(llm, planner, _real_executor(tool), _ListMemory())
+
+
+def test_extract_config_includes_rendered_prompt_surface():
+    agent = _build_agent()
+    config = extract_config(agent)
+    prompts = config["prompts"]
+    assert prompts["role_definition"] == "You are a test agent."
+    assert prompts["mandatory_instructions"]
+    assert "lookup" in prompts["rendered_tool_catalog"]
+    assert prompts["rendered_system_prompt"]
+    assert config["snapshot_id"]
+    assert "resolved_settings" in config
+
+
+def test_extract_config_is_deterministic_for_identical_agents():
+    from fairlib.core.prompts import FormatInstruction
+
+    llm = MagicMock(spec=AbstractChatModel)
+    tool = _fixed_output_tool("lookup", _QueryInput, "x")
+
+    def _build() -> SimpleAgent:
+        registry = ToolRegistry()
+        registry.register_tool(tool)
+        planner = SimpleReActPlanner(llm, registry)
+        planner.prompt_builder.role_definition = RoleDefinition("Same role.")
+        planner.prompt_builder.format_instructions.append(FormatInstruction("Rule."))
+        return SimpleAgent(llm, planner, _real_executor(tool), _ListMemory())
+
+    left = deterministic_view(extract_config(_build()))
+    right = deterministic_view(extract_config(_build()))
+    assert left == right
+
+
+def test_save_and_load_agent_config_json_round_trip(tmp_path):
+    agent = _build_agent()
+    path = tmp_path / "agent.json"
+    original = extract_config(agent)
+    save_agent_config(agent, str(path))
+    loaded = load_agent_config(str(path))
+    assert deterministic_view(loaded) == deterministic_view(original)
+
+
+def test_save_and_load_agent_config_yaml_round_trip(tmp_path):
+    agent = _build_agent()
+    path = tmp_path / "agent.yaml"
+    save_agent_config(agent, str(path), format="yaml")
+    loaded = load_agent_config(str(path))
+    assert "prompts" in loaded
+    assert loaded["prompts"]["role_definition"] == "You are a test agent."
+
+
+def test_load_prompts_into_agent_restores_rendered_surface(tmp_path):
+    llm = MagicMock(spec=AbstractChatModel)
+    registry = ToolRegistry()
+    registry.register_tool(_fixed_output_tool("lookup", _QueryInput, "x"))
+    planner = SimpleReActPlanner(llm, registry)
+    planner.prompt_builder.role_definition = RoleDefinition("Original role.")
+    agent = SimpleAgent(
+        llm,
+        planner,
+        _real_executor(_fixed_output_tool("lookup", _QueryInput, "x")),
+        _ListMemory(),
+    )
+    before = _render_without_date(agent.planner)
+
+    path = tmp_path / "config.json"
+    save_agent_config(agent, str(path))
+
+    agent.planner.prompt_builder.role_definition = RoleDefinition("Changed role.")
+    agent.planner.invalidate_prompt_cache()
+    assert _render_without_date(agent.planner) != before
+
+    load_prompts_into_agent(str(path), agent)
+    assert _render_without_date(agent.planner) == before
+
+
+def test_load_prompts_into_agent_clears_stale_role_description(tmp_path):
+    llm = MagicMock(spec=AbstractChatModel)
+    planner = SimpleReActPlanner(llm, ToolRegistry())
+    planner.prompt_builder.role_definition = RoleDefinition("Original role.")
+    agent = SimpleAgent(
+        llm,
+        planner,
+        _real_executor(),
+        _ListMemory(),
+        role_description="Original role.",
+    )
+    path = tmp_path / "config.json"
+    save_agent_config(agent, str(path))
+
+    config = load_agent_config(str(path))
+    config["prompts"]["role_definition"] = ""
+    path.write_text(json.dumps(config), encoding="utf-8")
+    load_prompts_into_agent(str(path), agent)
+    assert agent.planner.prompt_builder.role_definition is None
+    assert agent.role_description == ""
+
+
+def test_extract_config_cycle_raises_configuration_error():
+    from fairlib.modules.agent.worker_manager import build_worker_manager
+    from fairlib.modules.agent.worker_tool import WorkerAgentTool
+
+    llm = MagicMock(spec=AbstractChatModel)
+    dummy_worker = SimpleAgent(
+        llm,
+        SimpleReActPlanner(llm, ToolRegistry()),
+        _real_executor(),
+        _ListMemory(),
+        stateless=True,
+    )
+    worker_tool = WorkerAgentTool(
+        dummy_worker, name="alpha", description="alpha worker"
+    )
+    manager = build_worker_manager(llm, [worker_tool])
+    manager.planner.tool_registry.register_tool(
+        WorkerAgentTool(manager, name="self", description="manager as worker")
+    )
+    with pytest.raises(ConfigurationError, match="[Cc]ycle"):
+        extract_config(manager)
+
+
+def test_extract_config_allows_shared_worker_aliases():
+    from fairlib.modules.agent.worker_manager import build_worker_manager
+    from fairlib.modules.agent.worker_tool import WorkerAgentTool
+
+    llm = MagicMock(spec=AbstractChatModel)
+    shared_worker = SimpleAgent(
+        llm,
+        SimpleReActPlanner(llm, ToolRegistry()),
+        _real_executor(),
+        _ListMemory(),
+        stateless=True,
+    )
+    manager = build_worker_manager(
+        llm,
+        [
+            WorkerAgentTool(shared_worker, name="alpha", description="alpha"),
+            WorkerAgentTool(shared_worker, name="beta", description="beta"),
+        ],
+    )
+    config = extract_config(manager)
+    workers = config["workers"]
+    assert set(workers) == {"alpha", "beta"}
+    assert workers["alpha"]["prompts"] == workers["beta"]["prompts"]
+
+
+def test_deterministic_view_strips_nested_worker_metadata():
+    config = {
+        "snapshot_id": "root-id",
+        "metadata": {"exported_at": "2026-01-01"},
+        "prompts": {
+            "role_definition": "Role",
+            "rendered_system_prompt": f"prompt{DATE_CONTEXT_MARKER}2026",
+        },
+        "workers": {
+            "alpha": {
+                "snapshot_id": "child-id",
+                "metadata": {"exported_at": "2026-01-02"},
+                "prompts": {"rendered_system_prompt": "worker"},
+            }
+        },
+    }
+    view = deterministic_view(config)
+    assert "snapshot_id" not in view
+    assert "metadata" not in view
+    assert DATE_CONTEXT_MARKER not in view["prompts"]["rendered_system_prompt"]
+    assert "snapshot_id" not in view["workers"]["alpha"]
+
+
+def test_load_deep_workers_chain_raises_configuration_error(tmp_path):
+    """Hostile nested workers file must raise ConfigurationError, not RecursionError."""
+
+    def _deep_node(depth: int) -> dict:
+        node: dict = {
+            "version": "1.0",
+            "type": "agent",
+            "prompts": {},
+            "agent": {"tools": []},
+        }
+        for _ in range(depth):
+            node = {
+                "version": "1.0",
+                "type": "agent",
+                "prompts": {},
+                "agent": {"tools": []},
+                "workers": {"w": node},
+            }
+        return node
+
+    path = tmp_path / "deep.json"
+    path.write_text(json.dumps(_deep_node(100)), encoding="utf-8")
+    with pytest.raises(ConfigurationError, match="nesting depth"):
+        load_agent_config(str(path))
+
+
+def test_load_non_object_root_raises_typed(tmp_path):
+    path = tmp_path / "list.json"
+    path.write_text("[1, 2]", encoding="utf-8")
+    with pytest.raises(ConfigurationError, match="object"):
+        load_agent_config(str(path))
+
+
+def test_extract_prompt_relevant_settings_attribute_error_propagates(monkeypatch):
+    class _Sanitizer:
+        enabled = False
+
+    class _BrokenSettings:
+        default_model = "demo"
+        models = {}
+        sanitizer = _Sanitizer()
+
+        @property
+        def streaming(self):
+            raise AttributeError("schema drift")
+
+    import fairlib.core.config as config_mod
+
+    monkeypatch.setattr(config_mod, "settings", _BrokenSettings())
+    with pytest.raises(AttributeError, match="schema drift"):
+        extract_prompt_relevant_settings()
+
+
+@pytest.mark.asyncio
+async def test_agent_run_with_saved_config_preserves_prompt_surface():
+    """save_agent_config before arun captures the pre-run prompt surface."""
+    llm = MagicMock(spec=AbstractChatModel)
+    registry = ToolRegistry()
+    registry.register_tool(_fixed_output_tool("lookup", _QueryInput, "observation"))
+    planner = SimpleReActPlanner(llm, registry)
+    planner.prompt_builder.role_definition = RoleDefinition("You are a test agent.")
+    planner.aplan = AsyncMock(return_value=FinalAnswer(text="done"))
+    planner.format_turn_for_memory = MagicMock(
+        side_effect=lambda item: Message(
+            role="assistant", content=getattr(item, "text", repr(item))
+        )
+    )
+    planner.format_observation_for_memory = MagicMock(
+        side_effect=lambda tool_name, observation, call_id=None: Message(
+            role="system", content=f"Observation: [{tool_name}] {observation}"
+        )
+    )
+    agent = SimpleAgent(
+        llm,
+        planner,
+        _real_executor(_fixed_output_tool("lookup", _QueryInput, "observation")),
+        _ListMemory(),
+        max_steps=1,
+    )
+    pre_run = extract_config(agent)
+    await agent.arun("hello")
+    post_run = extract_config(agent)
+    assert deterministic_view(pre_run) == deterministic_view(post_run)

@@ -81,9 +81,10 @@ def test_round_trip_renders_identical_prompt(tmp_path):
     save_builder(original, path)
     reloaded = load_builder(path)
 
-    marker = "# --- Current Date Information ---"
-    original_render = original.build_system_prompt_string().split(marker)[0]
-    reloaded_render = reloaded.build_system_prompt_string().split(marker)[0]
+    from fairlib.core.prompts.store import strip_date_context
+
+    original_render = strip_date_context(original.build_system_prompt_string())
+    reloaded_render = strip_date_context(reloaded.build_system_prompt_string())
     assert original_render == reloaded_render
 
 

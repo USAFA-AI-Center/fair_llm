@@ -56,16 +56,8 @@ def test_all_public_names_resolve_via_getattr() -> None:
         assert getattr(fairlib, name) is not None
 
 
-def test_prompt_snapshot_types_importable_from_fairlib() -> None:
-    from fairlib import (
-        AbstractPromptRunSnapshot,
-        PromptRunSnapshot,
-        apply_prompt_snapshot,
-        export_prompt_snapshot,
-        save_prompt_snapshot,
-    )
+def test_factory_prompt_export_importable_from_fairlib() -> None:
+    from fairlib.modules.agent.factory import extract_config, save_agent_config
 
-    assert issubclass(PromptRunSnapshot, AbstractPromptRunSnapshot)
-    assert callable(export_prompt_snapshot)
-    assert callable(save_prompt_snapshot)
-    assert callable(apply_prompt_snapshot)
+    assert callable(extract_config)
+    assert callable(save_agent_config)

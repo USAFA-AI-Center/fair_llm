@@ -11,7 +11,6 @@ from typing import Any, Mapping, Optional, Union
 from fairlib.core.checkpoint import AgentCheckpoint
 from fairlib.core.errors import ConfigurationError, InvalidAgentInputError
 from fairlib.core.interfaces.checkpoint import AbstractCheckpoint
-from fairlib.core.interfaces.prompt_snapshot import AbstractPromptRunSnapshot
 from fairlib.core.interfaces.trace import AbstractAgentRunTrace
 from fairlib.core.message import Message
 from fairlib.core.trace import TraceRecorder
@@ -36,29 +35,6 @@ class BaseAgent(ABC):
     # of its workers. It's good practice to set this on concrete agent instances.
     role_description: str = "An AI agent."
     last_trace: Optional[AbstractAgentRunTrace] = None
-    last_prompt_snapshot: Optional[AbstractPromptRunSnapshot] = None
-
-    async def arun_with_prompt_snapshot(
-        self,
-        user_input: Union[str, Message],
-        *,
-        snapshot_metadata: Optional[Mapping[str, Any]] = None,
-        **arun_kwargs: Any,
-    ) -> AbstractPromptRunSnapshot:
-        """Run the agent and return a prompt-configuration snapshot for the run.
-
-        Captures the prompt surface at run start (before arun) so the artifact
-        records the configuration that shaped the run. The snapshot reflects
-        pre-run planner state and is stored on last_prompt_snapshot whether
-        the run succeeds or fails.
-        """
-        from fairlib.core.prompt_snapshot import export_prompt_snapshot
-
-        self.last_prompt_snapshot = export_prompt_snapshot(
-            self, metadata=dict(snapshot_metadata or {})
-        )
-        await self.arun(user_input, **arun_kwargs)
-        return self.last_prompt_snapshot
 
     async def arun_with_trace(
         self,
