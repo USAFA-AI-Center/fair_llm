@@ -1,16 +1,7 @@
-"""
-Core prompt engineering infrastructure.
+"""Prompt construction: item value types, PromptBuilder, schema rendering, and the prompt store.
 
-The package is split by concern:
-- prompt item value types live in fairlib.core.prompts.items
-- prompt builders live in fairlib.core.prompts.builders
-- schema-to-text rendering lives in fairlib.core.prompts.schema_render
-- conversation history lives in fairlib.core.history
-- agent capabilities live in fairlib.core.capabilities
-
-For backwards compatibility, every historical fairlib.core.prompts public
-name is lazily re-exported here, so imports such as
-"from fairlib.core.prompts import PromptBuilder, History" continue to work.
+Every public name, including History and AgentCapability from their own
+modules, is lazily re-exported here so "from fairlib.core.prompts import X" works.
 """
 
 from __future__ import annotations
@@ -28,18 +19,18 @@ _LAZY_LOAD_MAP = {
     "FormatInstruction": "fairlib.core.prompts.items",
     "Example": "fairlib.core.prompts.items",
     "DateContextMixin": "fairlib.core.prompts.items",
-    # Schema-to-text rendering (shared by the catalog and the tool executor)
+    # Schema-to-text rendering
     "render_schema_fields": "fairlib.core.prompts.schema_render",
     "render_schema_example": "fairlib.core.prompts.schema_render",
     "render_schema_hint": "fairlib.core.prompts.schema_render",
     # Builders
     "PromptBuilder": "fairlib.core.prompts.builders",
-    # Prompt store (serialization round-trip + prompt-file load/save)
+    # Prompt store
     "extract_prompts": "fairlib.core.prompts.store",
     "apply_prompts": "fairlib.core.prompts.store",
     "load_builder": "fairlib.core.prompts.store",
     "save_builder": "fairlib.core.prompts.store",
-    # Compatibility re-exports for relocated concerns
+    # Re-exports from sibling modules
     "History": "fairlib.core.history",
     "AgentCapability": "fairlib.core.capabilities",
 }

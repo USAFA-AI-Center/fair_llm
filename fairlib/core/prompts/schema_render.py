@@ -1,17 +1,8 @@
-"""
-Render a Pydantic tool-input schema into model-readable text.
+"""Render a Pydantic tool-input schema into model-readable text.
 
-This is the one place that turns a tool's input_schema into prose the model
-can read, and it has two consumers that must agree: the prompt catalog
-(ToolCatalogEntry) shows the field grammar up front, and the tool executor
-echoes the same grammar - plus a concrete example - back into the observation
-when it rejects a malformed call. Keeping both on these functions means the
-prompt the model sees and the schema the executor enforces cannot drift apart.
-
-The functions are pure (schema in, string out) and hold no state, so they live
-at module scope rather than on a class. The render_* names are the public
-surface; the leading-underscore helpers are the type-to-text machinery they
-share.
+The prompt catalog and the executor's validation-error observation both use
+these functions, so the model is coached from the same field grammar the
+executor enforces.
 """
 
 from __future__ import annotations
@@ -43,24 +34,17 @@ _PRIMITIVE_TYPE_LABELS = {
     dict: "object",
 }
 
-# Container origins whose single element type is worth unwrapping into the label.
-# JSON has only arrays, so all of these read as "array of <element>".
+# Container origins that read as "array of <element>".
 _SEQUENCE_ORIGINS = (list, tuple, set, frozenset)
 
 
 def _type_label(annotation: object, _depth: int = 0) -> str:
     """A short, model-readable name for a field's type annotation.
 
-    Optional and Union annotations (both Optional[str] and the str or None form)
-    are unwrapped to their non-None members, so an optional field reads as its
-    underlying type. A Literal or an Enum enumerates its allowed values, so the
-    model sees the legal choices. A homogeneous sequence such as list[str] reads
-    as "array of string", so the element type - and any Literal or Enum choices
-    on it - reach the model instead of collapsing to a bare "array". A nested
-    model is expanded one level into "object {field (type), ...}" so the model
-    can see the shape it must build; deeper nesting and self-referential models
-    stop at the type name to keep the line bounded. Anything else falls back to
-    the type's own name.
+    Optional and Union unwrap to their non-None members, Literal and Enum
+    list their allowed values, list[str] reads as "array of string", and a
+    nested model expands one level into "object {field (type), ...}".
+    Anything else falls back to the type's own name.
     """
     origin = get_origin(annotation)
     if origin is Union or isinstance(annotation, types.UnionType):
@@ -92,8 +76,7 @@ def _type_label(annotation: object, _depth: int = 0) -> str:
 def _format_default(value: object) -> str:
     """Render a field default the way the model should read it."""
     if isinstance(value, enum.Enum):
-        # Show the value the model must emit ('normal'), not the member (Priority.NORMAL),
-        # so a default reads the same way the enum's choices do.
+        # Show the value the model must emit, not the member name.
         return _format_default(value.value)
     if value is True:
         return "true"
@@ -105,11 +88,7 @@ def _format_default(value: object) -> str:
 
 
 def _field_qualifier(field: FieldInfo) -> str:
-    """The type-and-requiredness clause for one schema field.
-
-    Required fields say so; optional fields show a concrete default when they
-    have one, or read as optional when the default is None or a factory.
-    """
+    """The type-and-requiredness clause for one field: required, a concrete default, or optional."""
     label = _type_label(field.annotation)
     if field.is_required():
         return f"{label}, required"
@@ -119,14 +98,9 @@ def _field_qualifier(field: FieldInfo) -> str:
 
 
 def render_schema_fields(schema: type[BaseModel]) -> str:
-    """Render one indented line per input field of a Pydantic schema.
+    """Render one indented "name (type, requiredness): description" line per schema field.
 
-    Each line is "name (type, requiredness): description" - the type and
-    requiredness from the field annotation, the description from the field. A
-    schema with no fields renders a single "(no input)" line. This is the one
-    description of a tool's input shape: the prompt catalog shows it up front,
-    and the executor echoes it back when it rejects a malformed call, so the
-    model is coached from the same source it was given.
+    A schema with no fields renders a single "(no input)" line.
     """
     fields = schema.model_fields
     if not fields:
@@ -139,14 +113,10 @@ def render_schema_fields(schema: type[BaseModel]) -> str:
 
 
 def _example_value(annotation: object, _depth: int = 0) -> object:
-    """A minimal placeholder value for a field annotation, for an example call.
+    """A structurally valid placeholder value for a field annotation.
 
-    Mirrors _type_label's structure: Optional/Union picks the first concrete
-    member, a Literal or Enum uses its first legal choice, a sequence becomes a
-    one-element array, and a nested model becomes an example object one level
-    deep. Deeper nesting collapses to a string placeholder so a self-referential
-    schema cannot recurse forever. The result is structurally valid, not
-    necessarily semantically meaningful.
+    Mirrors _type_label: first Union member, first Literal or Enum choice, a
+    one-element array, or a nested example object one level deep.
     """
     origin = get_origin(annotation)
     if origin is Union or isinstance(annotation, types.UnionType):
@@ -160,7 +130,7 @@ def _example_value(annotation: object, _depth: int = 0) -> object:
         elements = [arg for arg in get_args(annotation) if arg not in (Ellipsis, type(None))]
         return [_example_value(elements[0], _depth)] if len(elements) == 1 else []
     if origin is not None:
-        # dict and other generics: an empty object is the safe placeholder.
+        # dict and other generics
         return {}
     if isinstance(annotation, type) and issubclass(annotation, enum.Enum):
         members = list(annotation)
@@ -180,13 +150,7 @@ def _example_value(annotation: object, _depth: int = 0) -> object:
 
 
 def render_schema_example(schema: type[BaseModel]) -> str:
-    """Render a minimal example tool_input JSON object for a schema.
-
-    A weak model often does not infer from the field grammar alone that it must
-    emit a JSON object; a concrete example makes the shape unambiguous. Each
-    value is a placeholder - a Literal or Enum uses its first legal choice, a
-    nested model becomes a nested object - so the example is structurally valid.
-    """
+    """Render a minimal example tool_input JSON object so a weak model sees the exact shape to emit."""
     example = {
         field_name: _example_value(field.annotation)
         for field_name, field in schema.model_fields.items()
@@ -195,13 +159,7 @@ def render_schema_example(schema: type[BaseModel]) -> str:
 
 
 def render_schema_hint(schema: type[BaseModel]) -> str:
-    """The correction block for a rejected tool call: field spec plus an example.
-
-    The field lines say what each field is; the example line says the literal
-    JSON shape to emit. A capable model needs only the fields; a weak one that
-    did not realize it must produce JSON is shown the shape outright. This is
-    what the agent loop echoes back into the observation on a validation error.
-    """
+    """The correction block echoed back on a validation error: the field lines plus an example call."""
     if not schema.model_fields:
         return render_schema_fields(schema)
     return f"{render_schema_fields(schema)}\n    Example call: {render_schema_example(schema)}"

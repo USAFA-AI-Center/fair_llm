@@ -1,25 +1,10 @@
-"""Serialization of PromptBuilder state - the prompt store.
+"""The prompt store: JSON serialization of PromptBuilder content.
 
-This is the canonical wire format for prompt content: a plain JSON-able dict
-whose keys map 1:1 to PromptBuilder fields (role_definition,
-tool_instructions, worker_instructions, format_instructions, examples).
-extract_prompts and apply_prompts are the round-trip pair; parse_prompts_text
-decodes JSON text into a fresh builder with typed errors naming the source;
-save_builder and load_builder are the file-level conveniences built on them.
-
-This is the serialization layer, not an authoring API - prompts are written
-in Python as PromptBuilder content, and fairlib itself ships none. The same
-schema is the prompts section of the agent config JSON handled by
-fairlib.modules.agent.factory, and the format fair_prompt_optimizer reads and
-writes, so application prompt content can move as data - exported, edited,
-optimized, loaded back - without touching Python.
-
-Hand-edited files are the expected input, so every malformed shape reports as
-a typed ConfigurationError naming the problem - never a raw JSONDecodeError,
-KeyError, TypeError, or a silently corrupted builder.
-
-The module lives in core: every layer that round-trips prompt content
-(planners, the agent factory) may import it, and core imports nothing back.
+The dict keys map 1:1 to the builder's content fields. extract_prompts and
+apply_prompts are the round-trip pair; save_builder and load_builder are the
+file conveniences. The same schema is the prompts section of agent config
+files and the format fair_prompt_optimizer reads and writes. Hand-edited
+files are expected input, so every malformed shape is a ConfigurationError.
 """
 
 from __future__ import annotations
@@ -38,9 +23,8 @@ from fairlib.core.prompts.items import (
     WorkerInstruction,
 )
 
-# The schema keys of the store format, one per PromptBuilder content field.
-# Named constants rather than scattered literals: the agent factory reads the
-# same section out of agent config files by these names.
+# Store format keys, one per PromptBuilder content field; the agent factory
+# reads the same section of agent config files by these names.
 ROLE_DEFINITION_KEY = "role_definition"
 TOOL_INSTRUCTIONS_KEY = "tool_instructions"
 WORKER_INSTRUCTIONS_KEY = "worker_instructions"
@@ -49,11 +33,10 @@ EXAMPLES_KEY = "examples"
 
 
 def extract_prompts(builder: PromptBuilder) -> Dict[str, Any]:
-    """Extract a PromptBuilder's content into the serializable prompt dict.
+    """Extract a PromptBuilder's content into the prompt dict; the inverse of apply_prompts.
 
-    The canonical serialization of PromptBuilder state; the inverse of
-    apply_prompts. An entry that does not expose the expected fields raises
-    ConfigurationError rather than being silently dropped from the file.
+    An entry without the expected attributes raises ConfigurationError rather
+    than being dropped.
     """
     role_def = builder.role_definition
     if role_def is None:
@@ -124,30 +107,17 @@ def _entry_str(value: Any, key: str) -> str:
 
 
 def apply_prompts(prompts: Dict[str, Any], builder: PromptBuilder) -> PromptBuilder:
-    """Apply a prompt dict onto a PromptBuilder, replacing its content.
+    """Apply a prompt dict onto a PromptBuilder, replacing all of its content; the inverse of extract_prompts.
 
-    The canonical deserialization; the inverse of extract_prompts. Every
-    field is replaced: lists are cleared and refilled, and role_definition
-    is set to None when the key is missing, null, or an empty string - the
-    same file produces the same builder whether it lands on a fresh builder
-    (load_builder) or a live one (load_prompts_into_agent hot-reload).
-    Unknown keys (for example a version stamp) are ignored, so a prompt
-    file may carry provenance metadata alongside the content.
-
-    Validation is two-phase: the whole dict is validated and every typed
-    item constructed BEFORE the builder is touched, so a malformed input
-    never leaves the builder half-mutated. When applying onto a planner's
-    live builder after its first plan call, re-assign the planner's
-    prompt_builder property or call invalidate_prompt_cache() afterwards -
-    the prepared-prompt cache cannot see in-place changes
-    (the agent factory's load_prompts_into_agent does this automatically).
+    Lists are cleared and refilled, role_definition becomes None when missing
+    or empty, and unknown keys are ignored. The whole dict is validated before
+    the builder is touched, so a malformed input never leaves it half-mutated.
+    When applying onto a planner's live builder, re-assign the planner's
+    prompt_builder or call invalidate_prompt_cache afterwards.
 
     Raises:
         ConfigurationError: when the content is not a JSON object, a section
-            has the wrong shape, or an entry is missing a required field -
-            hand-edited prompt files are the expected input here, so
-            malformed shapes are reported as typed configuration failures,
-            never raw KeyError or TypeError, and never a partial apply.
+            has the wrong shape, or an entry is missing a required field.
     """
     if not isinstance(prompts, dict):
         raise ConfigurationError(
@@ -193,7 +163,7 @@ def apply_prompts(prompts: Dict[str, Any], builder: PromptBuilder) -> PromptBuil
         for ex in _section_list(prompts, EXAMPLES_KEY)
     ]
 
-    # Everything validated - now mutate.
+    # Everything is validated; mutate.
     builder.role_definition = role
     builder.tool_instructions.clear()
     builder.tool_instructions.extend(tool_items)
@@ -208,11 +178,7 @@ def apply_prompts(prompts: Dict[str, Any], builder: PromptBuilder) -> PromptBuil
 
 
 def parse_prompts_text(text: str, source: str) -> PromptBuilder:
-    """Decode prompt-store JSON text into a fresh PromptBuilder.
-
-    The single decode-and-apply path behind every prompt-file loader, so
-    all of them fail identically. source names the origin in error
-    messages.
+    """Decode prompt-store JSON text into a fresh PromptBuilder; source names the origin in errors.
 
     Raises:
         ConfigurationError: when the text is not valid JSON or its shape
@@ -233,26 +199,16 @@ def parse_prompts_text(text: str, source: str) -> PromptBuilder:
 def load_builder(path: Union[str, Path]) -> PromptBuilder:
     """Build a fresh PromptBuilder from a prompt file in the store format.
 
-    The one-call path for loading a custom prompt file:
-    planner.prompt_builder = load_builder("my_prompts.json"). Assignment
-    through the planner property also invalidates its prepared-prompt cache.
-
     Raises:
         ConfigurationError: when the file is not valid JSON or its shape
-            does not match the store format (hand-edited files are the
-            expected input; a stray comma reports as a typed failure
-            naming the file, not a raw JSONDecodeError).
+            does not match the store format.
         FileNotFoundError: when the file does not exist.
     """
     return parse_prompts_text(Path(path).read_text(encoding="utf-8"), str(path))
 
 
 def save_builder(builder: PromptBuilder, path: Union[str, Path]) -> Dict[str, Any]:
-    """Write a PromptBuilder's content to a prompt file; returns the dict.
-
-    The export side of the round trip: the file a team edits, shares, or
-    feeds to fair_prompt_optimizer, brought back with load_builder.
-    """
+    """Write a PromptBuilder's content to a prompt file and return the dict."""
     prompts = extract_prompts(builder)
     Path(path).write_text(
         json.dumps(prompts, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"

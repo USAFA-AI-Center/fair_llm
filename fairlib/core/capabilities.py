@@ -10,15 +10,7 @@ from fairlib.core.prompts.items import WorkerInstruction
 
 @dataclass
 class AgentCapability:
-    """
-    Structured description of what an agent can do.
-
-    This provides a standardized way to describe agent capabilities
-    that can be used for:
-    - Generating worker instructions
-    - Creating delegation guidance
-    - Building agent descriptions
-    """
+    """Structured description of what an agent can do, used to build worker instructions and delegation guidance."""
 
     name: str
     primary_function: str
@@ -40,7 +32,7 @@ class AgentCapability:
         return WorkerInstruction(self.name, description)
 
     def to_detailed_description(self) -> str:
-        """Generate a detailed description for the agent."""
+        """Render the capability as a multi-line description block."""
         parts = [
             f"AGENT: {self.name}",
             f"PRIMARY FUNCTION: {self.primary_function}",

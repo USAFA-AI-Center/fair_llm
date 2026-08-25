@@ -1,10 +1,4 @@
-"""Default AgentEventBus implementation.
-
-Sync, multi-subscriber, exact-type dispatch, subscriber-exception
-isolation. Instance-scoped - each SimpleAgent has its own bus; there
-is no module-global state, so two concurrent agents can never share or
-contaminate each other's subscriptions.
-"""
+"""Default AgentEventBus: synchronous, exact-type dispatch, one bus per agent instance."""
 
 import itertools
 from collections import defaultdict
@@ -23,12 +17,9 @@ _logger = get_logger(__name__)
 class AgentEventBus(AbstractEventBus):
     """Per-agent typed event bus.
 
-    Maintains a registry of (handle, callback) pairs keyed by event
-    type. Dispatch is synchronous and in registration order;
-    subscriber exceptions are caught at warning level so the framework
-    loop continues. Mutation of frozen event payloads from inside a
-    subscriber raises FrozenInstanceError, which the bus catches and
-    logs in the same path as any other subscriber exception.
+    Subscribers are (handle, callback) pairs keyed by exact event type.
+    Dispatch is synchronous in registration order, and a subscriber that
+    raises is logged at warning level so the framework loop continues.
     """
 
     def __init__(self) -> None:
@@ -62,9 +53,7 @@ class AgentEventBus(AbstractEventBus):
         return handle
 
     def unsubscribe(self, handle: SubscriptionHandle) -> None:
-        # Idempotent: a handle that was never registered, or was already
-        # removed, leaves the bus untouched. Cleanup code in finally
-        # blocks does not need extra guards.
+        # Idempotent: an unknown or already-removed handle is a no-op.
         for event_type, subs in self._subscribers.items():
             for i, (h, _) in enumerate(subs):
                 if h == handle:
@@ -79,20 +68,16 @@ class AgentEventBus(AbstractEventBus):
                 f"emit() requires a FairlibEvent instance; got {type(event).__name__}."
             )
 
-        # Exact-type dispatch
         subs = self._subscribers.get(type(event))
         if not subs:
             return
 
-        # Snapshot the subscriber list so a subscriber that unsubscribes
-        # itself (or registers a new one) during dispatch does not
-        # mutate the iteration in flight. Mid-emit subscription changes
-        # take effect on the next emit.
+        # Iterate over a snapshot so a subscriber that (un)subscribes during
+        # dispatch cannot mutate the list in flight.
         for _handle, callback in list(subs):
             try:
                 callback(event)
             except Exception:
-                # Subscriber exceptions never break the framework loop.
                 _logger.warning(
                     "event-bus subscriber raised on %s; continuing",
                     type(event).__name__,

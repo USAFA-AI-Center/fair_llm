@@ -1,38 +1,25 @@
-# core/config_schemas.py
 from pydantic import BaseModel, Field, ConfigDict
 from typing import Optional, Dict, List, Literal, Tuple
 
-"""
-This module defines the canonical Pydantic schemas for the application's configuration.
-By using these models, we ensure that the settings loaded from `settings.yml` are
-always validated, type-safe, and have a predictable structure. This prevents
-runtime errors caused by missing or malformed configuration and provides a clear,
-documented reference for all available settings.
-"""
+"""Pydantic schemas for settings.yml; AppSettings is the validated root."""
 
 
 class APIKeys(BaseModel):
-    """
-    Schema for storing API keys for various third-party services.
-    Fields are marked as Optional, allowing the application to function even
-    if some keys are not provided (e.g., if only using local models).
-    """
+    """Third-party API keys; all optional so local-only setups work."""
     openai_api_key: Optional[str] = None
-    """The API key for OpenAI services (e.g., 'sk-...')"""
-    
+    """The OpenAI API key."""
+
     anthropic_api_key: Optional[str] = None
-    """The API key for Anthropic services."""
+    """The Anthropic API key."""
 
 
 class SearchEngineSettings(BaseModel):
-    """
-    Schema for storing search engine related data.
-    """
+    """Web search credentials and cache knobs."""
     google_cse_search_api: Optional[str] = None
-    """The API key for Google CSE Web searches."""
-    
+    """The Google Custom Search API key."""
+
     google_cse_search_engine_id: Optional[str] = None
-    """ID of Google CSE search engine."""
+    """The Google Custom Search engine id."""
     
     web_search_cache_ttl: Optional[int] = 3600
     web_search_cache_max_size: Optional[int] = 1000
@@ -40,46 +27,35 @@ class SearchEngineSettings(BaseModel):
 
 
 class ModelSettings(BaseModel):
-    """
-    Schema for defining the settings of a single language model.
-    This allows the application to configure multiple models and refer to them
-    by a key in the main settings file.
-    """
+    """One named model entry in the models map."""
     provider: str
-    """The name of the provider, e.g., 'openai', 'anthropic', 'ollama'."""
-    
+    """The provider name, such as openai, anthropic, or ollama."""
+
     model_name: str
-    """The specific name of the model, e.g., 'gpt-4-turbo', 'claude-3-opus-20240229'."""
-    
+    """The provider's model identifier."""
+
     temperature: float = 0.7
-    """The sampling temperature for the model's output (0.0 to 2.0). Defaults to 0.7."""
-    
+    """Sampling temperature, 0.0 to 2.0."""
+
     max_tokens: Optional[int] = 2000
-    """Maximum number of tokens to generate. Defaults to 2000."""
+    """Maximum number of tokens to generate."""
 
 
 class SecuritySettings(BaseModel):
-    """
-    Schema for configuring the framework's security features.
-    """
+    """Security feature switches."""
     model_config = ConfigDict(extra="forbid")
 
     enable_input_validation: bool = True
-    """If True, the input validator will scan user prompts for malicious patterns."""
-    
+    """If True, user prompts are scanned for malicious patterns."""
+
     max_input_length: int = 10000
     """Maximum allowed length for user inputs."""
 
     allowed_egress: Optional[List[Tuple[str, int]]] = None
-    """Optional allowlist of (host, port) tuples for network egress policy.
-
-    When set, BasicSecurityManager rejects outbound connections to hosts not
-    on this list and requires EXTERNAL / EXTERNAL_READ / MUTATING tools to
-    declare matching network_egress targets.
-    """
+    """Allowlist of (host, port) pairs; when set, BasicSecurityManager rejects other egress."""
 
 
-# RAG System Configuration Classes
+# RAG system configuration
 
 class RAGPathSettings(BaseModel):
     """Schema for RAG system paths."""
@@ -147,10 +123,7 @@ class VectorStoreSettings(BaseModel):
 
 
 class RAGSystemSettings(BaseModel):
-    """
-    Schema for the complete RAG (Retrieval-Augmented Generation) system.
-    This is a generic configuration that can be used by any pipeline that needs RAG.
-    """
+    """Schema for the complete RAG system, usable by any retrieval pipeline."""
     paths: RAGPathSettings = Field(default_factory=RAGPathSettings)
     """File and storage paths"""
     
@@ -167,7 +140,7 @@ class RAGSystemSettings(BaseModel):
     """Vector store configuration"""
 
 
-# Cache Configuration
+# Cache configuration
 
 class CacheSettings(BaseModel):
     """Schema for system-wide cache configuration."""
@@ -184,7 +157,7 @@ class CacheSettings(BaseModel):
     """Redis URL for distributed caching (optional)"""
 
 
-# LLM Configuration
+# LLM configuration
 
 class LLMSettings(BaseModel):
     """Schema for LLM-specific settings."""
@@ -195,33 +168,29 @@ class LLMSettings(BaseModel):
     """Timeout in seconds for LLM calls"""
 
 
-# MCP Configuration
+# MCP configuration
 
 class MCPServerConfig(BaseModel):
-    """
-    Configuration for a single MCP server connection.
-
-    MCP servers can be connected via stdio (subprocess) or SSE (HTTP) transport.
-    """
+    """One MCP server connection, over stdio (subprocess) or SSE (HTTP)."""
     name: str
     """Unique identifier for this MCP server."""
 
     transport: Literal["stdio", "sse"] = "stdio"
-    """Transport type: 'stdio' for subprocess, 'sse' for HTTP SSE."""
+    """Transport type: stdio for a subprocess, sse for HTTP SSE."""
 
-    # For stdio transport
+    # stdio transport
     command: Optional[str] = None
-    """Command to launch the MCP server (e.g., 'npx', 'python')."""
+    """Command that launches the MCP server."""
 
     args: Optional[List[str]] = None
-    """Arguments for the command (e.g., ['-y', '@modelcontextprotocol/server-filesystem'])."""
+    """Arguments for the command."""
 
     env: Optional[Dict[str, str]] = None
     """Environment variables to pass to the subprocess."""
 
-    # For SSE transport
+    # SSE transport
     url: Optional[str] = None
-    """URL for SSE transport (e.g., 'http://localhost:8080/sse')."""
+    """URL for SSE transport."""
 
     # Common options
     timeout: int = Field(default=30, ge=1)
@@ -242,34 +211,27 @@ class MCPServerConfig(BaseModel):
 
 
 class MCPSettings(BaseModel):
-    """
-    MCP (Model Context Protocol) configuration.
-
-    MCP allows fair_llm to connect to external tool servers and expose
-    its own tools to MCP clients like Claude Desktop.
-    """
+    """Model Context Protocol configuration: external tool servers and the tool prefix."""
     enabled: bool = False
     """Master switch for MCP support."""
 
     servers: List[MCPServerConfig] = Field(default_factory=list)
-    """List of MCP servers to connect to."""
+    """MCP servers to connect to."""
 
     tool_prefix: str = "mcp"
-    """Prefix for MCP tool names to avoid conflicts (e.g., 'mcp_filesystem_read')."""
+    """Prefix for MCP tool names, to avoid collisions with local tools."""
 
     auto_discover: bool = True
-    """Automatically discover tools from connected servers at startup."""
+    """Discover tools from connected servers at startup."""
 
 
-# Main Application Settings
+# Main application settings
 
 class ToolDispatchSettings(BaseModel):
-    """Schema for how a batch of tool calls is scheduled in one agent turn.
+    """How a turn's batch of tool calls is scheduled.
 
-    These knobs drive the executor's side-effect-aware batch dispatch: whether
-    independent READ_ONLY and EXTERNAL_READ calls may run concurrently, and the
-    ceiling on how many run at once. MUTATING and EXTERNAL calls always run as
-    sequential barriers regardless of these settings.
+    Controls whether READ_ONLY and EXTERNAL_READ calls run concurrently and
+    how many at once. MUTATING and EXTERNAL calls always run sequentially.
     """
 
     parallel_read_only: bool = True
@@ -279,24 +241,11 @@ class ToolDispatchSettings(BaseModel):
     """Maximum parallel-safe tool calls to run at once within a parallel group."""
 
     max_actions_per_turn: int = Field(default=16, ge=1)
-    """Upper bound on how many actions one planner turn may issue.
-
-    Enforced at the agent's dispatch boundary for every ToolCallBatch
-    producer: an oversized turn raises PlannerParseError before any call
-    dispatches and takes the corrective re-prompt path. The shipped
-    multi-action planner also rejects an oversized turn at parse time with
-    model-facing wording. Together these bound the worst-case side effects
-    of a run to max_steps times this value, a ceiling the model cannot
-    raise from inside a completion.
-    """
+    """Upper bound on actions per planner turn; an oversized turn raises PlannerParseError before dispatch."""
 
 
 class BreakerSettings(BaseModel):
-    """Schema for per-provider MAL circuit breaker knobs.
-
-    Wired into Resilience when adapters construct their guard instance.
-    When disabled, async calls run without breaker fail-fast.
-    """
+    """Per-provider circuit breaker knobs for the MAL adapters' async paths."""
 
     enabled: bool = False
     """If False, breakers are not consulted on ainvoke/astream paths."""
@@ -312,24 +261,18 @@ class BreakerSettings(BaseModel):
 
 
 class SanitizerSettings(BaseModel):
-    """Schema for degenerate-output recovery on planner parse failure.
-
-    When enabled, planners retry JSON parsing on a trimmed copy of the raw
-    completion and emit DegenerateOutputTrimmedEvent on success.
-    """
+    """Degenerate-output recovery: retry the parse on a trimmed completion and emit DegenerateOutputTrimmedEvent."""
 
     enabled: bool = False
     """If False, planner parse failures do not attempt degenerate trim."""
 
 
 class StreamingSettings(BaseModel):
-    """Schema for streaming model calls through the agent loop.
+    """Streaming model calls through the agent loop.
 
-    When enabled, the planner and the validator-rewrite path consume the
-    model via astream and emit ModelStreamStartEvent, ModelStreamChunkEvent,
-    and ModelStreamEndEvent on the agent event bus so a consumer can render
-    tokens as they arrive. The run's return contract is unchanged: streaming
-    is a consumption mode, not a different result.
+    When enabled, the planner and validator-rewrite paths consume the model
+    via astream and emit ModelStream events on the agent bus. The run's
+    return contract is the same either way.
     """
 
     enabled: bool = False
@@ -496,42 +439,25 @@ class TextHygieneSettings(BaseModel):
 
 
 class AppSettings(BaseModel):
-    """
-    The main configuration schema for the entire FAIR-LLM application.
-    This model aggregates all other configuration schemas and serves as the top-level
-    object for application settings.
-    """
+    """Top-level settings schema aggregating every section."""
     api_keys: APIKeys
-    """A nested object containing all third-party API keys."""
-    
+    """Third-party API keys."""
+
     models: Dict[str, ModelSettings]
-    """
-    A dictionary mapping a custom alias (e.g., 'default_gpt', 'fast_claude')
-    to its specific model settings.
-    """
-    
+    """Model settings keyed by a custom alias."""
+
     default_model: str
-    """
-    The key (from the 'models' dictionary) of the model to be used by default
-    across the application.
-    """
-    
+    """The models key used by default."""
+
     security: SecuritySettings = Field(default_factory=SecuritySettings)
-    """
-    Security settings. `default_factory` ensures that if this
-    section is missing from the YAML file, a default `SecuritySettings` object
-    is created.
-    """
-    
+    """Security settings; defaults apply when the section is absent."""
+
     search_engine: SearchEngineSettings = Field(default_factory=SearchEngineSettings)
-    """Search engine configuration with defaults."""
-    
+    """Search engine configuration."""
+
     rag_system: Optional[RAGSystemSettings] = Field(default_factory=RAGSystemSettings)
-    """
-    RAG system configuration. This is generic and can be used by any pipeline
-    that needs document retrieval capabilities.
-    """
-    
+    """RAG system configuration."""
+
     cache: CacheSettings = Field(default_factory=CacheSettings)
     """System-wide cache configuration."""
 

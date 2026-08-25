@@ -1,8 +1,7 @@
-"""Instance-scoped session registry and JSON session store.
+"""Session registry and JSON session store.
 
-Checkpoints are deliberately lightweight and store only history positions.  The
-session store is the companion crash-recovery layer: it persists the actual
-messages for a named session and can hydrate a fresh agent after a restart.
+The store persists the actual messages for a named session so a fresh agent
+can be rehydrated after a restart; checkpoints only record history positions.
 """
 
 from __future__ import annotations
@@ -72,7 +71,7 @@ class SessionRecord(AbstractSessionRecord):
         raw = dict(data)
         version = int(raw.get("version", 0))
         if version == 0:
-            # Prototype migration: messages/checkpoints were optional.
+            # Version 0 records may omit messages and checkpoints.
             raw["version"] = 1
             raw.setdefault("messages", [])
             raw.setdefault("checkpoints", [])
@@ -129,8 +128,7 @@ class JsonSessionStore(AbstractSessionStore):
                 if status == SessionStatus.IDLE:
                     existing_status = existing.status
             except Exception:
-                # Corrupt existing files should not prevent writing a clean
-                # replacement for the same session.
+                # A corrupt existing file does not block writing a clean replacement.
                 existing_created_at = _utc_now()
         record = SessionRecord(
             session_id=session_id,
@@ -149,7 +147,7 @@ class JsonSessionStore(AbstractSessionStore):
         return self._load_record(session_id)
 
     def _load_record(self, session_id: str) -> SessionRecord:
-        """Concrete-typed load used internally where record fields are read."""
+        """Load with the concrete SessionRecord type for internal field access."""
 
         return SessionRecord.from_dict(json.loads(self._path(session_id).read_text(encoding="utf-8")))
 
@@ -201,7 +199,7 @@ class JsonSessionStore(AbstractSessionStore):
         return matches
 
     def recover_interrupted_sessions(self) -> list[AbstractSessionRecord]:
-        """Mark any session left in RUNNING as INTERRUPTED after a crash/restart."""
+        """Mark every session still in RUNNING as INTERRUPTED and return the updated records."""
 
         recovered: list[AbstractSessionRecord] = []
         for session_id in self.list_sessions():
