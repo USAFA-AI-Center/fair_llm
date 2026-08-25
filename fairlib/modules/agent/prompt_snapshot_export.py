@@ -10,7 +10,7 @@ from fairlib.core.base_agent import BaseAgent
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.prompt_snapshot import AbstractPromptRunSnapshot
 from fairlib.core.prompt_snapshot import PromptRunSnapshot, export_prompt_snapshot
-from fairlib.core.prompts.store import ROLE_DEFINITION_KEY, apply_prompts
+from fairlib.core.prompts.store import apply_prompts
 
 logger = logging.getLogger(__name__)
 
@@ -67,6 +67,11 @@ def apply_prompt_snapshot(
     invalidate = getattr(planner, "invalidate_prompt_cache", None)
     if callable(invalidate):
         invalidate()
-    if loaded.application_content.get(ROLE_DEFINITION_KEY):
-        agent.role_description = loaded.application_content[ROLE_DEFINITION_KEY]
+    # Keep agent.role_description aligned with the planner after apply_prompts
+    # (which clears role_definition on missing, null, or empty string).
+    role_def = getattr(prompt_builder, "role_definition", None)
+    if role_def is None:
+        agent.role_description = ""
+    else:
+        agent.role_description = getattr(role_def, "text", str(role_def))
     return loaded

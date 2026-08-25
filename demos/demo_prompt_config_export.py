@@ -32,7 +32,6 @@ from fairlib import (
     ToolRegistry,
     WorkingMemory,
 )
-from fairlib.modules.agent.prompt_snapshot_export import save_prompt_snapshot
 
 MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 OUTPUT_DIR = Path(
@@ -69,8 +68,10 @@ async def main() -> None:
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     json_path = OUTPUT_DIR / "prompt_snapshot.json"
     yaml_path = OUTPUT_DIR / "prompt_snapshot.yaml"
-    save_prompt_snapshot(agent, str(json_path))
-    save_prompt_snapshot(agent, str(yaml_path), format="yaml")
+    # Persist the run-scoped snapshot returned above (includes snapshot_metadata),
+    # not a fresh live export which would mint new ids and drop run metadata.
+    snapshot.save(json_path)
+    snapshot.save(yaml_path, format="yaml")
 
     print("\n--- Prompt snapshot summary ---")
     print("Planner:", snapshot.planner)

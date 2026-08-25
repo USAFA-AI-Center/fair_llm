@@ -59,7 +59,43 @@ def test_deterministic_dict_strips_metadata_and_date_context():
     deterministic = snapshot.deterministic_dict()
     assert "snapshot_id" not in deterministic
     assert "exported_at" not in deterministic
+    assert "metadata" not in deterministic
     assert DATE_CONTEXT_MARKER not in deterministic["rendered_system_prompt"]
+
+
+def test_deterministic_dict_ignores_caller_metadata_for_equality():
+    """Identical prompt surfaces must compare equal despite different run metadata."""
+    base_kwargs = dict(
+        planner_info={"class": "SimpleReActPlanner", "provider": "mal"},
+        application_content={
+            "role_definition": "Role",
+            "tool_instructions": [],
+            "worker_instructions": [],
+            "format_instructions": [],
+            "examples": [],
+        },
+        mandatory_instructions=("Rule.",),
+        rendered_tool_catalog="lookup: x",
+        rendered_system_prompt="prompt",
+        model_overlay={"adapter": "MagicMock"},
+        resolved_settings={"sanitizer": {"enabled": False}},
+    )
+    left = build_prompt_run_snapshot(
+        **base_kwargs,
+        metadata={"run": "left", "demo": True},
+        snapshot_id="id-left",
+        exported_at="2026-01-01T00:00:00+00:00",
+    )
+    right = build_prompt_run_snapshot(
+        **base_kwargs,
+        metadata={"run": "right"},
+        snapshot_id="id-right",
+        exported_at="2026-01-02T00:00:00+00:00",
+    )
+    assert left.deterministic_dict() == right.deterministic_dict()
+    # to_dict still retains caller metadata for audit artifacts
+    assert left.to_dict()["metadata"]["run"] == "left"
+    assert right.to_dict()["metadata"]["run"] == "right"
 
 
 def test_deterministic_dict_strips_nested_worker_metadata():
@@ -196,6 +232,17 @@ def test_unicode_content_round_trip():
         reloaded.application_content["role_definition"]
         == "Unicode role: café naïve 日本語"
     )
+
+
+def test_from_dict_workers_list_raises():
+    """workers must be a mapping; empty/non-empty lists are rejected (not coerced)."""
+    data = _sample_snapshot().to_dict()
+    data["workers"] = []
+    with pytest.raises(ConfigurationError, match="workers"):
+        PromptRunSnapshot.from_dict(data)
+    data["workers"] = [{"planner": {}}]
+    with pytest.raises(ConfigurationError, match="workers"):
+        PromptRunSnapshot.from_dict(data)
 
 
 def test_yaml_safe_dump_no_arbitrary_types(tmp_path):

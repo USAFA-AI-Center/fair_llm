@@ -226,6 +226,51 @@ def test_export_prompt_snapshot_cycle_raises_configuration_error():
         export_prompt_snapshot(manager)
 
 
+def test_apply_prompt_snapshot_clears_stale_role_description():
+    """Empty/cleared role_definition must sync agent.role_description, not leave stale text."""
+    llm = MagicMock(spec=AbstractChatModel)
+    registry = ToolRegistry()
+    planner = SimpleReActPlanner(llm, registry)
+    planner.prompt_builder.role_definition = RoleDefinition("Original role.")
+    agent = SimpleAgent(
+        llm,
+        planner,
+        _real_executor(),
+        _ListMemory(),
+        role_description="Original role.",
+    )
+    snapshot = export_prompt_snapshot(agent)
+    payload = snapshot.to_dict()
+    payload["application_content"]["role_definition"] = ""
+    from fairlib.core.prompt_snapshot import PromptRunSnapshot
+
+    apply_prompt_snapshot(PromptRunSnapshot.from_dict(payload), agent)
+    assert agent.planner.prompt_builder.role_definition is None
+    assert agent.role_description == ""
+
+
+def test_apply_prompt_snapshot_updates_role_description_on_restore():
+    llm = MagicMock(spec=AbstractChatModel)
+    registry = ToolRegistry()
+    planner = SimpleReActPlanner(llm, registry)
+    planner.prompt_builder.role_definition = RoleDefinition("Original role.")
+    agent = SimpleAgent(
+        llm,
+        planner,
+        _real_executor(),
+        _ListMemory(),
+        role_description="Original role.",
+    )
+    snapshot = export_prompt_snapshot(agent)
+    agent.planner.prompt_builder.role_definition = RoleDefinition("Changed role.")
+    agent.role_description = "Changed role."
+    agent.planner.invalidate_prompt_cache()
+    apply_prompt_snapshot(snapshot, agent)
+    assert agent.role_description == "Original role."
+    assert agent.planner.prompt_builder.role_definition is not None
+    assert agent.planner.prompt_builder.role_definition.text == "Original role."
+
+
 def test_export_prompt_snapshot_allows_shared_worker_aliases():
     from fairlib.modules.agent.worker_manager import build_worker_manager
     from fairlib.modules.agent.worker_tool import WorkerAgentTool

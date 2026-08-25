@@ -118,15 +118,17 @@ class PromptRunSnapshot(AbstractPromptRunSnapshot):
         return payload
 
     def deterministic_dict(self) -> dict[str, Any]:
+        """Return the prompt surface with run-scoped noise removed.
+
+        Strips snapshot_id, exported_at, caller metadata, and the date-context
+        section so two captures of the same planner/settings/tools compare equal.
+        """
         data = self.to_dict()
         for key in _NON_DETERMINISTIC_KEYS:
             data.pop(key, None)
-        if "metadata" in data:
-            data["metadata"] = {
-                k: v
-                for k, v in data["metadata"].items()
-                if k not in _NON_DETERMINISTIC_KEYS
-            }
+        # Run metadata is not part of the prompt surface; retaining it would
+        # make identical configurations compare unequal across runs.
+        data.pop("metadata", None)
         if data.get("workers"):
             data["workers"] = {
                 name: _strip_non_deterministic_mapping(worker)
@@ -200,8 +202,10 @@ class PromptRunSnapshot(AbstractPromptRunSnapshot):
             raw.get("resolved_settings", {}), "resolved_settings"
         )
         metadata = _require_mapping(raw.get("metadata", {}), "metadata")
-        workers_raw = raw.get("workers", {})
-        workers = _require_mapping(workers_raw, "workers") if workers_raw else {}
+        if "workers" not in raw or raw.get("workers") is None:
+            workers: dict[str, Any] = {}
+        else:
+            workers = _require_mapping(raw.get("workers"), "workers")
         return cls(
             version=version,
             snapshot_id=str(raw.get("snapshot_id", uuid4().hex)),
@@ -305,12 +309,7 @@ def _strip_non_deterministic_mapping(payload: Mapping[str, Any]) -> dict[str, An
     data = dict(payload)
     for key in _NON_DETERMINISTIC_KEYS:
         data.pop(key, None)
-    if "metadata" in data and isinstance(data["metadata"], dict):
-        data["metadata"] = {
-            k: v
-            for k, v in data["metadata"].items()
-            if k not in _NON_DETERMINISTIC_KEYS
-        }
+    data.pop("metadata", None)
     rendered = data.get("rendered_system_prompt")
     if isinstance(rendered, str):
         data["rendered_system_prompt"] = _strip_date_context(rendered)
