@@ -7,7 +7,7 @@ FAIR-LLM is a Python framework designed to accelerate the development of powerfu
 The FAIR framework is built on four core principles that guide its architecture and empower developers:
 
   * **Flexible**: The framework is highly modular. Every core component is built upon an abstract interface, allowing developers to easily swap implementations (e.g., swapping a simple memory system for a summarizing one) without altering the agent's core logic.
-  * **Agnostic**: You are not locked into a single LLM provider. The Model Abstraction Layer (MAL) enables seamless switching between different models—from OpenAI and Anthropic to local models via HuggingFace or Ollama—ensuring you can always use the best tool for the job.
+  * **Agnostic**: You are not locked into a single LLM provider. The Model Abstraction Layer (MAL) enables seamless switching between different models - from OpenAI and Anthropic to local models via HuggingFace or Ollama - ensuring you can always use the best tool for the job.
   * **Interoperable**: Components are designed to work together seamlessly. A standardized set of data structures, like the `Message` and `Document` types, ensures that data flows consistently between the agent's memory, planner, and tools.
   * **Reasoning**: At its heart, the framework is built to support sophisticated reasoning patterns. The default `ReActPlanner` allows agents to "think" step-by-step to solve complex problems, and the architecture is extensible enough to support more advanced paradigms like "Plan-and-Execute".
 
@@ -23,7 +23,7 @@ The FAIR framework is built on four core principles that guide its architecture 
   * **Streaming Responses**: Opt-in end-to-end token streaming through the agent loop. Enable `streaming.enabled` (or pass `stream=True` to a planner or `SimpleAgent`) and every model call is consumed incrementally and published as typed events (`ModelStreamStartEvent`, `ModelStreamChunkEvent`, `ModelStreamEndEvent`) on the agent event bus, with `KVFinalAnswerStreamFilter` extracting just the final-answer text for chat surfaces. SimpleReAct streams use the default unanchored filter; ReActPlanner chat surfaces must construct `KVFinalAnswerStreamFilter(anchored=True)` so a prose-prefixed format echo is not shown as a phantom final answer. The run's return value is unchanged. See `demos/demo_streaming_agent.py`.
   * **Secure by Design**: The framework includes foundational components for security, such as the `BasicSecurityManager` for input validation and explicit warnings and placeholders for sandboxed tool execution to mitigate risks.
   * **Reliable Structured Output**: Comes with patterns and demos (see `demo_structured_output.py`) for compelling LLMs to return clean, Pydantic-validated JSON, which is essential for reliable data extraction and tool integration.
-  * **Agent Configuration Persistence**: Save and reload complete agent configurations — including prompt definitions, tool setup, and model settings — via utilities in `fairlib.modules.agent.factory`. Enables reproducible agent setups, team sharing, and prompt optimization workflows.
+  * **Agent Configuration Persistence**: Save and reload complete agent configurations - including prompt definitions, tool setup, and model settings - via utilities in `fairlib.modules.agent.factory`. Enables reproducible agent setups, team sharing, and prompt optimization workflows.
 
 ## Getting Started: Your First Agent (5-Minute Quickstart)
 
@@ -36,53 +36,43 @@ Follow these steps to get your first agent running.
 
 ### 2\. Installation
 
-> **Install warning:** This framework is published on PyPI as **`fair-llm`** (hyphen), imported in Python as **`fairlib`**. The unrelated PyPI package **`fairlib`** (0.1.0) is a different project. Always pin the correct distribution, e.g. `fair-llm==0.6.0` in `requirements.txt` or `constraints.txt`, and verify with `pip show fair-llm` before debugging import errors.
+> **Install warning:** This framework is published on PyPI as **`fair-llm`** (hyphen), imported in Python as **`fairlib`**. The unrelated PyPI package **`fairlib`** (0.1.0) is a different project. Always pin the correct distribution, e.g. `fair-llm==0.6.1` in `requirements.txt` or `constraints.txt`, and verify with `pip show fair-llm` before debugging import errors.
 
-**Package name vs import name:** install with `pip install fair-llm` (hyphen). Import in Python as `import fairlib`. The unrelated PyPI package `fairlib` (0.1.0) is not this framework; pin `fair-llm==0.6.0` in `constraints.txt` to avoid the footgun.
+**Package name vs import name:** install with `pip install fair-llm` (hyphen). Import in Python as `import fairlib`. The unrelated PyPI package `fairlib` (0.1.0) is not this framework; pin `fair-llm==0.6.1` in `constraints.txt` to avoid the footgun.
 
-The slim core install ships `anthropic` and `httpx` as first-class dependencies so OpenAI, Anthropic, and Ollama adapters work without optional extras.
+The slim core install ships `anthropic` and `httpx` as first-class dependencies so OpenAI, Anthropic, and Ollama adapters work without optional extras. Use a virtual environment either way.
 
-Clone the repository and install the required dependencies. It is highly recommended to use a virtual environment.
+#### Use fairlib in a project
 
-```bash
-git clone https://github.com/USAFA-AI-Center/fair_llm.git
-cd fair_llm
-pip install -e .
-```
-
-For the **default slim install** (OpenAI, Anthropic, Ollama adapters without local torch/RAG), use:
+You want to build on the framework: install the published package, no clone needed.
 
 ```bash
-pip install -e .
-```
-
-For **local HuggingFace models** (torch, transformers):
-
-```bash
-pip install -e ".[local]"
-```
-
-For **RAG** (chromadb, sentence-transformers, faiss):
-
-```bash
-pip install -e ".[rag]"
-```
-
-For **document ingestion** (pdfplumber, pdf2image, pytesseract for PDF text and OCR):
-
-```bash
-pip install -e ".[documents]"
+pip install fair-llm                # slim: OpenAI, Anthropic, Ollama adapters
+pip install "fair-llm[local]"       # + local HuggingFace models (torch, transformers)
+pip install "fair-llm[rag]"         # + RAG (chromadb, sentence-transformers, faiss)
+pip install "fair-llm[documents]"   # + document ingestion (pdfplumber, pdf2image, pytesseract)
+pip install "fair-llm[all]"         # everything above
 ```
 
 Note: `pdf2image` and `pytesseract` also need the `poppler` and `tesseract`
 system binaries, which pip cannot install (for example
 `apt install poppler-utils tesseract-ocr`).
 
-For the **full stack** (local HuggingFace models plus RAG and document ingestion; `[all]` adds `faiss-cpu` on top of `[local]`; `anthropic` is in the base install):
+#### Develop fairlib
+
+You want to change the framework itself: clone it and install it editable, so
+edits under `fairlib/` are live in your environment, with the test extras.
 
 ```bash
-pip install -e ".[all]"
+git clone https://github.com/USAFA-AI-Center/fair_llm.git
+cd fair_llm
+python -m venv .venv && source .venv/bin/activate
+pip install -e ".[all,test]"
 ```
+
+The same extras apply (`-e .`, `-e ".[local]"`, `-e ".[rag]"`, `-e ".[documents]"`)
+if you want a lighter development install. A `requirements.txt` in the
+repository root pins the full dependency set for development.
 
 **Network egress allowlist:** `BasicSecurityManager(allowed_egress=...)` and tool
 `network_egress` declarations validate declared targets only. This is NOT a network
@@ -100,8 +90,6 @@ security = BasicSecurityManager.from_settings(settings)
 
 Or pass `allowed_egress=settings.security.allowed_egress` explicitly.
 
-A `requirements.txt` is provided in the repository root for development installs with the full dependency set.
-
 #### Install troubleshooting
 
 If `import fairlib` fails or imports an unexpected API, verify you installed the **correct PyPI distribution**:
@@ -113,7 +101,7 @@ python -c "import fairlib; print(fairlib.__version__)"
 
 Common mistakes:
 
-- `pip install fairlib` installs an **unrelated** 0.1.0 project on PyPI — not this framework.
+- `pip install fairlib` installs an **unrelated** 0.1.0 project on PyPI, not this framework.
 - Installing from a capstone repo without `-c constraints.txt` can miss the shared `fair-llm` pin.
 
 Downstream apps (for example the [2026 fall capstone templates](https://github.com/USAFA-AI-Center/2026-fall-capstone-templates)) pin `fair-llm==0.6.x` in a root `constraints.txt`; always use `pip install -r requirements.txt` so the constraint file is honored.
@@ -134,13 +122,13 @@ The framework uses a centralized YAML configuration file for API keys and model 
 |-------|----------------------------------------|
 | `qwen2.5:14b` | Reliable KV compliance; completes chat turns and invokes tools correctly |
 | `llama3.2` (3B) | Usually completes turns; occasional malformed KV fields |
-| `llama3:8b`, `llama3.1:8b` | **Not supported** for interactive agent chat — exhaust `max_parse_attempts` and abort on typical first messages; format compliance tracks the model's instruction tuning, not its parameter count |
-| `llama3.2:1b` | **Not recommended** — often fails KV parse on first attempt; may recover on parse retry but remains unreliable for capstone agent chat |
+| `llama3:8b`, `llama3.1:8b` | **Not supported** for interactive agent chat - exhaust `max_parse_attempts` and abort on typical first messages; format compliance tracks the model's instruction tuning, not its parameter count |
+| `llama3.2:1b` | **Not recommended** - often fails KV parse on first attempt; may recover on parse retry but remains unreliable for capstone agent chat |
 | `deepseek-r1:7b` | Generally usable when Ollama serves the model reliably |
 
 **1B models:** Do not rely on `llama3.2:1b` (or similar 1B checkpoints) with `SimpleReActPlanner` for capstone-style agent chat. They lack reliable KV compliance; a parse retry may recover on attempt 2 but aborts are still common. Prefer **3B+** for local agent loops, or switch to **`ReActPlanner` (JSON)** with a cloud model when format compliance is critical.
 
-**3B tool_input mangling:** Small models sometimes pack several schema fields into one `tool_input` line (`host=ok-plc, port=502`). `SimpleReActPlanner` repairs common comma-separated `key=value` blobs into a dict before dispatch. Executor smoke tests (`tool.invoke`) still do not exercise the chat path — validate with a live model when format matters.
+**3B tool_input mangling:** Small models sometimes pack several schema fields into one `tool_input` line (`host=ok-plc, port=502`). `SimpleReActPlanner` repairs common comma-separated `key=value` blobs into a dict before dispatch. Executor smoke tests (`tool.invoke`) still do not exercise the chat path - validate with a live model when format matters.
 
 Recommendations: prefer **3B+** models for interactive agent chat; use **`ReActPlanner` (JSON)** with cloud models when format compliance is critical; increase `max_parse_attempts` if you accept longer re-prompt loops on borderline models. Validate chat-path behavior separately from tool-only smoke tests.
 
@@ -265,7 +253,7 @@ The `demos/` directory contains executable scripts that are the best way to lear
 
 ## Learn with Our Developer's Guide
 
-Our comprehensive developer's guide, **"A Guide to the FAIR Agentic Framework"**, is written for developers of all skill levels—from newcomers to experienced AI engineers. Whether you're building your first chatbot with a tool or architecting a complex network of distributed agents, this guide will give you the principles and practical techniques you need. The guide is available in the `docs/` directory.
+Our comprehensive developer's guide, **"A Guide to the FAIR Agentic Framework"**, is written for developers of all skill levels - from newcomers to experienced AI engineers. Whether you're building your first chatbot with a tool or architecting a complex network of distributed agents, this guide will give you the principles and practical techniques you need. The guide is available in the `docs/` directory.
 
 ## Framework Architecture
 
@@ -273,24 +261,24 @@ The FAIR Agentic Framework is organized into a modular architecture. Below is an
 
   * `core/`: Contains the architectural DNA of the framework.
       * `interfaces/`: Abstract Base Classes defining the "contract" for every major component (`AbstractChatModel`, `AbstractPlanner`, `AbstractMemory`, `AbstractTool`, `AbstractEmbedder`, `AbstractPerception`, `AbstractSecurityManager`). This is the key to the framework's modularity.
-      * `message.py`: Core conversational data structures — `Message`, `Thought`, `Action`, `Observation`, and `FinalAnswer` — that flow between all components.
+      * `message.py`: Core conversational data structures - `Message`, `Thought`, `Action`, `Observation`, and `FinalAnswer` - that flow between all components.
       * `types.py`: Domain data types such as `Document`, `GradingCriterion`, and `FinalGrade`.
-      * `prompts/`: The prompt engineering package — prompt item types in `items.py`, builders in `builders.py`, and lazy compatibility re-exports from `__init__.py`. `History` now lives under memory and `AgentCapability` under the capability surface while remaining importable from `fairlib.core.prompts`.
+      * `prompts/`: The prompt engineering package - prompt item types in `items.py`, builders in `builders.py`, and lazy compatibility re-exports from `__init__.py`. `History` now lives under memory and `AgentCapability` under the capability surface while remaining importable from `fairlib.core.prompts`.
       * `base_agent.py`: The abstract `BaseAgent` class all agents inherit from.
       * `config.py` / `config_schemas.py`: Pydantic-validated configuration loading, including `MCPServerConfig` and `MCPSettings` schemas.
   * `modules/`: Contains the concrete implementations of the interfaces.
       * `mal/`: The **Model Abstraction Layer**, with adapters for `OpenAIAdapter`, `AnthropicAdapter`, `OllamaAdapter`, `HuggingFaceAdapter`, and `LoadBalancerAdapter` (distributed vLLM inference).
       * `agent/`: Agent definitions (`SimpleAgent`), the workers-as-tools fan-out path (`WorkerAgentTool`, `build_worker_manager`), and the agent factory (`factory` - build agents from config files, save them back).
-      * `planning/`: Reasoning engines — `ReActPlanner` (JSON-based, for powerful models), `SimpleReActPlanner` (key-value format, for smaller/local models), and `MultiActionReActPlanner` (several tool calls per turn), all sharing `BaseTextPlanner`. Planners contribute only their mandatory format rules and the live tool/worker catalog to the prompt - all other content (role, examples) is supplied by your application.
-      * `mcp/`: Full **Model Context Protocol** support — `MCPClient`, `MCPToolAdapter`, `MCPToolRegistry`, `MCPServer`, and `create_mcp_enhanced_registry`. Supports both `stdio` and `SSE` transports.
-      * `action/`: The `ToolExecutor`, `ToolRegistry`, `CompositeToolRegistry` (merges multiple registries for hybrid local+MCP setups), and the tool library — built-in tools (`SafeCalculatorTool`, `WebSearcherTool`, `WeatherTool`, `GraphingTool`, `WebDataExtractor`) and domain tools (`RAGQueryTool`, `GradeEssayFromRubricTool`, `GradeCodeFromRubricTool`, `CodeExecutionTool`, `AdvancedCalculusTool`).
-      * `memory/`: Short-term (`WorkingMemory`, `SummarizingMemory`) and long-term/RAG memory components (`FaissVectorStore` — import via `fairlib.modules.memory.vector_faiss`, `ChromaDBVectorStore`, `InMemoryVectorStore`, `SentenceTransformerEmbedder`, `SimpleRetriever`, `retriever_rerank`).
+      * `planning/`: Reasoning engines - `ReActPlanner` (JSON-based, for powerful models), `SimpleReActPlanner` (key-value format, for smaller/local models), and `MultiActionReActPlanner` (several tool calls per turn), all sharing `BaseTextPlanner`. Planners contribute only their mandatory format rules and the live tool/worker catalog to the prompt - all other content (role, examples) is supplied by your application.
+      * `mcp/`: Full **Model Context Protocol** support - `MCPClient`, `MCPToolAdapter`, `MCPToolRegistry`, `MCPServer`, and `create_mcp_enhanced_registry`. Supports both `stdio` and `SSE` transports.
+      * `action/`: The `ToolExecutor`, `ToolRegistry`, `CompositeToolRegistry` (merges multiple registries for hybrid local+MCP setups), and the tool library - built-in tools (`SafeCalculatorTool`, `WebSearcherTool`, `WeatherTool`, `GraphingTool`, `WebDataExtractor`) and domain tools (`RAGQueryTool`, `GradeEssayFromRubricTool`, `GradeCodeFromRubricTool`, `CodeExecutionTool`, `AdvancedCalculusTool`).
+      * `memory/`: Short-term (`WorkingMemory`, `SummarizingMemory`) and long-term/RAG memory components (`FaissVectorStore` - import via `fairlib.modules.memory.vector_faiss`, `ChromaDBVectorStore`, `InMemoryVectorStore`, `SentenceTransformerEmbedder`, `SimpleRetriever`, `retriever_rerank`).
       * `perception/`: Input preprocessing components (`TextParser`, `EchoPreprocessor`).
       * `communication/`: Agent-to-agent communication (`InMemoryCommunicator`).
       * `learning/`: Model selection and learning utilities.
       * `security/`: Security components like the `BasicSecurityManager`.
   * `config/`: Centralized YAML configuration (`settings.yml`), including MCP server configuration.
-  * `utils/`: Utility code — `document_processor`, `autograder_utils`, `math_expression_parser`, `rag_prompts`, `chart_utils`, `WolframGPT`, and more.
+  * `utils/`: Utility code - `document_processor`, `autograder_utils`, `math_expression_parser`, `rag_prompts`, `chart_utils`, `WolframGPT`, and more.
   * `fairlib/__init__.py`: The central, user-facing API providing lazy-loaded access to all framework components.
   * `demos/`: A collection of scripts that serve as practical, executable examples of the framework's capabilities.
 
@@ -349,7 +337,7 @@ fair_llm/
 │   │   ├── mal/
 │   │   │   ├── anthropic_adapter.py
 │   │   │   ├── huggingface_adapter.py
-│   │   │   ├── load_balancer_adapter.py   (LoadBalancerAdapter — vLLM)
+│   │   │   ├── load_balancer_adapter.py   (LoadBalancerAdapter - vLLM)
 │   │   │   ├── local_llama_adapter.py     (OllamaAdapter)
 │   │   │   └── openai_adapter.py
 │   │   ├── mcp/

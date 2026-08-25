@@ -1,7 +1,4 @@
 # demo_huggingface.py
-import asyncio
-import sys
-
 """
 This script demonstrates the HuggingFace adapter.
 
@@ -17,7 +14,9 @@ see the v4 fallback behavior instead.
 """
 
 # --- Step 1: Import the necessary components ---
+import asyncio
 import os
+import sys
 
 from fairlib import (
     DegradedResponse,

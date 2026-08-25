@@ -28,8 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `CitationVerifier` checks generated citations against that allowed set
   (and an optional `AbstractSourceLookup`) and reports a fabrication rate
   that excludes `could_not_check` and `source_unreachable`.
-  `KnowledgeBaseQueryTool` observations now use the numbered format, accumulate
-  a session-scoped `grounded_context` across retrieves, and expose
+  `RAGQueryTool` observations use the numbered format, accumulate a
+  session-scoped `grounded_context` across retrieves, and expose
   `reset_grounding()`. External lookup is opt-in via `AbstractSourceLookup`
   (no concrete HTTP lookup ships in this release). Demo:
   `demos/demo_two_sided_grounding.py` (live local model by default).
@@ -50,154 +50,151 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `documents` optional extra (`pdfplumber`, `pdf2image`, `pytesseract`) for
   `DocumentProcessor` PDF ingestion; `[all]` includes it. The README notes the
   `poppler`/`tesseract` system binaries pip cannot install.
-- `fairlib.core.text_hygiene` - shared prompt-hygiene primitives:
-  `collapse_untrusted_text` renders untrusted text as one bounded, visible
-  line (whitespace collapsed, control/format characters stripped, length
-  capped, scan cost bounded by the cap rather than input size);
-  `strip_invisible_text` is the structure-preserving counterpart for data
-  channels (removes control/format characters, keeps newlines and tabs);
-  `log_safe` is the log-channel counterpart, collapsing untrusted-derived
-  text to one bounded line before it reaches a plain-text logger. A tool
-  result keeps its newlines for the model, but those same newlines let an
-  MCP server or an ingested document forge a whole log record (a spoofed
-  timestamp and level, i.e. log injection); every log line that carries
-  tool-, document-, or model-derived text routes through `log_safe`,
-  so the log sink cannot be turned into a forgery channel while the prompt
-  channel keeps its newline fidelity. The covered sites are the `SimpleAgent`
-  step lines (observation, thought, declared tool names, final-answer text),
-  the `WorkerAgentTool` delegation line (a bounded truncation alone left the
-  newlines in), the `KnowledgeBaseQueryTool` query line, and every
-  `DocumentProcessor` folder-loader line that names a walked filename or
-  path (the upload path was already sanitized at its trust boundary; the
-  folder-ingest path, reachable through the tutor's knowledge-base setup,
-  was not), the `WebSearcherTool` query, cache, and provider-failure lines
-  (the last quotes a remote search API's error body, which reflects the
-  query) and the `WebDataExtractor` lines that name a model-supplied URL,
-  the MCP connect-failure line (a rogue server's handshake string, such as
-  an unsupported protocol version, reaches it through the exception text),
-  and the `format_report`/`aggregate_and_format_report` grade-report lines
-  in `autograder_utils` (which name an uploaded file name and the grading
-  model's raw output).
-  Both also remove the full Unicode Default_Ignorable_Code_Point property -
-  variation selectors, the combining grapheme joiner, script fillers, and
-  the reserved (unassigned) code points those blocks carve out - so the
-  Unicode "invisible ink" byte-encoding channel cannot smuggle hidden
-  payloads past the strip; ordinary combining accents are preserved.
-- `KnowledgeBaseQueryTool` invisible-strips each retrieved passage body
-  before it is numbered and framed by the grounder, so a poisoned document
-  cannot smuggle a hidden zero-width or bidi-override payload into the
-  grounded observation the model reads. The strip runs on the body sliced to
-  the length cap, so its scan cost is bounded by the cap rather than by the
-  size of an unbounded (whole-file) chunk; ordinary combining accents are
-  preserved.
-- MCP tool adapter: schema property descriptions now survive into the
-  synthesized Pydantic input model (rendered parameter guidance instead of a
-  placeholder), and every piece of server-declared schema text that reaches
-  the tool catalog passes through `collapse_untrusted_text` - including
-  property NAMES, which become the synthesized field names the catalog
-  renders, and the tool NAME itself, which renders into the catalog every
-  turn. The raw property name is preserved as the field alias and the raw
-  tool name is preserved for wire dispatch, so the server still receives its
-  exact keys, while the catalog only ever sees the cleaned one-line forms (a
-  name with an embedded newline cannot forge an instruction line in
-  the prompt). When two server-declared tool names collapse to the same
-  catalog name (they differ only in control/invisible characters, or truncate
-  identically), the registry keeps the first and drops the collision with a
-  warning rather than letting the second silently overwrite it. The adapter does not hand-roll
-  an "Input Parameters" listing into the description; the prompt builder
-  renders parameter guidance from the synthesized schema, the single source.
-  Malformed or hostile schema shapes (null property
-  definitions, boolean sub-schemas, a non-list `required`) degrade to a
-  plain description instead of dropping the tool at registration. Tool
-  RESULTS are treated as the same trust boundary: invisible control/format
-  characters are stripped with line structure preserved (all format
-  characters are removed, including zero-width joiners, a deliberate
-  security-over-fidelity tradeoff for joiner-dependent scripts) and results
-  are capped with an explicit truncation marker (default 100,000 characters,
-  tunable per server via `max_tool_result_chars`, floor 64; the marker
-  counts toward the cap, so the emitted text never exceeds it). The top-level tool
-  description is collapsed to one line but gets its own more generous cap,
-  `max_tool_description_chars` (default 1024), so verbose trusted-server
-  descriptions are not clipped to the tight per-property limit. Schema
-  synthesis is also bounded in cardinality: per-property cleaning has a
-  length cap, so a schema declaring more properties than
-  `max_tool_schema_properties` (default 64) falls back to the permissive
-  extra-allow input model rather than letting a hostile server buy unbounded
-  CPU on the discovery path (the tool still dispatches, since the call-time
-  allowlist reads the raw schema's declared keys); the same cap bounds the
-  schema's `required` list, so an oversize `required` alongside a tiny
-  `properties` block cannot slip past it. The number of tools one server can
-  register is capped at `max_tools_per_server` (default 256; overflow tools
-  are dropped with a warning), so a hostile server cannot flood the catalog
-  or the discovery path. The registry constructs adapters in a worker thread
-  so schema cleaning never stalls the shared event loop. All cap defaults
-  live in `MCPServerConfig` as the single source of truth. The registry
-  tracks tool ownership by exact server identity (a server-name -> tool-names
-  map) instead of prefix-matching composite catalog names, so discovery,
-  `remove_server`, and `get_tools_by_server` can never evict or claim
-  another server's tools. Because catalog names join prefix, server name,
-  and tool name with `_`, a server name that extends another's at an
-  underscore boundary (`docs` vs `docs_internal`) would still make the
-  composite ambiguous - a hostile `docs` server declaring a tool
-  `internal_search` renders the same catalog name as `docs_internal`
-  declaring `search` - so `add_server` refuses that configuration with a
-  `ConfigurationError` before connecting, making cross-server catalog
-  collisions impossible by construction instead of resolving them by
-  discovery order. `register_tool` likewise refuses a name that is already
-  registered rather than silently shadowing it. Discovery builds a server's
-  replacement tool set to the side and swaps it in atomically, so a failure
-  mid-build never costs tools registered before the call; a definition
-  without a usable string `name` raises the typed `MCPError` from the
-  adapter (the name is the wire dispatch key, the one field that cannot be
-  degraded around) and the registry drops just that definition with a
-  warning, keeping the server's other tools.
+- `fairlib.core.text_hygiene`: `collapse_untrusted_text` renders untrusted
+  text as one bounded visible line for a prompt, `strip_invisible_text`
+  removes invisible characters from a data body while keeping its line
+  structure, and `log_safe` is the one-line form for a log record. Invisible
+  means Unicode Cc (except newline, tab, and carriage return), Cf, and the
+  whole Default_Ignorable property (variation selectors, the combining
+  grapheme joiner, script fillers, and the reserved code points in those
+  blocks), so the invisible-ink byte channel is closed while ordinary
+  combining accents survive. Both transforms are opt-in; see Changed.
+- `RAGQueryTool` invisible-strips each retrieved passage body (when text
+  hygiene is on) before the grounder numbers and frames it, so a poisoned
+  document cannot smuggle a zero-width or bidi-override payload into the
+  grounded observation.
+- MCP tool adapter: schema property descriptions survive into the
+  synthesized Pydantic input model, and every piece of server-declared text
+  that reaches the tool catalog (property descriptions, property names, the
+  tool name) passes through `collapse_untrusted_text`, bounded by
+  `limits.mcp.max_schema_text_chars` and `limits.mcp.max_tool_name_chars`.
+  The raw property name is kept as the field alias and the raw tool name for
+  wire dispatch, so the server still receives its exact keys. When two
+  server-declared tool names clean to the same catalog name the registry
+  keeps the first and drops the collision with a warning. Malformed or
+  hostile schema shapes (null property definitions, boolean sub-schemas, a
+  non-list `required`) degrade to a plain description instead of dropping
+  the tool. Tool results are invisible-stripped with line structure kept
+  (all format characters go, including zero-width joiners, a deliberate
+  security-over-fidelity trade). Per-server caps on `MCPServerConfig`,
+  each 0 (unlimited) by default: `max_tool_description_chars` bounds the
+  description line, a schema declaring more than
+  `max_tool_schema_properties` properties or `required` entries falls back
+  to the permissive extra-allow input model (the tool still dispatches;
+  the call-time allowlist reads the raw schema), and tools past
+  `max_tools_per_server` are dropped with a warning. The registry builds
+  adapters in a worker thread, tracks tool ownership by exact server
+  identity (never by prefix matching) so `remove_server` and
+  `get_tools_by_server` cannot claim another server's tools, refuses a
+  server name that extends another's at an underscore boundary (`docs` vs
+  `docs_internal`) with a `ConfigurationError` because the composite
+  catalog names would collide, refuses `register_tool` on a name already
+  registered, swaps a server's replacement tool set in atomically after
+  discovery, and drops a definition without a usable string `name` (the
+  adapter raises the typed `MCPError`) while keeping the server's other
+  tools.
 - `DocumentProcessor.stats` gains `files_skipped_missing_deps`, counting
   files skipped by the folder loaders because an optional extra is not
   installed, so stats account for every attempted file.
 
 ### Changed
 
-- Compaction reinjection sinks apply untrusted-text hygiene. The LLM-generated
-  summary body is capped at `SummarizingMemory(max_summary_chars=8000)`,
-  invisible-stripped, and banner-neutralized before it is framed, so a steered
-  summarizer cannot smuggle a zero-width payload, forge a second summary
-  banner pair, or make compaction return a history larger than the one it
-  replaced. `PathArtifactReGrounder` applies the same strip and banner
-  neutralization to each bounded file body before the pinned message is
-  built. The summary and re-ground banner vocabulary lives in one place
-  (`fairlib.modules.memory._compaction_text`) with the neutralizer, and the
-  neutralizer runs after the invisible strip so a zero-width-split banner is
-  caught. Text spelling a banner is rewritten to a hyphen-joined phrase with
-  no bar run (lossy by design). The bar-run class is derived from the
-  Unicode dash-punctuation category (plus minus sign and box-drawing
-  horizontals), the word grammar covers British and American spelling, an
-  inserted article, and plurals, the braille pattern blank counts as a
-  space between banner words, the phrases are rewritten wherever they
-  appear so two banners sharing one bar run are both caught, bars touching
-  a rewritten phrase are absorbed by a linear scan whatever the run length,
-  the rewrite is idempotent, and the phrase patterns use bounded
-  quantifiers, so hostile input shapes scan in linear time. Letter
-  confusables and paraphrase are out of scope: summary and
-  re-ground detection is keyed on Message metadata, never on this text.
+- Every cap fairlib applies lives in `settings.yml` under `limits:` and
+  defaults to 0, which means unlimited; hardening is opt-in. The framework
+  ships without bounds so the effect of an unbounded tool result, summary, or
+  upload is visible rather than hidden. `fairlib.core.limits` (`limit`,
+  `limit_float`, `switch`, `bounded`, `unlimited`) reads the values without
+  importing the settings module at import time, so core modules can use it.
+  The module constants that held these values are gone:
 
-- `WebSearcherTool`, `WebDataExtractor`, and `KnowledgeBaseQueryTool`
-  bound the untrusted content they return as the agent's observation, the
-  same trust boundary the MCP tool caps; an unbounded payload there is a
-  context-exhaustion vector. The web tools cap the
-  whole result string with a truncation marker, tunable via
-  `WebSearcherTool`'s `max_result_chars` config key and `WebDataExtractor`'s
-  `max_result_chars` argument (default 100,000); their invisible-character
-  smuggling channel is closed by their `json.dumps(ensure_ascii=True)`
-  serialization, which escapes control and non-ASCII characters to inert
-  text, and that argument is now passed explicitly at the result-building
-  call sites so the security-relevant default cannot be silently flipped.
-  `KnowledgeBaseQueryTool` caps each retrieved passage body (a `Document`'s
-  `page_content` has no length ceiling upstream, so a single whole-file
-  chunk could otherwise flood the prompt) before it is numbered and framed by
-  the grounder, tunable via its `max_result_chars` argument (default 50,000);
-  bounding per body keeps the total bounded by `top_k` times the cap, and the
-  body is sliced before the invisible-character strip so the scan cost is
-  bounded by the cap.
+  | Setting | Read by | Replaces |
+  |---|---|---|
+  | `limits.observation.max_result_chars` | `ToolExecutor`, every observation | per-tool caps, `MCPServerConfig.max_tool_result_chars` |
+  | `limits.observation.max_schema_hint_chars` | `ToolInputValidationError.render_observation` | `_MAX_SCHEMA_HINT_CHARS` |
+  | `limits.planner.max_raw_output_chars` | `PlannerParseError.raw_output` | `PLANNER_RAW_OUTPUT_MAX` |
+  | `limits.planner.max_event_text_chars` | planner repair events | `_EVENT_TEXT_MAX` |
+  | `limits.planner.max_stream_hold_chars` | `KVFinalAnswerStreamFilter` | `_MAX_HELD` |
+  | `limits.planner.max_kv_response_chars` | `match_simple_react_kv` | `_SIMPLE_REACT_KV_MAX_CHARS` |
+  | `limits.agent.max_event_raw_output_chars` | `PlannerParseErrorEvent.raw_output` | `_RAW_OUTPUT_EVENT_MAX` |
+  | `limits.agent.max_verification_feedback_chars` | verifier and lifecycle-hook feedback | `_VERIFICATION_FEEDBACK_EVENT_MAX`, `_HOOK_AUDIT_VALUE_MAX` |
+  | `limits.agent.max_tool_retry_after_seconds` | tool retry delay clamp | `_MAX_TOOL_RETRY_AFTER_SECONDS` |
+  | `limits.agent.max_steps_ceiling` | `load_agent` step validation | `_MAX_STEPS_CEILING` |
+  | `limits.logging.max_record_chars` | `log_safe`, safe logging | `_DEFAULT_LOG_MAX_CHARS` |
+  | `limits.memory.max_summary_chars` | `SummarizingMemory` | `_DEFAULT_MAX_SUMMARY_CHARS` |
+  | `limits.memory.observation_snip_chars` | `SummarizingMemory` (0 never snips) | `_DEFAULT_OBSERVATION_SNIP_CHARS` |
+  | `limits.memory.max_artifact_chars` | `PathArtifactReGrounder` | `_DEFAULT_MAX_CHARS` |
+  | `limits.mcp.max_schema_text_chars` | MCP schema property text | `_MAX_SCHEMA_TEXT_CHARS` |
+  | `limits.mcp.max_tool_name_chars` | MCP tool names | `_MAX_TOOL_NAME_CHARS` |
+  | `limits.documents.max_upload_name_chars` | `save_uploaded_file` | `_MAX_UPLOAD_NAME_CHARS` |
+  | `limits.documents.max_upload_mb` | `save_uploaded_file` | `rag_system.document_processing.max_upload_bytes` |
+  | `limits.autograder.max_report_name_chars`, `max_raw_output_chars` | grade reports | `_MAX_REPORT_NAME_CHARS`, `_MAX_RAW_OUTPUT_CHARS` |
+  | `limits.files.max_read_bytes`, `max_write_bytes` | `ReadFileTool`, the write and edit file tools | `DEFAULT_MAX_BYTES`, `DEFAULT_MAX_WRITE_BYTES` |
+  | `limits.shell.default_timeout_seconds`, `max_timeout_seconds` | `ShellTool` (0 = no timeout) | `DEFAULT_TIMEOUT_SECONDS`, `MAX_TIMEOUT_SECONDS` |
+  | `limits.events.subscriber_warn_threshold` | `AgentEventBus` (0 = never warn) | `_SUBSCRIBER_WARN_THRESHOLD` |
+
+  `MCPServerConfig.max_tool_description_chars`, `max_tool_schema_properties`,
+  and `max_tools_per_server` stay per server and default to 0. Constructor
+  overrides keep working where they existed (`SummarizingMemory`,
+  `PathArtifactReGrounder`, `ReadFileTool`, the write tools, `ShellInput.timeout`)
+  and `ToolExecutor` gains `max_observation_chars`. The shipped state costs
+  what it says: no shell timeout unless one is set, no clamp on a
+  tool-supplied `retry_after`, no bound on the streaming parser's hold
+  buffer, and no observation snipping in compaction.
+  `demos/mcp/hostile_demo_settings.yml` is a copy-and-paste hardened profile.
+- Text hygiene is opt-in under `text_hygiene:` (`strip_invisible`,
+  `collapse_untrusted`, both off). Until switched on, `strip_invisible_text`
+  returns its input and `collapse_untrusted_text` only bounds length. A
+  `max_chars` of 0 or `None` is unbounded for both helpers and for `log_safe`.
+  One vendored table of invisible code points drives both the membership
+  check and the regex, and the strip is a single regex substitution.
+- Safe logging: every fairlib module obtains its logger from
+  `fairlib.core.log.get_logger`, which attaches a filter that, when
+  `logging.safe_logs` is on (off by default), collapses each record's message
+  and string arguments to one line bounded by `limits.logging.max_record_chars`.
+  Log call sites do not call `log_safe` by hand; `log_safe` stays exported
+  for one-off use. The filter does not rewrite `exc_info` tracebacks.
+- One observation cap: `ToolExecutor` bounds every tool result and rendered
+  failure at the point the observation is built
+  (`limits.observation.max_result_chars`, one marker,
+  `fairlib.modules.action.executor.OBSERVATION_TRUNCATION_MARKER`).
+  `WebSearcherTool`'s `max_result_chars` config key,
+  `WebDataExtractor(max_result_chars=)`, the RAG tool's `max_result_chars`,
+  and `MCPServerConfig.max_tool_result_chars` are gone. Framework-authored
+  observations the agent synthesizes itself (a missing observation, a hook
+  veto, an abandoned retry) and text a post-tool lifecycle hook substitutes
+  are not capped; verifier feedback appended to an observation is bounded by
+  `limits.agent.max_verification_feedback_chars`.
+- `KnowledgeBaseQueryTool` is `RAGQueryTool` in
+  `fairlib.modules.action.tools.rag_tool`, its input model is `RAGQueryInput`,
+  and its tool name is `search_knowledge_base`; the description does not
+  speak of course materials. Prompts that name the old tool must change.
+- Demos: every demo assembles the `SimpleAgent` it exercises.
+  `demo_two_sided_grounding` runs retrieval through `RAGQueryTool` inside an
+  agent and verifies the agent's answer; `demo_hard_timeout` shows the typed
+  timeout at the adapter and out of `agent.arun`; `demo_huggingface` ends by
+  putting the adapter behind an agent; `demo_smarter_compaction` Part 2
+  drives an agent over `SummarizingMemory`; `demo_structured_output` uses
+  `arun(validator=...)` instead of a hand-rolled retry loop.
+  `demos/mcp/mcp_hostile_server.py` declares tools that abuse every channel
+  into the prompt, and `demo_mcp_single_agent.py` shows the catalog and a
+  flood observation under the shipped settings, then under
+  `hostile_demo_settings.yml`, asserting each difference.
+- README: the install section is split into "Use fairlib in a project"
+  (`pip install fair-llm` and the extras) and "Develop fairlib" (clone and
+  `pip install -e ".[all,test]"`).
+
+- Compaction reinjection sinks clean untrusted text: the model-written
+  summary body is bounded by `limits.memory.max_summary_chars` (or
+  `SummarizingMemory(max_summary_chars=)`), invisible-stripped, and
+  banner-neutralized before it is framed, and `PathArtifactReGrounder` does
+  the same to each file body bounded by `limits.memory.max_artifact_chars`.
+  The banner vocabulary and the neutralizer live in
+  `fairlib.modules.memory._compaction_text`; the neutralizer runs after the
+  invisible strip so a zero-width-split banner is caught, rewrites a spelled
+  banner phrase (ASCII spellings, plain whitespace) to a hyphen-joined token,
+  absorbs ASCII dash runs touching it, and is idempotent. Summary and
+  re-ground detection keys on Message metadata, never on this text.
+
 - `autograder_utils.format_report` and `aggregate_and_format_report` now
   sanitize the untrusted grade file name and the grading model's output in
   the report string they return, not only in their log lines. This covers
@@ -207,8 +204,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   criterion label collapses to one line, prose keeps its structure) before
   they render, so a submission that steers the grader into a valid grade
   whose text fields carry a payload cannot smuggle a hidden or forged line
-  into a report a downstream agent or UI re-reads. The raw-output display is
-  also sliced before stripping so the scan cost is bounded by the cap.
+  into a report a downstream agent or UI re-reads. The bounds are
+  `limits.autograder.max_report_name_chars` and `max_raw_output_chars`.
   `format_report` also holds its "always return a report, never raise over
   the fairlib boundary" contract on any malformed model output: the
   parse-failure branch catches the whole `ValueError` family (a grading
@@ -216,31 +213,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `json.loads` raises as a bare `ValueError`, not the `JSONDecodeError`
   subclass), and a final guarded branch degrades any other unanticipated
   failure to a marked error report while logging the unexpected type.
-- `ToolInvocationError.render_observation` now collapses the rendered
-  failure line to one bounded visible line (whitespace and newlines
-  collapsed, invisible characters stripped, length capped) via
-  `collapse_untrusted_text`. Failure detail can quote text authored by
-  whatever the tool talked to - an MCP server's JSON-RPC error message, a
-  search API's error body - so a hostile endpoint that fails on purpose
-  gets no unbounded, unstripped channel into the observation the model
-  reads and cannot bypass the result hygiene applied on the success path.
-  Cleaning happens centrally at the single point where failure text enters
-  the prompt, so no adapter's except handler has to remember it; typed
-  fields (`raw_output`, `kind`, `tool_name`) are unchanged for debugging.
-  `ToolInputValidationError.render_observation` appends a schema-hint
-  correction block after that base line, and the appended hint now carries
-  its own length cap: the block is framework-authored multi-line structure
-  (its per-field text is already cleaned at schema synthesis) but its
-  aggregate size is the product of the field count and per-field caps, so a
-  hostile MCP server declaring the maximum number of wide fields could grow
-  the observation to tens of kilobytes past the base-line cap. The hint is
-  its own deliberately sized channel (structure and newlines preserved,
-  length bounded), so a real correction stays useful while a hostile tool
-  cannot reintroduce the unbounded channel the base cap closes.
-- `DocumentProcessor.save_uploaded_file` now treats the caller-supplied file
+- `ToolInvocationError.render_observation` passes the rendered failure line
+  through `collapse_untrusted_text` (one visible line when text hygiene is
+  on); failure detail can quote whatever the tool talked to, so it gets the
+  same treatment as a result. Length is the executor's job.
+  `ToolInputValidationError.render_observation` appends the schema hint
+  with its newlines kept, bounded by `limits.observation.max_schema_hint_chars`.
+- `DocumentProcessor.save_uploaded_file` treats the caller-supplied file
   name as untrusted: it rejects a non-string name, collapses the name to one
-  bounded visible line (control, format, and invisible characters removed) so
-  it cannot forge a log record or leave control bytes in the on-disk name,
+  visible line bounded by `limits.documents.max_upload_name_chars` (control,
+  format, and invisible characters removed when text hygiene is on),
   reduces it to a bare basename, and verifies the resolved path stays under
   `files_directory`, raising `DocumentProcessingError` otherwise. Any
   `ValueError`/`OSError` raised while normalizing a hostile name (an embedded
@@ -255,13 +237,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   between the containment check and the write is refused in the open
   syscall itself (surfaced as `DocumentProcessingError`) rather than
   followed - closing the check-then-act window instead of narrowing it.
-  Upload content is size-bounded by
-  `DocumentProcessingSettings.max_upload_bytes` (default 100 MiB): an
-  oversize base64 payload is rejected on its encoded length before the
-  decode allocates, and the decoded/raw byte length is checked again before
-  the write, so an untrusted upload cannot force an unbounded
-  in-memory allocation or disk write. This is the content-size counterpart
-  to the existing filename hygiene on the same path.
+  Upload content is bounded by `limits.documents.max_upload_mb` when set:
+  an oversize base64 payload is rejected on its encoded length before the
+  decode allocates, and the byte length is checked again before the write.
 - `DocumentProcessor`: a file whose extractor needs a missing optional extra
   now surfaces the actionable `ImportError` instead of silently yielding zero
   segments; the folder loaders skip such files, keep the rest of the corpus,
@@ -357,6 +335,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (documented transformers v4 paths the pinned 5.1.0 environment cannot
   exercise), and `demo_chaos_fault_suite.py` (drove a stub echo agent, no
   real model; the chaos scenarios stay fully exercised by `tests/chaos/`).
+
+### After this merge
+
+- Cut the next patch release with `/release`, then update `~/fairlib-tutorials`:
+  its `fair-llm` pin (`check_setup.py`, `README.md`, `HARDWARE.md`), its
+  `KnowledgeBaseQueryTool` / `course_knowledge_query` references
+  (`python/05_memory_that_survives.py`, `python/12_the_academy_archivist.py`,
+  both notebooks, `fairlib-part1.html`), and its imports to the top-level
+  `fairlib` exports.
 
 
 ## [0.6.1] - 2026-08-10
