@@ -156,6 +156,12 @@ def extract_rendered_prompt_document(planner: Any) -> Dict[str, Any]:
     return document
 
 
+_CONFIG_RECURSION_MSG = (
+    "config nesting exceeds the interpreter's recursion limit; "
+    "set multi_agent.max_config_nesting_depth to bound it"
+)
+
+
 def deterministic_view(config: Mapping[str, Any]) -> Dict[str, Any]:
     """Return an agent config with run-scoped noise removed for comparison.
 
@@ -166,13 +172,17 @@ def deterministic_view(config: Mapping[str, Any]) -> Dict[str, Any]:
         raise ConfigurationError(
             f"Config must be a JSON object; got {type(config).__name__}."
         )
-    return _strip_non_deterministic_config(dict(config), depth=0)
+    try:
+        return _strip_non_deterministic_config(dict(config), depth=0, stack=())
+    except RecursionError as exc:
+        raise ConfigurationError(_CONFIG_RECURSION_MSG) from exc
 
 
 def _strip_non_deterministic_config(
     payload: Dict[str, Any],
     *,
     depth: int,
+    stack: tuple[int, ...],
 ) -> Dict[str, Any]:
     max_depth = max_config_nesting_depth_limit()
     if max_depth > 0 and depth > max_depth:
@@ -192,16 +202,36 @@ def _strip_non_deterministic_config(
         data["prompts"] = prompts_copy
     workers = data.get("workers")
     if isinstance(workers, dict):
-        data["workers"] = {
-            name: _strip_non_deterministic_config(dict(worker), depth=depth + 1)
-            if isinstance(worker, Mapping)
-            else worker
-            for name, worker in workers.items()
-        }
+        stripped_workers: Dict[str, Any] = {}
+        for name, worker in workers.items():
+            if isinstance(worker, Mapping):
+                worker_id = id(worker)
+                if worker_id in stack:
+                    raise ConfigurationError(
+                        "Cycle detected while stripping non-deterministic "
+                        "config keys; a nested section references an ancestor "
+                        "node in the nesting tree."
+                    )
+                stripped_workers[name] = _strip_non_deterministic_config(
+                    dict(worker),
+                    depth=depth + 1,
+                    stack=stack + (worker_id,),
+                )
+            else:
+                stripped_workers[name] = worker
+        data["workers"] = stripped_workers
     manager = data.get("manager")
     if isinstance(manager, Mapping):
+        manager_id = id(manager)
+        if manager_id in stack:
+            raise ConfigurationError(
+                "Cycle detected while stripping non-deterministic config keys; "
+                "a nested section references an ancestor node in the nesting tree."
+            )
         data["manager"] = _strip_non_deterministic_config(
-            dict(manager), depth=depth + 1
+            dict(manager),
+            depth=depth + 1,
+            stack=stack + (manager_id,),
         )
     return data
 

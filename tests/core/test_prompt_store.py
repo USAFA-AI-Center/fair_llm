@@ -206,5 +206,26 @@ def test_deterministic_view_yaml_anchor_cycle_raises_configuration_error(monkeyp
     monkeypatch.setattr(config_mod.settings.multi_agent, "max_config_nesting_depth", 64)
     text = "manager: &a\n  workers:\n    b: *a\n"
     config = yaml.safe_load(text)
-    with pytest.raises(ConfigurationError, match="maximum depth"):
+    with pytest.raises(ConfigurationError, match="[Cc]ycle"):
         deterministic_view(config)
+
+
+def test_deterministic_view_yaml_anchor_cycle_default_knob_raises_configuration_error():
+    import yaml
+
+    text = "manager: &a\n  workers:\n    b: *a\n"
+    config = yaml.safe_load(text)
+    with pytest.raises(ConfigurationError, match="[Cc]ycle"):
+        deterministic_view(config)
+
+
+def test_deterministic_view_deep_tree_default_knob_raises_configuration_error():
+    node: dict = {"prompts": {}, "agent": {"tools": []}}
+    for _ in range(1000):
+        node = {
+            "prompts": {},
+            "agent": {"tools": []},
+            "workers": {"w": node},
+        }
+    with pytest.raises(ConfigurationError, match="recursion limit"):
+        deterministic_view(node)

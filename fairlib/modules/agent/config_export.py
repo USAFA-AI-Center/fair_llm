@@ -18,9 +18,9 @@ import yaml
 from fairlib.core.base_agent import BaseAgent
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.prompts.store import (
-    max_config_nesting_depth_limit,
     extract_prompts,
     extract_rendered_prompt_document,
+    max_config_nesting_depth_limit,
 )
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.agent.worker_tool import WorkerAgentTool
@@ -180,9 +180,18 @@ def _extract_config_recursive(
     return config
 
 
+_CONFIG_RECURSION_MSG = (
+    "config nesting exceeds the interpreter's recursion limit; "
+    "set multi_agent.max_config_nesting_depth to bound it"
+)
+
+
 def extract_config(agent: BaseAgent) -> Dict[str, Any]:
     """Extract complete configuration from a running agent."""
-    return _extract_config_recursive(agent, stack=(), depth=0)
+    try:
+        return _extract_config_recursive(agent, stack=(), depth=0)
+    except RecursionError as exc:
+        raise ConfigurationError(_CONFIG_RECURSION_MSG) from exc
 
 
 def _infer_config_format(path: Path) -> str:

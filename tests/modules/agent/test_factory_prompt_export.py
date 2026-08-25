@@ -296,6 +296,83 @@ def test_load_deep_workers_chain_raises_configuration_error(tmp_path, monkeypatc
         load_agent_config(str(path))
 
 
+def test_load_deep_workers_default_knob_raises_configuration_error(tmp_path):
+    """At default unlimited depth, megatrees hit the recursion backstop."""
+
+    def _deep_node(depth: int) -> dict:
+        node: dict = {
+            "version": "1.0",
+            "type": "agent",
+            "prompts": {},
+            "agent": {"tools": []},
+        }
+        for _ in range(depth):
+            node = {
+                "version": "1.0",
+                "type": "agent",
+                "prompts": {},
+                "agent": {"tools": []},
+                "workers": {"w": node},
+            }
+        return node
+
+    path = tmp_path / "deep_default.json"
+    path.write_text(json.dumps(_deep_node(1000)), encoding="utf-8")
+    with pytest.raises(ConfigurationError, match="recursion limit"):
+        load_agent_config(str(path))
+
+
+def test_load_yaml_anchor_cycle_default_knob_raises_configuration_error(tmp_path):
+    """YAML anchor cycles raise ConfigurationError at default unlimited depth."""
+    path = tmp_path / "cycle.yml"
+    path.write_text(
+        """
+version: "1.0"
+type: agent
+prompts: {}
+agent:
+  tools: []
+manager: &a
+  version: "1.0"
+  type: agent
+  prompts: {}
+  agent:
+    tools: []
+  workers:
+    b: *a
+""",
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigurationError, match="[Cc]ycle"):
+        load_agent_config(str(path))
+
+
+def test_load_shared_yaml_anchor_across_siblings(tmp_path):
+    """Shared non-cyclic YAML anchors across sibling workers still load."""
+    llm = MagicMock(spec=AbstractChatModel)
+    path = tmp_path / "shared.yml"
+    path.write_text(
+        """
+version: "1.0"
+type: agent
+prompts: {}
+agent:
+  tools: []
+workers:
+  alpha: &w
+    version: "1.0"
+    type: agent
+    prompts: {}
+    agent:
+      tools: []
+  beta: *w
+""",
+        encoding="utf-8",
+    )
+    agent = load_agent(str(path), llm)
+    assert agent is not None
+
+
 def test_load_non_object_root_raises_typed(tmp_path):
     path = tmp_path / "list.json"
     path.write_text("[1, 2]", encoding="utf-8")

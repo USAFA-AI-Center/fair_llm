@@ -32,10 +32,10 @@ from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.tools import AbstractToolRegistry
 from fairlib.core.prompts import PromptBuilder
 from fairlib.core.prompts.store import (
-    max_config_nesting_depth_limit,
-    max_workers_per_level_limit,
     ROLE_DEFINITION_KEY,
     apply_prompts,
+    max_config_nesting_depth_limit,
+    max_workers_per_level_limit,
 )
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.builtin_tools.safe_calculator import (
@@ -47,9 +47,9 @@ from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.agent.worker_manager import build_worker_manager
 from fairlib.modules.agent.worker_tool import WorkerAgentTool
 from fairlib.modules.memory.base import WorkingMemory
+from fairlib.modules.planning.parse_helpers import provider_from_llm
 from fairlib.modules.planning.react_planner import ReActPlanner
 from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
-from fairlib.modules.planning.parse_helpers import provider_from_llm
 
 logger = logging.getLogger(__name__)
 
@@ -122,10 +122,17 @@ def _validate_agent_section(agent: Any, label: str) -> None:
         )
 
 
+_CONFIG_RECURSION_MSG = (
+    "config nesting exceeds the interpreter's recursion limit; "
+    "set multi_agent.max_config_nesting_depth to bound it"
+)
+
+
 def _validate_nested_worker_configs(
     value: Any,
     label: str = "workers",
     depth: int = 0,
+    stack: tuple[int, ...] = (),
 ) -> None:
     """Validate nested worker config maps with depth and width bounds."""
     if not isinstance(value, dict):
@@ -150,6 +157,13 @@ def _validate_nested_worker_configs(
                 f"{entry_label} must be a JSON object; "
                 f"got {type(worker_payload).__name__}."
             )
+        payload_id = id(worker_payload)
+        if payload_id in stack:
+            raise ConfigurationError(
+                f"Cycle detected in {label}; a worker config references "
+                "an ancestor node in the nesting tree."
+            )
+        child_stack = stack + (payload_id,)
         if "agent" in worker_payload:
             _validate_agent_section(
                 worker_payload["agent"],
@@ -161,6 +175,7 @@ def _validate_nested_worker_configs(
                 nested,
                 label=f"{entry_label}.workers",
                 depth=depth + 1,
+                stack=child_stack,
             )
 
 
@@ -169,8 +184,16 @@ def _validate_agent_config_tree(
     *,
     label: str = "config",
     depth: int = 0,
+    stack: tuple[int, ...] = (),
 ) -> None:
     """Validate workers and manager nesting in a loaded agent config."""
+    config_id = id(config)
+    if config_id in stack:
+        raise ConfigurationError(
+            f"Cycle detected in {label}; a nested section references "
+            "an ancestor node in the nesting tree."
+        )
+    child_stack = stack + (config_id,)
     max_depth = max_config_nesting_depth_limit()
     if max_depth > 0 and depth > max_depth:
         raise ConfigurationError(
@@ -182,7 +205,9 @@ def _validate_agent_config_tree(
             raise ConfigurationError(
                 f"'workers' must be a JSON object; got {type(workers).__name__}."
             )
-        _validate_nested_worker_configs(workers, "workers", depth=depth)
+        _validate_nested_worker_configs(
+            workers, "workers", depth=depth, stack=child_stack
+        )
     if "agent" in config:
         _validate_agent_section(config["agent"], "'agent'")
     if "manager" in config:
@@ -195,6 +220,7 @@ def _validate_agent_config_tree(
             manager,
             label=f"{label}.manager",
             depth=depth + 1,
+            stack=child_stack,
         )
 
 
@@ -238,7 +264,10 @@ def load_agent_config(path: str) -> Dict[str, Any]:
             f"got {type(config).__name__}."
         )
 
-    _validate_agent_config_tree(config)
+    try:
+        _validate_agent_config_tree(config)
+    except RecursionError as exc:
+        raise ConfigurationError(_CONFIG_RECURSION_MSG) from exc
 
     return config
 
@@ -336,7 +365,10 @@ def load_agent_from_config_dict(
     config: Dict[str, Any], llm: AbstractChatModel
 ) -> BaseAgent:
     """Build an agent from a config dict (not a file path)."""
-    _validate_agent_config_tree(config)
+    try:
+        _validate_agent_config_tree(config)
+    except RecursionError as exc:
+        raise ConfigurationError(_CONFIG_RECURSION_MSG) from exc
 
     prompts = config.get("prompts") or {}
     agent_spec = config.get("agent") or {}
