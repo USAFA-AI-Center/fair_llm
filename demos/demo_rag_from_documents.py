@@ -14,7 +14,7 @@ The workflow covers chunking strategies through DocumentProcessor (sentence,
 fixed-size, semantic), metadata filters on SimpleRetriever, incremental
 add_documents on vector stores, loading README.md, embedding with
 SentenceTransformerEmbedder, storing in ChromaDBVectorStore, retrieving with
-KnowledgeBaseQueryTool, and generating answers with a local HuggingFace model.
+RAGQueryTool, and generating answers with a local HuggingFace model.
 
 Run: PYTHONPATH=. python demos/demo_rag_from_documents.py
 Requires chromadb, sentence-transformers, and a GPU for the agent section.
@@ -39,7 +39,7 @@ from fairlib import (
     Document,
     HuggingFaceAdapter,
     InMemoryVectorStore,
-    KnowledgeBaseQueryTool,
+    RAGQueryTool,
     LongTermMemory,
     ChromaDBVectorStore,
     ReActPlanner,
@@ -131,9 +131,9 @@ async def demo_chroma_rag_agent() -> None:
     long_term_memory.add_document(chunks)
     logger.info("Document successfully ingested into long-term memory.")
 
-    knowledge_tool = KnowledgeBaseQueryTool(retriever)
+    rag_tool = RAGQueryTool(retriever)
     tool_registry = ToolRegistry()
-    tool_registry.register_tool(knowledge_tool)
+    tool_registry.register_tool(rag_tool)
 
     planner = ReActPlanner(llm, tool_registry)
     executor = ToolExecutor(tool_registry)
@@ -142,7 +142,7 @@ async def demo_chroma_rag_agent() -> None:
     rag_agent = SimpleAgent(llm, planner, executor, working_memory)
     rag_agent.role_description = (
         "You are a helpful AI assistant and an expert on the FAIR-LLM framework. "
-        "You MUST use the 'course_knowledge_query' tool to answer questions about "
+        "You MUST use the 'search_knowledge_base' tool to answer questions about "
         "the framework, its principles, or its architecture."
     )
     logger.info("RAG agent created.")

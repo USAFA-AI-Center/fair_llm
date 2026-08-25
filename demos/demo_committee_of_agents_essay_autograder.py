@@ -124,7 +124,7 @@ from fairlib import (
     AgentEventBus,
     GradeEssayFromRubricTool,
     HuggingFaceAdapter,
-    KnowledgeBaseQueryTool,
+    RAGQueryTool,
     SimpleAgent,
     SimpleRetriever,
     WorkerAgentTool,
@@ -211,9 +211,9 @@ async def grade_single_essay(essay_doc, rubric, knowledge_base):
     if knowledge_base:
         fact_checker = create_grader(
             llm,
-            "A research assistant. Use the 'course_knowledge_query' tool to "
+            "A research assistant. Use the 'search_knowledge_base' tool to "
             "verify claims made in a text against the course materials.",
-            [KnowledgeBaseQueryTool(SimpleRetriever(knowledge_base.vector_store))],
+            [RAGQueryTool(SimpleRetriever(knowledge_base.vector_store))],
         )
         worker_tools.append(
             WorkerAgentTool(

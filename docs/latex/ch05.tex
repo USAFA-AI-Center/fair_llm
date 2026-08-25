@@ -205,7 +205,7 @@ remembers its environment.
     tools an agent is equipped with.
   \item
     The tools themselves (SafeCalculatorTool, WebSearcherTool,
-    KnowledgeBaseQueryTool, etc.) are the individual "appendages." Each
+    RAGQueryTool, etc.) are the individual "appendages." Each
     is a self-contained class that inherits from AbstractTool and
     performs one specific function.
   \end{itemize}
@@ -234,7 +234,7 @@ remembers its environment.
       and source payloads.
     \item
       4. \texttt{SimpleRetriever} or \texttt{CrossEncoderRerankingRetriever} retrieves
-      relevant context, and \texttt{KnowledgeBaseQueryTool} exposes that
+      relevant context, and \texttt{RAGQueryTool} exposes that
       capability to the agent.
     \end{enumerate}
   \item

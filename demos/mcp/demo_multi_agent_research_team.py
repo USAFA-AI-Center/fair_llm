@@ -149,7 +149,7 @@ from fairlib import ToolRegistry, ToolExecutor
 #   GraphingTool        - Creates matplotlib visualizations
 #   WebDataExtractor    - Structured data extraction from web pages
 #   CodeExecutionTool   - Sandboxed Python code execution
-#   KnowledgeBaseQueryTool - RAG query interface
+#   RAGQueryTool - RAG query interface
 #   GradeEssayFromRubricTool  - Essay autograding
 #   GradeCodeFromRubricTool   - Code autograding
 from fairlib import SafeCalculatorTool, WebSearcherTool

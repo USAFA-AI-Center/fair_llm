@@ -1,18 +1,11 @@
-# fairlib.modules.action/tools/knowledge_tool.py
-"""
-Knowledge base query tool (RAG).
+# fairlib/modules/action/tools/rag_tool.py
+"""Retrieval-augmented generation (RAG) query tool.
 
-This module provides a specialized tool that allows an agent to perform
-Retrieval-Augmented Generation (RAG) queries against a pre-built knowledge
-base (vector store).
-
-KnowledgeBaseQueryTool takes a natural language query (for example, a claim
-from a student's essay) and uses a retriever to find the most semantically
-similar text chunks from the course materials. It then numbers those hits as
-[S1], [S2], ... in the Observation and asks the model to cite only those
-markers, so a post-generation CitationVerifier can check the citations.
-
-This tool is the key component that enables the FactChecker agent.
+RAGQueryTool gives an agent a search over a knowledge base (a vector store
+behind an AbstractRetriever). It takes a natural language query, retrieves
+the most similar passages, numbers them [S1], [S2], ... in the observation,
+and asks the model to cite only those markers so a CitationVerifier can
+check the answer afterwards.
 """
 
 import threading
@@ -34,29 +27,26 @@ from fairlib.core.log import get_logger
 # Configure a logger for this specific module
 logger = get_logger(__name__)
 
-class KnowledgeQueryInput(BaseModel):
+class RAGQueryInput(BaseModel):
     """The claim or topic to look up in the knowledge base."""
 
     query: str = Field(
-        description="A natural language query or claim to verify against course materials."
+        description="A natural language query or claim to look up in the knowledge base."
     )
 
 
-class KnowledgeBaseQueryTool(AbstractTool):
-    """
-    A tool that allows an agent to query a RAG knowledge base to find
-    relevant context or verify claims.
-    """
+class RAGQueryTool(AbstractTool):
+    """Query a RAG knowledge base for relevant passages or to verify a claim."""
 
     # The name the agent will use to call this tool.
-    name = "course_knowledge_query"
+    name = "search_knowledge_base"
     # The description helps the agent's planner understand when to use this tool.
     description = (
-        "Queries course materials to verify claims or find information relevant "
-        "to a topic. Returned passages are numbered [S1], [S2], ...; cite only "
-        "those markers and do not invent sources."
+        "Searches the knowledge base to verify claims or find information "
+        "relevant to a topic. Returned passages are numbered [S1], [S2], ...; "
+        "cite only those markers and do not invent sources."
     )
-    input_schema = KnowledgeQueryInput
+    input_schema = RAGQueryInput
     output_schema = TextResult
     # Retrieval reads from the vector store. Session marker state is guarded by
     # a threading.Lock so parallel READ_ONLY batches cannot assign duplicate [S#].
@@ -126,7 +116,7 @@ class KnowledgeBaseQueryTool(AbstractTool):
         """
         return strip_invisible_text(text or "")
 
-    async def acall(self, tool_input: KnowledgeQueryInput) -> ToolOutput:
+    async def acall(self, tool_input: RAGQueryInput) -> ToolOutput:
         """
         Executes the RAG query against the knowledge base.
 

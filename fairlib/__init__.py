@@ -276,7 +276,7 @@ _LAZY_LOAD_MAP = {
     "ShellTool": "fairlib.modules.action.tools.builtin_tools.shell_tool",
 
     # Autograder Tools
-    "KnowledgeBaseQueryTool": "fairlib.modules.action.tools.knowledge_tool",
+    "RAGQueryTool": "fairlib.modules.action.tools.rag_tool",
     "GradeEssayFromRubricTool": "fairlib.modules.action.tools.grading_tool",
     "GradeCodeFromRubricTool": "fairlib.modules.action.tools.grading_tool",
     "CodeExecutionTool": "fairlib.modules.action.tools.code_execution_tool",
@@ -522,7 +522,7 @@ __all__ = [
     "ShellTool",
 
     # Autograder Tools
-    "KnowledgeBaseQueryTool",
+    "RAGQueryTool",
     "GradeEssayFromRubricTool",
     "GradeCodeFromRubricTool",
     "CodeExecutionTool",
@@ -684,7 +684,7 @@ if TYPE_CHECKING:
     from fairlib.modules.action.tools.code_execution_tool import CodeExecutionTool
     from fairlib.modules.action.tools.grading_tool import (GradeCodeFromRubricTool,
                                                     GradeEssayFromRubricTool)
-    from fairlib.modules.action.tools.knowledge_tool import KnowledgeBaseQueryTool
+    from fairlib.modules.action.tools.rag_tool import RAGQueryTool
     from fairlib.modules.action.tools.graphing_tool import GraphingTool
     from fairlib.modules.action.tools.builtin_tools.data_extractor import WebDataExtractor
 

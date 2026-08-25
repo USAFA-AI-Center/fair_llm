@@ -95,7 +95,7 @@ through a robust Retrieval-Augmented Generation (RAG) pipeline.
   a query is made, a \textbf{Retriever} (modules/memory/retriever.py)
   uses the vector store to find the most semantically similar document
   chunks. This entire process is exposed to the agent through a
-  dedicated tool, the \textbf{KnowledgeBaseQueryTool}
+  dedicated tool, the \textbf{RAGQueryTool}
   (modules/action/tools/knowledge\_tool.py), allowing the agent to
   consciously decide when to access its long-term memory.
 \end{itemize}
