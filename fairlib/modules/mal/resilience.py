@@ -1,20 +1,11 @@
-"""Wall-clock resilience for MAL adapter calls.
+"""Wall-clock and availability guard for MAL adapter calls.
 
-Sync adapter paths are bounded by their transport's native deadline
-(OpenAI/Anthropic SDK timeout= kwarg, httpx/requests timeouts,
-transformers max_time), because a thread-side wrapper cannot cancel a
-running call. The Resilience class supplies timeout validation,
-asyncio.wait_for belt-and-suspenders on ainvoke/astream (with per-chunk
-liveness deadlines for streams). Streams are exempt from whole-completion
-post-processing by design: chunks are delivered as they arrive.
-
-Degenerate-output recovery lives in planner parse-failure fallback (see
-fairlib.modules.planning.parse_helpers) and is opt-in via the sanitizer
-settings block.
-
-The optional circuit breaker (OpenAI, Anthropic, Ollama adapters) fails
-fast while a provider is unhealthy. HuggingFace and the load balancer do
-not construct Resilience with breaker coverage for their sync-heavy paths.
+Sync adapter paths rely on their transport's own deadline (SDK timeout
+kwargs, httpx and requests timeouts, transformers max_time) because a
+wrapper thread cannot cancel a running call. Resilience validates the
+timeout, applies an asyncio.wait_for deadline to ainvoke and a per-chunk
+deadline to astream, and owns an optional per-provider circuit breaker
+that fails fast while a provider is unhealthy.
 """
 
 from __future__ import annotations
@@ -39,9 +30,9 @@ from fairlib.modules.mal.circuit_breaker import (
 class Resilience:
     """Per-adapter wall-clock and availability guard for async provider calls.
 
-    Each adapter constructs one instance with its provider name and the
-    caller-supplied timeout; the instance owns validation, the async
-    deadline mechanics, and a dedicated circuit breaker registry.
+    Each adapter constructs one instance with its provider name and timeout;
+    the instance owns timeout validation, the async deadlines, and its own
+    circuit breaker registry.
     """
 
     def __init__(
