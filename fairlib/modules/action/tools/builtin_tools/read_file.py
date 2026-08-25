@@ -18,7 +18,6 @@ from pydantic import BaseModel, Field
 from fairlib.core.errors import ToolInvocationError
 from fairlib.core.interfaces.tools import ToolOutput
 from fairlib.modules.action.tools.builtin_tools._rooted_file_tool import (
-    DEFAULT_MAX_BYTES,
     RootedFileTool,
     looks_binary,
 )
@@ -80,9 +79,14 @@ class ReadFileTool(RootedFileTool):
     input_schema = ReadFileInput
     output_schema = FileContent
 
-    def __init__(self, root, max_bytes: int = DEFAULT_MAX_BYTES):
+    def __init__(self, root, max_bytes: "int | None" = None):
+        """max_bytes defaults to limits.files.max_read_bytes; 0 reads whole files."""
+        from fairlib.core.config import resolve_setting
+
         super().__init__(root)
-        self._max_bytes = max_bytes
+        self._max_bytes = int(
+            resolve_setting(max_bytes, "limits", "files", "max_read_bytes") or 0
+        )
 
     async def acall(self, tool_input: ReadFileInput) -> ToolOutput:
         target = self._resolve(tool_input.path)
@@ -98,7 +102,7 @@ class ReadFileTool(RootedFileTool):
         size_bytes = target.stat().st_size
         try:
             with target.open("rb") as handle:
-                raw = handle.read(self._max_bytes)
+                raw = handle.read(self._max_bytes or -1)
         except OSError as exc:
             raise ToolInvocationError(
                 f"Could not read '{tool_input.path}': {exc}",

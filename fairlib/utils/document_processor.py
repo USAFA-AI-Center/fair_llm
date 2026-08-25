@@ -25,8 +25,8 @@ from pptx import Presentation
 from pptx.enum.shapes import MSO_SHAPE_TYPE
 import pandas as pd
 
-from fairlib.core.config_schemas import DocumentProcessingSettings
 from fairlib.core.errors import DocumentProcessingError
+from fairlib.core.limits import limit, limit_float
 from fairlib.core.optional_deps import MissingExtraError, missing_extra_error
 from fairlib.core.text_hygiene import collapse_untrusted_text
 from fairlib.core.types import Document
@@ -34,18 +34,6 @@ from fairlib.utils.chunking import ChunkingStrategy, resolve_chunking_strategy
 from fairlib.core.log import get_logger
 
 _T = TypeVar("_T")
-
-# Upper bound on a stored upload filename. Long enough for any real name,
-# short enough to stay well under filesystem name limits after the untrusted
-# name is collapsed to one visible line.
-_MAX_UPLOAD_NAME_CHARS = 200
-
-# Fallback content-size cap when no config supplies one. The schema field
-# DocumentProcessingSettings.max_upload_bytes is the source of truth; this
-# mirrors its default for a processor constructed without settings.
-_DEFAULT_MAX_UPLOAD_BYTES = DocumentProcessingSettings.model_fields[
-    "max_upload_bytes"
-].default
 
 logger = get_logger(__name__)
 
@@ -79,9 +67,12 @@ class DocumentProcessor:
             {".pdf", ".docx", ".pptx", ".xlsx", ".txt", ".csv", ".sql"},
         )
         self.max_chunk_chars = self.config.get("max_chunk_chars", 1000)
-        self.max_upload_bytes = self.config.get(
-            "max_upload_bytes", _DEFAULT_MAX_UPLOAD_BYTES
+        # Upload size cap in megabytes (limits.documents.max_upload_mb); kept
+        # in bytes for the comparisons below. 0 means unlimited.
+        max_upload_mb = self.config.get(
+            "max_upload_mb", limit_float("limits", "documents", "max_upload_mb")
         )
+        self.max_upload_bytes = int(float(max_upload_mb) * 1024 * 1024)
         self.enable_ocr = self.config.get("enable_ocr", False)
         self.ocr_dpi = self.config.get("ocr_dpi", 200)
         self.ocr_grayscale = self.config.get("ocr_grayscale", True)
@@ -105,10 +96,6 @@ class DocumentProcessor:
             self.max_chunk_chars = self.config.get(
                 "max_chunk_chars",
                 rag_config.document_processing.max_chunk_chars
-            )
-            self.max_upload_bytes = self.config.get(
-                "max_upload_bytes",
-                rag_config.document_processing.max_upload_bytes
             )
             self.chunking_strategy = resolve_chunking_strategy(
                 self.config.get("chunking_strategy", self.config.get("chunking", "semantic"))
@@ -188,7 +175,7 @@ class DocumentProcessor:
                 f"Upload filename must be a string, got {type(filename).__name__}"
             )
         safe_name = collapse_untrusted_text(
-            os.path.basename(filename), _MAX_UPLOAD_NAME_CHARS
+            os.path.basename(filename), limit("limits", "documents", "max_upload_name_chars")
         )
         if not safe_name or safe_name in ('.', '..'):
             raise DocumentProcessingError(f"Unsafe upload filename: {filename!r}")
@@ -217,10 +204,10 @@ class DocumentProcessor:
             # ~4/3, so an encoded string past the cap cannot decode to a
             # within-cap blob, and rejecting here avoids paying the decode
             # (and its transient allocation) on an oversize payload.
-            if len(content) > self.max_upload_bytes * 4 // 3 + 4:
+            if self.max_upload_bytes and len(content) > self.max_upload_bytes * 4 // 3 + 4:
                 raise DocumentProcessingError(
-                    f"Upload content exceeds max_upload_bytes "
-                    f"({self.max_upload_bytes})."
+                    f"Upload content exceeds limits.documents.max_upload_mb "
+                    f"({self.max_upload_bytes} bytes)."
                 )
             try:
                 content = base64.b64decode(content)
@@ -236,10 +223,10 @@ class DocumentProcessor:
         # Bound the decoded/raw byte length before the write, so neither the
         # base64 path (whose exact decoded size is only known now) nor the
         # already-bytes path can write an unbounded file to disk.
-        if len(content) > self.max_upload_bytes:
+        if self.max_upload_bytes and len(content) > self.max_upload_bytes:
             raise DocumentProcessingError(
-                f"Upload content exceeds max_upload_bytes "
-                f"({self.max_upload_bytes})."
+                f"Upload content exceeds limits.documents.max_upload_mb "
+                f"({self.max_upload_bytes} bytes)."
             )
         
         # Create subdirectories if needed

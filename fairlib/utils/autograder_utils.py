@@ -28,6 +28,7 @@ from pydantic import ValidationError
 
 # Framework imports
 from fairlib.core.errors import ConfigurationError
+from fairlib.core.limits import bounded, limit
 from fairlib.core.text_hygiene import (
     collapse_untrusted_text,
     strip_invisible_text,
@@ -59,28 +60,21 @@ except Exception:
 
 logger = get_logger(__name__)
 
-# Bounds for untrusted text rendered into a grade report or its log line: the
-# graded file name and the grading model's output (the raw string and, on the
-# success path, the parsed feedback and per-criterion prose). A short label
-# (name, criterion) collapses to one bounded line; a prose field keeps its
-# line structure for a human reader but strips invisible characters and is
-# length-bounded.
-_MAX_REPORT_NAME_CHARS = 200
-_MAX_RAW_OUTPUT_CHARS = 2000
+def _name_cap() -> int:
+    """limits.autograder.max_report_name_chars for names and criterion labels."""
+    return limit("limits", "autograder", "max_report_name_chars")
 
 
 def _safe_display(text: object) -> str:
-    """Render untrusted prose for a grade report: invisible-stripped and
-    length-bounded, keeping newlines as legitimate structure.
+    """Render untrusted prose for a grade report, keeping its newlines.
 
-    The input is sliced before stripping so the scan cost is bounded by the
-    output cap, not by the length of a hostile input. strip_invisible_text
-    itself carries no length bound, so a caller that hands it a large model
-    completion would otherwise pay a scan proportional to that completion.
+    Invisible characters are stripped when text hygiene is on, and the
+    length is bounded by limits.autograder.max_raw_output_chars.
     """
-    return strip_invisible_text(str(text)[: _MAX_RAW_OUTPUT_CHARS * 10])[
-        :_MAX_RAW_OUTPUT_CHARS
-    ]
+    return bounded(
+        strip_invisible_text(str(text)),
+        limit("limits", "autograder", "max_raw_output_chars"),
+    )
 
 
 # ------------------------------------------------------------------------------
@@ -184,7 +178,7 @@ def format_report(grade_json_str: str, filename: str) -> str:
     # report frame. Sanitize once and use the clean forms below. The original
     # grade_json_str is still parsed as JSON; only its display copy is
     # invisible-stripped and length-bounded.
-    safe_name = collapse_untrusted_text(filename, _MAX_REPORT_NAME_CHARS)
+    safe_name = collapse_untrusted_text(filename, _name_cap())
     safe_raw = _safe_display(grade_json_str)
     try:
         raw_data = json.loads(grade_json_str)
@@ -238,7 +232,7 @@ def format_report(grade_json_str: str, filename: str) -> str:
 
         for item in data.graded_criteria:
             safe_criterion = collapse_untrusted_text(
-                item.criterion, _MAX_REPORT_NAME_CHARS
+                item.criterion, _name_cap()
             )
             safe_justification = _safe_display(item.justification).strip()
             report_lines.append(
@@ -578,7 +572,7 @@ def aggregate_and_format_report(json_list: List[str], filename: str, method: str
         # filename is untrusted (an uploaded name); collapse it to one
         # bounded line before it reaches the log or the returned report so a
         # newline cannot forge a log record or break the report frame.
-        safe_name = collapse_untrusted_text(filename, _MAX_REPORT_NAME_CHARS)
+        safe_name = collapse_untrusted_text(filename, _name_cap())
         logger.error(
             "Failed to aggregate grades for %s: %s",
             safe_name,

@@ -17,17 +17,6 @@ from pathlib import Path
 from fairlib.core.errors import ConfigurationError, ToolInvocationError
 from fairlib.core.interfaces.tools import AbstractTool, SideEffect
 
-# Read cap for a single file. A file larger than this is read up to the cap and
-# reported as truncated, so a navigation tool never pulls an unbounded blob into
-# the agent's context. Progressive disclosure: the agent opens a window, sees
-# the true byte size, and asks for more if it needs it.
-DEFAULT_MAX_BYTES = 1_000_000
-
-# Write cap for a single file. A write or edit whose result exceeds this is
-# refused rather than committed, so a tool cannot exhaust the disk under the
-# granted root in a loop. Mirrors the read cap above; configurable per instance.
-DEFAULT_MAX_WRITE_BYTES = 1_000_000
-
 # Bytes sampled from the head of a file to decide whether it is binary. A NUL in
 # the sample is the conventional binary signal; a binary file is refused rather
 # than decoded into garbage that pollutes the observation.
@@ -143,14 +132,21 @@ class RootedWriteTool(_RootedTool):
     side_effect = SideEffect.MUTATING
     required_capability = "filesystem.write"
 
-    def __init__(self, root: "str | Path | None", max_bytes: int = DEFAULT_MAX_WRITE_BYTES) -> None:
-        """Confine the tool to root and cap how many bytes a write may commit."""
+    def __init__(self, root: "str | Path | None", max_bytes: "int | None" = None) -> None:
+        """Confine the tool to root and cap how many bytes a write may commit.
+
+        max_bytes defaults to limits.files.max_write_bytes; 0 means unlimited.
+        """
+        from fairlib.core.config import resolve_setting
+
         super().__init__(root)
-        self._max_bytes = max_bytes
+        self._max_bytes = int(
+            resolve_setting(max_bytes, "limits", "files", "max_write_bytes") or 0
+        )
 
     def _check_size(self, data: bytes, path: str) -> None:
         """Refuse a write whose byte length exceeds the per-instance cap."""
-        if len(data) > self._max_bytes:
+        if self._max_bytes and len(data) > self._max_bytes:
             raise ToolInvocationError(
                 f"Refusing to write '{path}': {len(data)} bytes exceeds the "
                 f"{self._max_bytes}-byte limit for this tool.",

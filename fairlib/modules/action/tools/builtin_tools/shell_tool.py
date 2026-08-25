@@ -20,6 +20,7 @@ future work, the same way the code-execution tool documents it.
 """
 
 import subprocess
+from typing import Optional
 from pathlib import Path
 
 from pydantic import BaseModel, Field
@@ -27,11 +28,8 @@ from pydantic import BaseModel, Field
 from fairlib.core.errors import ConfigurationError, ToolInvocationError
 from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.interfaces.tools import SideEffect, ToolOutput
+from fairlib.core.limits import limit
 from fairlib.modules.action.tools.builtin_tools._rooted_file_tool import _RootedTool
-
-DEFAULT_TIMEOUT_SECONDS = 30
-MAX_TIMEOUT_SECONDS = 300
-
 
 def _to_text(value: "str | bytes | None") -> str:
     """Decode captured subprocess output to text.
@@ -50,11 +48,13 @@ class ShellInput(BaseModel):
     """A shell command and an optional wall-clock timeout."""
 
     command: str = Field(description="The shell command line to run from the tool's root directory.")
-    timeout: int = Field(
-        default=DEFAULT_TIMEOUT_SECONDS,
+    timeout: Optional[int] = Field(
+        default=None,
         ge=1,
-        le=MAX_TIMEOUT_SECONDS,
-        description="Seconds to allow the command before it is killed.",
+        description=(
+            "Seconds to allow the command before it is killed. Defaults to "
+            "limits.shell.default_timeout_seconds; unset means no timeout."
+        ),
     )
 
 
@@ -127,6 +127,15 @@ class ShellTool(_RootedTool):
                 tool_name=self.name,
                 raw_output=command,
             )
+        timeout = tool_input.timeout
+        if timeout is None:
+            timeout = limit("limits", "shell", "default_timeout_seconds") or None
+        ceiling = limit("limits", "shell", "max_timeout_seconds")
+        if ceiling and (timeout is None or timeout > ceiling):
+            raise ToolInvocationError(
+                f"Timeout {timeout} exceeds limits.shell.max_timeout_seconds ({ceiling}).",
+                tool_name=self.name,
+            )
         try:
             completed = subprocess.run(  # nosec B602 - a shell tool runs shell commands by design; commands are screened by the injected security manager and run with the granted root as cwd
                 command,
@@ -134,7 +143,7 @@ class ShellTool(_RootedTool):
                 cwd=str(self._root),
                 capture_output=True,
                 text=True,
-                timeout=tool_input.timeout,
+                timeout=timeout,
             )
         except subprocess.TimeoutExpired as exc:
             return ShellResult(
