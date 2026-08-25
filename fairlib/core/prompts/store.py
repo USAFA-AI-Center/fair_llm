@@ -1,9 +1,11 @@
 """Serialization of PromptBuilder state - the prompt store.
 
 This is the canonical wire format for prompt content: a plain JSON-able dict
-whose keys map 1:1 to PromptBuilder fields (role_definition,
+whose keys map to PromptBuilder fields (role_definition,
 tool_instructions, worker_instructions, format_instructions, examples).
-extract_prompts and apply_prompts are the round-trip pair; parse_prompts_text
+role_definition is omitted on export when empty; apply_prompts treats a
+missing key as no role. extract_prompts and apply_prompts are the round-trip
+pair; parse_prompts_text
 decodes JSON text into a fresh builder with typed errors naming the source;
 save_builder and load_builder are the file-level conveniences built on them.
 
@@ -55,6 +57,7 @@ RENDERED_SYSTEM_PROMPT_KEY = "rendered_system_prompt"
 DATE_CONTEXT_MARKER = "# --- Current Date Information ---"
 _NON_DETERMINISTIC_KEYS = frozenset({"exported_at", "snapshot_id"})
 MAX_CONFIG_NESTING_DEPTH = 64
+MAX_WORKERS_PER_LEVEL = 256
 
 
 def strip_date_context(text: str) -> str:
@@ -68,8 +71,9 @@ def extract_prompts(builder: PromptBuilder) -> Dict[str, Any]:
     """Extract a PromptBuilder's content into the serializable prompt dict.
 
     The canonical serialization of PromptBuilder state; the inverse of
-    apply_prompts. An entry that does not expose the expected fields raises
-    ConfigurationError rather than being silently dropped from the file.
+    apply_prompts. role_definition is included only when non-empty. An entry
+    that does not expose the expected fields raises ConfigurationError rather
+    than being silently dropped from the file.
     """
     role_def = builder.role_definition
     if role_def is None:

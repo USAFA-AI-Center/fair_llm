@@ -33,6 +33,7 @@ from fairlib.core.interfaces.tools import AbstractToolRegistry
 from fairlib.core.prompts import PromptBuilder
 from fairlib.core.prompts.store import (
     MAX_CONFIG_NESTING_DEPTH,
+    MAX_WORKERS_PER_LEVEL,
     ROLE_DEFINITION_KEY,
     apply_prompts,
 )
@@ -74,7 +75,10 @@ def save_agent_config(
     *,
     output_format: str | None = None,
 ) -> Dict[str, Any]:
-    """Save an agent's complete configuration to a JSON or YAML file."""
+    """Save an agent's complete configuration to a JSON or YAML file.
+
+    Constructor-only knobs are not serialized; see config_export.save_agent_config.
+    """
     return config_export.save_agent_config(agent, path, output_format=output_format)
 
 
@@ -111,7 +115,7 @@ def _validate_nested_worker_configs(
     label: str = "workers",
     depth: int = 0,
 ) -> None:
-    """Validate nested worker config maps with a depth bound."""
+    """Validate nested worker config maps with depth and width bounds."""
     if not isinstance(value, dict):
         raise ConfigurationError(
             f"'{label}' must be a JSON object; got {type(value).__name__}."
@@ -121,12 +125,23 @@ def _validate_nested_worker_configs(
             f"{label} exceeds the maximum worker nesting depth of "
             f"{MAX_CONFIG_NESTING_DEPTH}."
         )
+    if len(value) > MAX_WORKERS_PER_LEVEL:
+        raise ConfigurationError(
+            f"{label} exceeds the maximum of {MAX_WORKERS_PER_LEVEL} "
+            f"worker entries per level; got {len(value)}."
+        )
     for worker_name, worker_payload in value.items():
         entry_label = f"{label}[{worker_name!r}]"
         if not isinstance(worker_payload, Mapping):
             raise ConfigurationError(
                 f"{entry_label} must be a JSON object; "
                 f"got {type(worker_payload).__name__}."
+            )
+        agent = worker_payload.get("agent")
+        if agent is not None and not isinstance(agent, Mapping):
+            raise ConfigurationError(
+                f"{entry_label}.agent must be a JSON object; "
+                f"got {type(agent).__name__}."
             )
         nested = worker_payload.get("workers")
         if nested is not None:
@@ -148,9 +163,18 @@ def _validate_agent_config_tree(
         raise ConfigurationError(
             f"{label} exceeds the maximum nesting depth of {MAX_CONFIG_NESTING_DEPTH}."
         )
-    workers = config.get("workers")
-    if workers is not None:
+    if "workers" in config:
+        workers = config["workers"]
+        if not isinstance(workers, dict):
+            raise ConfigurationError(
+                f"'workers' must be a JSON object; got {type(workers).__name__}."
+            )
         _validate_nested_worker_configs(workers, "workers", depth=depth)
+    agent = config.get("agent")
+    if agent is not None and not isinstance(agent, Mapping):
+        raise ConfigurationError(
+            f"'agent' must be a JSON object; got {type(agent).__name__}."
+        )
     manager = config.get("manager")
     if manager is not None:
         if not isinstance(manager, Mapping):
@@ -247,8 +271,16 @@ def _register_worker_tools_from_config(
     tool_registry: ToolRegistry,
     llm: AbstractChatModel,
 ) -> None:
-    for worker_name, worker_config in config.get("workers", {}).items():
+    workers = config.get("workers") or {}
+    for worker_name, worker_config in workers.items():
         worker = load_agent_from_config_dict(worker_config, llm)
+        # Nested workers are always stateless so the parent owns session memory.
+        if not worker.stateless:
+            logger.warning(
+                "Nested worker %r had stateless=%s in config; forcing stateless=True",
+                worker_name,
+                worker.stateless,
+            )
         worker.stateless = True
         description = worker.role_description or worker_name
         tool_registry.register_tool(
@@ -274,6 +306,7 @@ def _build_planner_from_spec(
         )
     if planner_type == "SimpleReActPlanner":
         return SimpleReActPlanner(llm, tool_registry, provider=provider_from_llm(llm))
+    # Unknown planner_type is a typed failure, not a silent SimpleReActPlanner fallback.
     raise ConfigurationError(
         f"Unknown planner_type {planner_type!r} in agent config; "
         f"supported values are ReActPlanner, SimpleReActPlanner, and "
@@ -311,7 +344,13 @@ def load_agent_from_config_dict(
 
 
 def load_agent(path: str, llm: AbstractChatModel) -> BaseAgent:
-    """Load an agent configuration and return a fully constructed agent."""
+    """Load an agent configuration and return a fully constructed agent.
+
+    Constructor-only knobs (action_verifier, lifecycle_hooks, and similar
+    parameters passed only to SimpleAgent.__init__) are not stored in the
+    config file and are not restored on load. Nested workers in the config
+    are always loaded with stateless=True regardless of the saved value.
+    """
     config = load_agent_config(path)
     return load_agent_from_config_dict(config, llm)
 
@@ -323,6 +362,7 @@ def load_prompts_into_agent(path: str, agent: BaseAgent):
 
     if hasattr(agent, "planner") and hasattr(agent.planner, "prompt_builder"):
         apply_prompts(prompts, agent.planner.prompt_builder)
+        # Invalidate the prepared-prompt cache after in-place builder mutation.
         if hasattr(agent.planner, "invalidate_prompt_cache"):
             agent.planner.invalidate_prompt_cache()
         _sync_role_description_from_builder(agent, prompts)
@@ -341,8 +381,16 @@ def load_multi_agent(path: str, llm: AbstractChatModel) -> SimpleAgent:
         )
 
     worker_tools = []
-    for worker_name, worker_config in config.get("workers", {}).items():
+    workers = config.get("workers") or {}
+    for worker_name, worker_config in workers.items():
         worker = load_agent_from_config_dict(worker_config, llm)
+        # Workers in a fan-out team are always stateless; the manager owns memory.
+        if not worker.stateless:
+            logger.warning(
+                "Worker %r had stateless=%s in config; forcing stateless=True",
+                worker_name,
+                worker.stateless,
+            )
         worker.stateless = True
         worker_tools.append(
             WorkerAgentTool(

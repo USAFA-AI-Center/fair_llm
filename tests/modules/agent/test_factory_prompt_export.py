@@ -18,6 +18,7 @@ from fairlib.core.message import FinalAnswer, Message
 from fairlib.core.prompts import RoleDefinition
 from fairlib.core.prompts.store import (
     DATE_CONTEXT_MARKER,
+    MAX_WORKERS_PER_LEVEL,
     deterministic_view,
     strip_date_context,
 )
@@ -28,6 +29,7 @@ from fairlib.modules.agent.factory import (
     extract_prompt_relevant_settings,
     load_agent,
     load_agent_config,
+    load_multi_agent,
     load_prompts_into_agent,
     save_agent_config,
 )
@@ -289,6 +291,135 @@ def test_load_non_object_root_raises_typed(tmp_path):
     path.write_text("[1, 2]", encoding="utf-8")
     with pytest.raises(ConfigurationError, match="object"):
         load_agent_config(str(path))
+
+
+def test_load_non_object_agent_section_raises_typed(tmp_path):
+    path = tmp_path / "bad_agent.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": "1.0",
+                "type": "agent",
+                "prompts": {},
+                "agent": "notadict",
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigurationError, match="'agent' must be a JSON object"):
+        load_agent_config(str(path))
+
+
+def test_load_nested_non_object_agent_section_raises_typed(tmp_path):
+    path = tmp_path / "nested_bad_agent.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": "1.0",
+                "type": "agent",
+                "prompts": {},
+                "agent": {"tools": []},
+                "workers": {
+                    "alpha": {
+                        "version": "1.0",
+                        "type": "agent",
+                        "prompts": {},
+                        "agent": "notadict",
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigurationError, match=r"workers\['alpha'\].agent"):
+        load_agent_config(str(path))
+
+
+def test_load_null_workers_raises_typed(tmp_path):
+    path = tmp_path / "null_workers.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": "1.0",
+                "type": "agent",
+                "prompts": {},
+                "agent": {"tools": []},
+                "workers": None,
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigurationError, match="'workers' must be a JSON object"):
+        load_agent_config(str(path))
+
+
+def test_load_too_many_workers_raises_typed(tmp_path):
+    workers = {
+        f"w{i}": {
+            "version": "1.0",
+            "type": "agent",
+            "prompts": {},
+            "agent": {"tools": []},
+        }
+        for i in range(MAX_WORKERS_PER_LEVEL + 1)
+    }
+    path = tmp_path / "wide.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": "1.0",
+                "type": "multi_agent",
+                "manager": {"prompts": {}, "agent": {"tools": []}},
+                "workers": workers,
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigurationError, match="maximum of"):
+        load_agent_config(str(path))
+
+
+def test_load_agent_non_object_agent_raises_typed(tmp_path):
+    path = tmp_path / "agent.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": "1.0",
+                "type": "agent",
+                "prompts": {},
+                "agent": "notadict",
+            }
+        ),
+        encoding="utf-8",
+    )
+    llm = MagicMock(spec=AbstractChatModel)
+    with pytest.raises(ConfigurationError, match="'agent' must be a JSON object"):
+        load_agent(str(path), llm)
+
+
+def test_load_multi_agent_non_object_agent_raises_typed(tmp_path):
+    path = tmp_path / "team.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": "1.0",
+                "type": "multi_agent",
+                "manager": {"prompts": {}, "agent": {"tools": []}},
+                "workers": {
+                    "Researcher": {
+                        "version": "1.0",
+                        "type": "agent",
+                        "prompts": {},
+                        "agent": "notadict",
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    llm = MagicMock(spec=AbstractChatModel)
+    with pytest.raises(ConfigurationError, match=r"workers\['Researcher'\].agent"):
+        load_multi_agent(str(path), llm)
 
 
 def test_extract_prompt_relevant_settings_attribute_error_raises_typed(monkeypatch):

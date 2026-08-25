@@ -22,6 +22,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `save_agent_config(..., output_format=...)` replaces the `format=` keyword
   (N-12). Role-less configs no longer clear the default `role_description`
   on load when `role_definition` is omitted from the prompts section.
+  Export omits `role_definition` from the prompts section when it is empty.
+  Nested workers loaded via `load_agent` are always stateless regardless of
+  the saved `stateless` value.
 
 - Smarter SummarizingMemory compaction (issue #52): cheap deterministic
   snip of long tool observations before an LLM summary; optional

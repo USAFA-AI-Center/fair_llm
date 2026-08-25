@@ -25,9 +25,9 @@ from fairlib.core.prompts.items import (
     WorkerInstruction,
 )
 from fairlib.core.prompts.store import (
-    parse_prompts_text,
-    deterministic_view,
     MAX_CONFIG_NESTING_DEPTH,
+    deterministic_view,
+    parse_prompts_text,
 )
 
 
