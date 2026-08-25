@@ -52,15 +52,6 @@ _logger = get_logger(__name__)
 
 _PINNING_WARNING_FRACTION = 0.8
 
-# Default characters kept (head + tail) when snipping a long observation.
-_DEFAULT_OBSERVATION_SNIP_CHARS = 2000
-
-# Default cap on the LLM-generated summary body before it is reinjected.
-# The summary is model output: it is bounded and invisible-stripped like any
-# other untrusted text entering the prompt, so a steered summarizer cannot
-# make compaction produce a history larger than the one it replaced.
-_DEFAULT_MAX_SUMMARY_CHARS = 8000
-
 # Fixed user turn that pairs with the assistant summary so role alternation
 # is preserved after compaction.
 _SUMMARY_USER_PROMPT = (
@@ -189,9 +180,9 @@ class SummarizingMemory(AbstractMemory):
         events: Optional[AbstractEventBus] = None,
         max_context_tokens: Optional[int] = None,
         overhead_token_count: int = 0,
-        observation_snip_chars: int = _DEFAULT_OBSERVATION_SNIP_CHARS,
+        observation_snip_chars: Optional[int] = None,
         artifact_re_grounder: Optional[AbstractArtifactReGrounder] = None,
-        max_summary_chars: int = _DEFAULT_MAX_SUMMARY_CHARS,
+        max_summary_chars: Optional[int] = None,
     ):
         """
         Initializes the SummarizingMemory.
@@ -232,9 +223,20 @@ class SummarizingMemory(AbstractMemory):
         self.events = events
         self.max_context_tokens = max_context_tokens
         self.overhead_token_count = overhead_token_count
-        self.observation_snip_chars = observation_snip_chars
+        from fairlib.core.config import resolve_setting
+
+        # 0 means never snip / no cap; defaults come from limits.memory.
+        self.observation_snip_chars = int(
+            resolve_setting(
+                observation_snip_chars, "limits", "memory", "observation_snip_chars"
+            )
+            or 0
+        )
         self.artifact_re_grounder = artifact_re_grounder
-        self.max_summary_chars = max_summary_chars
+        self.max_summary_chars = int(
+            resolve_setting(max_summary_chars, "limits", "memory", "max_summary_chars")
+            or 0
+        )
 
         # Incremental pin counter. Updated on
         # add_message, clear, and every history rebuild so the 80% warning
@@ -261,12 +263,12 @@ class SummarizingMemory(AbstractMemory):
             )
         if self.max_context_tokens is not None and self.max_context_tokens < 1:
             raise ConfigurationError("max_context_tokens must be >= 1 when set")
-        if self.max_summary_chars < 1:
-            raise ConfigurationError("max_summary_chars must be >= 1")
+        if self.max_summary_chars < 0:
+            raise ConfigurationError("max_summary_chars must be >= 0 (0 = unlimited)")
         if self.overhead_token_count < 0:
             raise ConfigurationError("overhead_token_count must be >= 0")
-        if self.observation_snip_chars < 1:
-            raise ConfigurationError("observation_snip_chars must be >= 1")
+        if self.observation_snip_chars < 0:
+            raise ConfigurationError("observation_snip_chars must be >= 0 (0 = never snip)")
 
     def add_message(self, message: Message) -> None:
         """Adds a message to the conversation history."""
@@ -469,6 +471,7 @@ class SummarizingMemory(AbstractMemory):
         for msg in messages:
             snippable = (
                 _is_observation(msg)
+                and self.observation_snip_chars > 0
                 and len(msg.content or "") > self.observation_snip_chars
                 and (msg.importance != "pinned" or include_pinned_observations)
             )

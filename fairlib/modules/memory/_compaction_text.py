@@ -223,15 +223,11 @@ def scrub_untrusted_body(text: str) -> str:
 def clean_untrusted_body(text: str, max_chars: int) -> str:
     """Bound, invisible-strip, and banner-neutralize an untrusted body.
 
-    The input is sliced to max_chars before any scan so the cost is bounded
-    by the cap, not by the length of whatever the model or file produced. A
-    body over the cap keeps its head and ends with an ASCII marker naming
-    how many characters were dropped. A non-positive max_chars keeps
-    nothing but the marker.
+    A body over max_chars keeps its head and ends with an ASCII marker naming
+    how many characters were dropped. A max_chars of 0 is unbounded.
     """
     raw = text or ""
-    cap = max(0, max_chars)
-    if len(raw) <= cap:
+    if max_chars <= 0 or len(raw) <= max_chars:
         return scrub_untrusted_body(raw)
-    omitted = len(raw) - cap
-    return f"{scrub_untrusted_body(raw[:cap])}...[truncated {omitted} chars]..."
+    omitted = len(raw) - max_chars
+    return f"{scrub_untrusted_body(raw[:max_chars])}...[truncated {omitted} chars]..."

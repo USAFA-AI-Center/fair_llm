@@ -52,7 +52,7 @@ def test_init_rejects_bad_token_and_snip_knobs():
     with pytest.raises(ConfigurationError):
         summ_mod.SummarizingMemory(llm, overhead_token_count=-1)
     with pytest.raises(ConfigurationError):
-        summ_mod.SummarizingMemory(llm, observation_snip_chars=0)
+        summ_mod.SummarizingMemory(llm, observation_snip_chars=-1)
 
 
 @pytest.mark.asyncio
@@ -457,7 +457,7 @@ def test_path_artifact_re_grounder_truncates(tmp_path: Path):
 
 def test_path_artifact_re_grounder_rejects_bad_max():
     with pytest.raises(ConfigurationError):
-        PathArtifactReGrounder([], max_chars_per_file=0)
+        PathArtifactReGrounder([], max_chars_per_file=-1)
 
 
 def test_negative_token_estimate_does_not_disable_budget():
@@ -1149,7 +1149,7 @@ async def test_llm_summary_body_is_bounded_stripped_and_banner_neutralized():
 
 def test_summarizing_memory_rejects_bad_max_summary_chars():
     with pytest.raises(ConfigurationError):
-        SummarizingMemory(_PayloadLLM("x"), max_history_length=4, max_summary_chars=0)
+        SummarizingMemory(_PayloadLLM("x"), max_history_length=4, max_summary_chars=-1)
 
 
 # --- Banner neutralizer grammar: Unicode dash bars, ASCII spellings, ---------
