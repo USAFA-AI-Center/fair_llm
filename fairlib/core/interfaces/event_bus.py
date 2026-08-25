@@ -29,21 +29,20 @@ class AbstractEventBus(abc.ABC):
     ) -> "SubscriptionHandle":
         """Register a callback to receive events of exactly event_type.
 
-        Dispatch is by exact type, not isinstance. A subscriber to a
-        parent event class does not receive subclass events. Consumers
-        wanting to handle multiple event types subscribe to each.
+        Dispatch is by exact type, not isinstance: a subscriber to a parent
+        event class does not receive subclass events, so a consumer that
+        handles several event types subscribes to each.
 
         Callbacks run synchronously on the framework's thread inside the
-        agent loop (see emit). A callback that blocks - network I/O, a
-        sleep, heavy CPU - stalls the loop and every other coroutine on
-        it for that duration. Keep callbacks fast; offload blocking work
-        with asyncio.get_event_loop().run_in_executor or schedule it on a
-        separate task rather than doing it inline.
+        agent loop. A callback that blocks (network I/O, a sleep, heavy CPU)
+        stalls the loop and every other coroutine on it for that duration, so
+        keep callbacks fast and offload blocking work to an executor or a
+        separate task.
 
         Returns:
-            An opaque SubscriptionHandle the caller can pass to
-            unsubscribe(). The handle's internal representation is not
-            part of the public contract.
+            An opaque SubscriptionHandle the caller can pass to unsubscribe.
+            The handle's internal representation is not part of the public
+            contract.
         """
         ...
 
@@ -61,13 +60,12 @@ class AbstractEventBus(abc.ABC):
     def emit(self, event: FairlibEvent) -> None:
         """Dispatch event to all subscribers registered for its type.
 
-        Synchronous; returns after every subscriber has run (or raised
-        and been caught). Subscribers run in registration order on the
-        calling thread, so a slow subscriber blocks both the framework
-        loop and every later subscriber for this event - see subscribe
-        for the fast-callback constraint. A bus with no subscribers for
-        event's type is silent - emit is a no-op, not an error. Emitting
-        a value that is not a FairlibEvent raises EventBusError.
+        Synchronous; returns after every subscriber has run (or raised and
+        been caught). Subscribers run in registration order on the calling
+        thread, so a slow subscriber blocks both the framework loop and every
+        later subscriber for this event. A bus with no subscribers for the
+        event's type is silent: emit is a no-op, not an error. Emitting a
+        value that is not a FairlibEvent raises EventBusError.
         """
         ...
 
@@ -75,11 +73,10 @@ class AbstractEventBus(abc.ABC):
 class SubscriptionHandle:
     """Opaque token returned from AbstractEventBus.subscribe.
 
-    Handles are equality-comparable and hashable, so they can be stored
-    in sets or dict keys and compared for identity across subscriptions.
-    Treat the internal representation and printable form as opaque - the
-    concrete bus implementation owns them; do not parse repr() or depend
-    on the underlying id value.
+    Handles are equality-comparable and hashable, so they can be stored in
+    sets or dict keys. The internal representation and printable form belong
+    to the concrete bus; do not parse repr or depend on the underlying id
+    value.
     """
 
     __slots__ = ("_id",)

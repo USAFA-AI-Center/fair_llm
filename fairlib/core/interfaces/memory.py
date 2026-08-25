@@ -1,8 +1,7 @@
-# fairlib.core.interfaces/memory.py
 """
-This module defines the abstract interfaces for all memory-related components
-in the framework. These contracts ensure that different memory systems and their
-sub-components are interchangeable and support both sync and async operations.
+Abstract interfaces for the framework's memory components. Each contract
+supports both sync and async operations so memory systems and their
+sub-components are interchangeable.
 """
 
 import abc
@@ -44,11 +43,11 @@ class AbstractArtifactReGrounder(abc.ABC):
     """
     Re-reads ground-truth artifacts after a destructive memory compaction.
 
-    SummarizingMemory calls refresh() after a successful cheap-pass or LLM
-    compaction so external facts (source files an agent is editing, notes on
-    disk, etc.) are re-injected as pinned messages instead of trusting the
-    summary to have retained them. Implementations must not raise across the
-    memory boundary for routine IO failure; return what they could refresh.
+    SummarizingMemory calls refresh after a successful compaction so external
+    facts (source files an agent is editing, notes on disk) are re-injected as
+    pinned messages instead of trusting the summary to have retained them.
+    Implementations must not raise across the memory boundary for routine IO
+    failure; they return what they could refresh.
     """
 
     @abc.abstractmethod
@@ -123,7 +122,6 @@ class AbstractVectorStore(abc.ABC):
         """
         Asynchronously finds the k most similar document chunks to a query.
         """
-        # Provides a default async implementation.
         return await asyncio.to_thread(
             self.similarity_search,
             query,

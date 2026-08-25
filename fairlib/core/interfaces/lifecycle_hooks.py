@@ -50,11 +50,8 @@ def serialize_hook_audit_value(value: Any, *, max_len: int = 0) -> str:
 def _validate_hook_result_fields(
     result: "HookResult", *, step: int, hook_point: LifecycleHookPoint
 ) -> None:
-    """Reject malformed HookResult fields with a typed error.
-
-    Stateless field validation shared by every point, so it is a module
-    function, not a method - it has no agent state to close over.
-    """
+    """Reject malformed HookResult fields with a typed error. Shared by
+    every hook point."""
     if not isinstance(result.reason, str):
         raise LifecycleHookError(
             f"Lifecycle hook returned non-str reason "
@@ -181,19 +178,14 @@ HookContext = PreModelHookContext | PreToolHookContext | PostToolHookContext
 class LifecycleHookPointSpec:
     """Self-describing definition of one lifecycle hook point.
 
-    A point is data, not a branch. It names its enum value, the
-    AbstractLifecycleHooks coroutine that services it, the context type
-    the agent builds for it, and the HookResult override field it reads.
-    Both the MODIFY classification and the audit-value extraction derive
-    from that single override accessor, so the agent needs no per-point
-    if/elif chains - each point is one data row.
-
-    Instances are immutable module singletons - identity and behavior
-    travel together - so this is a frozen dataclass of pure accessors,
-    not free functions. Adding a fourth point is one new instance plus
-    its context dataclass, one ABC coroutine with a proceed default, and
-    one guarded agent call site; no runner, classifier, or extractor
-    edit.
+    A point names its enum value, the AbstractLifecycleHooks coroutine that
+    services it, the context type the agent builds for it, and the
+    HookResult override field it reads. The MODIFY classification and the
+    audit-value extraction both derive from that override accessor, so the
+    agent needs no per-point branching. Instances are immutable module
+    singletons; adding a point is one new instance plus its context
+    dataclass, one ABC coroutine with a proceed default, and one agent call
+    site.
     """
 
     point: LifecycleHookPoint
@@ -205,7 +197,7 @@ class LifecycleHookPointSpec:
         self, hooks: "AbstractLifecycleHooks", context: "HookContext"
     ) -> Awaitable["HookResult"]:
         # getattr yields the bound, subclass-overridden coroutine, so
-        # dispatch stays polymorphic - the interface is the API.
+        # dispatch stays polymorphic.
         return getattr(hooks, self.method_name)(context)
 
     def override(self, result: "HookResult") -> Any:
@@ -257,14 +249,12 @@ HOOK_POINT_SPEC_BY_POINT: Dict[LifecycleHookPoint, LifecycleHookPointSpec] = {
 class LifecycleHookRunner:
     """Runs one registered hook point end to end.
 
-    Invoke the hook, wrap a consumer bug as LifecycleHookError, classify
-    the outcome, and emit exactly one LifecycleHookEvent - including the
-    veto event on a raise, emitted before the exception propagates.
-
-    Holds the event sink and the audit-truncation budget (state plus
-    behavior), so it is a class, not a free function. It owns everything
-    a fourth point would share; the agent keeps only the point-specific
-    step of applying a HookResult to loop state.
+    It invokes the hook, wraps a consumer bug as LifecycleHookError,
+    classifies the outcome, and emits exactly one LifecycleHookEvent,
+    including the veto event on a raise, emitted before the exception
+    propagates. It holds the event sink and the audit-truncation budget;
+    the agent keeps only the point-specific step of applying a HookResult
+    to loop state.
     """
 
     def __init__(
@@ -329,8 +319,8 @@ class LifecycleHookRunner:
     ) -> "HookResult":
         try:
             if not isinstance(context, spec.context_type):
-                # Was an assert in _safe_lifecycle_hook; a typed raise
-                # instead so it survives python -O (typed-errors rule).
+                # A typed raise rather than an assert, so the check survives
+                # python -O.
                 raise LifecycleHookError(
                     f"Lifecycle hook context {type(context).__name__} does "
                     f"not match {spec.point.value}.",
@@ -401,30 +391,29 @@ class AbstractLifecycleHooks(abc.ABC):
     async def post_tool(self, context: PostToolHookContext) -> HookResult:
         """Inspect or rewrite one tool outcome after dispatch.
 
-        Runs AFTER the turn's batch has dispatched, so any MUTATING or
+        Runs after the turn's batch has dispatched, so any MUTATING or
         EXTERNAL side effects in the turn have already happened. An
         exception raised here aborts the run before the turn commits to
         memory: the side effects are real and visible on the event bus
-        (ToolCallPost and LifecycleHookEvent both emitted), but the
-        agent's memory carries no record of them, so a caller that
-        catches the error and reruns may re-issue an already-executed
-        call. Raise only for unrecoverable conditions; express policy
-        decisions as HookResult.veto() or modify_observation() instead.
+        (ToolCallPost and LifecycleHookEvent both emitted), but the agent's
+        memory carries no record of them, so a caller that catches the error
+        and reruns may re-issue an already-executed call. Raise only for
+        unrecoverable conditions; express policy decisions as
+        HookResult.veto or modify_observation instead.
         """
         return HookResult.proceed_default()
 
     def registered_points(self) -> "frozenset[LifecycleHookPoint]":
-        """Points this hooks object actually services.
+        """Points this hooks object services.
 
-        The agent builds a context, invokes, and emits a
-        LifecycleHookEvent only for a registered point; an unregistered
-        point is skipped entirely - no context, no event, no dead
-        invocation. Default: every point whose coroutine this subclass
+        The agent builds a context, invokes, and emits a LifecycleHookEvent
+        only for a registered point; an unregistered point is skipped
+        entirely. The default is every point whose coroutine this subclass
         overrides away from the AbstractLifecycleHooks no-op. A subclass
         that services points through dynamic dispatch (it defines all
-        coroutines and decides at runtime, like CallableLifecycleHooks)
-        must override this to declare real coverage, because to the
-        default every method looks overridden.
+        coroutines and decides at runtime, like CallableLifecycleHooks) must
+        override this to declare real coverage, because to the default every
+        method looks overridden.
         """
         return frozenset(
             spec.point

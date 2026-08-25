@@ -1,17 +1,14 @@
-# fairlib.core.interfaces.streaming.py
 """
 The contract for incremental filters over a model token stream.
 
-A stream filter turns the raw deltas of one model stream (the text
-carried by ModelStreamChunkEvent, or any equivalent delta source) into
-the consumer-facing portion of that stream - typically the final-answer
-text, with planner scaffolding held back. It is a pure incremental
-transformer, deliberately NOT an event-bus subscriber: a consumer that
-feeds a websocket, a TTS engine, or a test fixture calls feed/finish
-directly, and a bus-driven consumer can trivially wrap one in a
-subscriber callback. Concrete filters encode one planner wire format
-and live in the planning module; one filter instance serves exactly one
-stream and is not reusable across streams.
+A stream filter turns the raw deltas of one model stream (the text carried
+by ModelStreamChunkEvent, or any equivalent delta source) into the
+consumer-facing portion of that stream: typically the final-answer text,
+with planner scaffolding held back. It is a pure incremental transformer,
+not an event-bus subscriber; a consumer calls feed and finish directly, and
+a bus-driven consumer wraps one in a subscriber callback. Concrete filters
+encode one planner wire format and live in the planning module. One filter
+instance serves exactly one stream and is not reusable across streams.
 """
 
 import abc
@@ -36,7 +33,7 @@ class AbstractStreamFilter(abc.ABC):
         """Signal end-of-stream; return any withheld tail text.
 
         Called exactly once, after the last delta. A filter holding a
-        partial line that can now be resolved (the stream ended without
-        a trailing newline) releases it here.
+        partial line that the end of stream resolves (no trailing newline)
+        releases it here.
         """
         ...
