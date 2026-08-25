@@ -1,0 +1,89 @@
+"""fairlib.core.limits: opt-in caps read from central settings."""
+
+from pathlib import Path
+from typing import Iterator
+
+import pytest
+
+import fairlib.core.config as config_mod
+from fairlib.core.config import configure_settings
+from fairlib.core.errors import ConfigurationError
+from fairlib.core.limits import limit, switch, unlimited
+
+_HARDENED = """\
+api_keys:
+  openai_api_key: test-key
+models:
+  default:
+    provider: openai
+    model_name: gpt-4o
+default_model: default
+limits:
+  observation:
+    max_result_chars: 512
+  documents:
+    max_upload_mb: 1.5
+logging:
+  safe_logs: true
+text_hygiene:
+  strip_invisible: true
+"""
+
+
+@pytest.fixture
+def restore_settings() -> Iterator[None]:
+    original = config_mod.settings.model_copy(deep=True)
+    yield
+    for field_name in type(original).model_fields:
+        setattr(config_mod.settings, field_name, getattr(original, field_name))
+
+
+def test_shipped_defaults_are_unlimited_and_off() -> None:
+    settings = config_mod.settings
+    for group in type(settings.limits).model_fields:
+        section = getattr(settings.limits, group)
+        for name in type(section).model_fields:
+            assert getattr(section, name) == 0, f"limits.{group}.{name} is not 0"
+    assert settings.logging.safe_logs is False
+    assert settings.text_hygiene.strip_invisible is False
+    assert settings.text_hygiene.collapse_untrusted is False
+
+
+def test_limit_and_switch_read_shipped_defaults() -> None:
+    assert limit("limits", "observation", "max_result_chars") == 0
+    assert switch("logging", "safe_logs") is False
+    assert switch("text_hygiene", "collapse_untrusted") is False
+
+
+def test_limit_tracks_configure_settings(tmp_path: Path, restore_settings: None) -> None:
+    path = tmp_path / "hardened.yml"
+    path.write_text(_HARDENED, encoding="utf-8")
+    configure_settings(path)
+    assert limit("limits", "observation", "max_result_chars") == 512
+    assert limit("limits", "observation", "max_schema_hint_chars") == 0
+    assert config_mod.settings.limits.documents.max_upload_mb == 1.5
+    assert switch("logging", "safe_logs") is True
+    assert switch("text_hygiene", "strip_invisible") is True
+    assert switch("text_hygiene", "collapse_untrusted") is False
+
+
+def test_negative_cap_is_rejected(tmp_path: Path) -> None:
+    path = tmp_path / "bad.yml"
+    path.write_text(
+        _HARDENED.replace("max_result_chars: 512", "max_result_chars: -1"),
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigurationError):
+        config_mod.load_settings(path)
+
+
+def test_unknown_path_is_a_configuration_error() -> None:
+    with pytest.raises(ConfigurationError):
+        limit("limits", "no_such_group", "max_result_chars")
+
+
+def test_unlimited_helper() -> None:
+    assert unlimited(0) is True
+    assert unlimited(None) is True
+    assert unlimited(-5) is True
+    assert unlimited(1) is False

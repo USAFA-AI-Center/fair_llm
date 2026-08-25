@@ -368,6 +368,165 @@ class StreamingSettings(BaseModel):
     """If False, model calls use ainvoke and no stream events are emitted."""
 
 
+
+# Limits and hygiene switches (opt-in)
+
+class ObservationLimits(BaseModel):
+    """Caps on what one tool call may put into the agent's observation. 0 = unlimited."""
+
+    max_result_chars: int = Field(default=0, ge=0)
+    """Characters of one tool result or failure text kept in the observation."""
+
+    max_schema_hint_chars: int = Field(default=0, ge=0)
+    """Characters of the schema correction block appended to a validation failure."""
+
+
+class PlannerLimits(BaseModel):
+    """Caps on planner-side text. 0 = unlimited."""
+
+    max_raw_output_chars: int = Field(default=0, ge=0)
+    """Characters of raw model output kept on a PlannerParseError."""
+
+    max_event_text_chars: int = Field(default=0, ge=0)
+    """Characters of recovered text carried on planner repair events."""
+
+    max_stream_hold_chars: int = Field(default=0, ge=0)
+    """Characters the streaming parser may buffer while waiting for a delimiter."""
+
+    max_kv_response_chars: int = Field(default=0, ge=0)
+    """Characters of a completion the key-value planner will parse."""
+
+
+class AgentLimits(BaseModel):
+    """Caps on agent-loop text and timing. 0 = unlimited."""
+
+    max_event_raw_output_chars: int = Field(default=0, ge=0)
+    """Characters of raw output carried on agent events."""
+
+    max_verification_feedback_chars: int = Field(default=0, ge=0)
+    """Characters of action-verifier feedback appended to an observation."""
+
+    max_tool_retry_after_seconds: float = Field(default=0.0, ge=0)
+    """Ceiling on a tool-supplied retry_after delay."""
+
+    max_steps_ceiling: int = Field(default=0, ge=0)
+    """Largest max_steps the agent factory accepts."""
+
+
+class LoggingLimits(BaseModel):
+    """Caps on fairlib log records. 0 = unlimited."""
+
+    max_record_chars: int = Field(default=0, ge=0)
+    """Characters of one log record when logging.safe_logs is on."""
+
+
+class MemoryLimits(BaseModel):
+    """Caps on text that compaction writes back into memory. 0 = unlimited or off."""
+
+    max_summary_chars: int = Field(default=0, ge=0)
+    """Characters of a model-written summary reinjected after compaction."""
+
+    observation_snip_chars: int = Field(default=0, ge=0)
+    """Head plus tail characters kept when a long observation is snipped; 0 never snips."""
+
+    max_artifact_chars: int = Field(default=0, ge=0)
+    """Characters of a re-grounded artifact body."""
+
+
+class MCPLimits(BaseModel):
+    """Caps on text a remote MCP server may place in the tool catalog. 0 = unlimited."""
+
+    max_schema_text_chars: int = Field(default=0, ge=0)
+    """Characters of one schema property description or field name."""
+
+    max_tool_name_chars: int = Field(default=0, ge=0)
+    """Characters of a server-declared tool name."""
+
+
+class DocumentLimits(BaseModel):
+    """Caps on document ingestion. 0 = unlimited."""
+
+    max_upload_name_chars: int = Field(default=0, ge=0)
+    """Characters of a stored upload filename."""
+
+    max_upload_mb: float = Field(default=0.0, ge=0)
+    """Megabytes of one uploaded file's content."""
+
+
+class AutograderLimits(BaseModel):
+    """Caps on autograder report text. 0 = unlimited."""
+
+    max_report_name_chars: int = Field(default=0, ge=0)
+    """Characters of a student or assignment name in a report."""
+
+    max_raw_output_chars: int = Field(default=0, ge=0)
+    """Characters of raw grader output kept in a report."""
+
+
+class FileLimits(BaseModel):
+    """Caps on the built-in file tools. 0 = unlimited."""
+
+    max_read_bytes: int = Field(default=0, ge=0)
+    """Bytes a file read tool returns."""
+
+    max_write_bytes: int = Field(default=0, ge=0)
+    """Bytes a file write tool accepts."""
+
+
+class ShellLimits(BaseModel):
+    """Timeouts for the built-in shell tool. 0 = no timeout."""
+
+    default_timeout_seconds: int = Field(default=0, ge=0)
+    """Timeout applied when a call does not pass one."""
+
+    max_timeout_seconds: int = Field(default=0, ge=0)
+    """Largest timeout a call may request."""
+
+
+class EventLimits(BaseModel):
+    """Thresholds on the event bus. 0 = off."""
+
+    subscriber_warn_threshold: int = Field(default=0, ge=0)
+    """Subscriber count on one event type that triggers a warning."""
+
+
+class LimitsSettings(BaseModel):
+    """Every cap in fairlib, grouped by the component that reads it.
+
+    All caps default to 0 (unlimited). Hardening is opt-in: set a value to
+    bound that channel.
+    """
+
+    observation: ObservationLimits = Field(default_factory=ObservationLimits)
+    planner: PlannerLimits = Field(default_factory=PlannerLimits)
+    agent: AgentLimits = Field(default_factory=AgentLimits)
+    logging: LoggingLimits = Field(default_factory=LoggingLimits)
+    memory: MemoryLimits = Field(default_factory=MemoryLimits)
+    mcp: MCPLimits = Field(default_factory=MCPLimits)
+    documents: DocumentLimits = Field(default_factory=DocumentLimits)
+    autograder: AutograderLimits = Field(default_factory=AutograderLimits)
+    files: FileLimits = Field(default_factory=FileLimits)
+    shell: ShellLimits = Field(default_factory=ShellLimits)
+    events: EventLimits = Field(default_factory=EventLimits)
+
+
+class LoggingSettings(BaseModel):
+    """How fairlib writes its own log records."""
+
+    safe_logs: bool = False
+    """If True, every fairlib log record is collapsed to one bounded visible line."""
+
+
+class TextHygieneSettings(BaseModel):
+    """Cleaning applied to untrusted text before it reaches a prompt or log."""
+
+    strip_invisible: bool = False
+    """If True, control, format, and other invisible characters are removed."""
+
+    collapse_untrusted: bool = False
+    """If True, untrusted text bound for a prompt line is collapsed to one visible line."""
+
+
 class AppSettings(BaseModel):
     """
     The main configuration schema for the entire FAIR-LLM application.
@@ -425,3 +584,12 @@ class AppSettings(BaseModel):
 
     streaming: StreamingSettings = Field(default_factory=StreamingSettings)
     """Streaming model calls through the agent loop as typed events (opt-in)."""
+
+    limits: LimitsSettings = Field(default_factory=LimitsSettings)
+    """Every cap, grouped by component; 0 means unlimited (opt-in hardening)."""
+
+    logging: LoggingSettings = Field(default_factory=LoggingSettings)
+    """Safe logging switch (opt-in)."""
+
+    text_hygiene: TextHygieneSettings = Field(default_factory=TextHygieneSettings)
+    """Untrusted-text cleaning switches (opt-in)."""
