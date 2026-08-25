@@ -82,6 +82,22 @@ def _require_str_list(value: Any, label: str) -> tuple[str, ...]:
     return tuple(items)
 
 
+def _require_workers_mapping(value: Any, label: str = "workers") -> dict[str, Any]:
+    """Validate a workers map and that every entry (recursively) is an object."""
+    workers = _require_mapping(value, label)
+    for worker_name, worker_payload in workers.items():
+        entry_label = f"{label}[{worker_name!r}]"
+        if not isinstance(worker_payload, Mapping):
+            raise ConfigurationError(
+                f"{entry_label} must be a JSON object; "
+                f"got {type(worker_payload).__name__}."
+            )
+        nested = worker_payload.get("workers")
+        if nested is not None:
+            _require_workers_mapping(nested, label=f"{entry_label}.workers")
+    return dict(workers)
+
+
 @dataclass(frozen=True)
 class PromptRunSnapshot(AbstractPromptRunSnapshot):
     """Structured snapshot of prompt configuration for one agent run."""
@@ -205,7 +221,7 @@ class PromptRunSnapshot(AbstractPromptRunSnapshot):
         if "workers" not in raw or raw.get("workers") is None:
             workers: dict[str, Any] = {}
         else:
-            workers = _require_mapping(raw.get("workers"), "workers")
+            workers = _require_workers_mapping(raw.get("workers"), "workers")
         return cls(
             version=version,
             snapshot_id=str(raw.get("snapshot_id", uuid4().hex)),
@@ -313,6 +329,13 @@ def _strip_non_deterministic_mapping(payload: Mapping[str, Any]) -> dict[str, An
     rendered = data.get("rendered_system_prompt")
     if isinstance(rendered, str):
         data["rendered_system_prompt"] = _strip_date_context(rendered)
+    nested_workers = data.get("workers")
+    if isinstance(nested_workers, dict):
+        data["workers"] = {
+            name: _strip_non_deterministic_mapping(worker)
+            for name, worker in nested_workers.items()
+            if isinstance(worker, Mapping)
+        }
     return data
 
 

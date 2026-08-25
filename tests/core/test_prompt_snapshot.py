@@ -245,6 +245,75 @@ def test_from_dict_workers_list_raises():
         PromptRunSnapshot.from_dict(data)
 
 
+def test_from_dict_worker_entry_must_be_object():
+    data = _sample_snapshot().to_dict()
+    data["workers"] = {"alpha": None}
+    with pytest.raises(ConfigurationError, match="workers\\['alpha'\\]"):
+        PromptRunSnapshot.from_dict(data)
+    data["workers"] = {"alpha": "not-an-object"}
+    with pytest.raises(ConfigurationError, match="workers\\['alpha'\\]"):
+        PromptRunSnapshot.from_dict(data)
+
+
+def test_deterministic_dict_strips_nested_worker_trees():
+    """Recursively strip snapshot_id/exported_at through nested workers maps."""
+    deep = {
+        "version": 1,
+        "snapshot_id": "deep-id",
+        "exported_at": "2026-01-03T00:00:00+00:00",
+        "planner": {"class": "SimpleReActPlanner"},
+        "application_content": {},
+        "rendered_system_prompt": "deep",
+    }
+    mid = {
+        "version": 1,
+        "snapshot_id": "mid-id",
+        "exported_at": "2026-01-02T00:00:00+00:00",
+        "planner": {"class": "SimpleReActPlanner"},
+        "application_content": {},
+        "rendered_system_prompt": "mid",
+        "workers": {"deep": deep},
+    }
+    left = build_prompt_run_snapshot(
+        planner_info={"class": "SimpleReActPlanner"},
+        application_content={},
+        mandatory_instructions=(),
+        rendered_tool_catalog="",
+        rendered_system_prompt="root",
+        model_overlay={},
+        workers={"mid": mid},
+        snapshot_id="root-a",
+        exported_at="2026-01-01T00:00:00+00:00",
+    )
+    right_mid = {
+        **mid,
+        "snapshot_id": "mid-other",
+        "exported_at": "2026-02-02T00:00:00+00:00",
+        "workers": {
+            "deep": {
+                **deep,
+                "snapshot_id": "deep-other",
+                "exported_at": "2026-02-03T00:00:00+00:00",
+            }
+        },
+    }
+    right = build_prompt_run_snapshot(
+        planner_info={"class": "SimpleReActPlanner"},
+        application_content={},
+        mandatory_instructions=(),
+        rendered_tool_catalog="",
+        rendered_system_prompt="root",
+        model_overlay={},
+        workers={"mid": right_mid},
+        snapshot_id="root-b",
+        exported_at="2026-02-01T00:00:00+00:00",
+    )
+    assert left.deterministic_dict() == right.deterministic_dict()
+    nested = left.deterministic_dict()["workers"]["mid"]["workers"]["deep"]
+    assert "snapshot_id" not in nested
+    assert "exported_at" not in nested
+
+
 def test_yaml_safe_dump_no_arbitrary_types(tmp_path):
     path = tmp_path / "snapshot.yaml"
     _sample_snapshot().save(path, format="yaml")
