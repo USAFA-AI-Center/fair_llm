@@ -89,9 +89,7 @@ class SimpleAgent(BaseAgent):
     single-task execution as a worker).
     """
 
-    # ======================================================================
     # Construction
-    # ======================================================================
 
     def __init__(
         self,
@@ -114,109 +112,52 @@ class SimpleAgent(BaseAgent):
         lifecycle_hooks: Optional[AbstractLifecycleHooks] = None,
         stream: Optional[bool] = None,
     ):
-        """
-        Initializes the SimpleAgent.
+        """Assemble the agent.
 
         Args:
-            llm: The language model that powers the agent's planner.
-            planner: The planning component that decides the next action.
-            tool_executor: The component that executes tool actions.
-                Required: a toolless agent still passes a ToolExecutor over
-                an empty ToolRegistry; None raises ConfigurationError.
-            memory: The memory system for storing conversation history.
-            max_steps: The maximum number of reasoning steps to prevent loops.
-            stateless: If True, the agent clears its memory before each run,
-                       making it suitable as a worker agent. Defaults to False.
-            events: Optional event bus. When None, a fresh AgentEventBus
-                is constructed and assigned to self.events. Provided so
-                callers that build several agents in one trace can share
-                a bus, or hand in an instrumented subclass without
-                subclassing SimpleAgent. The bus is the single
-                observability substrate for the agent loop; to keep that
-                claim true, the agent binds this bus into the executor
-                (and llm and planner) at construction so batch dispatch
-                emits on it, and an executor that was already wired with a
-                DIFFERENT bus is rejected (ConfigurationError). Because an
-                executor emits to one bus, sharing a single executor
-                instance across agents requires those agents to share a
-                bus; otherwise give each agent its own executor.
-            repeat_signature_threshold: How many times the same
-                (tool_name, tool_input) signature may be emitted by the
-                planner in consecutive steps before a
-                LoopGuardTrippedEvent fires. Default 3. Set to 0 to
-                disable the guard. Detection only - the agent does not
-                abort the loop when the guard trips; max_steps remains
-                the hard ceiling on steps. Because a multi-action turn
-                may dispatch several tool calls in one step, the true
-                per-run ceiling on tool calls is max_steps times the
-                configured tool_dispatch.max_actions_per_turn.
-            consecutive_error_threshold: How many consecutive tool
-                dispatch failures may occur before a
-                LoopGuardTrippedEvent fires. Default 3. Set to 0 to
-                disable the guard. Detection only.
-            max_actions_per_turn: Upper bound on how many tool calls one
-                planner turn may dispatch. None (the default) reads
-                tool_dispatch.max_actions_per_turn from central config.
-                Enforced here at the dispatch boundary so it covers every
-                ToolCallBatch producer, not only the planners this repo
-                ships; an oversized turn raises PlannerParseError on the
-                corrective re-prompt path.
-            max_parse_attempts: Maximum planner parse attempts before
-                propagating PlannerParseError (includes the first try).
-                Default 2 means one failure is tolerated, then propagate on
-                the second consecutive failure.
-            max_tool_retries: Opt-in automatic re-dispatch budget for
-                retryable tool failures within a single planner turn.
-                Default 0 disables retries. When > 0, each failed call
-                whose ToolInvocationError.retryable is True (derived from
-                exception kind TIMEOUT / CONNECTION / RATE_LIMIT, not a
-                tool-declared flag) and whose side_effect is READ_ONLY or
-                EXTERNAL_READ may be re-dispatched up to this many times
-                after the initial batch dispatch. EXTERNAL failures are
-                never auto-retried: a timeout on a non-idempotent remote
-                call is outcome-unknown, so re-firing risks duplicate
-                actuation. Idempotent network tools should declare
-                EXTERNAL_READ. Retries trust the executor-reported
-                side_effect; they bypass pre_tool lifecycle hooks (no
-                second veto or rewrite). Retries are skipped when a
-                MUTATING or EXTERNAL call later in the same turn already
-                ran (barrier ordering). MUTATING failures are never
-                retried. Retries emit ToolCallRetryEvent and re-enter
-                aexecute_batch so ToolCallPreEvent/PostEvent pairs remain
-                observable.
-            action_verifier: Optional post-action check run after each
-                successful tool dispatch, before the observation is
-                committed to memory. Accepts an AbstractActionVerifier
-                or an async callable(VerificationContext) ->
-                VerificationResult. Rejected checks append structured
-                feedback to the observation and emit
-                ActionVerificationEvent. Runs after lifecycle post-tool
-                hooks on the final observation. Use the verifier for
-                deterministic post-dispatch checks on real tool output;
-                use lifecycle_hooks for policy intercept/modify/veto
-                before dispatch. None (the default) disables
-                verification unless overridden per call on arun().
-            lifecycle_hooks: Optional intercept/modify/veto hooks at
-                pre-model, pre-tool, and post-tool lifecycle points.
-                Distinct from the event bus (observability-only). Hooks
-                run before the action_verifier and may block or rewrite
-                planner input, tool input, or observations. None
-                (the default) disables hooks unless overridden per call
-                on arun().
-            stream: Whether the agent's own LLM calls (the validator
-                rewrite) consume the model via astream and emit
-                ModelStream events on the bus. None (the default) falls
-                back to the streaming.enabled config setting. The
-                planner streams its own calls, governed by its own
-                stream flag, so a consumer may stream one path and not
-                the other. The run's return value is identical either
-                way; streaming changes how the call is consumed and
-                observed, not the result. With a validator, note that
-                planner streams render an answer BEFORE the validator
-                judges it: a rejected answer will already have streamed,
-                and the rewrite then streams a superseding one - a
-                surface that speaks as it streams should hold or retract
-                on rejection.
+            llm: The language model behind the planner and the validator rewrite.
+            planner: Decides the next step from history and the current request.
+            tool_executor: Runs tool calls. Required even for a toolless
+                agent (pass a ToolExecutor over an empty ToolRegistry).
+            memory: Conversation history.
+            max_steps: Hard ceiling on reasoning steps per run.
+            stateless: If True, memory is cleared before each run (worker use).
+            capability: Optional AgentCapability descriptor.
+            role_description: The system role used by the validator rewrite.
+            events: The event bus every collaborator emits on. None creates
+                a fresh AgentEventBus. The agent binds this bus into the llm,
+                planner, and executor; an executor already bound to a
+                different bus is rejected with ConfigurationError, so agents
+                that share an executor must share a bus.
+            repeat_signature_threshold: Consecutive turns with the same
+                (tool_name, tool_input) signature before a
+                LoopGuardTrippedEvent fires. 0 disables. Detection only.
+            consecutive_error_threshold: Consecutive turns with a failed or
+                rejected call before a LoopGuardTrippedEvent fires. 0
+                disables. Detection only.
+            max_actions_per_turn: Tool calls one planner turn may issue;
+                None reads tool_dispatch.max_actions_per_turn. An oversized
+                turn takes the corrective re-prompt path.
+            max_parse_attempts: Planner parse attempts before
+                PlannerParseError propagates, counting the first.
+            max_tool_retries: Re-dispatch budget for retryable READ_ONLY and
+                EXTERNAL_READ failures within one turn (kinds TIMEOUT,
+                CONNECTION, RATE_LIMIT). 0 disables. EXTERNAL and MUTATING
+                calls are never retried, and nothing before a later barrier
+                is either. Retries emit ToolCallRetryEvent and skip pre-tool
+                hooks.
+            action_verifier: Post-action check on each successful
+                observation, an AbstractActionVerifier or an async callable
+                from VerificationContext to VerificationResult. Rejections
+                append feedback to the observation and emit
+                ActionVerificationEvent. Runs after the post-tool hook.
+            lifecycle_hooks: Intercept, rewrite, or veto at the pre-model,
+                pre-tool, and post-tool points. Runs before the verifier.
+            stream: Whether the validator rewrite consumes the model via
+                astream and emits ModelStream events; None reads
+                streaming.enabled. The planner streams its own calls. With
+                a validator, a rejected answer has already streamed before
+                the rewrite streams its replacement.
         """
         # A toolless agent still needs an executor over an empty registry.
         if tool_executor is None:
@@ -284,9 +225,7 @@ class SimpleAgent(BaseAgent):
         self._lifecycle_hooks = lifecycle_hooks
         self._checkpoints = []
 
-    # ======================================================================
     # Public API - the single entry point
-    # ======================================================================
 
     async def arun(
         self,
@@ -487,9 +426,7 @@ class SimpleAgent(BaseAgent):
             attempt_count=total_attempts,
         )
 
-    # ======================================================================
     # The ReAct loop - what arun drives
-    # ======================================================================
 
     async def _arun_loop(
         self,
@@ -950,9 +887,7 @@ class SimpleAgent(BaseAgent):
             self.memory.add_message(msg)
         return final_answer_text, final_msg
 
-    # ======================================================================
     # Final-answer validation and corrective retry
-    # ======================================================================
 
     async def _safe_validate(
         self, validator: Validator, response: str, *, attempt: int
@@ -1028,9 +963,7 @@ class SimpleAgent(BaseAgent):
         # Non-text content is "" here, matching the streaming branch.
         return content if isinstance(content, str) else ""
 
-    # ======================================================================
     # Event emission helpers
-    # ======================================================================
 
     def _emit_degraded_response(self, exc: DegradedResponse) -> None:
         """Emit a DegradedResponseEvent for a degraded LLM call.
