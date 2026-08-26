@@ -11,16 +11,16 @@ content on any of the three construction entry points.
 """
 
 import json
-import logging
 
 import pytest
 
 from fairlib.core.errors import ConfigurationError
-from fairlib.modules.agent.factory import (
-    _build_tool_registry,
-    load_agent,
-    load_multi_agent,
-)
+from fairlib.core.interfaces.llm import ModelDescription
+from fairlib.modules.agent.factory import AgentFactory, load_agent, load_multi_agent
+
+
+def _build_tool_registry(agent_spec: dict):
+    return AgentFactory(None)._build_tool_registry(agent_spec.get("tools", []))
 
 
 class _FakeLLM:
@@ -30,17 +30,17 @@ class _FakeLLM:
         pass
 
     def describe_config(self):
-        return {"model_name": "fake-model", "adapter_kwargs": {}}
+        return ModelDescription(
+            adapter="_FakeLLM",
+            model_name="fake-model",
+            provider="mal",
+            adapter_kwargs={},
+        )
 
 
-def test_duplicate_tool_entry_is_deduped_not_fatal(caplog) -> None:
-    caplog.set_level(logging.WARNING)
-    registry = _build_tool_registry(
-        {"tools": ["SafeCalculatorTool", "SafeCalculatorTool"]}
-    )
-    # Registered once, and no ConfigurationError was raised.
-    assert len(registry.get_all_tools()) == 1
-    assert any("Duplicate tool" in r.message for r in caplog.records)
+def test_duplicate_tool_entry_raises_configuration_error() -> None:
+    with pytest.raises(ConfigurationError, match="Duplicate tool"):
+        _build_tool_registry({"tools": ["SafeCalculatorTool", "SafeCalculatorTool"]})
 
 
 def test_unknown_tool_raises_configuration_error() -> None:
@@ -161,12 +161,9 @@ def test_multi_agent_config_round_trips_through_extract(tmp_path) -> None:
 
     assert extracted["type"] == "multi_agent"
     assert extracted["max_delegation_steps"] == 5
-    assert set(extracted["workers"]) == {"Researcher"}
-    assert extracted["manager"].get("workers") == {}
-    from fairlib.core.prompts.store import PROMPTS_CONTENT_KEY
-
+    assert set(extracted["manager"]["workers"]) == {"Researcher"}
     assert (
-        extracted["workers"]["Researcher"]["prompts"][PROMPTS_CONTENT_KEY][
+        extracted["manager"]["workers"]["Researcher"]["prompts"]["content"][
             "role_definition"
         ]
         == "Finds facts."
@@ -176,16 +173,16 @@ def test_multi_agent_config_round_trips_through_extract(tmp_path) -> None:
 def test_unknown_planner_type_raises_typed_error(tmp_path) -> None:
     """A config naming a planner fairlib does not ship ("ManagerPlanner")
     must fail loudly instead of silently loading SimpleReActPlanner."""
-    from fairlib.core.errors import ConfigurationError
-    from fairlib.modules.agent.factory import load_agent_from_config_dict
+    from fairlib.core.agent_config import parse_agent_document
 
     with pytest.raises(ConfigurationError):
-        load_agent_from_config_dict(
-            {
-                "prompts": {},
-                "agent": {"tools": [], "planner_type": "ManagerPlanner"},
-            },
-            _FakeLLM(),
+        AgentFactory(_FakeLLM()).from_document(
+            parse_agent_document(
+                {
+                    "prompts": {},
+                    "agent": {"tools": [], "planner_type": "ManagerPlanner"},
+                }
+            )
         )
 
 
@@ -198,8 +195,8 @@ def test_load_prompts_into_agent_reaches_model_after_first_plan(tmp_path) -> Non
 
     from fairlib.core.message import Message
     from fairlib.modules.action.tools.registry import ToolRegistry
-    from fairlib.modules.planning.react_planner import ReActPlanner
     from fairlib.modules.agent.factory import load_prompts_into_agent
+    from fairlib.modules.planning.react_planner import ReActPlanner
 
     class _Agent:
         def __init__(self, planner):

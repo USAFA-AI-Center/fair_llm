@@ -51,37 +51,53 @@ class PromptBuilder:
         """Render the available-tools section from the configured tool entries."""
         return "\n".join(item.render() for item in self.tool_instructions)
 
-    def build_system_prompt_string(self) -> str:
+    def get_date_context_line(self) -> str | None:
+        """Return the run-scoped date line, or None when date context is disabled."""
+        if not self.date_context:
+            return None
+        return self.date_context.get_current_date_context()["date_context"]
+
+    def build_system_prompt_string(self, *, include_date_context: bool = True) -> str:
         """
         Builds the static system prompt string from all configured items.
         This string contains the instructions for the agent.
         """
         prompt_parts = []
         if self.role_definition:
-            prompt_parts.append(f"# --- Role and Goal ---\n{self.role_definition.render()}")
+            prompt_parts.append(
+                f"# --- Role and Goal ---\n{self.role_definition.render()}"
+            )
         if self.tool_instructions:
-            prompt_parts.append(f"# --- Available Tools ---\n{self.render_tool_catalog()}")
+            prompt_parts.append(
+                f"# --- Available Tools ---\n{self.render_tool_catalog()}"
+            )
         if self.worker_instructions:
-            rendered_workers = "\n".join([item.render() for item in self.worker_instructions])
+            rendered_workers = "\n".join(
+                [item.render() for item in self.worker_instructions]
+            )
             prompt_parts.append(f"# --- Available Workers ---\n{rendered_workers}")
         if self.format_instructions:
-            rendered_formats = "\n".join([item.render() for item in self.format_instructions])
+            rendered_formats = "\n".join(
+                [item.render() for item in self.format_instructions]
+            )
             prompt_parts.append(f"# --- Output Format ---\n{rendered_formats}")
         if self.examples:
             rendered_examples = "\n\n".join(
-                [f"--- Example {i + 1} ---\n{item.render()}" for i, item in enumerate(self.examples)]
+                [
+                    f"--- Example {i + 1} ---\n{item.render()}"
+                    for i, item in enumerate(self.examples)
+                ]
             )
             prompt_parts.append(f"# --- Example Workflows ---\n{rendered_examples}")
-        if self.date_context:
+        if include_date_context and self.date_context:
             # Render the human-readable date line only: prompt bytes must be
             # stable across plan calls within a day (a per-call timestamp
             # defeats provider prompt caching and KV-cache reuse), and raw
             # dict repr does not belong in a prompt. Set date_context to
             # None to disable the section.
-            date_line = self.date_context.get_current_date_context()["date_context"]
-            prompt_parts.append(
-                f"# --- Current Date Information ---\n{date_line}"
-            )
+            date_line = self.get_date_context_line()
+            if date_line:
+                prompt_parts.append(f"# --- Current Date Information ---\n{date_line}")
 
         return "\n\n".join(prompt_parts)
 

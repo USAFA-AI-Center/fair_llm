@@ -4,7 +4,7 @@ import logging
 from typing import Any, Dict, Generator, AsyncGenerator
 
 
-from fairlib.core.interfaces.llm import AbstractChatModel
+from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
 from fairlib.core.message import Message
 
 
@@ -31,6 +31,14 @@ class FakeChatModel(AbstractChatModel):
         if self._max_context_window is not None:
             caps["max_context_window"] = self._max_context_window
         return caps
+
+    def describe_config(self) -> ModelDescription:
+        return ModelDescription(
+            adapter="FakeChatModel",
+            model_name="fake",
+            provider="mal",
+            adapter_kwargs={},
+        )
 
 
 class TestEstimateTokenCount:

@@ -10,44 +10,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Typed agent configuration documents (`AgentConfigDocument`, `MultiAgentConfigDocument`,
-  `PromptCapture`, `PromptContent`) in `fairlib.core.agent_config`.
-- `AgentFactory` in `fairlib.modules.agent.agent_factory` with injectable tool and
+  `PromptCapture`, `PromptContent`) in `fairlib.core.agent_config` with prompt wire
+  models in `fairlib.core.prompts.models`.
+- `AgentFactory` in `fairlib.modules.agent.factory` with injectable tool and
   planner registries; export, save, load, and hot-reload entry points.
 - Top-level `fairlib` exports: `save_agent_config`, `load_agent`,
   `load_prompts_into_agent`, `save_multi_agent_config`, `load_multi_agent`,
-  `extract_config`, `deterministic_view`, and `AgentFactory`.
-- `describe_config()` on all shipped MAL adapters with per-adapter test pins.
-
-### Changed
-
-- Prompt configuration export: `save_agent_config` / `load_agent` capture the full
-  prompt surface to deterministic JSON or YAML. The `model` and `resolved_settings`
-  sections are audit metadata; load paths use the caller-supplied `llm`.
-- Tool descriptions are generated from the tool registry only; hand-written
-  `tool_instructions` in prompt content are rejected on load. Rendered audit keys
-  are `prompts.rendered.tool_instructions`, `system_prompt`, `mandatory_instructions`,
-  and `date_context` (legacy `rendered_tool_catalog` / `rendered_system_prompt`
-  accepted on import during migration).
-- `load_builder` / `save_builder` are legacy module helpers; prefer
-  `save_agent_config` and `load_prompts_into_agent` from `fairlib`.
-- `load_agent` rejects `type: multi_agent` configs; use `load_multi_agent`.
-- Multi-agent export no longer duplicates workers under `manager.workers`.
-- Demo consolidated into `demos/demo_agent_config_export_load.py`
-  (`demo_prompt_config_export.py` removed).
-
-### Migration notes (post-1.0 consumers)
-
-- `fair_prompt_optimizer` must drop content-level `tool_instructions` and migrate
-  from `save_builder` / `load_builder` to agent config save/load.
-- Deep imports of `fairlib.modules.agent.factory` remain available; prefer
-  `from fairlib import ...` for the public verbs.
-
-### Removed
-
-- Public `load_builder` / `save_builder` exports from `fairlib.core.prompts` and
-  `fairlib` (helpers remain in `fairlib.core.prompts.store` for migration).
-
-### Changed (prior export work) cheap deterministic
+  `extract_config`, `extract_multi_agent_config`, `deterministic_view`, and
+  `AgentFactory`.
+- `describe_config()` on all shipped MAL adapters returning typed `ModelDescription`.
+- `PromptsReloadedEvent` emitted when prompt content is hot-reloaded into a running agent.
+- Smarter SummarizingMemory compaction (issue #52): cheap deterministic
   snip of long tool observations before an LLM summary; optional
   `max_context_tokens` / `overhead_token_count` token-budget trigger;
   summary reinjected as a user/assistant exchange (role alternation);
@@ -83,6 +56,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   via `JsonSessionStore` against a real agent.
 
 ### Changed
+
+- Prompt configuration export: `save_agent_config` / `load_agent` capture the full
+  prompt surface to deterministic JSON or YAML. The `model` and `resolved_settings`
+  sections are audit metadata; load paths use the caller-supplied `llm`.
+- Tool descriptions are generated from the tool registry only; hand-written
+  `tool_instructions` in prompt content are rejected on load. Rendered audit keys
+  are `prompts.rendered.tool_instructions`, `system_prompt`, `mandatory_instructions`,
+  and `date_context`.
+- Multi-agent configs use version `1.1` with workers nested under `manager.workers`;
+  version `1.0` multi-agent files with top-level `workers` are normalized on load.
+- `load_agent` rejects `type: multi_agent` configs; use `load_multi_agent`.
+- Demo consolidated into `demos/demo_agent_config_export_load.py`
+  (`demo_prompt_config_export.py` removed).
+
+### Migration notes (post-1.0 consumers)
+
+- `fair_prompt_optimizer` must drop content-level `tool_instructions` and migrate
+  from `save_builder` / `load_builder` to agent config save/load.
+- Prefer `from fairlib import ...` for the public verbs (`extract_multi_agent_config`,
+  `AgentFactory.read_document`, and related entry points).
+
+### Removed
+
+- `load_builder` / `save_builder` and the dict prompt store layer
+  (`fairlib.core.prompts.store`).
+- `load_agent_config` / `load_agent_from_config_dict` free functions; use
+  `AgentFactory.read_document` and `AgentFactory.from_document` instead.
+- Public `ToolInstruction` export from top-level `fairlib` (planners still import
+  from `fairlib.core.prompts.items`).
 
 - `SimpleAgent(max_tool_retries=...)` - documents that retries remain limited
   to `READ_ONLY` / `EXTERNAL_READ` (TIMEOUT / CONNECTION / RATE_LIMIT kinds).

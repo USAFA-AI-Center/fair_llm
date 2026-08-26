@@ -12,7 +12,7 @@ from typing import Any, Dict, List, Tuple, Union
 
 import pytest
 
-from fairlib.core.interfaces.llm import AbstractChatModel
+from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.message import Action, FinalAnswer, Message, Thought, ToolCallBatch
 from fairlib.modules.action.executor import ToolExecutor
@@ -38,6 +38,14 @@ class _DummyLLM(AbstractChatModel):
 
     def get_model_capabilities(self) -> Dict[str, Any]:
         return {}
+
+    def describe_config(self) -> ModelDescription:
+        return ModelDescription(
+            adapter="_DummyLLM",
+            model_name="dummy",
+            provider="mal",
+            adapter_kwargs={},
+        )
 
 
 class _FakePlanner(AbstractPlanner):

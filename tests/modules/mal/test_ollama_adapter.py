@@ -210,8 +210,26 @@ class TestGetModelCapabilities:
 
 
 def test_describe_config():
+    from fairlib.core.interfaces.llm import ModelDescription
+
     adapter, _ = _make_adapter(model_name="llama3", host="http://ollama:11434")
-    assert adapter.describe_config() == {
-        "model_name": "llama3",
-        "adapter_kwargs": {"host": "http://ollama:11434"},
-    }
+    assert adapter.describe_config() == ModelDescription(
+        adapter="OllamaAdapter",
+        model_name="llama3",
+        provider="ollama",
+        adapter_kwargs={"host": "http://ollama:11434"},
+    )
+
+
+def test_describe_config_strips_url_credentials():
+    from fairlib.core.interfaces.llm import ModelDescription
+
+    adapter, _ = _make_adapter(
+        model_name="llama3", host="http://user:hunter2@ollama:11434"
+    )
+    assert adapter.describe_config() == ModelDescription(
+        adapter="OllamaAdapter",
+        model_name="llama3",
+        provider="ollama",
+        adapter_kwargs={"host": "http://ollama:11434"},
+    )

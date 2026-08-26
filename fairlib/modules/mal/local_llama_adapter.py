@@ -17,7 +17,9 @@ from typing import Any, AsyncIterator, Dict, Iterator, List, Optional
 
 from fairlib.core.errors import DegradedResponse
 from fairlib.core.interfaces.event_bus import AbstractEventBus
-from fairlib.core.interfaces.llm import AbstractChatModel
+from urllib.parse import urlsplit, urlunsplit
+
+from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
 from fairlib.core.message import Message
 from fairlib.modules.mal.resilience import Resilience
 
@@ -87,11 +89,20 @@ class OllamaAdapter(AbstractChatModel):
             self.api_url,
         )
 
-    def describe_config(self) -> Dict[str, Any]:
-        return {
-            "model_name": self.model_name,
-            "adapter_kwargs": {"host": self.host},
-        }
+    def describe_config(self) -> ModelDescription:
+        parsed = urlsplit(self.host)
+        netloc = parsed.hostname or ""
+        if parsed.port is not None:
+            netloc = f"{netloc}:{parsed.port}"
+        safe_host = urlunsplit(
+            (parsed.scheme, netloc, parsed.path.rstrip("/"), "", "")
+        ).rstrip("/")
+        return ModelDescription(
+            adapter="OllamaAdapter",
+            model_name=self.model_name,
+            provider="ollama",
+            adapter_kwargs={"host": safe_host},
+        )
 
     def _prepare_payload(
         self, messages: List[Message], stream: bool, **kwargs: Any

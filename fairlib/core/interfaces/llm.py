@@ -14,7 +14,17 @@ framework's Model Abstraction Layer (MAL).
 
 import abc
 import logging
-from typing import TYPE_CHECKING, Any, AsyncGenerator, AsyncIterator, Dict, Generator, Iterator, List
+from dataclasses import dataclass
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    AsyncGenerator,
+    AsyncIterator,
+    Dict,
+    Generator,
+    Iterator,
+    List,
+)
 
 if TYPE_CHECKING:
     from fairlib.core.interfaces.event_bus import AbstractEventBus
@@ -23,6 +33,17 @@ from ..message import Message
 
 logger = logging.getLogger(__name__)
 
+
+@dataclass(frozen=True)
+class ModelDescription:
+    """Serializable model identity for agent config export."""
+
+    adapter: str
+    model_name: str
+    provider: str
+    adapter_kwargs: Dict[str, Any]
+
+
 class AbstractLanguageModel(abc.ABC):
     """
     An abstract interface for a standard text-completion language model.
@@ -30,6 +51,7 @@ class AbstractLanguageModel(abc.ABC):
     This interface is best suited for models that take a single string prompt
     and return a single string completion.
     """
+
     @abc.abstractmethod
     def invoke(self, prompt: str, **kwargs: Any) -> str:
         """Makes a single, synchronous call to the language model."""
@@ -63,6 +85,7 @@ class AbstractChatModel(abc.ABC):
     It operates on a list of Message objects, allowing it to understand
     conversational history and roles (system, user, assistant, tool).
     """
+
     @abc.abstractmethod
     def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
         """
@@ -87,7 +110,7 @@ class AbstractChatModel(abc.ABC):
     async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
         """
         Makes a single, asynchronous call to the chat model with a list of messages.
-        
+
         Args:
             messages: A list of Message objects representing the conversation.
             **kwargs: Provider-specific options.
@@ -126,7 +149,9 @@ class AbstractChatModel(abc.ABC):
         ...
 
     @abc.abstractmethod
-    async def astream(self, messages: List[Message], **kwargs: Any) -> AsyncIterator[Message]:
+    async def astream(
+        self, messages: List[Message], **kwargs: Any
+    ) -> AsyncIterator[Message]:
         """
         Creates an asynchronous iterator that streams chunks of the model's response.
 
@@ -157,14 +182,10 @@ class AbstractChatModel(abc.ABC):
         """
         ...
 
-    def describe_config(self) -> Dict[str, Any]:
-        """Return serializable model identity and generation kwargs for export.
-
-        Each adapter implements this from its own knowledge of provider kwargs.
-        The default reads model_name or model when present.
-        """
-        model_name = getattr(self, "model_name", getattr(self, "model", "unknown"))
-        return {"model_name": model_name, "adapter_kwargs": {}}
+    @abc.abstractmethod
+    def describe_config(self) -> ModelDescription:
+        """Return serializable model identity and generation kwargs for export."""
+        ...
 
     def estimate_token_count(self, text: str) -> int:
         """
@@ -175,7 +196,9 @@ class AbstractChatModel(abc.ABC):
         """
         return len(text) // 4
 
-    def _check_context_window_usage(self, messages: List[Message], threshold: float = 0.5) -> None:
+    def _check_context_window_usage(
+        self, messages: List[Message], threshold: float = 0.5
+    ) -> None:
         """
         Logs a warning if the messages consume a large portion of the model's
         context window.
@@ -191,8 +214,7 @@ class AbstractChatModel(abc.ABC):
             return
 
         total_tokens = sum(
-            self.estimate_token_count(msg.content or "")
-            for msg in messages
+            self.estimate_token_count(msg.content or "") for msg in messages
         )
 
         usage_ratio = total_tokens / max_context

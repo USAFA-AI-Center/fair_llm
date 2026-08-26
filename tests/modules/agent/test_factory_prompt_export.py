@@ -7,8 +7,9 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from pydantic import BaseModel
 
+from fairlib.core.agent_config import deterministic_view
 from fairlib.core.errors import ConfigurationError
-from fairlib.core.interfaces.llm import AbstractChatModel
+from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
 from fairlib.core.interfaces.tools import (
     AbstractTool,
     SideEffect,
@@ -17,19 +18,13 @@ from fairlib.core.interfaces.tools import (
 )
 from fairlib.core.message import FinalAnswer, Message
 from fairlib.core.prompts import RoleDefinition
-from fairlib.core.prompts.store import (
-    PROMPTS_CONTENT_KEY,
-    PROMPTS_RENDERED_KEY,
-    deterministic_view,
-    strip_date_context,
-)
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.agent.factory import (
+    AgentFactory,
     extract_config,
     extract_prompt_relevant_settings,
     load_agent,
-    load_agent_config,
     load_multi_agent,
     load_prompts_into_agent,
     save_agent_config,
@@ -39,12 +34,18 @@ from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
 
 
+def _read_config(path: str) -> dict:
+    return AgentFactory.read_document(path).model_dump(mode="json")
+
+
 def _mock_llm() -> MagicMock:
     llm = MagicMock(spec=AbstractChatModel)
-    llm.describe_config.return_value = {
-        "model_name": "test-model",
-        "adapter_kwargs": {},
-    }
+    llm.describe_config.return_value = ModelDescription(
+        adapter="MagicMock",
+        model_name="test-model",
+        provider="mal",
+        adapter_kwargs={},
+    )
     return llm
 
 
@@ -91,7 +92,9 @@ class _ListMemory:
 
 
 def _render_without_date(planner) -> str:
-    return strip_date_context(planner.render_system_prompt())
+    return planner._prepared_builder().build_system_prompt_string(
+        include_date_context=False
+    )
 
 
 def _build_agent() -> SimpleAgent:
@@ -108,8 +111,8 @@ def test_extract_config_includes_rendered_prompt_surface():
     agent = _build_agent()
     config = extract_config(agent)
     prompts = config["prompts"]
-    content = prompts[PROMPTS_CONTENT_KEY]
-    rendered = prompts[PROMPTS_RENDERED_KEY]
+    content = prompts["content"]
+    rendered = prompts["rendered"]
     assert content["role_definition"] == "You are a test agent."
     assert rendered["mandatory_instructions"]
     assert "lookup" in rendered["tool_instructions"]
@@ -142,7 +145,7 @@ def test_save_and_load_agent_config_json_round_trip(tmp_path):
     path = tmp_path / "agent.json"
     original = extract_config(agent)
     save_agent_config(agent, str(path))
-    loaded = load_agent_config(str(path))
+    loaded = _read_config(str(path))
     assert deterministic_view(loaded) == deterministic_view(original)
 
 
@@ -150,12 +153,9 @@ def test_save_and_load_agent_config_yaml_round_trip(tmp_path):
     agent = _build_agent()
     path = tmp_path / "agent.yaml"
     save_agent_config(agent, str(path), output_format="yaml")
-    loaded = load_agent_config(str(path))
+    loaded = _read_config(str(path))
     assert "prompts" in loaded
-    assert (
-        loaded["prompts"][PROMPTS_CONTENT_KEY]["role_definition"]
-        == "You are a test agent."
-    )
+    assert loaded["prompts"]["content"]["role_definition"] == "You are a test agent."
 
 
 def test_save_yaml_to_non_yaml_extension_round_trips(tmp_path):
@@ -163,11 +163,8 @@ def test_save_yaml_to_non_yaml_extension_round_trips(tmp_path):
     agent = _build_agent()
     path = tmp_path / "agent.conf"
     save_agent_config(agent, str(path), output_format="yaml")
-    loaded = load_agent_config(str(path))
-    assert (
-        loaded["prompts"][PROMPTS_CONTENT_KEY]["role_definition"]
-        == "You are a test agent."
-    )
+    loaded = _read_config(str(path))
+    assert loaded["prompts"]["content"]["role_definition"] == "You are a test agent."
 
 
 def test_load_unsupported_version_raises_configuration_error(tmp_path):
@@ -183,7 +180,7 @@ def test_load_unsupported_version_raises_configuration_error(tmp_path):
         )
     )
     with pytest.raises(ConfigurationError, match="unsupported version"):
-        load_agent_config(str(path))
+        _read_config(str(path))
 
 
 def test_load_missing_version_raises_configuration_error(tmp_path):
@@ -198,7 +195,7 @@ def test_load_missing_version_raises_configuration_error(tmp_path):
         )
     )
     with pytest.raises(ConfigurationError, match="missing required 'version'"):
-        load_agent_config(str(path))
+        _read_config(str(path))
 
 
 def test_extract_config_without_capture_raises_configuration_error():
@@ -208,10 +205,12 @@ def test_extract_config_without_capture_raises_configuration_error():
     planner = MagicMock()
     planner.prompt_builder = PromptBuilder()
     planner.tool_registry = ToolRegistry()
-    planner.capture_prompt_configuration = None
+    planner.capture_prompt_configuration.side_effect = ConfigurationError(
+        "Planner does not support prompt configuration capture."
+    )
 
     agent = SimpleAgent(llm, planner, _real_executor(), _ListMemory())
-    with pytest.raises(ConfigurationError, match="capture_prompt_configuration"):
+    with pytest.raises(ConfigurationError, match="prompt configuration capture"):
         extract_config(agent)
 
 
@@ -254,8 +253,8 @@ def test_load_prompts_into_agent_clears_stale_role_description(tmp_path):
     path = tmp_path / "config.json"
     save_agent_config(agent, str(path))
 
-    config = load_agent_config(str(path))
-    config["prompts"][PROMPTS_CONTENT_KEY]["role_definition"] = ""
+    config = _read_config(str(path))
+    config["prompts"]["content"]["role_definition"] = ""
     path.write_text(json.dumps(config), encoding="utf-8")
     load_prompts_into_agent(str(path), agent)
     assert agent.planner.prompt_builder.role_definition is None
@@ -309,7 +308,7 @@ def test_extract_config_allows_shared_worker_aliases():
         ],
     )
     config = extract_multi_agent_config(manager)
-    workers = config["workers"]
+    workers = config["manager"]["workers"]
     assert set(workers) == {"alpha", "beta"}
     assert workers["alpha"]["prompts"] == workers["beta"]["prompts"]
 
@@ -319,8 +318,8 @@ def test_deterministic_view_strips_nested_worker_metadata():
         "snapshot_id": "root-id",
         "metadata": {"exported_at": "2026-01-01"},
         "prompts": {
-            PROMPTS_CONTENT_KEY: {"role_definition": "Role"},
-            PROMPTS_RENDERED_KEY: {
+            "content": {"role_definition": "Role"},
+            "rendered": {
                 "system_prompt": "prompt",
                 "date_context": "2026",
             },
@@ -330,8 +329,8 @@ def test_deterministic_view_strips_nested_worker_metadata():
                 "snapshot_id": "child-id",
                 "metadata": {"exported_at": "2026-01-02"},
                 "prompts": {
-                    PROMPTS_CONTENT_KEY: {},
-                    PROMPTS_RENDERED_KEY: {"system_prompt": "worker"},
+                    "content": {},
+                    "rendered": {"system_prompt": "worker"},
                 },
             }
         },
@@ -339,7 +338,7 @@ def test_deterministic_view_strips_nested_worker_metadata():
     view = deterministic_view(config)
     assert "snapshot_id" not in view
     assert "metadata" not in view
-    assert "date_context" not in view["prompts"][PROMPTS_RENDERED_KEY]
+    assert "date_context" not in view["prompts"]["rendered"]
     assert "snapshot_id" not in view["workers"]["alpha"]
 
 
@@ -365,8 +364,8 @@ def test_load_deep_workers_chain_raises_configuration_error(tmp_path):
 
     path = tmp_path / "deep.json"
     path.write_text(json.dumps(_deep_node(1000)), encoding="utf-8")
-    with pytest.raises(ConfigurationError, match="recursion limit"):
-        load_agent_config(str(path))
+    with pytest.raises(ConfigurationError, match="(?i)recursion|cyclic"):
+        _read_config(str(path))
 
 
 def test_load_deep_workers_default_knob_raises_configuration_error(tmp_path):
@@ -391,8 +390,8 @@ def test_load_deep_workers_default_knob_raises_configuration_error(tmp_path):
 
     path = tmp_path / "deep_default.json"
     path.write_text(json.dumps(_deep_node(1000)), encoding="utf-8")
-    with pytest.raises(ConfigurationError, match="recursion limit"):
-        load_agent_config(str(path))
+    with pytest.raises(ConfigurationError, match="(?i)recursion|cyclic"):
+        _read_config(str(path))
 
 
 def test_load_yaml_anchor_cycle_raises_configuration_error(tmp_path):
@@ -405,19 +404,20 @@ type: agent
 prompts: {}
 agent:
   tools: []
-manager: &a
-  version: "1.0"
-  type: agent
-  prompts: {}
-  agent:
-    tools: []
-  workers:
-    b: *a
+workers:
+  a: &a
+    version: "1.0"
+    type: agent
+    prompts: {}
+    agent:
+      tools: []
+    workers:
+      b: *a
 """,
         encoding="utf-8",
     )
-    with pytest.raises(ConfigurationError, match="[Cc]ycle"):
-        load_agent_config(str(path))
+    with pytest.raises(ConfigurationError, match="(?i)recursion|cyclic|cycle"):
+        _read_config(str(path))
 
 
 def test_load_shared_yaml_anchor_across_siblings(tmp_path):
@@ -450,7 +450,7 @@ def test_load_non_object_root_raises_typed(tmp_path):
     path = tmp_path / "list.json"
     path.write_text("[1, 2]", encoding="utf-8")
     with pytest.raises(ConfigurationError, match="object"):
-        load_agent_config(str(path))
+        _read_config(str(path))
 
 
 def test_load_non_object_agent_section_raises_typed(tmp_path):
@@ -466,8 +466,8 @@ def test_load_non_object_agent_section_raises_typed(tmp_path):
         ),
         encoding="utf-8",
     )
-    with pytest.raises(ConfigurationError, match="'agent' must be a JSON object"):
-        load_agent_config(str(path))
+    with pytest.raises(ConfigurationError, match="agent"):
+        _read_config(str(path))
 
 
 def test_load_nested_non_object_agent_section_raises_typed(tmp_path):
@@ -491,8 +491,8 @@ def test_load_nested_non_object_agent_section_raises_typed(tmp_path):
         ),
         encoding="utf-8",
     )
-    with pytest.raises(ConfigurationError, match=r"workers\['alpha'\].agent"):
-        load_agent_config(str(path))
+    with pytest.raises(ConfigurationError, match="workers.alpha.agent"):
+        _read_config(str(path))
 
 
 def test_load_null_workers_raises_typed(tmp_path):
@@ -509,8 +509,8 @@ def test_load_null_workers_raises_typed(tmp_path):
         ),
         encoding="utf-8",
     )
-    with pytest.raises(ConfigurationError, match="'workers' must be a JSON object"):
-        load_agent_config(str(path))
+    with pytest.raises(ConfigurationError, match="workers"):
+        _read_config(str(path))
 
 
 def test_load_null_agent_raises_typed(tmp_path):
@@ -526,8 +526,8 @@ def test_load_null_agent_raises_typed(tmp_path):
         ),
         encoding="utf-8",
     )
-    with pytest.raises(ConfigurationError, match="'agent' must be a JSON object"):
-        load_agent_config(str(path))
+    with pytest.raises(ConfigurationError, match="agent"):
+        _read_config(str(path))
 
 
 def test_load_null_manager_raises_typed(tmp_path):
@@ -550,8 +550,8 @@ def test_load_null_manager_raises_typed(tmp_path):
         ),
         encoding="utf-8",
     )
-    with pytest.raises(ConfigurationError, match="'manager' must be a JSON object"):
-        load_agent_config(str(path))
+    with pytest.raises(ConfigurationError, match="manager"):
+        _read_config(str(path))
 
 
 def test_load_nested_null_agent_raises_typed(tmp_path):
@@ -575,8 +575,8 @@ def test_load_nested_null_agent_raises_typed(tmp_path):
         ),
         encoding="utf-8",
     )
-    with pytest.raises(ConfigurationError, match=r"workers\['alpha'\].agent"):
-        load_agent_config(str(path))
+    with pytest.raises(ConfigurationError, match="workers.alpha.agent"):
+        _read_config(str(path))
 
 
 def test_load_agent_string_tools_raises_typed(tmp_path):
@@ -592,8 +592,8 @@ def test_load_agent_string_tools_raises_typed(tmp_path):
         ),
         encoding="utf-8",
     )
-    with pytest.raises(ConfigurationError, match="'agent'.tools must be a JSON array"):
-        load_agent_config(str(path))
+    with pytest.raises(ConfigurationError, match="tools"):
+        _read_config(str(path))
 
 
 def test_force_stateless_warns_only_when_explicit_false(tmp_path, caplog):
@@ -680,7 +680,7 @@ def test_load_non_object_prompts_raises_typed(tmp_path):
         ),
         encoding="utf-8",
     )
-    with pytest.raises(ConfigurationError, match="'prompts' must be a JSON object"):
+    with pytest.raises(ConfigurationError, match="prompts"):
         load_agent(str(path), llm)
 
 
@@ -698,7 +698,7 @@ def test_load_agent_non_object_agent_raises_typed(tmp_path):
         encoding="utf-8",
     )
     llm = _mock_llm()
-    with pytest.raises(ConfigurationError, match="'agent' must be a JSON object"):
+    with pytest.raises(ConfigurationError, match="agent"):
         load_agent(str(path), llm)
 
 
@@ -723,7 +723,7 @@ def test_load_multi_agent_non_object_agent_raises_typed(tmp_path):
         encoding="utf-8",
     )
     llm = _mock_llm()
-    with pytest.raises(ConfigurationError, match=r"workers\['Researcher'\].agent"):
+    with pytest.raises(ConfigurationError, match="workers.Researcher.agent"):
         load_multi_agent(str(path), llm)
 
 
@@ -795,27 +795,40 @@ def test_load_agent_preserves_default_role_description_when_role_absent(tmp_path
 
 
 def test_load_deep_manager_chain_raises_configuration_error(tmp_path):
-    def _deep_manager(depth: int) -> dict:
+    def _deep_worker(depth: int) -> dict:
         node = {
             "version": "1.0",
-            "type": "multi_agent",
+            "type": "agent",
             "prompts": {},
             "agent": {"tools": []},
         }
         for _ in range(depth):
             node = {
                 "version": "1.0",
-                "type": "multi_agent",
-                "manager": node,
+                "type": "agent",
                 "prompts": {},
                 "agent": {"tools": []},
+                "workers": {"w": node},
             }
         return node
 
     path = tmp_path / "deep_manager.json"
-    path.write_text(json.dumps(_deep_manager(1000)), encoding="utf-8")
-    with pytest.raises(ConfigurationError, match="recursion limit"):
-        load_agent_config(str(path))
+    path.write_text(
+        json.dumps(
+            {
+                "version": "1.1",
+                "type": "multi_agent",
+                "manager": {
+                    "prompts": {},
+                    "agent": {"tools": []},
+                    "workers": {"w": _deep_worker(1000)},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigurationError, match="(?i)recursion|cyclic"):
+        _read_config(str(path))
 
 
 def test_load_agent_round_trips_nested_workers(tmp_path):
@@ -916,19 +929,20 @@ def test_multi_agent_manager_non_worker_tool_round_trip(tmp_path):
     assert "CalcWorker" in tools
 
 
-def test_load_agent_from_config_dict_rejects_multi_agent():
-    from fairlib.modules.agent.factory import load_agent_from_config_dict
-
-    with pytest.raises(ConfigurationError, match="load_multi"):
-        load_agent_from_config_dict(
+def test_load_multi_agent_rejects_empty_workers(tmp_path) -> None:
+    path = tmp_path / "empty_team.json"
+    path.write_text(
+        json.dumps(
             {
-                "version": "1.0",
+                "version": "1.1",
                 "type": "multi_agent",
-                "manager": {"prompts": {}, "agent": {"tools": []}},
-                "workers": {},
-            },
-            _mock_llm(),
-        )
+                "manager": {"prompts": {}, "agent": {"tools": []}, "workers": {}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigurationError, match="no workers"):
+        load_multi_agent(str(path), _mock_llm())
 
 
 def test_load_agent_rejects_unknown_tool_in_config(tmp_path):
@@ -966,7 +980,7 @@ def test_load_agent_config_rejects_invalid_rendered_mandatory_instructions(tmp_p
         encoding="utf-8",
     )
     with pytest.raises(ConfigurationError, match="mandatory_instructions"):
-        load_agent_config(str(path))
+        _read_config(str(path))
 
 
 @pytest.mark.asyncio
@@ -999,3 +1013,46 @@ async def test_agent_run_with_saved_config_preserves_prompt_surface():
     await agent.arun("hello")
     post_run = extract_config(agent)
     assert deterministic_view(pre_run) == deterministic_view(post_run)
+
+
+def test_load_prompts_into_emits_prompts_reloaded_event(tmp_path):
+    from fairlib.core.event_bus import AgentEventBus
+    from fairlib.core.events import PromptsReloadedEvent
+
+    agent = _build_agent()
+    bus = AgentEventBus()
+    captured: list[PromptsReloadedEvent] = []
+    bus.subscribe(PromptsReloadedEvent, captured.append)
+    path = tmp_path / "prompts.json"
+    save_agent_config(agent, str(path))
+    AgentFactory(event_bus=bus).load_prompts_into(agent, str(path))
+    assert len(captured) == 1
+    assert captured[0].source_path == str(path)
+
+
+def test_load_multi_agent_rejects_bool_max_delegation_steps(tmp_path):
+    path = tmp_path / "bad_bool.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": "1.1",
+                "type": "multi_agent",
+                "max_delegation_steps": True,
+                "manager": {
+                    "prompts": {},
+                    "agent": {"tools": []},
+                    "workers": {
+                        "w": {
+                            "version": "1.0",
+                            "type": "agent",
+                            "prompts": {},
+                            "agent": {"tools": []},
+                        }
+                    },
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigurationError, match="max_delegation_steps"):
+        load_multi_agent(str(path), _mock_llm())

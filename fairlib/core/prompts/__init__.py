@@ -3,6 +3,7 @@ Core prompt engineering infrastructure.
 
 The package is split by concern:
 - prompt item value types live in fairlib.core.prompts.items
+- prompt wire models live in fairlib.core.prompts.models
 - prompt builders live in fairlib.core.prompts.builders
 - schema-to-text rendering lives in fairlib.core.prompts.schema_render
 - conversation history lives in fairlib.core.history
@@ -34,9 +35,11 @@ _LAZY_LOAD_MAP = {
     "render_schema_hint": "fairlib.core.prompts.schema_render",
     # Builders
     "PromptBuilder": "fairlib.core.prompts.builders",
-    # Prompt store (serialization round-trip; load_builder/save_builder are legacy)
-    "extract_prompts": "fairlib.core.prompts.store",
-    "apply_prompts": "fairlib.core.prompts.store",
+    # Wire models
+    "PromptContent": "fairlib.core.prompts.models",
+    "PromptRendered": "fairlib.core.prompts.models",
+    "PromptsSection": "fairlib.core.prompts.models",
+    "PromptCapture": "fairlib.core.prompts.models",
     # Compatibility re-exports for relocated concerns
     "History": "fairlib.core.history",
     "AgentCapability": "fairlib.core.capabilities",
@@ -55,8 +58,10 @@ __all__ = [
     "render_schema_example",
     "render_schema_hint",
     "PromptBuilder",
-    "extract_prompts",
-    "apply_prompts",
+    "PromptContent",
+    "PromptRendered",
+    "PromptsSection",
+    "PromptCapture",
     "History",
     "AgentCapability",
 ]
@@ -90,13 +95,15 @@ if TYPE_CHECKING:
         ToolInstruction,
         WorkerInstruction,
     )
+    from fairlib.core.prompts.models import (
+        PromptCapture,
+        PromptContent,
+        PromptRendered,
+        PromptsSection,
+    )
     from fairlib.core.prompts.schema_render import (
         render_schema_example,
         render_schema_fields,
         render_schema_hint,
-    )
-    from fairlib.core.prompts.store import (
-        apply_prompts,
-        extract_prompts,
     )
     from fairlib.core.history import History

@@ -92,8 +92,7 @@ from fairlib.core.message import (
     ToolCallBatch,
 )
 from fairlib.core.prompts import FormatInstruction, PromptBuilder, ToolInstruction
-from fairlib.core.agent_config import PromptCapture, PromptContent
-from fairlib.core.prompts.store import extract_date_context_line, strip_date_context
+from fairlib.core.prompts.models import PromptCapture, PromptContent
 from fairlib.core.streaming import consume_model_stream
 from fairlib.modules.planning.parse_helpers import (
     provider_from_llm,
@@ -420,9 +419,11 @@ class BaseTextPlanner(AbstractPlanner):
     def capture_prompt_configuration(self) -> PromptCapture:
         """Capture the structured prompt surface this planner would send the model."""
         prepared = self._prepared_builder()
-        full_system = self.render_system_prompt()
-        date_line = extract_date_context_line(full_system)
-        system_without_date = strip_date_context(full_system)
+        builder = prepared
+        date_line = builder.get_date_context_line()
+        system_without_date = builder.build_system_prompt_string(
+            include_date_context=False
+        )
         return PromptCapture(
             content=PromptContent.from_builder(self.prompt_builder),
             mandatory_instructions=[

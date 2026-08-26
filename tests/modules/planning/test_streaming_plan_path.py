@@ -22,7 +22,7 @@ from fairlib.core.events import (
     StreamFinishReason,
     StreamSource,
 )
-from fairlib.core.interfaces.llm import AbstractChatModel
+from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
 from fairlib.core.message import FinalAnswer, Message
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
@@ -95,6 +95,14 @@ class StreamStubModel(AbstractChatModel):
 
     def get_model_capabilities(self) -> Dict[str, object]:
         return {"supports_streaming": True}
+
+    def describe_config(self) -> ModelDescription:
+        return ModelDescription(
+            adapter="StreamStubModel",
+            model_name="stub",
+            provider="mal",
+            adapter_kwargs={},
+        )
 
 
 def make_planner(llm, *, stream=True, bus=None):

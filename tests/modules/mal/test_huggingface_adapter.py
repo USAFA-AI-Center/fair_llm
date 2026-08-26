@@ -1447,6 +1447,8 @@ class TestLogAndRaise:
 def test_describe_config_exports_generation_kwargs():
     adapter, _ = _make_adapter(model_name="test-model")
     described = adapter.describe_config()
-    assert described["model_name"] == "test-model"
-    assert "temperature" in described["adapter_kwargs"]
-    assert "max_new_tokens" in described["adapter_kwargs"]
+    assert described.model_name == "test-model"
+    assert described.adapter == "HuggingFaceAdapter"
+    assert described.provider == "huggingface"
+    assert "temperature" in described.adapter_kwargs
+    assert "max_new_tokens" in described.adapter_kwargs

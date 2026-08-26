@@ -10,6 +10,7 @@ import asyncio
 from unittest.mock import MagicMock, AsyncMock, patch
 
 from fairlib.core.errors import AdapterError, DegradedResponse
+from fairlib.core.interfaces.llm import ModelDescription
 from fairlib.core.message import Message
 
 
@@ -81,10 +82,12 @@ class TestConstructor:
 
     def test_describe_config(self):
         adapter, _ = _make_adapter(model_name="gpt-4o")
-        assert adapter.describe_config() == {
-            "model_name": "gpt-4o",
-            "adapter_kwargs": {},
-        }
+        assert adapter.describe_config() == ModelDescription(
+            adapter="OpenAIAdapter",
+            model_name="gpt-4o",
+            provider="openai",
+            adapter_kwargs={},
+        )
 
 
 # TestPrepareMessages
