@@ -42,6 +42,7 @@ def adapter_and_mocks():
         mock_requests.post.return_value = mock_preload
 
         from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
+
         adapter = LoadBalancerAdapter(
             manager_ip="10.0.0.1",
             model="mistralai/Mistral-7B-Instruct-v0.3",
@@ -64,8 +65,8 @@ def _success_response(content="reply"):
 
 # TestConstructor
 
-class TestConstructor:
 
+class TestConstructor:
     def test_basic_init(self, adapter_and_mocks):
         adapter, _ = adapter_and_mocks
         assert adapter.model == "mistralai/Mistral-7B-Instruct-v0.3"
@@ -80,9 +81,14 @@ class TestConstructor:
             mock_requests.get.return_value = mock_validate
 
             from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
+
             adapter = LoadBalancerAdapter(
-                manager_ip="10.0.0.1", model="m", port=9999,
-                preload_model=False, verbose=False)
+                manager_ip="10.0.0.1",
+                model="m",
+                port=9999,
+                preload_model=False,
+                verbose=False,
+            )
             assert adapter.base_url == "http://10.0.0.1:9999"
 
     def test_default_gen_kwargs(self, adapter_and_mocks):
@@ -99,10 +105,15 @@ class TestConstructor:
             mock_requests.get.return_value = mock_validate
 
             from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
+
             adapter = LoadBalancerAdapter(
-                manager_ip="10.0.0.1", model="m",
-                preload_model=False, verbose=False,
-                temperature=0.3, max_tokens=1024)
+                manager_ip="10.0.0.1",
+                model="m",
+                preload_model=False,
+                verbose=False,
+                temperature=0.3,
+                max_tokens=1024,
+            )
             assert adapter.default_gen_kwargs["temperature"] == 0.3
             assert adapter.default_gen_kwargs["max_tokens"] == 1024
 
@@ -115,27 +126,37 @@ class TestConstructor:
             mock_requests.get.return_value = mock_response
 
             from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
+
             with pytest.raises(AdapterError, match="not in the supported models"):
                 LoadBalancerAdapter(
-                    manager_ip="10.0.0.1", model="unsupported-model",
-                    verbose=False, preload_model=False)
+                    manager_ip="10.0.0.1",
+                    model="unsupported-model",
+                    verbose=False,
+                    preload_model=False,
+                )
 
     def test_validation_connection_error(self):
         with patch(f"{MODULE}.requests") as mock_requests:
             mock_requests.exceptions = _real_requests.exceptions
-            mock_requests.get.side_effect = _real_requests.exceptions.ConnectionError("refused")
+            mock_requests.get.side_effect = _real_requests.exceptions.ConnectionError(
+                "refused"
+            )
 
             from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
+
             with pytest.raises(DegradedResponse):
                 LoadBalancerAdapter(
-                    manager_ip="10.0.0.1", model="any",
-                    verbose=False, preload_model=False)
+                    manager_ip="10.0.0.1",
+                    model="any",
+                    verbose=False,
+                    preload_model=False,
+                )
 
 
 # TestMessagesToApiFormat
 
-class TestMessagesToApiFormat:
 
+class TestMessagesToApiFormat:
     def test_basic_messages(self, adapter_and_mocks):
         adapter, _ = adapter_and_mocks
         msgs = [
@@ -165,8 +186,8 @@ class TestMessagesToApiFormat:
 
 # TestInvoke
 
-class TestInvoke:
 
+class TestInvoke:
     def test_invoke_returns_message(self, adapter_and_mocks):
         adapter, mock_requests = adapter_and_mocks
         mock_requests.post.return_value = _success_response("Hello from LB!")
@@ -198,10 +219,12 @@ class TestInvoke:
         adapter, mock_requests = adapter_and_mocks
         mock_requests.post.return_value = _success_response()
 
-        adapter.invoke([
-            Message(role="system", content="sys"),
-            Message(role="user", content="hi"),
-        ])
+        adapter.invoke(
+            [
+                Message(role="system", content="sys"),
+                Message(role="user", content="hi"),
+            ]
+        )
         call_args = mock_requests.post.call_args
         payload = call_args.kwargs["json"]
         assert payload["model"] == "mistralai/Mistral-7B-Instruct-v0.3"
@@ -210,8 +233,8 @@ class TestInvoke:
 
 # TestAInvoke
 
-class TestAInvoke:
 
+class TestAInvoke:
     def test_ainvoke_returns_message(self, adapter_and_mocks):
         adapter, mock_requests = adapter_and_mocks
         mock_requests.post.return_value = _success_response("async reply")
@@ -222,8 +245,8 @@ class TestAInvoke:
 
 # TestStream
 
-class TestStream:
 
+class TestStream:
     def test_stream_yields_single_message(self, adapter_and_mocks):
         """LoadBalancer doesn't support true streaming — returns full response."""
         adapter, mock_requests = adapter_and_mocks
@@ -236,8 +259,8 @@ class TestStream:
 
 # TestAStream
 
-class TestAStream:
 
+class TestAStream:
     def test_astream_yields_single_message(self, adapter_and_mocks):
         adapter, mock_requests = adapter_and_mocks
         mock_requests.post.return_value = _success_response("async stream")
@@ -255,8 +278,8 @@ class TestAStream:
 
 # TestGetModelCapabilities
 
-class TestGetModelCapabilities:
 
+class TestGetModelCapabilities:
     def test_capabilities(self, adapter_and_mocks):
         adapter, _ = adapter_and_mocks
         caps = adapter.get_model_capabilities()
@@ -268,8 +291,8 @@ class TestGetModelCapabilities:
 
 # TestRetryLogic
 
-class TestRetryLogic:
 
+class TestRetryLogic:
     def test_timeout_retries_once(self, adapter_and_mocks):
         adapter, mock_requests = adapter_and_mocks
         mock_requests.post.side_effect = [
@@ -352,8 +375,8 @@ class TestRetryLogic:
 
 # TestHealthAndModels
 
-class TestHealthAndModels:
 
+class TestHealthAndModels:
     def test_get_health_status(self, adapter_and_mocks):
         adapter, mock_requests = adapter_and_mocks
         mock_response = MagicMock()
@@ -373,3 +396,15 @@ class TestHealthAndModels:
 
         result = adapter.get_supported_models()
         assert result == ["model-a", "model-b"]
+
+
+def test_describe_config_exports_endpoint_and_generation_kwargs(adapter_and_mocks):
+    adapter, _ = adapter_and_mocks
+    described = adapter.describe_config()
+    assert described["model_name"] == "mistralai/Mistral-7B-Instruct-v0.3"
+    kwargs = described["adapter_kwargs"]
+    assert kwargs["manager_ip"] == "10.0.0.1"
+    assert kwargs["port"] == 8123
+    assert "temperature" in kwargs
+    assert "max_tokens" in kwargs
+    assert "verbose" not in kwargs

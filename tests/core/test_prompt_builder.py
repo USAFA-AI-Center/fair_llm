@@ -23,18 +23,20 @@ from fairlib.core.prompts import (
     History,
     PromptBuilder,
     RoleDefinition,
-    ToolInstruction,
 )
 from fairlib.modules.action.tools.registry import ToolRegistry
 
 
 class _EchoTool(AbstractTool):
     """A minimal conforming tool: echoes its input. Only used to populate the builder."""
+
     input_schema = StringInput
     output_schema = TextResult
     side_effect = SideEffect.READ_ONLY
 
-    def __init__(self, name: str = "echo_tool", description: str = "Echoes the user query back."):
+    def __init__(
+        self, name: str = "echo_tool", description: str = "Echoes the user query back."
+    ):
         self.name = name
         self.description = description
 
@@ -47,36 +49,40 @@ def builder() -> PromptBuilder:
     """A builder populated the way the old prompts.py demo populated it."""
     registry = ToolRegistry()
     registry.register_tool(_EchoTool())
-    registry.register_tool(_EchoTool("weather_tool", "Gets the current weather for a city."))
+    registry.register_tool(
+        _EchoTool("weather_tool", "Gets the current weather for a city.")
+    )
 
     b = PromptBuilder()
     b.role_definition = RoleDefinition("You are a helpful AI assistant.")
     b.add_tool_registry(registry)
-    # The final_answer pseudo-tool is a planner sentinel, not a registry tool, so it is added by hand.
-    b.tool_instructions.append(ToolInstruction(
-        name="final_answer",
-        description="Provide the final, complete answer to the user and end the task.",
-    ))
-    b.format_instructions.append(FormatInstruction("Your response must contain a 'Thought' and an 'Action'."))
-    b.examples.append(Example('User: What is 2+2?\nAction: {"tool_name": "echo_tool", "tool_input": "2+2"}'))
+    b.format_instructions.append(
+        FormatInstruction("Your response must contain a 'Thought' and an 'Action'.")
+    )
+    b.examples.append(
+        Example(
+            'User: What is 2+2?\nAction: {"tool_name": "echo_tool", "tool_input": "2+2"}'
+        )
+    )
     return b
 
 
 def test_registry_tools_populate_instructions(builder: PromptBuilder) -> None:
     names = {t.name for t in builder.tool_instructions}
-    assert {"echo_tool", "weather_tool", "final_answer"} <= names
+    assert {"echo_tool", "weather_tool"} <= names
 
 
 def test_system_prompt_includes_each_configured_item(builder: PromptBuilder) -> None:
     prompt = builder.build_system_prompt_string()
-    assert "You are a helpful AI assistant." in prompt   # role
-    assert "echo_tool" in prompt                          # tool from the registry
-    assert "final_answer" in prompt                       # hand-added pseudo-tool
-    assert "Thought" in prompt                            # format instruction
-    assert "What is 2+2?" in prompt                       # example
+    assert "You are a helpful AI assistant." in prompt  # role
+    assert "echo_tool" in prompt  # tool from the registry
+    assert "Thought" in prompt  # format instruction
+    assert "What is 2+2?" in prompt  # example
 
 
-def test_removing_a_tool_instruction_drops_it_from_the_prompt(builder: PromptBuilder) -> None:
+def test_removing_a_tool_instruction_drops_it_from_the_prompt(
+    builder: PromptBuilder,
+) -> None:
     target = next(t for t in builder.tool_instructions if t.name == "weather_tool")
     builder.tool_instructions.remove(target)
     prompt = builder.build_system_prompt_string()
@@ -85,6 +91,7 @@ def test_removing_a_tool_instruction_drops_it_from_the_prompt(builder: PromptBui
 
 def _catalog_for(schema: type) -> str:
     """Render the tool catalog for a throwaway tool carrying the given schema."""
+
     class _SchemaTool(AbstractTool):
         name = "lookup"
         description = "Look something up."
@@ -125,14 +132,20 @@ def test_tool_catalog_labels_unions_generics_literals_and_enums() -> None:
         maybe: Optional[str] = Field(default=None, description="optional text")
         modern: int | None = Field(default=None, description="PEP 604 optional")
         tags: List[str] = Field(default_factory=list, description="a list field")
-        mode: Literal["fast", "safe"] = Field(default="fast", description="a literal field")
+        mode: Literal["fast", "safe"] = Field(
+            default="fast", description="a literal field"
+        )
         choice: _Choice = Field(default=_Choice.A, description="an enum field")
 
     catalog = _catalog_for(_RichInput)
     assert "maybe (string, optional): optional text" in catalog
-    assert "modern (integer, optional): PEP 604 optional" in catalog   # PEP 604 unwrapped
-    assert "tags (array of string, optional): a list field" in catalog  # element type unwrapped
-    assert "mode (one of 'fast', 'safe'" in catalog                     # literal values shown
+    assert (
+        "modern (integer, optional): PEP 604 optional" in catalog
+    )  # PEP 604 unwrapped
+    assert (
+        "tags (array of string, optional): a list field" in catalog
+    )  # element type unwrapped
+    assert "mode (one of 'fast', 'safe'" in catalog  # literal values shown
     # An enum default renders as its value ('alpha'), not the member (_Choice.A),
     # so it reads the same way the enum's choices do.
     assert "choice (one of 'alpha', 'beta', default 'alpha'): an enum field" in catalog
@@ -152,7 +165,9 @@ def test_tool_catalog_unwraps_container_elements_and_nested_models() -> None:
 
     class _DeepInput(BaseModel):
         # A list of literals must keep its allowed values, not collapse to "array".
-        flags: List[Literal["on", "off"]] = Field(default_factory=list, description="toggles")
+        flags: List[Literal["on", "off"]] = Field(
+            default_factory=list, description="toggles"
+        )
         # A list of enums likewise enumerates the element's choices.
         picks: List[_Choice] = Field(default_factory=list, description="choices")
         # A nested model is expanded one level so the model sees the shape.
@@ -165,9 +180,18 @@ def test_tool_catalog_unwraps_container_elements_and_nested_models() -> None:
     catalog = _catalog_for(_DeepInput)
     assert "flags (array of one of 'on', 'off', optional): toggles" in catalog
     assert "picks (array of one of 'alpha', 'beta', optional): choices" in catalog
-    assert "origin (object {x (integer), y (integer)}, required): a nested point" in catalog
-    assert "path (array of object {x (integer), y (integer)}, optional): a route" in catalog
-    assert "anchor (object {x (integer), y (integer)}, optional): optional point" in catalog
+    assert (
+        "origin (object {x (integer), y (integer)}, required): a nested point"
+        in catalog
+    )
+    assert (
+        "path (array of object {x (integer), y (integer)}, optional): a route"
+        in catalog
+    )
+    assert (
+        "anchor (object {x (integer), y (integer)}, optional): optional point"
+        in catalog
+    )
 
 
 def test_render_schema_hint_includes_a_valid_json_example() -> None:
@@ -190,7 +214,9 @@ def test_render_schema_hint_includes_a_valid_json_example() -> None:
         where: _Point = Field(description="a nested point")
         mode: Literal["fast", "safe"] = Field(default="fast", description="a mode")
         pick: _Choice = Field(default=_Choice.A, description="an enum")
-        tags: List[Literal["work", "urgent"]] = Field(default_factory=list, description="labels")
+        tags: List[Literal["work", "urgent"]] = Field(
+            default_factory=list, description="labels"
+        )
 
     hint = render_schema_hint(_HintInput)
     # The field grammar is still present.
@@ -198,10 +224,10 @@ def test_render_schema_hint_includes_a_valid_json_example() -> None:
     # And a concrete, parseable example call follows, with the right shapes:
     assert "Example call:" in hint
     example = json.loads(hint.split("Example call:", 1)[1].strip())
-    assert example["where"] == {"x": 0, "y": 0}      # nested model expanded
-    assert example["mode"] == "fast"                  # first literal choice
-    assert example["pick"] == "alpha"                 # first enum value
-    assert example["tags"] == ["work"]                # one-element array of first literal
+    assert example["where"] == {"x": 0, "y": 0}  # nested model expanded
+    assert example["mode"] == "fast"  # first literal choice
+    assert example["pick"] == "alpha"  # first enum value
+    assert example["tags"] == ["work"]  # one-element array of first literal
 
 
 def test_tool_catalog_bounds_nested_model_depth() -> None:
@@ -235,7 +261,9 @@ def test_tool_catalog_follows_schema_field_renames() -> None:
     assert "original (" not in _catalog_for(_After)
 
 
-def test_history_feeds_the_message_list_not_the_system_prompt(builder: PromptBuilder) -> None:
+def test_history_feeds_the_message_list_not_the_system_prompt(
+    builder: PromptBuilder,
+) -> None:
     # History is conversation, not static instruction: it belongs in the message list, so the
     # system prompt string must not carry it.
     convo = [Message("user", "Hello there!"), Message("assistant", "Hi!")]

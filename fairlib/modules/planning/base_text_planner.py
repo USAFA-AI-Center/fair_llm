@@ -77,7 +77,7 @@ import abc
 import asyncio
 import json
 import logging
-from typing import Any, List, Optional, Tuple, Union
+from typing import List, Optional, Tuple, Union
 
 from fairlib.core.errors import ConfigurationError, PlannerParseError
 from fairlib.core.events import StreamSource
@@ -92,7 +92,8 @@ from fairlib.core.message import (
     ToolCallBatch,
 )
 from fairlib.core.prompts import FormatInstruction, PromptBuilder, ToolInstruction
-from fairlib.core.prompts.store import APPLICATION_CONTENT_KEY, extract_prompts
+from fairlib.core.agent_config import PromptCapture, PromptContent
+from fairlib.core.prompts.store import extract_date_context_line, strip_date_context
 from fairlib.core.streaming import consume_model_stream
 from fairlib.modules.planning.parse_helpers import (
     provider_from_llm,
@@ -373,6 +374,11 @@ class BaseTextPlanner(AbstractPlanner):
         explicit invalidate_prompt_cache call) makes a fresh one.
         """
         source = self.prompt_builder
+        if source.tool_instructions:
+            raise ConfigurationError(
+                "Hand-written tool_instructions on the prompt builder are not "
+                "supported; tool descriptions are generated from the registry."
+            )
         snapshot = self._catalog_snapshot()
         # Bind once and read from the local: a concurrent invalidation from
         # another thread between the freshness check and the subscript would
@@ -411,29 +417,25 @@ class BaseTextPlanner(AbstractPlanner):
         """
         return self._prepared_builder().build_system_prompt_string()
 
-    def capture_prompt_configuration(self) -> dict[str, Any]:
-        """Capture the structured prompt surface this planner would send the model.
-
-        Returns application content, mandatory format rules, the rendered tool
-        catalog, the full rendered system prompt, and planner identity fields.
-        The snapshot is the configuration half of run reproducibility; pair it
-        with structured trace export for the event half.
-        """
+    def capture_prompt_configuration(self) -> PromptCapture:
+        """Capture the structured prompt surface this planner would send the model."""
         prepared = self._prepared_builder()
-        return {
-            "planner": {
-                "class": type(self).__name__,
-                "provider": self._provider,
-                "sanitizer_enabled": self._sanitizer_enabled,
-                "stream_enabled": self._stream,
-            },
-            APPLICATION_CONTENT_KEY: extract_prompts(self.prompt_builder),
-            "mandatory_instructions": [
+        full_system = self.render_system_prompt()
+        date_line = extract_date_context_line(full_system)
+        system_without_date = strip_date_context(full_system)
+        return PromptCapture(
+            content=PromptContent.from_builder(self.prompt_builder),
+            mandatory_instructions=[
                 instruction.text for instruction in self._mandatory_instructions()
             ],
-            "rendered_tool_catalog": prepared.render_tool_catalog(),
-            "rendered_system_prompt": self.render_system_prompt(),
-        }
+            tool_instructions=prepared.render_tool_catalog(),
+            system_prompt=system_without_date,
+            date_context=date_line,
+            planner_class=type(self).__name__,
+            provider=self._provider,
+            sanitizer_enabled=self._sanitizer_enabled,
+            stream_enabled=self._stream,
+        )
 
     # Plan entry points.
 

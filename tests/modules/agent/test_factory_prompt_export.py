@@ -1,4 +1,4 @@
-"""Tests for agent config prompt export via factory (issue #81, B-3)."""
+"""Tests for agent config prompt export via factory."""
 
 import json
 import logging
@@ -18,7 +18,6 @@ from fairlib.core.interfaces.tools import (
 from fairlib.core.message import FinalAnswer, Message
 from fairlib.core.prompts import RoleDefinition
 from fairlib.core.prompts.store import (
-    DATE_CONTEXT_MARKER,
     PROMPTS_CONTENT_KEY,
     PROMPTS_RENDERED_KEY,
     deterministic_view,
@@ -112,8 +111,8 @@ def test_extract_config_includes_rendered_prompt_surface():
     rendered = prompts[PROMPTS_RENDERED_KEY]
     assert content["role_definition"] == "You are a test agent."
     assert rendered["mandatory_instructions"]
-    assert "lookup" in rendered["rendered_tool_catalog"]
-    assert rendered["rendered_system_prompt"]
+    assert "lookup" in rendered["tool_instructions"]
+    assert rendered["system_prompt"]
     assert config["snapshot_id"]
     assert "resolved_settings" in config
 
@@ -152,7 +151,10 @@ def test_save_and_load_agent_config_yaml_round_trip(tmp_path):
     save_agent_config(agent, str(path), output_format="yaml")
     loaded = load_agent_config(str(path))
     assert "prompts" in loaded
-    assert loaded["prompts"][PROMPTS_CONTENT_KEY]["role_definition"] == "You are a test agent."
+    assert (
+        loaded["prompts"][PROMPTS_CONTENT_KEY]["role_definition"]
+        == "You are a test agent."
+    )
 
 
 def test_save_yaml_to_non_yaml_extension_round_trips(tmp_path):
@@ -161,7 +163,10 @@ def test_save_yaml_to_non_yaml_extension_round_trips(tmp_path):
     path = tmp_path / "agent.conf"
     save_agent_config(agent, str(path), output_format="yaml")
     loaded = load_agent_config(str(path))
-    assert loaded["prompts"][PROMPTS_CONTENT_KEY]["role_definition"] == "You are a test agent."
+    assert (
+        loaded["prompts"][PROMPTS_CONTENT_KEY]["role_definition"]
+        == "You are a test agent."
+    )
 
 
 def test_load_unsupported_version_raises_configuration_error(tmp_path):
@@ -204,9 +209,7 @@ def test_extract_config_without_capture_raises_configuration_error():
     planner.tool_registry = ToolRegistry()
     planner.capture_prompt_configuration = None
 
-    agent = SimpleAgent(
-        llm, planner, _real_executor(), _ListMemory()
-    )
+    agent = SimpleAgent(llm, planner, _real_executor(), _ListMemory())
     with pytest.raises(ConfigurationError, match="capture_prompt_configuration"):
         extract_config(agent)
 
@@ -313,7 +316,8 @@ def test_deterministic_view_strips_nested_worker_metadata():
         "prompts": {
             PROMPTS_CONTENT_KEY: {"role_definition": "Role"},
             PROMPTS_RENDERED_KEY: {
-                "rendered_system_prompt": f"prompt{DATE_CONTEXT_MARKER}2026",
+                "system_prompt": "prompt",
+                "date_context": "2026",
             },
         },
         "workers": {
@@ -321,7 +325,8 @@ def test_deterministic_view_strips_nested_worker_metadata():
                 "snapshot_id": "child-id",
                 "metadata": {"exported_at": "2026-01-02"},
                 "prompts": {
-                    PROMPTS_RENDERED_KEY: {"rendered_system_prompt": "worker"},
+                    PROMPTS_CONTENT_KEY: {},
+                    PROMPTS_RENDERED_KEY: {"system_prompt": "worker"},
                 },
             }
         },
@@ -329,9 +334,7 @@ def test_deterministic_view_strips_nested_worker_metadata():
     view = deterministic_view(config)
     assert "snapshot_id" not in view
     assert "metadata" not in view
-    assert DATE_CONTEXT_MARKER not in view["prompts"][PROMPTS_RENDERED_KEY][
-        "rendered_system_prompt"
-    ]
+    assert "date_context" not in view["prompts"][PROMPTS_RENDERED_KEY]
     assert "snapshot_id" not in view["workers"]["alpha"]
 
 
@@ -640,7 +643,6 @@ def test_force_stateless_silent_when_key_absent(tmp_path, caplog):
     assert not any("stateless" in r.message for r in caplog.records)
 
 
-
 def test_load_malformed_prompts_section_raises_typed(tmp_path):
     llm = _mock_llm()
     path = tmp_path / "bad_prompts.json"
@@ -745,6 +747,31 @@ def test_save_agent_config_rejects_unknown_output_format(tmp_path):
     path = tmp_path / "agent.json"
     with pytest.raises(ConfigurationError, match="output format"):
         save_agent_config(agent, str(path), output_format="yamlx")
+
+
+def test_load_agent_rejects_multi_agent_config(tmp_path):
+    llm = _mock_llm()
+    path = tmp_path / "team.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": "1.0",
+                "type": "multi_agent",
+                "manager": {"prompts": {}, "agent": {"tools": []}},
+                "workers": {
+                    "w1": {
+                        "version": "1.0",
+                        "type": "agent",
+                        "prompts": {},
+                        "agent": {"tools": []},
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigurationError, match="load_multi"):
+        load_agent(str(path), llm)
 
 
 def test_load_agent_preserves_default_role_description_when_role_absent(tmp_path):

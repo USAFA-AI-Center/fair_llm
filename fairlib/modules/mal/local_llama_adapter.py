@@ -9,6 +9,7 @@ command in your terminal like: ollama run llama3
 It also requires the httpx library for async HTTP requests.
 You can install it with: pip install httpx
 """
+
 import asyncio
 import json
 import logging
@@ -25,6 +26,7 @@ logger = logging.getLogger(__name__)
 # Guard for optional dependency
 try:
     import httpx
+
     HTTPX_INSTALLED = True
 except ImportError:
     HTTPX_INSTALLED = False
@@ -39,7 +41,13 @@ class OllamaAdapter(AbstractChatModel):
     synchronous and asynchronous manner. It is designed to be a robust and
     performant component of the Model Abstraction Layer (MAL).
     """
-    def __init__(self, model_name: str = "llama3", host: str = "http://localhost:11434", timeout: Optional[float] = None):
+
+    def __init__(
+        self,
+        model_name: str = "llama3",
+        host: str = "http://localhost:11434",
+        timeout: Optional[float] = None,
+    ):
         """
         Initializes the OllamaAdapter.
 
@@ -67,7 +75,8 @@ class OllamaAdapter(AbstractChatModel):
                 package="httpx",
             )
         self.model_name = model_name
-        self.api_url = f"{host.strip('/')}/api/chat"
+        self.host = host.strip("/")
+        self.api_url = f"{self.host}/api/chat"
         self._resilience = Resilience(provider="ollama", timeout=timeout)
         self.timeout = self._resilience.timeout
         # httpx interprets timeout=None as unbounded, matching the default.
@@ -79,9 +88,14 @@ class OllamaAdapter(AbstractChatModel):
         )
 
     def describe_config(self) -> Dict[str, Any]:
-        return {"model_name": self.model_name, "adapter_kwargs": {}}
+        return {
+            "model_name": self.model_name,
+            "adapter_kwargs": {"host": self.host},
+        }
 
-    def _prepare_payload(self, messages: List[Message], stream: bool, **kwargs: Any) -> Dict[str, Any]:
+    def _prepare_payload(
+        self, messages: List[Message], stream: bool, **kwargs: Any
+    ) -> Dict[str, Any]:
         """Helper to create the JSON payload for the Ollama API."""
         # The Ollama API expects a list of dictionaries, not our Message objects.
         # Native tool-result normalization: local chat models are prompted by
@@ -95,12 +109,12 @@ class OllamaAdapter(AbstractChatModel):
             }
             for msg in messages
         ]
-        
+
         return {
             "model": self.model_name,
             "messages": dict_messages,
             "stream": stream,
-            "options": kwargs
+            "options": kwargs,
         }
 
     async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
@@ -113,6 +127,7 @@ class OllamaAdapter(AbstractChatModel):
                 the classification and recovery policy; the original
                 exception is chained.
         """
+
         async def _call() -> Message:
             payload = self._prepare_payload(messages, stream=False, **kwargs)
             try:
@@ -122,12 +137,16 @@ class OllamaAdapter(AbstractChatModel):
                 assistant_message = response_data.get("message", {})
                 return Message(
                     role=assistant_message.get("role", "assistant"),
-                    content=assistant_message.get("content", "").strip()
+                    content=assistant_message.get("content", "").strip(),
                 )
             # httpx.TimeoutException covers the transport's own timer
             # (ReadTimeout etc.) winning the race against the outer
             # wait_for - both must surface as the same typed TIMEOUT.
-            except (httpx.ConnectError, httpx.HTTPStatusError, httpx.TimeoutException) as e:
+            except (
+                httpx.ConnectError,
+                httpx.HTTPStatusError,
+                httpx.TimeoutException,
+            ) as e:
                 raise DegradedResponse.classify(e, provider="ollama") from e
 
         return await self._resilience.invoke_async(_call)
@@ -140,7 +159,9 @@ class OllamaAdapter(AbstractChatModel):
         # This is a simple way to run an async method from a sync context.
         return asyncio.run(self.ainvoke(messages, **kwargs))
 
-    async def astream(self, messages: List[Message], **kwargs: Any) -> AsyncIterator[Message]:
+    async def astream(
+        self, messages: List[Message], **kwargs: Any
+    ) -> AsyncIterator[Message]:
         """
         Creates an asynchronous generator that streams chunks of the model's response.
 
@@ -150,10 +171,13 @@ class OllamaAdapter(AbstractChatModel):
                 chunk, so consumers react to a typed signal rather than to
                 message text.
         """
+
         async def _call() -> AsyncIterator[Message]:
             payload = self._prepare_payload(messages, stream=True, **kwargs)
             try:
-                async with self.client.stream("POST", self.api_url, json=payload) as response:
+                async with self.client.stream(
+                    "POST", self.api_url, json=payload
+                ) as response:
                     response.raise_for_status()
                     async for line in response.aiter_lines():
                         if line:
@@ -163,7 +187,11 @@ class OllamaAdapter(AbstractChatModel):
                                 yield Message(role="assistant", content=delta)
             # See ainvoke: transport timeouts classify to the same typed
             # TIMEOUT as the resilience layer's per-chunk deadline.
-            except (httpx.ConnectError, httpx.HTTPStatusError, httpx.TimeoutException) as e:
+            except (
+                httpx.ConnectError,
+                httpx.HTTPStatusError,
+                httpx.TimeoutException,
+            ) as e:
                 raise DegradedResponse.classify(e, provider="ollama") from e
 
         async for msg in self._resilience.stream_async(_call):
@@ -173,6 +201,7 @@ class OllamaAdapter(AbstractChatModel):
         """
         Creates a synchronous generator by wrapping the async streamer.
         """
+
         async def get_chunks():
             async for chunk in self.astream(messages, **kwargs):
                 yield chunk

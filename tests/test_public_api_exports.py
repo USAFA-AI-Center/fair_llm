@@ -1,6 +1,14 @@
-"""Top-level fairlib re-exports for tool extension primitives."""
+"""Top-level fairlib re-exports for tool extension primitives and agent config."""
 
 from fairlib import (
+    AgentFactory,
+    deterministic_view,
+    extract_config,
+    load_agent,
+    load_prompts_into_agent,
+    load_multi_agent,
+    save_agent_config,
+    save_multi_agent_config,
     NetworkEgressDeniedError,
     SideEffect,
     StringInput,
@@ -56,8 +64,12 @@ def test_all_public_names_resolve_via_getattr() -> None:
         assert getattr(fairlib, name) is not None
 
 
-def test_factory_prompt_export_importable_from_fairlib() -> None:
-    from fairlib.modules.agent.factory import extract_config, save_agent_config
-
-    assert callable(extract_config)
+def test_agent_config_verbs_importable_from_fairlib() -> None:
     assert callable(save_agent_config)
+    assert callable(load_agent)
+    assert callable(load_prompts_into_agent)
+    assert callable(save_multi_agent_config)
+    assert callable(load_multi_agent)
+    assert callable(extract_config)
+    assert callable(deterministic_view)
+    assert AgentFactory is not None

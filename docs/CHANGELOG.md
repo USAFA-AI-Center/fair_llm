@@ -9,37 +9,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Prompt configuration export (issue #81): `extract_config` and
-  `save_agent_config` on the agent factory capture the full prompt surface
-  (application content, mandatory planner rules, rendered tool catalog,
-  model overlay, resolved settings) to deterministic JSON or YAML via the
-  prompts store. Export helpers live in `fairlib.modules.agent.config_export`;
-  `load_agent` restores nested worker tools from the `workers` section.
-  Demo: `demos/demo_prompt_config_export.py`.
+- Typed agent configuration documents (`AgentConfigDocument`, `MultiAgentConfigDocument`,
+  `PromptCapture`, `PromptContent`) in `fairlib.core.agent_config`.
+- `AgentFactory` in `fairlib.modules.agent.agent_factory` with injectable tool and
+  planner registries; export, save, load, and hot-reload entry points.
+- Top-level `fairlib` exports: `save_agent_config`, `load_agent`,
+  `load_prompts_into_agent`, `save_multi_agent_config`, `load_multi_agent`,
+  `extract_config`, `deterministic_view`, and `AgentFactory`.
+- `describe_config()` on all shipped MAL adapters with per-adapter test pins.
 
 ### Changed
 
-- `save_agent_config(..., output_format=...)` replaces the `format=` keyword
-  (N-12). Role-less configs no longer clear the default `role_description`
-  on load when `role_definition` is omitted from the prompts section.
-  Export omits `role_definition` from the prompts section when it is empty.
-  Nested workers loaded via `load_agent` are always stateless regardless of
-  the saved `stateless` value (warning only when `stateless: false` is explicit).
-  The prompts section is nested as `{ content: {...}, rendered: {...} }`:
-  `content` round-trips through `apply_prompts`; `rendered` audit fields export
-  for diffing but are not reapplied on load.
-  `load_agent_config` validates `version` (currently `"1.0"` only) and parses
-  YAML content even when the file suffix is not `.yaml`/`.yml` (JSON-first,
-  YAML fallback). Config files are operator-trusted input: `load_agent` applies
-  prompt content from the file as authoritative (prompt-injection risk if the
-  path is not trusted). Rendered audit fields (`mandatory_instructions`,
-  `rendered_tool_catalog`, `rendered_system_prompt`) are exported for diffing
-  but are not reapplied on load; only application builder fields round-trip.
-  Unknown tool names in a config are skipped with a warning (pre-existing
-  factory behavior). Export requires `capture_prompt_configuration()` on the
-  planner; planners without it raise `ConfigurationError`.
+- Prompt configuration export: `save_agent_config` / `load_agent` capture the full
+  prompt surface to deterministic JSON or YAML. The `model` and `resolved_settings`
+  sections are audit metadata; load paths use the caller-supplied `llm`.
+- Tool descriptions are generated from the tool registry only; hand-written
+  `tool_instructions` in prompt content are rejected on load. Rendered audit keys
+  are `prompts.rendered.tool_instructions`, `system_prompt`, `mandatory_instructions`,
+  and `date_context` (legacy `rendered_tool_catalog` / `rendered_system_prompt`
+  accepted on import during migration).
+- `load_builder` / `save_builder` are legacy module helpers; prefer
+  `save_agent_config` and `load_prompts_into_agent` from `fairlib`.
+- `load_agent` rejects `type: multi_agent` configs; use `load_multi_agent`.
+- Multi-agent export no longer duplicates workers under `manager.workers`.
+- Demo consolidated into `demos/demo_agent_config_export_load.py`
+  (`demo_prompt_config_export.py` removed).
 
-- Smarter SummarizingMemory compaction (issue #52): cheap deterministic
+### Migration notes (post-1.0 consumers)
+
+- `fair_prompt_optimizer` must drop content-level `tool_instructions` and migrate
+  from `save_builder` / `load_builder` to agent config save/load.
+- Deep imports of `fairlib.modules.agent.factory` remain available; prefer
+  `from fairlib import ...` for the public verbs.
+
+### Removed
+
+- Public `load_builder` / `save_builder` exports from `fairlib.core.prompts` and
+  `fairlib` (helpers remain in `fairlib.core.prompts.store` for migration).
+
+### Changed (prior export work) cheap deterministic
   snip of long tool observations before an LLM summary; optional
   `max_context_tokens` / `overhead_token_count` token-budget trigger;
   summary reinjected as a user/assistant exchange (role alternation);

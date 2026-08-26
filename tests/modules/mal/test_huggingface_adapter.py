@@ -17,20 +17,24 @@ from fairlib.core.message import Message
 # Helpers to build a mock adapter without hitting real model loading
 # ---------------------------------------------------------------------------
 
+
 def _make_adapter(overrides=None, **init_kwargs):
     """
     Construct a HuggingFaceAdapter with all heavy dependencies mocked out.
     The overrides argument is an optional dict of attribute patches applied
     after __init__.
     """
-    with patch("fairlib.modules.mal.huggingface_adapter.AutoTokenizer") as mock_tok_cls, \
-         patch("fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM") as mock_model_cls, \
-         patch("fairlib.modules.mal.huggingface_adapter.pipeline") as mock_pipeline, \
-         patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch, \
-         patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True), \
-         patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", True), \
-         patch("fairlib.modules.mal.huggingface_adapter.BitsAndBytesConfig"):
-
+    with (
+        patch("fairlib.modules.mal.huggingface_adapter.AutoTokenizer") as mock_tok_cls,
+        patch(
+            "fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM"
+        ) as mock_model_cls,
+        patch("fairlib.modules.mal.huggingface_adapter.pipeline") as mock_pipeline,
+        patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch,
+        patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True),
+        patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", True),
+        patch("fairlib.modules.mal.huggingface_adapter.BitsAndBytesConfig"),
+    ):
         mock_torch.float16 = "float16"
 
         mock_tokenizer = MagicMock()
@@ -49,6 +53,7 @@ def _make_adapter(overrides=None, **init_kwargs):
         defaults.update(init_kwargs)
 
         from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
+
         adapter = HuggingFaceAdapter(**defaults)
 
         if overrides:
@@ -68,31 +73,44 @@ def _make_adapter(overrides=None, **init_kwargs):
 
 # TestVersionDetection
 
+
 class TestVersionDetection:
     """Verify TRANSFORMERS_V5 flag behavior."""
 
     def test_v4_detected(self):
-        with patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", True), \
-             patch("fairlib.modules.mal.huggingface_adapter.transformers") as mock_tf:
+        with (
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", True
+            ),
+            patch("fairlib.modules.mal.huggingface_adapter.transformers") as mock_tf,
+        ):
             mock_tf.__version__ = "4.52.4"
             from packaging.version import parse as parse_version
+
             result = parse_version(mock_tf.__version__) >= parse_version("5.0.0")
             assert result is False
 
     def test_v5_detected(self):
-        with patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", True), \
-             patch("fairlib.modules.mal.huggingface_adapter.transformers") as mock_tf:
+        with (
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", True
+            ),
+            patch("fairlib.modules.mal.huggingface_adapter.transformers") as mock_tf,
+        ):
             mock_tf.__version__ = "5.0.0"
             from packaging.version import parse as parse_version
+
             result = parse_version(mock_tf.__version__) >= parse_version("5.0.0")
             assert result is True
 
     def test_v5_flag_is_bool(self):
         from fairlib.modules.mal.huggingface_adapter import TRANSFORMERS_V5
+
         assert isinstance(TRANSFORMERS_V5, bool)
 
 
 # TestPrepareMessages
+
 
 class TestPrepareMessages:
     """Clean dict output, None fields excluded, tool fields included when present."""
@@ -105,7 +123,11 @@ class TestPrepareMessages:
 
     def test_none_fields_excluded(self):
         adapter, _ = _make_adapter()
-        msgs = [Message(role="user", content="hi", name=None, tool_calls=None, tool_call_id=None)]
+        msgs = [
+            Message(
+                role="user", content="hi", name=None, tool_calls=None, tool_call_id=None
+            )
+        ]
         result = adapter._prepare_messages(msgs)
         d = result[0]
         assert "name" not in d
@@ -115,16 +137,22 @@ class TestPrepareMessages:
 
     def test_tool_fields_included(self):
         adapter, _ = _make_adapter()
-        msgs = [Message(
-            role="assistant",
-            content="calling tool",
-            tool_calls=[{"id": "1", "function": {"name": "search", "arguments": "{}"}}],
-            name="search"
-        )]
+        msgs = [
+            Message(
+                role="assistant",
+                content="calling tool",
+                tool_calls=[
+                    {"id": "1", "function": {"name": "search", "arguments": "{}"}}
+                ],
+                name="search",
+            )
+        ]
         result = adapter._prepare_messages(msgs)
         d = result[0]
         assert d["name"] == "search"
-        assert d["tool_calls"] == [{"id": "1", "function": {"name": "search", "arguments": "{}"}}]
+        assert d["tool_calls"] == [
+            {"id": "1", "function": {"name": "search", "arguments": "{}"}}
+        ]
 
     def test_tool_call_id_only_emitted_on_tool_role(self):
         # tool_call_id is valid only on a role="tool" message. It must never
@@ -158,6 +186,7 @@ class TestPrepareMessages:
 
 # TestFormatPrompt
 
+
 class TestFormatPrompt:
     """String return (v4), BatchEncoding return (v5), fallback on error."""
 
@@ -178,7 +207,9 @@ class TestFormatPrompt:
         msgs = [Message(role="user", content="hi")]
         result = adapter._format_prompt(msgs)
         assert result == "<decoded_prompt>"
-        mocks["tokenizer"].decode.assert_called_once_with([1, 2, 3], skip_special_tokens=False)
+        mocks["tokenizer"].decode.assert_called_once_with(
+            [1, 2, 3], skip_special_tokens=False
+        )
 
     def test_non_string_non_batch_encoding(self):
         adapter, mocks = _make_adapter()
@@ -209,6 +240,7 @@ class TestFormatPrompt:
 
 # TestInvoke
 
+
 class TestInvoke:
     """return_full_text=False used, correct Message returned."""
 
@@ -231,11 +263,14 @@ class TestInvoke:
     def test_invoke_merges_kwargs(self):
         adapter, mocks = _make_adapter()
         mocks["generator"].return_value = [{"generated_text": "reply"}]
-        adapter.invoke([Message(role="user", content="hi")], max_new_tokens=512, temperature=0.1)
+        adapter.invoke(
+            [Message(role="user", content="hi")], max_new_tokens=512, temperature=0.1
+        )
         _, kwargs = mocks["generator"].call_args
         # On v5, generation params are wrapped in a GenerationConfig object
         # rather than passed as loose kwargs to the pipeline.
         from fairlib.modules.mal.huggingface_adapter import TRANSFORMERS_V5
+
         if TRANSFORMERS_V5:
             gen_config = kwargs["generation_config"]
             assert gen_config.max_new_tokens == 512
@@ -253,55 +288,73 @@ class TestInvoke:
 
 # TestModelRegistry
 
+
 class TestModelRegistry:
     """Alias resolution, passthrough for unknown names."""
 
     def test_known_alias_resolves(self):
         from fairlib.modules.mal.huggingface_adapter import MODEL_REGISTRY
+
         assert MODEL_REGISTRY["mistral-7b"] == "mistralai/Mistral-7B-Instruct-v0.1"
 
     def test_unknown_name_passthrough(self):
         from fairlib.modules.mal.huggingface_adapter import MODEL_REGISTRY
+
         unknown = "my-org/my-custom-model"
         assert MODEL_REGISTRY.get(unknown, unknown) == unknown
 
     def test_new_qwen_entries(self):
         from fairlib.modules.mal.huggingface_adapter import MODEL_REGISTRY
+
         assert "qwen25-7b" in MODEL_REGISTRY
         assert "qwen25-14b" in MODEL_REGISTRY
         assert "qwen25-coder-7b" in MODEL_REGISTRY
 
     def test_new_gemma_entries(self):
         from fairlib.modules.mal.huggingface_adapter import MODEL_REGISTRY
+
         assert "gemma2-9b" in MODEL_REGISTRY
         assert "gemma3-12b" in MODEL_REGISTRY
 
     def test_new_phi4_entry(self):
         from fairlib.modules.mal.huggingface_adapter import MODEL_REGISTRY
+
         assert "phi4" in MODEL_REGISTRY
         assert MODEL_REGISTRY["phi4"] == "microsoft/phi-4"
 
     def test_mistral_nemo_entry(self):
         from fairlib.modules.mal.huggingface_adapter import MODEL_REGISTRY
+
         assert "mistral-nemo" in MODEL_REGISTRY
 
 
 # TestConstructorValidation
 
+
 class TestConstructorValidation:
     """ImportError without torch/transformers, env var auth token."""
 
     def test_import_error_without_torch(self):
-        with patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", False), \
-             patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", True):
+        with (
+            patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", False),
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", True
+            ),
+        ):
             from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
+
             with pytest.raises(ImportError, match="torch"):
                 HuggingFaceAdapter(verbose=False)
 
     def test_import_error_without_transformers(self):
-        with patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True), \
-             patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", False):
+        with (
+            patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True),
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", False
+            ),
+        ):
             from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
+
             with pytest.raises(ImportError, match="transformers"):
                 HuggingFaceAdapter(verbose=False)
 
@@ -311,8 +364,12 @@ class TestConstructorValidation:
             assert adapter.auth_token == "test-token-123"
 
     def test_legacy_env_var_fallback(self):
-        with patch.dict("os.environ", {"HUGGING_FACE_HUB_TOKEN": "legacy-token"}, clear=False), \
-             patch.dict("os.environ", {}, clear=False) as env:
+        with (
+            patch.dict(
+                "os.environ", {"HUGGING_FACE_HUB_TOKEN": "legacy-token"}, clear=False
+            ),
+            patch.dict("os.environ", {}, clear=False) as env,
+        ):
             env.pop("HF_TOKEN", None)
             adapter, _ = _make_adapter(auth_token=None)
             assert adapter.auth_token == "legacy-token"
@@ -324,6 +381,7 @@ class TestConstructorValidation:
 
 
 # TestStreaming
+
 
 class TestStreaming:
     """NotImplementedError when disabled, stream/astream behavior."""
@@ -348,12 +406,18 @@ class TestStreaming:
         mocks["tokenizer"].return_value = mock_inputs
 
         # Patch TextIteratorStreamer to yield controlled chunks
-        with patch("fairlib.modules.mal.huggingface_adapter.TextIteratorStreamer") as mock_streamer_cls:
+        with patch(
+            "fairlib.modules.mal.huggingface_adapter.TextIteratorStreamer"
+        ) as mock_streamer_cls:
             mock_streamer_instance = MagicMock()
-            mock_streamer_instance.__iter__ = MagicMock(return_value=iter(["Hello", " world", ""]))
+            mock_streamer_instance.__iter__ = MagicMock(
+                return_value=iter(["Hello", " world", ""])
+            )
             mock_streamer_cls.return_value = mock_streamer_instance
 
-            with patch("fairlib.modules.mal.huggingface_adapter.Thread") as mock_thread_cls:
+            with patch(
+                "fairlib.modules.mal.huggingface_adapter.Thread"
+            ) as mock_thread_cls:
                 mock_thread = MagicMock()
                 mock_thread_cls.return_value = mock_thread
 
@@ -371,7 +435,9 @@ class TestStreaming:
         with patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_V5", False):
             adapter, mocks = _make_adapter(stream=True)
             mocks["generator"].return_value = [{"generated_text": "fallback reply"}]
-            results = asyncio.run(_collect_astream(adapter, [Message(role="user", content="hi")]))
+            results = asyncio.run(
+                _collect_astream(adapter, [Message(role="user", content="hi")])
+            )
             assert len(results) == 1
             assert results[0].content == "fallback reply"
 
@@ -386,44 +452,61 @@ async def _collect_astream(adapter, messages, **kwargs):
 
 # TestAttentionInterface
 
+
 class TestAttentionInterface:
     """attn_implementation passed on v5, omitted on v4."""
 
     def test_v5_sets_sdpa_attention(self):
-        with patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_V5", True), \
-             patch("fairlib.modules.mal.huggingface_adapter.AutoTokenizer") as mock_tok_cls, \
-             patch("fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM") as mock_model_cls, \
-             patch("fairlib.modules.mal.huggingface_adapter.pipeline"), \
-             patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch, \
-             patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True), \
-             patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", True), \
-             patch("fairlib.modules.mal.huggingface_adapter.BitsAndBytesConfig"):
-
+        with (
+            patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_V5", True),
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.AutoTokenizer"
+            ) as mock_tok_cls,
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM"
+            ) as mock_model_cls,
+            patch("fairlib.modules.mal.huggingface_adapter.pipeline"),
+            patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch,
+            patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True),
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", True
+            ),
+            patch("fairlib.modules.mal.huggingface_adapter.BitsAndBytesConfig"),
+        ):
             mock_torch.float16 = "float16"
             mock_tok_cls.from_pretrained.return_value = MagicMock()
             mock_model_cls.from_pretrained.return_value = MagicMock()
 
             from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
+
             HuggingFaceAdapter(verbose=False)
 
             _, kwargs = mock_model_cls.from_pretrained.call_args
             assert kwargs["attn_implementation"] == "sdpa"
 
     def test_v4_omits_attention(self):
-        with patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_V5", False), \
-             patch("fairlib.modules.mal.huggingface_adapter.AutoTokenizer") as mock_tok_cls, \
-             patch("fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM") as mock_model_cls, \
-             patch("fairlib.modules.mal.huggingface_adapter.pipeline"), \
-             patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch, \
-             patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True), \
-             patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", True), \
-             patch("fairlib.modules.mal.huggingface_adapter.BitsAndBytesConfig"):
-
+        with (
+            patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_V5", False),
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.AutoTokenizer"
+            ) as mock_tok_cls,
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM"
+            ) as mock_model_cls,
+            patch("fairlib.modules.mal.huggingface_adapter.pipeline"),
+            patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch,
+            patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True),
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", True
+            ),
+            patch("fairlib.modules.mal.huggingface_adapter.BitsAndBytesConfig"),
+        ):
             mock_torch.float16 = "float16"
             mock_tok_cls.from_pretrained.return_value = MagicMock()
             mock_model_cls.from_pretrained.return_value = MagicMock()
 
             from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
+
             HuggingFaceAdapter(verbose=False)
 
             _, kwargs = mock_model_cls.from_pretrained.call_args
@@ -432,11 +515,16 @@ class TestAttentionInterface:
 
 # TestGetModelCapabilities
 
+
 class TestGetModelCapabilities:
     def test_capabilities_no_streaming(self):
         adapter, _ = _make_adapter(stream=False)
         caps = adapter.get_model_capabilities()
-        assert caps == {"function_calling": False, "streaming": False, "tool_calling": False}
+        assert caps == {
+            "function_calling": False,
+            "streaming": False,
+            "tool_calling": False,
+        }
 
     def test_capabilities_with_streaming(self):
         adapter, _ = _make_adapter(stream=True)
@@ -492,165 +580,237 @@ class TestGetModelCapabilities:
 
 # TestErrorHandling
 
+
 class TestErrorHandling:
     """Student-friendly error messages for common failure modes."""
 
     # --- Tokenizer errors ---
 
     def test_tokenizer_trust_remote_code(self):
-        with patch("fairlib.modules.mal.huggingface_adapter.AutoTokenizer") as mock_tok_cls, \
-             patch("fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM"), \
-             patch("fairlib.modules.mal.huggingface_adapter.pipeline"), \
-             patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch, \
-             patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True), \
-             patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", True), \
-             patch("fairlib.modules.mal.huggingface_adapter.BitsAndBytesConfig"):
+        with (
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.AutoTokenizer"
+            ) as mock_tok_cls,
+            patch("fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM"),
+            patch("fairlib.modules.mal.huggingface_adapter.pipeline"),
+            patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch,
+            patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True),
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", True
+            ),
+            patch("fairlib.modules.mal.huggingface_adapter.BitsAndBytesConfig"),
+        ):
             mock_torch.float16 = "float16"
             mock_tok_cls.from_pretrained.side_effect = ValueError(
                 "Loading this model requires trust_remote_code=True"
             )
             from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
+
             with pytest.raises(DegradedResponse, match="trust_remote_code"):
                 HuggingFaceAdapter(verbose=False)
 
     def test_tokenizer_gated_repo(self):
-        with patch("fairlib.modules.mal.huggingface_adapter.AutoTokenizer") as mock_tok_cls, \
-             patch("fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM"), \
-             patch("fairlib.modules.mal.huggingface_adapter.pipeline"), \
-             patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch, \
-             patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True), \
-             patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", True), \
-             patch("fairlib.modules.mal.huggingface_adapter.BitsAndBytesConfig"):
+        with (
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.AutoTokenizer"
+            ) as mock_tok_cls,
+            patch("fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM"),
+            patch("fairlib.modules.mal.huggingface_adapter.pipeline"),
+            patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch,
+            patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True),
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", True
+            ),
+            patch("fairlib.modules.mal.huggingface_adapter.BitsAndBytesConfig"),
+        ):
             mock_torch.float16 = "float16"
             mock_tok_cls.from_pretrained.side_effect = OSError(
                 "You are trying to access a gated repo."
             )
             from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
+
             with pytest.raises(DegradedResponse, match="gated model") as exc_info:
                 HuggingFaceAdapter(verbose=False)
             assert "accept the license" in str(exc_info.value)
             assert "HF_TOKEN" in str(exc_info.value)
 
     def test_tokenizer_not_found(self):
-        with patch("fairlib.modules.mal.huggingface_adapter.AutoTokenizer") as mock_tok_cls, \
-             patch("fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM"), \
-             patch("fairlib.modules.mal.huggingface_adapter.pipeline"), \
-             patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch, \
-             patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True), \
-             patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", True), \
-             patch("fairlib.modules.mal.huggingface_adapter.BitsAndBytesConfig"):
+        with (
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.AutoTokenizer"
+            ) as mock_tok_cls,
+            patch("fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM"),
+            patch("fairlib.modules.mal.huggingface_adapter.pipeline"),
+            patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch,
+            patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True),
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", True
+            ),
+            patch("fairlib.modules.mal.huggingface_adapter.BitsAndBytesConfig"),
+        ):
             mock_torch.float16 = "float16"
             mock_tok_cls.from_pretrained.side_effect = OSError(
                 "404 Client Error: Not Found"
             )
             from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
+
             with pytest.raises(DegradedResponse, match="not found") as exc_info:
                 HuggingFaceAdapter(model_name="fake-org/nonexistent", verbose=False)
             assert "Double-check the model name" in str(exc_info.value)
 
     def test_tokenizer_network_error(self):
-        with patch("fairlib.modules.mal.huggingface_adapter.AutoTokenizer") as mock_tok_cls, \
-             patch("fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM"), \
-             patch("fairlib.modules.mal.huggingface_adapter.pipeline"), \
-             patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch, \
-             patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True), \
-             patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", True), \
-             patch("fairlib.modules.mal.huggingface_adapter.BitsAndBytesConfig"):
+        with (
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.AutoTokenizer"
+            ) as mock_tok_cls,
+            patch("fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM"),
+            patch("fairlib.modules.mal.huggingface_adapter.pipeline"),
+            patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch,
+            patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True),
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", True
+            ),
+            patch("fairlib.modules.mal.huggingface_adapter.BitsAndBytesConfig"),
+        ):
             mock_torch.float16 = "float16"
-            mock_tok_cls.from_pretrained.side_effect = OSError(
-                "Connection error"
-            )
+            mock_tok_cls.from_pretrained.side_effect = OSError("Connection error")
             from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
+
             with pytest.raises(DegradedResponse, match="internet connection"):
                 HuggingFaceAdapter(verbose=False)
 
     # --- Model errors ---
 
     def test_model_oom(self):
-        with patch("fairlib.modules.mal.huggingface_adapter.AutoTokenizer") as mock_tok_cls, \
-             patch("fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM") as mock_model_cls, \
-             patch("fairlib.modules.mal.huggingface_adapter.pipeline"), \
-             patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch, \
-             patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True), \
-             patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", True), \
-             patch("fairlib.modules.mal.huggingface_adapter.BitsAndBytesConfig"):
+        with (
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.AutoTokenizer"
+            ) as mock_tok_cls,
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM"
+            ) as mock_model_cls,
+            patch("fairlib.modules.mal.huggingface_adapter.pipeline"),
+            patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch,
+            patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True),
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", True
+            ),
+            patch("fairlib.modules.mal.huggingface_adapter.BitsAndBytesConfig"),
+        ):
             mock_torch.float16 = "float16"
             mock_tok_cls.from_pretrained.return_value = MagicMock()
             mock_model_cls.from_pretrained.side_effect = RuntimeError(
                 "CUDA out of memory. Tried to allocate 2.00 GiB"
             )
             from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
+
             with pytest.raises(DegradedResponse, match="GPU out of memory") as exc_info:
                 HuggingFaceAdapter(verbose=False)
             assert "quantized=True" in str(exc_info.value)
             assert "nvidia-smi" in str(exc_info.value)
 
     def test_model_trust_remote_code(self):
-        with patch("fairlib.modules.mal.huggingface_adapter.AutoTokenizer") as mock_tok_cls, \
-             patch("fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM") as mock_model_cls, \
-             patch("fairlib.modules.mal.huggingface_adapter.pipeline"), \
-             patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch, \
-             patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True), \
-             patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", True), \
-             patch("fairlib.modules.mal.huggingface_adapter.BitsAndBytesConfig"):
+        with (
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.AutoTokenizer"
+            ) as mock_tok_cls,
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM"
+            ) as mock_model_cls,
+            patch("fairlib.modules.mal.huggingface_adapter.pipeline"),
+            patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch,
+            patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True),
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", True
+            ),
+            patch("fairlib.modules.mal.huggingface_adapter.BitsAndBytesConfig"),
+        ):
             mock_torch.float16 = "float16"
             mock_tok_cls.from_pretrained.return_value = MagicMock()
             mock_model_cls.from_pretrained.side_effect = ValueError(
                 "Loading this model requires trust_remote_code=True"
             )
             from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
+
             with pytest.raises(DegradedResponse, match="trust_remote_code"):
                 HuggingFaceAdapter(verbose=False)
 
     def test_model_gated_repo(self):
-        with patch("fairlib.modules.mal.huggingface_adapter.AutoTokenizer") as mock_tok_cls, \
-             patch("fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM") as mock_model_cls, \
-             patch("fairlib.modules.mal.huggingface_adapter.pipeline"), \
-             patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch, \
-             patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True), \
-             patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", True), \
-             patch("fairlib.modules.mal.huggingface_adapter.BitsAndBytesConfig"):
+        with (
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.AutoTokenizer"
+            ) as mock_tok_cls,
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM"
+            ) as mock_model_cls,
+            patch("fairlib.modules.mal.huggingface_adapter.pipeline"),
+            patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch,
+            patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True),
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", True
+            ),
+            patch("fairlib.modules.mal.huggingface_adapter.BitsAndBytesConfig"),
+        ):
             mock_torch.float16 = "float16"
             mock_tok_cls.from_pretrained.return_value = MagicMock()
             mock_model_cls.from_pretrained.side_effect = OSError(
                 "401 Client Error: gated repo access denied"
             )
             from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
+
             with pytest.raises(DegradedResponse, match="gated model"):
                 HuggingFaceAdapter(verbose=False)
 
     def test_model_not_found(self):
-        with patch("fairlib.modules.mal.huggingface_adapter.AutoTokenizer") as mock_tok_cls, \
-             patch("fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM") as mock_model_cls, \
-             patch("fairlib.modules.mal.huggingface_adapter.pipeline"), \
-             patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch, \
-             patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True), \
-             patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", True), \
-             patch("fairlib.modules.mal.huggingface_adapter.BitsAndBytesConfig"):
+        with (
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.AutoTokenizer"
+            ) as mock_tok_cls,
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM"
+            ) as mock_model_cls,
+            patch("fairlib.modules.mal.huggingface_adapter.pipeline"),
+            patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch,
+            patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True),
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", True
+            ),
+            patch("fairlib.modules.mal.huggingface_adapter.BitsAndBytesConfig"),
+        ):
             mock_torch.float16 = "float16"
             mock_tok_cls.from_pretrained.return_value = MagicMock()
             mock_model_cls.from_pretrained.side_effect = OSError(
                 "404 Client Error: Not Found"
             )
             from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
+
             with pytest.raises(DegradedResponse, match="not found") as exc_info:
                 HuggingFaceAdapter(verbose=False)
             assert "BERT" in str(exc_info.value) or "causal" in str(exc_info.value)
 
     def test_model_missing_quant_library(self):
-        with patch("fairlib.modules.mal.huggingface_adapter.AutoTokenizer") as mock_tok_cls, \
-             patch("fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM") as mock_model_cls, \
-             patch("fairlib.modules.mal.huggingface_adapter.pipeline"), \
-             patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch, \
-             patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True), \
-             patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", True), \
-             patch("fairlib.modules.mal.huggingface_adapter.BitsAndBytesConfig"):
+        with (
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.AutoTokenizer"
+            ) as mock_tok_cls,
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM"
+            ) as mock_model_cls,
+            patch("fairlib.modules.mal.huggingface_adapter.pipeline"),
+            patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch,
+            patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True),
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", True
+            ),
+            patch("fairlib.modules.mal.huggingface_adapter.BitsAndBytesConfig"),
+        ):
             mock_torch.float16 = "float16"
             mock_tok_cls.from_pretrained.return_value = MagicMock()
             mock_model_cls.from_pretrained.side_effect = ImportError(
                 "No module named 'auto_gptq'"
             )
             from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
+
             with pytest.raises(ImportError, match="pip install") as exc_info:
                 HuggingFaceAdapter(verbose=False)
             assert "GPTQ" in str(exc_info.value)
@@ -658,13 +818,21 @@ class TestErrorHandling:
     # --- Pipeline error ---
 
     def test_pipeline_creation_error(self):
-        with patch("fairlib.modules.mal.huggingface_adapter.AutoTokenizer") as mock_tok_cls, \
-             patch("fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM") as mock_model_cls, \
-             patch("fairlib.modules.mal.huggingface_adapter.pipeline") as mock_pipeline, \
-             patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch, \
-             patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True), \
-             patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", True), \
-             patch("fairlib.modules.mal.huggingface_adapter.BitsAndBytesConfig"):
+        with (
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.AutoTokenizer"
+            ) as mock_tok_cls,
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM"
+            ) as mock_model_cls,
+            patch("fairlib.modules.mal.huggingface_adapter.pipeline") as mock_pipeline,
+            patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch,
+            patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True),
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", True
+            ),
+            patch("fairlib.modules.mal.huggingface_adapter.BitsAndBytesConfig"),
+        ):
             mock_torch.float16 = "float16"
             mock_tok_cls.from_pretrained.return_value = MagicMock()
             mock_model = MagicMock()
@@ -672,6 +840,7 @@ class TestErrorHandling:
             mock_pipeline.side_effect = ValueError("Unrecognized model type")
 
             from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
+
             with pytest.raises(DegradedResponse, match="pipeline") as exc_info:
                 HuggingFaceAdapter(verbose=False)
             assert "causal" in str(exc_info.value).lower()
@@ -689,7 +858,9 @@ class TestErrorHandling:
 
     def test_invoke_oom_raises_with_helpful_message(self):
         adapter, mocks = _make_adapter()
-        mocks["generator"].side_effect = RuntimeError("CUDA out of memory. Tried to allocate 512 MiB")
+        mocks["generator"].side_effect = RuntimeError(
+            "CUDA out of memory. Tried to allocate 512 MiB"
+        )
         with pytest.raises(DegradedResponse) as ei:
             adapter.invoke([Message(role="user", content="hi")])
         assert ei.value.provider == "huggingface"
@@ -726,18 +897,25 @@ class TestErrorHandling:
 
     def test_verbose_prints_error_on_not_found(self, caplog):
         """When verbose=True (default), constructor errors are logged before raising."""
-        with patch("fairlib.modules.mal.huggingface_adapter.AutoTokenizer") as mock_tok_cls, \
-             patch("fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM"), \
-             patch("fairlib.modules.mal.huggingface_adapter.pipeline"), \
-             patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch, \
-             patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True), \
-             patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", True), \
-             patch("fairlib.modules.mal.huggingface_adapter.BitsAndBytesConfig"):
+        with (
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.AutoTokenizer"
+            ) as mock_tok_cls,
+            patch("fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM"),
+            patch("fairlib.modules.mal.huggingface_adapter.pipeline"),
+            patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch,
+            patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True),
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", True
+            ),
+            patch("fairlib.modules.mal.huggingface_adapter.BitsAndBytesConfig"),
+        ):
             mock_torch.float16 = "float16"
             mock_tok_cls.from_pretrained.side_effect = OSError(
                 "404 Client Error: Not Found"
             )
             from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
+
             with pytest.raises(DegradedResponse):
                 HuggingFaceAdapter(model_name="fake/model", verbose=True)
             assert any("[HuggingFaceAdapter]" in r.message for r in caplog.records)
@@ -745,18 +923,25 @@ class TestErrorHandling:
 
     def test_verbose_false_suppresses_error_print(self, caplog):
         """When verbose=False, constructor errors are NOT logged (only raised)."""
-        with patch("fairlib.modules.mal.huggingface_adapter.AutoTokenizer") as mock_tok_cls, \
-             patch("fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM"), \
-             patch("fairlib.modules.mal.huggingface_adapter.pipeline"), \
-             patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch, \
-             patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True), \
-             patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", True), \
-             patch("fairlib.modules.mal.huggingface_adapter.BitsAndBytesConfig"):
+        with (
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.AutoTokenizer"
+            ) as mock_tok_cls,
+            patch("fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM"),
+            patch("fairlib.modules.mal.huggingface_adapter.pipeline"),
+            patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch,
+            patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True),
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", True
+            ),
+            patch("fairlib.modules.mal.huggingface_adapter.BitsAndBytesConfig"),
+        ):
             mock_torch.float16 = "float16"
             mock_tok_cls.from_pretrained.side_effect = OSError(
                 "404 Client Error: Not Found"
             )
             from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
+
             with pytest.raises(DegradedResponse):
                 HuggingFaceAdapter(model_name="fake/model", verbose=False)
             assert not any("[HuggingFaceAdapter]" in r.message for r in caplog.records)
@@ -765,17 +950,24 @@ class TestErrorHandling:
 
     def test_exception_chaining_preserved(self):
         """All _log_and_raise errors should chain the original exception via __cause__."""
-        with patch("fairlib.modules.mal.huggingface_adapter.AutoTokenizer") as mock_tok_cls, \
-             patch("fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM"), \
-             patch("fairlib.modules.mal.huggingface_adapter.pipeline"), \
-             patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch, \
-             patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True), \
-             patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", True), \
-             patch("fairlib.modules.mal.huggingface_adapter.BitsAndBytesConfig"):
+        with (
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.AutoTokenizer"
+            ) as mock_tok_cls,
+            patch("fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM"),
+            patch("fairlib.modules.mal.huggingface_adapter.pipeline"),
+            patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch,
+            patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True),
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", True
+            ),
+            patch("fairlib.modules.mal.huggingface_adapter.BitsAndBytesConfig"),
+        ):
             mock_torch.float16 = "float16"
             original = OSError("404 Client Error: Not Found")
             mock_tok_cls.from_pretrained.side_effect = original
             from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
+
             with pytest.raises(DegradedResponse) as exc_info:
                 HuggingFaceAdapter(verbose=False)
             assert exc_info.value.__cause__ is original
@@ -784,17 +976,26 @@ class TestErrorHandling:
 
     def test_model_network_error(self):
         """Model download failure with generic OSError gets network-related message."""
-        with patch("fairlib.modules.mal.huggingface_adapter.AutoTokenizer") as mock_tok_cls, \
-             patch("fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM") as mock_model_cls, \
-             patch("fairlib.modules.mal.huggingface_adapter.pipeline"), \
-             patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch, \
-             patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True), \
-             patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", True), \
-             patch("fairlib.modules.mal.huggingface_adapter.BitsAndBytesConfig"):
+        with (
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.AutoTokenizer"
+            ) as mock_tok_cls,
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM"
+            ) as mock_model_cls,
+            patch("fairlib.modules.mal.huggingface_adapter.pipeline"),
+            patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch,
+            patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True),
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", True
+            ),
+            patch("fairlib.modules.mal.huggingface_adapter.BitsAndBytesConfig"),
+        ):
             mock_torch.float16 = "float16"
             mock_tok_cls.from_pretrained.return_value = MagicMock()
             mock_model_cls.from_pretrained.side_effect = OSError("Connection error")
             from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
+
             with pytest.raises(DegradedResponse, match="internet connection"):
                 HuggingFaceAdapter(verbose=False)
 
@@ -802,33 +1003,53 @@ class TestErrorHandling:
 
     def test_tokenizer_unexpected_error(self):
         """Generic exceptions during tokenizer load get a clear message."""
-        with patch("fairlib.modules.mal.huggingface_adapter.AutoTokenizer") as mock_tok_cls, \
-             patch("fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM"), \
-             patch("fairlib.modules.mal.huggingface_adapter.pipeline"), \
-             patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch, \
-             patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True), \
-             patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", True), \
-             patch("fairlib.modules.mal.huggingface_adapter.BitsAndBytesConfig"):
+        with (
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.AutoTokenizer"
+            ) as mock_tok_cls,
+            patch("fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM"),
+            patch("fairlib.modules.mal.huggingface_adapter.pipeline"),
+            patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch,
+            patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True),
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", True
+            ),
+            patch("fairlib.modules.mal.huggingface_adapter.BitsAndBytesConfig"),
+        ):
             mock_torch.float16 = "float16"
             mock_tok_cls.from_pretrained.side_effect = TypeError("unexpected kwarg")
             from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
-            with pytest.raises(DegradedResponse, match="Unexpected error loading tokenizer"):
+
+            with pytest.raises(
+                DegradedResponse, match="Unexpected error loading tokenizer"
+            ):
                 HuggingFaceAdapter(verbose=False)
 
     def test_model_unexpected_error(self):
         """Generic exceptions during model load get a clear message."""
-        with patch("fairlib.modules.mal.huggingface_adapter.AutoTokenizer") as mock_tok_cls, \
-             patch("fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM") as mock_model_cls, \
-             patch("fairlib.modules.mal.huggingface_adapter.pipeline"), \
-             patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch, \
-             patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True), \
-             patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", True), \
-             patch("fairlib.modules.mal.huggingface_adapter.BitsAndBytesConfig"):
+        with (
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.AutoTokenizer"
+            ) as mock_tok_cls,
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM"
+            ) as mock_model_cls,
+            patch("fairlib.modules.mal.huggingface_adapter.pipeline"),
+            patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch,
+            patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True),
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", True
+            ),
+            patch("fairlib.modules.mal.huggingface_adapter.BitsAndBytesConfig"),
+        ):
             mock_torch.float16 = "float16"
             mock_tok_cls.from_pretrained.return_value = MagicMock()
             mock_model_cls.from_pretrained.side_effect = TypeError("weird model error")
             from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
-            with pytest.raises(DegradedResponse, match="Unexpected error loading model"):
+
+            with pytest.raises(
+                DegradedResponse, match="Unexpected error loading model"
+            ):
                 HuggingFaceAdapter(verbose=False)
 
     # --- ainvoke error handling ---
@@ -862,37 +1083,53 @@ class TestErrorHandling:
 
     def test_verbose_prints_oom_error(self, caplog):
         """Verbose mode logs OOM error before raising."""
-        with patch("fairlib.modules.mal.huggingface_adapter.AutoTokenizer") as mock_tok_cls, \
-             patch("fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM") as mock_model_cls, \
-             patch("fairlib.modules.mal.huggingface_adapter.pipeline"), \
-             patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch, \
-             patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True), \
-             patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", True), \
-             patch("fairlib.modules.mal.huggingface_adapter.BitsAndBytesConfig"):
+        with (
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.AutoTokenizer"
+            ) as mock_tok_cls,
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM"
+            ) as mock_model_cls,
+            patch("fairlib.modules.mal.huggingface_adapter.pipeline"),
+            patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch,
+            patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True),
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", True
+            ),
+            patch("fairlib.modules.mal.huggingface_adapter.BitsAndBytesConfig"),
+        ):
             mock_torch.float16 = "float16"
             mock_tok_cls.from_pretrained.return_value = MagicMock()
             mock_model_cls.from_pretrained.side_effect = RuntimeError(
                 "CUDA out of memory. Tried to allocate 2.00 GiB"
             )
             from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
+
             with pytest.raises(DegradedResponse):
                 HuggingFaceAdapter(verbose=True)
             assert any("GPU out of memory" in r.message for r in caplog.records)
 
     def test_verbose_prints_gated_repo_error(self, caplog):
         """Verbose mode logs gated repo error with fix instructions."""
-        with patch("fairlib.modules.mal.huggingface_adapter.AutoTokenizer") as mock_tok_cls, \
-             patch("fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM"), \
-             patch("fairlib.modules.mal.huggingface_adapter.pipeline"), \
-             patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch, \
-             patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True), \
-             patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", True), \
-             patch("fairlib.modules.mal.huggingface_adapter.BitsAndBytesConfig"):
+        with (
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.AutoTokenizer"
+            ) as mock_tok_cls,
+            patch("fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM"),
+            patch("fairlib.modules.mal.huggingface_adapter.pipeline"),
+            patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch,
+            patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True),
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", True
+            ),
+            patch("fairlib.modules.mal.huggingface_adapter.BitsAndBytesConfig"),
+        ):
             mock_torch.float16 = "float16"
             mock_tok_cls.from_pretrained.side_effect = OSError(
                 "You are trying to access a gated repo."
             )
             from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
+
             with pytest.raises(DegradedResponse):
                 HuggingFaceAdapter(verbose=True)
             assert any("gated model" in r.message for r in caplog.records)
@@ -900,25 +1137,35 @@ class TestErrorHandling:
 
     def test_verbose_prints_quant_library_error(self, caplog):
         """Verbose mode logs missing quantization library with pip install hints."""
-        with patch("fairlib.modules.mal.huggingface_adapter.AutoTokenizer") as mock_tok_cls, \
-             patch("fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM") as mock_model_cls, \
-             patch("fairlib.modules.mal.huggingface_adapter.pipeline"), \
-             patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch, \
-             patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True), \
-             patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", True), \
-             patch("fairlib.modules.mal.huggingface_adapter.BitsAndBytesConfig"):
+        with (
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.AutoTokenizer"
+            ) as mock_tok_cls,
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM"
+            ) as mock_model_cls,
+            patch("fairlib.modules.mal.huggingface_adapter.pipeline"),
+            patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch,
+            patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True),
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", True
+            ),
+            patch("fairlib.modules.mal.huggingface_adapter.BitsAndBytesConfig"),
+        ):
             mock_torch.float16 = "float16"
             mock_tok_cls.from_pretrained.return_value = MagicMock()
             mock_model_cls.from_pretrained.side_effect = ImportError(
                 "No module named 'auto_gptq'"
             )
             from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
+
             with pytest.raises(ImportError):
                 HuggingFaceAdapter(verbose=True)
             assert any("pip install" in r.message for r in caplog.records)
 
 
 # TestReconcileModelDtypes
+
 
 class TestReconcileModelDtypes:
     """Verify FP8 parameter detection and auto-casting."""
@@ -927,6 +1174,7 @@ class TestReconcileModelDtypes:
         """Model with no FP8 parameters should be untouched."""
         adapter, mocks = _make_adapter()
         import torch
+
         param1 = MagicMock()
         param1.dtype = torch.bfloat16
         param1.data = MagicMock()
@@ -1025,6 +1273,7 @@ class TestReconcileModelDtypes:
 
 # TestIsOomError
 
+
 class TestIsOomError:
     """Verify OOM detection logic."""
 
@@ -1051,24 +1300,34 @@ class TestIsOomError:
 
 # TestDtypeDefaults
 
+
 class TestDtypeDefaults:
     """Verify the dtype='auto' default and quantization coercion."""
 
     def test_default_dtype_is_auto(self):
         """When no dtype is passed, model loads with dtype='auto'."""
-        with patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_V5", False), \
-             patch("fairlib.modules.mal.huggingface_adapter.AutoTokenizer") as mock_tok_cls, \
-             patch("fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM") as mock_model_cls, \
-             patch("fairlib.modules.mal.huggingface_adapter.pipeline"), \
-             patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch, \
-             patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True), \
-             patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", True), \
-             patch("fairlib.modules.mal.huggingface_adapter.BitsAndBytesConfig"):
+        with (
+            patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_V5", False),
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.AutoTokenizer"
+            ) as mock_tok_cls,
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM"
+            ) as mock_model_cls,
+            patch("fairlib.modules.mal.huggingface_adapter.pipeline"),
+            patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch,
+            patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True),
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", True
+            ),
+            patch("fairlib.modules.mal.huggingface_adapter.BitsAndBytesConfig"),
+        ):
             mock_torch.float16 = "float16"
             mock_tok_cls.from_pretrained.return_value = MagicMock()
             mock_model_cls.from_pretrained.return_value = MagicMock()
 
             from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
+
             HuggingFaceAdapter(verbose=False)
 
             _, kwargs = mock_model_cls.from_pretrained.call_args
@@ -1076,21 +1335,33 @@ class TestDtypeDefaults:
 
     def test_quantized_coerces_auto_to_float16(self):
         """When quantized=True and dtype is 'auto', compute_dtype should be torch.float16."""
-        with patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_V5", False), \
-             patch("fairlib.modules.mal.huggingface_adapter.AutoTokenizer") as mock_tok_cls, \
-             patch("fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM") as mock_model_cls, \
-             patch("fairlib.modules.mal.huggingface_adapter.pipeline"), \
-             patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch, \
-             patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True), \
-             patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", True), \
-             patch("fairlib.modules.mal.huggingface_adapter.BitsAndBytesConfig") as mock_bnb:
+        with (
+            patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_V5", False),
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.AutoTokenizer"
+            ) as mock_tok_cls,
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM"
+            ) as mock_model_cls,
+            patch("fairlib.modules.mal.huggingface_adapter.pipeline"),
+            patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch,
+            patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True),
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", True
+            ),
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.BitsAndBytesConfig"
+            ) as mock_bnb,
+        ):
             import torch as real_torch
+
             mock_torch.float16 = real_torch.float16
             mock_torch.dtype = real_torch.dtype
             mock_tok_cls.from_pretrained.return_value = MagicMock()
             mock_model_cls.from_pretrained.return_value = MagicMock()
 
             from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
+
             HuggingFaceAdapter(quantized=True, verbose=False)
 
             _, bnb_kwargs = mock_bnb.call_args
@@ -1098,15 +1369,26 @@ class TestDtypeDefaults:
 
     def test_explicit_dtype_passed_to_quantization(self):
         """When an explicit torch.dtype is provided with quantized=True, it should be used."""
-        with patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_V5", False), \
-             patch("fairlib.modules.mal.huggingface_adapter.AutoTokenizer") as mock_tok_cls, \
-             patch("fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM") as mock_model_cls, \
-             patch("fairlib.modules.mal.huggingface_adapter.pipeline"), \
-             patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch, \
-             patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True), \
-             patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", True), \
-             patch("fairlib.modules.mal.huggingface_adapter.BitsAndBytesConfig") as mock_bnb:
+        with (
+            patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_V5", False),
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.AutoTokenizer"
+            ) as mock_tok_cls,
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM"
+            ) as mock_model_cls,
+            patch("fairlib.modules.mal.huggingface_adapter.pipeline"),
+            patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch,
+            patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True),
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", True
+            ),
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.BitsAndBytesConfig"
+            ) as mock_bnb,
+        ):
             import torch as real_torch
+
             mock_torch.float16 = real_torch.float16
             mock_torch.bfloat16 = real_torch.bfloat16
             mock_torch.dtype = real_torch.dtype
@@ -1114,13 +1396,17 @@ class TestDtypeDefaults:
             mock_model_cls.from_pretrained.return_value = MagicMock()
 
             from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
-            HuggingFaceAdapter(quantized=True, torch_dtype=real_torch.bfloat16, verbose=False)
+
+            HuggingFaceAdapter(
+                quantized=True, torch_dtype=real_torch.bfloat16, verbose=False
+            )
 
             _, bnb_kwargs = mock_bnb.call_args
             assert bnb_kwargs["bnb_4bit_compute_dtype"] == real_torch.bfloat16
 
 
 # TestLogAndRaise
+
 
 class TestLogAndRaise:
     """Verify the _log_and_raise helper directly."""
@@ -1156,3 +1442,11 @@ class TestLogAndRaise:
         with pytest.raises(DegradedResponse):
             adapter._log_and_raise("hidden error")
         assert not any("hidden error" in r.message for r in caplog.records)
+
+
+def test_describe_config_exports_generation_kwargs():
+    adapter, _ = _make_adapter(model_name="test-model")
+    described = adapter.describe_config()
+    assert described["model_name"] == "test-model"
+    assert "temperature" in described["adapter_kwargs"]
+    assert "max_new_tokens" in described["adapter_kwargs"]
