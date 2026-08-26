@@ -357,11 +357,23 @@ def invariant_cap(safe_logs_on):
 
 
 @pytest.mark.parametrize("value", _TEXT_VALUES, ids=lambda v: type(v).__name__)
-@pytest.mark.parametrize("code", ["%s", "%r", "%a", "{}"])
+@pytest.mark.parametrize("code", ["%s", "%r", "%a"])
 def test_invariant_text_conversions(invariant_cap, code, value):
-    template = f"v={code}" if code != "{}" else "v=%s"
-    rendered = _render("fairlib.test.log.inv.text", template, value)
+    rendered = _render("fairlib.test.log.inv.text", f"v={code}", value)
     _assert_one_bounded_line_per_section(rendered, 1, slack=len("v="))
+
+
+@pytest.mark.parametrize("value", _TEXT_VALUES, ids=lambda v: type(v).__name__)
+@pytest.mark.parametrize("spec", ["", "<10000", ">10000s", "^60"])
+def test_invariant_format_protocol(invariant_cap, spec, value):
+    # The logging pipeline only ever %-formats; format() is the stand-in's
+    # own promise for a consumer that str.format()s a record argument, so it
+    # is driven directly rather than through a logger.
+    from fairlib.core.log import _SafeRendering
+
+    wrapper = _SafeRendering(value)
+    for rendered in (format(wrapper, spec), ("{:" + spec + "}").format(wrapper)):
+        _assert_one_bounded_line_per_section(rendered, 1, slack=0)
 
 
 @pytest.mark.parametrize("value", _NUMERIC_VALUES, ids=lambda v: type(v).__name__)

@@ -548,3 +548,61 @@ def test_any_data_prompt_bounds_page_text_and_context_by_settings(
     assert "c" * 6 not in prompt
     assert out is not None
     assert out.metadata["extraction_context"] == "c" * 5 + "..."
+
+
+def test_api_constructor_prompts_bound_context_and_content_by_settings(
+    restore_settings_singleton,
+):
+    # Every prompt the module builds routes the context and the fetched
+    # content through the same two helpers, so one setting bounds them all.
+    import fairlib.core.config as config_mod
+
+    config_mod.settings.limits.extraction.max_llm_text_chars = 40
+    config_mod.settings.limits.extraction.max_context_chars = 8
+    hostile_context = "c" * 500
+    hostile_cell = "v" * 500
+    cases = [
+        (
+            {
+                "url": "https://api.ex/d",
+                "method": "GET",
+                "headers": {},
+                "explanation": "e",
+            },
+            lambda api: api._handle_api_documentation(
+                "https://api.ex",
+                {"columns": ["Parameter"], "rows": [[hostile_cell]]},
+                hostile_context,
+            ),
+        ),
+        (
+            {
+                "download_urls": ["https://ex/f.csv"],
+                "format": "csv",
+                "explanation": "e",
+            },
+            lambda api: api._handle_data_portal(
+                {"links": [hostile_cell]}, hostile_context
+            ),
+        ),
+        (
+            {
+                "url": "https://ex/f",
+                "method": "GET",
+                "params": {},
+                "data": {},
+                "explanation": "e",
+            },
+            lambda api: api._handle_form_interface(
+                "https://ex", {"select": [hostile_cell]}, hostile_context
+            ),
+        ),
+    ]
+    for payload, call in cases:
+        llm = FakeLLM(payload=payload)
+        assert call(de_mod.GenericAPIConstructor(llm)) is not None
+        prompt = llm.calls[0][0].content
+        assert "c" * 5 + "..." in prompt
+        assert "c" * 6 not in prompt
+        assert "v" * 500 not in prompt
+        assert "..." in prompt and len(prompt) < 1000

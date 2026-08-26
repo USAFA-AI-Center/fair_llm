@@ -41,6 +41,24 @@ from fairlib.core.prompts import DateContextMixin
 logger = get_logger(__name__)
 
 
+def _prompt_text(text: str) -> str:
+    """Fetched page, document, or table text, bounded before it enters a prompt.
+
+    Every prompt this module builds routes untrusted body text through
+    here (limits.extraction.max_llm_text_chars; 0 = unlimited).
+    """
+    return bounded(text, limit("limits", "extraction", "max_llm_text_chars"))
+
+
+def _prompt_context(context: str) -> str:
+    """The extraction context (search-result text), bounded for a prompt or metadata.
+
+    Every prompt this module builds routes the context through here
+    (limits.extraction.max_context_chars; 0 = unlimited).
+    """
+    return bounded(context, limit("limits", "extraction", "max_context_chars"))
+
+
 class ExtractedData(BaseModel):
     """One extracted dataset and where it came from."""
 
@@ -315,12 +333,12 @@ class GenericAPIConstructor:
         prompt = f"""
 Analyze this API documentation and construct a valid API URL to fetch data.
 
-User's Request: {user_context}
+User's Request: {_prompt_context(user_context)}
 
 Base URL: {base_url}
 
 Documentation Content:
-{json.dumps(content, indent=2)}
+{_prompt_text(json.dumps(content, indent=2))}
 
 Instructions:
 1. Identify the required and optional parameters
@@ -354,10 +372,10 @@ Output a JSON object with:
         prompt = f"""
 Analyze this data portal content and identify the best data source to download.
 
-User's Request: {user_context}
+User's Request: {_prompt_context(user_context)}
 
 Available Content:
-{json.dumps(content, indent=2)}
+{_prompt_text(json.dumps(content, indent=2))}
 
 Instructions:
 1. Identify available data files or links
@@ -390,10 +408,10 @@ Output a JSON object with:
         prompt = f"""
 This appears to be a form-based data interface. Construct the appropriate form submission.
 
-User's Request: {user_context}
+User's Request: {_prompt_context(user_context)}
 
 Form Elements Found:
-{json.dumps(content, indent=2)}
+{_prompt_text(json.dumps(content, indent=2))}
 
 Base URL: {base_url}
 
@@ -608,8 +626,8 @@ class LLMDataExtractor:
         search-result text; both are bounded (limits.extraction) before they
         enter the prompt, and the same bounded context is kept in metadata.
         """
-        text = bounded(text, limit("limits", "extraction", "max_llm_text_chars"))
-        context = bounded(context, limit("limits", "extraction", "max_context_chars"))
+        text = _prompt_text(text)
+        context = _prompt_context(context)
         prompt = f"""
 You are a data extraction expert. Analyze the following text and extract structured data.
 
@@ -1219,8 +1237,8 @@ class WebDataExtractor(AbstractTool):
         text = soup.get_text(separator=" ", strip=True)
         # Both strings are untrusted (page content, search-result text) and
         # are bounded by limits.extraction before they enter the prompt.
-        text = bounded(text, limit("limits", "extraction", "max_llm_text_chars"))
-        context = bounded(context, limit("limits", "extraction", "max_context_chars"))
+        text = _prompt_text(text)
+        context = _prompt_context(context)
 
         prompt = f"""
 Extract any structured data from this webpage based on the user's request.
