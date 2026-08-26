@@ -25,6 +25,7 @@ from fairlib.core.prompts.items import (
     WorkerInstruction,
 )
 from fairlib.core.prompts.store import (
+    extract_rendered_prompt_document,
     deterministic_view,
     max_config_nesting_depth_limit,
     parse_prompts_text,
@@ -229,3 +230,12 @@ def test_deterministic_view_deep_tree_default_knob_raises_configuration_error():
         }
     with pytest.raises(ConfigurationError, match="recursion limit"):
         deterministic_view(node)
+
+
+def test_extract_rendered_prompt_document_incomplete_capture_raises_typed():
+    class _BadPlanner:
+        def capture_prompt_configuration(self):
+            return {"application_content": {}}
+
+    with pytest.raises(ConfigurationError, match="missing required key"):
+        extract_rendered_prompt_document(_BadPlanner())

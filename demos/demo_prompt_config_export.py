@@ -15,6 +15,11 @@ captures.
 Run: PYTHONPATH=. python demos/demo_prompt_config_export.py
 Requires a GPU and local HuggingFace weights. Set FAIR_LLM_DEMO_MODEL to
 override the default model.
+
+Trust boundary: treat saved agent configs as operator-controlled artifacts.
+Loading a config from an untrusted path applies its prompt content to the
+agent; set multi_agent.max_config_nesting_depth and max_workers_per_level
+in settings.yml when hardening against adversarial config files.
 """
 
 import asyncio

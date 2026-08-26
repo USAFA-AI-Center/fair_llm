@@ -28,6 +28,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Agent config nesting depth and per-level worker width are configured via
   `multi_agent.max_config_nesting_depth` and `multi_agent.max_workers_per_level`
   in `settings.yml` (0 = unlimited; set non-zero to harden untrusted file loads).
+  `load_agent_config` validates `version` (currently `"1.0"` only) and parses
+  YAML content even when the file suffix is not `.yaml`/`.yml` (JSON-first,
+  YAML fallback). Config files are operator-trusted input: `load_agent` applies
+  prompt content from the file as authoritative (prompt-injection risk if the
+  path is not trusted). Rendered audit fields (`mandatory_instructions`,
+  `rendered_tool_catalog`, `rendered_system_prompt`) are exported for diffing
+  but are not reapplied on load; only application builder fields round-trip.
+  Unknown tool names in a config are skipped with a warning (pre-existing
+  factory behavior). Export requires `capture_prompt_configuration()` on the
+  planner; planners without it raise `ConfigurationError`.
 
 - Smarter SummarizingMemory compaction (issue #52): cheap deterministic
   snip of long tool observations before an LLM summary; optional

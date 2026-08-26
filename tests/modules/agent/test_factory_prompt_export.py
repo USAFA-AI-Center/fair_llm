@@ -151,6 +151,62 @@ def test_save_and_load_agent_config_yaml_round_trip(tmp_path):
     assert loaded["prompts"]["role_definition"] == "You are a test agent."
 
 
+def test_save_yaml_to_non_yaml_extension_round_trips(tmp_path):
+    """YAML saved with output_format=yaml to a non-.yaml path must load back."""
+    agent = _build_agent()
+    path = tmp_path / "agent.conf"
+    save_agent_config(agent, str(path), output_format="yaml")
+    loaded = load_agent_config(str(path))
+    assert loaded["prompts"]["role_definition"] == "You are a test agent."
+
+
+def test_load_unsupported_version_raises_configuration_error(tmp_path):
+    path = tmp_path / "bad.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": "99.0",
+                "type": "agent",
+                "agent": {"tools": [], "planner_type": "SimpleReActPlanner"},
+                "prompts": {},
+            }
+        )
+    )
+    with pytest.raises(ConfigurationError, match="unsupported version"):
+        load_agent_config(str(path))
+
+
+def test_load_missing_version_raises_configuration_error(tmp_path):
+    path = tmp_path / "bad.json"
+    path.write_text(
+        json.dumps(
+            {
+                "type": "agent",
+                "agent": {"tools": [], "planner_type": "SimpleReActPlanner"},
+                "prompts": {},
+            }
+        )
+    )
+    with pytest.raises(ConfigurationError, match="missing required 'version'"):
+        load_agent_config(str(path))
+
+
+def test_extract_config_without_capture_raises_configuration_error():
+    llm = MagicMock(spec=AbstractChatModel)
+    from fairlib.core.prompts import PromptBuilder
+
+    planner = MagicMock()
+    planner.prompt_builder = PromptBuilder()
+    planner.tool_registry = ToolRegistry()
+    planner.capture_prompt_configuration = None
+
+    agent = SimpleAgent(
+        llm, planner, _real_executor(), _ListMemory()
+    )
+    with pytest.raises(ConfigurationError, match="capture_prompt_configuration"):
+        extract_config(agent)
+
+
 def test_load_prompts_into_agent_restores_rendered_surface(tmp_path):
     llm = MagicMock(spec=AbstractChatModel)
     registry = ToolRegistry()

@@ -224,6 +224,42 @@ def _validate_agent_config_tree(
         )
 
 
+_SUPPORTED_CONFIG_VERSIONS = frozenset({"1.0"})
+
+
+def _parse_config_text(text: str, *, source: str, suffix: str) -> Any:
+    """Parse config file text as YAML or JSON based on suffix, with fallback."""
+    if suffix in {".yaml", ".yml"}:
+        try:
+            return yaml.safe_load(text)
+        except yaml.YAMLError as exc:
+            raise ConfigurationError(
+                f"Config file {source} is not valid YAML: {exc}"
+            ) from exc
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as json_exc:
+        try:
+            return yaml.safe_load(text)
+        except yaml.YAMLError:
+            raise ConfigurationError(
+                f"Config file {source} is not valid JSON: {json_exc}"
+            ) from json_exc
+
+
+def _validate_config_version(config: Mapping[str, Any], *, source: str) -> None:
+    version = config.get("version")
+    if version is None:
+        raise ConfigurationError(
+            f"Config file {source} is missing required 'version' field."
+        )
+    if str(version) not in _SUPPORTED_CONFIG_VERSIONS:
+        raise ConfigurationError(
+            f"Config file {source} has unsupported version {version!r}; "
+            f"supported: {sorted(_SUPPORTED_CONFIG_VERSIONS)}."
+        )
+
+
 def load_agent_config(path: str) -> Dict[str, Any]:
     """
     Load a configuration file and return the raw dictionary.
@@ -240,21 +276,7 @@ def load_agent_config(path: str) -> Dict[str, Any]:
     text = filepath.read_text(encoding="utf-8")
     suffix = filepath.suffix.lower()
     source = str(filepath)
-
-    if suffix in {".yaml", ".yml"}:
-        try:
-            config = yaml.safe_load(text)
-        except yaml.YAMLError as exc:
-            raise ConfigurationError(
-                f"Config file {source} is not valid YAML: {exc}"
-            ) from exc
-    else:
-        try:
-            config = json.loads(text)
-        except json.JSONDecodeError as exc:
-            raise ConfigurationError(
-                f"Config file {source} is not valid JSON: {exc}"
-            ) from exc
+    config = _parse_config_text(text, source=source, suffix=suffix)
 
     if config is None:
         raise ConfigurationError(f"Config file {source} is empty.")
@@ -263,6 +285,8 @@ def load_agent_config(path: str) -> Dict[str, Any]:
             f"Config file {source} must be a JSON object at the root; "
             f"got {type(config).__name__}."
         )
+
+    _validate_config_version(config, source=source)
 
     try:
         _validate_agent_config_tree(config)

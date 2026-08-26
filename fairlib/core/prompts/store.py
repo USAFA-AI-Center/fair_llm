@@ -149,7 +149,29 @@ def extract_rendered_prompt_document(planner: Any) -> Dict[str, Any]:
             "expected capture_prompt_configuration()."
         )
     captured = capture()
-    document = dict(captured["application_content"])
+    if not isinstance(captured, dict):
+        raise ConfigurationError(
+            "capture_prompt_configuration() must return a JSON object; "
+            f"got {type(captured).__name__}."
+        )
+    required = (
+        "application_content",
+        "mandatory_instructions",
+        "rendered_tool_catalog",
+        "rendered_system_prompt",
+    )
+    for key in required:
+        if key not in captured:
+            raise ConfigurationError(
+                f"capture_prompt_configuration() is missing required key {key!r}."
+            )
+    application_content = captured["application_content"]
+    if not isinstance(application_content, dict):
+        raise ConfigurationError(
+            "'application_content' must be a JSON object; "
+            f"got {type(application_content).__name__}."
+        )
+    document = dict(application_content)
     document[MANDATORY_INSTRUCTIONS_KEY] = list(captured["mandatory_instructions"])
     document[RENDERED_TOOL_CATALOG_KEY] = str(captured["rendered_tool_catalog"])
     document[RENDERED_SYSTEM_PROMPT_KEY] = str(captured["rendered_system_prompt"])

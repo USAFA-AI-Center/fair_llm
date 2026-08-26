@@ -18,7 +18,6 @@ import yaml
 from fairlib.core.base_agent import BaseAgent
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.prompts.store import (
-    extract_prompts,
     extract_rendered_prompt_document,
     max_config_nesting_depth_limit,
 )
@@ -137,10 +136,12 @@ def _extract_config_recursive(
     planner = getattr(agent, "planner", None)
     if planner is not None and hasattr(planner, "prompt_builder"):
         capture = getattr(planner, "capture_prompt_configuration", None)
-        if callable(capture):
-            prompts = extract_rendered_prompt_document(planner)
-        else:
-            prompts = extract_prompts(planner.prompt_builder)
+        if not callable(capture):
+            raise ConfigurationError(
+                "Planner does not support prompt configuration capture; "
+                "expected capture_prompt_configuration()."
+            )
+        prompts = extract_rendered_prompt_document(planner)
 
     tools = []
     if planner is not None and hasattr(planner, "tool_registry"):

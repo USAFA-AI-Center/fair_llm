@@ -187,7 +187,10 @@ def test_load_prompts_into_agent_reaches_model_after_first_plan(tmp_path) -> Non
 
     config = tmp_path / "prompts.json"
     config.write_text(json.dumps(
-        {"prompts": {"role_definition": "Hot-reloaded optimizer role."}}
+        {
+            "version": "1.0",
+            "prompts": {"role_definition": "Hot-reloaded optimizer role."},
+        }
     ))
     load_prompts_into_agent(str(config), agent)
 
