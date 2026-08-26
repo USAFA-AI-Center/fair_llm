@@ -78,6 +78,9 @@ class OllamaAdapter(AbstractChatModel):
             self.api_url,
         )
 
+    def describe_config(self) -> Dict[str, Any]:
+        return {"model_name": self.model_name, "adapter_kwargs": {}}
+
     def _prepare_payload(self, messages: List[Message], stream: bool, **kwargs: Any) -> Dict[str, Any]:
         """Helper to create the JSON payload for the Ollama API."""
         # The Ollama API expects a list of dictionaries, not our Message objects.

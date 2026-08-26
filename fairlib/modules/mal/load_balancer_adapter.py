@@ -93,7 +93,13 @@ class LoadBalancerAdapter(AbstractChatModel):
         # Pre-load the model by sending a dummy request
         if preload_model:
             self._preload_model()
-    
+
+    def describe_config(self) -> Dict[str, Any]:
+        return {
+            "model_name": self.model,
+            "adapter_kwargs": dict(self.default_gen_kwargs),
+        }
+
     def _validate_model(self) -> None:
         """
         Check that the requested model is in the supported models list.

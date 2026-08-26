@@ -355,20 +355,6 @@ class StreamingSettings(BaseModel):
     """If False, model calls use ainvoke and no stream events are emitted."""
 
 
-class MultiAgentSettings(BaseModel):
-    """Bounds for loading nested agent config files (workers/manager trees).
-
-    Zero means unlimited. Set non-zero values when loading untrusted or
-    hand-edited config files to cap nesting depth and sibling worker count.
-    """
-
-    max_config_nesting_depth: int = Field(default=0, ge=0)
-    """Max workers/manager nesting levels; 0 = unlimited."""
-
-    max_workers_per_level: int = Field(default=0, ge=0)
-    """Max worker entries per nesting level; 0 = unlimited."""
-
-
 class AppSettings(BaseModel):
     """
     The main configuration schema for the entire FAIR-LLM application.
@@ -427,6 +413,3 @@ class AppSettings(BaseModel):
 
     streaming: StreamingSettings = Field(default_factory=StreamingSettings)
     """Streaming model calls through the agent loop as typed events (opt-in)."""
-
-    multi_agent: MultiAgentSettings = Field(default_factory=MultiAgentSettings)
-    """Structural limits when loading agent/multi-agent config files."""

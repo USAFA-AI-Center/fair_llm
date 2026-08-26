@@ -233,6 +233,12 @@ class HuggingFaceAdapter(AbstractChatModel):
                 cause=e,
             )
 
+    def describe_config(self) -> Dict[str, Any]:
+        return {
+            "model_name": self.model_name,
+            "adapter_kwargs": dict(self.default_gen_kwargs),
+        }
+
     def _log_and_raise(self, msg: str, cause=None):
         """Log a friendly error message (when verbose) and raise a typed degradation.
 

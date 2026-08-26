@@ -8,6 +8,9 @@ to JSON and load it back as a fully functional agent. This enables:
 - Preparing agents for prompt optimization with fair_prompt_optimizer
 - Version controlling agent configurations
 
+Covers: save_agent_config, load_agent, load_agent_config, save_builder/load_builder,
+load_prompts_into_agent, save_multi_agent_config, and load_multi_agent.
+
 Prompt content is written in Python: build_calculator_prompts constructs a
 PromptBuilder and sets its fields, and the builder is handed to the planner
 at construction (ReActPlanner(llm, registry, prompt_builder=...)) -
@@ -52,7 +55,11 @@ from fairlib.modules.agent.factory import (
     save_agent_config,
     load_agent,
     load_agent_config,
+    load_prompts_into_agent,
+    load_multi_agent,
+    save_multi_agent_config,
 )
+from fairlib.core.prompts.store import PROMPTS_CONTENT_KEY
 
 # The prompt store: PromptBuilder content as a JSON file.
 from fairlib.core.prompts import PromptBuilder, load_builder, save_builder
@@ -62,7 +69,7 @@ logger = logging.getLogger(__name__)
 
 # --- Configuration ---
 MODEL_NAME = "dolphin3-qwen25-3b"
-OUTPUT_DIR = Path("outputs")
+OUTPUT_DIR = Path(__file__).resolve().parent / "outputs"
 
 
 def build_calculator_prompts() -> PromptBuilder:
@@ -189,9 +196,10 @@ async def main():
     
     print(f"\nSaved to: {config_path}")
     print("\nConfiguration contents:")
-    print(f"• Role: {config['prompts']['role_definition'][:50]}...")
+    content = config["prompts"][PROMPTS_CONTENT_KEY]
+    print(f"• Role: {content['role_definition'][:50]}...")
     print(f"• Tools: {config['agent']['tools']}")
-    print(f"• Examples: {len(config['prompts']['examples'])}")
+    print(f"• Examples: {len(content['examples'])}")
     print(f"• Max steps: {config['agent']['max_steps']}")
     print(f"• Model: {config['model']['model_name']}")
     
@@ -212,8 +220,43 @@ async def main():
     print(f"Exported at: {config_dict['metadata']['exported_at']}")
     print(f"Source: {config_dict['metadata']['source']}")
 
+    await demonstrate_load_prompts_into_agent(loaded_agent, config_path)
+    await demonstrate_multi_agent_round_trip(llm)
     await demonstrate_live_prompt_swap(loaded_agent)
     await demonstrate_live_registry_swap(loaded_agent)
+
+
+async def demonstrate_load_prompts_into_agent(agent: SimpleAgent, config_path: Path):
+    """Hot-reload prompt content from a saved agent config file."""
+    print("\n" + "=" * 60)
+    print("LOAD_PROMPTS_INTO_AGENT")
+    print("=" * 60)
+    agent.planner.prompt_builder.role_definition = RoleDefinition("Temporary role.")
+    load_prompts_into_agent(str(config_path), agent)
+    role = agent.planner.prompt_builder.role_definition
+    print(f"Reloaded role: {role.text[:50] if role else '(none)'}...")
+
+
+async def demonstrate_multi_agent_round_trip(llm):
+    """Export a fan-out manager and reload via load_multi_agent."""
+    from fairlib.modules.agent.worker_manager import build_worker_manager
+    from fairlib.modules.agent.worker_tool import WorkerAgentTool
+
+    print("\n" + "=" * 60)
+    print("MULTI-AGENT EXPORT / LOAD")
+    print("=" * 60)
+
+    worker = build_calculator_agent(llm, build_calculator_prompts())
+    worker.stateless = True
+    manager = build_worker_manager(
+        llm,
+        [WorkerAgentTool(worker, name="Calculator", description="Runs math.")],
+    )
+    team_path = OUTPUT_DIR / "calculator_team.json"
+    save_multi_agent_config(manager, str(team_path))
+    reloaded = load_multi_agent(str(team_path), llm)
+    assert "Calculator" in reloaded.planner.tool_registry.get_all_tools()
+    print(f"Multi-agent round trip OK: {team_path}")
 
 
 async def demonstrate_live_prompt_swap(agent: SimpleAgent):

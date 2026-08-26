@@ -32,10 +32,10 @@ from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.tools import AbstractToolRegistry
 from fairlib.core.prompts import PromptBuilder
 from fairlib.core.prompts.store import (
+    CONFIG_RECURSION_MSG,
     ROLE_DEFINITION_KEY,
     apply_prompts,
-    max_config_nesting_depth_limit,
-    max_workers_per_level_limit,
+    prompts_content_for_load,
 )
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.builtin_tools.safe_calculator import (
@@ -82,9 +82,16 @@ def save_agent_config(
     return config_export.save_agent_config(agent, path, output_format=output_format)
 
 
-def save_multi_agent_config(manager: SimpleAgent, path: str) -> Dict[str, Any]:
+def save_multi_agent_config(
+    manager: SimpleAgent,
+    path: str,
+    *,
+    output_format: str | None = None,
+) -> Dict[str, Any]:
     """Save a fan-out manager's complete configuration."""
-    return config_export.save_multi_agent_config(manager, path)
+    return config_export.save_multi_agent_config(
+        manager, path, output_format=output_format
+    )
 
 
 def _get_tool_registry() -> Dict[str, type]:
@@ -98,6 +105,7 @@ def _sync_role_description_from_builder(
     agent: BaseAgent,
     prompts: Mapping[str, Any] | None = None,
 ) -> None:
+    """Keep agent.role_description aligned with the planner prompt builder."""
     planner = getattr(agent, "planner", None)
     prompt_builder = getattr(planner, "prompt_builder", None)
     if prompt_builder is None:
@@ -111,6 +119,7 @@ def _sync_role_description_from_builder(
 
 
 def _validate_agent_section(agent: Any, label: str) -> None:
+    """Validate the agent subsection of a loaded config."""
     if not isinstance(agent, Mapping):
         raise ConfigurationError(
             f"{label} must be a JSON object; got {type(agent).__name__}."
@@ -122,33 +131,15 @@ def _validate_agent_section(agent: Any, label: str) -> None:
         )
 
 
-_CONFIG_RECURSION_MSG = (
-    "config nesting exceeds the interpreter's recursion limit; "
-    "set multi_agent.max_config_nesting_depth to bound it"
-)
-
-
 def _validate_nested_worker_configs(
     value: Any,
     label: str = "workers",
-    depth: int = 0,
     stack: tuple[int, ...] = (),
 ) -> None:
-    """Validate nested worker config maps with depth and width bounds."""
+    """Validate nested worker config maps and detect cycles."""
     if not isinstance(value, dict):
         raise ConfigurationError(
             f"'{label}' must be a JSON object; got {type(value).__name__}."
-        )
-    max_depth = max_config_nesting_depth_limit()
-    if max_depth > 0 and depth > max_depth:
-        raise ConfigurationError(
-            f"{label} exceeds the maximum worker nesting depth of {max_depth}."
-        )
-    max_width = max_workers_per_level_limit()
-    if max_width > 0 and len(value) > max_width:
-        raise ConfigurationError(
-            f"{label} exceeds the maximum of {max_width} "
-            f"worker entries per level; got {len(value)}."
         )
     for worker_name, worker_payload in value.items():
         entry_label = f"{label}[{worker_name!r}]"
@@ -174,7 +165,6 @@ def _validate_nested_worker_configs(
             _validate_nested_worker_configs(
                 nested,
                 label=f"{entry_label}.workers",
-                depth=depth + 1,
                 stack=child_stack,
             )
 
@@ -183,7 +173,6 @@ def _validate_agent_config_tree(
     config: Mapping[str, Any],
     *,
     label: str = "config",
-    depth: int = 0,
     stack: tuple[int, ...] = (),
 ) -> None:
     """Validate workers and manager nesting in a loaded agent config."""
@@ -194,20 +183,13 @@ def _validate_agent_config_tree(
             "an ancestor node in the nesting tree."
         )
     child_stack = stack + (config_id,)
-    max_depth = max_config_nesting_depth_limit()
-    if max_depth > 0 and depth > max_depth:
-        raise ConfigurationError(
-            f"{label} exceeds the maximum nesting depth of {max_depth}."
-        )
     if "workers" in config:
         workers = config["workers"]
         if not isinstance(workers, dict):
             raise ConfigurationError(
                 f"'workers' must be a JSON object; got {type(workers).__name__}."
             )
-        _validate_nested_worker_configs(
-            workers, "workers", depth=depth, stack=child_stack
-        )
+        _validate_nested_worker_configs(workers, "workers", stack=child_stack)
     if "agent" in config:
         _validate_agent_section(config["agent"], "'agent'")
     if "manager" in config:
@@ -219,7 +201,6 @@ def _validate_agent_config_tree(
         _validate_agent_config_tree(
             manager,
             label=f"{label}.manager",
-            depth=depth + 1,
             stack=child_stack,
         )
 
@@ -248,6 +229,7 @@ def _parse_config_text(text: str, *, source: str, suffix: str) -> Any:
 
 
 def _validate_config_version(config: Mapping[str, Any], *, source: str) -> None:
+    """Require a supported version field in a loaded agent config."""
     version = config.get("version")
     if version is None:
         raise ConfigurationError(
@@ -291,7 +273,7 @@ def load_agent_config(path: str) -> Dict[str, Any]:
     try:
         _validate_agent_config_tree(config)
     except RecursionError as exc:
-        raise ConfigurationError(_CONFIG_RECURSION_MSG) from exc
+        raise ConfigurationError(CONFIG_RECURSION_MSG) from exc
 
     return config
 
@@ -300,6 +282,7 @@ _MAX_STEPS_CEILING = 1000
 
 
 def _validated_steps(value: Any, key: str, default: int) -> int:
+    """Parse and bound max_steps / max_delegation_steps from config."""
     if value is None:
         return default
     if isinstance(value, bool) or not isinstance(value, int):
@@ -312,6 +295,7 @@ def _validated_steps(value: Any, key: str, default: int) -> int:
 
 
 def _build_tool_registry(agent_spec: Dict[str, Any]) -> AbstractToolRegistry:
+    """Build a ToolRegistry from an agent config tools list."""
     tool_registry = ToolRegistry()
     tool_classes = _get_tool_registry()
     seen = set()
@@ -344,18 +328,31 @@ def _force_worker_stateless(
     worker.stateless = True
 
 
+def _build_worker_tool_from_config(
+    worker_name: str,
+    worker_config: Mapping[str, Any],
+    llm: AbstractChatModel,
+) -> WorkerAgentTool:
+    """Build one WorkerAgentTool from a nested worker config entry."""
+    worker = load_agent_from_config_dict(dict(worker_config), llm)
+    _force_worker_stateless(worker_name, worker_config, worker)
+    return WorkerAgentTool(
+        worker,
+        name=worker_name,
+        description=worker.role_description or worker_name,
+    )
+
+
 def _register_worker_tools_from_config(
     config: Dict[str, Any],
     tool_registry: ToolRegistry,
     llm: AbstractChatModel,
 ) -> None:
+    """Register nested worker tools declared in an agent config."""
     workers = config.get("workers") or {}
     for worker_name, worker_config in workers.items():
-        worker = load_agent_from_config_dict(worker_config, llm)
-        _force_worker_stateless(worker_name, worker_config, worker)
-        description = worker.role_description or worker_name
         tool_registry.register_tool(
-            WorkerAgentTool(worker, name=worker_name, description=description)
+            _build_worker_tool_from_config(worker_name, worker_config, llm)
         )
 
 
@@ -364,6 +361,7 @@ def _build_planner_from_spec(
     llm: AbstractChatModel,
     tool_registry: ToolRegistry,
 ) -> AbstractPlanner:
+    """Instantiate the planner named in an agent config."""
     planner_type = agent_spec.get("planner_type", "SimpleReActPlanner")
     if planner_type == "ReActPlanner":
         return ReActPlanner(llm, tool_registry, provider=provider_from_llm(llm))
@@ -392,9 +390,9 @@ def load_agent_from_config_dict(
     try:
         _validate_agent_config_tree(config)
     except RecursionError as exc:
-        raise ConfigurationError(_CONFIG_RECURSION_MSG) from exc
+        raise ConfigurationError(CONFIG_RECURSION_MSG) from exc
 
-    prompts = config.get("prompts") or {}
+    prompts = prompts_content_for_load(config.get("prompts") or {})
     agent_spec = config.get("agent") or {}
 
     tool_registry = _build_tool_registry(agent_spec)
@@ -432,7 +430,7 @@ def load_agent(path: str, llm: AbstractChatModel) -> BaseAgent:
 def load_prompts_into_agent(path: str, agent: BaseAgent):
     """Load prompts from a config file into an existing agent."""
     config = load_agent_config(path)
-    prompts = config.get("prompts", {})
+    prompts = prompts_content_for_load(config.get("prompts", {}))
 
     if hasattr(agent, "planner") and hasattr(agent.planner, "prompt_builder"):
         apply_prompts(prompts, agent.planner.prompt_builder)
@@ -457,20 +455,14 @@ def load_multi_agent(path: str, llm: AbstractChatModel) -> SimpleAgent:
     worker_tools = []
     workers = config.get("workers") or {}
     for worker_name, worker_config in workers.items():
-        worker = load_agent_from_config_dict(worker_config, llm)
-        _force_worker_stateless(worker_name, worker_config, worker)
         worker_tools.append(
-            WorkerAgentTool(
-                worker,
-                name=worker_name,
-                description=worker.role_description or worker_name,
-            )
+            _build_worker_tool_from_config(worker_name, worker_config, llm)
         )
     if not worker_tools:
         raise ConfigurationError(f"Multi-agent config {path} defines no workers.")
 
     manager_config = config.get("manager") or {}
-    manager_prompts = manager_config.get("prompts", {})
+    manager_prompts = prompts_content_for_load(manager_config.get("prompts", {}))
 
     prompt_builder = PromptBuilder()
     apply_prompts(manager_prompts, prompt_builder)

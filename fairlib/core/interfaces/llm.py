@@ -157,6 +157,15 @@ class AbstractChatModel(abc.ABC):
         """
         ...
 
+    def describe_config(self) -> Dict[str, Any]:
+        """Return serializable model identity and generation kwargs for export.
+
+        Each adapter implements this from its own knowledge of provider kwargs.
+        The default reads model_name or model when present.
+        """
+        model_name = getattr(self, "model_name", getattr(self, "model", "unknown"))
+        return {"model_name": model_name, "adapter_kwargs": {}}
+
     def estimate_token_count(self, text: str) -> int:
         """
         Estimates the number of tokens in a text string.

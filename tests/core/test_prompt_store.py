@@ -25,9 +25,9 @@ from fairlib.core.prompts.items import (
     WorkerInstruction,
 )
 from fairlib.core.prompts.store import (
+    APPLICATION_CONTENT_KEY,
     extract_rendered_prompt_document,
     deterministic_view,
-    max_config_nesting_depth_limit,
     parse_prompts_text,
 )
 
@@ -187,31 +187,7 @@ def test_extract_prompts_rejects_unserializable_entry():
         extract_prompts(builder)
 
 
-def test_deterministic_view_deep_manager_raises_configuration_error(monkeypatch):
-    import fairlib.core.config as config_mod
-
-    monkeypatch.setattr(config_mod.settings.multi_agent, "max_config_nesting_depth", 64)
-    limit = max_config_nesting_depth_limit()
-    node = {"prompts": {}, "agent": {"tools": []}}
-    for _ in range(limit + 2):
-        node = {"manager": node, "prompts": {}, "agent": {"tools": []}}
-    with pytest.raises(ConfigurationError, match="maximum depth"):
-        deterministic_view(node)
-
-
-def test_deterministic_view_yaml_anchor_cycle_raises_configuration_error(monkeypatch):
-    import yaml
-
-    import fairlib.core.config as config_mod
-
-    monkeypatch.setattr(config_mod.settings.multi_agent, "max_config_nesting_depth", 64)
-    text = "manager: &a\n  workers:\n    b: *a\n"
-    config = yaml.safe_load(text)
-    with pytest.raises(ConfigurationError, match="[Cc]ycle"):
-        deterministic_view(config)
-
-
-def test_deterministic_view_yaml_anchor_cycle_default_knob_raises_configuration_error():
+def test_deterministic_view_yaml_anchor_cycle_raises_configuration_error():
     import yaml
 
     text = "manager: &a\n  workers:\n    b: *a\n"
@@ -220,7 +196,7 @@ def test_deterministic_view_yaml_anchor_cycle_default_knob_raises_configuration_
         deterministic_view(config)
 
 
-def test_deterministic_view_deep_tree_default_knob_raises_configuration_error():
+def test_deterministic_view_deep_tree_raises_configuration_error():
     node: dict = {"prompts": {}, "agent": {"tools": []}}
     for _ in range(1000):
         node = {
@@ -235,7 +211,7 @@ def test_deterministic_view_deep_tree_default_knob_raises_configuration_error():
 def test_extract_rendered_prompt_document_incomplete_capture_raises_typed():
     class _BadPlanner:
         def capture_prompt_configuration(self):
-            return {"application_content": {}}
+            return {APPLICATION_CONTENT_KEY: {}}
 
     with pytest.raises(ConfigurationError, match="missing required key"):
         extract_rendered_prompt_document(_BadPlanner())

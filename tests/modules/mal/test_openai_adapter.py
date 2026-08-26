@@ -69,6 +69,13 @@ class TestConstructor:
         adapter, _ = _make_adapter(model_name="gpt-3.5-turbo")
         assert adapter.model_name == "gpt-3.5-turbo"
 
+    def test_describe_config(self):
+        adapter, _ = _make_adapter(model_name="gpt-4o")
+        assert adapter.describe_config() == {
+            "model_name": "gpt-4o",
+            "adapter_kwargs": {},
+        }
+
 
 # TestPrepareMessages
 

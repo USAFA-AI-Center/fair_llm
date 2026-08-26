@@ -18,8 +18,9 @@ import yaml
 from fairlib.core.base_agent import BaseAgent
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.prompts.store import (
+    CAPTURE_NOT_SUPPORTED_MSG,
+    CONFIG_RECURSION_MSG,
     extract_rendered_prompt_document,
-    max_config_nesting_depth_limit,
 )
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.agent.worker_tool import WorkerAgentTool
@@ -67,31 +68,18 @@ def extract_prompt_relevant_settings() -> Dict[str, Any]:
 
 
 def _model_section_from_agent(agent: BaseAgent) -> Dict[str, Any]:
+    """Build the model section from the adapter's self-described config."""
     llm = agent.llm
-    model: Dict[str, Any] = {
+    described = llm.describe_config()
+    return {
         "adapter": llm.__class__.__name__,
-        "model_name": getattr(llm, "model_name", getattr(llm, "model", "unknown")),
-        "adapter_kwargs": {},
+        "model_name": described["model_name"],
+        "adapter_kwargs": dict(described.get("adapter_kwargs", {})),
     }
-    if hasattr(llm, "temperature"):
-        model["adapter_kwargs"]["temperature"] = llm.temperature
-    if hasattr(llm, "max_tokens"):
-        model["adapter_kwargs"]["max_tokens"] = llm.max_tokens
-    gen_kwargs = getattr(llm, "default_gen_kwargs", None)
-    if isinstance(gen_kwargs, dict):
-        for key in (
-            "temperature",
-            "max_tokens",
-            "max_new_tokens",
-            "top_p",
-            "do_sample",
-        ):
-            if key in gen_kwargs:
-                model["adapter_kwargs"][key] = gen_kwargs[key]
-    return model
 
 
 def _iter_worker_tools(tool_registry: Any) -> Iterator[Tuple[str, WorkerAgentTool]]:
+    """Yield (name, tool) pairs for WorkerAgentTool entries in a registry."""
     for name, tool in tool_registry.get_all_tools().items():
         if isinstance(tool, WorkerAgentTool):
             yield name, tool
@@ -101,15 +89,15 @@ def _extract_nested_worker_configs(
     agent: BaseAgent,
     *,
     stack: tuple[int, ...],
-    depth: int,
 ) -> Dict[str, Any]:
+    """Extract nested worker agent configs from WorkerAgentTool entries."""
     workers: Dict[str, Any] = {}
     planner = getattr(agent, "planner", None)
     tool_registry = getattr(planner, "tool_registry", None)
     if tool_registry is None:
         return workers
     for name, tool in _iter_worker_tools(tool_registry):
-        workers[name] = _extract_config_recursive(tool.worker, stack=stack, depth=depth)
+        workers[name] = _extract_config_recursive(tool.worker, stack=stack)
     return workers
 
 
@@ -117,18 +105,13 @@ def _extract_config_recursive(
     agent: BaseAgent,
     *,
     stack: tuple[int, ...],
-    depth: int,
 ) -> Dict[str, Any]:
+    """Recursively extract one agent config, including nested workers."""
     agent_id = id(agent)
     if agent_id in stack:
         raise ConfigurationError(
             "Cycle detected while exporting worker agent configs; "
             "a worker tool references an agent already being exported."
-        )
-    max_depth = max_config_nesting_depth_limit()
-    if max_depth > 0 and depth > max_depth:
-        raise ConfigurationError(
-            f"Worker nesting exceeds the maximum depth of {max_depth}."
         )
     stack = stack + (agent_id,)
 
@@ -137,10 +120,7 @@ def _extract_config_recursive(
     if planner is not None and hasattr(planner, "prompt_builder"):
         capture = getattr(planner, "capture_prompt_configuration", None)
         if not callable(capture):
-            raise ConfigurationError(
-                "Planner does not support prompt configuration capture; "
-                "expected capture_prompt_configuration()."
-            )
+            raise ConfigurationError(CAPTURE_NOT_SUPPORTED_MSG)
         prompts = extract_rendered_prompt_document(planner)
 
     tools = []
@@ -170,32 +150,27 @@ def _extract_config_recursive(
         "resolved_settings": extract_prompt_relevant_settings(),
         "metadata": {
             "exported_at": datetime.now().isoformat(),
-            "source": "fairlib.modules.agent.factory",
+            "source": "fairlib.modules.agent.config_export",
         },
     }
 
-    nested_workers = _extract_nested_worker_configs(agent, stack=stack, depth=depth + 1)
+    nested_workers = _extract_nested_worker_configs(agent, stack=stack)
     if nested_workers:
         config["workers"] = nested_workers
 
     return config
 
 
-_CONFIG_RECURSION_MSG = (
-    "config nesting exceeds the interpreter's recursion limit; "
-    "set multi_agent.max_config_nesting_depth to bound it"
-)
-
-
 def extract_config(agent: BaseAgent) -> Dict[str, Any]:
     """Extract complete configuration from a running agent."""
     try:
-        return _extract_config_recursive(agent, stack=(), depth=0)
+        return _extract_config_recursive(agent, stack=())
     except RecursionError as exc:
-        raise ConfigurationError(_CONFIG_RECURSION_MSG) from exc
+        raise ConfigurationError(CONFIG_RECURSION_MSG) from exc
 
 
 def _infer_config_format(path: Path) -> str:
+    """Infer JSON or YAML from a config file path suffix."""
     suffix = path.suffix.lower()
     if suffix in {".yaml", ".yml"}:
         return "yaml"
@@ -203,6 +178,7 @@ def _infer_config_format(path: Path) -> str:
 
 
 def _resolve_output_format(path: Path, output_format: str | None) -> str:
+    """Resolve and validate the output format for a config file write."""
     resolved = output_format or _infer_config_format(path)
     if resolved not in _ALLOWED_OUTPUT_FORMATS:
         raise ConfigurationError(
@@ -210,6 +186,20 @@ def _resolve_output_format(path: Path, output_format: str | None) -> str:
             f"expected one of {sorted(_ALLOWED_OUTPUT_FORMATS)}."
         )
     return resolved
+
+
+def _write_config_file(
+    config: Dict[str, Any], filepath: Path, *, output_format: str
+) -> None:
+    """Write an agent or multi-agent config dict to JSON or YAML."""
+    if output_format == "yaml":
+        filepath.write_text(
+            yaml.safe_dump(config, sort_keys=True, allow_unicode=True),
+            encoding="utf-8",
+        )
+    else:
+        with open(filepath, "w") as f:
+            json.dump(config, f, indent=2)
 
 
 def save_agent_config(
@@ -229,15 +219,7 @@ def save_agent_config(
     filepath = Path(path)
     filepath.parent.mkdir(parents=True, exist_ok=True)
     resolved_format = _resolve_output_format(filepath, output_format)
-
-    if resolved_format == "yaml":
-        filepath.write_text(
-            yaml.safe_dump(config, sort_keys=True, allow_unicode=True),
-            encoding="utf-8",
-        )
-    else:
-        with open(filepath, "w") as f:
-            json.dump(config, f, indent=2)
+    _write_config_file(config, filepath, output_format=resolved_format)
 
     logger.info("Saved agent configuration to %s", filepath)
     return config
@@ -257,20 +239,24 @@ def extract_multi_agent_config(manager: SimpleAgent) -> Dict[str, Any]:
         "max_delegation_steps": manager.max_steps,
         "metadata": {
             "exported_at": datetime.now().isoformat(),
-            "source": "fairlib.modules.agent.factory",
+            "source": "fairlib.modules.agent.config_export",
         },
     }
 
 
-def save_multi_agent_config(manager: SimpleAgent, path: str) -> Dict[str, Any]:
+def save_multi_agent_config(
+    manager: SimpleAgent,
+    path: str,
+    *,
+    output_format: str | None = None,
+) -> Dict[str, Any]:
     """Save a fan-out manager's complete configuration."""
     config = extract_multi_agent_config(manager)
 
     filepath = Path(path)
     filepath.parent.mkdir(parents=True, exist_ok=True)
-
-    with open(filepath, "w") as f:
-        json.dump(config, f, indent=2)
+    resolved_format = _resolve_output_format(filepath, output_format)
+    _write_config_file(config, filepath, output_format=resolved_format)
 
     logger.info("Saved multi-agent configuration to %s", filepath)
     return config

@@ -80,6 +80,9 @@ class AnthropicAdapter(AbstractChatModel):
         self.async_client = AsyncAnthropic(api_key=resolved_api_key, timeout=self.timeout)
         self.model_name = model_name
 
+    def describe_config(self) -> Dict[str, Any]:
+        return {"model_name": self.model_name, "adapter_kwargs": {}}
+
     def _prepare_messages(self, messages: List[Message]) -> Tuple[str, List[Dict[str, Any]]]:
         """
         Helper to convert framework messages to Anthropic's format.

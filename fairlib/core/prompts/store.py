@@ -49,6 +49,13 @@ WORKER_INSTRUCTIONS_KEY = "worker_instructions"
 FORMAT_INSTRUCTIONS_KEY = "format_instructions"
 EXAMPLES_KEY = "examples"
 
+# Capture payload keys (issue #81).
+APPLICATION_CONTENT_KEY = "application_content"
+
+# Nested prompts section keys in agent config export.
+PROMPTS_CONTENT_KEY = "content"
+PROMPTS_RENDERED_KEY = "rendered"
+
 # Rendered prompt surface fields (issue #81); ignored by apply_prompts on load.
 MANDATORY_INSTRUCTIONS_KEY = "mandatory_instructions"
 RENDERED_TOOL_CATALOG_KEY = "rendered_tool_catalog"
@@ -57,19 +64,13 @@ RENDERED_SYSTEM_PROMPT_KEY = "rendered_system_prompt"
 DATE_CONTEXT_MARKER = "# --- Current Date Information ---"
 _NON_DETERMINISTIC_KEYS = frozenset({"exported_at", "snapshot_id"})
 
-
-def max_config_nesting_depth_limit() -> int:
-    """Configured max nesting depth for agent config trees; 0 = unlimited."""
-    from fairlib.core.config import settings
-
-    return settings.multi_agent.max_config_nesting_depth
-
-
-def max_workers_per_level_limit() -> int:
-    """Configured max worker siblings per level; 0 = unlimited."""
-    from fairlib.core.config import settings
-
-    return settings.multi_agent.max_workers_per_level
+CONFIG_RECURSION_MSG = (
+    "config nesting exceeds the interpreter's recursion limit"
+)
+CAPTURE_NOT_SUPPORTED_MSG = (
+    "Planner does not support prompt configuration capture; "
+    "expected capture_prompt_configuration()."
+)
 
 
 def strip_date_context(text: str) -> str:
@@ -144,10 +145,7 @@ def extract_rendered_prompt_document(planner: Any) -> Dict[str, Any]:
     """
     capture = getattr(planner, "capture_prompt_configuration", None)
     if not callable(capture):
-        raise ConfigurationError(
-            "Planner does not support prompt configuration capture; "
-            "expected capture_prompt_configuration()."
-        )
+        raise ConfigurationError(CAPTURE_NOT_SUPPORTED_MSG)
     captured = capture()
     if not isinstance(captured, dict):
         raise ConfigurationError(
@@ -155,33 +153,59 @@ def extract_rendered_prompt_document(planner: Any) -> Dict[str, Any]:
             f"got {type(captured).__name__}."
         )
     required = (
-        "application_content",
-        "mandatory_instructions",
-        "rendered_tool_catalog",
-        "rendered_system_prompt",
+        APPLICATION_CONTENT_KEY,
+        MANDATORY_INSTRUCTIONS_KEY,
+        RENDERED_TOOL_CATALOG_KEY,
+        RENDERED_SYSTEM_PROMPT_KEY,
     )
     for key in required:
         if key not in captured:
             raise ConfigurationError(
                 f"capture_prompt_configuration() is missing required key {key!r}."
             )
-    application_content = captured["application_content"]
+    application_content = captured[APPLICATION_CONTENT_KEY]
     if not isinstance(application_content, dict):
         raise ConfigurationError(
-            "'application_content' must be a JSON object; "
+            f"'{APPLICATION_CONTENT_KEY}' must be a JSON object; "
             f"got {type(application_content).__name__}."
         )
-    document = dict(application_content)
-    document[MANDATORY_INSTRUCTIONS_KEY] = list(captured["mandatory_instructions"])
-    document[RENDERED_TOOL_CATALOG_KEY] = str(captured["rendered_tool_catalog"])
-    document[RENDERED_SYSTEM_PROMPT_KEY] = str(captured["rendered_system_prompt"])
-    return document
+    rendered = {
+        MANDATORY_INSTRUCTIONS_KEY: list(captured[MANDATORY_INSTRUCTIONS_KEY]),
+        RENDERED_TOOL_CATALOG_KEY: str(captured[RENDERED_TOOL_CATALOG_KEY]),
+        RENDERED_SYSTEM_PROMPT_KEY: str(captured[RENDERED_SYSTEM_PROMPT_KEY]),
+    }
+    return nest_prompts_for_export(dict(application_content), rendered)
 
 
-_CONFIG_RECURSION_MSG = (
-    "config nesting exceeds the interpreter's recursion limit; "
-    "set multi_agent.max_config_nesting_depth to bound it"
-)
+def nest_prompts_for_export(
+    content: Dict[str, Any], rendered: Dict[str, Any]
+) -> Dict[str, Any]:
+    """Wrap loadable prompt content and derived render output for agent config."""
+    return {PROMPTS_CONTENT_KEY: content, PROMPTS_RENDERED_KEY: rendered}
+
+
+def prompts_content_for_load(prompts: Any) -> Dict[str, Any]:
+    """Return the loadable prompt content section from an agent config prompts block."""
+    if prompts is None:
+        return {}
+    if not isinstance(prompts, dict):
+        raise ConfigurationError(
+            f"'prompts' must be a JSON object; got {type(prompts).__name__}."
+        )
+    if PROMPTS_RENDERED_KEY in prompts or PROMPTS_CONTENT_KEY in prompts:
+        if PROMPTS_CONTENT_KEY not in prompts:
+            raise ConfigurationError(
+                f"'prompts.{PROMPTS_CONTENT_KEY}' is required when the nested "
+                "prompts layout is used."
+            )
+        content = prompts[PROMPTS_CONTENT_KEY]
+        if not isinstance(content, dict):
+            raise ConfigurationError(
+                f"'prompts.{PROMPTS_CONTENT_KEY}' must be a JSON object; "
+                f"got {type(content).__name__}."
+            )
+        return content
+    return prompts
 
 
 def deterministic_view(config: Mapping[str, Any]) -> Dict[str, Any]:
@@ -195,22 +219,17 @@ def deterministic_view(config: Mapping[str, Any]) -> Dict[str, Any]:
             f"Config must be a JSON object; got {type(config).__name__}."
         )
     try:
-        return _strip_non_deterministic_config(dict(config), depth=0, stack=())
+        return _strip_non_deterministic_config(dict(config), stack=())
     except RecursionError as exc:
-        raise ConfigurationError(_CONFIG_RECURSION_MSG) from exc
+        raise ConfigurationError(CONFIG_RECURSION_MSG) from exc
 
 
 def _strip_non_deterministic_config(
     payload: Dict[str, Any],
     *,
-    depth: int,
     stack: tuple[int, ...],
 ) -> Dict[str, Any]:
-    max_depth = max_config_nesting_depth_limit()
-    if max_depth > 0 and depth > max_depth:
-        raise ConfigurationError(
-            f"Config nesting exceeds the maximum depth of {max_depth}."
-        )
+    """Recursively strip run-scoped keys from an agent config tree."""
     data = dict(payload)
     for key in _NON_DETERMINISTIC_KEYS:
         data.pop(key, None)
@@ -218,9 +237,19 @@ def _strip_non_deterministic_config(
     prompts = data.get("prompts")
     if isinstance(prompts, dict):
         prompts_copy = dict(prompts)
-        rendered = prompts_copy.get(RENDERED_SYSTEM_PROMPT_KEY)
-        if isinstance(rendered, str):
-            prompts_copy[RENDERED_SYSTEM_PROMPT_KEY] = strip_date_context(rendered)
+        rendered_section = prompts_copy.get(PROMPTS_RENDERED_KEY)
+        if isinstance(rendered_section, dict):
+            rendered_copy = dict(rendered_section)
+            rendered_text = rendered_copy.get(RENDERED_SYSTEM_PROMPT_KEY)
+            if isinstance(rendered_text, str):
+                rendered_copy[RENDERED_SYSTEM_PROMPT_KEY] = strip_date_context(
+                    rendered_text
+                )
+            prompts_copy[PROMPTS_RENDERED_KEY] = rendered_copy
+        elif isinstance(prompts_copy.get(RENDERED_SYSTEM_PROMPT_KEY), str):
+            prompts_copy[RENDERED_SYSTEM_PROMPT_KEY] = strip_date_context(
+                prompts_copy[RENDERED_SYSTEM_PROMPT_KEY]
+            )
         data["prompts"] = prompts_copy
     workers = data.get("workers")
     if isinstance(workers, dict):
@@ -236,7 +265,6 @@ def _strip_non_deterministic_config(
                     )
                 stripped_workers[name] = _strip_non_deterministic_config(
                     dict(worker),
-                    depth=depth + 1,
                     stack=stack + (worker_id,),
                 )
             else:
@@ -252,7 +280,6 @@ def _strip_non_deterministic_config(
             )
         data["manager"] = _strip_non_deterministic_config(
             dict(manager),
-            depth=depth + 1,
             stack=stack + (manager_id,),
         )
     return data

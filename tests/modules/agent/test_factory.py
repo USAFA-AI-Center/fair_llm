@@ -28,6 +28,9 @@ class _FakeLLM:
     def bind_event_bus(self, bus) -> None:
         pass
 
+    def describe_config(self):
+        return {"model_name": "fake-model", "adapter_kwargs": {}}
+
 
 def test_duplicate_tool_entry_is_deduped_not_fatal(caplog) -> None:
     caplog.set_level(logging.WARNING)
@@ -142,8 +145,12 @@ def test_multi_agent_config_round_trips_through_extract(tmp_path) -> None:
     assert extracted["type"] == "multi_agent"
     assert extracted["max_delegation_steps"] == 5
     assert set(extracted["workers"]) == {"Researcher"}
+    from fairlib.core.prompts.store import PROMPTS_CONTENT_KEY
+
     assert (
-        extracted["workers"]["Researcher"]["prompts"]["role_definition"]
+        extracted["workers"]["Researcher"]["prompts"][PROMPTS_CONTENT_KEY][
+            "role_definition"
+        ]
         == "Finds facts."
     )
 

@@ -92,7 +92,7 @@ from fairlib.core.message import (
     ToolCallBatch,
 )
 from fairlib.core.prompts import FormatInstruction, PromptBuilder, ToolInstruction
-from fairlib.core.prompts.store import extract_prompts
+from fairlib.core.prompts.store import APPLICATION_CONTENT_KEY, extract_prompts
 from fairlib.core.streaming import consume_model_stream
 from fairlib.modules.planning.parse_helpers import (
     provider_from_llm,
@@ -427,7 +427,7 @@ class BaseTextPlanner(AbstractPlanner):
                 "sanitizer_enabled": self._sanitizer_enabled,
                 "stream_enabled": self._stream,
             },
-            "application_content": extract_prompts(self.prompt_builder),
+            APPLICATION_CONTENT_KEY: extract_prompts(self.prompt_builder),
             "mandatory_instructions": [
                 instruction.text for instruction in self._mandatory_instructions()
             ],

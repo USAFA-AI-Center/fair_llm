@@ -19,6 +19,8 @@ from fairlib.core.message import FinalAnswer, Message
 from fairlib.core.prompts import RoleDefinition
 from fairlib.core.prompts.store import (
     DATE_CONTEXT_MARKER,
+    PROMPTS_CONTENT_KEY,
+    PROMPTS_RENDERED_KEY,
     deterministic_view,
     strip_date_context,
 )
@@ -37,13 +39,13 @@ from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
 
 
-def _patch_multi_agent_limits(monkeypatch, depth: int = 64, width: int = 256) -> None:
-    import fairlib.core.config as config_mod
-
-    monkeypatch.setattr(
-        config_mod.settings.multi_agent, "max_config_nesting_depth", depth
-    )
-    monkeypatch.setattr(config_mod.settings.multi_agent, "max_workers_per_level", width)
+def _mock_llm() -> MagicMock:
+    llm = MagicMock(spec=AbstractChatModel)
+    llm.describe_config.return_value = {
+        "model_name": "test-model",
+        "adapter_kwargs": {},
+    }
+    return llm
 
 
 def _fixed_output_tool(tool_name, schema, output):
@@ -93,7 +95,7 @@ def _render_without_date(planner) -> str:
 
 
 def _build_agent() -> SimpleAgent:
-    llm = MagicMock(spec=AbstractChatModel)
+    llm = _mock_llm()
     tool = _fixed_output_tool("lookup", _QueryInput, "x")
     registry = ToolRegistry()
     registry.register_tool(tool)
@@ -106,10 +108,12 @@ def test_extract_config_includes_rendered_prompt_surface():
     agent = _build_agent()
     config = extract_config(agent)
     prompts = config["prompts"]
-    assert prompts["role_definition"] == "You are a test agent."
-    assert prompts["mandatory_instructions"]
-    assert "lookup" in prompts["rendered_tool_catalog"]
-    assert prompts["rendered_system_prompt"]
+    content = prompts[PROMPTS_CONTENT_KEY]
+    rendered = prompts[PROMPTS_RENDERED_KEY]
+    assert content["role_definition"] == "You are a test agent."
+    assert rendered["mandatory_instructions"]
+    assert "lookup" in rendered["rendered_tool_catalog"]
+    assert rendered["rendered_system_prompt"]
     assert config["snapshot_id"]
     assert "resolved_settings" in config
 
@@ -117,7 +121,7 @@ def test_extract_config_includes_rendered_prompt_surface():
 def test_extract_config_is_deterministic_for_identical_agents():
     from fairlib.core.prompts import FormatInstruction
 
-    llm = MagicMock(spec=AbstractChatModel)
+    llm = _mock_llm()
     tool = _fixed_output_tool("lookup", _QueryInput, "x")
 
     def _build() -> SimpleAgent:
@@ -148,7 +152,7 @@ def test_save_and_load_agent_config_yaml_round_trip(tmp_path):
     save_agent_config(agent, str(path), output_format="yaml")
     loaded = load_agent_config(str(path))
     assert "prompts" in loaded
-    assert loaded["prompts"]["role_definition"] == "You are a test agent."
+    assert loaded["prompts"][PROMPTS_CONTENT_KEY]["role_definition"] == "You are a test agent."
 
 
 def test_save_yaml_to_non_yaml_extension_round_trips(tmp_path):
@@ -157,7 +161,7 @@ def test_save_yaml_to_non_yaml_extension_round_trips(tmp_path):
     path = tmp_path / "agent.conf"
     save_agent_config(agent, str(path), output_format="yaml")
     loaded = load_agent_config(str(path))
-    assert loaded["prompts"]["role_definition"] == "You are a test agent."
+    assert loaded["prompts"][PROMPTS_CONTENT_KEY]["role_definition"] == "You are a test agent."
 
 
 def test_load_unsupported_version_raises_configuration_error(tmp_path):
@@ -192,7 +196,7 @@ def test_load_missing_version_raises_configuration_error(tmp_path):
 
 
 def test_extract_config_without_capture_raises_configuration_error():
-    llm = MagicMock(spec=AbstractChatModel)
+    llm = _mock_llm()
     from fairlib.core.prompts import PromptBuilder
 
     planner = MagicMock()
@@ -208,7 +212,7 @@ def test_extract_config_without_capture_raises_configuration_error():
 
 
 def test_load_prompts_into_agent_restores_rendered_surface(tmp_path):
-    llm = MagicMock(spec=AbstractChatModel)
+    llm = _mock_llm()
     registry = ToolRegistry()
     registry.register_tool(_fixed_output_tool("lookup", _QueryInput, "x"))
     planner = SimpleReActPlanner(llm, registry)
@@ -233,7 +237,7 @@ def test_load_prompts_into_agent_restores_rendered_surface(tmp_path):
 
 
 def test_load_prompts_into_agent_clears_stale_role_description(tmp_path):
-    llm = MagicMock(spec=AbstractChatModel)
+    llm = _mock_llm()
     planner = SimpleReActPlanner(llm, ToolRegistry())
     planner.prompt_builder.role_definition = RoleDefinition("Original role.")
     agent = SimpleAgent(
@@ -247,7 +251,7 @@ def test_load_prompts_into_agent_clears_stale_role_description(tmp_path):
     save_agent_config(agent, str(path))
 
     config = load_agent_config(str(path))
-    config["prompts"]["role_definition"] = ""
+    config["prompts"][PROMPTS_CONTENT_KEY]["role_definition"] = ""
     path.write_text(json.dumps(config), encoding="utf-8")
     load_prompts_into_agent(str(path), agent)
     assert agent.planner.prompt_builder.role_definition is None
@@ -258,7 +262,7 @@ def test_extract_config_cycle_raises_configuration_error():
     from fairlib.modules.agent.worker_manager import build_worker_manager
     from fairlib.modules.agent.worker_tool import WorkerAgentTool
 
-    llm = MagicMock(spec=AbstractChatModel)
+    llm = _mock_llm()
     dummy_worker = SimpleAgent(
         llm,
         SimpleReActPlanner(llm, ToolRegistry()),
@@ -281,7 +285,7 @@ def test_extract_config_allows_shared_worker_aliases():
     from fairlib.modules.agent.worker_manager import build_worker_manager
     from fairlib.modules.agent.worker_tool import WorkerAgentTool
 
-    llm = MagicMock(spec=AbstractChatModel)
+    llm = _mock_llm()
     shared_worker = SimpleAgent(
         llm,
         SimpleReActPlanner(llm, ToolRegistry()),
@@ -307,27 +311,32 @@ def test_deterministic_view_strips_nested_worker_metadata():
         "snapshot_id": "root-id",
         "metadata": {"exported_at": "2026-01-01"},
         "prompts": {
-            "role_definition": "Role",
-            "rendered_system_prompt": f"prompt{DATE_CONTEXT_MARKER}2026",
+            PROMPTS_CONTENT_KEY: {"role_definition": "Role"},
+            PROMPTS_RENDERED_KEY: {
+                "rendered_system_prompt": f"prompt{DATE_CONTEXT_MARKER}2026",
+            },
         },
         "workers": {
             "alpha": {
                 "snapshot_id": "child-id",
                 "metadata": {"exported_at": "2026-01-02"},
-                "prompts": {"rendered_system_prompt": "worker"},
+                "prompts": {
+                    PROMPTS_RENDERED_KEY: {"rendered_system_prompt": "worker"},
+                },
             }
         },
     }
     view = deterministic_view(config)
     assert "snapshot_id" not in view
     assert "metadata" not in view
-    assert DATE_CONTEXT_MARKER not in view["prompts"]["rendered_system_prompt"]
+    assert DATE_CONTEXT_MARKER not in view["prompts"][PROMPTS_RENDERED_KEY][
+        "rendered_system_prompt"
+    ]
     assert "snapshot_id" not in view["workers"]["alpha"]
 
 
-def test_load_deep_workers_chain_raises_configuration_error(tmp_path, monkeypatch):
+def test_load_deep_workers_chain_raises_configuration_error(tmp_path):
     """Hostile nested workers file must raise ConfigurationError, not RecursionError."""
-    _patch_multi_agent_limits(monkeypatch, depth=64)
 
     def _deep_node(depth: int) -> dict:
         node: dict = {
@@ -347,8 +356,8 @@ def test_load_deep_workers_chain_raises_configuration_error(tmp_path, monkeypatc
         return node
 
     path = tmp_path / "deep.json"
-    path.write_text(json.dumps(_deep_node(100)), encoding="utf-8")
-    with pytest.raises(ConfigurationError, match="nesting depth"):
+    path.write_text(json.dumps(_deep_node(1000)), encoding="utf-8")
+    with pytest.raises(ConfigurationError, match="recursion limit"):
         load_agent_config(str(path))
 
 
@@ -378,7 +387,7 @@ def test_load_deep_workers_default_knob_raises_configuration_error(tmp_path):
         load_agent_config(str(path))
 
 
-def test_load_yaml_anchor_cycle_default_knob_raises_configuration_error(tmp_path):
+def test_load_yaml_anchor_cycle_raises_configuration_error(tmp_path):
     """YAML anchor cycles raise ConfigurationError at default unlimited depth."""
     path = tmp_path / "cycle.yml"
     path.write_text(
@@ -405,7 +414,7 @@ manager: &a
 
 def test_load_shared_yaml_anchor_across_siblings(tmp_path):
     """Shared non-cyclic YAML anchors across sibling workers still load."""
-    llm = MagicMock(spec=AbstractChatModel)
+    llm = _mock_llm()
     path = tmp_path / "shared.yml"
     path.write_text(
         """
@@ -581,7 +590,7 @@ def test_load_agent_string_tools_raises_typed(tmp_path):
 
 def test_force_stateless_warns_only_when_explicit_false(tmp_path, caplog):
     caplog.set_level(logging.WARNING)
-    llm = MagicMock(spec=AbstractChatModel)
+    llm = _mock_llm()
     path = tmp_path / "team.json"
     path.write_text(
         json.dumps(
@@ -607,7 +616,7 @@ def test_force_stateless_warns_only_when_explicit_false(tmp_path, caplog):
 
 def test_force_stateless_silent_when_key_absent(tmp_path, caplog):
     caplog.set_level(logging.WARNING)
-    llm = MagicMock(spec=AbstractChatModel)
+    llm = _mock_llm()
     path = tmp_path / "team.json"
     path.write_text(
         json.dumps(
@@ -631,31 +640,41 @@ def test_force_stateless_silent_when_key_absent(tmp_path, caplog):
     assert not any("stateless" in r.message for r in caplog.records)
 
 
-def test_load_too_many_workers_raises_typed(tmp_path, monkeypatch):
-    _patch_multi_agent_limits(monkeypatch, width=256)
-    workers = {
-        f"w{i}": {
-            "version": "1.0",
-            "type": "agent",
-            "prompts": {},
-            "agent": {"tools": []},
-        }
-        for i in range(257)
-    }
-    path = tmp_path / "wide.json"
+
+def test_load_malformed_prompts_section_raises_typed(tmp_path):
+    llm = _mock_llm()
+    path = tmp_path / "bad_prompts.json"
     path.write_text(
         json.dumps(
             {
                 "version": "1.0",
-                "type": "multi_agent",
-                "manager": {"prompts": {}, "agent": {"tools": []}},
-                "workers": workers,
+                "type": "agent",
+                "prompts": {"rendered": {"rendered_tool_catalog": "x"}},
+                "agent": {"tools": [], "planner_type": "SimpleReActPlanner"},
             }
         ),
         encoding="utf-8",
     )
-    with pytest.raises(ConfigurationError, match="maximum of"):
-        load_agent_config(str(path))
+    with pytest.raises(ConfigurationError, match="prompts.content"):
+        load_agent(str(path), llm)
+
+
+def test_load_non_object_prompts_raises_typed(tmp_path):
+    llm = _mock_llm()
+    path = tmp_path / "bad_prompts.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": "1.0",
+                "type": "agent",
+                "prompts": "notadict",
+                "agent": {"tools": [], "planner_type": "SimpleReActPlanner"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigurationError, match="'prompts' must be a JSON object"):
+        load_agent(str(path), llm)
 
 
 def test_load_agent_non_object_agent_raises_typed(tmp_path):
@@ -671,7 +690,7 @@ def test_load_agent_non_object_agent_raises_typed(tmp_path):
         ),
         encoding="utf-8",
     )
-    llm = MagicMock(spec=AbstractChatModel)
+    llm = _mock_llm()
     with pytest.raises(ConfigurationError, match="'agent' must be a JSON object"):
         load_agent(str(path), llm)
 
@@ -696,7 +715,7 @@ def test_load_multi_agent_non_object_agent_raises_typed(tmp_path):
         ),
         encoding="utf-8",
     )
-    llm = MagicMock(spec=AbstractChatModel)
+    llm = _mock_llm()
     with pytest.raises(ConfigurationError, match=r"workers\['Researcher'\].agent"):
         load_multi_agent(str(path), llm)
 
@@ -729,7 +748,7 @@ def test_save_agent_config_rejects_unknown_output_format(tmp_path):
 
 
 def test_load_agent_preserves_default_role_description_when_role_absent(tmp_path):
-    llm = MagicMock(spec=AbstractChatModel)
+    llm = _mock_llm()
     planner = SimpleReActPlanner(llm, ToolRegistry())
     agent = SimpleAgent(
         llm,
@@ -743,9 +762,7 @@ def test_load_agent_preserves_default_role_description_when_role_absent(tmp_path
     assert loaded.role_description == "A helpful AI assistant."
 
 
-def test_load_deep_manager_chain_raises_configuration_error(tmp_path, monkeypatch):
-    _patch_multi_agent_limits(monkeypatch, depth=64)
-
+def test_load_deep_manager_chain_raises_configuration_error(tmp_path):
     def _deep_manager(depth: int) -> dict:
         node = {
             "version": "1.0",
@@ -764,8 +781,8 @@ def test_load_deep_manager_chain_raises_configuration_error(tmp_path, monkeypatc
         return node
 
     path = tmp_path / "deep_manager.json"
-    path.write_text(json.dumps(_deep_manager(100)), encoding="utf-8")
-    with pytest.raises(ConfigurationError, match="nesting depth"):
+    path.write_text(json.dumps(_deep_manager(1000)), encoding="utf-8")
+    with pytest.raises(ConfigurationError, match="recursion limit"):
         load_agent_config(str(path))
 
 
@@ -773,7 +790,7 @@ def test_load_agent_round_trips_nested_workers(tmp_path):
     from fairlib.modules.agent.worker_manager import build_worker_manager
     from fairlib.modules.agent.worker_tool import WorkerAgentTool
 
-    llm = MagicMock(spec=AbstractChatModel)
+    llm = _mock_llm()
     dummy_worker = SimpleAgent(
         llm,
         SimpleReActPlanner(llm, ToolRegistry()),
@@ -795,7 +812,7 @@ def test_load_agent_round_trips_nested_workers(tmp_path):
 @pytest.mark.asyncio
 async def test_agent_run_with_saved_config_preserves_prompt_surface():
     """save_agent_config before arun captures the pre-run prompt surface."""
-    llm = MagicMock(spec=AbstractChatModel)
+    llm = _mock_llm()
     registry = ToolRegistry()
     registry.register_tool(_fixed_output_tool("lookup", _QueryInput, "observation"))
     planner = SimpleReActPlanner(llm, registry)

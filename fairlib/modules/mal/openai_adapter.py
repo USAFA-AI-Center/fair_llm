@@ -77,6 +77,9 @@ class OpenAIAdapter(AbstractChatModel):
         self.async_client = AsyncOpenAI(api_key=resolved_api_key, timeout=self.timeout)
         self.model_name = model_name
 
+    def describe_config(self) -> Dict[str, Any]:
+        return {"model_name": self.model_name, "adapter_kwargs": {}}
+
     def _prepare_messages(self, messages: List[Message]) -> List[Dict[str, Any]]:
         """
         Helper to convert the framework's Message objects to the dictionary
