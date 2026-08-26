@@ -2,6 +2,8 @@
 
 from fairlib import (
     AgentFactory,
+    ModelDescription,
+    PromptsReloadedEvent,
     deterministic_view,
     extract_config,
     extract_multi_agent_config,
@@ -75,3 +77,5 @@ def test_agent_config_verbs_importable_from_fairlib() -> None:
     assert callable(extract_multi_agent_config)
     assert callable(deterministic_view)
     assert AgentFactory is not None
+    assert ModelDescription is not None
+    assert PromptsReloadedEvent is not None

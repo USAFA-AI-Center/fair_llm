@@ -10,7 +10,7 @@ from fairlib.core.message import (
 
 if TYPE_CHECKING:
     from fairlib.core.interfaces.event_bus import AbstractEventBus
-    from fairlib.core.prompts.models import PromptCapture
+    from fairlib.core.prompts.models import PromptCapture, PromptContent
 
 
 class AbstractPlanner(abc.ABC):
@@ -92,6 +92,14 @@ class AbstractPlanner(abc.ABC):
 
         raise ConfigurationError(
             "Planner does not support prompt configuration capture."
+        )
+
+    def apply_prompt_configuration(self, content: "PromptContent") -> None:
+        """Apply loadable prompt content onto this planner."""
+        from fairlib.core.errors import ConfigurationError
+
+        raise ConfigurationError(
+            "Planner does not support prompt configuration apply."
         )
 
     @abc.abstractmethod

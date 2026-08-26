@@ -91,14 +91,12 @@ class OllamaAdapter(AbstractChatModel):
 
     def describe_config(self) -> ModelDescription:
         parsed = urlsplit(self.host)
-        netloc = parsed.hostname or ""
-        if parsed.port is not None:
-            netloc = f"{netloc}:{parsed.port}"
+        netloc = parsed.netloc.rpartition("@")[2]
         safe_host = urlunsplit(
             (parsed.scheme, netloc, parsed.path.rstrip("/"), "", "")
         ).rstrip("/")
         return ModelDescription(
-            adapter="OllamaAdapter",
+            adapter=type(self).__name__,
             model_name=self.model_name,
             provider="ollama",
             adapter_kwargs={"host": safe_host},

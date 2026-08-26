@@ -416,12 +416,16 @@ class BaseTextPlanner(AbstractPlanner):
         """
         return self._prepared_builder().build_system_prompt_string()
 
+    def apply_prompt_configuration(self, content: PromptContent) -> None:
+        """Apply loadable prompt content and invalidate the prepared-prompt cache."""
+        content.apply_to(self.prompt_builder)
+        self.invalidate_prompt_cache()
+
     def capture_prompt_configuration(self) -> PromptCapture:
         """Capture the structured prompt surface this planner would send the model."""
         prepared = self._prepared_builder()
-        builder = prepared
-        date_line = builder.get_date_context_line()
-        system_without_date = builder.build_system_prompt_string(
+        date_line = prepared.get_date_context_line()
+        system_without_date = prepared.build_system_prompt_string(
             include_date_context=False
         )
         return PromptCapture(

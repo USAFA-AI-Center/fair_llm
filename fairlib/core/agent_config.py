@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import importlib.metadata
 import json
+from collections.abc import Mapping
 from datetime import datetime
 from typing import Any, Dict, List, Literal, Optional
 from uuid import uuid4
@@ -19,6 +19,12 @@ from pydantic import (
 )
 from pydantic_core import PydanticCustomError
 
+from fairlib import __version__ as fairlib_version
+from fairlib.core.config_schemas import (
+    SanitizerSettings,
+    StreamingSettings,
+    ToolDispatchSettings,
+)
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.prompts.models import PromptsSection
 
@@ -41,10 +47,16 @@ def _validate_integer_field(name: str, value: Any) -> Any:
     if isinstance(value, bool) or not isinstance(value, int):
         raise PydanticCustomError(
             "integer_required",
-            "'{name}' must be an integer; got {value!r}.",
-            {"name": name, "value": value},
+            "'{name}' must be an integer; got {value}.",
+            {"name": name, "value": repr(value)},
         )
     return value
+
+
+def _coerce_version(value: Any) -> Any:
+    if value is None:
+        return value
+    return str(value)
 
 
 class ModelSection(BaseModel):
@@ -58,37 +70,16 @@ class ModelSection(BaseModel):
     adapter_kwargs: Dict[str, Any] = Field(default_factory=dict)
 
 
-class SanitizerSettings(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    enabled: bool
-
-
-class StreamingSettings(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    enabled: bool
-
-
-class ToolDispatchSettings(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    max_actions_per_turn: int
-    parallel_read_only: bool
-    max_parallel_tools: int
-
-
 class DefaultModelOverlay(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     default_model: str
-    model_alias: str
     provider: Optional[str] = None
     model_name: Optional[str] = None
 
 
 class ResolvedSettings(BaseModel):
-    """AppSettings slice that affects prompt assembly at runtime."""
+    """Runtime settings slice captured for audit and diffing."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -103,26 +94,16 @@ class AgentSpec(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    agent_type: str = "SimpleAgent"
-    planner_type: str = "SimpleReActPlanner"
+    planner_type: Optional[str] = None
     tools: List[str] = Field(default_factory=list)
-    max_steps: int = Field(default=10, ge=1, le=1000)
+    max_steps: Optional[int] = Field(default=10, ge=1)
 
     @field_validator("max_steps", mode="before")
     @classmethod
     def _validate_max_steps(cls, value: Any) -> Any:
+        if value is None:
+            return value
         return _validate_integer_field("max_steps", value)
-
-    @field_validator("agent_type")
-    @classmethod
-    def _validate_agent_type(cls, value: str) -> str:
-        if value != "SimpleAgent":
-            raise PydanticCustomError(
-                "unsupported_agent_type",
-                "Unsupported agent_type {value!r}; supported: SimpleAgent.",
-                {"value": value},
-            )
-        return value
 
     stateless: Optional[bool] = None
 
@@ -133,19 +114,14 @@ class ConfigMetadata(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     exported_at: Optional[str] = None
-    source: str = Field(
-        default_factory=lambda: f"fairlib {importlib.metadata.version('fair-llm')}"
-    )
+    source: str = Field(default_factory=lambda: f"fairlib {fairlib_version}")
 
 
 def _strip_prompts_for_view(prompts: PromptsSection) -> Dict[str, Any]:
-    dumped = prompts.model_dump(mode="json")
-    rendered = dumped.get("rendered")
-    if isinstance(rendered, dict):
-        rendered = dict(rendered)
-        rendered.pop("date_context", None)
-        dumped["rendered"] = rendered
-    return dumped
+    return prompts.model_dump(
+        mode="json",
+        exclude={"rendered": {"date_context"}},
+    )
 
 
 class AgentConfigDocument(BaseModel):
@@ -153,15 +129,28 @@ class AgentConfigDocument(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    version: Literal["1.0"] = "1.0"
+    version: Literal["1.0", "1.1"] = "1.1"
     type: Literal["agent"] = "agent"
     snapshot_id: Optional[str] = None
+    description: Optional[str] = None
     prompts: PromptsSection = Field(default_factory=PromptsSection)
     model: Optional[ModelSection] = None
     agent: AgentSpec = Field(default_factory=AgentSpec)
-    resolved_settings: ResolvedSettings | Dict[str, Any] = Field(default_factory=dict)
+    resolved_settings: Optional[ResolvedSettings] = None
     metadata: Optional[ConfigMetadata] = None
     workers: Dict[str, "AgentConfigDocument"] = Field(default_factory=dict)
+
+    @field_validator("version", mode="before")
+    @classmethod
+    def _coerce_document_version(cls, value: Any) -> Any:
+        return _coerce_version(value)
+
+    @field_validator("resolved_settings", mode="before")
+    @classmethod
+    def _normalize_resolved_settings(cls, value: Any) -> Any:
+        if value == {}:
+            return None
+        return value
 
     def deterministic_view(self) -> Dict[str, Any]:
         """Drop run-scoped fields for stable comparison.
@@ -171,13 +160,14 @@ class AgentConfigDocument(BaseModel):
         return {
             "version": self.version,
             "type": self.type,
+            "description": self.description,
             "prompts": _strip_prompts_for_view(self.prompts),
             "model": self.model.model_dump(mode="json") if self.model else None,
-            "agent": self.agent.model_dump(mode="json"),
+            "agent": self.agent.model_dump(mode="json", exclude_none=True),
             "resolved_settings": (
                 self.resolved_settings.model_dump(mode="json")
-                if isinstance(self.resolved_settings, ResolvedSettings)
-                else self.resolved_settings
+                if self.resolved_settings is not None
+                else None
             ),
             "workers": {
                 name: worker.deterministic_view()
@@ -194,8 +184,13 @@ class MultiAgentConfigDocument(BaseModel):
     version: Literal["1.0", "1.1"] = "1.1"
     type: Literal["multi_agent"] = "multi_agent"
     manager: AgentConfigDocument
-    max_delegation_steps: int = Field(default=15, ge=1, le=1000)
+    max_delegation_steps: int = Field(default=15, ge=1)
     metadata: Optional[ConfigMetadata] = None
+
+    @field_validator("version", mode="before")
+    @classmethod
+    def _coerce_document_version(cls, value: Any) -> Any:
+        return _coerce_version(value)
 
     @field_validator("max_delegation_steps", mode="before")
     @classmethod
@@ -223,6 +218,12 @@ class MultiAgentConfigDocument(BaseModel):
         top_workers = data.get("workers")
         if not top_workers:
             return data
+        if not isinstance(top_workers, dict):
+            raise PydanticCustomError(
+                "workers_type",
+                "'workers' must be a JSON object; got {value}.",
+                {"value": type(top_workers).__name__},
+            )
         migrated = dict(data)
         if "manager" in migrated and migrated["manager"] is None:
             raise PydanticCustomError(
@@ -230,14 +231,34 @@ class MultiAgentConfigDocument(BaseModel):
                 "'manager' must be a JSON object; got null.",
                 {},
             )
-        manager = dict(migrated.get("manager") or {})
-        manager_workers = dict(manager.get("workers") or {})
+        manager_raw = migrated.get("manager") or {}
+        if not isinstance(manager_raw, dict):
+            raise PydanticCustomError(
+                "manager_type",
+                "'manager' must be a JSON object; got {value}.",
+                {"value": type(manager_raw).__name__},
+            )
+        manager = dict(manager_raw)
+        manager_workers_raw = manager.get("workers") or {}
+        if not isinstance(manager_workers_raw, dict):
+            raise PydanticCustomError(
+                "manager_workers_type",
+                "'manager.workers' must be a JSON object; got {value}.",
+                {"value": type(manager_workers_raw).__name__},
+            )
+        if manager_workers_raw and top_workers:
+            overlap = set(manager_workers_raw) & set(top_workers)
+            if overlap:
+                raise PydanticCustomError(
+                    "duplicate_workers",
+                    "Workers defined at both top level and under manager: {names}.",
+                    {"names": ", ".join(sorted(overlap))},
+                )
+        manager_workers = dict(manager_workers_raw)
         manager_workers.update(top_workers)
         manager["workers"] = manager_workers
         migrated["manager"] = manager
         migrated.pop("workers", None)
-        if str(migrated.get("version", "1.0")) == "1.0":
-            migrated["version"] = "1.0"
         return migrated
 
     def deterministic_view(self) -> Dict[str, Any]:
@@ -250,8 +271,12 @@ class MultiAgentConfigDocument(BaseModel):
         }
 
 
-def deterministic_view(config: Dict[str, Any]) -> Dict[str, Any]:
+def deterministic_view(config: Any) -> Dict[str, Any]:
     """Return a config dict with run-scoped noise removed."""
+    if not isinstance(config, Mapping):
+        raise ConfigurationError(
+            f"deterministic_view() expects a mapping; got {type(config).__name__}."
+        )
     doc_type = config.get("type")
     try:
         if doc_type == "multi_agent":
@@ -281,11 +306,20 @@ def parse_multi_agent_document(data: Dict[str, Any]) -> MultiAgentConfigDocument
 
 def parse_config_file_text(text: str, *, source: str, suffix: str) -> Dict[str, Any]:
     """Parse JSON or YAML config file text."""
+    parse_errors = (RecursionError, ValueError)
+
+    def _wrap_parse_error(exc: Exception, label: str) -> None:
+        if isinstance(exc, RecursionError):
+            raise ConfigurationError(CONFIG_RECURSION_MSG) from exc
+        raise ConfigurationError(
+            f"Config file {source} is not valid {label}: {exc}"
+        ) from exc
+
     if suffix in {".yaml", ".yml"}:
         try:
             loaded = yaml.safe_load(text)
-        except RecursionError as exc:
-            raise ConfigurationError(CONFIG_RECURSION_MSG) from exc
+        except parse_errors as exc:
+            _wrap_parse_error(exc, "YAML")
         except yaml.YAMLError as exc:
             raise ConfigurationError(
                 f"Config file {source} is not valid YAML: {exc}"
@@ -296,12 +330,14 @@ def parse_config_file_text(text: str, *, source: str, suffix: str) -> Dict[str, 
         except json.JSONDecodeError as json_exc:
             try:
                 loaded = yaml.safe_load(text)
-            except RecursionError as exc:
-                raise ConfigurationError(CONFIG_RECURSION_MSG) from exc
+            except parse_errors as exc:
+                _wrap_parse_error(exc, "YAML")
             except yaml.YAMLError:
                 raise ConfigurationError(
                     f"Config file {source} is not valid JSON: {json_exc}"
                 ) from json_exc
+        except parse_errors as exc:
+            _wrap_parse_error(exc, "JSON")
     if loaded is None:
         raise ConfigurationError(f"Config file {source} is empty.")
     if not isinstance(loaded, dict):
@@ -341,9 +377,11 @@ __all__ = [
     "AgentSpec",
     "CONFIG_RECURSION_MSG",
     "ConfigMetadata",
+    "DefaultModelOverlay",
     "ModelSection",
     "MultiAgentConfigDocument",
     "ResolvedSettings",
+    "_wrap_validation_error",
     "deterministic_view",
     "new_snapshot_id",
     "new_snapshot_metadata",

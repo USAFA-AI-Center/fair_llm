@@ -283,7 +283,7 @@ def test_extract_config_cycle_raises_configuration_error():
     )
     with pytest.raises(ConfigurationError, match="save_multi_agent_config"):
         extract_config(manager)
-    with pytest.raises(ConfigurationError, match="save_multi_agent_config"):
+    with pytest.raises(ConfigurationError, match="Cycle detected"):
         extract_multi_agent_config(manager)
 
 
@@ -1016,16 +1016,14 @@ async def test_agent_run_with_saved_config_preserves_prompt_surface():
 
 
 def test_load_prompts_into_emits_prompts_reloaded_event(tmp_path):
-    from fairlib.core.event_bus import AgentEventBus
     from fairlib.core.events import PromptsReloadedEvent
 
     agent = _build_agent()
-    bus = AgentEventBus()
     captured: list[PromptsReloadedEvent] = []
-    bus.subscribe(PromptsReloadedEvent, captured.append)
+    agent.events.subscribe(PromptsReloadedEvent, captured.append)
     path = tmp_path / "prompts.json"
     save_agent_config(agent, str(path))
-    AgentFactory(event_bus=bus).load_prompts_into(agent, str(path))
+    AgentFactory().load_prompts_into(agent, str(path))
     assert len(captured) == 1
     assert captured[0].source_path == str(path)
 
@@ -1056,3 +1054,146 @@ def test_load_multi_agent_rejects_bool_max_delegation_steps(tmp_path):
     )
     with pytest.raises(ConfigurationError, match="max_delegation_steps"):
         load_multi_agent(str(path), _mock_llm())
+
+
+def test_export_subclass_agent_succeeds():
+    class MyAgent(SimpleAgent):
+        pass
+
+    llm = _mock_llm()
+    agent = MyAgent(
+        llm,
+        SimpleReActPlanner(llm, ToolRegistry()),
+        _real_executor(),
+        _ListMemory(),
+    )
+    config = extract_config(agent)
+    assert "agent_type" not in config["agent"]
+
+
+def test_export_large_max_steps_succeeds():
+    llm = _mock_llm()
+    agent = SimpleAgent(
+        llm,
+        SimpleReActPlanner(llm, ToolRegistry()),
+        _real_executor(),
+        _ListMemory(),
+        max_steps=1001,
+    )
+    config = extract_config(agent)
+    assert config["agent"]["max_steps"] == 1001
+
+
+@pytest.mark.parametrize(
+    "workers_value",
+    [7, True],
+)
+def test_legacy_layout_non_dict_workers_raises(tmp_path, workers_value):
+    path = tmp_path / "bad.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": "1.0",
+                "type": "multi_agent",
+                "workers": workers_value,
+                "manager": {"prompts": {}, "agent": {"tools": []}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigurationError, match="workers"):
+        _read_config(str(path))
+
+
+def test_legacy_layout_migrates_top_level_workers(tmp_path):
+    llm = _mock_llm()
+    path = tmp_path / "legacy.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": "1.0",
+                "type": "multi_agent",
+                "workers": {
+                    "alpha": {
+                        "version": "1.0",
+                        "type": "agent",
+                        "prompts": {},
+                        "agent": {"tools": []},
+                    }
+                },
+                "manager": {
+                    "prompts": {},
+                    "agent": {"tools": []},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    manager = load_multi_agent(str(path), llm)
+    assert "alpha" in manager.planner.tool_registry.get_all_tools()
+
+
+def test_resolved_settings_garbage_dict_rejected():
+    from fairlib.core.agent_config import parse_agent_document
+
+    with pytest.raises(ConfigurationError, match="resolved_settings"):
+        parse_agent_document(
+            {
+                "version": "1.1",
+                "type": "agent",
+                "resolved_settings": {"garbage": 1},
+            }
+        )
+
+
+def test_save_multi_agent_three_level_nested_round_trip(tmp_path):
+    from fairlib.modules.agent.worker_manager import build_worker_manager
+    from fairlib.modules.agent.worker_tool import WorkerAgentTool
+
+    llm = _mock_llm()
+    inner = SimpleAgent(
+        llm,
+        SimpleReActPlanner(llm, ToolRegistry()),
+        _real_executor(),
+        _ListMemory(),
+        stateless=True,
+    )
+    outer_registry = ToolRegistry()
+    outer_planner = SimpleReActPlanner(llm, outer_registry)
+    outer_worker = SimpleAgent(
+        llm,
+        outer_planner,
+        ToolExecutor(outer_registry),
+        _ListMemory(),
+        stateless=True,
+    )
+    outer_registry.register_tool(
+        WorkerAgentTool(inner, name="inner", description="inner worker")
+    )
+    manager = build_worker_manager(
+        llm,
+        [WorkerAgentTool(outer_worker, name="outer", description="outer worker")],
+    )
+    path = tmp_path / "nested.json"
+    save_multi_agent_config(manager, str(path))
+    loaded = load_multi_agent(str(path), llm)
+    outer_tool = loaded.planner.tool_registry.get_all_tools()["outer"]
+    assert isinstance(outer_tool, WorkerAgentTool)
+    assert "inner" in outer_tool.worker.planner.tool_registry.get_all_tools()
+
+
+def test_capture_prompt_configuration_default_raises():
+    from fairlib.core.interfaces.planner import AbstractPlanner
+
+    class MinimalPlanner(AbstractPlanner):
+        def plan(self, messages, user_input=None, **kwargs):
+            return FinalAnswer(content="x")
+
+        async def aplan(self, messages, user_input=None, **kwargs):
+            return FinalAnswer(content="x")
+
+        def format_turn_for_memory(self, step):
+            return Message(role="assistant", content="x")
+
+    with pytest.raises(ConfigurationError, match="prompt configuration capture"):
+        MinimalPlanner().capture_prompt_configuration()

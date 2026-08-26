@@ -27,8 +27,8 @@ def _validate_mandatory_instructions_list(value: Any) -> Any:
         if not isinstance(item, str):
             raise PydanticCustomError(
                 "mandatory_instructions_item",
-                "Each 'mandatory_instructions' entry must be a string; got {item!r}.",
-                {"item": item},
+                "Each 'mandatory_instructions' entry must be a string; got {item}.",
+                {"item": repr(item)},
             )
     return value
 

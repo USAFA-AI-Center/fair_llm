@@ -9,9 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Typed agent configuration documents (`AgentConfigDocument`, `MultiAgentConfigDocument`,
-  `PromptCapture`, `PromptContent`) in `fairlib.core.agent_config` with prompt wire
-  models in `fairlib.core.prompts.models`.
+- Typed agent configuration documents (`AgentConfigDocument`, `MultiAgentConfigDocument`)
+  in `fairlib.core.agent_config` with prompt wire models (`PromptCapture`, `PromptContent`)
+  in `fairlib.core.prompts.models`.
 - `AgentFactory` in `fairlib.modules.agent.factory` with injectable tool and
   planner registries; export, save, load, and hot-reload entry points.
 - Top-level `fairlib` exports: `save_agent_config`, `load_agent`,
@@ -69,6 +69,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `load_agent` rejects `type: multi_agent` configs; use `load_multi_agent`.
 - Demo consolidated into `demos/demo_agent_config_export_load.py`
   (`demo_prompt_config_export.py` removed).
+- Single-agent configs export as version `1.1` with nested `prompts.content` /
+  `prompts.rendered`; version `1.0` flat prompt files still load.
+- `agent_type` removed from the wire format (load always builds `SimpleAgent`).
+- `resolved_settings.sanitizer` and `streaming` are captured from the planner;
+  `tool_dispatch` and `default_model` come from `AppSettings`.
+- Worker `description` is persisted on export for deterministic multi-agent diffs.
+- `AbstractChatModel.describe_config()` is now abstract; custom adapters must implement it.
 
 ### Migration notes (post-1.0 consumers)
 
@@ -76,6 +83,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   from `save_builder` / `load_builder` to agent config save/load.
 - Prefer `from fairlib import ...` for the public verbs (`extract_multi_agent_config`,
   `AgentFactory.read_document`, and related entry points).
+- Custom `AbstractChatModel` subclasses must implement `describe_config()` returning
+  `ModelDescription`.
+- Saved configs no longer include `agent_type` or `model_alias` under
+  `resolved_settings.default_model`.
 
 ### Removed
 
@@ -85,6 +96,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `AgentFactory.read_document` and `AgentFactory.from_document` instead.
 - Public `ToolInstruction` export from top-level `fairlib` (planners still import
   from `fairlib.core.prompts.items`).
+- `agent_type` from agent config wire format.
+- `max_steps` upper bound of 1000 on export (large values are allowed).
 
 - `SimpleAgent(max_tool_retries=...)` - documents that retries remain limited
   to `READ_ONLY` / `EXTERNAL_READ` (TIMEOUT / CONNECTION / RATE_LIMIT kinds).

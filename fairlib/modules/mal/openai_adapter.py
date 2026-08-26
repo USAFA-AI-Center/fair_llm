@@ -91,7 +91,7 @@ class OpenAIAdapter(AbstractChatModel):
 
     def describe_config(self) -> ModelDescription:
         return ModelDescription(
-            adapter="OpenAIAdapter",
+            adapter=type(self).__name__,
             model_name=self.model_name,
             provider="openai",
             adapter_kwargs={},

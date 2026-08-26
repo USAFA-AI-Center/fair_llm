@@ -28,9 +28,6 @@ from fairlib.core.agent_config import (
     MultiAgentConfigDocument,
     PromptsSection,
     ResolvedSettings,
-    SanitizerSettings,
-    StreamingSettings,
-    ToolDispatchSettings,
     _wrap_validation_error,
     new_snapshot_id,
     new_snapshot_metadata,
@@ -39,9 +36,13 @@ from fairlib.core.agent_config import (
     parse_multi_agent_document,
     validate_config_version,
 )
+from fairlib.core.config_schemas import (
+    SanitizerSettings,
+    StreamingSettings,
+    ToolDispatchSettings,
+)
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.events import PromptsReloadedEvent
-from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.prompts import PromptBuilder
@@ -69,29 +70,28 @@ _BUILTIN_PLANNER_CLASSES: Dict[str, type] = {
     "MultiActionReActPlanner": MultiActionReActPlanner,
 }
 _BUILTIN_TOOL_CLASSES: Dict[str, type] = {"SafeCalculatorTool": SafeCalculatorTool}
+_MANAGER_PLANNER_TYPE = MultiActionReActPlanner.__name__
 
 
-def extract_prompt_relevant_settings() -> ResolvedSettings:
-    """Return the AppSettings slice that affects prompt assembly at runtime."""
+def _resolved_settings_from_capture(capture: PromptCapture) -> ResolvedSettings:
+    """Build resolved_settings from planner capture plus global AppSettings."""
     try:
         from fairlib.core.config import settings
 
         default_model = settings.default_model
         model_entry = settings.models.get(default_model)
-        overlay = DefaultModelOverlay(
-            default_model=default_model,
-            model_alias=default_model,
-        )
+        overlay = DefaultModelOverlay(default_model=default_model)
         if model_entry is not None:
             overlay = DefaultModelOverlay(
                 default_model=default_model,
-                model_alias=default_model,
                 provider=model_entry.provider,
                 model_name=model_entry.model_name,
             )
         return ResolvedSettings(
-            sanitizer=SanitizerSettings(enabled=settings.sanitizer.enabled),
-            streaming=StreamingSettings(enabled=settings.streaming.enabled),
+            sanitizer=SanitizerSettings(
+                enabled=bool(capture.sanitizer_enabled)
+            ),
+            streaming=StreamingSettings(enabled=bool(capture.stream_enabled)),
             tool_dispatch=ToolDispatchSettings(
                 max_actions_per_turn=settings.tool_dispatch.max_actions_per_turn,
                 parallel_read_only=settings.tool_dispatch.parallel_read_only,
@@ -109,6 +109,17 @@ def extract_prompt_relevant_settings() -> ResolvedSettings:
         ) from exc
 
 
+def extract_prompt_relevant_settings() -> ResolvedSettings:
+    """Return the resolved settings slice for export when no capture is available."""
+    return _resolved_settings_from_capture(
+        PromptCapture(
+            content=PromptContent(),
+            sanitizer_enabled=False,
+            stream_enabled=False,
+        )
+    )
+
+
 class AgentFactory:
     """Export and load agent configurations with injectable tool and planner maps."""
 
@@ -118,18 +129,18 @@ class AgentFactory:
         *,
         tool_classes: Dict[str, type] | None = None,
         planner_classes: Dict[str, type] | None = None,
-        event_bus: AbstractEventBus | None = None,
     ) -> None:
         self.llm = llm
         self.tool_classes = (
-            _BUILTIN_TOOL_CLASSES if tool_classes is None else tool_classes
+            dict(_BUILTIN_TOOL_CLASSES)
+            if tool_classes is None
+            else tool_classes
         )
         self.planner_classes = (
             dict(_BUILTIN_PLANNER_CLASSES)
             if planner_classes is None
             else planner_classes
         )
-        self.event_bus = event_bus
 
     @classmethod
     def read_document(cls, path: str) -> AgentConfigDocument | MultiAgentConfigDocument:
@@ -137,7 +148,12 @@ class AgentFactory:
         filepath = Path(path)
         if not filepath.exists():
             raise FileNotFoundError(f"Config file not found: {filepath}")
-        text = filepath.read_text(encoding="utf-8")
+        try:
+            text = filepath.read_text(encoding="utf-8")
+        except UnicodeDecodeError as exc:
+            raise ConfigurationError(
+                f"Config file {filepath} is not valid UTF-8: {exc}"
+            ) from exc
         suffix = filepath.suffix.lower()
         source = str(filepath)
         config = parse_config_file_text(text, source=source, suffix=suffix)
@@ -146,8 +162,6 @@ class AgentFactory:
             if config.get("type") == "multi_agent":
                 return parse_multi_agent_document(config)
             return parse_agent_document(config)
-        except ValidationError as exc:
-            raise _wrap_validation_error(exc, prefix="Invalid agent config: ") from exc
         except RecursionError as exc:
             raise ConfigurationError(CONFIG_RECURSION_MSG) from exc
 
@@ -161,8 +175,7 @@ class AgentFactory:
 
     def _reject_fan_out_manager_export(self, agent: SimpleAgent) -> None:
         """Fan-out managers must use export_multi / save_multi."""
-        tool_registry = agent.planner.tool_registry
-        for tool in tool_registry.get_all_tools().values():
+        for tool in agent.tool_executor.tool_registry.get_all_tools().values():
             if isinstance(tool, WorkerAgentTool):
                 raise ConfigurationError(
                     "Agent has worker tools in its registry; use "
@@ -172,21 +185,41 @@ class AgentFactory:
 
     def export_multi(self, manager: SimpleAgent) -> MultiAgentConfigDocument:
         """Extract a fan-out manager configuration."""
-        workers: Dict[str, AgentConfigDocument] = {}
-        for name, tool in manager.planner.tool_registry.get_all_tools().items():
-            if isinstance(tool, WorkerAgentTool):
-                workers[name] = self.export(tool.worker)
-        manager_doc = self._export_agent_node(
-            manager, stack=(), include_nested_workers=False
-        )
-        manager_doc.workers = workers
-        return MultiAgentConfigDocument(
-            version="1.1",
-            type="multi_agent",
-            manager=manager_doc,
-            max_delegation_steps=manager.max_steps,
-            metadata=new_snapshot_metadata(),
-        )
+        worker_tools = [
+            (name, tool)
+            for name, tool in manager.tool_executor.tool_registry.get_all_tools().items()
+            if isinstance(tool, WorkerAgentTool)
+        ]
+        if not worker_tools:
+            raise ConfigurationError(
+                "Agent has no worker tools; use save_agent_config() instead of "
+                "save_multi_agent_config() / export_multi()."
+            )
+        try:
+            workers: Dict[str, AgentConfigDocument] = {}
+            for name, tool in worker_tools:
+                workers[name] = self._export_agent_node(
+                    tool.worker,
+                    stack=(),
+                    include_nested_workers=True,
+                    description=tool.description,
+                )
+            manager_doc = self._export_agent_node(
+                manager,
+                stack=(),
+                include_nested_workers=False,
+                for_multi_agent_manager=True,
+            )
+            manager_doc.workers = workers
+            return MultiAgentConfigDocument(
+                version="1.1",
+                type="multi_agent",
+                manager=manager_doc,
+                max_delegation_steps=manager.max_steps,
+                metadata=new_snapshot_metadata(),
+            )
+        except RecursionError as exc:
+            raise ConfigurationError(CONFIG_RECURSION_MSG) from exc
 
     def save(
         self,
@@ -247,20 +280,35 @@ class AgentFactory:
 
     def from_multi_document(self, doc: MultiAgentConfigDocument) -> SimpleAgent:
         """Build a fan-out manager from a validated multi-agent document."""
+        manager_spec = doc.manager.agent
+        if (
+            manager_spec.planner_type is not None
+            and manager_spec.planner_type != _MANAGER_PLANNER_TYPE
+        ):
+            raise ConfigurationError(
+                f"manager.agent.planner_type must be {_MANAGER_PLANNER_TYPE!r}; "
+                f"got {manager_spec.planner_type!r}."
+            )
+        if (
+            "max_steps" in manager_spec.model_fields_set
+            and manager_spec.max_steps is not None
+            and manager_spec.max_steps != doc.max_delegation_steps
+        ):
+            raise ConfigurationError(
+                "manager.agent.max_steps must match max_delegation_steps when present."
+            )
+        if manager_spec.stateless is False:
+            logger.warning(
+                "Manager had stateless=False in config; forcing stateless=True"
+            )
         worker_tools = self._build_worker_tools(doc.manager.workers)
-        worker_names = set(doc.manager.workers.keys())
-        extra_tool_names = [
-            name for name in doc.manager.agent.tools if name not in worker_names
-        ]
-        manager_tools: list[Any] = list(worker_tools)
-        if extra_tool_names:
-            extra_registry = self._build_tool_registry(extra_tool_names)
-            manager_tools = list(extra_registry.get_all_tools().values()) + worker_tools
-        prompt_builder = PromptBuilder()
-        doc.manager.prompts.content.apply_to(prompt_builder)
+        tool_registry = self._build_tool_registry(doc.manager.agent.tools)
+        for worker_tool in worker_tools:
+            tool_registry.register_tool(worker_tool)
+        prompt_builder = doc.manager.prompts.content.apply_to(PromptBuilder())
         manager = build_worker_manager(
             self._require_llm(),
-            manager_tools,
+            list(tool_registry.get_all_tools().values()),
             prompt_builder=prompt_builder,
             max_steps=doc.max_delegation_steps,
         )
@@ -277,20 +325,16 @@ class AgentFactory:
                 "reload via load_multi_agent()."
             )
         content = doc.prompts.content
-        planner = agent.planner
-        content.apply_to(planner.prompt_builder)
-        if hasattr(planner, "invalidate_prompt_cache"):
-            planner.invalidate_prompt_cache()
+        agent.planner.apply_prompt_configuration(content)
         self._sync_role_description_from_content(agent, content)
-        if self.event_bus is not None:
-            self.event_bus.emit(
-                PromptsReloadedEvent(
-                    agent_type=agent.__class__.__name__,
-                    agent_role=agent.role_description or "",
-                    source_path=str(path),
-                    content=content,
-                )
+        agent.events.emit(
+            PromptsReloadedEvent(
+                agent_type=agent.__class__.__name__,
+                agent_role=agent.role_description or "",
+                source_path=str(path),
+                content=content,
             )
+        )
         logger.info("Loaded prompts into agent from %s", path)
 
     def _export_agent_node(
@@ -299,6 +343,8 @@ class AgentFactory:
         *,
         stack: tuple[int, ...],
         include_nested_workers: bool,
+        description: str | None = None,
+        for_multi_agent_manager: bool = False,
     ) -> AgentConfigDocument:
         agent_id = id(agent)
         if agent_id in stack:
@@ -307,49 +353,68 @@ class AgentFactory:
             )
         stack = stack + (agent_id,)
 
-        prompts = self._export_prompts(agent)
-        tools = [
-            tool.__class__.__name__
-            for tool in agent.planner.tool_registry.get_all_tools().values()
-            if not isinstance(tool, WorkerAgentTool)
-        ]
-        planner = agent.planner
-        agent_spec = AgentSpec(
-            agent_type=agent.__class__.__name__,
-            planner_type=planner.__class__.__name__,
-            tools=tools,
-            max_steps=agent.max_steps,
-            stateless=bool(agent.stateless),
-        )
-        described = agent.llm.describe_config()
-        model = ModelSection(
-            adapter=described.adapter,
-            model_name=described.model_name,
-            provider=described.provider,
-            adapter_kwargs=dict(described.adapter_kwargs),
-        )
-        workers: Dict[str, AgentConfigDocument] = {}
-        if include_nested_workers:
-            for name, tool in agent.planner.tool_registry.get_all_tools().items():
-                if isinstance(tool, WorkerAgentTool):
-                    workers[name] = self._export_agent_node(
-                        tool.worker, stack=stack, include_nested_workers=True
-                    )
-        return AgentConfigDocument(
-            version="1.0",
-            type="agent",
-            snapshot_id=new_snapshot_id(),
-            prompts=prompts,
-            model=model,
-            agent=agent_spec,
-            resolved_settings=extract_prompt_relevant_settings(),
-            metadata=new_snapshot_metadata(),
-            workers=workers,
-        )
+        try:
+            prompts = self._export_prompts(agent)
+            tools = [
+                tool.__class__.__name__
+                for tool in agent.tool_executor.tool_registry.get_all_tools().values()
+                if not isinstance(tool, WorkerAgentTool)
+            ]
+            planner = agent.planner
+            capture = planner.capture_prompt_configuration()
+            if not isinstance(capture, PromptCapture):
+                raise ConfigurationError(
+                    "capture_prompt_configuration() must return PromptCapture; "
+                    f"got {type(capture).__name__}."
+                )
+            if for_multi_agent_manager:
+                agent_spec = AgentSpec(
+                    tools=tools,
+                    stateless=bool(agent.stateless),
+                )
+            else:
+                agent_spec = AgentSpec(
+                    planner_type=planner.__class__.__name__,
+                    tools=tools,
+                    max_steps=agent.max_steps,
+                    stateless=bool(agent.stateless),
+                )
+            described = agent.llm.describe_config()
+            model = ModelSection(
+                adapter=described.adapter,
+                model_name=described.model_name,
+                provider=described.provider,
+                adapter_kwargs=dict(described.adapter_kwargs),
+            )
+            workers: Dict[str, AgentConfigDocument] = {}
+            if include_nested_workers:
+                for name, tool in agent.tool_executor.tool_registry.get_all_tools().items():
+                    if isinstance(tool, WorkerAgentTool):
+                        workers[name] = self._export_agent_node(
+                            tool.worker,
+                            stack=stack,
+                            include_nested_workers=True,
+                            description=tool.description,
+                        )
+            return AgentConfigDocument(
+                version="1.1",
+                type="agent",
+                snapshot_id=new_snapshot_id(),
+                description=description,
+                prompts=prompts,
+                model=model,
+                agent=agent_spec,
+                resolved_settings=_resolved_settings_from_capture(capture),
+                metadata=new_snapshot_metadata(),
+                workers=workers,
+            )
+        except ValidationError as exc:
+            raise _wrap_validation_error(
+                exc, prefix="Invalid agent config export: "
+            ) from exc
 
     def _export_prompts(self, agent: SimpleAgent) -> PromptsSection:
-        planner = agent.planner
-        capture = planner.capture_prompt_configuration()
+        capture = agent.planner.capture_prompt_configuration()
         if not isinstance(capture, PromptCapture):
             raise ConfigurationError(
                 "capture_prompt_configuration() must return PromptCapture; "
@@ -359,32 +424,22 @@ class AgentFactory:
 
     def _build_from_document(self, doc: AgentConfigDocument) -> SimpleAgent:
         agent_spec = doc.agent
+        planner_type = agent_spec.planner_type or "SimpleReActPlanner"
+        max_steps = agent_spec.max_steps if agent_spec.max_steps is not None else 10
         tool_registry = self._build_tool_registry(agent_spec.tools)
         for worker_name, worker_doc in doc.workers.items():
             worker = self._build_from_document(worker_doc)
-            self._force_worker_stateless(
-                worker_name,
-                worker,
-                explicit_false=(
-                    "stateless" in worker_doc.agent.model_fields_set
-                    and worker_doc.agent.stateless is False
-                ),
-            )
             tool_registry.register_tool(
-                WorkerAgentTool(
-                    worker,
-                    name=worker_name,
-                    description=worker.role_description or worker_name,
-                )
+                self._wrap_worker_tool(worker_name, worker, worker_doc)
             )
-        planner = self._build_planner(agent_spec.planner_type, tool_registry)
-        doc.prompts.content.apply_to(planner.prompt_builder)
+        planner = self._build_planner(planner_type, tool_registry)
+        planner.apply_prompt_configuration(doc.prompts.content)
         agent = SimpleAgent(
             llm=self._require_llm(),
             planner=planner,
             tool_executor=ToolExecutor(tool_registry),
             memory=WorkingMemory(),
-            max_steps=agent_spec.max_steps,
+            max_steps=max_steps,
             stateless=agent_spec.stateless
             if agent_spec.stateless is not None
             else False,
@@ -398,24 +453,34 @@ class AgentFactory:
         worker_tools: list[WorkerAgentTool] = []
         for worker_name, worker_doc in workers.items():
             worker = self._build_from_document(worker_doc)
-            self._force_worker_stateless(
-                worker_name,
-                worker,
-                explicit_false=(
-                    "stateless" in worker_doc.agent.model_fields_set
-                    and worker_doc.agent.stateless is False
-                ),
-            )
             worker_tools.append(
-                WorkerAgentTool(
-                    worker,
-                    name=worker_name,
-                    description=worker.role_description or worker_name,
-                )
+                self._wrap_worker_tool(worker_name, worker, worker_doc)
             )
         if not worker_tools:
             raise ConfigurationError("Multi-agent config defines no workers.")
         return worker_tools
+
+    def _wrap_worker_tool(
+        self,
+        worker_name: str,
+        worker: SimpleAgent,
+        worker_doc: AgentConfigDocument,
+    ) -> WorkerAgentTool:
+        explicit_false = (
+            "stateless" in worker_doc.agent.model_fields_set
+            and worker_doc.agent.stateless is False
+        )
+        self._force_worker_stateless(
+            worker_name,
+            worker,
+            explicit_false=explicit_false,
+        )
+        description = (
+            worker_doc.description
+            or worker.role_description
+            or worker_name
+        )
+        return WorkerAgentTool(worker, name=worker_name, description=description)
 
     def _build_tool_registry(self, tool_names: list[str]) -> ToolRegistry:
         registry = ToolRegistry()
@@ -431,7 +496,12 @@ class AgentFactory:
                     f"Duplicate tool {tool_name!r} in agent config."
                 )
             seen.add(tool_name)
-            registry.register_tool(self.tool_classes[tool_name]())
+            try:
+                registry.register_tool(self.tool_classes[tool_name]())
+            except TypeError as exc:
+                raise ConfigurationError(
+                    f"Cannot construct tool {tool_name!r} from tool_classes: {exc}"
+                ) from exc
         return registry
 
     def _build_planner(
@@ -482,6 +552,10 @@ class AgentFactory:
         output_format: str | None = None,
     ) -> None:
         filepath = Path(path)
+        if "\x00" in str(filepath):
+            raise ConfigurationError(
+                f"Config path must not contain a NUL byte: {path!r}."
+            )
         filepath.parent.mkdir(parents=True, exist_ok=True)
         resolved = output_format or self._infer_format(filepath)
         if resolved not in _ALLOWED_OUTPUT_FORMATS:
@@ -489,16 +563,21 @@ class AgentFactory:
                 f"Unsupported config output format {resolved!r}; "
                 f"expected one of {sorted(_ALLOWED_OUTPUT_FORMATS)}."
             )
-        if resolved == "yaml":
-            filepath.write_text(
-                yaml.safe_dump(config, sort_keys=True, allow_unicode=True),
-                encoding="utf-8",
-            )
-        else:
-            filepath.write_text(
-                json.dumps(config, indent=2, ensure_ascii=False) + "\n",
-                encoding="utf-8",
-            )
+        try:
+            if resolved == "yaml":
+                filepath.write_text(
+                    yaml.safe_dump(config, sort_keys=True, allow_unicode=True),
+                    encoding="utf-8",
+                )
+            else:
+                filepath.write_text(
+                    json.dumps(config, indent=2, ensure_ascii=False) + "\n",
+                    encoding="utf-8",
+                )
+        except (TypeError, ValueError, UnicodeDecodeError) as exc:
+            raise ConfigurationError(
+                f"Cannot serialize agent config for {filepath}: {exc}"
+            ) from exc
         logger.info("Saved agent configuration to %s", filepath)
 
     def _infer_format(self, path: Path) -> str:

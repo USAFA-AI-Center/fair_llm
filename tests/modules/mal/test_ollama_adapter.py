@@ -221,6 +221,24 @@ def test_describe_config():
     )
 
 
+def test_describe_config_preserves_ipv6_host():
+    from fairlib.core.interfaces.llm import ModelDescription
+
+    adapter, _ = _make_adapter(model_name="llama3", host="http://[::1]:11434")
+    assert adapter.describe_config() == ModelDescription(
+        adapter="OllamaAdapter",
+        model_name="llama3",
+        provider="ollama",
+        adapter_kwargs={"host": "http://[::1]:11434"},
+    )
+
+
+def test_describe_config_bad_port_does_not_raise():
+    adapter, _ = _make_adapter(model_name="llama3", host="http://ollama:abc")
+    described = adapter.describe_config()
+    assert described.adapter_kwargs["host"] == "http://ollama:abc"
+
+
 def test_describe_config_strips_url_credentials():
     from fairlib.core.interfaces.llm import ModelDescription
 

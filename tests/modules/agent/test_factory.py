@@ -188,22 +188,23 @@ def test_unknown_planner_type_raises_typed_error(tmp_path) -> None:
 
 def test_load_prompts_into_agent_reaches_model_after_first_plan(tmp_path) -> None:
     """Hot-reload contract: prompts loaded AFTER the agent has planned must
-    appear in the next built prompt. apply_prompts mutates the builder in
-    place, which the prepared-prompt cache cannot see, so
-    load_prompts_into_agent must invalidate the cache itself."""
-    import json
-
+    appear in the next built prompt. apply_prompt_configuration invalidates the
+    prepared-prompt cache so the next plan sees the new content."""
     from fairlib.core.message import Message
+    from fairlib.modules.action.executor import ToolExecutor
     from fairlib.modules.action.tools.registry import ToolRegistry
     from fairlib.modules.agent.factory import load_prompts_into_agent
+    from fairlib.modules.agent.simple_agent import SimpleAgent
+    from fairlib.modules.memory.base import WorkingMemory
     from fairlib.modules.planning.react_planner import ReActPlanner
 
-    class _Agent:
-        def __init__(self, planner):
-            self.planner = planner
-
-    planner = ReActPlanner(llm=None, tool_registry=ToolRegistry())
-    agent = _Agent(planner)
+    planner = ReActPlanner(llm=_FakeLLM(), tool_registry=ToolRegistry())
+    agent = SimpleAgent(
+        _FakeLLM(),
+        planner,
+        ToolExecutor(ToolRegistry()),
+        WorkingMemory(),
+    )
     history = [Message(role="user", content="hi")]
     planner._prepare_and_build_messages(history, "go")  # primes the cache
 
@@ -212,6 +213,7 @@ def test_load_prompts_into_agent_reaches_model_after_first_plan(tmp_path) -> Non
         json.dumps(
             {
                 "version": "1.0",
+                "type": "agent",
                 "prompts": {"role_definition": "Hot-reloaded optimizer role."},
             }
         )
@@ -250,7 +252,7 @@ def test_load_agent_rejects_out_of_range_max_steps(tmp_path) -> None:
 
     from fairlib.core.errors import ConfigurationError
 
-    for bad in (0, -5, 999_999_999):
+    for bad in (0, -5):
         config = tmp_path / "agent.json"
         config.write_text(
             json.dumps(
@@ -264,6 +266,22 @@ def test_load_agent_rejects_out_of_range_max_steps(tmp_path) -> None:
         )
         with pytest.raises(ConfigurationError):
             load_agent(str(config), _FakeLLM())
+
+
+def test_load_agent_accepts_large_max_steps(tmp_path) -> None:
+    config = tmp_path / "agent.json"
+    config.write_text(
+        json.dumps(
+            {
+                "version": "1.0",
+                "type": "agent",
+                "prompts": {},
+                "agent": {"tools": [], "max_steps": 999_999_999},
+            }
+        )
+    )
+    agent = load_agent(str(config), _FakeLLM())
+    assert agent.max_steps == 999_999_999
 
 
 def test_load_agent_honors_saved_planner_type(tmp_path) -> None:

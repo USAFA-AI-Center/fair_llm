@@ -96,7 +96,7 @@ class AnthropicAdapter(AbstractChatModel):
 
     def describe_config(self) -> ModelDescription:
         return ModelDescription(
-            adapter="AnthropicAdapter",
+            adapter=type(self).__name__,
             model_name=self.model_name,
             provider="anthropic",
             adapter_kwargs={},

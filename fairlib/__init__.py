@@ -106,6 +106,7 @@ from fairlib.core.events import (
     ModelStreamEndEvent,
     ModelStreamStartEvent,
     PlannerParseErrorEvent,
+    PromptsReloadedEvent,
     ResponseRepeatEvent,
     ScheduledGroup,
     StreamFinishReason,
@@ -182,6 +183,7 @@ _LAZY_LOAD_MAP = {
     "AgentCapability": "fairlib.core.capabilities",
     # Core Interfaces (for type hinting and custom implementations)
     "AbstractChatModel": "fairlib.core.interfaces.llm",
+    "ModelDescription": "fairlib.core.interfaces.llm",
     "AbstractPlanner": "fairlib.core.interfaces.planner",
     "AbstractStreamFilter": "fairlib.core.interfaces.streaming",
     "AbstractTool": "fairlib.core.interfaces.tools",
@@ -353,6 +355,7 @@ __all__ = [
     "ModelStreamEndEvent",
     "ModelStreamStartEvent",
     "PlannerParseErrorEvent",
+    "PromptsReloadedEvent",
     "ResponseRepeatEvent",
     "ScheduledGroup",
     "StreamFinishReason",
@@ -420,6 +423,7 @@ __all__ = [
     "AgentCapability",
     # Core Interfaces
     "AbstractChatModel",
+    "ModelDescription",
     "AbstractPlanner",
     "AbstractStreamFilter",
     "AbstractTool",
@@ -566,7 +570,7 @@ if TYPE_CHECKING:
     from fairlib.core.capabilities import AgentCapability
 
     # Core Interfaces
-    from fairlib.core.interfaces.llm import AbstractChatModel
+    from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
     from fairlib.core.interfaces.planner import AbstractPlanner
     from fairlib.core.interfaces.streaming import AbstractStreamFilter
     from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry

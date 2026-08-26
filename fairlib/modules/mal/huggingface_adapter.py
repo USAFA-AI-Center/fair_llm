@@ -241,7 +241,7 @@ class HuggingFaceAdapter(AbstractChatModel):
 
     def describe_config(self) -> ModelDescription:
         return ModelDescription(
-            adapter="HuggingFaceAdapter",
+            adapter=type(self).__name__,
             model_name=self.model_name,
             provider="huggingface",
             adapter_kwargs=dict(self.default_gen_kwargs),

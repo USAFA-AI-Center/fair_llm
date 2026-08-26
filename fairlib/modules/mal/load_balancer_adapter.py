@@ -110,7 +110,7 @@ class LoadBalancerAdapter(AbstractChatModel):
             if key in _EXPORT_GEN_KWARGS
         }
         return ModelDescription(
-            adapter="LoadBalancerAdapter",
+            adapter=type(self).__name__,
             model_name=self.model,
             provider="load_balancer",
             adapter_kwargs={
