@@ -28,11 +28,15 @@ class _FakeCollection:
 
     def add(self, *, embeddings, documents, metadatas, ids):
         self.add_calls.append(
-            dict(embeddings=embeddings, documents=documents, metadatas=metadatas, ids=ids)
+            dict(
+                embeddings=embeddings, documents=documents, metadatas=metadatas, ids=ids
+            )
         )
 
     def query(self, *, query_embeddings, n_results, where=None):
-        self.query_calls.append(dict(query_embeddings=query_embeddings, n_results=n_results, where=where))
+        self.query_calls.append(
+            dict(query_embeddings=query_embeddings, n_results=n_results, where=where)
+        )
         # Return documents shaped like Chroma's typical structure
         # (list-of-lists, one list per query; we only do single query)
         pool = [f"D{i}" for i in range(10)]
@@ -111,7 +115,11 @@ def test_chromadb_add_documents_auto_metadata_and_embeddings(monkeypatch):
     # ids present and count matches
     assert len(call["ids"]) == 3
     # metadatas auto-generated with length == len(docs)
-    assert call["metadatas"] == [{"source": "chunk_0"}, {"source": "chunk_1"}, {"source": "chunk_2"}]
+    assert call["metadatas"] == [
+        {"source": "chunk_0"},
+        {"source": "chunk_1"},
+        {"source": "chunk_2"},
+    ]
 
 
 def test_chromadb_add_documents_noop_on_empty(monkeypatch):
@@ -152,7 +160,9 @@ def test_chromadb_similarity_search_forwards_metadata_filter(monkeypatch):
 
     embedder = _FakeEmbedder()
     client = _FakeClient()
-    store = ChromaDBVectorStore(embedder=embedder, client=client, collection_name="filtered")
+    store = ChromaDBVectorStore(
+        embedder=embedder, client=client, collection_name="filtered"
+    )
 
     out = store.similarity_search("search", k=2, metadata_filter={"topic": "math"})
 
@@ -173,7 +183,11 @@ def test_chromadb_similarity_search_handles_empty_results(monkeypatch):
 
     class _EmptyResultCollection(_FakeCollection):
         def query(self, *, query_embeddings, n_results, where=None):
-            self.query_calls.append(dict(query_embeddings=query_embeddings, n_results=n_results, where=where))
+            self.query_calls.append(
+                dict(
+                    query_embeddings=query_embeddings, n_results=n_results, where=where
+                )
+            )
             return {"documents": []}  # no per-query list
 
     class _ClientWithEmpty(_FakeClient):

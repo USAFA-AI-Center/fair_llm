@@ -16,6 +16,7 @@ class _FakeLLM:
     - captures the last prompt (list[Message])
     - returns a Message with predictable content
     """
+
     def __init__(self, response_text="This is a concise summary."):
         self.response_text = response_text
         self.calls = 0
@@ -34,21 +35,27 @@ def _mk_msgs(n_user_assistant_pairs=6):
     """
     msgs = [Message(role="system", content="Starting user/assistant message turns.")]
     for i in range(n_user_assistant_pairs):
-        msgs.append(Message(role="user", content=f"U{i+1}"))
-        msgs.append(Message(role="assistant", content=f"A{i+1}"))
+        msgs.append(Message(role="user", content=f"U{i + 1}"))
+        msgs.append(Message(role="assistant", content=f"A{i + 1}"))
     return msgs
 
 
 def test_init_validation_error():
     fake_llm = _FakeLLM()
     with pytest.raises(ConfigurationError):
-        summ_mod.SummarizingMemory(fake_llm, max_history_length=5, messages_to_keep_at_end=5)
+        summ_mod.SummarizingMemory(
+            fake_llm, max_history_length=5, messages_to_keep_at_end=5
+        )
     with pytest.raises(ConfigurationError):
-        summ_mod.SummarizingMemory(fake_llm, max_history_length=5, messages_to_keep_at_end=6)
+        summ_mod.SummarizingMemory(
+            fake_llm, max_history_length=5, messages_to_keep_at_end=6
+        )
 
 
 def test_add_and_clear():
-    mem = summ_mod.SummarizingMemory(_FakeLLM(), max_history_length=10, messages_to_keep_at_end=4)
+    mem = summ_mod.SummarizingMemory(
+        _FakeLLM(), max_history_length=10, messages_to_keep_at_end=4
+    )
     m1 = Message(role="user", content="hi")
     m2 = Message(role="assistant", content="hello")
     mem.add_message(m1)
@@ -60,7 +67,9 @@ def test_add_and_clear():
 
 def test_get_history_under_limit_sync_does_not_summarize():
     fake_llm = _FakeLLM()
-    mem = summ_mod.SummarizingMemory(fake_llm, max_history_length=10, messages_to_keep_at_end=4)
+    mem = summ_mod.SummarizingMemory(
+        fake_llm, max_history_length=10, messages_to_keep_at_end=4
+    )
     msgs = _mk_msgs(n_user_assistant_pairs=3)  # total 7 messages (< 10)
     for m in msgs:
         mem.add_message(m)
@@ -70,9 +79,13 @@ def test_get_history_under_limit_sync_does_not_summarize():
     assert fake_llm.calls == 0  # sync path under limit should not call LLM
 
 
-def test_get_history_over_limit_sync_returns_placeholder_and_does_not_mutate_internal_history(caplog):
+def test_get_history_over_limit_sync_returns_placeholder_and_does_not_mutate_internal_history(
+    caplog,
+):
     fake_llm = _FakeLLM()
-    mem = summ_mod.SummarizingMemory(fake_llm, max_history_length=6, messages_to_keep_at_end=2)
+    mem = summ_mod.SummarizingMemory(
+        fake_llm, max_history_length=6, messages_to_keep_at_end=2
+    )
 
     msgs = _mk_msgs(n_user_assistant_pairs=4)  # total 9 messages (> 6)
     for m in msgs:
@@ -91,14 +104,17 @@ def test_get_history_over_limit_sync_returns_placeholder_and_does_not_mutate_int
     assert len(mem.history) == len(msgs) == 9
 
     # Verify the warning was routed through the logging subsystem (not print)
-    assert any("sync mode is not fully implemented" in r.getMessage()
-               for r in caplog.records)
+    assert any(
+        "sync mode is not fully implemented" in r.getMessage() for r in caplog.records
+    )
 
 
 @pytest.mark.asyncio
 async def test_aget_history_under_limit_async_does_not_call_llm():
     fake_llm = _FakeLLM()
-    mem = summ_mod.SummarizingMemory(fake_llm, max_history_length=8, messages_to_keep_at_end=3)
+    mem = summ_mod.SummarizingMemory(
+        fake_llm, max_history_length=8, messages_to_keep_at_end=3
+    )
 
     msgs = _mk_msgs(n_user_assistant_pairs=3)  # 7 total
     for m in msgs:
@@ -112,7 +128,9 @@ async def test_aget_history_under_limit_async_does_not_call_llm():
 @pytest.mark.asyncio
 async def test_aget_history_over_limit_summarizes_and_formats_correctly():
     fake_llm = _FakeLLM(response_text="Summary of middle turns.")
-    mem = summ_mod.SummarizingMemory(fake_llm, max_history_length=6, messages_to_keep_at_end=2)
+    mem = summ_mod.SummarizingMemory(
+        fake_llm, max_history_length=6, messages_to_keep_at_end=2
+    )
     msgs = _mk_msgs(n_user_assistant_pairs=4)  # total 9
     for m in msgs:
         mem.add_message(m)
@@ -153,7 +171,9 @@ async def test_aget_history_over_limit_summarizes_and_formats_correctly():
 @pytest.mark.asyncio
 async def test_aget_history_second_call_does_not_resummarize_if_within_limit():
     fake_llm = _FakeLLM()
-    mem = summ_mod.SummarizingMemory(fake_llm, max_history_length=6, messages_to_keep_at_end=2)
+    mem = summ_mod.SummarizingMemory(
+        fake_llm, max_history_length=6, messages_to_keep_at_end=2
+    )
 
     msgs = _mk_msgs(n_user_assistant_pairs=4)  # 9 total (will summarize once)
     for m in msgs:
@@ -245,7 +265,9 @@ class TestSummarizingMemoryPinningAsync:
         msgs = [
             _norm("system", role="system"),
             _norm("U1"),
-            Message(role="assistant", content="PINNED-SHOULD-NOT-LEAK", importance="pinned"),
+            Message(
+                role="assistant", content="PINNED-SHOULD-NOT-LEAK", importance="pinned"
+            ),
             _norm("U2"),
             _norm("A2", role="assistant"),
             _norm("U3"),
@@ -539,12 +561,11 @@ class TestSummarizingMemoryBusEvents:
 
         assert len(out) == 1 + 2 + mem.messages_to_keep_at_end
         # Some log record should reference the subscriber failure with exc_info
-        relevant = [
-            r for r in caplog.records
-            if "subscriber" in r.getMessage().lower()
-        ]
+        relevant = [r for r in caplog.records if "subscriber" in r.getMessage().lower()]
         assert relevant, "subscriber failure was not logged"
-        assert any(r.exc_info is not None for r in relevant), "traceback was not captured"
+        assert any(r.exc_info is not None for r in relevant), (
+            "traceback was not captured"
+        )
 
     @pytest.mark.asyncio
     async def test_subscriber_mutation_does_not_corrupt_history(self):
@@ -644,7 +665,9 @@ class TestSummarizingMemoryEightyPercentWarning:
         # not multiple, even though add_message was called eight times in total.
         assert len(pin_warnings) == 1
 
-    def test_warning_does_not_fire_when_pinned_count_stays_below_threshold(self, caplog):
+    def test_warning_does_not_fire_when_pinned_count_stays_below_threshold(
+        self, caplog
+    ):
         fake_llm = _FakeLLM()
         mem = summ_mod.SummarizingMemory(
             fake_llm, max_history_length=10, messages_to_keep_at_end=4
@@ -785,10 +808,7 @@ class TestSummarizingMemoryRecoveryPhaseD:
 
         assert out == msgs
         assert mem.history == msgs
-        assert any(
-            "Summarization LLM failed" in r.getMessage()
-            for r in caplog.records
-        )
+        assert any("Summarization LLM failed" in r.getMessage() for r in caplog.records)
 
 
 @pytest.mark.asyncio
@@ -811,9 +831,7 @@ async def test_tail_slice_never_splits_batch_turn_from_its_observations():
     history = await mem.aget_history()
 
     contents = [m.content for m in history]
-    kept_observations = [
-        c for c in contents if c.startswith("Observation: ")
-    ]
+    kept_observations = [c for c in contents if c.startswith("Observation: ")]
     assert kept_observations == [
         "Observation: o1",
         "Observation: o2",

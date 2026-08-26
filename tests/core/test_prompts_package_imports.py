@@ -1,4 +1,6 @@
-from fairlib.core.capabilities import AgentCapability as CapabilitySurfaceAgentCapability
+from fairlib.core.capabilities import (
+    AgentCapability as CapabilitySurfaceAgentCapability,
+)
 from fairlib.core.message import Message
 from fairlib.core.prompts import (
     AgentCapability,

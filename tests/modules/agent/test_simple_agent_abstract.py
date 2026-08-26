@@ -24,12 +24,20 @@ from fairlib.modules.memory.base import WorkingMemory
 class _DummyLLM(AbstractChatModel):
     """Never actually called by the tests below — planners return pre-canned steps."""
 
-    def invoke(self, messages, **kwargs): return Message(role="assistant", content="")
-    async def ainvoke(self, messages, **kwargs): return Message(role="assistant", content="")
-    def stream(self, messages, **kwargs): yield Message(role="assistant", content="")
+    def invoke(self, messages, **kwargs):
+        return Message(role="assistant", content="")
+
+    async def ainvoke(self, messages, **kwargs):
+        return Message(role="assistant", content="")
+
+    def stream(self, messages, **kwargs):
+        yield Message(role="assistant", content="")
+
     async def astream(self, messages, **kwargs):
         yield Message(role="assistant", content="")
-    def get_model_capabilities(self) -> Dict[str, Any]: return {}
+
+    def get_model_capabilities(self) -> Dict[str, Any]:
+        return {}
 
 
 class _FakePlanner(AbstractPlanner):

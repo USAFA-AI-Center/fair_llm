@@ -31,6 +31,19 @@ _RUN_SCOPED_FIELDS = frozenset({"snapshot_id", "exported_at", "date_context"})
 CONFIG_RECURSION_MSG = "config nesting exceeds the interpreter's recursion limit"
 
 
+def _validate_mandatory_instructions_list(value: Any) -> Any:
+    if not isinstance(value, list):
+        raise ValueError(
+            f"'mandatory_instructions' must be a JSON array; got {type(value).__name__}."
+        )
+    for item in value:
+        if not isinstance(item, str):
+            raise ValueError(
+                f"Each 'mandatory_instructions' entry must be a string; got {item!r}."
+            )
+    return value
+
+
 def _wrap_validation_error(
     exc: ValidationError, *, prefix: str = ""
 ) -> ConfigurationError:
@@ -73,7 +86,7 @@ class PromptContent(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def _reject_hand_written_tool_instructions(cls, data: Any) -> Any:
-        if isinstance(data, dict) and data.get("tool_instructions"):
+        if isinstance(data, dict) and "tool_instructions" in data:
             raise ValueError(
                 "tool_instructions in prompt content is not supported; "
                 "tool descriptions are generated from the tool registry."
@@ -142,6 +155,11 @@ class PromptRendered(BaseModel):
         validation_alias="rendered_system_prompt",
     )
     date_context: Optional[str] = None
+
+    @field_validator("mandatory_instructions", mode="before")
+    @classmethod
+    def _validate_mandatory_instructions(cls, value: Any) -> Any:
+        return _validate_mandatory_instructions_list(value)
 
 
 class PromptsSection(BaseModel):
@@ -264,17 +282,7 @@ class PromptCapture(BaseModel):
     @field_validator("mandatory_instructions", mode="before")
     @classmethod
     def _validate_mandatory_instructions(cls, value: Any) -> Any:
-        if not isinstance(value, list):
-            raise ValueError(
-                f"'mandatory_instructions' must be a JSON array; got {type(value).__name__}."
-            )
-        for item in value:
-            if not isinstance(item, str):
-                raise ValueError(
-                    "Each 'mandatory_instructions' entry must be a string; "
-                    f"got {item!r}."
-                )
-        return value
+        return _validate_mandatory_instructions_list(value)
 
 
 def _strip_run_scoped(

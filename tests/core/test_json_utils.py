@@ -9,6 +9,7 @@ from fairlib.core.json_utils import sanitize_json_string, safe_json_loads
 
 # TestSanitizeJsonString
 
+
 class TestSanitizeJsonString:
     """Verify backslash escape sanitization logic."""
 
@@ -144,6 +145,7 @@ class TestSanitizeJsonString:
 
 # TestSafeJsonLoads
 
+
 class TestSafeJsonLoads:
     """Verify two-pass parse strategy."""
 
@@ -158,7 +160,7 @@ class TestSafeJsonLoads:
         assert result == {"text": "line1\nline2"}
 
     def test_valid_json_array(self):
-        result = safe_json_loads('[1, 2, 3]')
+        result = safe_json_loads("[1, 2, 3]")
         assert result == [1, 2, 3]
 
     def test_valid_json_nested(self):
@@ -223,6 +225,7 @@ class TestSafeJsonLoads:
 
 
 # TestRealisticLLMOutput
+
 
 class TestRealisticLLMOutput:
     """Test with realistic LLM JSON outputs containing LaTeX."""

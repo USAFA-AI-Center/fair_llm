@@ -85,7 +85,7 @@ def extract_prompt_relevant_settings() -> Dict[str, Any]:
         raise ConfigurationError(
             f"Cannot read prompt-relevant settings: {exc}"
         ) from exc
-    except (ImportError, FileNotFoundError, ConfigurationError) as exc:
+    except (ImportError, FileNotFoundError) as exc:
         logger.warning(
             "Prompt-relevant settings unavailable; exporting empty "
             "resolved_settings: %s",
@@ -110,10 +110,25 @@ class AgentFactory:
 
     def export(self, agent: BaseAgent) -> AgentConfigDocument:
         """Extract a typed config document from a running agent."""
+        self._reject_fan_out_manager_export(agent)
         try:
             return self._export_recursive(agent, stack=())
         except RecursionError as exc:
             raise ConfigurationError(CONFIG_RECURSION_MSG) from exc
+
+    def _reject_fan_out_manager_export(self, agent: BaseAgent) -> None:
+        """Fan-out managers must use export_multi / save_multi."""
+        planner = getattr(agent, "planner", None)
+        tool_registry = getattr(planner, "tool_registry", None)
+        if tool_registry is None:
+            return
+        for tool in tool_registry.get_all_tools().values():
+            if isinstance(tool, WorkerAgentTool):
+                raise ConfigurationError(
+                    "Agent has worker tools in its registry; use "
+                    "save_multi_agent_config() / export_multi() instead of "
+                    "save_agent_config() / export()."
+                )
 
     def export_multi(self, manager: SimpleAgent) -> MultiAgentConfigDocument:
         """Extract a fan-out manager configuration."""
@@ -215,11 +230,19 @@ class AgentFactory:
             )
         if not worker_tools:
             raise ConfigurationError("Multi-agent config defines no workers.")
+        worker_names = set(doc.workers.keys())
+        extra_tool_names = [
+            name for name in doc.manager.agent.tools if name not in worker_names
+        ]
+        manager_tools: list[Any] = list(worker_tools)
+        if extra_tool_names:
+            extra_registry = self._build_tool_registry(extra_tool_names)
+            manager_tools = list(extra_registry.get_all_tools().values()) + worker_tools
         prompt_builder = PromptBuilder()
         doc.manager.prompts.content.apply_to(prompt_builder)
         manager = build_worker_manager(
             self._require_llm(),
-            worker_tools,
+            manager_tools,
             prompt_builder=prompt_builder,
             max_steps=doc.max_delegation_steps,
         )
@@ -232,6 +255,12 @@ class AgentFactory:
     def load_prompts_into(self, agent: BaseAgent, path: str) -> None:
         """Hot-reload prompt content from a config file into a running agent."""
         doc = self._load_document_file(path)
+        if doc.get("type") == "multi_agent":
+            raise ConfigurationError(
+                "Config file has type 'multi_agent'; hot-reload manager prompts "
+                "from a single-agent config file, or edit manager.prompts and "
+                "reload via load_multi_agent()."
+            )
         content = prompts_content_for_load(doc.get("prompts") or {})
         planner = getattr(agent, "planner", None)
         if planner is None or not hasattr(planner, "prompt_builder"):
@@ -396,8 +425,10 @@ class AgentFactory:
         seen: set[str] = set()
         for tool_name in tool_names:
             if tool_name not in self.tool_classes:
-                logger.warning("Unknown tool %r, skipping", tool_name)
-                continue
+                raise ConfigurationError(
+                    f"Unknown tool {tool_name!r} in agent config; supported tools: "
+                    f"{sorted(self.tool_classes)}."
+                )
             if tool_name in seen:
                 logger.warning("Duplicate tool %r in agent config, skipping", tool_name)
                 continue

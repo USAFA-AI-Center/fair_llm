@@ -31,9 +31,11 @@ def _history_with_tool(keyed: bool):
 
 
 def _openai_adapter():
-    with patch("fairlib.modules.mal.openai_adapter.OPENAI_INSTALLED", True), \
-         patch("fairlib.modules.mal.openai_adapter.OpenAI") as sync_cls, \
-         patch("fairlib.modules.mal.openai_adapter.AsyncOpenAI") as async_cls:
+    with (
+        patch("fairlib.modules.mal.openai_adapter.OPENAI_INSTALLED", True),
+        patch("fairlib.modules.mal.openai_adapter.OpenAI") as sync_cls,
+        patch("fairlib.modules.mal.openai_adapter.AsyncOpenAI") as async_cls,
+    ):
         sync_cls.return_value = MagicMock()
         async_cls.return_value = MagicMock()
         from fairlib.modules.mal.openai_adapter import OpenAIAdapter
@@ -66,9 +68,11 @@ def _anthropic_adapter():
     # attribute when the optional SDK is absent - as on CI. Skip these cases
     # there, matching test_anthropic_adapter.py's module-level guard.
     pytest.importorskip("anthropic", reason="anthropic SDK not installed")
-    with patch("fairlib.modules.mal.anthropic_adapter.ANTHROPIC_INSTALLED", True), \
-         patch("fairlib.modules.mal.anthropic_adapter.Anthropic") as sync_cls, \
-         patch("fairlib.modules.mal.anthropic_adapter.AsyncAnthropic") as async_cls:
+    with (
+        patch("fairlib.modules.mal.anthropic_adapter.ANTHROPIC_INSTALLED", True),
+        patch("fairlib.modules.mal.anthropic_adapter.Anthropic") as sync_cls,
+        patch("fairlib.modules.mal.anthropic_adapter.AsyncAnthropic") as async_cls,
+    ):
         sync_cls.return_value = MagicMock()
         async_cls.return_value = MagicMock()
         from fairlib.modules.mal.anthropic_adapter import AnthropicAdapter
@@ -118,7 +122,9 @@ def test_huggingface_tool_message_degrades_to_system_without_stray_id():
 
     # _prepare_messages does not touch self; call it unbound to avoid loading
     # a model in a unit test.
-    prepared = HuggingFaceAdapter._prepare_messages(None, _history_with_tool(keyed=True))
+    prepared = HuggingFaceAdapter._prepare_messages(
+        None, _history_with_tool(keyed=True)
+    )
     tool_msg = prepared[-1]
     assert tool_msg["role"] == "system"
     assert tool_msg["content"] == "result text"
@@ -151,9 +157,7 @@ def test_anthropic_coalesces_multi_tool_batch_into_one_user_turn():
     assert [b["content"] for b in blocks] == ["r1", "r2", "r3"]
     # No consecutive user turns.
     roles = [m["role"] for m in messages]
-    assert not any(
-        roles[i] == roles[i + 1] == "user" for i in range(len(roles) - 1)
-    )
+    assert not any(roles[i] == roles[i + 1] == "user" for i in range(len(roles) - 1))
 
 
 def test_openai_does_not_emit_tool_call_id_on_non_tool_roles():

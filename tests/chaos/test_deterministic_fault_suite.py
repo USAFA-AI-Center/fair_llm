@@ -11,9 +11,18 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from fairlib import Verdict
-from fairlib.core.errors import ConfigurationError, DegradedResponse, EventBusError, MaxStepsExceeded
+from fairlib.core.errors import (
+    ConfigurationError,
+    DegradedResponse,
+    EventBusError,
+    MaxStepsExceeded,
+)
 from fairlib.core.event_bus import AgentEventBus
-from fairlib.core.events import BreakerStateChangeEvent, ToolCallPostEvent, ToolCallPreEvent
+from fairlib.core.events import (
+    BreakerStateChangeEvent,
+    ToolCallPostEvent,
+    ToolCallPreEvent,
+)
 from fairlib.core.interfaces.tools import (
     AbstractTool,
     SideEffect,
@@ -37,7 +46,10 @@ from fairlib.testing.chaos import (
     FaultKind,
     get_scenario,
 )
-from fairlib.testing.chaos.harness import _DEGRADED_PROVIDER_OUTCOMES, _DEFAULT_TIMEOUT_SECONDS
+from fairlib.testing.chaos.harness import (
+    _DEGRADED_PROVIDER_OUTCOMES,
+    _DEFAULT_TIMEOUT_SECONDS,
+)
 
 
 def _format_turn_for_memory(step):
@@ -527,7 +539,9 @@ async def test_run_scheduled_walks_full_schedule_without_abort() -> None:
 
 
 @pytest.mark.asyncio
-async def test_mixed_faults_run_scheduled_returns_partial_results_before_abort() -> None:
+async def test_mixed_faults_run_scheduled_returns_partial_results_before_abort() -> (
+    None
+):
     scenario = get_scenario("mixed_faults")
     schedule = scenario.schedule()
     abort_step = next(

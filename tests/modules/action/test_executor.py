@@ -16,7 +16,11 @@ from pydantic import BaseModel
 from fairlib.core.errors import ToolInputValidationError, ToolInvocationError
 from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.interfaces.tools import (
-    AbstractTool, SideEffect, StringInput, TextResult, ToolOutput,
+    AbstractTool,
+    SideEffect,
+    StringInput,
+    TextResult,
+    ToolOutput,
 )
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
@@ -27,6 +31,7 @@ class _StringOnlyManager(AbstractSecurityManager):
 
     Non-string input is considered safe - which is exactly why the executor must hand it a string.
     """
+
     SENTINEL = "INJECT"
 
     def validate_input(self, input_data: Any, schema: Optional[dict] = None) -> bool:

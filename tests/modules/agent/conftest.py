@@ -219,9 +219,7 @@ def _make_components(memory):
         executor._bound_event_bus = bus
 
     executor.bind_event_bus = MagicMock(side_effect=_capture_bus)
-    executor.aexecute_batch = AsyncMock(
-        side_effect=_bridge_aexecute_to_batch(executor)
-    )
+    executor.aexecute_batch = AsyncMock(side_effect=_bridge_aexecute_to_batch(executor))
     return components
 
 

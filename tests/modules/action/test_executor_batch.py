@@ -104,7 +104,9 @@ def _calls(*names) -> List[Action]:
 @pytest.mark.asyncio
 async def test_order_preserved_all_read_only():
     tracker = _Tracker()
-    tools = [_InstrumentedTool(f"r{i}", SideEffect.READ_ONLY, tracker) for i in range(4)]
+    tools = [
+        _InstrumentedTool(f"r{i}", SideEffect.READ_ONLY, tracker) for i in range(4)
+    ]
     ex = _executor(*tools, tracker=tracker)
 
     results = await ex.aexecute_batch(_calls("r0", "r1", "r2", "r3"))
@@ -117,7 +119,9 @@ async def test_order_preserved_all_read_only():
 @pytest.mark.asyncio
 async def test_read_only_run_concurrently():
     tracker = _Tracker()
-    tools = [_InstrumentedTool(f"r{i}", SideEffect.READ_ONLY, tracker) for i in range(4)]
+    tools = [
+        _InstrumentedTool(f"r{i}", SideEffect.READ_ONLY, tracker) for i in range(4)
+    ]
     ex = _executor(*tools, tracker=tracker)
 
     await ex.aexecute_batch(_calls("r0", "r1", "r2", "r3"))
@@ -217,7 +221,9 @@ async def test_sequential_failure_does_not_abort_remainder():
 @pytest.mark.asyncio
 async def test_semaphore_bounds_concurrency():
     tracker = _Tracker()
-    tools = [_InstrumentedTool(f"r{i}", SideEffect.READ_ONLY, tracker) for i in range(5)]
+    tools = [
+        _InstrumentedTool(f"r{i}", SideEffect.READ_ONLY, tracker) for i in range(5)
+    ]
     ex = _executor(*tools, tracker=tracker, max_parallel_tools=2)
 
     await ex.aexecute_batch(_calls("r0", "r1", "r2", "r3", "r4"))
@@ -431,9 +437,7 @@ async def test_uncopyable_tool_input_never_raises_across_batch_boundary():
     ]
     ex = _executor(*tools, tracker=tracker, events=bus)
 
-    results = await ex.aexecute_batch(
-        [Action("r0", _Uncopyable()), Action("r1", "x")]
-    )
+    results = await ex.aexecute_batch([Action("r0", _Uncopyable()), Action("r1", "x")])
 
     assert len(results) == 2
     assert results[1].succeeded  # the sibling ran and completed

@@ -15,6 +15,7 @@ import logging
 
 import pytest
 
+from fairlib.core.errors import ConfigurationError
 from fairlib.modules.agent.factory import (
     _build_tool_registry,
     load_agent,
@@ -34,17 +35,17 @@ class _FakeLLM:
 
 def test_duplicate_tool_entry_is_deduped_not_fatal(caplog) -> None:
     caplog.set_level(logging.WARNING)
-    registry = _build_tool_registry({"tools": ["SafeCalculatorTool", "SafeCalculatorTool"]})
+    registry = _build_tool_registry(
+        {"tools": ["SafeCalculatorTool", "SafeCalculatorTool"]}
+    )
     # Registered once, and no ConfigurationError was raised.
     assert len(registry.get_all_tools()) == 1
     assert any("Duplicate tool" in r.message for r in caplog.records)
 
 
-def test_unknown_tool_is_skipped(caplog) -> None:
-    caplog.set_level(logging.WARNING)
-    registry = _build_tool_registry({"tools": ["NoSuchTool"]})
-    assert registry.get_all_tools() == {}
-    assert any("Unknown tool" in r.message for r in caplog.records)
+def test_unknown_tool_raises_configuration_error() -> None:
+    with pytest.raises(ConfigurationError, match="Unknown tool"):
+        _build_tool_registry({"tools": ["NoSuchTool"]})
 
 
 def test_known_tool_is_registered() -> None:
@@ -61,12 +62,16 @@ def test_load_agent_partial_config_replaces_not_merges(tmp_path) -> None:
     role - not the planner's shipped default. Replace semantics, where they
     actually bite: hand-written partial configs."""
     config = tmp_path / "agent.json"
-    config.write_text(json.dumps({
-        "version": "1.0",
-        "type": "agent",
-        "prompts": {"examples": ["User: hi\nThought: greet the user"]},
-        "agent": {"tools": ["SafeCalculatorTool"], "max_steps": 3},
-    }))
+    config.write_text(
+        json.dumps(
+            {
+                "version": "1.0",
+                "type": "agent",
+                "prompts": {"examples": ["User: hi\nThought: greet the user"]},
+                "agent": {"tools": ["SafeCalculatorTool"], "max_steps": 3},
+            }
+        )
+    )
 
     agent = load_agent(str(config), _FakeLLM())
 
@@ -77,12 +82,16 @@ def test_load_agent_partial_config_replaces_not_merges(tmp_path) -> None:
 
 def test_load_agent_full_config_applies_role(tmp_path) -> None:
     config = tmp_path / "agent.json"
-    config.write_text(json.dumps({
-        "version": "1.0",
-        "type": "agent",
-        "prompts": {"role_definition": "Configured role."},
-        "agent": {"tools": [], "max_steps": 3},
-    }))
+    config.write_text(
+        json.dumps(
+            {
+                "version": "1.0",
+                "type": "agent",
+                "prompts": {"role_definition": "Configured role."},
+                "agent": {"tools": [], "max_steps": 3},
+            }
+        )
+    )
 
     agent = load_agent(str(config), _FakeLLM())
 
@@ -95,18 +104,22 @@ def test_load_multi_agent_partial_worker_prompts_replace(tmp_path) -> None:
     contract as load_agent: a role-less worker prompts section clears the
     shipped default role."""
     config = tmp_path / "team.json"
-    config.write_text(json.dumps({
-        "version": "1.0",
-        "type": "multi_agent",
-        "manager": {"prompts": {"role_definition": "Coordinates the team."}},
-        "workers": {
-            "Researcher": {
-                "prompts": {"format_instructions": ["Answer tersely."]},
-                "agent": {"tools": [], "max_steps": 3},
+    config.write_text(
+        json.dumps(
+            {
+                "version": "1.0",
+                "type": "multi_agent",
+                "manager": {"prompts": {"role_definition": "Coordinates the team."}},
+                "workers": {
+                    "Researcher": {
+                        "prompts": {"format_instructions": ["Answer tersely."]},
+                        "agent": {"tools": [], "max_steps": 3},
+                    }
+                },
+                "max_delegation_steps": 5,
             }
-        },
-        "max_delegation_steps": 5,
-    }))
+        )
+    )
 
     manager = load_multi_agent(str(config), _FakeLLM())
 
@@ -126,18 +139,22 @@ def test_multi_agent_config_round_trips_through_extract(tmp_path) -> None:
     from fairlib.modules.agent.factory import extract_multi_agent_config
 
     config = tmp_path / "team.json"
-    config.write_text(json.dumps({
-        "version": "1.0",
-        "type": "multi_agent",
-        "manager": {"prompts": {"role_definition": "Coordinates the team."}},
-        "workers": {
-            "Researcher": {
-                "prompts": {"role_definition": "Finds facts."},
-                "agent": {"tools": [], "max_steps": 3},
+    config.write_text(
+        json.dumps(
+            {
+                "version": "1.0",
+                "type": "multi_agent",
+                "manager": {"prompts": {"role_definition": "Coordinates the team."}},
+                "workers": {
+                    "Researcher": {
+                        "prompts": {"role_definition": "Finds facts."},
+                        "agent": {"tools": [], "max_steps": 3},
+                    }
+                },
+                "max_delegation_steps": 5,
             }
-        },
-        "max_delegation_steps": 5,
-    }))
+        )
+    )
 
     manager = load_multi_agent(str(config), _FakeLLM())
     extracted = extract_multi_agent_config(manager)
@@ -145,6 +162,7 @@ def test_multi_agent_config_round_trips_through_extract(tmp_path) -> None:
     assert extracted["type"] == "multi_agent"
     assert extracted["max_delegation_steps"] == 5
     assert set(extracted["workers"]) == {"Researcher"}
+    assert extracted["manager"].get("workers") == {}
     from fairlib.core.prompts.store import PROMPTS_CONTENT_KEY
 
     assert (
@@ -193,12 +211,14 @@ def test_load_prompts_into_agent_reaches_model_after_first_plan(tmp_path) -> Non
     planner._prepare_and_build_messages(history, "go")  # primes the cache
 
     config = tmp_path / "prompts.json"
-    config.write_text(json.dumps(
-        {
-            "version": "1.0",
-            "prompts": {"role_definition": "Hot-reloaded optimizer role."},
-        }
-    ))
+    config.write_text(
+        json.dumps(
+            {
+                "version": "1.0",
+                "prompts": {"role_definition": "Hot-reloaded optimizer role."},
+            }
+        )
+    )
     load_prompts_into_agent(str(config), agent)
 
     prompt = planner._prepare_and_build_messages(history, "go")[0].content
@@ -213,12 +233,16 @@ def test_load_agent_rejects_non_int_max_steps(tmp_path) -> None:
     from fairlib.core.errors import ConfigurationError
 
     config = tmp_path / "agent.json"
-    config.write_text(json.dumps({
-        "version": "1.0",
-        "type": "agent",
-        "prompts": {},
-        "agent": {"tools": [], "max_steps": "10"},
-    }))
+    config.write_text(
+        json.dumps(
+            {
+                "version": "1.0",
+                "type": "agent",
+                "prompts": {},
+                "agent": {"tools": [], "max_steps": "10"},
+            }
+        )
+    )
 
     with pytest.raises(ConfigurationError):
         load_agent(str(config), _FakeLLM())
@@ -231,12 +255,16 @@ def test_load_agent_rejects_out_of_range_max_steps(tmp_path) -> None:
 
     for bad in (0, -5, 999_999_999):
         config = tmp_path / "agent.json"
-        config.write_text(json.dumps({
-            "version": "1.0",
-            "type": "agent",
-            "prompts": {},
-            "agent": {"tools": [], "max_steps": bad},
-        }))
+        config.write_text(
+            json.dumps(
+                {
+                    "version": "1.0",
+                    "type": "agent",
+                    "prompts": {},
+                    "agent": {"tools": [], "max_steps": bad},
+                }
+            )
+        )
         with pytest.raises(ConfigurationError):
             load_agent(str(config), _FakeLLM())
 
@@ -248,12 +276,16 @@ def test_load_agent_honors_saved_planner_type(tmp_path) -> None:
     from fairlib.modules.planning.react_planner import ReActPlanner
 
     config = tmp_path / "agent.json"
-    config.write_text(json.dumps({
-        "version": "1.0",
-        "type": "agent",
-        "prompts": {},
-        "agent": {"tools": [], "planner_type": "ReActPlanner"},
-    }))
+    config.write_text(
+        json.dumps(
+            {
+                "version": "1.0",
+                "type": "agent",
+                "prompts": {},
+                "agent": {"tools": [], "planner_type": "ReActPlanner"},
+            }
+        )
+    )
 
     agent = load_agent(str(config), _FakeLLM())
     assert isinstance(agent.planner, ReActPlanner)
@@ -267,12 +299,16 @@ def test_load_agent_rejects_unknown_planner_type(tmp_path) -> None:
     from fairlib.core.errors import ConfigurationError
 
     config = tmp_path / "agent.json"
-    config.write_text(json.dumps({
-        "version": "1.0",
-        "type": "agent",
-        "prompts": {},
-        "agent": {"tools": [], "planner_type": "TotallyFakePlanner"},
-    }))
+    config.write_text(
+        json.dumps(
+            {
+                "version": "1.0",
+                "type": "agent",
+                "prompts": {},
+                "agent": {"tools": [], "planner_type": "TotallyFakePlanner"},
+            }
+        )
+    )
 
     with pytest.raises(ConfigurationError):
         load_agent(str(config), _FakeLLM())

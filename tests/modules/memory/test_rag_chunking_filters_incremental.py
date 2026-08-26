@@ -50,7 +50,9 @@ class _FakeIndexIDMap:
         return int(self._ids.size)
 
     def add_with_ids(self, embs, ids):
-        self.base._vecs = embs if self.base._vecs.size == 0 else np.vstack([self.base._vecs, embs])
+        self.base._vecs = (
+            embs if self.base._vecs.size == 0 else np.vstack([self.base._vecs, embs])
+        )
         self._ids = np.concatenate([self._ids, ids])
 
     def search(self, q, k):
@@ -95,15 +97,19 @@ def _install_fake_faiss(monkeypatch):
 
 def test_document_processor_supports_pluggable_chunkers(tmp_path):
     text = "Alpha sentence. Beta sentence.\n\nGamma paragraph is here."
-    proc = DocumentProcessor({
-        "files_directory": str(tmp_path / "files"),
-        "supported_extensions": {".txt"},
-        "max_chunk_chars": 20,
-        "chunking_strategy": "sentence",
-    })
+    proc = DocumentProcessor(
+        {
+            "files_directory": str(tmp_path / "files"),
+            "supported_extensions": {".txt"},
+            "max_chunk_chars": 20,
+            "chunking_strategy": "sentence",
+        }
+    )
 
     sentence_chunks = proc.split_text(text)
-    fixed_chunks = proc.split_text(text, strategy=FixedSizeChunker(overlap=2), max_chars=10)
+    fixed_chunks = proc.split_text(
+        text, strategy=FixedSizeChunker(overlap=2), max_chars=10
+    )
     semantic_chunks = SemanticChunker().split_text(text, max_chars=30)
 
     assert all(len(chunk) <= 20 for chunk in sentence_chunks)
@@ -114,11 +120,13 @@ def test_document_processor_supports_pluggable_chunkers(tmp_path):
 
 def test_retriever_passes_metadata_filters_to_inmemory_store():
     store = InMemoryVectorStore()
-    store.add_documents([
-        Document("algebra", {"topic": "math"}),
-        Document("poetry", {"topic": "literature"}),
-        Document("geometry", {"topic": "math"}),
-    ])
+    store.add_documents(
+        [
+            Document("algebra", {"topic": "math"}),
+            Document("poetry", {"topic": "literature"}),
+            Document("geometry", {"topic": "math"}),
+        ]
+    )
     retriever = SimpleRetriever(store)
 
     hits = retriever.retrieve("anything", top_k=5, metadata_filter={"topic": "math"})
@@ -128,7 +136,9 @@ def test_retriever_passes_metadata_filters_to_inmemory_store():
 
 def test_faiss_store_incremental_add_filter_and_json_mapping(tmp_path, monkeypatch):
     _install_fake_faiss(monkeypatch)
-    store = vf_mod.FaissVectorStore(_DummyEmbedder(), index_dir=str(tmp_path), normalize=False)
+    store = vf_mod.FaissVectorStore(
+        _DummyEmbedder(), index_dir=str(tmp_path), normalize=False
+    )
     store.add_documents([Document("alpha", {"topic": "a"})])
     store.add_documents([Document("zzzzzz", {"topic": "z"})])
 
@@ -138,7 +148,14 @@ def test_faiss_store_incremental_add_filter_and_json_mapping(tmp_path, monkeypat
     hits = store.similarity_search("zz", k=1, metadata_filter={"topic": "z"})
     assert [doc.page_content for doc in hits] == ["zzzzzz"]
 
-    reloaded = vf_mod.FaissVectorStore(_DummyEmbedder(), index_dir=str(tmp_path), normalize=False)
+    reloaded = vf_mod.FaissVectorStore(
+        _DummyEmbedder(), index_dir=str(tmp_path), normalize=False
+    )
     assert reloaded.load() is True
     assert reloaded.ntotal == 2
-    assert reloaded.similarity_search("zz", k=1, metadata_filter={"topic": "z"})[0].metadata["topic"] == "z"
+    assert (
+        reloaded.similarity_search("zz", k=1, metadata_filter={"topic": "z"})[
+            0
+        ].metadata["topic"]
+        == "z"
+    )

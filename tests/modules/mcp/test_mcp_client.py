@@ -9,6 +9,7 @@ These tests verify:
 - Tool discovery and caching
 - Graceful disconnection
 """
+
 import pytest
 from unittest.mock import MagicMock, patch
 
@@ -22,10 +23,7 @@ class TestMCPServerConfig:
     def test_stdio_config_requires_command(self):
         """Stdio transport should have command specified."""
         config = MCPServerConfig(
-            name="test-server",
-            transport="stdio",
-            command="python",
-            args=["server.py"]
+            name="test-server", transport="stdio", command="python", args=["server.py"]
         )
         assert config.transport == "stdio"
         assert config.command == "python"
@@ -34,9 +32,7 @@ class TestMCPServerConfig:
     def test_sse_config_requires_url(self):
         """SSE transport should have URL specified."""
         config = MCPServerConfig(
-            name="test-server",
-            transport="sse",
-            url="http://localhost:8080/sse"
+            name="test-server", transport="sse", url="http://localhost:8080/sse"
         )
         assert config.transport == "sse"
         assert config.url == "http://localhost:8080/sse"
@@ -44,28 +40,21 @@ class TestMCPServerConfig:
     def test_default_timeout(self):
         """Default timeout should be 30 seconds."""
         config = MCPServerConfig(
-            name="test-server",
-            transport="stdio",
-            command="python"
+            name="test-server", transport="stdio", command="python"
         )
         assert config.timeout == 30
 
     def test_custom_timeout(self):
         """Custom timeout should be accepted."""
         config = MCPServerConfig(
-            name="test-server",
-            transport="stdio",
-            command="python",
-            timeout=60
+            name="test-server", transport="stdio", command="python", timeout=60
         )
         assert config.timeout == 60
 
     def test_enabled_default_true(self):
         """Servers should be enabled by default."""
         config = MCPServerConfig(
-            name="test-server",
-            transport="stdio",
-            command="python"
+            name="test-server", transport="stdio", command="python"
         )
         assert config.enabled is True
 
@@ -75,7 +64,7 @@ class TestMCPServerConfig:
             name="test-server",
             transport="stdio",
             command="python",
-            env={"API_KEY": "secret", "DEBUG": "true"}
+            env={"API_KEY": "secret", "DEBUG": "true"},
         )
         assert config.env == {"API_KEY": "secret", "DEBUG": "true"}
 
@@ -85,7 +74,7 @@ class TestMCPClientInitialization:
 
     def test_client_raises_without_mcp_library(self):
         """Client should raise ImportError if mcp library not installed."""
-        with patch.dict('sys.modules', {'mcp': None}):
+        with patch.dict("sys.modules", {"mcp": None}):
             # This tests the import guard behavior
             pass  # The actual import guard is tested via integration
 
@@ -93,6 +82,7 @@ class TestMCPClientInitialization:
         """Client should store the provided configuration."""
         try:
             from fairlib.modules.mcp.client.mcp_client import MCPClient, MCP_INSTALLED
+
             if not MCP_INSTALLED:
                 pytest.skip("MCP library not installed")
 
@@ -100,7 +90,7 @@ class TestMCPClientInitialization:
                 name="test-server",
                 transport="stdio",
                 command="python",
-                args=["server.py"]
+                args=["server.py"],
             )
             client = MCPClient(config)
             assert client.config == config
@@ -112,13 +102,12 @@ class TestMCPClientInitialization:
         """Client should start in disconnected state."""
         try:
             from fairlib.modules.mcp.client.mcp_client import MCPClient, MCP_INSTALLED
+
             if not MCP_INSTALLED:
                 pytest.skip("MCP library not installed")
 
             config = MCPServerConfig(
-                name="test-server",
-                transport="stdio",
-                command="python"
+                name="test-server", transport="stdio", command="python"
             )
             client = MCPClient(config)
             assert client.is_connected is False
@@ -136,7 +125,7 @@ class TestMCPClientSSETransport:
             name="brave-search",
             transport="sse",
             url="http://localhost:8080/sse",
-            timeout=30
+            timeout=30,
         )
         assert config.transport == "sse"
         assert config.url == "http://localhost:8080/sse"
@@ -146,6 +135,7 @@ class TestMCPClientSSETransport:
         """SSE connection should handle errors gracefully."""
         try:
             from fairlib.modules.mcp.client.mcp_client import MCPClient, MCP_INSTALLED
+
             if not MCP_INSTALLED:
                 pytest.skip("MCP library not installed")
 
@@ -153,7 +143,7 @@ class TestMCPClientSSETransport:
                 name="test-sse",
                 transport="sse",
                 url="http://localhost:99999/sse",  # Invalid port
-                timeout=2  # Short timeout for test
+                timeout=2,  # Short timeout for test
             )
             client = MCPClient(config)
 
@@ -169,6 +159,7 @@ class TestMCPClientSSETransport:
         """SSE transport without URL should raise error."""
         try:
             from fairlib.modules.mcp.client.mcp_client import MCPClient, MCP_INSTALLED
+
             if not MCP_INSTALLED:
                 pytest.skip("MCP library not installed")
 
@@ -176,7 +167,7 @@ class TestMCPClientSSETransport:
                 name="test-sse",
                 transport="sse",
                 # No URL provided
-                timeout=2
+                timeout=2,
             )
             client = MCPClient(config)
 
@@ -195,6 +186,7 @@ class TestMCPClientStdioTransport:
         """Stdio transport without command should raise error."""
         try:
             from fairlib.modules.mcp.client.mcp_client import MCPClient, MCP_INSTALLED
+
             if not MCP_INSTALLED:
                 pytest.skip("MCP library not installed")
 
@@ -202,7 +194,7 @@ class TestMCPClientStdioTransport:
                 name="test-stdio",
                 transport="stdio",
                 # No command provided
-                timeout=2
+                timeout=2,
             )
             client = MCPClient(config)
 
@@ -221,13 +213,12 @@ class TestMCPClientDisconnect:
         """Disconnect should be safe when not connected."""
         try:
             from fairlib.modules.mcp.client.mcp_client import MCPClient, MCP_INSTALLED
+
             if not MCP_INSTALLED:
                 pytest.skip("MCP library not installed")
 
             config = MCPServerConfig(
-                name="test-server",
-                transport="stdio",
-                command="python"
+                name="test-server", transport="stdio", command="python"
             )
             client = MCPClient(config)
 
@@ -247,6 +238,7 @@ class TestMCPToolAdapter:
         try:
             from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter
             from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED
+
             if not MCP_INSTALLED:
                 pytest.skip("MCP library not installed")
 
@@ -259,10 +251,10 @@ class TestMCPToolAdapter:
                     "type": "object",
                     "properties": {
                         "query": {"type": "string", "description": "Search query"},
-                        "limit": {"type": "integer", "description": "Max results"}
+                        "limit": {"type": "integer", "description": "Max results"},
                     },
-                    "required": ["query"]
-                }
+                    "required": ["query"],
+                },
             }
 
             adapter = MCPToolAdapter(mock_client, tool_info, name_prefix="brave_")
@@ -283,6 +275,7 @@ class TestMCPToolRegistry:
         try:
             from fairlib.modules.mcp.client.mcp_tool_registry import MCPToolRegistry
             from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED
+
             if not MCP_INSTALLED:
                 pytest.skip("MCP library not installed")
 
@@ -299,6 +292,7 @@ class TestMCPToolRegistry:
         try:
             from fairlib.modules.mcp.client.mcp_tool_registry import MCPToolRegistry
             from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED
+
             if not MCP_INSTALLED:
                 pytest.skip("MCP library not installed")
 
@@ -317,7 +311,9 @@ class TestMCPIntegrationScenarios:
     def test_hybrid_registry_concept(self):
         """Test that composite registry can combine MCP and local tools."""
         try:
-            from fairlib.modules.action.tools.composite_registry import CompositeToolRegistry
+            from fairlib.modules.action.tools.composite_registry import (
+                CompositeToolRegistry,
+            )
             from fairlib import ToolRegistry, SafeCalculatorTool
 
             # Create local registry with a tool
@@ -344,7 +340,7 @@ class TestMCPIntegrationScenarios:
             transport="sse",
             url="http://localhost:8080/sse",
             timeout=30,
-            enabled=True
+            enabled=True,
         )
 
         # Verify all fields

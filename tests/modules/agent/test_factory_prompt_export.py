@@ -33,6 +33,7 @@ from fairlib.modules.agent.factory import (
     load_multi_agent,
     load_prompts_into_agent,
     save_agent_config,
+    save_multi_agent_config,
 )
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
@@ -262,6 +263,7 @@ def test_load_prompts_into_agent_clears_stale_role_description(tmp_path):
 
 
 def test_extract_config_cycle_raises_configuration_error():
+    from fairlib.modules.agent.factory import extract_multi_agent_config
     from fairlib.modules.agent.worker_manager import build_worker_manager
     from fairlib.modules.agent.worker_tool import WorkerAgentTool
 
@@ -280,11 +282,14 @@ def test_extract_config_cycle_raises_configuration_error():
     manager.planner.tool_registry.register_tool(
         WorkerAgentTool(manager, name="self", description="manager as worker")
     )
-    with pytest.raises(ConfigurationError, match="[Cc]ycle"):
+    with pytest.raises(ConfigurationError, match="save_multi_agent_config"):
         extract_config(manager)
+    with pytest.raises(ConfigurationError, match="save_multi_agent_config"):
+        extract_multi_agent_config(manager)
 
 
 def test_extract_config_allows_shared_worker_aliases():
+    from fairlib.modules.agent.factory import extract_multi_agent_config
     from fairlib.modules.agent.worker_manager import build_worker_manager
     from fairlib.modules.agent.worker_tool import WorkerAgentTool
 
@@ -303,7 +308,7 @@ def test_extract_config_allows_shared_worker_aliases():
             WorkerAgentTool(shared_worker, name="beta", description="beta"),
         ],
     )
-    config = extract_config(manager)
+    config = extract_multi_agent_config(manager)
     workers = config["workers"]
     assert set(workers) == {"alpha", "beta"}
     assert workers["alpha"]["prompts"] == workers["beta"]["prompts"]
@@ -831,9 +836,137 @@ def test_load_agent_round_trips_nested_workers(tmp_path):
     )
     manager = build_worker_manager(llm, [worker_tool])
     path = tmp_path / "manager.json"
-    save_agent_config(manager, str(path))
-    loaded = load_agent(str(path), llm)
+    with pytest.raises(ConfigurationError, match="save_multi_agent_config"):
+        save_agent_config(manager, str(path))
+
+
+def test_save_multi_agent_config_round_trips_nested_workers(tmp_path):
+    from fairlib.modules.agent.worker_manager import build_worker_manager
+    from fairlib.modules.agent.worker_tool import WorkerAgentTool
+
+    llm = _mock_llm()
+    dummy_worker = SimpleAgent(
+        llm,
+        SimpleReActPlanner(llm, ToolRegistry()),
+        _real_executor(),
+        _ListMemory(),
+        stateless=True,
+        role_description="alpha worker",
+    )
+    worker_tool = WorkerAgentTool(
+        dummy_worker, name="alpha", description="alpha worker"
+    )
+    manager = build_worker_manager(llm, [worker_tool])
+    path = tmp_path / "team.json"
+    save_multi_agent_config(manager, str(path))
+    loaded = load_multi_agent(str(path), llm)
     assert "alpha" in loaded.planner.tool_registry.get_all_tools()
+
+
+def test_load_prompts_into_rejects_multi_agent_config(tmp_path):
+    path = tmp_path / "team.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": "1.0",
+                "type": "multi_agent",
+                "manager": {
+                    "prompts": {"content": {"role_definition": "Mgr."}},
+                    "agent": {"tools": []},
+                },
+                "workers": {
+                    "w1": {
+                        "version": "1.0",
+                        "type": "agent",
+                        "prompts": {"content": {}},
+                        "agent": {"tools": []},
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    agent = _build_agent()
+    with pytest.raises(ConfigurationError, match="multi_agent"):
+        load_prompts_into_agent(str(path), agent)
+
+
+def test_multi_agent_manager_non_worker_tool_round_trip(tmp_path):
+    from fairlib.modules.action.tools.builtin_tools.safe_calculator import (
+        SafeCalculatorTool,
+    )
+    from fairlib.modules.agent.worker_manager import build_worker_manager
+    from fairlib.modules.agent.worker_tool import WorkerAgentTool
+
+    llm = _mock_llm()
+    worker = SimpleAgent(
+        llm,
+        SimpleReActPlanner(llm, ToolRegistry()),
+        _real_executor(),
+        _ListMemory(),
+        stateless=True,
+    )
+    worker_tool = WorkerAgentTool(worker, name="CalcWorker", description="Math.")
+    manager = build_worker_manager(llm, [SafeCalculatorTool(), worker_tool])
+    path = tmp_path / "team_with_calc.json"
+    save_multi_agent_config(manager, str(path))
+    loaded = load_multi_agent(str(path), llm)
+    tools = loaded.planner.tool_registry.get_all_tools()
+    assert "safe_calculator" in tools
+    assert "CalcWorker" in tools
+
+
+def test_load_agent_from_config_dict_rejects_multi_agent():
+    from fairlib.modules.agent.factory import load_agent_from_config_dict
+
+    with pytest.raises(ConfigurationError, match="load_multi"):
+        load_agent_from_config_dict(
+            {
+                "version": "1.0",
+                "type": "multi_agent",
+                "manager": {"prompts": {}, "agent": {"tools": []}},
+                "workers": {},
+            },
+            _mock_llm(),
+        )
+
+
+def test_load_agent_rejects_unknown_tool_in_config(tmp_path):
+    llm = _mock_llm()
+    path = tmp_path / "bad_tool.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": "1.0",
+                "type": "agent",
+                "prompts": {"content": {}},
+                "agent": {"tools": ["NoSuchTool"]},
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigurationError, match="Unknown tool"):
+        load_agent(str(path), llm)
+
+
+def test_load_agent_config_rejects_invalid_rendered_mandatory_instructions(tmp_path):
+    path = tmp_path / "bad_rendered.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": "1.0",
+                "type": "agent",
+                "prompts": {
+                    "content": {},
+                    "rendered": {"mandatory_instructions": "not a list"},
+                },
+                "agent": {"tools": []},
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigurationError, match="mandatory_instructions"):
+        load_agent_config(str(path))
 
 
 @pytest.mark.asyncio

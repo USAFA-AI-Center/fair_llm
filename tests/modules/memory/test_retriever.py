@@ -10,6 +10,7 @@ class _FakeVectorStore:
     - similarity_search(query, k, **kwargs) returns k docs out of a fixed pool
     - asimilarity_search(...) is the async counterpart
     """
+
     def __init__(self):
         self.pool = [f"DOC_{i}" for i in range(10)]
         self.last_sync = {"query": None, "k": None, "kwargs": None}

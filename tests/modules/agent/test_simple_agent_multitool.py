@@ -111,7 +111,11 @@ def test_batch_dispatches_via_aexecute_batch_in_order(mock_components, build_age
     # The single-call path was never used.
     mock_components["tool_executor"].aexecute.assert_not_awaited()
     # One Observation per result, tagged and in original order.
-    observations = [c for c in _added_contents(mock_components["memory"]) if c.startswith("Observation: [")]
+    observations = [
+        c
+        for c in _added_contents(mock_components["memory"])
+        if c.startswith("Observation: [")
+    ]
     assert observations == [
         "Observation: [read_a] obs-read_a",
         "Observation: [read_b] obs-read_b",
@@ -144,8 +148,7 @@ def test_single_action_turn_routes_through_aexecute_batch(mock_components, build
     passed = mock_components["tool_executor"].aexecute_batch.await_args.args[0]
     assert [a.tool_name for a in passed] == ["solo"]
     assert (
-        mock_components["tool_executor"].aexecute_batch.await_args.kwargs["step"]
-        == 0
+        mock_components["tool_executor"].aexecute_batch.await_args.kwargs["step"] == 0
     )
     mock_components["tool_executor"].aexecute.assert_not_awaited()
 
@@ -219,7 +222,9 @@ def test_non_emitting_executor_is_accepted_and_stays_silent(mock_components):
     assert agent.tool_executor.event_bus is None
 
 
-def test_batch_path_defers_events_to_executor_when_bus_shared(mock_components, build_agent):
+def test_batch_path_defers_events_to_executor_when_bus_shared(
+    mock_components, build_agent
+):
     bus = AgentEventBus()
     pre = []
     bus.subscribe(ToolCallPreEvent, pre.append)
@@ -314,7 +319,9 @@ def test_repeat_signature_guard_fires_on_repeated_batch(mock_components, build_a
     bus = AgentEventBus()
     guard_events = []
     bus.subscribe(LoopGuardTrippedEvent, guard_events.append)
-    agent = build_agent(mock_components, events=bus, repeat_signature_threshold=2, max_steps=5)
+    agent = build_agent(
+        mock_components, events=bus, repeat_signature_threshold=2, max_steps=5
+    )
     batch = ToolCallBatch(
         thought=Thought(text="t"),
         actions=(Action("a", "x"), Action("b", "y")),
@@ -328,16 +335,20 @@ def test_repeat_signature_guard_fires_on_repeated_batch(mock_components, build_a
     with pytest.raises(Exception):
         asyncio.run(agent.arun("go"))  # never finalizes -> MaxStepsExceeded
 
-    assert any(
-        e.guard_type == GuardType.REPEAT_SIGNATURE for e in guard_events
-    ), "repeat-signature guard should fire on a repeated batch"
+    assert any(e.guard_type == GuardType.REPEAT_SIGNATURE for e in guard_events), (
+        "repeat-signature guard should fire on a repeated batch"
+    )
 
 
-def test_consecutive_error_guard_fires_when_all_calls_fail(mock_components, build_agent):
+def test_consecutive_error_guard_fires_when_all_calls_fail(
+    mock_components, build_agent
+):
     bus = AgentEventBus()
     guard_events = []
     bus.subscribe(LoopGuardTrippedEvent, guard_events.append)
-    agent = build_agent(mock_components, events=bus, consecutive_error_threshold=2, max_steps=6)
+    agent = build_agent(
+        mock_components, events=bus, consecutive_error_threshold=2, max_steps=6
+    )
     # Each turn issues a fresh batch (distinct input) so the repeat-signature
     # guard never interferes; every call fails.
     counter = {"n": 0}
@@ -357,12 +368,14 @@ def test_consecutive_error_guard_fires_when_all_calls_fail(mock_components, buil
     with pytest.raises(Exception):
         asyncio.run(agent.arun("go"))
 
-    assert any(
-        e.guard_type == GuardType.CONSECUTIVE_ERROR for e in guard_events
-    ), "all-failed batches should trip the consecutive-error guard"
+    assert any(e.guard_type == GuardType.CONSECUTIVE_ERROR for e in guard_events), (
+        "all-failed batches should trip the consecutive-error guard"
+    )
 
 
-def test_unverified_completion_flagged_after_all_failed_batch(mock_components, build_agent):
+def test_unverified_completion_flagged_after_all_failed_batch(
+    mock_components, build_agent
+):
     bus = AgentEventBus()
     unverified = []
     bus.subscribe(UnverifiedCompletionEvent, unverified.append)
@@ -391,7 +404,9 @@ def test_empty_batch_raises_planner_parse_error_at_construction():
         ToolCallBatch(thought=Thought(text="t"), actions=())
 
 
-def test_consecutive_error_guard_trips_on_mixed_failure_batch(mock_components, build_agent):
+def test_consecutive_error_guard_trips_on_mixed_failure_batch(
+    mock_components, build_agent
+):
     # A persistently failing call must not be hidden by a trivial success in
     # the same turn: any failed call counts the turn as an error crossing.
     bus = AgentEventBus()
@@ -420,12 +435,14 @@ def test_consecutive_error_guard_trips_on_mixed_failure_batch(mock_components, b
     with pytest.raises(Exception):
         asyncio.run(agent.arun("go"))
 
-    assert any(
-        e.guard_type == GuardType.CONSECUTIVE_ERROR for e in guard_events
-    ), "mixed-failure batches must trip the consecutive-error guard"
+    assert any(e.guard_type == GuardType.CONSECUTIVE_ERROR for e in guard_events), (
+        "mixed-failure batches must trip the consecutive-error guard"
+    )
 
 
-def test_batch_observation_carries_schema_hint_on_validation_error(mock_components, build_agent):
+def test_batch_observation_carries_schema_hint_on_validation_error(
+    mock_components, build_agent
+):
     """The executor boundary renders the failure observation (hint included)
     via ToolInvocationError.render_observation; the agent stores the result's
     observation verbatim, so memory matches what any event carried."""
@@ -459,18 +476,17 @@ def test_batch_observation_carries_schema_hint_on_validation_error(mock_componen
 
     contents = _added_contents(mock_components["memory"])
     assert any(
-        "Expected input for 'strict_tool'" in c and "field_a" in c
-        for c in contents
+        "Expected input for 'strict_tool'" in c and "field_a" in c for c in contents
     ), f"schema hint missing from batch observation; got {contents}"
 
 
-def test_single_and_batch_observation_share_format_via_planner(mock_components, build_agent):
+def test_single_and_batch_observation_share_format_via_planner(
+    mock_components, build_agent
+):
     agent = build_agent(mock_components)
     mock_components["planner"].aplan = AsyncMock(
         side_effect=[
-            ToolCallBatch(
-                thought=Thought(text="one"), actions=(Action("solo", "x"),)
-            ),
+            ToolCallBatch(thought=Thought(text="one"), actions=(Action("solo", "x"),)),
             ToolCallBatch(
                 thought=Thought(text="two"),
                 actions=(Action("a", "x"), Action("b", "y")),
@@ -533,7 +549,9 @@ def test_oversized_batch_takes_corrective_reprompt_path(mock_components, build_a
     assert "max_actions_per_turn=2" in corrective[0], corrective[0]
 
 
-def test_malformed_plan_result_takes_corrective_reprompt_path(mock_components, build_agent):
+def test_malformed_plan_result_takes_corrective_reprompt_path(
+    mock_components, build_agent
+):
     """A plan_result that is neither FinalAnswer, tuple, nor ToolCallBatch is
     re-prompted like any parse failure, with the event emitted - it must not
     abort the run with an uncaught PlannerParseError."""
@@ -673,12 +691,16 @@ def test_batch_call_ids_reach_the_observation_formatter(mock_components, build_a
     assert asyncio.run(agent.arun("go")) == "done"
 
     calls = mock_components["planner"].format_observation_for_memory.call_args_list
-    observation_calls = [c for c in calls if c.args and c.args[0] in ("read_a", "read_b")]
+    observation_calls = [
+        c for c in calls if c.args and c.args[0] in ("read_a", "read_b")
+    ]
     assert observation_calls[0].kwargs.get("call_id") == "call_A"
     assert observation_calls[1].kwargs.get("call_id") is None
 
 
-def test_single_action_call_id_reaches_the_observation_formatter(mock_components, build_agent):
+def test_single_action_call_id_reaches_the_observation_formatter(
+    mock_components, build_agent
+):
     """A batch-of-one turn threads the Action's call_id to
     format_observation_for_memory like any batch member."""
     agent = build_agent(mock_components)

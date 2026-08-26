@@ -55,9 +55,7 @@ def _scripted_llm(*json_payloads):
 def _turn(thought, *actions):
     return {
         "thought": thought,
-        "actions": [
-            {"tool_name": name, "tool_input": task} for name, task in actions
-        ],
+        "actions": [{"tool_name": name, "tool_input": task} for name, task in actions],
     }
 
 
@@ -215,9 +213,7 @@ def test_external_default_delegation_runs_as_a_barrier():
             _ro_tool("alpha", tracker),
             _ro_tool("beta", tracker),
             # Default EXTERNAL: no side_effect argument on purpose.
-            WorkerAgentTool(
-                barrier_worker, name="gate", description="Barrier worker."
-            ),
+            WorkerAgentTool(barrier_worker, name="gate", description="Barrier worker."),
         ],
     )
 
@@ -256,9 +252,7 @@ def test_manager_wraps_as_worker_of_an_outer_manager():
         _turn("delegate down", ("leaf", "leaf task")),
         _final("inner-answer"),
     )
-    inner_manager = build_worker_manager(
-        inner_llm, [_ro_tool("leaf")], stateless=True
-    )
+    inner_manager = build_worker_manager(inner_llm, [_ro_tool("leaf")], stateless=True)
     outer_llm = _scripted_llm(
         _turn("delegate to the inner manager", ("inner", "outer task")),
         _final("outer-answer"),
@@ -277,9 +271,7 @@ def test_manager_wraps_as_worker_of_an_outer_manager():
     answer = asyncio.run(outer_manager.arun("go"))
 
     assert answer == "outer-answer"
-    assert _observations(outer_manager) == [
-        f"{OBSERVATION_PREFIX}[inner] inner-answer"
-    ]
+    assert _observations(outer_manager) == [f"{OBSERVATION_PREFIX}[inner] inner-answer"]
 
 
 def test_empty_worker_roster_rejected():
@@ -298,9 +290,7 @@ def test_duplicate_worker_names_rejected():
 def test_security_manager_forwarded_to_executor():
     llm = MagicMock(spec=AbstractChatModel)
     security = MagicMock()
-    manager = build_worker_manager(
-        llm, [_ro_tool("alpha")], security_manager=security
-    )
+    manager = build_worker_manager(llm, [_ro_tool("alpha")], security_manager=security)
     assert manager.tool_executor.security_manager is security
 
 
@@ -316,11 +306,12 @@ def test_security_manager_forwarded_to_worker_executors():
         stateless=True,
     )
     worker_tool = WorkerAgentTool(
-        worker, name="alpha", description="Worker alpha.", side_effect=SideEffect.READ_ONLY
+        worker,
+        name="alpha",
+        description="Worker alpha.",
+        side_effect=SideEffect.READ_ONLY,
     )
-    manager = build_worker_manager(
-        llm, [worker_tool], security_manager=security
-    )
+    manager = build_worker_manager(llm, [worker_tool], security_manager=security)
     assert worker.tool_executor.security_manager is security
     assert manager.tool_executor.security_manager is security
 

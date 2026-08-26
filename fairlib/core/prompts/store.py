@@ -53,7 +53,6 @@ RENDERED_SYSTEM_PROMPT_KEY = "rendered_system_prompt"
 MANDATORY_INSTRUCTIONS_KEY = "mandatory_instructions"
 
 DATE_CONTEXT_MARKER = "# --- Current Date Information ---"
-_NON_DETERMINISTIC_KEYS = frozenset({"exported_at", "snapshot_id"})
 
 CAPTURE_NOT_SUPPORTED_MSG = (
     "Planner does not support prompt configuration capture; "
@@ -223,8 +222,7 @@ def apply_prompts(prompts: Dict[str, Any], builder: PromptBuilder) -> PromptBuil
             "Prompt content must be a JSON object mapping PromptBuilder "
             f"fields; got {type(prompts).__name__}."
         )
-    legacy_tools = prompts.get(TOOL_INSTRUCTIONS_KEY)
-    if legacy_tools:
+    if TOOL_INSTRUCTIONS_KEY in prompts:
         raise ConfigurationError(
             f"'{TOOL_INSTRUCTIONS_KEY}' in prompt content is not supported; "
             "tool descriptions are generated from the tool registry."

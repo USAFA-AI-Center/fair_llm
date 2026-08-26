@@ -112,6 +112,11 @@ def test_apply_prompts_rejects_hand_written_tool_instructions():
     assert "tool registry" in str(excinfo.value)
 
 
+def test_apply_prompts_rejects_empty_tool_instructions_key():
+    with pytest.raises(ConfigurationError, match="tool_instructions"):
+        apply_prompts({"tool_instructions": []}, PromptBuilder())
+
+
 def test_apply_prompts_missing_worker_field_raises_typed():
     prompts = {"worker_instructions": [{"role_description": "no name"}]}
     with pytest.raises(ConfigurationError) as excinfo:
@@ -188,4 +193,16 @@ def test_extract_rendered_prompt_document_incomplete_capture_raises_typed():
             return {"tool_instructions": "x"}
 
     with pytest.raises(ConfigurationError):
+        extract_rendered_prompt_document(_BadPlanner())
+
+
+def test_extract_rendered_prompt_document_rejects_invalid_mandatory_instructions():
+    class _BadPlanner:
+        def capture_prompt_configuration(self):
+            return {
+                "content": {},
+                "mandatory_instructions": "not a list",
+            }
+
+    with pytest.raises(ConfigurationError, match="mandatory_instructions"):
         extract_rendered_prompt_document(_BadPlanner())

@@ -73,20 +73,24 @@ async def test_arun_with_trace_returns_append_only_event_trace():
     llm = MagicMock(spec=AbstractChatModel)
     memory = _ListMemory()
 
-    calls = iter([
-        ToolCallBatch(
-            thought=Thought(text="need tool"),
-            actions=(Action(tool_name="lookup", tool_input={"q": "x"}),),
-        ),
-        FinalAnswer(text="done"),
-    ])
+    calls = iter(
+        [
+            ToolCallBatch(
+                thought=Thought(text="need tool"),
+                actions=(Action(tool_name="lookup", tool_input={"q": "x"}),),
+            ),
+            FinalAnswer(text="done"),
+        ]
+    )
 
     async def _aplan(history, request, **kwargs):
         return next(calls)
 
     planner.aplan = AsyncMock(side_effect=_aplan)
     planner.format_turn_for_memory = MagicMock(
-        side_effect=lambda item: Message(role="assistant", content=getattr(item, "text", repr(item)))
+        side_effect=lambda item: Message(
+            role="assistant", content=getattr(item, "text", repr(item))
+        )
     )
     planner.format_observation_for_memory = MagicMock(
         side_effect=lambda tool_name, observation, call_id=None: Message(
@@ -108,7 +112,10 @@ async def test_arun_with_trace_returns_append_only_event_trace():
         "ToolCallPostEvent",
     }
     assert trace.steps[0].step == 0
-    assert any(event.event_type == "ToolCallPostEvent" and event.payload["succeeded"] is True for event in trace.events)
+    assert any(
+        event.event_type == "ToolCallPostEvent" and event.payload["succeeded"] is True
+        for event in trace.events
+    )
     as_dict = trace.to_dict()
     assert as_dict["events"][0]["sequence"] == 0
 
@@ -158,7 +165,8 @@ async def test_batch_turn_tool_events_bucket_under_the_agent_step():
     trace = await agent.arun_with_trace("go")
 
     tool_events = [
-        e for e in trace.events
+        e
+        for e in trace.events
         if e.event_type in ("ToolCallPreEvent", "ToolCallPostEvent")
     ]
     assert len(tool_events) == 4
@@ -172,22 +180,21 @@ async def test_batch_turn_tool_events_bucket_under_the_agent_step():
     # The step buckets therefore contain the batch's tool events under the
     # dispatching step, not scattered across index-shaped buckets.
     step_zero = next(s for s in trace.steps if s.step == 0)
-    assert sum(
-        1
-        for e in step_zero.events
-        if e.event_type in ("ToolCallPreEvent", "ToolCallPostEvent")
-    ) == 4
+    assert (
+        sum(
+            1
+            for e in step_zero.events
+            if e.event_type in ("ToolCallPreEvent", "ToolCallPostEvent")
+        )
+        == 4
+    )
     # The scheduling decision is part of the traced event set and buckets
     # under the same step.
-    scheduled = [
-        e for e in trace.events if e.event_type == "ToolBatchScheduledEvent"
-    ]
+    scheduled = [e for e in trace.events if e.event_type == "ToolBatchScheduledEvent"]
     assert len(scheduled) == 1
     assert scheduled[0].payload["batch_size"] == 2
     assert scheduled[0].payload["step"] == 0
-    assert any(
-        e.event_type == "ToolBatchScheduledEvent" for e in step_zero.events
-    )
+    assert any(e.event_type == "ToolBatchScheduledEvent" for e in step_zero.events)
     # Parse errors bucket under their causal step too.
     from fairlib.core.trace import _TRACE_EVENT_TYPES
     from fairlib.core.events import (

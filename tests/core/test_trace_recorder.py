@@ -24,6 +24,4 @@ def test_tool_call_retry_event_is_traced():
     )
     trace = recorder.finish(input_text="go")
 
-    assert any(
-        record.event_type == "ToolCallRetryEvent" for record in trace.events
-    )
+    assert any(record.event_type == "ToolCallRetryEvent" for record in trace.events)

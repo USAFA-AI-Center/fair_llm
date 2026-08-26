@@ -72,7 +72,9 @@ async def test_runs_command_and_captures_stdout(root):
 @pytest.mark.asyncio
 async def test_runs_in_the_root_as_cwd(root):
     # Reading a root-relative file only works if the command's cwd is the root.
-    out = await ShellTool(root, AllowAllSecurity()).acall(ShellInput(command="cat hello.txt"))
+    out = await ShellTool(root, AllowAllSecurity()).acall(
+        ShellInput(command="cat hello.txt")
+    )
     assert out.exit_code == 0
     assert "file contents here" in out.stdout
 
