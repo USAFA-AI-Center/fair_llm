@@ -18,6 +18,7 @@ from typing import Any, Dict
 
 import yaml
 from pydantic import ValidationError
+from pydantic_core import PydanticSerializationError
 
 from fairlib.core.agent_config import (
     CONFIG_RECURSION_MSG,
@@ -28,6 +29,11 @@ from fairlib.core.agent_config import (
     MultiAgentConfigDocument,
     PromptsSection,
     ResolvedSettings,
+    SanitizerRecord,
+    StreamingRecord,
+    ToolDispatchRecord,
+    _DEFAULT_MAX_STEPS,
+    _DEFAULT_PLANNER_TYPE,
     _wrap_validation_error,
     new_snapshot_id,
     new_snapshot_metadata,
@@ -35,11 +41,6 @@ from fairlib.core.agent_config import (
     parse_config_file_text,
     parse_multi_agent_document,
     validate_config_version,
-)
-from fairlib.core.config_schemas import (
-    SanitizerSettings,
-    StreamingSettings,
-    ToolDispatchSettings,
 )
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.events import PromptsReloadedEvent
@@ -75,6 +76,18 @@ _MANAGER_PLANNER_TYPE = MultiActionReActPlanner.__name__
 
 def _resolved_settings_from_capture(capture: PromptCapture) -> ResolvedSettings:
     """Build resolved_settings from planner capture plus global AppSettings."""
+    if capture.sanitizer_enabled is None:
+        raise ConfigurationError(
+            "Planner capture_prompt_configuration() must report sanitizer_enabled."
+        )
+    if capture.stream_enabled is None:
+        raise ConfigurationError(
+            "Planner capture_prompt_configuration() must report stream_enabled."
+        )
+    if capture.max_actions_per_turn is None:
+        raise ConfigurationError(
+            "Planner capture_prompt_configuration() must report max_actions_per_turn."
+        )
     try:
         from fairlib.core.config import settings
 
@@ -88,12 +101,10 @@ def _resolved_settings_from_capture(capture: PromptCapture) -> ResolvedSettings:
                 model_name=model_entry.model_name,
             )
         return ResolvedSettings(
-            sanitizer=SanitizerSettings(
-                enabled=bool(capture.sanitizer_enabled)
-            ),
-            streaming=StreamingSettings(enabled=bool(capture.stream_enabled)),
-            tool_dispatch=ToolDispatchSettings(
-                max_actions_per_turn=settings.tool_dispatch.max_actions_per_turn,
+            sanitizer=SanitizerRecord(enabled=capture.sanitizer_enabled),
+            streaming=StreamingRecord(enabled=capture.stream_enabled),
+            tool_dispatch=ToolDispatchRecord(
+                max_actions_per_turn=capture.max_actions_per_turn,
                 parallel_read_only=settings.tool_dispatch.parallel_read_only,
                 max_parallel_tools=settings.tool_dispatch.max_parallel_tools,
             ),
@@ -109,15 +120,16 @@ def _resolved_settings_from_capture(capture: PromptCapture) -> ResolvedSettings:
         ) from exc
 
 
-def extract_prompt_relevant_settings() -> ResolvedSettings:
-    """Return the resolved settings slice for export when no capture is available."""
-    return _resolved_settings_from_capture(
-        PromptCapture(
-            content=PromptContent(),
-            sanitizer_enabled=False,
-            stream_enabled=False,
-        )
-    )
+def _enrich_capture(agent: SimpleAgent, capture: PromptCapture) -> PromptCapture:
+    """Fill capture fields the planner did not report from the running agent."""
+    updates: dict[str, Any] = {}
+    if capture.max_actions_per_turn is None:
+        max_actions = getattr(agent, "_max_actions_per_turn", None)
+        if max_actions is not None:
+            updates["max_actions_per_turn"] = int(max_actions)
+    if not updates:
+        return capture
+    return capture.model_copy(update=updates)
 
 
 class AgentFactory:
@@ -132,9 +144,7 @@ class AgentFactory:
     ) -> None:
         self.llm = llm
         self.tool_classes = (
-            dict(_BUILTIN_TOOL_CLASSES)
-            if tool_classes is None
-            else tool_classes
+            dict(_BUILTIN_TOOL_CLASSES) if tool_classes is None else tool_classes
         )
         self.planner_classes = (
             dict(_BUILTIN_PLANNER_CLASSES)
@@ -230,9 +240,7 @@ class AgentFactory:
     ) -> AgentConfigDocument:
         """Save an agent config to JSON or YAML."""
         doc = self.export(agent)
-        self._write_document(
-            doc.model_dump(mode="json"), path, output_format=output_format
-        )
+        self._write_document(doc, path, output_format=output_format)
         return doc
 
     def save_multi(
@@ -244,9 +252,7 @@ class AgentFactory:
     ) -> MultiAgentConfigDocument:
         """Save a multi-agent config to JSON or YAML."""
         doc = self.export_multi(manager)
-        self._write_document(
-            doc.model_dump(mode="json"), path, output_format=output_format
-        )
+        self._write_document(doc, path, output_format=output_format)
         return doc
 
     def _require_llm(self) -> AbstractChatModel:
@@ -296,10 +302,6 @@ class AgentFactory:
         ):
             raise ConfigurationError(
                 "manager.agent.max_steps must match max_delegation_steps when present."
-            )
-        if manager_spec.stateless is False:
-            logger.warning(
-                "Manager had stateless=False in config; forcing stateless=True"
             )
         worker_tools = self._build_worker_tools(doc.manager.workers)
         tool_registry = self._build_tool_registry(doc.manager.agent.tools)
@@ -354,7 +356,6 @@ class AgentFactory:
         stack = stack + (agent_id,)
 
         try:
-            prompts = self._export_prompts(agent)
             tools = [
                 tool.__class__.__name__
                 for tool in agent.tool_executor.tool_registry.get_all_tools().values()
@@ -367,17 +368,19 @@ class AgentFactory:
                     "capture_prompt_configuration() must return PromptCapture; "
                     f"got {type(capture).__name__}."
                 )
+            capture = _enrich_capture(agent, capture)
+            prompts = capture.to_prompts_section()
             if for_multi_agent_manager:
-                agent_spec = AgentSpec(
-                    tools=tools,
-                    stateless=bool(agent.stateless),
-                )
+                agent_spec = AgentSpec(tools=tools)
             else:
+                effective_stateless = (
+                    True if description is not None else bool(agent.stateless)
+                )
                 agent_spec = AgentSpec(
                     planner_type=planner.__class__.__name__,
                     tools=tools,
                     max_steps=agent.max_steps,
-                    stateless=bool(agent.stateless),
+                    stateless=effective_stateless,
                 )
             described = agent.llm.describe_config()
             model = ModelSection(
@@ -388,7 +391,10 @@ class AgentFactory:
             )
             workers: Dict[str, AgentConfigDocument] = {}
             if include_nested_workers:
-                for name, tool in agent.tool_executor.tool_registry.get_all_tools().items():
+                for (
+                    name,
+                    tool,
+                ) in agent.tool_executor.tool_registry.get_all_tools().items():
                     if isinstance(tool, WorkerAgentTool):
                         workers[name] = self._export_agent_node(
                             tool.worker,
@@ -413,19 +419,30 @@ class AgentFactory:
                 exc, prefix="Invalid agent config export: "
             ) from exc
 
-    def _export_prompts(self, agent: SimpleAgent) -> PromptsSection:
-        capture = agent.planner.capture_prompt_configuration()
-        if not isinstance(capture, PromptCapture):
-            raise ConfigurationError(
-                "capture_prompt_configuration() must return PromptCapture; "
-                f"got {type(capture).__name__}."
-            )
+    def _export_prompts(
+        self, agent: SimpleAgent, *, capture: PromptCapture | None = None
+    ) -> PromptsSection:
+        if capture is None:
+            capture = agent.planner.capture_prompt_configuration()
+            if not isinstance(capture, PromptCapture):
+                raise ConfigurationError(
+                    "capture_prompt_configuration() must return PromptCapture; "
+                    f"got {type(capture).__name__}."
+                )
         return capture.to_prompts_section()
 
     def _build_from_document(self, doc: AgentConfigDocument) -> SimpleAgent:
         agent_spec = doc.agent
-        planner_type = agent_spec.planner_type or "SimpleReActPlanner"
-        max_steps = agent_spec.max_steps if agent_spec.max_steps is not None else 10
+        planner_type = (
+            agent_spec.planner_type
+            if agent_spec.planner_type is not None
+            else _DEFAULT_PLANNER_TYPE
+        )
+        max_steps = (
+            agent_spec.max_steps
+            if agent_spec.max_steps is not None
+            else _DEFAULT_MAX_STEPS
+        )
         tool_registry = self._build_tool_registry(agent_spec.tools)
         for worker_name, worker_doc in doc.workers.items():
             worker = self._build_from_document(worker_doc)
@@ -453,9 +470,7 @@ class AgentFactory:
         worker_tools: list[WorkerAgentTool] = []
         for worker_name, worker_doc in workers.items():
             worker = self._build_from_document(worker_doc)
-            worker_tools.append(
-                self._wrap_worker_tool(worker_name, worker, worker_doc)
-            )
+            worker_tools.append(self._wrap_worker_tool(worker_name, worker, worker_doc))
         if not worker_tools:
             raise ConfigurationError("Multi-agent config defines no workers.")
         return worker_tools
@@ -475,11 +490,11 @@ class AgentFactory:
             worker,
             explicit_false=explicit_false,
         )
-        description = (
-            worker_doc.description
-            or worker.role_description
-            or worker_name
-        )
+        description = worker_doc.description
+        if description is None:
+            description = worker.role_description
+        if description is None:
+            description = worker_name
         return WorkerAgentTool(worker, name=worker_name, description=description)
 
     def _build_tool_registry(self, tool_names: list[str]) -> ToolRegistry:
@@ -546,7 +561,7 @@ class AgentFactory:
 
     def _write_document(
         self,
-        config: Dict[str, Any],
+        doc: AgentConfigDocument | MultiAgentConfigDocument,
         path: str,
         *,
         output_format: str | None = None,
@@ -564,6 +579,7 @@ class AgentFactory:
                 f"expected one of {sorted(_ALLOWED_OUTPUT_FORMATS)}."
             )
         try:
+            config = doc.model_dump(mode="json", exclude_none=True)
             if resolved == "yaml":
                 filepath.write_text(
                     yaml.safe_dump(config, sort_keys=True, allow_unicode=True),
@@ -574,7 +590,15 @@ class AgentFactory:
                     json.dumps(config, indent=2, ensure_ascii=False) + "\n",
                     encoding="utf-8",
                 )
-        except (TypeError, ValueError, UnicodeDecodeError) as exc:
+        except (
+            TypeError,
+            ValueError,
+            UnicodeDecodeError,
+            RecursionError,
+            PydanticSerializationError,
+        ) as exc:
+            if isinstance(exc, RecursionError):
+                raise ConfigurationError(CONFIG_RECURSION_MSG) from exc
             raise ConfigurationError(
                 f"Cannot serialize agent config for {filepath}: {exc}"
             ) from exc
@@ -638,7 +662,6 @@ __all__ = [
     "AgentFactory",
     "extract_config",
     "extract_multi_agent_config",
-    "extract_prompt_relevant_settings",
     "save_agent_config",
     "save_multi_agent_config",
     "load_agent",

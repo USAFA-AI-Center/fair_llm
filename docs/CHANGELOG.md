@@ -75,30 +75,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `resolved_settings.sanitizer` and `streaming` are captured from the planner;
   `tool_dispatch` and `default_model` come from `AppSettings`.
 - Worker `description` is persisted on export for deterministic multi-agent diffs.
-- `AbstractChatModel.describe_config()` is now abstract; custom adapters must implement it.
-
-### Migration notes (post-1.0 consumers)
-
-- `fair_prompt_optimizer` must drop content-level `tool_instructions` and migrate
-  from `save_builder` / `load_builder` to agent config save/load.
-- Prefer `from fairlib import ...` for the public verbs (`extract_multi_agent_config`,
-  `AgentFactory.read_document`, and related entry points).
-- Custom `AbstractChatModel` subclasses must implement `describe_config()` returning
-  `ModelDescription`.
-- Saved configs no longer include `agent_type` or `model_alias` under
-  `resolved_settings.default_model`.
-
-### Removed
-
-- `load_builder` / `save_builder` and the dict prompt store layer
-  (`fairlib.core.prompts.store`).
-- `load_agent_config` / `load_agent_from_config_dict` free functions; use
-  `AgentFactory.read_document` and `AgentFactory.from_document` instead.
-- Public `ToolInstruction` export from top-level `fairlib` (planners still import
-  from `fairlib.core.prompts.items`).
-- `agent_type` from agent config wire format.
-- `max_steps` upper bound of 1000 on export (large values are allowed).
-
+- `AbstractChatModel.describe_config()` must be implemented by custom adapters.
+- `resolved_settings.tool_dispatch.max_actions_per_turn` is planner-reported
+  (per-agent effective value), not only the global `AppSettings` default.
 - `SimpleAgent(max_tool_retries=...)` - documents that retries remain limited
   to `READ_ONLY` / `EXTERNAL_READ` (TIMEOUT / CONNECTION / RATE_LIMIT kinds).
   `EXTERNAL` is never auto-retried: timeouts are outcome-unknown and re-fire
@@ -145,6 +124,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   streamed, and keeps multi-line `tool_input` bodies the way
   `simple_react_kv_tool_input_remainder` does. Fence and leading-JSON recovery events share `original_length`
   against the raw completion.
+
+### Migration notes (post-1.0 consumers)
+
+- `fair_prompt_optimizer` must drop content-level `tool_instructions` and migrate
+  from `save_builder` / `load_builder` to agent config save/load.
+- Prefer `from fairlib import ...` for the public verbs (`extract_multi_agent_config`,
+  `AgentFactory.read_document`, and related entry points).
+- Custom `AbstractChatModel` subclasses must implement `describe_config()` returning
+  `ModelDescription`.
+- Saved configs no longer include `agent_type` or `model_alias` under
+  `resolved_settings.default_model`.
+
+### Removed
+
+- `load_builder` / `save_builder` and the dict prompt store layer
+  (`fairlib.core.prompts.store`).
+- `load_agent_config` / `load_agent_from_config_dict` free functions; use
+  `AgentFactory.read_document` and `AgentFactory.from_document` instead.
+- Public `ToolInstruction` export from top-level `fairlib` (planners still import
+  from `fairlib.core.prompts.items`).
+- `agent_type` from agent config wire format.
+- `max_steps` upper bound of 1000 on export (large values are allowed).
 
 ## [0.6.1] - 2026-08-10
 

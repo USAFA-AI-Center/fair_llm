@@ -22,14 +22,15 @@ from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.agent.factory import (
     AgentFactory,
+    _resolved_settings_from_capture,
     extract_config,
-    extract_prompt_relevant_settings,
     load_agent,
     load_multi_agent,
     load_prompts_into_agent,
     save_agent_config,
     save_multi_agent_config,
 )
+from fairlib.core.prompts.models import PromptCapture, PromptContent
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
 
@@ -416,13 +417,12 @@ workers:
 """,
         encoding="utf-8",
     )
-    with pytest.raises(ConfigurationError, match="(?i)recursion|cyclic|cycle"):
+    with pytest.raises(ConfigurationError, match="(?i)alias|recursion|cyclic|cycle"):
         _read_config(str(path))
 
 
-def test_load_shared_yaml_anchor_across_siblings(tmp_path):
-    """Shared non-cyclic YAML anchors across sibling workers still load."""
-    llm = _mock_llm()
+def test_load_shared_yaml_anchor_across_siblings_rejected(tmp_path):
+    """YAML aliases are rejected in config files."""
     path = tmp_path / "shared.yml"
     path.write_text(
         """
@@ -442,8 +442,8 @@ workers:
 """,
         encoding="utf-8",
     )
-    agent = load_agent(str(path), llm)
-    assert agent is not None
+    with pytest.raises(ConfigurationError, match="YAML aliases"):
+        _read_config(str(path))
 
 
 def test_load_non_object_root_raises_typed(tmp_path):
@@ -727,7 +727,7 @@ def test_load_multi_agent_non_object_agent_raises_typed(tmp_path):
         load_multi_agent(str(path), llm)
 
 
-def test_extract_prompt_relevant_settings_attribute_error_raises_typed(monkeypatch):
+def test_resolved_settings_from_capture_attribute_error_raises_typed(monkeypatch):
     class _Sanitizer:
         enabled = False
 
@@ -743,8 +743,14 @@ def test_extract_prompt_relevant_settings_attribute_error_raises_typed(monkeypat
     import fairlib.core.config as config_mod
 
     monkeypatch.setattr(config_mod, "settings", _BrokenSettings())
+    capture = PromptCapture(
+        content=PromptContent(),
+        sanitizer_enabled=False,
+        stream_enabled=False,
+        max_actions_per_turn=16,
+    )
     with pytest.raises(ConfigurationError, match="prompt-relevant settings"):
-        extract_prompt_relevant_settings()
+        _resolved_settings_from_capture(capture)
 
 
 def test_save_agent_config_rejects_unknown_output_format(tmp_path):
@@ -1197,3 +1203,132 @@ def test_capture_prompt_configuration_default_raises():
 
     with pytest.raises(ConfigurationError, match="prompt configuration capture"):
         MinimalPlanner().capture_prompt_configuration()
+
+
+def _build_manager_with_max_steps(llm, max_steps: int):
+    from fairlib.modules.agent.worker_manager import build_worker_manager
+    from fairlib.modules.agent.worker_tool import WorkerAgentTool
+
+    worker = SimpleAgent(
+        llm,
+        SimpleReActPlanner(llm, ToolRegistry()),
+        _real_executor(),
+        _ListMemory(),
+        stateless=True,
+    )
+    return build_worker_manager(
+        llm,
+        [WorkerAgentTool(worker, name="alpha", description="alpha worker")],
+        max_steps=max_steps,
+    )
+
+
+@pytest.mark.parametrize("max_steps", [9, 25])
+def test_export_multi_load_multi_round_trip_non_default_max_steps(tmp_path, max_steps):
+    llm = _mock_llm()
+    manager = _build_manager_with_max_steps(llm, max_steps)
+    path = tmp_path / "team.json"
+    save_multi_agent_config(manager, str(path))
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    assert "max_steps" not in raw["manager"]["agent"]
+    loaded = load_multi_agent(str(path), llm)
+    assert loaded.max_steps == max_steps
+    reexported = deterministic_view(
+        AgentFactory().export_multi(loaded).model_dump(mode="json")
+    )
+    assert reexported["max_delegation_steps"] == max_steps
+
+
+def test_export_multi_manager_node_omits_max_steps(tmp_path):
+    llm = _mock_llm()
+    manager = _build_manager_with_max_steps(llm, 9)
+    path = tmp_path / "team.json"
+    save_multi_agent_config(manager, str(path))
+    manager_agent = json.loads(path.read_text(encoding="utf-8"))["manager"]["agent"]
+    assert "max_steps" not in manager_agent
+    assert "stateless" not in manager_agent
+
+
+def test_register_tool_rejects_final_answer_name():
+    registry = ToolRegistry()
+    tool = _fixed_output_tool("final_answer", _QueryInput, "x")
+    with pytest.raises(ConfigurationError, match="reserved"):
+        registry.register_tool(tool)
+
+
+def test_yaml_alias_rejected_in_config_file(tmp_path):
+    path = tmp_path / "alias.yaml"
+    path.write_text(
+        "version: '1.1'\n"
+        "type: agent\n"
+        "prompts: {}\n"
+        "agent:\n  tools: []\n"
+        "model:\n  adapter: X\n  model_name: y\n  provider: mal\n"
+        "  adapter_kwargs: &a {}\n  adapter_kwargs: *a\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigurationError, match="YAML aliases"):
+        _read_config(str(path))
+
+
+def test_resolved_settings_nested_extra_rejected():
+    from fairlib.core.agent_config import parse_agent_document
+
+    with pytest.raises(ConfigurationError, match="resolved_settings"):
+        parse_agent_document(
+            {
+                "version": "1.1",
+                "type": "agent",
+                "resolved_settings": {
+                    "sanitizer": {"enabled": False, "typo": True},
+                    "streaming": {"enabled": False},
+                    "tool_dispatch": {
+                        "max_actions_per_turn": 16,
+                        "parallel_read_only": True,
+                        "max_parallel_tools": 8,
+                    },
+                    "default_model": {"default_model": "demo"},
+                },
+            }
+        )
+
+
+def test_empty_planner_type_raises_on_load(tmp_path):
+    path = tmp_path / "agent.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": "1.1",
+                "type": "agent",
+                "prompts": {},
+                "agent": {"tools": [], "planner_type": ""},
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigurationError, match="Unknown planner_type"):
+        load_agent(str(path), _mock_llm())
+
+
+def test_worker_description_empty_string_round_trips(tmp_path):
+    from fairlib.modules.agent.worker_manager import build_worker_manager
+    from fairlib.modules.agent.worker_tool import WorkerAgentTool
+
+    llm = _mock_llm()
+    worker = SimpleAgent(
+        llm,
+        SimpleReActPlanner(llm, ToolRegistry()),
+        _real_executor(),
+        _ListMemory(),
+        stateless=True,
+        role_description="A helpful AI assistant.",
+    )
+    manager = build_worker_manager(
+        llm,
+        [WorkerAgentTool(worker, name="beta", description="")],
+    )
+    path = tmp_path / "team.json"
+    save_multi_agent_config(manager, str(path))
+    loaded = load_multi_agent(str(path), llm)
+    tool = loaded.planner.tool_registry.get_all_tools()["beta"]
+    assert tool.description == ""

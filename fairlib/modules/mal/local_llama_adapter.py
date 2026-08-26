@@ -14,11 +14,10 @@ import asyncio
 import json
 import logging
 from typing import Any, AsyncIterator, Dict, Iterator, List, Optional
-
-from fairlib.core.errors import DegradedResponse
-from fairlib.core.interfaces.event_bus import AbstractEventBus
 from urllib.parse import urlsplit, urlunsplit
 
+from fairlib.core.errors import ConfigurationError, DegradedResponse
+from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
 from fairlib.core.message import Message
 from fairlib.modules.mal.resilience import Resilience
@@ -90,7 +89,12 @@ class OllamaAdapter(AbstractChatModel):
         )
 
     def describe_config(self) -> ModelDescription:
-        parsed = urlsplit(self.host)
+        try:
+            parsed = urlsplit(self.host)
+        except ValueError as exc:
+            raise ConfigurationError(
+                f"Ollama host URL is invalid: {self.host!r}"
+            ) from exc
         netloc = parsed.netloc.rpartition("@")[2]
         safe_host = urlunsplit(
             (parsed.scheme, netloc, parsed.path.rstrip("/"), "", "")

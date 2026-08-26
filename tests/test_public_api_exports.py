@@ -3,23 +3,23 @@
 from fairlib import (
     AgentFactory,
     ModelDescription,
-    PromptsReloadedEvent,
-    deterministic_view,
-    extract_config,
-    extract_multi_agent_config,
-    load_agent,
-    load_prompts_into_agent,
-    load_multi_agent,
-    save_agent_config,
-    save_multi_agent_config,
     NetworkEgressDeniedError,
+    PromptsReloadedEvent,
     SideEffect,
     StringInput,
     TextResult,
     ToolInvocationError,
     ToolOutput,
     configure_settings,
+    deterministic_view,
+    extract_config,
+    extract_multi_agent_config,
+    load_agent,
+    load_multi_agent,
+    load_prompts_into_agent,
     load_settings,
+    save_agent_config,
+    save_multi_agent_config,
 )
 
 
@@ -47,8 +47,8 @@ def test_version_importable_from_fairlib() -> None:
 def test_grounding_types_importable_from_fairlib() -> None:
     from fairlib import (
         CitationCheckStatus,
-        CitationVerifier,
         CitationVerificationError,
+        CitationVerifier,
         GroundedContextBuilder,
         extract_citations,
     )

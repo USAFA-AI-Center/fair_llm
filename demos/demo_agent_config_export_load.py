@@ -8,7 +8,7 @@ to JSON and load it back as a fully functional agent. This enables:
 - Preparing agents for prompt optimization with fair_prompt_optimizer
 - Version controlling agent configurations
 
-Covers: save_agent_config, load_agent, load_agent_config, load_prompts_into_agent,
+Covers: save_agent_config, load_agent, load_prompts_into_agent,
 save_multi_agent_config, load_multi_agent, deterministic_view, and AgentFactory.
 
 Prompt content is written in Python: build_calculator_prompts constructs a
@@ -35,6 +35,7 @@ reconstruction:
 import asyncio
 import json
 import logging
+import os
 import tempfile
 from pathlib import Path
 
@@ -69,6 +70,11 @@ logger = logging.getLogger(__name__)
 MODEL_NAME = "dolphin3-qwen25-3b"
 OUTPUT_DIR = Path(__file__).resolve().parent / "outputs"
 SCRATCH_DIR = Path(tempfile.mkdtemp(prefix="fair_agent_config_demo_"))
+_WRITE_TRACKED_SAMPLES = os.getenv("FAIR_LLM_DEMO_WRITE_SAMPLES", "").lower() in (
+    "1",
+    "true",
+    "yes",
+)
 
 
 def build_calculator_prompts() -> PromptBuilder:
@@ -174,9 +180,9 @@ async def main():
     print("FAIR-LLM: Agent Configuration Save/Load Demo")
     print("=" * 70)
 
-    # Create output directory
-    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    config_path = OUTPUT_DIR / "calculator_agent.json"
+    save_dir = OUTPUT_DIR if _WRITE_TRACKED_SAMPLES else SCRATCH_DIR
+    save_dir.mkdir(parents=True, exist_ok=True)
+    config_path = save_dir / "calculator_agent.json"
 
     print("\n" + "=" * 60)
     print("INITIALIZING LLM")
@@ -192,7 +198,7 @@ async def main():
     print("=" * 60)
 
     config = save_agent_config(original_agent, str(config_path))
-    yaml_path = OUTPUT_DIR / "calculator_agent.yaml"
+    yaml_path = save_dir / "calculator_agent.yaml"
     save_agent_config(original_agent, str(yaml_path), output_format="yaml")
 
     print(f"\nSaved to: {config_path}")

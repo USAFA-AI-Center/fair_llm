@@ -165,6 +165,7 @@ class PromptCapture(BaseModel):
     provider: Optional[str] = None
     sanitizer_enabled: Optional[bool] = None
     stream_enabled: Optional[bool] = None
+    max_actions_per_turn: Optional[int] = None
 
     @field_validator("mandatory_instructions", mode="before")
     @classmethod

@@ -440,6 +440,7 @@ class BaseTextPlanner(AbstractPlanner):
             provider=self._provider,
             sanitizer_enabled=self._sanitizer_enabled,
             stream_enabled=self._stream,
+            max_actions_per_turn=getattr(self, "_max_actions_per_turn", None),
         )
 
     # Plan entry points.

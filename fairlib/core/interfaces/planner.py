@@ -98,9 +98,7 @@ class AbstractPlanner(abc.ABC):
         """Apply loadable prompt content onto this planner."""
         from fairlib.core.errors import ConfigurationError
 
-        raise ConfigurationError(
-            "Planner does not support prompt configuration apply."
-        )
+        raise ConfigurationError("Planner does not support prompt configuration apply.")
 
     @abc.abstractmethod
     def format_turn_for_memory(

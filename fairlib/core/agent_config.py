@@ -20,16 +20,22 @@ from pydantic import (
 from pydantic_core import PydanticCustomError
 
 from fairlib import __version__ as fairlib_version
-from fairlib.core.config_schemas import (
-    SanitizerSettings,
-    StreamingSettings,
-    ToolDispatchSettings,
-)
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.prompts.models import PromptsSection
 
 _SUPPORTED_VERSIONS = frozenset({"1.0", "1.1"})
 CONFIG_RECURSION_MSG = "config nesting exceeds the interpreter's recursion limit"
+_DEFAULT_PLANNER_TYPE = "SimpleReActPlanner"
+_DEFAULT_MAX_STEPS = 10
+
+
+class _NoAliasSafeLoader(yaml.SafeLoader):
+    """Reject YAML anchors/aliases in config files."""
+
+    def compose_node(self, parent, index):
+        if self.check_event(yaml.events.AliasEvent):
+            raise ConfigurationError("YAML aliases are not supported in config files.")
+        return super().compose_node(parent, index)
 
 
 def _wrap_validation_error(
@@ -78,14 +84,40 @@ class DefaultModelOverlay(BaseModel):
     model_name: Optional[str] = None
 
 
+class SanitizerRecord(BaseModel):
+    """Wire-side sanitizer slice with strict validation."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool
+
+
+class StreamingRecord(BaseModel):
+    """Wire-side streaming slice with strict validation."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool
+
+
+class ToolDispatchRecord(BaseModel):
+    """Wire-side tool-dispatch slice with strict validation."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    max_actions_per_turn: int = Field(ge=1)
+    parallel_read_only: bool
+    max_parallel_tools: int = Field(ge=1)
+
+
 class ResolvedSettings(BaseModel):
     """Runtime settings slice captured for audit and diffing."""
 
     model_config = ConfigDict(extra="forbid")
 
-    sanitizer: SanitizerSettings
-    streaming: StreamingSettings
-    tool_dispatch: ToolDispatchSettings
+    sanitizer: SanitizerRecord
+    streaming: StreamingRecord
+    tool_dispatch: ToolDispatchRecord
     default_model: DefaultModelOverlay
 
 
@@ -96,7 +128,7 @@ class AgentSpec(BaseModel):
 
     planner_type: Optional[str] = None
     tools: List[str] = Field(default_factory=list)
-    max_steps: Optional[int] = Field(default=10, ge=1)
+    max_steps: Optional[int] = Field(default=None, ge=1)
 
     @field_validator("max_steps", mode="before")
     @classmethod
@@ -215,15 +247,17 @@ class MultiAgentConfigDocument(BaseModel):
             return data
         if data.get("type") != "multi_agent":
             return data
-        top_workers = data.get("workers")
-        if not top_workers:
+        if "workers" not in data:
             return data
+        top_workers = data["workers"]
         if not isinstance(top_workers, dict):
             raise PydanticCustomError(
                 "workers_type",
                 "'workers' must be a JSON object; got {value}.",
                 {"value": type(top_workers).__name__},
             )
+        if not top_workers:
+            return data
         migrated = dict(data)
         if "manager" in migrated and migrated["manager"] is None:
             raise PydanticCustomError(
@@ -252,7 +286,7 @@ class MultiAgentConfigDocument(BaseModel):
                 raise PydanticCustomError(
                     "duplicate_workers",
                     "Workers defined at both top level and under manager: {names}.",
-                    {"names": ", ".join(sorted(overlap))},
+                    {"names": ", ".join(sorted(map(str, overlap)))},
                 )
         manager_workers = dict(manager_workers_raw)
         manager_workers.update(top_workers)
@@ -317,7 +351,7 @@ def parse_config_file_text(text: str, *, source: str, suffix: str) -> Dict[str, 
 
     if suffix in {".yaml", ".yml"}:
         try:
-            loaded = yaml.safe_load(text)
+            loaded = yaml.load(text, Loader=_NoAliasSafeLoader)
         except parse_errors as exc:
             _wrap_parse_error(exc, "YAML")
         except yaml.YAMLError as exc:
@@ -329,7 +363,7 @@ def parse_config_file_text(text: str, *, source: str, suffix: str) -> Dict[str, 
             loaded = json.loads(text)
         except json.JSONDecodeError as json_exc:
             try:
-                loaded = yaml.safe_load(text)
+                loaded = yaml.load(text, Loader=_NoAliasSafeLoader)
             except parse_errors as exc:
                 _wrap_parse_error(exc, "YAML")
             except yaml.YAMLError:
@@ -381,7 +415,6 @@ __all__ = [
     "ModelSection",
     "MultiAgentConfigDocument",
     "ResolvedSettings",
-    "_wrap_validation_error",
     "deterministic_view",
     "new_snapshot_id",
     "new_snapshot_metadata",

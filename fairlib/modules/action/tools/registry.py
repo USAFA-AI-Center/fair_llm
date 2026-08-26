@@ -13,6 +13,7 @@ from fairlib.core.interfaces.tools import (
     SideEffect,
     validate_network_egress_declaration,
 )
+from fairlib.core.message import FINAL_ANSWER_TOOL
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +52,11 @@ class ToolRegistry(AbstractToolRegistry):
         """
         if not tool.name:
             raise ConfigurationError("Tool must have a name attribute.")
+        if tool.name.strip().lower() == FINAL_ANSWER_TOOL:
+            raise ConfigurationError(
+                f"Tool name {tool.name!r} is reserved; it shadows the planner "
+                f"final-answer sentinel {FINAL_ANSWER_TOOL!r}."
+            )
         if tool.name in self._tools:
             raise ConfigurationError(
                 f"A tool named '{tool.name}' is already registered; tool names must be "
