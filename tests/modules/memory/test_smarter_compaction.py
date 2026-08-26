@@ -1355,6 +1355,8 @@ def test_re_grounded_joiner_accepts_any_bar_character(joiner):
         "╸",
         "╺",
         "⎯",
+        "╼",
+        "╾",
     ],
 )
 def test_bar_runs_touching_a_token_are_absorbed_for_any_bar_character(bar):
@@ -1390,3 +1392,27 @@ def test_re_ground_body_is_bounded_by_setting(
     body = msgs[0].content.split("\n")[1]
     assert "...[truncated 80+ chars]..." in body
     assert body.replace("...[truncated 80+ chars]...", "") == "n" * 20
+
+
+def test_box_drawing_horizontals_are_exactly_the_bar_shaped_names():
+    # Pinned so a change in the name filter (or the interpreter's tables)
+    # cannot silently drop a horizontal or admit a corner.
+    expected = (
+        0x2500,
+        0x2501,
+        0x2504,
+        0x2505,
+        0x2508,
+        0x2509,
+        0x254C,
+        0x254D,
+        0x2550,
+        0x2574,
+        0x2576,
+        0x2578,
+        0x257A,
+        0x257C,
+        0x257E,
+    )
+    assert _ct._box_drawing_horizontals() == expected
+    assert _ct._BAR_LOOKALIKES == (0x2212, 0x23AF, *expected)

@@ -119,7 +119,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for `ReActPlanner` and `SimpleReActPlanner` alike). The compaction snips
   that keep a head and a
   tail, and the executor's observation cut, carry their own markers naming
-  the dropped length. The module constants that held these values are gone:
+  the dropped length. The module constants and inline literals that held
+  these values are gone:
 
   | Setting | Read by | Replaces |
   |---|---|---|
