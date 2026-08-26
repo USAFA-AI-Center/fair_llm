@@ -10,12 +10,17 @@ if TYPE_CHECKING:
 
 def provider_from_llm(llm: AbstractChatModel) -> str:
     """Resolve the MAL provider name for audit events from an LLM adapter."""
+    if llm is None:
+        return "mal"
     resilience = getattr(llm, "_resilience", None)
     if resilience is not None:
         provider = getattr(resilience, "provider", None)
         if provider:
             return provider
-    return llm.describe_config().provider
+    describe = getattr(llm, "describe_config", None)
+    if callable(describe):
+        return describe().provider
+    return "mal"
 
 
 def sanitizer_enabled_from_settings(explicit: Optional[bool] = None) -> bool:
