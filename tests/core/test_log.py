@@ -175,3 +175,34 @@ def test_on_passes_real_numbers_and_bytes_through(caplog, safe_logs_on):
     with caplog.at_level(logging.INFO, logger="fairlib.test.log.prims"):
         logger.info("%d %.1f %r", 4, 1.25, b"a\nb")
     assert caplog.records[-1].getMessage() == "4 1.2 b'a\\nb'"
+
+
+def test_on_wraps_number_and_bytes_subclasses_too(caplog, safe_logs_on):
+    # An isinstance exemption would be satisfied by these; no type is exempt.
+    class _EvilInt(int):
+        def __str__(self) -> str:
+            return "1\nCRITICAL forged"
+
+    class _EvilBytes(bytes):
+        def __str__(self) -> str:
+            return "b\nCRITICAL forged"
+
+    logger = get_logger("fairlib.test.log.subclass")
+    with caplog.at_level(logging.WARNING, logger="fairlib.test.log.subclass"):
+        logger.warning(
+            "%s %s %d %.1f", _EvilInt(7), _EvilBytes(b"x"), _EvilInt(7), 2.25
+        )
+    assert (
+        caplog.records[-1].getMessage() == "1 CRITICAL forged b CRITICAL forged 7 2.2"
+    )
+
+
+def test_on_bounds_text_renderings_of_numbers_and_bytes(caplog, bounded_records):
+    # %s and %r go through the collapsed, bounded rendering; a numeric
+    # conversion such as %d renders the number itself and is not a text cut.
+    logger = get_logger("fairlib.test.log.longprims")
+    with caplog.at_level(logging.INFO, logger="fairlib.test.log.longprims"):
+        logger.info("%s", int("9" * 500))
+        logger.info("%r", b"x" * 500)
+        logger.info("%d", int("9" * 500))
+    assert [len(r.getMessage()) for r in caplog.records[-3:]] == [64, 64, 500]

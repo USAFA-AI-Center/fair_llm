@@ -34,7 +34,7 @@ from fairlib.core.interfaces.tools import (
     TextResult,
     ToolOutput,
 )
-from fairlib.core.limits import bounded
+from fairlib.core.limits import bounded, limit
 from fairlib.core.log import get_logger
 from fairlib.core.prompts import DateContextMixin
 
@@ -602,7 +602,12 @@ class LLMDataExtractor:
     def extract_from_text(
         self, text: str, context: str, url: str
     ) -> Optional[ExtractedData]:
-        """Ask the LLM for columns and rows found in the text, or None on failure."""
+        """Ask the LLM for columns and rows found in the text, or None on failure.
+
+        The text is untrusted page or document content; it is bounded by
+        limits.extraction.max_llm_text_chars before it enters the prompt.
+        """
+        text = bounded(text, limit("limits", "extraction", "max_llm_text_chars"))
         prompt = f"""
 You are a data extraction expert. Analyze the following text and extract structured data.
 
@@ -643,7 +648,9 @@ Output JSON:
                 columns=data["columns"],
                 rows=data["rows"],
                 metadata={
-                    "context": bounded(context, 200),
+                    "context": bounded(
+                        context, limit("limits", "extraction", "max_context_chars")
+                    ),
                     "text_length": len(text),
                     "inferred_type": data_type,
                 },
@@ -965,9 +972,7 @@ class WebDataExtractor(AbstractTool):
 
                 text = soup.get_text(separator=" ", strip=True)
 
-                llm_data = self.llm_extractor.extract_from_text(
-                    bounded(text, 5000), context, url
-                )
+                llm_data = self.llm_extractor.extract_from_text(text, context, url)
                 if llm_data:
                     extracted_data.append(llm_data)
 
@@ -997,9 +1002,7 @@ class WebDataExtractor(AbstractTool):
                 text += page.extract_text() + "\n"
 
             if text.strip():
-                llm_data = self.llm_extractor.extract_from_text(
-                    bounded(text, 5000), context, url
-                )
+                llm_data = self.llm_extractor.extract_from_text(text, context, url)
                 if llm_data:
                     llm_data.metadata["source_type"] = "pdf"
                     llm_data.metadata["page_count"] = len(pdf_reader.pages)
@@ -1260,7 +1263,11 @@ If no actual data is found, return:
                     data_type=data.get("data_type", "extracted"),
                     columns=data["columns"],
                     rows=data["rows"],
-                    metadata={"extraction_context": bounded(context, 200)},
+                    metadata={
+                        "extraction_context": bounded(
+                            context, limit("limits", "extraction", "max_context_chars")
+                        )
+                    },
                     extraction_method="llm_intelligent_extraction",
                     confidence_score=0.7,
                 )

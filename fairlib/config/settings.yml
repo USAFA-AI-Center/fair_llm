@@ -184,6 +184,11 @@ limits:
     max_verification_feedback_chars: 0   # verifier feedback appended to an observation
     max_tool_retry_after_seconds: 0      # ceiling on a tool-supplied retry_after
     max_steps_ceiling: 0                 # largest max_steps the agent factory accepts
+    max_worker_raw_output_chars: 0       # a worker's rejected answer kept on the error
+    max_correction_chars: 0              # parse-error wording quoted in the correction
+  extraction:
+    max_llm_text_chars: 0        # page or document text handed to the extraction model
+    max_context_chars: 0         # caller's extraction context kept in result metadata
   logging:
     max_record_chars: 0          # one log record when logging.safe_logs is on
   memory:

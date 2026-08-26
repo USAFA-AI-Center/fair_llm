@@ -390,3 +390,21 @@ def test_distinct_workers_do_not_share_the_lock():
         await asyncio.gather(task_a, task_b)
 
     asyncio.run(scenario())
+
+
+def test_rejected_worker_answer_raw_output_is_bounded_by_setting(
+    restore_settings_singleton,
+):
+    import fairlib.core.config as config_mod
+
+    config_mod.settings.limits.agent.max_worker_raw_output_chars = 16
+
+    class _ListWorker(BaseAgent):
+        async def arun(self, user_input):
+            return ["item"] * 50
+
+    tool = _tool(_ListWorker(), name="broken")
+    with pytest.raises(ToolInvocationError, match="contract") as exc_info:
+        asyncio.run(tool.acall(WorkerSubtaskInput(subtask="x")))
+    assert len(exc_info.value.raw_output) == 16
+    assert exc_info.value.raw_output.endswith("...")

@@ -766,3 +766,30 @@ def test_success_observation_log_line_is_sanitized(
         # line, but never as its own newline-delimited record.
         assert "\n" not in r.getMessage()
         assert "\r" not in r.getMessage()
+
+
+def test_corrective_reprompt_wording_is_bounded_by_setting(
+    mock_components, build_agent, restore_settings_singleton
+):
+    import fairlib.core.config as config_mod
+
+    config_mod.settings.limits.agent.max_correction_chars = 24
+    agent = build_agent(mock_components, events=AgentEventBus(), max_actions_per_turn=2)
+    oversized = ToolCallBatch(
+        thought=Thought(text="t"),
+        actions=(Action("a", "1"), Action("b", "2"), Action("c", "3")),
+    )
+    mock_components["planner"].aplan = AsyncMock(
+        side_effect=[oversized, FinalAnswer(text="done")]
+    )
+    mock_components["tool_executor"].aexecute_batch = AsyncMock()
+    assert asyncio.run(agent.arun("go")) == "done"
+    corrective = [
+        c
+        for c in _added_contents(mock_components["memory"])
+        if "could not be used" in c
+    ]
+    assert corrective
+    wording = corrective[0].split("could not be used: ", 1)[1].split(" Restate", 1)[0]
+    assert len(wording) == 24
+    assert wording.endswith("...")

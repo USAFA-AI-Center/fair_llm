@@ -12,7 +12,6 @@ same way, since an exception message can carry the same untrusted text.
 """
 
 import logging
-import numbers
 import operator
 import traceback
 from typing import Callable
@@ -61,21 +60,22 @@ class _SafeRendering:
         return float(self._value)  # type: ignore[arg-type]
 
     def __index__(self) -> int:
-        return operator.index(self._value)
+        return operator.index(self._value)  # type: ignore[arg-type]
 
 
 def _safe_arg(value: object) -> object:
     """Return a message argument that renders as one bounded line.
 
-    A string is collapsed in place. Real numbers and bytes render without
-    a raw newline and pass through untouched. Any other object is wrapped in
-    _SafeRendering so whichever conversion the format string asks for is
-    collapsed, and a conversion that raises becomes a fixed token.
+    A string is collapsed in place. Every other value, numbers and bytes
+    included, is wrapped in _SafeRendering: no type is exempt, because an
+    isinstance check is satisfied by a subclass whose __str__ is anything at
+    all. The wrapper delegates the numeric conversions, so %d and %x still
+    work (they render the number itself, which is not a text cut), and a
+    conversion that raises becomes a fixed token. A handler that reads
+    record.args directly sees the wrapper, not the original object.
     """
     if isinstance(value, str):
         return log_safe(value)
-    if isinstance(value, (numbers.Number, bytes, bytearray)):
-        return value
     return _SafeRendering(value)
 
 

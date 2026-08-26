@@ -111,9 +111,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cap long and ends with `...`, so a trace, event, or report shows where a
   cut happened; `collapse_untrusted_text`, `log_safe`, the schema hint on a
   validation failure, and the lifecycle-hook audit values all cut through
-  it, as do the `WebDataExtractor` context and page-text previews, the
-  worker tool's raw_output, the parse-error wording in the agent's
-  correction message, and the text every planner carries on a repair event
+  it, as do the `WebDataExtractor` context and extraction text
+  (`limits.extraction`), the worker tool's raw_output and the parse-error
+  wording in the agent's correction message (`limits.agent`), and the text
+  every planner carries on a repair event
   (`json_recovery.event_text`, bounded by `limits.planner.max_event_text_chars`
   for `ReActPlanner` and `SimpleReActPlanner` alike). The compaction snips
   that keep a head and a
@@ -132,6 +133,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   | `limits.agent.max_verification_feedback_chars` | verifier and lifecycle-hook feedback | `_VERIFICATION_FEEDBACK_EVENT_MAX`, `_HOOK_AUDIT_VALUE_MAX` |
   | `limits.agent.max_tool_retry_after_seconds` | tool retry delay clamp | `_MAX_TOOL_RETRY_AFTER_SECONDS` |
   | `limits.agent.max_steps_ceiling` | `load_agent` step validation | `_MAX_STEPS_CEILING` |
+  | `limits.agent.max_worker_raw_output_chars` | `WorkerAgentTool` rejected-answer raw_output | literal 200 |
+  | `limits.agent.max_correction_chars` | parse-error wording in the agent's correction message | literal 500 |
+  | `limits.extraction.max_llm_text_chars` | `LLMDataExtractor.extract_from_text` prompt text | literal 5000 |
+  | `limits.extraction.max_context_chars` | `WebDataExtractor` result metadata context | literal 200 |
   | `limits.logging.max_record_chars` | `log_safe`, safe logging | `_DEFAULT_LOG_MAX_CHARS` |
   | `limits.memory.max_summary_chars` | `SummarizingMemory` | `_DEFAULT_MAX_SUMMARY_CHARS` |
   | `limits.memory.observation_snip_chars` | `SummarizingMemory` (0 never snips) | `_DEFAULT_OBSERVATION_SNIP_CHARS` |
@@ -163,11 +168,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Safe logging: every fairlib module obtains its logger from
   `fairlib.core.log.get_logger`, which attaches a filter that, when
   `logging.safe_logs` is on (off by default), collapses each record's message
-  and arguments to one line bounded by `limits.logging.max_record_chars` (an
-  object argument is wrapped so `%s`, `%r`, `%a`, and `format()` all render
-  the collapsed text, numeric conversions delegate to the object, and a
-  conversion that raises renders as a fixed token; real numbers and bytes pass
-  through untouched),
+  and arguments to one line bounded by `limits.logging.max_record_chars` (every
+  non-string argument, numbers and bytes included, is wrapped so `%s`, `%r`,
+  `%a`, and `format()` render the collapsed text, numeric conversions
+  delegate to the object so `%d` and `%x` keep working, and a conversion that
+  raises renders as a fixed token),
   and renders an attached `exc_info` traceback or `stack_info` to one bounded
   line the same way (an exception message carries the same untrusted text).
   Log call sites do not call `log_safe` by hand; `log_safe` stays exported
@@ -221,9 +226,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a hyphen-joined token, and absorbs the bar run touching it. The banner
   grammar accepts any Unicode dash-punctuation character, the minus sign,
   and the box-drawing horizontals as a bar, and the braille blank as a
-  space (the bar set covers every box-drawing horizontal, including the
-  dashed forms, the double line, and the left and right halves); a test pins
-  the dash table to the interpreter's `unicodedata`. The
+  space (the bar set is the minus sign, the horizontal line extension, and
+  every horizontal in the Box Drawing block, derived from the interpreter's
+  character names); tests pin the dash table and the derived set. The
   pass is idempotent and is defense in depth: summary and re-ground
   detection keys on Message metadata, never on this text.
 

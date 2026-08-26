@@ -18,6 +18,7 @@ model), so this is defense in depth, not a security boundary.
 from __future__ import annotations
 
 import re
+import unicodedata
 
 from fairlib.core.text_hygiene import strip_invisible_text
 
@@ -68,27 +69,28 @@ _DASH_PUNCTUATION_RANGES: tuple[tuple[int, int], ...] = (
 )
 
 # Characters outside Pd that render as a horizontal bar: MINUS SIGN, the
-# HORIZONTAL LINE EXTENSION, and every box-drawing horizontal: light and
-# heavy solid, the double-, triple-, and quadruple-dashed forms of each,
-# the double line, and the light and heavy left and right halves.
-# Verticals and corners do not frame a line and stay out.
-_BAR_LOOKALIKES: tuple[int, ...] = (
-    0x2212,
-    0x23AF,
-    0x2500,
-    0x2501,
-    0x2504,
-    0x2505,
-    0x2508,
-    0x2509,
-    0x254C,
-    0x254D,
-    0x2550,
-    0x2574,
-    0x2576,
-    0x2578,
-    0x257A,
-)
+# HORIZONTAL LINE EXTENSION, and every horizontal in the Box Drawing block.
+# The block's horizontals are taken from the interpreter's character names
+# rather than listed by hand: a name in the block that mentions no UP,
+# DOWN, VERTICAL, DIAGONAL, or ARC is a horizontal (solid, dashed, double,
+# a half, or a two-weight pair); every other name is a vertical, a corner,
+# a tee, or a cross, which cannot frame a line. A test pins the derived set.
+_BOX_DRAWING_BLOCK = range(0x2500, 0x2580)
+_NOT_A_HORIZONTAL = frozenset({"UP", "DOWN", "VERTICAL", "DIAGONAL", "ARC"})
+
+
+def _box_drawing_horizontals() -> tuple[int, ...]:
+    """Code points in the Box Drawing block that render as a horizontal bar."""
+    out = []
+    for cp in _BOX_DRAWING_BLOCK:
+        name = unicodedata.name(chr(cp), "")
+        words = set(name.split())
+        if name.startswith("BOX DRAWINGS") and not words & _NOT_A_HORIZONTAL:
+            out.append(cp)
+    return tuple(out)
+
+
+_BAR_LOOKALIKES: tuple[int, ...] = (0x2212, 0x23AF, *_box_drawing_horizontals())
 
 _DASH_CHARS: frozenset[str] = frozenset(
     chr(cp) for lo, hi in _DASH_PUNCTUATION_RANGES for cp in range(lo, hi + 1)

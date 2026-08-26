@@ -508,3 +508,20 @@ def test_format_results_success_and_docs_only():
     j2 = json.loads(s2)
     assert j2["status"] in ("partial",) and j2["data_found"] is False
     assert "suggestions" in j2
+
+
+def test_llm_extractor_bounds_text_and_context_by_settings(restore_settings_singleton):
+    import fairlib.core.config as config_mod
+
+    config_mod.settings.limits.extraction.max_llm_text_chars = 30
+    config_mod.settings.limits.extraction.max_context_chars = 8
+    payload = {"columns": ["k", "v"], "rows": [["a", "1"]]}
+    llm = FakeLLM(payload=payload)
+    out = de_mod.LLMDataExtractor(llm).extract_from_text(
+        "x" * 100, "c" * 20, "https://s"
+    )
+    prompt = llm.calls[0][0].content
+    assert "x" * 27 + "..." in prompt
+    assert "x" * 28 not in prompt
+    assert out is not None
+    assert out.metadata["context"] == "c" * 5 + "..."

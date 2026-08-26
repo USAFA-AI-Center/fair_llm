@@ -58,6 +58,7 @@ from fairlib import (
     FormatInstruction,
     GraphingTool,
     HuggingFaceAdapter,
+    MaxStepsExceeded,
     PromptBuilder,
     ReActPlanner,
     RoleDefinition,
@@ -563,7 +564,14 @@ Observation: [Grapher] {"status": "success", "plot_metadata": {"file_path": "./o
     print(f"User Query: {user_query}")
     print(f"{'=' * 100}\n")
 
-    final_answer = await manager.arun(user_query)
+    try:
+        final_answer = await manager.arun(user_query)
+    except MaxStepsExceeded as exc:
+        # Without a working search key or reachable data sources the
+        # workers never produce an answer; that is the agent's typed
+        # signal, not a crash.
+        print(f"\nThe manager ran out of steps before answering: {exc}")
+        return
 
     # Display the final result
     print("\n--- FINAL Synthesized Answer ---")

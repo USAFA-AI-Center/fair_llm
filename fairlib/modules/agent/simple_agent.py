@@ -566,13 +566,15 @@ class SimpleAgent(BaseAgent):
                     # The correction carries the parse error's wording so the
                     # model can fix the specific problem; the raw response is
                     # not replayed.
+                    wording = bounded(
+                        str(exc), limit("limits", "agent", "max_correction_chars")
+                    )
                     retry_msg = Message(
                         role="system",
                         content=(
-                            "Your previous response could not be used: "
-                            f"{bounded(str(exc), 500)} Restate your thought process "
-                            "and try again. You MUST adhere to formatting "
-                            "instructions!"
+                            f"Your previous response could not be used: {wording} "
+                            "Restate your thought process and try again. You MUST "
+                            "adhere to formatting instructions!"
                         ),
                     )
                     # Commit the pending user turn before the correction so

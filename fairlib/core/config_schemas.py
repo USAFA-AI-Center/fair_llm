@@ -353,6 +353,22 @@ class AgentLimits(BaseModel):
     max_steps_ceiling: int = Field(default=0, ge=0)
     """Largest max_steps the agent factory accepts."""
 
+    max_worker_raw_output_chars: int = Field(default=0, ge=0)
+    """Characters of a worker's rejected answer kept as raw_output on the error."""
+
+    max_correction_chars: int = Field(default=0, ge=0)
+    """Characters of a parse error's wording quoted in the correction message."""
+
+
+class ExtractionLimits(BaseModel):
+    """Caps on the web data extractor's untrusted text. 0 = unlimited."""
+
+    max_llm_text_chars: int = Field(default=0, ge=0)
+    """Characters of fetched page or document text handed to the extraction model."""
+
+    max_context_chars: int = Field(default=0, ge=0)
+    """Characters of the caller's extraction context kept in result metadata."""
+
 
 class LoggingLimits(BaseModel):
     """Caps on fairlib log records. 0 = unlimited."""
@@ -441,6 +457,7 @@ class LimitsSettings(BaseModel):
     observation: ObservationLimits = Field(default_factory=ObservationLimits)
     planner: PlannerLimits = Field(default_factory=PlannerLimits)
     agent: AgentLimits = Field(default_factory=AgentLimits)
+    extraction: ExtractionLimits = Field(default_factory=ExtractionLimits)
     logging: LoggingLimits = Field(default_factory=LoggingLimits)
     memory: MemoryLimits = Field(default_factory=MemoryLimits)
     mcp: MCPLimits = Field(default_factory=MCPLimits)

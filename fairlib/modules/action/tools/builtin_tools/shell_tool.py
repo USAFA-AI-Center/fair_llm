@@ -125,17 +125,19 @@ class ShellTool(_RootedTool):
         if timeout is None:
             timeout = limit("limits", "shell", "default_timeout_seconds") or None
         ceiling = limit("limits", "shell", "max_timeout_seconds")
-        if ceiling and timeout is None:
-            raise ToolInvocationError(
-                "No timeout was requested, but limits.shell.max_timeout_seconds "
-                f"({ceiling}) requires one; pass a timeout at or below it.",
-                tool_name=self.name,
-            )
-        if ceiling and timeout > ceiling:
-            raise ToolInvocationError(
-                f"Timeout {timeout} exceeds limits.shell.max_timeout_seconds ({ceiling}).",
-                tool_name=self.name,
-            )
+        if ceiling:
+            if timeout is None:
+                raise ToolInvocationError(
+                    "No timeout was requested, but limits.shell.max_timeout_seconds "
+                    f"({ceiling}) requires one; pass a timeout at or below it.",
+                    tool_name=self.name,
+                )
+            if timeout > ceiling:
+                raise ToolInvocationError(
+                    f"Timeout {timeout} exceeds limits.shell.max_timeout_seconds "
+                    f"({ceiling}).",
+                    tool_name=self.name,
+                )
         try:
             completed = subprocess.run(  # nosec B602 - a shell tool runs shell commands by design; commands are screened by the injected security manager and run with the granted root as cwd
                 command,

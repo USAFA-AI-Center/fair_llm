@@ -71,7 +71,7 @@ def bounded(text: str, cap: Optional[int]) -> str:
     of a body write their own marker naming how many characters they
     dropped, and ToolExecutor marks an observation cut with its own marker.
     """
-    if unlimited(cap) or len(text) <= cap:
+    if cap is None or cap <= 0 or len(text) <= cap:
         return text
     if cap > 3:
         return text[: cap - 3] + "..."
