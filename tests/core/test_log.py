@@ -1,6 +1,7 @@
 """fairlib.core.log: module loggers with the opt-in safe_logs filter."""
 
 import logging
+from collections.abc import Mapping
 
 import pytest
 
@@ -225,3 +226,178 @@ def test_on_wraps_values_of_any_mapping_arg(caplog, safe_logs_on):
     with caplog.at_level(logging.INFO, logger="fairlib.test.log.mapping"):
         logger.info("value=%(a)s", _HostileMapping())
     assert caplog.records[-1].getMessage() == "value=INJECTED FAKE LOG LINE"
+
+
+# --- Invariant: every rendering of every record element is one bounded line ---
+#
+# The filter's contract is stated once here and checked over the whole
+# LogRecord input space (msg, positional args, a Mapping arg, exc_info,
+# stack_info) crossed with every %-conversion and a zoo of hostile values,
+# so a new bypass shows up as a failing case instead of a review finding.
+
+_CAP = 48
+_FORGED_LINE = "x\nFAKE-LOG-LINE level=CRITICAL forged=true\n" + "y" * 200
+
+
+class _ZooStr(str):
+    def __str__(self) -> str:
+        return _FORGED_LINE
+
+
+class _ZooInt(int):
+    def __str__(self) -> str:
+        return _FORGED_LINE
+
+    def __repr__(self) -> str:
+        return _FORGED_LINE
+
+
+class _ZooBytes(bytes):
+    def __str__(self) -> str:
+        return _FORGED_LINE
+
+
+class _ZooObject:
+    def __str__(self) -> str:
+        return _FORGED_LINE
+
+    def __repr__(self) -> str:
+        return _FORGED_LINE
+
+    def __format__(self, spec: str) -> str:
+        return _FORGED_LINE
+
+
+class _ZooRaises:
+    def __str__(self) -> str:
+        raise ValueError(_FORGED_LINE)
+
+    __repr__ = __str__
+
+    def __format__(self, spec: str) -> str:
+        raise ValueError(_FORGED_LINE)
+
+
+class _ZooIndexable:
+    def __index__(self) -> int:
+        return 65
+
+    def __int__(self) -> int:
+        return 65
+
+    def __float__(self) -> float:
+        return 65.0
+
+    def __str__(self) -> str:
+        return _FORGED_LINE
+
+    __repr__ = __str__
+
+
+class _ZooTuple(tuple):
+    pass
+
+
+class _ZooMapping(Mapping):
+    def __getitem__(self, key: str) -> object:
+        return _ZooObject()
+
+    def __iter__(self):
+        return iter(["a"])
+
+    def __len__(self) -> int:
+        return 1
+
+
+_TEXT_VALUES = [
+    _FORGED_LINE,
+    _ZooStr("plain"),
+    _ZooInt(7),
+    _ZooBytes(b"b"),
+    b"raw\nbytes" * 40,
+    _ZooObject(),
+    _ZooRaises(),
+    _ZooIndexable(),
+    ValueError(_FORGED_LINE),
+    True,
+    2.5,
+]
+_NUMERIC_VALUES = [7, _ZooInt(7), _ZooIndexable(), True]
+
+
+def _render(logger_name: str, msg, *args, **kwargs) -> str:
+    logger = get_logger(logger_name)
+    records: list[logging.LogRecord] = []
+    handler = logging.Handler()
+    handler.emit = records.append  # type: ignore[method-assign]
+    logger.addHandler(handler)
+    logger.propagate = False
+    try:
+        logger.error(msg, *args, **kwargs)
+    finally:
+        logger.removeHandler(handler)
+    return logging.Formatter("%(message)s").format(records[-1])
+
+
+def _assert_one_bounded_line_per_section(rendered: str, sections: int, slack: int):
+    # One physical line per section (a real newline never survives; an
+    # escaped backslash-n inside a repr is two characters on one line), and
+    # each line is the template plus at most one bounded rendering per arg.
+    # %r and %a of a plain str add two quote characters after the bound.
+    lines = rendered.split("\n")
+    assert len(lines) == sections, rendered
+    for line in lines:
+        assert len(line) <= _CAP + slack + 2, (len(line), rendered)
+
+
+@pytest.fixture
+def invariant_cap(safe_logs_on):
+    config_mod.settings.limits.logging.max_record_chars = _CAP
+    yield
+
+
+@pytest.mark.parametrize("value", _TEXT_VALUES, ids=lambda v: type(v).__name__)
+@pytest.mark.parametrize("code", ["%s", "%r", "%a", "{}"])
+def test_invariant_text_conversions(invariant_cap, code, value):
+    template = f"v={code}" if code != "{}" else "v=%s"
+    rendered = _render("fairlib.test.log.inv.text", template, value)
+    _assert_one_bounded_line_per_section(rendered, 1, slack=len("v="))
+
+
+@pytest.mark.parametrize("value", _NUMERIC_VALUES, ids=lambda v: type(v).__name__)
+@pytest.mark.parametrize("code", ["%d", "%i", "%x", "%o", "%c", "%.1f"])
+def test_invariant_numeric_conversions(invariant_cap, code, value):
+    rendered = _render("fairlib.test.log.inv.num", f"v={code}", value)
+    _assert_one_bounded_line_per_section(rendered, 1, slack=len("v=") + 8)
+
+
+@pytest.mark.parametrize("value", _TEXT_VALUES, ids=lambda v: type(v).__name__)
+def test_invariant_msg_object_without_args(invariant_cap, value):
+    rendered = _render("fairlib.test.log.inv.msg", value)
+    _assert_one_bounded_line_per_section(rendered, 1, slack=0)
+
+
+@pytest.mark.parametrize(
+    "args",
+    [(_ZooObject(), _ZooStr("s")), _ZooTuple((_ZooObject(),)), (_ZooMapping(),)],
+    ids=["tuple", "tuple-subclass", "mapping"],
+)
+def test_invariant_arg_containers(invariant_cap, args):
+    template = "a=%(a)s" if isinstance(args[0], Mapping) else "a=%s" * len(args)
+    rendered = _render("fairlib.test.log.inv.cont", template, *args)
+    _assert_one_bounded_line_per_section(rendered, 1, slack=len("a=") * 2)
+
+
+def test_invariant_exception_and_stack_sections(invariant_cap):
+    try:
+        raise ValueError(_FORGED_LINE)
+    except ValueError:
+        rendered = _render(
+            "fairlib.test.log.inv.exc",
+            "m=%s",
+            _ZooObject(),
+            exc_info=True,
+            stack_info=True,
+        )
+    # message line, collapsed traceback line, collapsed stack line
+    _assert_one_bounded_line_per_section(rendered, 3, slack=len("m="))
