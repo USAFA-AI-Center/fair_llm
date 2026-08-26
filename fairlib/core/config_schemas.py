@@ -367,7 +367,7 @@ class ExtractionLimits(BaseModel):
     """Characters of fetched page or document text handed to the extraction model."""
 
     max_context_chars: int = Field(default=0, ge=0)
-    """Characters of the caller's extraction context kept in result metadata."""
+    """Characters of the extraction context placed in the prompt and in result metadata."""
 
 
 class LoggingLimits(BaseModel):

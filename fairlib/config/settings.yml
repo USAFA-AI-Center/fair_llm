@@ -188,7 +188,7 @@ limits:
     max_correction_chars: 0              # parse-error wording quoted in the correction
   extraction:
     max_llm_text_chars: 0        # page or document text handed to the extraction model
-    max_context_chars: 0         # caller's extraction context kept in result metadata
+    max_context_chars: 0         # extraction context in the prompt and result metadata
   logging:
     max_record_chars: 0          # one log record when logging.safe_logs is on
   memory:

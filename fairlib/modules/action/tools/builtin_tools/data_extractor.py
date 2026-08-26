@@ -604,10 +604,12 @@ class LLMDataExtractor:
     ) -> Optional[ExtractedData]:
         """Ask the LLM for columns and rows found in the text, or None on failure.
 
-        The text is untrusted page or document content; it is bounded by
-        limits.extraction.max_llm_text_chars before it enters the prompt.
+        The text is untrusted page or document content and the context is
+        search-result text; both are bounded (limits.extraction) before they
+        enter the prompt, and the same bounded context is kept in metadata.
         """
         text = bounded(text, limit("limits", "extraction", "max_llm_text_chars"))
+        context = bounded(context, limit("limits", "extraction", "max_context_chars"))
         prompt = f"""
 You are a data extraction expert. Analyze the following text and extract structured data.
 
@@ -648,9 +650,7 @@ Output JSON:
                 columns=data["columns"],
                 rows=data["rows"],
                 metadata={
-                    "context": bounded(
-                        context, limit("limits", "extraction", "max_context_chars")
-                    ),
+                    "context": context,
                     "text_length": len(text),
                     "inferred_type": data_type,
                 },
@@ -1217,6 +1217,10 @@ class WebDataExtractor(AbstractTool):
             script.decompose()
 
         text = soup.get_text(separator=" ", strip=True)
+        # Both strings are untrusted (page content, search-result text) and
+        # are bounded by limits.extraction before they enter the prompt.
+        text = bounded(text, limit("limits", "extraction", "max_llm_text_chars"))
+        context = bounded(context, limit("limits", "extraction", "max_context_chars"))
 
         prompt = f"""
 Extract any structured data from this webpage based on the user's request.
@@ -1263,11 +1267,7 @@ If no actual data is found, return:
                     data_type=data.get("data_type", "extracted"),
                     columns=data["columns"],
                     rows=data["rows"],
-                    metadata={
-                        "extraction_context": bounded(
-                            context, limit("limits", "extraction", "max_context_chars")
-                        )
-                    },
+                    metadata={"extraction_context": context},
                     extraction_method="llm_intelligent_extraction",
                     confidence_score=0.7,
                 )

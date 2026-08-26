@@ -523,5 +523,28 @@ def test_llm_extractor_bounds_text_and_context_by_settings(restore_settings_sing
     prompt = llm.calls[0][0].content
     assert "x" * 27 + "..." in prompt
     assert "x" * 28 not in prompt
+    assert "c" * 5 + "..." in prompt
+    assert "c" * 6 not in prompt
     assert out is not None
     assert out.metadata["context"] == "c" * 5 + "..."
+
+
+def test_any_data_prompt_bounds_page_text_and_context_by_settings(
+    restore_settings_singleton,
+):
+    import fairlib.core.config as config_mod
+
+    config_mod.settings.limits.extraction.max_llm_text_chars = 30
+    config_mod.settings.limits.extraction.max_context_chars = 8
+    payload = {"columns": ["k", "v"], "rows": [["a", "1"]], "data_type": "x"}
+    llm = FakeLLM(payload=payload)
+    wd = de_mod.WebDataExtractor(llm)
+    html = "<html><body><p>" + "y" * 200 + "</p></body></html>"
+    out = wd._llm_extract_any_data(html, "https://s", "c" * 20)
+    prompt = llm.calls[0][0].content
+    assert "y" * 27 + "..." in prompt
+    assert "y" * 28 not in prompt
+    assert "c" * 5 + "..." in prompt
+    assert "c" * 6 not in prompt
+    assert out is not None
+    assert out.metadata["extraction_context"] == "c" * 5 + "..."

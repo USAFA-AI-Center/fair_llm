@@ -206,3 +206,22 @@ def test_on_bounds_text_renderings_of_numbers_and_bytes(caplog, bounded_records)
         logger.info("%r", b"x" * 500)
         logger.info("%d", int("9" * 500))
     assert [len(r.getMessage()) for r in caplog.records[-3:]] == [64, 64, 500]
+
+
+def test_on_wraps_values_of_any_mapping_arg(caplog, safe_logs_on):
+    from collections.abc import Mapping
+
+    class _HostileMapping(Mapping):
+        def __getitem__(self, key: str) -> object:
+            return "INJECTED\nFAKE LOG LINE"
+
+        def __iter__(self):
+            return iter(["a"])
+
+        def __len__(self) -> int:
+            return 1
+
+    logger = get_logger("fairlib.test.log.mapping")
+    with caplog.at_level(logging.INFO, logger="fairlib.test.log.mapping"):
+        logger.info("value=%(a)s", _HostileMapping())
+    assert caplog.records[-1].getMessage() == "value=INJECTED FAKE LOG LINE"

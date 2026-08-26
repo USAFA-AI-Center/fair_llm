@@ -14,6 +14,7 @@ same way, since an exception message can carry the same untrusted text.
 import logging
 import operator
 import traceback
+from collections.abc import Mapping
 from typing import Callable
 
 from fairlib.core.limits import switch
@@ -89,7 +90,9 @@ class _SafeLogFilter(logging.Filter):
         args = record.args
         if isinstance(args, tuple):
             record.args = tuple(_safe_arg(a) for a in args)
-        elif isinstance(args, dict):
+        elif isinstance(args, Mapping):
+            # logging dispatches a single Mapping arg (not only a dict) to
+            # %(key)s lookups; rebuild it so every value is wrapped.
             record.args = {k: _safe_arg(v) for k, v in args.items()}
         if record.exc_info:
             # Render the traceback here and hand the formatter the collapsed

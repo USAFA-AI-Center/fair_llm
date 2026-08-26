@@ -136,8 +136,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   | `limits.agent.max_steps_ceiling` | `load_agent` step validation | `_MAX_STEPS_CEILING` |
   | `limits.agent.max_worker_raw_output_chars` | `WorkerAgentTool` rejected-answer raw_output | literal 200 |
   | `limits.agent.max_correction_chars` | parse-error wording in the agent's correction message | literal 500 |
-  | `limits.extraction.max_llm_text_chars` | `LLMDataExtractor.extract_from_text` prompt text | literal 5000 |
-  | `limits.extraction.max_context_chars` | `WebDataExtractor` result metadata context | literal 200 |
+  | `limits.extraction.max_llm_text_chars` | page or document text in both `WebDataExtractor` extraction prompts | literal 5000 |
+  | `limits.extraction.max_context_chars` | `WebDataExtractor` extraction context, in the prompt and in result metadata | literal 200 |
   | `limits.logging.max_record_chars` | `log_safe`, safe logging | `_DEFAULT_LOG_MAX_CHARS` |
   | `limits.memory.max_summary_chars` | `SummarizingMemory` | `_DEFAULT_MAX_SUMMARY_CHARS` |
   | `limits.memory.observation_snip_chars` | `SummarizingMemory` (0 never snips) | `_DEFAULT_OBSERVATION_SNIP_CHARS` |
