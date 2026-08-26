@@ -96,3 +96,17 @@ def test_off_leaves_exception_tracebacks_verbatim(caplog):
     record = caplog.records[-1]
     assert record.exc_info is not None
     assert FORGED in logging.Formatter("%(message)s").format(record)
+
+
+def test_on_collapses_non_string_args_that_render_on_several_lines(
+    caplog, safe_logs_on
+):
+    # An exception passed as a %s argument renders with str() after the
+    # filter ran; its text is collapsed while a plain number stays a number.
+    logger = get_logger("fairlib.test.log.objarg")
+    with caplog.at_level(logging.WARNING, logger="fairlib.test.log.objarg"):
+        logger.warning("request failed: %s (%d)", ValueError(FORGED), 3)
+    message = caplog.records[-1].getMessage()
+    assert "\n" not in message
+    assert message.startswith("request failed: result ok 2026")
+    assert message.endswith("(3)")

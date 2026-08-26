@@ -31,8 +31,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `RAGQueryTool` observations use the numbered format, accumulate a
   session-scoped `grounded_context` across retrieves, and expose
   `reset_grounding()`; the tool result carries no `Observation:` marker of
-  its own (the planner adds the framework marker once). External lookup is opt-in via `AbstractSourceLookup`
-  (no concrete HTTP lookup ships in this release). Demo:
+  its own (the planner adds the framework marker once). External lookup is
+  opt-in via `AbstractSourceLookup` (no concrete HTTP lookup ships in this
+  release). Demo:
   `demos/demo_two_sided_grounding.py` (live local model by default).
 
 - `fairlib.testing.chaos` - seeded fault-injection helpers (`FaultInjector`,
@@ -106,11 +107,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   upload is visible rather than hidden. `fairlib.core.limits` (`limit`,
   `limit_float`, `switch`, `bounded`, `unlimited`) reads the values without
   importing the settings module at import time, so core modules can use it.
-  `bounded` is the one length cut in fairlib: a cut string is exactly the
+  `bounded` is the plain head cut in fairlib: a cut string is exactly the
   cap long and ends with `...`, so a trace, event, or report shows where a
-  cut happened; `collapse_untrusted_text`, `log_safe`, and the lifecycle-hook
-  audit values all cut through it. The module constants that held these
-  values are gone:
+  cut happened; `collapse_untrusted_text`, `log_safe`, the schema hint on a
+  validation failure, and the lifecycle-hook audit values all cut through
+  it. The compaction snips that keep a head and a tail, and the executor's
+  observation cut, carry their own markers naming the dropped length. The
+  module constants that held these values are gone:
 
   | Setting | Read by | Replaces |
   |---|---|---|
@@ -155,7 +158,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Safe logging: every fairlib module obtains its logger from
   `fairlib.core.log.get_logger`, which attaches a filter that, when
   `logging.safe_logs` is on (off by default), collapses each record's message
-  and string arguments to one line bounded by `limits.logging.max_record_chars`,
+  and arguments (an object argument is rendered with `str()` and replaced only
+  when that rendering would not read as one line, so numeric format codes keep
+  working) to one line bounded by `limits.logging.max_record_chars`,
   and renders an attached `exc_info` traceback or `stack_info` to one bounded
   line the same way (an exception message carries the same untrusted text).
   Log call sites do not call `log_safe` by hand; `log_safe` stays exported

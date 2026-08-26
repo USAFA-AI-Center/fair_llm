@@ -20,21 +20,33 @@ from fairlib.core.text_hygiene import log_safe
 __all__ = ["get_logger"]
 
 
+def _safe_arg(value: object) -> object:
+    """Collapse a message argument whose text would not render as one line.
+
+    A string is always collapsed. Any other object (an exception, a path, a
+    number) is rendered with str(); when that rendering already reads as one
+    bounded line the object is left as it is, so numeric format codes such
+    as %d keep working, otherwise the collapsed text takes its place.
+    """
+    if isinstance(value, str):
+        return log_safe(value)
+    rendered = str(value)
+    collapsed = log_safe(rendered)
+    return value if collapsed == rendered else collapsed
+
+
 class _SafeLogFilter(logging.Filter):
-    """Collapse a record's message and string args when safe_logs is on."""
+    """Collapse a record's message and args when safe_logs is on."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         if not switch("logging", "safe_logs"):
             return True
-        if isinstance(record.msg, str):
-            record.msg = log_safe(record.msg)
+        record.msg = _safe_arg(record.msg)
         args = record.args
         if isinstance(args, tuple):
-            record.args = tuple(log_safe(a) if isinstance(a, str) else a for a in args)
+            record.args = tuple(_safe_arg(a) for a in args)
         elif isinstance(args, dict):
-            record.args = {
-                k: (log_safe(v) if isinstance(v, str) else v) for k, v in args.items()
-            }
+            record.args = {k: _safe_arg(v) for k, v in args.items()}
         if record.exc_info:
             # Render the traceback here and hand the formatter the collapsed
             # text through exc_text, which it prefers over re-rendering.

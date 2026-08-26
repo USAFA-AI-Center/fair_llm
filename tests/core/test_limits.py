@@ -8,7 +8,7 @@ import pytest
 import fairlib.core.config as config_mod
 from fairlib.core.config import configure_settings
 from fairlib.core.errors import ConfigurationError
-from fairlib.core.limits import limit, switch, unlimited
+from fairlib.core.limits import bounded, limit, switch, unlimited
 
 _HARDENED = """\
 api_keys:
@@ -89,3 +89,18 @@ def test_unlimited_helper() -> None:
     assert unlimited(None) is True
     assert unlimited(-5) is True
     assert unlimited(1) is False
+
+
+@pytest.mark.parametrize("cap", [0, None, -1, 10, 11])
+def test_bounded_leaves_text_that_fits_or_has_no_cap(cap):
+    assert bounded("0123456789", cap) == "0123456789"
+
+
+@pytest.mark.parametrize(
+    "cap, expected",
+    [(1, "0"), (2, "01"), (3, "012"), (4, "0..."), (9, "012345...")],
+)
+def test_bounded_marks_a_cut_inside_the_cap_when_there_is_room(cap, expected):
+    out = bounded("0123456789", cap)
+    assert out == expected
+    assert len(out) == cap

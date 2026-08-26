@@ -548,5 +548,5 @@ def test_save_uploaded_file_name_is_bounded_by_setting(
     tool = _mk_proc(tmp_path)
     path = tool.save_uploaded_file({"name": "a" * 30 + ".txt", "content": b"hello"})
     saved = os.path.basename(path)
-    assert len(saved) == 10
-    assert saved == "a" * 7 + "..."
+    # The cut marker's trailing dots are dropped from a file name.
+    assert saved == "a" * 7

@@ -67,9 +67,24 @@ _DASH_PUNCTUATION_RANGES: tuple[tuple[int, int], ...] = (
     (0x10EAD, 0x10EAD),
 )
 
-# Characters outside Pd that render as a horizontal bar: MINUS SIGN and the
-# light and heavy box-drawing horizontals.
-_BAR_LOOKALIKES: tuple[int, ...] = (0x2212, 0x2500, 0x2501)
+# Characters outside Pd that render as a horizontal bar: MINUS SIGN, the
+# HORIZONTAL LINE EXTENSION, and the box-drawing horizontals (light, heavy,
+# triple- and quadruple-dashed, double, and the partial left and right
+# halves). Verticals and corners do not frame a line and stay out.
+_BAR_LOOKALIKES: tuple[int, ...] = (
+    0x2212,
+    0x23AF,
+    0x2500,
+    0x2501,
+    0x2504,
+    0x2505,
+    0x2508,
+    0x2509,
+    0x2550,
+    0x2574,
+    0x2576,
+    0x2578,
+)
 
 _DASH_CHARS: frozenset[str] = frozenset(
     chr(cp) for lo, hi in _DASH_PUNCTUATION_RANGES for cp in range(lo, hi + 1)

@@ -22,7 +22,7 @@ from fairlib.core.interfaces.tools import (
     TextResult,
     ToolOutput,
 )
-from fairlib.modules.action.executor import ToolExecutor
+from fairlib.modules.action.executor import OBSERVATION_TRUNCATION_MARKER, ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
 
 
@@ -321,3 +321,14 @@ def test_observation_cap_reads_settings(restore_settings_singleton) -> None:
     config_mod.settings.limits.observation.max_result_chars = 64
     executor = ToolExecutor(_cap_registry())
     assert len(asyncio.run(executor.aexecute("big", "go"))) == 64
+
+
+@pytest.mark.parametrize("cap", [1, 10, 27, 28, 29, 40])
+def test_observation_cap_never_exceeds_a_small_cap(cap) -> None:
+    executor = ToolExecutor(_cap_registry(), max_observation_chars=cap)
+    out = asyncio.run(executor.aexecute("big", "go"))
+    assert len(out) == cap
+    if cap > len(OBSERVATION_TRUNCATION_MARKER):
+        assert out.endswith(OBSERVATION_TRUNCATION_MARKER)
+    else:
+        assert OBSERVATION_TRUNCATION_MARKER not in out

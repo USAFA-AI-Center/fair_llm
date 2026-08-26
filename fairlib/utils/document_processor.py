@@ -181,7 +181,10 @@ class DocumentProcessor:
         safe_name = collapse_untrusted_text(
             os.path.basename(filename),
             limit("limits", "documents", "max_upload_name_chars"),
-        )
+        ).rstrip(". ")
+        # Trailing dots and spaces are dropped (a bounded name ends in the
+        # cut marker) because Windows strips them on create, which would let
+        # two different names land on one file.
         if not safe_name or safe_name in (".", ".."):
             raise DocumentProcessingError(f"Unsafe upload filename: {filename!r}")
         try:

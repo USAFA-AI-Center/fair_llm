@@ -128,7 +128,7 @@ def test_legitimate_combining_marks_survive():
 
 # The published Unicode Default_Ignorable_Code_Point property, as ranges.
 # Vendored from DerivedCoreProperties.txt so the completeness check below
-# pins _is_invisible against the actual Unicode property, not merely against
+# pins the _INVISIBLE table against the actual Unicode property, not merely against
 # the module's own _DEFAULT_IGNORABLE (which the same author wrote). Includes
 # the reserved (category Cn) code points the property deliberately carves
 # out. Revisit when unicodedata.unidata_version advances past 15.x.
@@ -153,7 +153,7 @@ _UNICODE_DEFAULT_IGNORABLE_RANGES = (
 )
 
 
-def test_is_invisible_covers_full_unicode_default_ignorable_property():
+def test_invisible_table_covers_full_unicode_default_ignorable_property():
     # A hand-picked subset of Default_Ignorable reopens the smuggling
     # channel through whatever it omits (reserved Cn code points are the
     # easy ones to miss). Assert every code point in the published

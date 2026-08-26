@@ -66,8 +66,10 @@ def bounded(text: str, cap: Optional[int]) -> str:
     is exactly cap characters and ends with "..." so a reader of a trace,
     an event, or a report can tell a cut string from a complete one; a cap
     of three or fewer characters has no room for the marker and is a plain
-    cut. Every length bound in fairlib goes through here so cuts look the
-    same everywhere.
+    cut. Every plain head cut in fairlib goes through here so cuts look
+    the same everywhere; the compaction paths that keep a head and a tail
+    of a body write their own marker naming how many characters they
+    dropped, and ToolExecutor marks an observation cut with its own marker.
     """
     if unlimited(cap) or len(text) <= cap:
         return text

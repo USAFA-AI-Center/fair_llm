@@ -593,10 +593,10 @@ class ToolInputValidationError(ToolInvocationError):
         """
         text = super().render_observation()
         if self.schema_hint:
-            hint = self.schema_hint
-            cap = limit("limits", "observation", "max_schema_hint_chars")
-            if 3 < cap < len(hint):
-                hint = hint[: cap - 3] + "..."
+            hint = bounded(
+                self.schema_hint,
+                limit("limits", "observation", "max_schema_hint_chars"),
+            )
             text += f"\nExpected input for '{self.tool_name}':\n{hint}"
         return text
 
