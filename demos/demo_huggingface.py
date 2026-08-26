@@ -33,7 +33,7 @@ from fairlib import (
 )
 from fairlib.modules.mal.huggingface_adapter import TRANSFORMERS_V5
 
-MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "tinyllama")
+MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "dolphin3-qwen25-3b")
 
 
 async def main():

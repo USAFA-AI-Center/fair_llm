@@ -209,9 +209,10 @@ limits:
     subscriber_warn_threshold: 0 # subscribers on one event type before a warning
 
 # --- Logging ---
-# When safe_logs is true every fairlib log record is collapsed to one bounded
-# visible line, so text from a tool, document, or MCP server cannot forge a
-# second log line. Off by default.
+# When safe_logs is true every fairlib log record, including any exception
+# traceback attached to it, is collapsed to one bounded visible line, so text
+# from a tool, document, or MCP server cannot forge a second log line. Off by
+# default.
 logging:
   safe_logs: false
 

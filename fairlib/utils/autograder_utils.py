@@ -53,12 +53,12 @@ def _name_cap() -> int:
 def _safe_display(text: object) -> str:
     """Render untrusted prose for a grade report, keeping its newlines.
 
-    Invisible characters are stripped when text hygiene is on, and the
-    length is bounded by limits.autograder.max_raw_output_chars.
+    The length is bounded by limits.autograder.max_raw_output_chars first,
+    so the invisible-character scan (applied when text hygiene is on) never
+    runs over more of a runaway grader completion than the report keeps.
     """
-    return bounded(
-        strip_invisible_text(str(text)),
-        limit("limits", "autograder", "max_raw_output_chars"),
+    return strip_invisible_text(
+        bounded(str(text), limit("limits", "autograder", "max_raw_output_chars"))
     )
 
 

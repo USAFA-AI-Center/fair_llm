@@ -19,8 +19,10 @@ def _read(path: tuple[str, ...]) -> object:
     try:
         from fairlib.core.config import settings
     except ImportError:
-        # Settings are not importable yet (partial package import); treat
-        # every knob as its shipped default.
+        # Settings are not importable yet (partial package import). None
+        # reads as 0 or off below, which is every knob's shipped default;
+        # tests/core/test_limits.py pins the shipped defaults to exactly
+        # that, so the two cannot drift apart unnoticed.
         return None
     from fairlib.core.errors import ConfigurationError
 
@@ -58,5 +60,17 @@ def unlimited(cap: Optional[int]) -> bool:
 
 
 def bounded(text: str, cap: Optional[int]) -> str:
-    """Return text cut to cap characters, or unchanged when cap is unlimited."""
-    return text if unlimited(cap) else text[:cap]
+    """Return text bounded to cap characters, marking the cut with an ellipsis.
+
+    Unchanged when cap is unlimited or the text fits. Otherwise the result
+    is exactly cap characters and ends with "..." so a reader of a trace,
+    an event, or a report can tell a cut string from a complete one; a cap
+    of three or fewer characters has no room for the marker and is a plain
+    cut. Every length bound in fairlib goes through here so cuts look the
+    same everywhere.
+    """
+    if unlimited(cap) or len(text) <= cap:
+        return text
+    if cap > 3:
+        return text[: cap - 3] + "..."
+    return text[:cap]

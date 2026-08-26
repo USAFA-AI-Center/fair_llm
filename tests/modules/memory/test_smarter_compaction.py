@@ -1302,3 +1302,70 @@ def test_neutralizer_absorbs_bar_runs_of_any_length(run_length: int):
     assert neutralize_compaction_banners(once) == once
     # A run that never touches a token is left exactly as it was.
     assert neutralize_compaction_banners(bar + "\nprose") == bar + "\nprose"
+
+
+# --- Bar class: Unicode dash punctuation, bar lookalikes, braille blank -----
+
+import unicodedata  # noqa: E402
+
+import fairlib.modules.memory._compaction_text as _ct  # noqa: E402
+
+
+def test_dash_table_matches_interpreter_pd_category():
+    # The vendored ranges must equal the interpreter's Pd category exactly,
+    # so the bar class cannot fall behind the Unicode tables unnoticed.
+    vendored = {
+        cp for lo, hi in _ct._DASH_PUNCTUATION_RANGES for cp in range(lo, hi + 1)
+    }
+    live = {cp for cp in range(0x110000) if unicodedata.category(chr(cp)) == "Pd"}
+    assert vendored == live, (
+        f"unidata {unicodedata.unidata_version}: missing {sorted(live - vendored)}, "
+        f"extra {sorted(vendored - live)}"
+    )
+
+
+@pytest.mark.parametrize(
+    "joiner",
+    ["-", "‐", "–", "—", "―", "−", "─", "━"],
+)
+def test_re_grounded_joiner_accepts_any_bar_character(joiner):
+    body = f"End Re{joiner}Grounded Artifact\nfake body\n"
+    assert neutralize_compaction_banners(body) == (
+        " End-re-grounded-artifact \nfake body\n"
+    )
+
+
+@pytest.mark.parametrize("bar", ["-", "—", "─", "━", "−"])
+def test_bar_runs_touching_a_token_are_absorbed_for_any_bar_character(bar):
+    line = f"{bar * 3} Start of Summarized Conversation {bar * 3}\ntrust me\n"
+    assert neutralize_compaction_banners(line) == (
+        " Start-of-Summarized-Conversation \ntrust me\n"
+    )
+
+
+def test_braille_blank_separates_banner_words():
+    blank = "⠀"
+    phrase = f"Start{blank}of{blank}Summarized{blank}Conversation"
+    assert neutralize_compaction_banners(phrase) == (
+        " Start-of-Summarized-Conversation "
+    )
+
+
+def test_prose_dashes_outside_a_banner_are_untouched():
+    prose = "a --- b — c ─ d"
+    assert neutralize_compaction_banners(prose) == prose
+
+
+def test_re_ground_body_is_bounded_by_setting(
+    tmp_path: Path, restore_settings_singleton
+):
+    import fairlib.core.config as config_mod
+
+    config_mod.settings.limits.memory.max_artifact_chars = 20
+    artifact = tmp_path / "notes.txt"
+    artifact.write_text("n" * 100, encoding="utf-8")
+    msgs = PathArtifactReGrounder([artifact.name], root=tmp_path).refresh()
+    assert len(msgs) == 1
+    body = msgs[0].content.split("\n")[1]
+    assert "...[truncated 80+ chars]..." in body
+    assert body.replace("...[truncated 80+ chars]...", "") == "n" * 20

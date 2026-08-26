@@ -317,3 +317,29 @@ def test_mcp_adapter_schemaless_refuse_undeclared_args():
     with pytest.raises(ToolInvocationError, match="no declared input"):
         asyncio.run(adapter.acall(payload))
     mock_client.call_tool.assert_not_called()
+
+
+def test_repair_event_text_is_bounded_by_setting(restore_settings_singleton):
+    import fairlib.core.config as config_mod
+    from fairlib.core.event_bus import AgentEventBus
+    from fairlib.core.events import ToolInputRepairedEvent
+
+    config_mod.settings.limits.planner.max_event_text_chars = 24
+    registry = ToolRegistry()
+    registry.register_tool(_ProbeTool())
+    planner = SimpleReActPlanner(llm=None, tool_registry=registry)
+    bus = AgentEventBus()
+    events: list[ToolInputRepairedEvent] = []
+    bus.subscribe(ToolInputRepairedEvent, events.append)
+    planner.bind_event_bus(bus)
+    text = (
+        "Thought: probe\n"
+        "Action:\n"
+        "tool_name: ics_port_probe\n"
+        "tool_input: host=" + "h" * 80 + ", port=502"
+    )
+    planner._parse_simplified_response(text)
+    assert len(events) == 1
+    assert len(events[0].original_text) == 24
+    assert events[0].original_text.endswith("...")
+    assert len(events[0].repaired_text) == 24

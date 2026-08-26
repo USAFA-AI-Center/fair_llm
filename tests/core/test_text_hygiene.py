@@ -157,14 +157,15 @@ def test_is_invisible_covers_full_unicode_default_ignorable_property():
     # A hand-picked subset of Default_Ignorable reopens the smuggling
     # channel through whatever it omits (reserved Cn code points are the
     # easy ones to miss). Assert every code point in the published
-    # property - reserved ones included - is removed by BOTH public helpers.
-    from fairlib.core.text_hygiene import _is_invisible
+    # property - reserved ones included - is in the removal table and is
+    # removed by BOTH public helpers.
+    from fairlib.core.text_hygiene import _INVISIBLE
 
     survivors = []
     for lo, hi in _UNICODE_DEFAULT_IGNORABLE_RANGES:
         for cp in range(lo, hi + 1):
             ch = chr(cp)
-            if not _is_invisible(ch):
+            if ch not in _INVISIBLE:
                 survivors.append(cp)
                 continue
             if strip_invisible_text("a" + ch + "b") != "ab":

@@ -69,7 +69,9 @@ class TestRAGQueryToolTopK:
         result = _use(tool, "q")
         assert "chunk A" in result
         assert "chunk B" in result
-        assert result.startswith("Observation:")
+        # The framework adds the observation marker itself (planner.py
+        # format_observation); the tool result must not carry a second one.
+        assert result.startswith("The following information was found:")
         assert "[S1]" in result
         assert "[S2]" in result
         assert "Cite only the sources listed below" in result

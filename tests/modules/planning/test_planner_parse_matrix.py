@@ -591,3 +591,29 @@ def test_simple_react_json_memory_roundtrip_with_dict_tool_input():
     assert match_simple_react_kv(blob) is None
     elapsed = time.perf_counter() - start
     assert elapsed < 0.5
+
+
+def test_leading_json_event_text_is_bounded_by_setting(restore_settings_singleton):
+    import fairlib.core.config as config_mod
+
+    config_mod.settings.limits.planner.max_event_text_chars = 32
+    bus = AgentEventBus()
+    recovered: list[LeadingJsonRecoveredEvent] = []
+    bus.subscribe(LeadingJsonRecoveredEvent, recovered.append)
+    planner = _simple_react_planner(registry=_probe_registry())
+    planner.bind_event_bus(bus)
+    payload = json.dumps(
+        {
+            "thought": "from json",
+            "action": {
+                "tool_name": "ics_port_probe",
+                "tool_input": {"host": "ok-plc", "port": 502},
+            },
+        }
+    )
+    step = planner._parse_response(payload + "\ntrailing prose that is not json")
+    assert isinstance(step, ToolCallBatch)
+    assert len(recovered) == 1
+    assert recovered[0].original_length > 32
+    assert len(recovered[0].original_text) == 32
+    assert recovered[0].original_text.endswith("...")

@@ -30,7 +30,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that excludes `could_not_check` and `source_unreachable`.
   `RAGQueryTool` observations use the numbered format, accumulate a
   session-scoped `grounded_context` across retrieves, and expose
-  `reset_grounding()`. External lookup is opt-in via `AbstractSourceLookup`
+  `reset_grounding()`; the tool result carries no `Observation:` marker of
+  its own (the planner adds the framework marker once). External lookup is opt-in via `AbstractSourceLookup`
   (no concrete HTTP lookup ships in this release). Demo:
   `demos/demo_two_sided_grounding.py` (live local model by default).
 
@@ -105,7 +106,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   upload is visible rather than hidden. `fairlib.core.limits` (`limit`,
   `limit_float`, `switch`, `bounded`, `unlimited`) reads the values without
   importing the settings module at import time, so core modules can use it.
-  The module constants that held these values are gone:
+  `bounded` is the one length cut in fairlib: a cut string is exactly the
+  cap long and ends with `...`, so a trace, event, or report shows where a
+  cut happened; `collapse_untrusted_text`, `log_safe`, and the lifecycle-hook
+  audit values all cut through it. The module constants that held these
+  values are gone:
 
   | Setting | Read by | Replaces |
   |---|---|---|
@@ -150,9 +155,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Safe logging: every fairlib module obtains its logger from
   `fairlib.core.log.get_logger`, which attaches a filter that, when
   `logging.safe_logs` is on (off by default), collapses each record's message
-  and string arguments to one line bounded by `limits.logging.max_record_chars`.
+  and string arguments to one line bounded by `limits.logging.max_record_chars`,
+  and renders an attached `exc_info` traceback or `stack_info` to one bounded
+  line the same way (an exception message carries the same untrusted text).
   Log call sites do not call `log_safe` by hand; `log_safe` stays exported
-  for one-off use. The filter does not rewrite `exc_info` tracebacks.
+  for one-off use.
 - One observation cap: `ToolExecutor` bounds every tool result and rendered
   failure at the point the observation is built
   (`limits.observation.max_result_chars`, one marker,
@@ -197,10 +204,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the same to each file body bounded by `limits.memory.max_artifact_chars`.
   The banner vocabulary and the neutralizer live in
   `fairlib.modules.memory._compaction_text`; the neutralizer runs after the
-  invisible strip so a zero-width-split banner is caught, rewrites a spelled
-  banner phrase (ASCII spellings, plain whitespace) to a hyphen-joined token,
-  absorbs ASCII dash runs touching it, and is idempotent. Summary and
-  re-ground detection keys on Message metadata, never on this text.
+  invisible strip (so a zero-width-split banner is caught when
+  `text_hygiene.strip_invisible` is on), rewrites a spelled banner phrase to
+  a hyphen-joined token, and absorbs the bar run touching it. The banner
+  grammar accepts any Unicode dash-punctuation character, the minus sign,
+  and the box-drawing horizontals as a bar, and the braille blank as a
+  space; a test pins the dash table to the interpreter's `unicodedata`. The
+  pass is idempotent and is defense in depth: summary and re-ground
+  detection keys on Message metadata, never on this text.
 
 - `autograder_utils.format_report` and `aggregate_and_format_report` now
   sanitize the untrusted grade file name and the grading model's output in

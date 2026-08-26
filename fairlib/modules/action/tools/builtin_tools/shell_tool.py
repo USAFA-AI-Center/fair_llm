@@ -125,7 +125,13 @@ class ShellTool(_RootedTool):
         if timeout is None:
             timeout = limit("limits", "shell", "default_timeout_seconds") or None
         ceiling = limit("limits", "shell", "max_timeout_seconds")
-        if ceiling and (timeout is None or timeout > ceiling):
+        if ceiling and timeout is None:
+            raise ToolInvocationError(
+                "No timeout was requested, but limits.shell.max_timeout_seconds "
+                f"({ceiling}) requires one; pass a timeout at or below it.",
+                tool_name=self.name,
+            )
+        if ceiling and timeout > ceiling:
             raise ToolInvocationError(
                 f"Timeout {timeout} exceeds limits.shell.max_timeout_seconds ({ceiling}).",
                 tool_name=self.name,

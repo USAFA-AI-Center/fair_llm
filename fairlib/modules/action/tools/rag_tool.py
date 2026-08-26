@@ -19,6 +19,7 @@ from fairlib.core.grounding import GroundedContext, GroundedSource, documents_fr
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.grounding import AbstractGroundedContextBuilder
 from fairlib.core.interfaces.tools import SideEffect, TextResult, ToolOutput
+from fairlib.core.limits import bounded, limit
 from fairlib.core.log import get_logger
 from fairlib.core.text_hygiene import strip_invisible_text
 from fairlib.core.types import Document
@@ -102,13 +103,18 @@ class RAGQueryTool(AbstractTool):
         self._next_index = 1
 
     def _clean_body(self, text: str) -> str:
-        """Strip invisible characters from a retrieved passage body.
+        """Clean a retrieved passage body before the grounder frames it.
 
         Retrieved content is untrusted; a poisoned document can carry a
-        zero-width payload. Applied before the grounder numbers and frames
-        the passage. Length is bounded by the executor's observation cap.
+        zero-width payload, which strip_invisible_text removes when
+        text_hygiene.strip_invisible is on. The body is first bounded to
+        limits.observation.max_result_chars (when set) so the scan never
+        runs over more of a whole-file passage than the observation could
+        carry; the executor applies the real observation bound afterwards.
         """
-        return strip_invisible_text(text or "")
+        return strip_invisible_text(
+            bounded(text or "", limit("limits", "observation", "max_result_chars"))
+        )
 
     async def acall(self, tool_input: RAGQueryInput) -> ToolOutput:
         """
@@ -138,7 +144,7 @@ class RAGQueryTool(AbstractTool):
 
         if not results:
             return TextResult(
-                result="Observation: No relevant information was found in the knowledge base for this query."
+                result="No relevant information was found in the knowledge base for this query."
             )
 
         # Clean each hit's body (invisible-strip + length cap) before it is
@@ -160,5 +166,5 @@ class RAGQueryTool(AbstractTool):
             self._next_index += len(context.sources)
             prompt_block = context.prompt_block
         return TextResult(
-            result="Observation: The following information was found:\n" + prompt_block
+            result="The following information was found:\n" + prompt_block
         )

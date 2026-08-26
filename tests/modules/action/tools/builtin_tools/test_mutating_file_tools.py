@@ -170,3 +170,15 @@ async def test_write_file_allowed_under_egress_allowlist(tree: Path) -> None:
     )
     assert observation
     assert (tree / "allowlisted.txt").read_text() == "ok"
+
+
+@pytest.mark.asyncio
+async def test_write_byte_cap_reads_settings(tree, restore_settings_singleton):
+    import fairlib.core.config as config_mod
+
+    config_mod.settings.limits.files.max_write_bytes = 4
+    with pytest.raises(ToolInvocationError, match="exceeds the 4-byte limit"):
+        await WriteFileTool(tree).acall(WriteFileInput(path="new.txt", content="hello"))
+    assert not (tree / "new.txt").exists()
+    await WriteFileTool(tree).acall(WriteFileInput(path="new.txt", content="hi"))
+    assert (tree / "new.txt").read_text() == "hi"

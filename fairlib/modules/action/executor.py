@@ -136,8 +136,12 @@ class ToolExecutor(AbstractToolExecutor):
         cap = self._max_observation_chars
         if cap <= 0 or len(text) <= cap:
             return text
+        if cap <= len(OBSERVATION_TRUNCATION_MARKER):
+            # No room for the marker inside the cap; a plain cut still
+            # honors the bound, which the marker would otherwise exceed.
+            return text[:cap]
         return (
-            text[: max(0, cap - len(OBSERVATION_TRUNCATION_MARKER))]
+            text[: cap - len(OBSERVATION_TRUNCATION_MARKER)]
             + OBSERVATION_TRUNCATION_MARKER
         )
 

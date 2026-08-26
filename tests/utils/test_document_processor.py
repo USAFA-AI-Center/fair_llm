@@ -535,3 +535,18 @@ def test_folder_loader_log_lines_are_newline_safe(tmp_path, caplog, safe_logs_on
     for record in caplog.records:
         assert "\n" not in record.getMessage()
         assert "\r" not in record.getMessage()
+
+
+def test_save_uploaded_file_name_is_bounded_by_setting(
+    tmp_path, restore_settings_singleton
+):
+    import os
+
+    import fairlib.core.config as config_mod
+
+    config_mod.settings.limits.documents.max_upload_name_chars = 10
+    tool = _mk_proc(tmp_path)
+    path = tool.save_uploaded_file({"name": "a" * 30 + ".txt", "content": b"hello"})
+    saved = os.path.basename(path)
+    assert len(saved) == 10
+    assert saved == "a" * 7 + "..."

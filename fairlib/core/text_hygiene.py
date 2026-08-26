@@ -13,7 +13,7 @@ is the log channel's transform and is applied by the safe_logs switch.
 import re
 from typing import Optional
 
-from fairlib.core.limits import limit, switch
+from fairlib.core.limits import bounded, limit, switch
 
 __all__ = ["collapse_untrusted_text", "log_safe", "strip_invisible_text"]
 
@@ -69,21 +69,7 @@ _INVISIBLE_RE = re.compile(
 
 # Unicode line and paragraph separators render as line breaks but hide from
 # newline-based scanners; they normalize to a plain newline.
-_LINE_SEPARATOR_RE = re.compile("[  ]")
-
-
-def _is_invisible(ch: str) -> bool:
-    """Whether ch is a character the transforms remove."""
-    return ch in _INVISIBLE
-
-
-def _truncate(text: str, max_chars: Optional[int]) -> str:
-    """Bound text to max_chars with a trailing ellipsis; 0 or None is unbounded."""
-    if not max_chars or max_chars <= 0 or len(text) <= max_chars:
-        return text
-    if max_chars > 3:
-        return text[: max_chars - 3] + "..."
-    return text[:max_chars]
+_LINE_SEPARATOR_RE = re.compile("[\u2028\u2029]")
 
 
 def _one_line(text: str) -> str:
@@ -105,7 +91,7 @@ def collapse_untrusted_text(text: object, max_chars: Optional[int]) -> str:
     source = text if isinstance(text, str) else str(text)
     if switch("text_hygiene", "collapse_untrusted"):
         source = _one_line(source)
-    return _truncate(source, max_chars)
+    return bounded(source, max_chars)
 
 
 def strip_invisible_text(text: str) -> str:
@@ -141,4 +127,4 @@ def log_safe(text: object, max_chars: Optional[int] = None) -> str:
         if max_chars is not None
         else limit("limits", "logging", "max_record_chars")
     )
-    return _truncate(_one_line(source), cap)
+    return bounded(_one_line(source), cap)

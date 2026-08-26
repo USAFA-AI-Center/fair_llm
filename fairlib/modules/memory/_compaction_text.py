@@ -5,11 +5,14 @@ Two compaction paths turn untrusted text into prompt-facing Messages: the
 model-written summary and re-grounded artifact bodies read from disk. Both
 are framed by banner lines the model reads as framework structure, so this
 module owns those banners and the cleaning every body passes through.
-Invisible characters are stripped first (so a banner split with zero-width
-characters reconstitutes and is then caught), then any spelled-out banner
-phrase is rewritten to a hyphenated token. The framework's own detection
-of summaries and re-grounded messages keys on Message metadata, never on
-this text; the rewrite only keeps the model from reading a fake boundary.
+When text_hygiene.strip_invisible is on, invisible characters are stripped
+first (so a banner split with zero-width characters reconstitutes and is
+then caught); then any spelled-out banner phrase is rewritten to a
+hyphenated token. The framework's own detection of summaries and
+re-grounded messages keys on Message metadata, never on this text; the
+rewrite only keeps the model from reading a fake boundary. Visual forgery
+is unbounded (lookalike letters, spacing tricks the grammar below does not
+model), so this is defense in depth, not a security boundary.
 """
 
 from __future__ import annotations
@@ -37,36 +40,100 @@ SUMMARY_BANNER_CLOSE = "--- End of Summarized Conversation ---"
 RE_GROUND_BANNER_OPEN_PREFIX = "--- Re-grounded artifact"
 RE_GROUND_BANNER_CLOSE = "--- End re-grounded artifact ---"
 
+# Unicode general category Pd (dash punctuation) for unidata_version 15.0.0,
+# vendored as inclusive ranges the same way core.text_hygiene vendors the
+# Default_Ignorable property, so the bar class is derived from the Unicode
+# property rather than hand-picked. A test compares this table to
+# unicodedata so it cannot silently fall behind the interpreter's tables.
+_DASH_PUNCTUATION_RANGES: tuple[tuple[int, int], ...] = (
+    (0x002D, 0x002D),
+    (0x058A, 0x058A),
+    (0x05BE, 0x05BE),
+    (0x1400, 0x1400),
+    (0x1806, 0x1806),
+    (0x2010, 0x2015),
+    (0x2E17, 0x2E17),
+    (0x2E1A, 0x2E1A),
+    (0x2E3A, 0x2E3B),
+    (0x2E40, 0x2E40),
+    (0x2E5D, 0x2E5D),
+    (0x301C, 0x301C),
+    (0x3030, 0x3030),
+    (0x30A0, 0x30A0),
+    (0xFE31, 0xFE32),
+    (0xFE58, 0xFE58),
+    (0xFE63, 0xFE63),
+    (0xFF0D, 0xFF0D),
+    (0x10EAD, 0x10EAD),
+)
+
+# Characters outside Pd that render as a horizontal bar: MINUS SIGN and the
+# light and heavy box-drawing horizontals.
+_BAR_LOOKALIKES: tuple[int, ...] = (0x2212, 0x2500, 0x2501)
+
+_DASH_CHARS: frozenset[str] = frozenset(
+    chr(cp) for lo, hi in _DASH_PUNCTUATION_RANGES for cp in range(lo, hi + 1)
+) | frozenset(chr(cp) for cp in _BAR_LOOKALIKES)
+
+# The bar characters as one regex character-class body. Used only inside
+# the banner grammar, so dashes in ordinary prose are left alone.
+_DASH_CLASS_CHARS = "".join(re.escape(ch) for ch in sorted(_DASH_CHARS))
+
+# Whitespace inside a banner phrase. Alongside Unicode whitespace this
+# accepts U+2800 BRAILLE PATTERN BLANK, which renders as a blank in common
+# fonts but is category So, so neither the regex whitespace class nor
+# strip_invisible_text treats it as a space. It is folded here, in the
+# banner grammar only, so legitimate Braille text elsewhere is untouched.
+_WS = r"[\s\u2800]"
+
 # The banner phrases, tolerant of case, stretched whitespace, British
 # spelling, an inserted "the", and a plural. Each is rewritten to the
 # hyphenated token on the right so it no longer reads as a boundary. The
 # close forms come first so the open-prefix pattern cannot split them.
-_SUMMARIZED = r"(?:the\s+)?summari[sz]ed\s+conversations?"
-_RE_GROUNDED = r"re[\s-]{0,3}grounded\s+artifacts?"
+_SUMMARIZED = r"(?:the" + _WS + r"+)?summari[sz]ed" + _WS + r"+conversations?"
+
+# The joiner between "re" and "grounded" is one bounded character class of
+# whitespace or bar characters, never two adjacent optional quantifiers: an
+# ambiguous split such as whitespace-optional-dash-whitespace lets a long
+# whitespace run after "re" backtrack quadratically.
+_RE_GROUNDED = (
+    r"re[\s\u2800" + _DASH_CLASS_CHARS + r"]{0,3}grounded" + _WS + r"+artifacts?"
+)
 _BANNER_REWRITES: tuple[tuple[re.Pattern[str], str], ...] = (
     (
-        re.compile(r"\bstart\s+of\s+" + _SUMMARIZED + r"\b", re.I),
+        re.compile(r"\bstart" + _WS + r"+of" + _WS + r"+" + _SUMMARIZED + r"\b", re.I),
         "Start-of-Summarized-Conversation",
     ),
     (
-        re.compile(r"\bend\s+of\s+" + _SUMMARIZED + r"\b", re.I),
+        re.compile(r"\bend" + _WS + r"+of" + _WS + r"+" + _SUMMARIZED + r"\b", re.I),
         "End-of-Summarized-Conversation",
     ),
     (
-        re.compile(r"\bend\s+(?:of\s+)?(?:the\s+)?" + _RE_GROUNDED + r"\b", re.I),
+        re.compile(
+            r"\bend"
+            + _WS
+            + r"+(?:of"
+            + _WS
+            + r"+)?(?:the"
+            + _WS
+            + r"+)?"
+            + _RE_GROUNDED
+            + r"\b",
+            re.I,
+        ),
         "End-re-grounded-artifact",
     ),
     (re.compile(r"\b" + _RE_GROUNDED + r"\b", re.I), "Re-grounded-artifact"),
 )
 
-# Dashes and blanks touching a rewritten token are absorbed into one space,
+# Bars and blanks touching a rewritten token are absorbed into one space,
 # so a bar run cannot recombine with the token into a bar-framed line.
 _REWRITTEN_RE = re.compile("|".join(re.escape(token) for _, token in _BANNER_REWRITES))
-_ABSORBABLE = frozenset("- \t")
+_ABSORBABLE: frozenset[str] = _DASH_CHARS | frozenset(" \t\u2800")
 
 
 def _absorb(text: str) -> str:
-    """Replace the dash and blank run on each side of a rewritten token with one space."""
+    """Replace the bar and blank run on each side of a rewritten token with one space."""
     out: list[str] = []
     last = 0
     for match in _REWRITTEN_RE.finditer(text):
@@ -107,12 +174,15 @@ def neutralize_compaction_banners(text: str) -> str:
 
 
 def scrub_untrusted_body(text: str) -> str:
-    """Invisible-strip then banner-neutralize a body; callers own any length bound."""
+    """Banner-neutralize a body, invisible-stripping it first when hygiene is on.
+
+    Callers own any length bound.
+    """
     return neutralize_compaction_banners(strip_invisible_text(text or ""))
 
 
 def clean_untrusted_body(text: str, max_chars: int) -> str:
-    """Bound, invisible-strip, and banner-neutralize an untrusted body.
+    """Bound, then clean, an untrusted body the way scrub_untrusted_body does.
 
     A body over max_chars keeps its head and ends with an ASCII marker naming
     how many characters were dropped. A max_chars of 0 is unbounded.

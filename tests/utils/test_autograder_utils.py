@@ -902,3 +902,12 @@ class TestFormatReportTextHygiene:
         report = format_report(good, "submission.txt")
         assert report.startswith("GRADE REPORT FOR: submission.txt")
         assert "[ERROR]" in report
+
+
+def test_report_name_is_bounded_by_setting(restore_settings_singleton):
+    import fairlib.core.config as config_mod
+
+    config_mod.settings.limits.autograder.max_report_name_chars = 12
+    report = format_report("not valid json", "x" * 50 + ".txt")
+    assert "x" * 50 not in report
+    assert "x" * 9 + "..." in report

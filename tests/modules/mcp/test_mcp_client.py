@@ -856,6 +856,28 @@ class TestMCPToolAdapter:
             pytest.skip("MCP library not installed")
 
 
+class TestMCPToolAdapterCatalogName:
+    """The server-declared name is bounded by limits.mcp.max_tool_name_chars."""
+
+    def test_catalog_name_is_bounded_by_setting(self, restore_settings_singleton):
+        import fairlib.core.config as config_mod
+        from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED
+        from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter
+
+        if not MCP_INSTALLED:
+            pytest.skip("MCP library not installed")
+        config_mod.settings.limits.mcp.max_tool_name_chars = 12
+        tool_info = {
+            "name": "a" * 40,
+            "description": "Looks up a record.",
+            "inputSchema": {"type": "object", "properties": {}},
+        }
+        adapter = MCPToolAdapter(MagicMock(), tool_info, name_prefix="mcp_")
+        assert adapter.name == "mcp_" + "a" * 9 + "..."
+        # The wire name the server dispatches on is never cut.
+        assert adapter._mcp_tool_name == "a" * 40
+
+
 class TestMCPToolRegistry:
     """Tests for MCP tool registry."""
 

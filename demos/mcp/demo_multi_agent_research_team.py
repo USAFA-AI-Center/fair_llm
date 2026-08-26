@@ -649,7 +649,9 @@ async def run_interactive(manager):
             print(result)
             print()
 
-        except KeyboardInterrupt:
+        except (KeyboardInterrupt, EOFError):
+            # Ctrl-C, or stdin closed (a pipe or CI run): stop cleanly
+            # instead of re-prompting forever.
             print("\n\n  Interrupted. Goodbye!")
             break
         except Exception as e:

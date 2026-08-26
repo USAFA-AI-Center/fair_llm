@@ -215,7 +215,7 @@ class TestPlannerParseErrorEvent:
 
         assert events  # at least the first attempt fired
         assert all(len(e.raw_output) == 500 for e in events)
-        assert all(e.raw_output == "x" * 500 for e in events)
+        assert all(e.raw_output == "x" * 497 + "..." for e in events)
 
 
 # ToolCallPre / ToolCallPost

@@ -25,6 +25,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from fairlib import (
     HuggingFaceAdapter,
+    MaxStepsExceeded,
     RoleDefinition,
     SimpleAgent,
     SimpleReActPlanner,
@@ -117,6 +118,11 @@ async def main() -> None:
             f"\nNo valid profile after {exc.attempt_count} attempts. "
             f"Last feedback: {exc.last_feedback}"
         )
+        return
+    except MaxStepsExceeded as exc:
+        # A small model sometimes never reaches a final answer within the
+        # step budget; that is the agent's typed signal, not a crash.
+        print(f"\nThe agent ran out of steps before answering: {exc}")
         return
 
     profile = UserProfile.model_validate_json(_json_object(response))

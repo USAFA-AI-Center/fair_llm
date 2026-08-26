@@ -509,7 +509,7 @@ async def test_verification_feedback_truncated_in_observation(
 
     config_mod.settings.limits.agent.max_verification_feedback_chars = 500
     long_feedback = "x" * 600
-    truncated = long_feedback[:500]
+    truncated = "x" * 497 + "..."  # bounded() marks the cut inside the cap
 
     async def reject_long(_ctx: VerificationContext) -> VerificationResult:
         return VerificationResult.reject(long_feedback)
