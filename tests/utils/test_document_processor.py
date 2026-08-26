@@ -548,5 +548,17 @@ def test_save_uploaded_file_name_is_bounded_by_setting(
     tool = _mk_proc(tmp_path)
     path = tool.save_uploaded_file({"name": "a" * 30 + ".txt", "content": b"hello"})
     saved = os.path.basename(path)
-    # The cut marker's trailing dots are dropped from a file name.
-    assert saved == "a" * 7
+    assert len(saved) == 10
+    assert saved == "a" * 7 + "..."
+
+
+def test_save_uploaded_file_strips_trailing_dots_and_spaces_before_bounding(
+    tmp_path, restore_settings_singleton
+):
+    import os
+
+    tool = _mk_proc(tmp_path)
+    path = tool.save_uploaded_file({"name": "notes.txt. . ", "content": b"x"})
+    assert os.path.basename(path) == "notes.txt"
+    with pytest.raises(DocumentProcessingError):
+        tool.save_uploaded_file({"name": " . . ", "content": b"x"})

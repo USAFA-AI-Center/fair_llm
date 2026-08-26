@@ -38,6 +38,7 @@ from fairlib.modules.planning.base_text_planner import (
 )
 from fairlib.modules.planning.json_recovery import (
     emit_leading_json_recovered,
+    event_text,
     load_json_with_degenerate_fallback,
     try_load_leading_json_value,
 )
@@ -219,7 +220,7 @@ class ReActPlanner(BaseTextPlanner):
                     provider=getattr(self, "_provider", "mal"),
                     original_length=len(response_text),
                     tool_name=tool_name,
-                    original_text=response_text[:500],
+                    original_text=event_text(response_text),
                 )
             )
             return
@@ -340,7 +341,7 @@ class ReActPlanner(BaseTextPlanner):
                                 provider=getattr(self, "_provider", "mal"),
                                 original_length=len(response_text),
                                 retained_length=len(retained_text),
-                                original_text=response_text[:500],
+                                original_text=event_text(response_text),
                             )
                         )
                     return step

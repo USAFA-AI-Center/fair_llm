@@ -17,8 +17,13 @@ from fairlib.modules.mal.degenerate_output import sanitize_degenerate_output
 from fairlib.modules.planning.simple_react_kv import strip_chat_role_prefix
 
 
-def _event_text(text: str) -> str:
-    """Bound text carried on a repair event by limits.planner.max_event_text_chars."""
+def event_text(text: str) -> str:
+    """Bound text carried on a planner repair event.
+
+    The bound is limits.planner.max_event_text_chars (0 = unlimited); a cut
+    ends in the cut marker. Every planner that emits recovered or repaired
+    text on an event uses this one helper.
+    """
     return bounded(text, limit("limits", "planner", "max_event_text_chars"))
 
 
@@ -75,7 +80,7 @@ def emit_leading_json_recovered(
             provider=provider,
             original_length=len(original),
             retained_length=len(retained),
-            original_text=_event_text(original),
+            original_text=event_text(original),
         )
     )
 
@@ -237,7 +242,7 @@ def load_json_with_degenerate_fallback(
                         provider=provider,
                         original_length=len(unfenced),
                         retained_length=len(cleaned),
-                        original_text=_event_text(unfenced),
+                        original_text=event_text(unfenced),
                     )
                 )
 
@@ -248,7 +253,7 @@ def load_json_with_degenerate_fallback(
                 provider=provider,
                 original_length=len(response_text),
                 retained_length=len(unfenced),
-                original_text=_event_text(response_text),
+                original_text=event_text(response_text),
             )
         )
     return data, recovered_retained

@@ -12,7 +12,10 @@ same way, since an exception message can carry the same untrusted text.
 """
 
 import logging
+import numbers
+import operator
 import traceback
+from typing import Callable
 
 from fairlib.core.limits import switch
 from fairlib.core.text_hygiene import log_safe
@@ -20,19 +23,60 @@ from fairlib.core.text_hygiene import log_safe
 __all__ = ["get_logger"]
 
 
-def _safe_arg(value: object) -> object:
-    """Collapse a message argument whose text would not render as one line.
+def _render(value: object, convert: "Callable[[object], str]") -> str:
+    """Render value with convert, collapsed to one line; never raises."""
+    try:
+        text = convert(value)
+    except Exception:  # a hostile __str__ or __repr__ must not break the log call
+        text = f"<unrenderable {type(value).__name__}>"
+    return log_safe(text)
 
-    A string is always collapsed. Any other object (an exception, a path, a
-    number) is rendered with str(); when that rendering already reads as one
-    bounded line the object is left as it is, so numeric format codes such
-    as %d keep working, otherwise the collapsed text takes its place.
+
+class _SafeRendering:
+    """Stand-in for a log argument that renders as one bounded line.
+
+    %s, %r, %a, and format() all go through the collapsed rendering of the
+    wrapped object; the numeric conversions delegate to it so %d and %x keep
+    working for an int-like object.
+    """
+
+    __slots__ = ("_value",)
+
+    def __init__(self, value: object) -> None:
+        self._value = value
+
+    def __str__(self) -> str:
+        return _render(self._value, str)
+
+    def __repr__(self) -> str:
+        return _render(self._value, repr)
+
+    def __format__(self, spec: str) -> str:
+        return _render(self._value, lambda v: format(v, spec))
+
+    def __int__(self) -> int:
+        return int(self._value)  # type: ignore[call-overload]
+
+    def __float__(self) -> float:
+        return float(self._value)  # type: ignore[arg-type]
+
+    def __index__(self) -> int:
+        return operator.index(self._value)
+
+
+def _safe_arg(value: object) -> object:
+    """Return a message argument that renders as one bounded line.
+
+    A string is collapsed in place. Real numbers and bytes render without
+    a raw newline and pass through untouched. Any other object is wrapped in
+    _SafeRendering so whichever conversion the format string asks for is
+    collapsed, and a conversion that raises becomes a fixed token.
     """
     if isinstance(value, str):
         return log_safe(value)
-    rendered = str(value)
-    collapsed = log_safe(rendered)
-    return value if collapsed == rendered else collapsed
+    if isinstance(value, (numbers.Number, bytes, bytearray)):
+        return value
+    return _SafeRendering(value)
 
 
 class _SafeLogFilter(logging.Filter):

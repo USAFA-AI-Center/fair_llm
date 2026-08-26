@@ -617,3 +617,25 @@ def test_leading_json_event_text_is_bounded_by_setting(restore_settings_singleto
     assert recovered[0].original_length > 32
     assert len(recovered[0].original_text) == 32
     assert recovered[0].original_text.endswith("...")
+
+
+def test_react_kv_fallback_event_text_is_bounded_by_setting(restore_settings_singleton):
+    import fairlib.core.config as config_mod
+
+    config_mod.settings.limits.planner.max_event_text_chars = 40
+    bus = AgentEventBus()
+    events: list[PlannerKvFallbackEvent] = []
+    bus.subscribe(PlannerKvFallbackEvent, events.append)
+    planner = _react_planner(registry=_probe_registry())
+    planner.bind_event_bus(bus)
+    text = (
+        "Thought: " + "p" * 100 + "\n"
+        "Action:\n"
+        "tool_name: ics_port_probe\n"
+        "tool_input: host=ok-plc, port=502"
+    )
+    planner._parse_response(text)
+    assert len(events) == 1
+    assert events[0].original_length == len(text)
+    assert len(events[0].original_text) == 40
+    assert events[0].original_text.endswith("...")

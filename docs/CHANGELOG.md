@@ -111,9 +111,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cap long and ends with `...`, so a trace, event, or report shows where a
   cut happened; `collapse_untrusted_text`, `log_safe`, the schema hint on a
   validation failure, and the lifecycle-hook audit values all cut through
-  it. The compaction snips that keep a head and a tail, and the executor's
-  observation cut, carry their own markers naming the dropped length. The
-  module constants that held these values are gone:
+  it, as do the `WebDataExtractor` context and page-text previews, the
+  worker tool's raw_output, the parse-error wording in the agent's
+  correction message, and the text every planner carries on a repair event
+  (`json_recovery.event_text`, bounded by `limits.planner.max_event_text_chars`
+  for `ReActPlanner` and `SimpleReActPlanner` alike). The compaction snips
+  that keep a head and a
+  tail, and the executor's observation cut, carry their own markers naming
+  the dropped length. The module constants that held these values are gone:
 
   | Setting | Read by | Replaces |
   |---|---|---|
@@ -158,9 +163,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Safe logging: every fairlib module obtains its logger from
   `fairlib.core.log.get_logger`, which attaches a filter that, when
   `logging.safe_logs` is on (off by default), collapses each record's message
-  and arguments (an object argument is rendered with `str()` and replaced only
-  when that rendering would not read as one line, so numeric format codes keep
-  working) to one line bounded by `limits.logging.max_record_chars`,
+  and arguments to one line bounded by `limits.logging.max_record_chars` (an
+  object argument is wrapped so `%s`, `%r`, `%a`, and `format()` all render
+  the collapsed text, numeric conversions delegate to the object, and a
+  conversion that raises renders as a fixed token; real numbers and bytes pass
+  through untouched),
   and renders an attached `exc_info` traceback or `stack_info` to one bounded
   line the same way (an exception message carries the same untrusted text).
   Log call sites do not call `log_safe` by hand; `log_safe` stays exported
@@ -214,7 +221,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a hyphen-joined token, and absorbs the bar run touching it. The banner
   grammar accepts any Unicode dash-punctuation character, the minus sign,
   and the box-drawing horizontals as a bar, and the braille blank as a
-  space; a test pins the dash table to the interpreter's `unicodedata`. The
+  space (the bar set covers every box-drawing horizontal, including the
+  dashed forms, the double line, and the left and right halves); a test pins
+  the dash table to the interpreter's `unicodedata`. The
   pass is idempotent and is defense in depth: summary and re-ground
   detection keys on Message metadata, never on this text.
 
@@ -243,10 +252,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ToolInputValidationError.render_observation` appends the schema hint
   with its newlines kept, bounded by `limits.observation.max_schema_hint_chars`.
 - `DocumentProcessor.save_uploaded_file` treats the caller-supplied file
-  name as untrusted: it rejects a non-string name, collapses the name to one
+  name as untrusted: it rejects a non-string name, reduces it to a bare
+  basename, strips trailing dots and spaces, collapses the name to one
   visible line bounded by `limits.documents.max_upload_name_chars` (control,
-  format, and invisible characters removed when text hygiene is on),
-  reduces it to a bare basename, and verifies the resolved path stays under
+  format, and invisible characters removed when text hygiene is on; a cut
+  name ends in the cut marker), and verifies the resolved path stays under
   `files_directory`, raising `DocumentProcessingError` otherwise. Any
   `ValueError`/`OSError` raised while normalizing a hostile name (an embedded
   NUL, mixed separators) is converted to `DocumentProcessingError` so no

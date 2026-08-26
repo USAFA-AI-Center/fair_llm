@@ -33,6 +33,7 @@ from fairlib.core.interfaces.tools import (
     TextResult,
     ToolOutput,
 )
+from fairlib.core.limits import bounded
 from fairlib.core.log import get_logger
 
 logger = get_logger(__name__)
@@ -289,7 +290,7 @@ class WorkerAgentTool(AbstractTool):
                         f"{type(answer).__name__} from arun; the BaseAgent "
                         f"contract requires a str final answer.",
                         tool_name=self.name,
-                        raw_output=repr(answer)[:200],
+                        raw_output=bounded(repr(answer), 200),
                     )
                 if not answer.strip():
                     raise ToolInvocationError(
@@ -297,7 +298,7 @@ class WorkerAgentTool(AbstractTool):
                         f"a delegation must yield a non-empty result for the "
                         f"manager to observe.",
                         tool_name=self.name,
-                        raw_output=repr(answer)[:200],
+                        raw_output=bounded(repr(answer), 200),
                     )
                 return TextResult(result=answer)
         finally:

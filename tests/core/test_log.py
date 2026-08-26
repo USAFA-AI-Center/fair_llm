@@ -110,3 +110,68 @@ def test_on_collapses_non_string_args_that_render_on_several_lines(
     assert "\n" not in message
     assert message.startswith("request failed: result ok 2026")
     assert message.endswith("(3)")
+
+
+class _Weird:
+    def __str__(self) -> str:
+        return "safe-str"
+
+    def __repr__(self) -> str:
+        return "bad\nrepr-line CRITICAL forged"
+
+
+class _IntLike:
+    def __int__(self) -> int:
+        return 42
+
+    def __index__(self) -> int:
+        return 42
+
+    def __str__(self) -> str:
+        return "42\nCRITICAL forged"
+
+
+class _Boom:
+    def __str__(self) -> str:
+        raise ValueError("str failed")
+
+    __repr__ = __str__
+
+
+def test_on_collapses_the_repr_rendering_too(caplog, safe_logs_on):
+    logger = get_logger("fairlib.test.log.repr")
+    with caplog.at_level(logging.WARNING, logger="fairlib.test.log.repr"):
+        logger.warning("obj: %r / %a", _Weird(), _Weird())
+    message = caplog.records[-1].getMessage()
+    assert "\n" not in message
+    assert (
+        message == "obj: bad repr-line CRITICAL forged / bad repr-line CRITICAL forged"
+    )
+
+
+def test_on_keeps_numeric_conversions_working_for_int_like_objects(
+    caplog, safe_logs_on
+):
+    logger = get_logger("fairlib.test.log.intlike")
+    with caplog.at_level(logging.WARNING, logger="fairlib.test.log.intlike"):
+        logger.warning("count: %d hex: %x str: %s", _IntLike(), _IntLike(), _IntLike())
+    assert (
+        caplog.records[-1].getMessage() == "count: 42 hex: 2a str: 42 CRITICAL forged"
+    )
+
+
+def test_on_never_raises_out_of_the_log_call_for_a_hostile_str(caplog, safe_logs_on):
+    logger = get_logger("fairlib.test.log.boom")
+    with caplog.at_level(logging.WARNING, logger="fairlib.test.log.boom"):
+        logger.warning("val: %s %r", _Boom(), _Boom())
+    assert (
+        caplog.records[-1].getMessage()
+        == "val: <unrenderable _Boom> <unrenderable _Boom>"
+    )
+
+
+def test_on_passes_real_numbers_and_bytes_through(caplog, safe_logs_on):
+    logger = get_logger("fairlib.test.log.prims")
+    with caplog.at_level(logging.INFO, logger="fairlib.test.log.prims"):
+        logger.info("%d %.1f %r", 4, 1.25, b"a\nb")
+    assert caplog.records[-1].getMessage() == "4 1.2 b'a\\nb'"

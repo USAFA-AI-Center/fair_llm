@@ -34,6 +34,7 @@ from fairlib.core.interfaces.tools import (
     TextResult,
     ToolOutput,
 )
+from fairlib.core.limits import bounded
 from fairlib.core.log import get_logger
 from fairlib.core.prompts import DateContextMixin
 
@@ -642,7 +643,7 @@ Output JSON:
                 columns=data["columns"],
                 rows=data["rows"],
                 metadata={
-                    "context": context[:200],
+                    "context": bounded(context, 200),
                     "text_length": len(text),
                     "inferred_type": data_type,
                 },
@@ -965,7 +966,7 @@ class WebDataExtractor(AbstractTool):
                 text = soup.get_text(separator=" ", strip=True)
 
                 llm_data = self.llm_extractor.extract_from_text(
-                    text[:5000], context, url
+                    bounded(text, 5000), context, url
                 )
                 if llm_data:
                     extracted_data.append(llm_data)
@@ -997,7 +998,7 @@ class WebDataExtractor(AbstractTool):
 
             if text.strip():
                 llm_data = self.llm_extractor.extract_from_text(
-                    text[:5000], context, url
+                    bounded(text, 5000), context, url
                 )
                 if llm_data:
                     llm_data.metadata["source_type"] = "pdf"
@@ -1259,7 +1260,7 @@ If no actual data is found, return:
                     data_type=data.get("data_type", "extracted"),
                     columns=data["columns"],
                     rows=data["rows"],
-                    metadata={"extraction_context": context[:200]},
+                    metadata={"extraction_context": bounded(context, 200)},
                     extraction_method="llm_intelligent_extraction",
                     confidence_score=0.7,
                 )

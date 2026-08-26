@@ -570,7 +570,7 @@ class SimpleAgent(BaseAgent):
                         role="system",
                         content=(
                             "Your previous response could not be used: "
-                            f"{str(exc)[:500]} Restate your thought process "
+                            f"{bounded(str(exc), 500)} Restate your thought process "
                             "and try again. You MUST adhere to formatting "
                             "instructions!"
                         ),

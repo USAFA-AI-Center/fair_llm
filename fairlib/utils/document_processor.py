@@ -178,13 +178,14 @@ class DocumentProcessor:
             raise DocumentProcessingError(
                 f"Upload filename must be a string, got {type(filename).__name__}"
             )
+        # Trailing dots and spaces come off the caller's name before it is
+        # bounded, so a name the store cut still ends in the cut marker and
+        # reads as cut. The store is last-write-wins: a second upload under
+        # a name that resolves to the same file replaces the first.
         safe_name = collapse_untrusted_text(
-            os.path.basename(filename),
+            os.path.basename(filename).rstrip(". "),
             limit("limits", "documents", "max_upload_name_chars"),
-        ).rstrip(". ")
-        # Trailing dots and spaces are dropped (a bounded name ends in the
-        # cut marker) because Windows strips them on create, which would let
-        # two different names land on one file.
+        )
         if not safe_name or safe_name in (".", ".."):
             raise DocumentProcessingError(f"Unsafe upload filename: {filename!r}")
         try:

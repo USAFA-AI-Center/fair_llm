@@ -10,15 +10,10 @@ from typing import TYPE_CHECKING, Optional
 from fairlib.core.events import ToolInputRepairedEvent
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.tools import StringInput
-from fairlib.core.limits import bounded, limit
+from fairlib.modules.planning.json_recovery import event_text
 
 if TYPE_CHECKING:
     from fairlib.core.interfaces.tools import AbstractToolRegistry
-
-
-def _event_text(text: str) -> str:
-    """Bound text carried on a repair event by limits.planner.max_event_text_chars."""
-    return bounded(text, limit("limits", "planner", "max_event_text_chars"))
 
 
 # Small local models sometimes pack several schema fields into one
@@ -112,8 +107,8 @@ def repair_mangled_kv_tool_input(
             ToolInputRepairedEvent(
                 provider=provider,
                 tool_name=tool_name,
-                original_text=_event_text(stripped),
-                repaired_text=_event_text(json.dumps(repaired, sort_keys=True)),
+                original_text=event_text(stripped),
+                repaired_text=event_text(json.dumps(repaired, sort_keys=True)),
             )
         )
     return repaired
