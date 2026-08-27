@@ -35,9 +35,15 @@ class TestCreateAgent:
         # an empty registry so a tools=None agent builds cleanly.
         from unittest.mock import MagicMock
 
-        from fairlib.core.interfaces.llm import AbstractChatModel
+        from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
 
         llm = MagicMock(spec=AbstractChatModel)
+        llm.describe_config.return_value = ModelDescription(
+            adapter="Mock",
+            model_name="mock",
+            provider="mal",
+            adapter_kwargs={},
+        )
         agent = create_agent(llm, "a poet", stateless=True)
 
         assert agent.tool_executor is not None
@@ -48,9 +54,15 @@ class TestCreateAgent:
         from unittest.mock import MagicMock
 
         from fairlib.core.event_bus import AgentEventBus
-        from fairlib.core.interfaces.llm import AbstractChatModel
+        from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
 
         llm = MagicMock(spec=AbstractChatModel)
+        llm.describe_config.return_value = ModelDescription(
+            adapter="Mock",
+            model_name="mock",
+            provider="mal",
+            adapter_kwargs={},
+        )
         bus = AgentEventBus()
         agent = create_agent(llm, "a TA", events=bus)
 

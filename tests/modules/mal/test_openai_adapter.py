@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from fairlib.core.errors import AdapterError, DegradedResponse
+from fairlib.core.interfaces.llm import ModelDescription
 from fairlib.core.message import Message
 
 # ---------------------------------------------------------------------------
@@ -78,6 +79,15 @@ class TestConstructor:
     def test_model_name_stored(self):
         adapter, _ = _make_adapter(model_name="gpt-3.5-turbo")
         assert adapter.model_name == "gpt-3.5-turbo"
+
+    def test_describe_config(self):
+        adapter, _ = _make_adapter(model_name="gpt-4o")
+        assert adapter.describe_config() == ModelDescription(
+            adapter="OpenAIAdapter",
+            model_name="gpt-4o",
+            provider="openai",
+            adapter_kwargs={},
+        )
 
 
 # TestPrepareMessages

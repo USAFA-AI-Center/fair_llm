@@ -12,12 +12,16 @@ from typing import Any, AsyncIterator, Dict, Iterator, List, Optional
 import requests
 
 from fairlib.core.errors import AdapterError, DegradedResponse
-from fairlib.core.interfaces.llm import AbstractChatModel
+from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message
 from fairlib.modules.mal.resilience import Resilience
 
 logger = get_logger(__name__)
+
+_EXPORT_GEN_KWARGS = frozenset(
+    {"temperature", "max_tokens", "max_new_tokens", "top_p", "do_sample"}
+)
 
 
 class LoadBalancerAdapter(AbstractChatModel):
@@ -77,6 +81,28 @@ class LoadBalancerAdapter(AbstractChatModel):
 
         if preload_model:
             self._preload_model()
+
+    def describe_config(self) -> ModelDescription:
+        """Export the active backend model and connection endpoint for audit.
+
+        describe_config reports the load-balancer pool endpoint (manager_ip and
+        port) plus whitelisted generation kwargs, not arbitrary constructor leftovers.
+        """
+        gen_kwargs = {
+            key: value
+            for key, value in self.default_gen_kwargs.items()
+            if key in _EXPORT_GEN_KWARGS
+        }
+        return ModelDescription(
+            adapter=type(self).__name__,
+            model_name=self.model,
+            provider="load_balancer",
+            adapter_kwargs={
+                "manager_ip": self.manager_ip,
+                "port": self.port,
+                **gen_kwargs,
+            },
+        )
 
     def _validate_model(self) -> None:
         """

@@ -29,7 +29,7 @@ from fairlib.core.events import (
     ToolCallPostEvent,
     ToolCallPreEvent,
 )
-from fairlib.core.interfaces.llm import AbstractChatModel
+from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
 from fairlib.core.interfaces.tools import SideEffect
 from fairlib.core.message import OBSERVATION_PREFIX, Message
 from fairlib.modules.action.executor import ToolExecutor
@@ -40,9 +40,21 @@ from fairlib.modules.agent.worker_tool import WorkerAgentTool
 from fairlib.modules.memory.base import WorkingMemory
 
 
+def _mock_llm() -> MagicMock:
+    """LLM double with a valid describe_config for planner construction."""
+    llm = MagicMock(spec=AbstractChatModel)
+    llm.describe_config.return_value = ModelDescription(
+        adapter="Mock",
+        model_name="mock",
+        provider="mal",
+        adapter_kwargs={},
+    )
+    return llm
+
+
 def _scripted_llm(*json_payloads):
     """An LLM whose successive completions are the given JSON turn payloads."""
-    llm = MagicMock(spec=AbstractChatModel)
+    llm = _mock_llm()
     llm.ainvoke = AsyncMock(
         side_effect=[
             Message(role="assistant", content=json.dumps(payload))
@@ -275,27 +287,27 @@ def test_manager_wraps_as_worker_of_an_outer_manager():
 
 
 def test_empty_worker_roster_rejected():
-    llm = MagicMock(spec=AbstractChatModel)
+    llm = _mock_llm()
     with pytest.raises(ConfigurationError):
         build_worker_manager(llm, [])
 
 
 def test_duplicate_worker_names_rejected():
-    llm = MagicMock(spec=AbstractChatModel)
+    llm = _mock_llm()
     tools = [_ro_tool("twin"), _ro_tool("twin")]
     with pytest.raises(ConfigurationError):
         build_worker_manager(llm, tools)
 
 
 def test_security_manager_forwarded_to_executor():
-    llm = MagicMock(spec=AbstractChatModel)
+    llm = _mock_llm()
     security = MagicMock()
     manager = build_worker_manager(llm, [_ro_tool("alpha")], security_manager=security)
     assert manager.tool_executor.security_manager is security
 
 
 def test_security_manager_forwarded_to_worker_executors():
-    llm = MagicMock(spec=AbstractChatModel)
+    llm = _mock_llm()
     security = MagicMock()
     planner = MagicMock()
     worker = SimpleAgent(
@@ -320,7 +332,7 @@ def test_helper_owned_kwargs_rejected_with_typed_error():
     # planner= and tool_executor= are constructed by the helper; forwarding
     # them must fail with the framework's typed error, not a raw TypeError
     # from an internal frame.
-    llm = MagicMock(spec=AbstractChatModel)
+    llm = _mock_llm()
     with pytest.raises(ConfigurationError, match="planner"):
         build_worker_manager(llm, [_ro_tool("alpha")], planner=object())
     with pytest.raises(ConfigurationError, match="tool_executor"):
@@ -336,7 +348,7 @@ def test_propagate_security_manager_skips_existing_manager() -> None:
     leaf_registry = ToolRegistry()
     leaf_executor = ToolExecutor(leaf_registry, security_manager=restrictive)
     leaf = SimpleAgent(
-        llm=MagicMock(spec=AbstractChatModel),
+        llm=_mock_llm(),
         planner=MagicMock(),
         tool_executor=leaf_executor,
         memory=WorkingMemory(),
@@ -355,14 +367,14 @@ def test_propagate_security_manager_cycle_guard() -> None:
     reg_a = ToolRegistry()
     reg_b = ToolRegistry()
     worker_a = SimpleAgent(
-        llm=MagicMock(spec=AbstractChatModel),
+        llm=_mock_llm(),
         planner=MagicMock(tool_registry=reg_b),
         tool_executor=ToolExecutor(reg_a),
         memory=WorkingMemory(),
         stateless=True,
     )
     worker_b = SimpleAgent(
-        llm=MagicMock(spec=AbstractChatModel),
+        llm=_mock_llm(),
         planner=MagicMock(tool_registry=reg_a),
         tool_executor=ToolExecutor(reg_b),
         memory=WorkingMemory(),

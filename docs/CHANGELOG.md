@@ -7,8 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking
+
+- Custom `AbstractToolRegistry` subclasses must implement `_register_tool` instead
+  of overriding `register_tool`; name validation (including the `final_answer`
+  reservation) is enforced by the base `register_tool` template method.
+- Custom `AbstractToolExecutor` implementations must implement the read-only
+  `tool_registry` property (see `core/interfaces/executor.py`).
+
 ### Added
 
+- Typed agent configuration documents (`AgentConfigDocument`, `MultiAgentConfigDocument`)
+  in `fairlib.core.agent_config` with prompt wire models (`PromptCapture`, `PromptContent`)
+  in `fairlib.core.prompts.models`.
+- `AgentFactory` in `fairlib.modules.agent.factory` with injectable tool and
+  planner registries; export, save, load, and hot-reload entry points.
+- Top-level `fairlib` exports: `save_agent_config`, `load_agent`,
+  `load_prompts_into_agent`, `save_multi_agent_config`, `load_multi_agent`,
+  `extract_config`, `extract_multi_agent_config`, `deterministic_view`, and
+  `AgentFactory`.
+- `describe_config()` on all shipped MAL adapters returning typed `ModelDescription`.
+- `PromptsReloadedEvent` emitted when prompt content is hot-reloaded into a running agent.
 - Smarter SummarizingMemory compaction (issue #52): cheap deterministic
   snip of long tool observations before an LLM summary; optional
   `max_context_tokens` / `overhead_token_count` token-budget trigger;
@@ -314,7 +333,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `import fair_llm` resolve when Python ran from the directory above a source
   clone, which is a trap (the library package is `fairlib`); nothing in the
   workspace imported through it.
-
+- Prompt configuration export: `save_agent_config` / `load_agent` capture the full
+  prompt surface to deterministic JSON or YAML. The `model` and `resolved_settings`
+  sections are audit metadata; load paths use the caller-supplied `llm`.
+- Tool descriptions are generated from the tool registry only; hand-written
+  `tool_instructions` in prompt content are rejected on load. Rendered audit keys
+  are `prompts.rendered.tool_instructions`, `system_prompt`, `mandatory_instructions`,
+  and `date_context`.
+- Multi-agent configs use version `1.1` with workers nested under `manager.workers`;
+  version `1.0` multi-agent files with top-level `workers` are normalized on load.
+- `load_agent` rejects `type: multi_agent` configs; use `load_multi_agent`.
+- `AbstractToolExecutor.tool_registry` read-only property on `ToolExecutor`
+  exposes the executor's registry for export alignment checks.
+- `AbstractToolRegistry.register_tool` is a template method: name validation
+  (including the `final_answer` reservation) runs on every registry before
+  `_register_tool` stores the tool.
+- Demo consolidated into `demos/demo_agent_config_export_load.py`
+  (`demo_prompt_config_export.py` removed).
+- Single-agent configs export as version `1.1` with nested `prompts.content` /
+  `prompts.rendered`; version `1.0` flat prompt files still load. Pre-merge
+  exports that still carry `agent_type` must be re-exported (the field is no
+  longer accepted on load).
+- `agent_type` removed from the wire format (load always builds `SimpleAgent`).
+- `resolved_settings.sanitizer` and `streaming` are captured from the planner;
+  `tool_dispatch` and `default_model` come from `AppSettings`.
+- Worker `description` is persisted on export for deterministic multi-agent diffs.
+- `SimpleAgent.max_actions_per_turn` is a public read-only property; planners
+  expose the same contract via `BaseTextPlanner.max_actions_per_turn`.
+- `OllamaAdapter` validates `host` at construction: only `http`/`https` URLs
+  with a hostname are accepted; embedded credentials and scheme-less hosts raise
+  `ConfigurationError` immediately rather than failing on first call.
+- Config files with a `.json` suffix no longer fall back to YAML parsing when
+  JSON decoding fails.
+- `resolved_settings.tool_dispatch.max_actions_per_turn` is planner-reported
+  (per-agent effective value), not only the global `AppSettings` default.
 - `SimpleAgent(max_tool_retries=...)` - documents that retries remain limited
   to `READ_ONLY` / `EXTERNAL_READ` (TIMEOUT / CONNECTION / RATE_LIMIT kinds).
   `EXTERNAL` is never auto-retried: timeouts are outcome-unknown and re-fire
@@ -362,8 +414,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `simple_react_kv_tool_input_remainder` does. Fence and leading-JSON recovery events share `original_length`
   against the raw completion.
 
+### Migration notes (post-1.0 consumers)
+
+- `fair_prompt_optimizer` must drop content-level `tool_instructions` and migrate
+  from `save_builder` / `load_builder` to agent config save/load.
+- Prefer `from fairlib import ...` for the public verbs (`extract_multi_agent_config`,
+  `AgentFactory.read_document`, and related entry points).
+- Custom `AbstractChatModel` subclasses must implement `describe_config()` returning
+  `ModelDescription`.
+- Saved configs no longer include `agent_type` or `model_alias` under
+  `resolved_settings.default_model`.
+
 ### Removed
 
+- `load_builder` / `save_builder` and the dict prompt store layer
+  (`fairlib.core.prompts.store`).
+- `load_agent_config` / `load_agent_from_config_dict` free functions; use
+  `AgentFactory.read_document` and `AgentFactory.from_document` instead.
+- Public `ToolInstruction` export from top-level `fairlib` (planners still import
+  from `fairlib.core.prompts.items`).
+- `agent_type` from agent config wire format.
+- `max_steps` upper bound of 1000 on export (large values are allowed).
+- `FinalAnswerTool` (`fairlib.modules.action.tools.builtin_tools.final_answer`):
+  the `final_answer` name is reserved by the planner sentinel and rejected by
+  tool registries; the unused registerable stub has been removed.
 - Demos that drove no real model or duplicated another demo's scenario:
   `demo_synthetic_tool_result.py`, `demo_circuit_breaker.py`, and
   `demo_degenerate_output_sanitizer.py` (no LLM; unit-test material),
@@ -383,7 +457,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`python/05_memory_that_survives.py`, `python/12_the_academy_archivist.py`,
   both notebooks, `fairlib-part1.html`), and its imports to the top-level
   `fairlib` exports.
-
 
 ## [0.6.1] - 2026-08-10
 

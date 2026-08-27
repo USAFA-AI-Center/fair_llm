@@ -42,7 +42,7 @@ except ImportError:
     TRANSFORMERS_INSTALLED = False
 
 from fairlib.core.errors import DegradedResponse
-from fairlib.core.interfaces.llm import AbstractChatModel
+from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message
 from fairlib.modules.mal.resilience import Resilience
@@ -214,6 +214,14 @@ class HuggingFaceAdapter(AbstractChatModel):
                 "      pip install --upgrade transformers torch",
                 cause=e,
             )
+
+    def describe_config(self) -> ModelDescription:
+        return ModelDescription(
+            adapter=type(self).__name__,
+            model_name=self.model_name,
+            provider="huggingface",
+            adapter_kwargs=dict(self.default_gen_kwargs),
+        )
 
     def _log_and_raise(self, msg: str, cause=None):
         """Log the message when verbose and raise a typed error.

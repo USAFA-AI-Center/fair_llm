@@ -397,3 +397,17 @@ class TestHealthAndModels:
 
         result = adapter.get_supported_models()
         assert result == ["model-a", "model-b"]
+
+
+def test_describe_config_exports_endpoint_and_generation_kwargs(adapter_and_mocks):
+    adapter, _ = adapter_and_mocks
+    described = adapter.describe_config()
+    assert described.model_name == "mistralai/Mistral-7B-Instruct-v0.3"
+    assert described.adapter == "LoadBalancerAdapter"
+    assert described.provider == "load_balancer"
+    kwargs = described.adapter_kwargs
+    assert kwargs["manager_ip"] == "10.0.0.1"
+    assert kwargs["port"] == 8123
+    assert "temperature" in kwargs
+    assert "max_tokens" in kwargs
+    assert "verbose" not in kwargs

@@ -14,7 +14,7 @@ except ImportError:
 
 from fairlib.core.errors import AdapterError, DegradedResponse
 from fairlib.core.interfaces.event_bus import AbstractEventBus
-from fairlib.core.interfaces.llm import AbstractChatModel
+from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message
 from fairlib.modules.mal.resilience import Resilience
@@ -74,6 +74,14 @@ class AnthropicAdapter(AbstractChatModel):
             api_key=resolved_api_key, timeout=self.timeout
         )
         self.model_name = model_name
+
+    def describe_config(self) -> ModelDescription:
+        return ModelDescription(
+            adapter=type(self).__name__,
+            model_name=self.model_name,
+            provider="anthropic",
+            adapter_kwargs={},
+        )
 
     def _prepare_messages(
         self, messages: List[Message]

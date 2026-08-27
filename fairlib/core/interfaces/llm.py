@@ -7,6 +7,7 @@ messages and is the primary interface for agentic workflows.
 """
 
 import abc
+from dataclasses import dataclass
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -26,6 +27,16 @@ if TYPE_CHECKING:
 from ..message import Message
 
 logger = get_logger(__name__)
+
+
+@dataclass(frozen=True)
+class ModelDescription:
+    """Serializable model identity for agent config export."""
+
+    adapter: str
+    model_name: str
+    provider: str
+    adapter_kwargs: Dict[str, Any]
 
 
 class AbstractLanguageModel(abc.ABC):
@@ -159,6 +170,11 @@ class AbstractChatModel(abc.ABC):
         Example:
             return {"function_calling": True, "tool_calling": False}
         """
+        ...
+
+    @abc.abstractmethod
+    def describe_config(self) -> ModelDescription:
+        """Return serializable model identity and generation kwargs for export."""
         ...
 
     def estimate_token_count(self, text: str) -> int:

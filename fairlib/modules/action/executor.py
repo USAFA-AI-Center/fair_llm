@@ -97,7 +97,7 @@ class ToolExecutor(AbstractToolExecutor):
                     agent. Defaults to limits.observation.max_result_chars;
                     0 means unlimited.
         """
-        self.tool_registry = tool_registry
+        self._tool_registry = tool_registry
         self.security_manager = security_manager
         self._events = events
         # Both knobs default to the tool_dispatch config so the scheduling
@@ -144,6 +144,11 @@ class ToolExecutor(AbstractToolExecutor):
             text[: cap - len(OBSERVATION_TRUNCATION_MARKER)]
             + OBSERVATION_TRUNCATION_MARKER
         )
+
+    @property
+    def tool_registry(self) -> AbstractToolRegistry:
+        """The registry this executor dispatches tool calls from."""
+        return self._tool_registry
 
     @property
     def event_bus(self) -> Optional[AbstractEventBus]:

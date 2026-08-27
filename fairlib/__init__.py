@@ -7,19 +7,14 @@ full surface.
 """
 
 import importlib
-from importlib.metadata import PackageNotFoundError
-from importlib.metadata import version as _distribution_version
 from typing import TYPE_CHECKING
-
-# The distribution is fair-llm; an uninstalled source tree reports a placeholder version.
-try:
-    __version__ = _distribution_version("fair-llm")
-except PackageNotFoundError:
-    __version__ = "0.0.0"
 
 # Lightweight core types with no heavy dependencies, imported eagerly.
 # Hand-grouped by section so the comments stay with their imports.
 # isort: off
+# The distribution is fair-llm; core.version reads its metadata and reports a
+# placeholder for an uninstalled source tree.
+from fairlib.core.version import __version__
 from fairlib.core.config import configure_settings, load_settings, settings
 from fairlib.core.types import Document
 from fairlib.core.message import (
@@ -75,6 +70,7 @@ from fairlib.core.events import (
     ModelStreamEndEvent,
     ModelStreamStartEvent,
     PlannerParseErrorEvent,
+    PromptsReloadedEvent,
     ResponseRepeatEvent,
     ScheduledGroup,
     StreamFinishReason,
@@ -142,14 +138,16 @@ _LAZY_LOAD_MAP = {
     "PromptBuilder": "fairlib.core.prompts",
     "PromptItem": "fairlib.core.prompts",
     "RoleDefinition": "fairlib.core.prompts",
-    "ToolInstruction": "fairlib.core.prompts",
     "WorkerInstruction": "fairlib.core.prompts",
     "FormatInstruction": "fairlib.core.prompts",
     "Example": "fairlib.core.prompts",
+    "PromptCapture": "fairlib.core.prompts.models",
+    "PromptContent": "fairlib.core.prompts.models",
     "History": "fairlib.core.history",
     "AgentCapability": "fairlib.core.capabilities",
     # Core Interfaces (for type hinting and custom implementations)
     "AbstractChatModel": "fairlib.core.interfaces.llm",
+    "ModelDescription": "fairlib.core.interfaces.llm",
     "AbstractPlanner": "fairlib.core.interfaces.planner",
     "AbstractStreamFilter": "fairlib.core.interfaces.streaming",
     "AbstractTool": "fairlib.core.interfaces.tools",
@@ -176,8 +174,17 @@ _LAZY_LOAD_MAP = {
     "WorkerAgentTool": "fairlib.modules.agent.worker_tool",
     "WorkerSubtaskInput": "fairlib.modules.agent.worker_tool",
     "build_worker_manager": "fairlib.modules.agent.worker_manager",
+    "AgentFactory": "fairlib.modules.agent.factory",
     "save_agent_config": "fairlib.modules.agent.factory",
     "load_agent": "fairlib.modules.agent.factory",
+    "load_prompts_into_agent": "fairlib.modules.agent.factory",
+    "save_multi_agent_config": "fairlib.modules.agent.factory",
+    "load_multi_agent": "fairlib.modules.agent.factory",
+    "extract_config": "fairlib.modules.agent.factory",
+    "extract_multi_agent_config": "fairlib.modules.agent.factory",
+    "deterministic_view": "fairlib.core.agent_config",
+    "AgentConfigDocument": "fairlib.core.agent_config",
+    "MultiAgentConfigDocument": "fairlib.core.agent_config",
     # Planners
     "ReActPlanner": "fairlib.modules.planning.react_planner",
     "SimpleReActPlanner": "fairlib.modules.planning.simple_react_planner",
@@ -312,6 +319,7 @@ __all__ = [
     "ModelStreamEndEvent",
     "ModelStreamStartEvent",
     "PlannerParseErrorEvent",
+    "PromptsReloadedEvent",
     "ResponseRepeatEvent",
     "ScheduledGroup",
     "StreamFinishReason",
@@ -372,14 +380,16 @@ __all__ = [
     "PromptBuilder",
     "PromptItem",
     "RoleDefinition",
-    "ToolInstruction",
     "WorkerInstruction",
     "FormatInstruction",
     "Example",
+    "PromptCapture",
+    "PromptContent",
     "History",
     "AgentCapability",
     # Core Interfaces
     "AbstractChatModel",
+    "ModelDescription",
     "AbstractPlanner",
     "AbstractStreamFilter",
     "AbstractTool",
@@ -406,8 +416,17 @@ __all__ = [
     "WorkerAgentTool",
     "WorkerSubtaskInput",
     "build_worker_manager",
+    "AgentFactory",
     "save_agent_config",
     "load_agent",
+    "load_prompts_into_agent",
+    "save_multi_agent_config",
+    "load_multi_agent",
+    "extract_config",
+    "extract_multi_agent_config",
+    "deterministic_view",
+    "AgentConfigDocument",
+    "MultiAgentConfigDocument",
     # Planners
     "ReActPlanner",
     "SimpleReActPlanner",
@@ -506,16 +525,16 @@ if TYPE_CHECKING:
         PromptBuilder,
         PromptItem,
         RoleDefinition,
-        ToolInstruction,
         WorkerInstruction,
         FormatInstruction,
         Example,
     )
+    from fairlib.core.prompts.models import PromptCapture, PromptContent
     from fairlib.core.history import History
     from fairlib.core.capabilities import AgentCapability
 
     # Core Interfaces
-    from fairlib.core.interfaces.llm import AbstractChatModel
+    from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
     from fairlib.core.interfaces.planner import AbstractPlanner
     from fairlib.core.interfaces.streaming import AbstractStreamFilter
     from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry
@@ -583,7 +602,21 @@ if TYPE_CHECKING:
     from fairlib.modules.agent.simple_agent import SimpleAgent
     from fairlib.modules.agent.worker_tool import WorkerAgentTool, WorkerSubtaskInput
     from fairlib.modules.agent.worker_manager import build_worker_manager
-    from fairlib.modules.agent.factory import load_agent, save_agent_config
+    from fairlib.modules.agent.factory import (
+        AgentFactory,
+        extract_config,
+        extract_multi_agent_config,
+        load_agent,
+        load_multi_agent,
+        load_prompts_into_agent,
+        save_agent_config,
+        save_multi_agent_config,
+    )
+    from fairlib.core.agent_config import (
+        AgentConfigDocument,
+        MultiAgentConfigDocument,
+        deterministic_view,
+    )
 
     # Planners
     from fairlib.modules.planning.react_planner import ReActPlanner

@@ -40,7 +40,7 @@ class CompositeToolRegistry(AbstractToolRegistry):
         """Remove a registry from the composite."""
         self._registries.remove(registry)
 
-    def register_tool(self, tool: AbstractTool) -> None:
+    def _register_tool(self, tool: AbstractTool) -> None:
         """
         Register a tool into the first registry, so the composite stands in
         for a single registry.

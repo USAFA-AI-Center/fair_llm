@@ -10,7 +10,7 @@ import asyncio
 import pytest
 from pydantic import BaseModel, Field
 
-from fairlib.core.errors import PlannerParseError
+from fairlib.core.errors import ConfigurationError, PlannerParseError
 from fairlib.core.interfaces.tools import (
     AbstractTool,
     SideEffect,
@@ -19,6 +19,7 @@ from fairlib.core.interfaces.tools import (
 )
 from fairlib.core.message import FinalAnswer, Message
 from fairlib.core.prompts import PromptBuilder
+from fairlib.core.prompts.items import ToolInstruction
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.planning.multi_action_planner import MultiActionReActPlanner
 from fairlib.modules.planning.react_planner import ReActPlanner
@@ -61,6 +62,13 @@ class _EchoLLM:
     async def ainvoke(self, messages):
         self.calls += 1
         return Message(role="assistant", content=self.content)
+
+    def describe_config(self):
+        from fairlib.core.interfaces.llm import ModelDescription
+
+        return ModelDescription(
+            adapter="Mock", model_name="m", provider="mal", adapter_kwargs={}
+        )
 
 
 HISTORY = [Message(role="user", content="hello")]
@@ -214,6 +222,16 @@ def test_final_answer_sentinel_is_case_insensitive_everywhere():
 
 
 # Independent-review regressions.
+
+
+def test_prepared_builder_rejects_hand_written_tool_instructions():
+    registry = _registry(1)
+    planner = ReActPlanner(llm=None, tool_registry=registry)
+    planner.prompt_builder.tool_instructions.append(
+        ToolInstruction("fake", "hand-written catalog entry")
+    )
+    with pytest.raises(ConfigurationError, match="Hand-written tool_instructions"):
+        planner._prepared_builder()
 
 
 def test_cache_invalidates_on_same_name_replacement_after_gc():

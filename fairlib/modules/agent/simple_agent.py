@@ -226,6 +226,11 @@ class SimpleAgent(BaseAgent):
         self._lifecycle_hooks = lifecycle_hooks
         self._checkpoints = []
 
+    @property
+    def max_actions_per_turn(self) -> int:
+        """Upper bound on tool calls the agent accepts in one turn."""
+        return self._max_actions_per_turn
+
     # Public API - the single entry point
 
     async def arun(

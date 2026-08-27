@@ -44,8 +44,18 @@ class PromptBuilder:
         """Render the available-tools section from the configured tool entries."""
         return "\n".join(item.render() for item in self.tool_instructions)
 
-    def build_system_prompt_string(self) -> str:
-        """Build the system prompt string from all configured items."""
+    def get_date_context_line(self) -> str | None:
+        """Return the run-scoped date line, or None when date context is disabled."""
+        if not self.date_context:
+            return None
+        return self.date_context.get_current_date_context()["date_context"]
+
+    def build_system_prompt_string(self, *, include_date_context: bool = True) -> str:
+        """Build the system prompt string from all configured items.
+
+        include_date_context=False leaves the date section out, which gives a
+        stable string for export and comparison.
+        """
         prompt_parts = []
         if self.role_definition:
             prompt_parts.append(
@@ -73,11 +83,12 @@ class PromptBuilder:
                 ]
             )
             prompt_parts.append(f"# --- Example Workflows ---\n{rendered_examples}")
-        if self.date_context:
+        if include_date_context and self.date_context:
             # Only the date line, so prompt bytes stay stable within a day
             # for provider prompt caching. Set date_context to None to disable.
-            date_line = self.date_context.get_current_date_context()["date_context"]
-            prompt_parts.append(f"# --- Current Date Information ---\n{date_line}")
+            date_line = self.get_date_context_line()
+            if date_line:
+                prompt_parts.append(f"# --- Current Date Information ---\n{date_line}")
 
         return "\n\n".join(prompt_parts)
 

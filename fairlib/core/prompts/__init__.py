@@ -1,5 +1,8 @@
-"""Prompt construction: item value types, PromptBuilder, schema rendering, and the prompt store.
+"""Prompt construction: item value types, wire models, PromptBuilder, and schema rendering.
 
+The package is split by concern: item value types in items, the wire models
+(PromptContent, PromptRendered, PromptsSection, PromptCapture) in models,
+PromptBuilder in builders, and schema-to-text rendering in schema_render.
 Every public name, including History and AgentCapability from their own
 modules, is lazily re-exported here so "from fairlib.core.prompts import X" works.
 """
@@ -25,11 +28,11 @@ _LAZY_LOAD_MAP = {
     "render_schema_hint": "fairlib.core.prompts.schema_render",
     # Builders
     "PromptBuilder": "fairlib.core.prompts.builders",
-    # Prompt store
-    "extract_prompts": "fairlib.core.prompts.store",
-    "apply_prompts": "fairlib.core.prompts.store",
-    "load_builder": "fairlib.core.prompts.store",
-    "save_builder": "fairlib.core.prompts.store",
+    # Wire models
+    "PromptContent": "fairlib.core.prompts.models",
+    "PromptRendered": "fairlib.core.prompts.models",
+    "PromptsSection": "fairlib.core.prompts.models",
+    "PromptCapture": "fairlib.core.prompts.models",
     # Re-exports from sibling modules
     "History": "fairlib.core.history",
     "AgentCapability": "fairlib.core.capabilities",
@@ -48,10 +51,10 @@ __all__ = [
     "render_schema_example",
     "render_schema_hint",
     "PromptBuilder",
-    "extract_prompts",
-    "apply_prompts",
-    "load_builder",
-    "save_builder",
+    "PromptContent",
+    "PromptRendered",
+    "PromptsSection",
+    "PromptCapture",
     "History",
     "AgentCapability",
 ]
@@ -86,14 +89,14 @@ if TYPE_CHECKING:
         ToolInstruction,
         WorkerInstruction,
     )
+    from fairlib.core.prompts.models import (
+        PromptCapture,
+        PromptContent,
+        PromptRendered,
+        PromptsSection,
+    )
     from fairlib.core.prompts.schema_render import (
         render_schema_example,
         render_schema_fields,
         render_schema_hint,
-    )
-    from fairlib.core.prompts.store import (
-        apply_prompts,
-        extract_prompts,
-        load_builder,
-        save_builder,
     )

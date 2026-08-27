@@ -207,3 +207,101 @@ class TestGetModelCapabilities:
         assert caps["tool_calling"] is False
         assert caps["supports_streaming"] is True
         assert caps["supports_async"] is True
+
+
+def test_describe_config():
+    from fairlib.core.interfaces.llm import ModelDescription
+
+    adapter, _ = _make_adapter(model_name="llama3", host="http://ollama:11434")
+    assert adapter.describe_config() == ModelDescription(
+        adapter="OllamaAdapter",
+        model_name="llama3",
+        provider="ollama",
+        adapter_kwargs={"host": "http://ollama:11434"},
+    )
+
+
+def test_describe_config_preserves_ipv6_host():
+    from fairlib.core.interfaces.llm import ModelDescription
+
+    adapter, _ = _make_adapter(model_name="llama3", host="http://[::1]:11434")
+    assert adapter.describe_config() == ModelDescription(
+        adapter="OllamaAdapter",
+        model_name="llama3",
+        provider="ollama",
+        adapter_kwargs={"host": "http://[::1]:11434"},
+    )
+
+
+def test_bad_port_rejected_at_construction():
+    from fairlib.core.errors import ConfigurationError
+    from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
+
+    with pytest.raises(ConfigurationError, match="invalid port"):
+        OllamaAdapter("llama3", host="http://ollama:abc")
+
+
+def test_credentialed_host_rejected():
+    from fairlib.core.errors import ConfigurationError
+    from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
+
+    with pytest.raises(
+        ConfigurationError, match="must not embed credentials"
+    ) as excinfo:
+        OllamaAdapter("llama3", host="http://user:hunter2@ollama:11434")
+    message = str(excinfo.value)
+    assert "hunter2" not in message
+    assert "user:" not in message
+
+
+def test_invalid_host_with_credentials_redacts_password():
+    from fairlib.core.errors import ConfigurationError
+    from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
+
+    with pytest.raises(ConfigurationError, match="invalid") as excinfo:
+        OllamaAdapter("llama3", host="http://user:hunter2@[::1")
+    message = str(excinfo.value)
+    assert "hunter2" not in message
+    assert "user:" not in message
+
+
+def test_schemeless_userinfo_host_rejected_without_leaking_password():
+    from fairlib.core.errors import ConfigurationError
+    from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
+
+    with pytest.raises(ConfigurationError, match="http or https") as excinfo:
+        OllamaAdapter("llama3", host="user:s3cret@10.0.0.5:11434")
+    message = str(excinfo.value)
+    assert "s3cret" not in message
+
+
+def test_bare_host_port_without_scheme_rejected():
+    from fairlib.core.errors import ConfigurationError
+    from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
+
+    with pytest.raises(ConfigurationError, match="http or https"):
+        OllamaAdapter("llama3", host="localhost:11434")
+
+
+def test_non_http_scheme_rejected():
+    from fairlib.core.errors import ConfigurationError
+    from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
+
+    with pytest.raises(ConfigurationError, match="http or https"):
+        OllamaAdapter("llama3", host="ftp://ollama:11434")
+
+
+def test_host_without_hostname_rejected():
+    from fairlib.core.errors import ConfigurationError
+    from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
+
+    with pytest.raises(ConfigurationError, match="invalid"):
+        OllamaAdapter("llama3", host="http://:11434")
+
+
+def test_invalid_port_rejected():
+    from fairlib.core.errors import ConfigurationError
+    from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
+
+    with pytest.raises(ConfigurationError, match="invalid port"):
+        OllamaAdapter("llama3", host="http://localhost:99999")

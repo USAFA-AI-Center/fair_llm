@@ -56,7 +56,7 @@ class _MiniRegistry(AbstractToolRegistry):
     def __init__(self) -> None:
         self._t: Dict[str, AbstractTool] = {}
 
-    def register_tool(self, tool: AbstractTool) -> None:
+    def _register_tool(self, tool: AbstractTool) -> None:
         self._t[tool.name] = tool
 
     def get_all_tools(self) -> Dict[str, AbstractTool]:
@@ -235,6 +235,12 @@ def test_typed_getters_inherited_by_any_implementer():
     assert reg.try_get(GrepTool) is None
     with pytest.raises(ToolNotFoundError):
         reg.get_by_name("missing")
+
+
+def test_minimal_registry_rejects_final_answer_via_template_method():
+    reg = _MiniRegistry()
+    with pytest.raises(ConfigurationError, match="reserved"):
+        reg.register_tool(_NamedTool("final_answer"))
 
 
 # --- composite priority lookup ---------------------------------------------

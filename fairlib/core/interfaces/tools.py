@@ -21,6 +21,7 @@ from fairlib.core.errors import (
     ToolInvocationError,
     ToolNotFoundError,
 )
+from fairlib.core.message import FINAL_ANSWER_TOOL
 
 
 class SideEffect(str, Enum):
@@ -222,18 +223,39 @@ _T = TypeVar("_T", bound=AbstractTool)
 class AbstractToolRegistry(ABC):
     """An interface for a class that manages a collection of tools.
 
-    A concrete registry implements two methods: register a tool, and expose
-    every registered tool as a name-to-tool mapping. Name is the key the
-    planner dispatches on, so get_all_tools and get_by_name are the
+    A concrete registry implements two methods: store a tool (_register_tool),
+    and expose every registered tool as a name-to-tool mapping. Name is the
+    key the planner dispatches on, so get_all_tools and get_by_name are the
     name-keyed surface. On top of that, this base provides type-safe lookup:
     get and try_get resolve a tool by its class and return a correctly-typed
     result, so a rename surfaces at the type checker rather than as a
     runtime miss.
+
+    Reserved tool names: final_answer (FINAL_ANSWER_TOOL) is the planner
+    final-answer sentinel and must not be registered as a tool. register_tool
+    is a template method that enforces that on every concrete registry before
+    calling _register_tool.
     """
 
-    @abstractmethod
+    def _validate_tool_name(self, tool: AbstractTool) -> None:
+        """Reject tools with missing, empty, or reserved names."""
+        name = getattr(tool, "name", None)
+        if not isinstance(name, str) or not name.strip():
+            raise ConfigurationError("Tool must have a non-empty str name.")
+        if name.strip().lower() == FINAL_ANSWER_TOOL:
+            raise ConfigurationError(
+                f"Tool name {name!r} is reserved; it shadows the planner "
+                f"final-answer sentinel {FINAL_ANSWER_TOOL!r}."
+            )
+
     def register_tool(self, tool: AbstractTool) -> None:
         """Add a tool to the registry, keyed by its name."""
+        self._validate_tool_name(tool)
+        self._register_tool(tool)
+
+    @abstractmethod
+    def _register_tool(self, tool: AbstractTool) -> None:
+        """Store tool after name validation (subclass hook)."""
         ...
 
     @abstractmethod

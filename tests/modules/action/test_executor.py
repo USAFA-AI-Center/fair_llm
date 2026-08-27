@@ -245,10 +245,18 @@ def test_abstract_executor_requires_both_dispatch_methods():
     from fairlib.core.interfaces.executor import AbstractToolExecutor
 
     class _BatchOnly(AbstractToolExecutor):
+        @property
+        def tool_registry(self):
+            return ToolRegistry()
+
         async def aexecute_batch(self, calls, **kwargs):
             return []
 
     class _SingleOnly(AbstractToolExecutor):
+        @property
+        def tool_registry(self):
+            return ToolRegistry()
+
         async def aexecute(self, tool_name, tool_input):
             return "obs"
 

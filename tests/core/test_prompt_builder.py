@@ -23,7 +23,6 @@ from fairlib.core.prompts import (
     History,
     PromptBuilder,
     RoleDefinition,
-    ToolInstruction,
 )
 from fairlib.modules.action.tools.registry import ToolRegistry
 
@@ -57,13 +56,6 @@ def builder() -> PromptBuilder:
     b = PromptBuilder()
     b.role_definition = RoleDefinition("You are a helpful AI assistant.")
     b.add_tool_registry(registry)
-    # The final_answer pseudo-tool is a planner sentinel, not a registry tool, so it is added by hand.
-    b.tool_instructions.append(
-        ToolInstruction(
-            name="final_answer",
-            description="Provide the final, complete answer to the user and end the task.",
-        )
-    )
     b.format_instructions.append(
         FormatInstruction("Your response must contain a 'Thought' and an 'Action'.")
     )
@@ -77,14 +69,13 @@ def builder() -> PromptBuilder:
 
 def test_registry_tools_populate_instructions(builder: PromptBuilder) -> None:
     names = {t.name for t in builder.tool_instructions}
-    assert {"echo_tool", "weather_tool", "final_answer"} <= names
+    assert {"echo_tool", "weather_tool"} <= names
 
 
 def test_system_prompt_includes_each_configured_item(builder: PromptBuilder) -> None:
     prompt = builder.build_system_prompt_string()
     assert "You are a helpful AI assistant." in prompt  # role
     assert "echo_tool" in prompt  # tool from the registry
-    assert "final_answer" in prompt  # hand-added pseudo-tool
     assert "Thought" in prompt  # format instruction
     assert "What is 2+2?" in prompt  # example
 

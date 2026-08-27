@@ -276,3 +276,15 @@ class TestChat:
             mock_invoke.assert_called_once()
             call_kwargs = mock_invoke.call_args
             assert call_kwargs.kwargs["temperature"] == 0.3
+
+
+def test_describe_config():
+    from fairlib.core.interfaces.llm import ModelDescription
+
+    adapter, _ = _make_adapter(model_name="claude-3-opus-20240229")
+    assert adapter.describe_config() == ModelDescription(
+        adapter="AnthropicAdapter",
+        model_name="claude-3-opus-20240229",
+        provider="anthropic",
+        adapter_kwargs={},
+    )

@@ -146,6 +146,20 @@ class MCPToolRegistry(AbstractToolRegistry):
                     exc,
                 )
                 continue
+            # Discovered tools bypass register_tool (they are swapped in as a
+            # batch below), so apply the same name rules here: an empty or
+            # reserved name such as final_answer is dropped, not raised, so
+            # one hostile definition cannot cost the server's other tools.
+            try:
+                self._validate_tool_name(adapter)
+            except ConfigurationError as exc:
+                logger.warning(
+                    "MCP server %s declared a tool with an unusable name (%s); "
+                    "dropping it and keeping the rest.",
+                    client.name,
+                    exc,
+                )
+                continue
             # The catalog name is the server-declared name collapsed for the
             # prompt, so two raw names differing only in control/invisible
             # characters (or truncated identically) can clean to the same
@@ -223,11 +237,10 @@ class MCPToolRegistry(AbstractToolRegistry):
         self._server_tools.clear()
         self._discovered = False
 
-    def register_tool(self, tool: AbstractTool) -> None:
-        """Register a tool by hand. Tools normally arrive through discovery;
+    def _register_tool(self, tool: AbstractTool) -> None:
+        """Store a tool registered by hand through register_tool, which has
+        already validated its name. Tools normally arrive through discovery;
         this exists to satisfy the AbstractToolRegistry contract."""
-        if not tool.name:
-            raise ConfigurationError("Tool must have a name attribute.")
         # A manual registration that reuses a live name would silently
         # shadow the existing tool while the ownership map still credits it
         # to its server, so lookups by server would return the impostor.

@@ -20,7 +20,7 @@ from fairlib.core.events import (
     StreamSource,
     Verdict,
 )
-from fairlib.core.interfaces.llm import AbstractChatModel
+from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
 from fairlib.core.message import Message
 from fairlib.core.trace import TraceRecorder
 from fairlib.modules.action.executor import ToolExecutor
@@ -70,6 +70,14 @@ class ScriptedStreamModel(AbstractChatModel):
 
     def get_model_capabilities(self) -> Dict[str, object]:
         return {"supports_streaming": True}
+
+    def describe_config(self) -> ModelDescription:
+        return ModelDescription(
+            adapter="ScriptedStreamModel",
+            model_name="scripted",
+            provider="mal",
+            adapter_kwargs={},
+        )
 
 
 def make_agent(llm, *, planner_stream=False, agent_stream=None, bus=None):
