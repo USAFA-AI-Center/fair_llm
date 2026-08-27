@@ -14,8 +14,14 @@ from fairlib.core.errors import ConfigurationError, ToolInvocationError
 from fairlib.core.interfaces.tools import SideEffect, ToolOutput
 from fairlib.modules.action.tools.builtin_tools.glob_tool import GlobInput, GlobTool
 from fairlib.modules.action.tools.builtin_tools.grep_tool import GrepInput, GrepTool
-from fairlib.modules.action.tools.builtin_tools.list_dir import ListDirInput, ListDirTool
-from fairlib.modules.action.tools.builtin_tools.read_file import ReadFileInput, ReadFileTool
+from fairlib.modules.action.tools.builtin_tools.list_dir import (
+    ListDirInput,
+    ListDirTool,
+)
+from fairlib.modules.action.tools.builtin_tools.read_file import (
+    ReadFileInput,
+    ReadFileTool,
+)
 
 
 @pytest.fixture

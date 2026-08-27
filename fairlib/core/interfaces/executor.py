@@ -6,7 +6,7 @@ from typing import List, Optional, Sequence
 
 from fairlib.core.errors import ToolInvocationError
 from fairlib.core.interfaces.event_bus import AbstractEventBus
-from fairlib.core.interfaces.tools import SideEffect
+from fairlib.core.interfaces.tools import AbstractToolRegistry, SideEffect
 from fairlib.core.message import Action
 
 """
@@ -117,6 +117,11 @@ class AbstractToolExecutor(ABC):
         wants batch turns observable overrides both this and event_bus so
         that after the bind event_bus returns the agent's bus.
         """
+
+    @property
+    @abstractmethod
+    def tool_registry(self) -> AbstractToolRegistry:
+        """The registry this executor dispatches tool calls from."""
 
     @abstractmethod
     async def aexecute(self, tool_name: str, tool_input: object) -> str:

@@ -102,7 +102,9 @@ class BaseAgent(ABC):
             checkpoint.save(path)
         return checkpoint
 
-    def load_state(self, checkpoint: AbstractCheckpoint | Mapping[str, Any] | str | Path) -> AbstractCheckpoint:
+    def load_state(
+        self, checkpoint: AbstractCheckpoint | Mapping[str, Any] | str | Path
+    ) -> AbstractCheckpoint:
         """Rewind this agent's memory to a saved checkpoint position."""
 
         if isinstance(checkpoint, (str, Path)):
@@ -122,11 +124,15 @@ class BaseAgent(ABC):
         get_history = getattr(memory, "get_history", None)
         if callable(get_history):
             return len(get_history())
-        raise ConfigurationError("agent.memory does not expose history for checkpointing.")
+        raise ConfigurationError(
+            "agent.memory does not expose history for checkpointing."
+        )
 
     def _truncate_history_to(self, history_length: int) -> None:
         if history_length < 0:
-            raise InvalidAgentInputError("checkpoint history_length must be non-negative.")
+            raise InvalidAgentInputError(
+                "checkpoint history_length must be non-negative."
+            )
         memory = getattr(self, "memory", None)
         history = getattr(memory, "history", None)
         if isinstance(history, list):
@@ -159,4 +165,3 @@ class BaseAgent(ABC):
             completed its task.
         """
         pass
-

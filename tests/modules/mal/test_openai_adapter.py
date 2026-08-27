@@ -10,6 +10,7 @@ import asyncio
 from unittest.mock import MagicMock, AsyncMock, patch
 
 from fairlib.core.errors import AdapterError, DegradedResponse
+from fairlib.core.interfaces.llm import ModelDescription
 from fairlib.core.message import Message
 
 
@@ -17,18 +18,21 @@ from fairlib.core.message import Message
 # Helper to build a mock adapter
 # ---------------------------------------------------------------------------
 
+
 def _make_adapter(api_key="test-key", model_name="gpt-4o"):
     """Construct an OpenAIAdapter with mocked OpenAI clients."""
-    with patch("fairlib.modules.mal.openai_adapter.OPENAI_INSTALLED", True), \
-         patch("fairlib.modules.mal.openai_adapter.OpenAI") as mock_sync_cls, \
-         patch("fairlib.modules.mal.openai_adapter.AsyncOpenAI") as mock_async_cls:
-
+    with (
+        patch("fairlib.modules.mal.openai_adapter.OPENAI_INSTALLED", True),
+        patch("fairlib.modules.mal.openai_adapter.OpenAI") as mock_sync_cls,
+        patch("fairlib.modules.mal.openai_adapter.AsyncOpenAI") as mock_async_cls,
+    ):
         mock_sync_client = MagicMock()
         mock_async_client = MagicMock()
         mock_sync_cls.return_value = mock_sync_client
         mock_async_cls.return_value = mock_async_client
 
         from fairlib.modules.mal.openai_adapter import OpenAIAdapter
+
         adapter = OpenAIAdapter(api_key=api_key, model_name=model_name)
 
         return adapter, {
@@ -39,29 +43,36 @@ def _make_adapter(api_key="test-key", model_name="gpt-4o"):
 
 # TestConstructor
 
-class TestConstructor:
 
+class TestConstructor:
     def test_import_error_without_openai(self):
         with patch("fairlib.modules.mal.openai_adapter.OPENAI_INSTALLED", False):
             from fairlib.modules.mal.openai_adapter import OpenAIAdapter
+
             with pytest.raises(ImportError, match="openai"):
                 OpenAIAdapter(api_key="key")
 
     def test_missing_api_key_raises(self):
-        with patch("fairlib.modules.mal.openai_adapter.OPENAI_INSTALLED", True), \
-             patch("fairlib.modules.mal.openai_adapter.OpenAI"), \
-             patch("fairlib.modules.mal.openai_adapter.AsyncOpenAI"), \
-             patch.dict("os.environ", {}, clear=True):
+        with (
+            patch("fairlib.modules.mal.openai_adapter.OPENAI_INSTALLED", True),
+            patch("fairlib.modules.mal.openai_adapter.OpenAI"),
+            patch("fairlib.modules.mal.openai_adapter.AsyncOpenAI"),
+            patch.dict("os.environ", {}, clear=True),
+        ):
             from fairlib.modules.mal.openai_adapter import OpenAIAdapter
+
             with pytest.raises(AdapterError, match="API key"):
                 OpenAIAdapter(api_key=None)
 
     def test_api_key_from_env(self):
-        with patch.dict("os.environ", {"OPENAI_API_KEY": "env-key"}, clear=False), \
-             patch("fairlib.modules.mal.openai_adapter.OPENAI_INSTALLED", True), \
-             patch("fairlib.modules.mal.openai_adapter.OpenAI") as mock_sync, \
-             patch("fairlib.modules.mal.openai_adapter.AsyncOpenAI"):
+        with (
+            patch.dict("os.environ", {"OPENAI_API_KEY": "env-key"}, clear=False),
+            patch("fairlib.modules.mal.openai_adapter.OPENAI_INSTALLED", True),
+            patch("fairlib.modules.mal.openai_adapter.OpenAI") as mock_sync,
+            patch("fairlib.modules.mal.openai_adapter.AsyncOpenAI"),
+        ):
             from fairlib.modules.mal.openai_adapter import OpenAIAdapter
+
             OpenAIAdapter()
             assert mock_sync.call_args.kwargs["api_key"] == "env-key"
 
@@ -69,11 +80,20 @@ class TestConstructor:
         adapter, _ = _make_adapter(model_name="gpt-3.5-turbo")
         assert adapter.model_name == "gpt-3.5-turbo"
 
+    def test_describe_config(self):
+        adapter, _ = _make_adapter(model_name="gpt-4o")
+        assert adapter.describe_config() == ModelDescription(
+            adapter="OpenAIAdapter",
+            model_name="gpt-4o",
+            provider="openai",
+            adapter_kwargs={},
+        )
+
 
 # TestPrepareMessages
 
-class TestPrepareMessages:
 
+class TestPrepareMessages:
     def test_basic_messages(self):
         adapter, _ = _make_adapter()
         msgs = [
@@ -102,11 +122,18 @@ class TestPrepareMessages:
 
     def test_tool_fields_included(self):
         adapter, _ = _make_adapter()
-        result = adapter._prepare_messages([
-            Message(role="assistant", content="",
-                    tool_calls=[{"id": "c1", "function": {"name": "f", "arguments": "{}"}}]),
-            Message(role="tool", content="result", tool_call_id="c1", name="f"),
-        ])
+        result = adapter._prepare_messages(
+            [
+                Message(
+                    role="assistant",
+                    content="",
+                    tool_calls=[
+                        {"id": "c1", "function": {"name": "f", "arguments": "{}"}}
+                    ],
+                ),
+                Message(role="tool", content="result", tool_call_id="c1", name="f"),
+            ]
+        )
         assert result[0]["tool_calls"][0]["id"] == "c1"
         assert result[1]["tool_call_id"] == "c1"
         assert result[1]["name"] == "f"
@@ -114,8 +141,8 @@ class TestPrepareMessages:
 
 # TestInvoke
 
-class TestInvoke:
 
+class TestInvoke:
     def test_invoke_returns_message(self):
         adapter, mocks = _make_adapter()
         mock_response = MagicMock()
@@ -157,7 +184,9 @@ class TestInvoke:
             status_code = 429
             retry_after = 7
 
-        mocks["sync_client"].chat.completions.create.side_effect = RateLimitError("slow down")
+        mocks["sync_client"].chat.completions.create.side_effect = RateLimitError(
+            "slow down"
+        )
 
         with pytest.raises(DegradedResponse) as ei:
             adapter.invoke([Message(role="user", content="hi")])
@@ -175,7 +204,9 @@ class TestInvoke:
         mock_response.choices[0].message.tool_calls = None
         mocks["sync_client"].chat.completions.create.return_value = mock_response
 
-        adapter.invoke([Message(role="user", content="hi")], temperature=0.2, max_tokens=100)
+        adapter.invoke(
+            [Message(role="user", content="hi")], temperature=0.2, max_tokens=100
+        )
         call_kwargs = mocks["sync_client"].chat.completions.create.call_args.kwargs
         assert call_kwargs["temperature"] == 0.2
         assert call_kwargs["max_tokens"] == 100
@@ -194,15 +225,17 @@ class TestInvoke:
 
 # TestAInvoke
 
-class TestAInvoke:
 
+class TestAInvoke:
     def test_ainvoke_returns_message(self):
         adapter, mocks = _make_adapter()
         mock_response = MagicMock()
         mock_response.choices = [MagicMock()]
         mock_response.choices[0].message.content = "async reply"
         mock_response.choices[0].message.tool_calls = None
-        mocks["async_client"].chat.completions.create = AsyncMock(return_value=mock_response)
+        mocks["async_client"].chat.completions.create = AsyncMock(
+            return_value=mock_response
+        )
 
         result = asyncio.run(adapter.ainvoke([Message(role="user", content="hi")]))
         assert result.content == "async reply"
@@ -210,7 +243,8 @@ class TestAInvoke:
     def test_ainvoke_on_error_raises_adapter_error(self):
         adapter, mocks = _make_adapter()
         mocks["async_client"].chat.completions.create = AsyncMock(
-            side_effect=Exception("async fail"))
+            side_effect=Exception("async fail")
+        )
 
         with pytest.raises(AdapterError) as ei:
             asyncio.run(adapter.ainvoke([Message(role="user", content="hi")]))
@@ -220,8 +254,8 @@ class TestAInvoke:
 
 # TestStream
 
-class TestStream:
 
+class TestStream:
     def test_stream_yields_chunks(self):
         adapter, mocks = _make_adapter()
         chunk1 = MagicMock()
@@ -235,7 +269,11 @@ class TestStream:
         chunk3.choices[0].delta.content = None
         chunk3.choices[0].delta = MagicMock(content=None)
 
-        mocks["sync_client"].chat.completions.create.return_value = [chunk1, chunk2, chunk3]
+        mocks["sync_client"].chat.completions.create.return_value = [
+            chunk1,
+            chunk2,
+            chunk3,
+        ]
 
         results = list(adapter.stream([Message(role="user", content="hi")]))
         assert len(results) == 2
@@ -252,7 +290,9 @@ class TestStream:
 
     def test_stream_on_error_raises_degraded(self):
         adapter, mocks = _make_adapter()
-        mocks["sync_client"].chat.completions.create.side_effect = Exception("stream fail")
+        mocks["sync_client"].chat.completions.create.side_effect = Exception(
+            "stream fail"
+        )
 
         with pytest.raises(DegradedResponse) as ei:
             list(adapter.stream([Message(role="user", content="hi")]))
@@ -262,8 +302,8 @@ class TestStream:
 
 # TestAStream
 
-class TestAStream:
 
+class TestAStream:
     def test_astream_yields_chunks(self):
         adapter, mocks = _make_adapter()
         chunk1 = MagicMock()
@@ -277,9 +317,13 @@ class TestAStream:
             for c in [chunk1, chunk2]:
                 yield c
 
-        mocks["async_client"].chat.completions.create = AsyncMock(return_value=mock_stream())
+        mocks["async_client"].chat.completions.create = AsyncMock(
+            return_value=mock_stream()
+        )
 
-        results = asyncio.run(_collect_astream(adapter, [Message(role="user", content="hi")]))
+        results = asyncio.run(
+            _collect_astream(adapter, [Message(role="user", content="hi")])
+        )
         assert len(results) == 2
         assert results[0].content == "async "
         assert results[1].content == "stream"
@@ -294,8 +338,8 @@ async def _collect_astream(adapter, messages, **kwargs):
 
 # TestGetModelCapabilities
 
-class TestGetModelCapabilities:
 
+class TestGetModelCapabilities:
     def test_capabilities(self):
         adapter, _ = _make_adapter()
         caps = adapter.get_model_capabilities()

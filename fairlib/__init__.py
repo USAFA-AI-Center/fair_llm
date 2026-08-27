@@ -34,18 +34,14 @@ good developer experience in modern IDEs.
    runtime. It contains standard imports for every lazily loaded component so
    IDEs can see the full public API.
 """
+
 import importlib
-from importlib.metadata import PackageNotFoundError
-from importlib.metadata import version as _distribution_version
 from typing import TYPE_CHECKING
 
 # The installed distribution is named fair-llm; the import package is fairlib.
 # Version metadata lives on the distribution, so an uninstalled source tree
 # (no dist-info) reports a placeholder rather than raising at import time.
-try:
-    __version__ = _distribution_version("fair-llm")
-except PackageNotFoundError:
-    __version__ = "0.0.0"
+from fairlib.core.version import __version__
 
 # These are the absolute fairlib.core. lightweight data structures that are fundamental
 # to nearly every agentic process and have no heavy dependencies. They are
@@ -105,6 +101,7 @@ from fairlib.core.events import (
     ModelStreamEndEvent,
     ModelStreamStartEvent,
     PlannerParseErrorEvent,
+    PromptsReloadedEvent,
     ResponseRepeatEvent,
     ScheduledGroup,
     StreamFinishReason,
@@ -133,7 +130,6 @@ _LAZY_LOAD_MAP = {
     "VerificationContext": "fairlib.core.interfaces.action_verifier",
     "VerificationResult": "fairlib.core.interfaces.action_verifier",
     "CallableActionVerifier": "fairlib.core.interfaces.action_verifier",
-
     # Two-sided RAG grounding
     "AbstractGroundedContextBuilder": "fairlib.core.interfaces.grounding",
     "AbstractCitationVerifier": "fairlib.core.interfaces.grounding",
@@ -150,7 +146,6 @@ _LAZY_LOAD_MAP = {
     "extract_citations": "fairlib.core.grounding",
     "GroundedContextBuilder": "fairlib.modules.memory.grounding",
     "CitationVerifier": "fairlib.modules.memory.citation_verifier",
-
     # Lifecycle hooks
     "AbstractLifecycleHooks": "fairlib.core.interfaces.lifecycle_hooks",
     "CallableLifecycleHooks": "fairlib.core.interfaces.lifecycle_hooks",
@@ -158,7 +153,6 @@ _LAZY_LOAD_MAP = {
     "PreModelHookContext": "fairlib.core.interfaces.lifecycle_hooks",
     "PreToolHookContext": "fairlib.core.interfaces.lifecycle_hooks",
     "PostToolHookContext": "fairlib.core.interfaces.lifecycle_hooks",
-
     # Core Data Types (less common or more specialized)
     "FinalGrade": "fairlib.core.types",
     "GradingCriterion": "fairlib.core.types",
@@ -173,20 +167,18 @@ _LAZY_LOAD_MAP = {
     "TraceEventRecord": "fairlib.core.trace",
     "TraceRecorder": "fairlib.core.trace",
     "TraceStepRecord": "fairlib.core.trace",
-
     # Prompt Engineering Infrastructure
     "PromptBuilder": "fairlib.core.prompts",
     "PromptItem": "fairlib.core.prompts",
     "RoleDefinition": "fairlib.core.prompts",
-    "ToolInstruction": "fairlib.core.prompts",
     "WorkerInstruction": "fairlib.core.prompts",
     "FormatInstruction": "fairlib.core.prompts",
     "Example": "fairlib.core.prompts",
     "History": "fairlib.core.history",
     "AgentCapability": "fairlib.core.capabilities",
-
     # Core Interfaces (for type hinting and custom implementations)
     "AbstractChatModel": "fairlib.core.interfaces.llm",
+    "ModelDescription": "fairlib.core.interfaces.llm",
     "AbstractPlanner": "fairlib.core.interfaces.planner",
     "AbstractStreamFilter": "fairlib.core.interfaces.streaming",
     "AbstractTool": "fairlib.core.interfaces.tools",
@@ -210,20 +202,30 @@ _LAZY_LOAD_MAP = {
     "AbstractTraceRecorder": "fairlib.core.interfaces.trace",
     "AbstractTraceStepRecord": "fairlib.core.interfaces.trace",
     "AbstractResponsePool": "fairlib.core.interfaces.response_pool",
-
     # Agent Primitives & Orchestrators
     "BaseAgent": "fairlib.core.base_agent",
     "SimpleAgent": "fairlib.modules.agent.simple_agent",
     "WorkerAgentTool": "fairlib.modules.agent.worker_tool",
     "WorkerSubtaskInput": "fairlib.modules.agent.worker_tool",
     "build_worker_manager": "fairlib.modules.agent.worker_manager",
-
+    "AgentFactory": "fairlib.modules.agent.factory",
+    "save_agent_config": "fairlib.modules.agent.factory",
+    "load_agent": "fairlib.modules.agent.factory",
+    "load_prompts_into_agent": "fairlib.modules.agent.factory",
+    "save_multi_agent_config": "fairlib.modules.agent.factory",
+    "load_multi_agent": "fairlib.modules.agent.factory",
+    "extract_config": "fairlib.modules.agent.factory",
+    "extract_multi_agent_config": "fairlib.modules.agent.factory",
+    "deterministic_view": "fairlib.core.agent_config",
+    "AgentConfigDocument": "fairlib.core.agent_config",
+    "MultiAgentConfigDocument": "fairlib.core.agent_config",
+    "PromptCapture": "fairlib.core.prompts.models",
+    "PromptContent": "fairlib.core.prompts.models",
     # Planners
     "ReActPlanner": "fairlib.modules.planning.react_planner",
     "SimpleReActPlanner": "fairlib.modules.planning.simple_react_planner",
     "MultiActionReActPlanner": "fairlib.modules.planning.multi_action_planner",
     "KVFinalAnswerStreamFilter": "fairlib.modules.planning.streaming",
-
     # Memory & RAG Components
     "WorkingMemory": "fairlib.modules.memory.base",
     "LongTermMemory": "fairlib.modules.memory.base",
@@ -239,19 +241,16 @@ _LAZY_LOAD_MAP = {
     "FixedSizeChunker": "fairlib.utils.chunking",
     "SemanticChunker": "fairlib.utils.chunking",
     "SentenceChunker": "fairlib.utils.chunking",
-
     # Model Adapters (MAL)
     "OpenAIAdapter": "fairlib.modules.mal.openai_adapter",
     "AnthropicAdapter": "fairlib.modules.mal.anthropic_adapter",
     "OllamaAdapter": "fairlib.modules.mal.local_llama_adapter",
     "HuggingFaceAdapter": "fairlib.modules.mal.huggingface_adapter",
     "LoadBalancerAdapter": "fairlib.modules.mal.load_balancer_adapter",
-
     # Tool Components
     "ToolRegistry": "fairlib.modules.action.tools.registry",
     "ToolExecutor": "fairlib.modules.action.executor",
     "ToolCallResult": "fairlib.core.interfaces.executor",
-
     # Built-in Tools
     "SafeCalculatorTool": "fairlib.modules.action.tools.builtin_tools.safe_calculator",
     "AdvancedCalculusTool": "fairlib.modules.action.tools.advanced_calculus_tool",
@@ -259,36 +258,30 @@ _LAZY_LOAD_MAP = {
     "WeatherTool": "fairlib.modules.action.tools.builtin_tools.weather",
     "GraphingTool": "fairlib.modules.action.tools.graphing_tool",
     "WebDataExtractor": "fairlib.modules.action.tools.builtin_tools.data_extractor",
-
     # Standard Tools (read-only agentic search)
     "ReadFileTool": "fairlib.modules.action.tools.builtin_tools.read_file",
     "ListDirTool": "fairlib.modules.action.tools.builtin_tools.list_dir",
     "GlobTool": "fairlib.modules.action.tools.builtin_tools.glob_tool",
     "GrepTool": "fairlib.modules.action.tools.builtin_tools.grep_tool",
-
     # Standard Tools (mutating: write / edit / shell)
     "WriteFileTool": "fairlib.modules.action.tools.builtin_tools.write_file",
     "EditFileTool": "fairlib.modules.action.tools.builtin_tools.edit_file",
     "ShellTool": "fairlib.modules.action.tools.builtin_tools.shell_tool",
-
     # Autograder Tools
     "KnowledgeBaseQueryTool": "fairlib.modules.action.tools.knowledge_tool",
     "GradeEssayFromRubricTool": "fairlib.modules.action.tools.grading_tool",
     "GradeCodeFromRubricTool": "fairlib.modules.action.tools.grading_tool",
     "CodeExecutionTool": "fairlib.modules.action.tools.code_execution_tool",
-
     # Perception & Security
     "TextParser": "fairlib.modules.perception.text_parser",
     "EchoPreprocessor": "fairlib.modules.perception.echo_preprocessor",
     "BasicSecurityManager": "fairlib.modules.security.basic_security_manager",
-
     # MCP (Model Context Protocol) Components
     "MCPClient": "fairlib.modules.mcp.client.mcp_client",
     "MCPToolAdapter": "fairlib.modules.mcp.client.mcp_tool_adapter",
     "MCPToolRegistry": "fairlib.modules.mcp.client.mcp_tool_registry",
     "MCPServer": "fairlib.modules.mcp.server.mcp_server",
     "CompositeToolRegistry": "fairlib.modules.action.tools.composite_registry",
-
     # MCP Configuration Schemas
     "MCPServerConfig": "fairlib.core.config_schemas",
     "MCPSettings": "fairlib.core.config_schemas",
@@ -357,6 +350,7 @@ __all__ = [
     "ModelStreamEndEvent",
     "ModelStreamStartEvent",
     "PlannerParseErrorEvent",
+    "PromptsReloadedEvent",
     "ResponseRepeatEvent",
     "ScheduledGroup",
     "StreamFinishReason",
@@ -399,7 +393,6 @@ __all__ = [
     "AbstractEventBus",
     "AgentEventBus",
     "SubscriptionHandle",
-
     # Core Data Types
     "FinalGrade",
     "GradingCriterion",
@@ -414,20 +407,18 @@ __all__ = [
     "TraceEventRecord",
     "TraceRecorder",
     "TraceStepRecord",
-
     # Prompt Engineering Infrastructure
     "PromptBuilder",
     "PromptItem",
     "RoleDefinition",
-    "ToolInstruction",
     "WorkerInstruction",
     "FormatInstruction",
     "Example",
     "History",
     "AgentCapability",
-
     # Core Interfaces
     "AbstractChatModel",
+    "ModelDescription",
     "AbstractPlanner",
     "AbstractStreamFilter",
     "AbstractTool",
@@ -448,20 +439,30 @@ __all__ = [
     "AbstractTraceRecorder",
     "AbstractTraceStepRecord",
     "AbstractResponsePool",
-
     # Agent Primitives & Orchestrators
     "BaseAgent",
     "SimpleAgent",
     "WorkerAgentTool",
     "WorkerSubtaskInput",
     "build_worker_manager",
-
+    "AgentFactory",
+    "save_agent_config",
+    "load_agent",
+    "load_prompts_into_agent",
+    "save_multi_agent_config",
+    "load_multi_agent",
+    "extract_config",
+    "extract_multi_agent_config",
+    "deterministic_view",
+    "AgentConfigDocument",
+    "MultiAgentConfigDocument",
+    "PromptCapture",
+    "PromptContent",
     # Planners
     "ReActPlanner",
     "SimpleReActPlanner",
     "MultiActionReActPlanner",
     "KVFinalAnswerStreamFilter",
-
     # Memory & RAG Components
     "WorkingMemory",
     "LongTermMemory",
@@ -477,19 +478,16 @@ __all__ = [
     "FixedSizeChunker",
     "SemanticChunker",
     "SentenceChunker",
-
     # Model Adapters (MAL)
     "OpenAIAdapter",
     "AnthropicAdapter",
     "OllamaAdapter",
     "HuggingFaceAdapter",
     "LoadBalancerAdapter",
-
     # Tool Components
     "ToolRegistry",
     "ToolExecutor",
     "ToolCallResult",
-
     # Built-in Tools
     "SafeCalculatorTool",
     "AdvancedCalculusTool",
@@ -497,36 +495,30 @@ __all__ = [
     "WeatherTool",
     "GraphingTool",
     "WebDataExtractor",
-
     # Standard Tools (read-only agentic search)
     "ReadFileTool",
     "ListDirTool",
     "GlobTool",
     "GrepTool",
-
     # Standard Tools (mutating: write / edit / shell)
     "WriteFileTool",
     "EditFileTool",
     "ShellTool",
-
     # Autograder Tools
     "KnowledgeBaseQueryTool",
     "GradeEssayFromRubricTool",
     "GradeCodeFromRubricTool",
     "CodeExecutionTool",
-
     # Perception & Security
     "TextParser",
     "EchoPreprocessor",
     "BasicSecurityManager",
-
     # MCP (Model Context Protocol) Components
     "MCPClient",
     "MCPToolAdapter",
     "MCPToolRegistry",
     "MCPServer",
     "CompositeToolRegistry",
-
     # MCP Configuration Schemas
     "MCPServerConfig",
     "MCPSettings",
@@ -547,19 +539,33 @@ if TYPE_CHECKING:
     from fairlib.core.types import Document, FinalGrade, GradingCriterion
     from fairlib.core.checkpoint import AgentCheckpoint
     from fairlib.utils.response_pool import ResponsePool
-    from fairlib.core.session import JsonSessionStore, SessionRecord, SessionRegistry, SessionStatus
-    from fairlib.core.trace import AgentRunTrace, TraceEventRecord, TraceRecorder, TraceStepRecord
-    
+    from fairlib.core.session import (
+        JsonSessionStore,
+        SessionRecord,
+        SessionRegistry,
+        SessionStatus,
+    )
+    from fairlib.core.trace import (
+        AgentRunTrace,
+        TraceEventRecord,
+        TraceRecorder,
+        TraceStepRecord,
+    )
+
     # Prompt Engineering
     from fairlib.core.prompts import (
-        PromptBuilder, PromptItem, RoleDefinition, ToolInstruction,
-        WorkerInstruction, FormatInstruction, Example
+        PromptBuilder,
+        PromptItem,
+        RoleDefinition,
+        WorkerInstruction,
+        FormatInstruction,
+        Example,
     )
     from fairlib.core.history import History
     from fairlib.core.capabilities import AgentCapability
 
     # Core Interfaces
-    from fairlib.core.interfaces.llm import AbstractChatModel
+    from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
     from fairlib.core.interfaces.planner import AbstractPlanner
     from fairlib.core.interfaces.streaming import AbstractStreamFilter
     from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry
@@ -621,13 +627,29 @@ if TYPE_CHECKING:
         AbstractResponsePool,
         ResponsePoolState,
     )
-    
+
     # Agent Primitives & Orchestrators
     from fairlib.core.base_agent import BaseAgent
     from fairlib.modules.agent.simple_agent import SimpleAgent
     from fairlib.modules.agent.worker_tool import WorkerAgentTool, WorkerSubtaskInput
     from fairlib.modules.agent.worker_manager import build_worker_manager
-    
+    from fairlib.modules.agent.factory import (
+        AgentFactory,
+        extract_config,
+        extract_multi_agent_config,
+        load_agent,
+        load_multi_agent,
+        load_prompts_into_agent,
+        save_agent_config,
+        save_multi_agent_config,
+    )
+    from fairlib.core.agent_config import (
+        AgentConfigDocument,
+        MultiAgentConfigDocument,
+        deterministic_view,
+    )
+    from fairlib.core.prompts.models import PromptCapture, PromptContent
+
     # Planners
     from fairlib.modules.planning.react_planner import ReActPlanner
     from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
@@ -638,38 +660,51 @@ if TYPE_CHECKING:
     from fairlib.modules.memory.base import LongTermMemory, WorkingMemory
     from fairlib.modules.memory.summarization import SummarizingMemory
     from fairlib.modules.memory.artifact_re_grounding import PathArtifactReGrounder
-    from fairlib.modules.memory.embedder import DummyEmbedder, SentenceTransformerEmbedder
+    from fairlib.modules.memory.embedder import (
+        DummyEmbedder,
+        SentenceTransformerEmbedder,
+    )
     from fairlib.modules.memory.retriever import HybridRetrievalResult, SimpleRetriever
     from fairlib.modules.memory.grounding import GroundedContextBuilder
     from fairlib.modules.memory.citation_verifier import CitationVerifier
-    from fairlib.utils.chunking import FixedSizeChunker, SemanticChunker, SentenceChunker
+    from fairlib.utils.chunking import (
+        FixedSizeChunker,
+        SemanticChunker,
+        SentenceChunker,
+    )
     from fairlib.modules.memory.vector_chroma import ChromaDBVectorStore
     from fairlib.modules.memory.vector_faiss import FaissVectorStore
     from fairlib.modules.memory.vector_inmemory import InMemoryVectorStore
-    
+
     # Model Adapters (MAL)
     from fairlib.modules.mal.anthropic_adapter import AnthropicAdapter
     from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
     from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
     from fairlib.modules.mal.openai_adapter import OpenAIAdapter
     from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
-    
+
     # Tool Components
     from fairlib.core.interfaces.executor import ToolCallResult
     from fairlib.modules.action.executor import ToolExecutor
     from fairlib.modules.action.tools.registry import ToolRegistry
-    
+
     # Built-in & Custom Tools
-    from fairlib.modules.action.tools.builtin_tools.safe_calculator import SafeCalculatorTool
+    from fairlib.modules.action.tools.builtin_tools.safe_calculator import (
+        SafeCalculatorTool,
+    )
     from fairlib.modules.action.tools.advanced_calculus_tool import AdvancedCalculusTool
     from fairlib.modules.action.tools.builtin_tools.weather import WeatherTool
     from fairlib.modules.action.tools.builtin_tools.web_searcher import WebSearcherTool
     from fairlib.modules.action.tools.code_execution_tool import CodeExecutionTool
-    from fairlib.modules.action.tools.grading_tool import (GradeCodeFromRubricTool,
-                                                    GradeEssayFromRubricTool)
+    from fairlib.modules.action.tools.grading_tool import (
+        GradeCodeFromRubricTool,
+        GradeEssayFromRubricTool,
+    )
     from fairlib.modules.action.tools.knowledge_tool import KnowledgeBaseQueryTool
     from fairlib.modules.action.tools.graphing_tool import GraphingTool
-    from fairlib.modules.action.tools.builtin_tools.data_extractor import WebDataExtractor
+    from fairlib.modules.action.tools.builtin_tools.data_extractor import (
+        WebDataExtractor,
+    )
 
     # Standard Tools (read-only agentic search)
     from fairlib.modules.action.tools.builtin_tools.read_file import ReadFileTool
@@ -699,6 +734,7 @@ if TYPE_CHECKING:
 
 # --- Runtime Lazy Loading Mechanism ---
 
+
 def __getattr__(name: str):
     """
     Module-level 'getattr' function (PEP 562).
@@ -722,10 +758,14 @@ def __getattr__(name: str):
             return attribute
         except ImportError as e:
             # Provide a helpful error message if the module path is incorrect.
-            raise ImportError(f"Could not import {name} from {module_path}. Please check the path in fairlib/__init__.py.") from e
+            raise ImportError(
+                f"Could not import {name} from {module_path}. Please check the path in fairlib/__init__.py."
+            ) from e
         except AttributeError:
             # Provide a helpful error message if the component name is not in the module.
-             raise AttributeError(f"Could not find {name} in module {module_path}. Please check the class/function name.")
+            raise AttributeError(
+                f"Could not find {name} in module {module_path}. Please check the class/function name."
+            )
 
     # If the name is not in our map, raise the standard AttributeError.
     raise AttributeError(f"module '{__name__!r}' has no attribute '{name!r}'")

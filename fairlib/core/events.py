@@ -23,6 +23,7 @@ from typing import Awaitable, Callable, Optional
 from fairlib.core.errors import FairlibError
 from fairlib.core.interfaces.tools import SideEffect
 from fairlib.core.message import Message
+from fairlib.core.prompts.models import PromptContent
 
 __all__ = [
     "ActionVerificationEvent",
@@ -47,6 +48,7 @@ __all__ = [
     "ModelStreamEndEvent",
     "ModelStreamStartEvent",
     "PlannerParseErrorEvent",
+    "PromptsReloadedEvent",
     "ResponseRepeatEvent",
     "ScheduledGroup",
     "StreamFinishReason",
@@ -822,6 +824,16 @@ class LoopGuardTrippedEvent(FairlibEvent):
     count: int
     threshold: int
     step: int
+
+
+@dataclass(frozen=True)
+class PromptsReloadedEvent(FairlibEvent):
+    """Fired after prompt content is hot-reloaded into a running agent."""
+
+    agent_type: str
+    agent_role: str
+    source_path: str
+    content: PromptContent
 
 
 @dataclass(frozen=True)

@@ -4,7 +4,7 @@ import logging
 from typing import Any, Dict, Generator, AsyncGenerator
 
 
-from fairlib.core.interfaces.llm import AbstractChatModel
+from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
 from fairlib.core.message import Message
 
 
@@ -31,6 +31,14 @@ class FakeChatModel(AbstractChatModel):
         if self._max_context_window is not None:
             caps["max_context_window"] = self._max_context_window
         return caps
+
+    def describe_config(self) -> ModelDescription:
+        return ModelDescription(
+            adapter="FakeChatModel",
+            model_name="fake",
+            provider="mal",
+            adapter_kwargs={},
+        )
 
 
 class TestEstimateTokenCount:
@@ -73,7 +81,7 @@ class TestCheckContextWindowUsage:
         model = FakeChatModel(max_context_window=100)
         messages = [
             Message(role="system", content="s" * 200),  # ~50 tokens
-            Message(role="user", content="u" * 80),     # ~20 tokens → total ~70
+            Message(role="user", content="u" * 80),  # ~20 tokens -> total ~70
         ]
         with caplog.at_level(logging.WARNING):
             model._check_context_window_usage(messages)

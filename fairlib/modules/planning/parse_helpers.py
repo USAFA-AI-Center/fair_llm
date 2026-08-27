@@ -4,26 +4,41 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Optional
 
+from fairlib.core.errors import ConfigurationError, FairlibError
+from fairlib.core.interfaces.llm import ModelDescription
+
 if TYPE_CHECKING:
     from fairlib.core.interfaces.llm import AbstractChatModel
 
-_ADAPTER_PROVIDER_NAMES = {
-    "OllamaAdapter": "ollama",
-    "OpenAIAdapter": "openai",
-    "AnthropicAdapter": "anthropic",
-    "HuggingFaceAdapter": "huggingface",
-    "LoadBalancerAdapter": "load_balancer",
-}
 
+def provider_from_llm(llm: AbstractChatModel | None) -> str:
+    """Resolve the MAL provider name for audit events from an LLM adapter.
 
-def provider_from_llm(llm: AbstractChatModel) -> str:
-    """Resolve the MAL provider name for audit events from an LLM adapter."""
-    resilience = getattr(llm, "_resilience", None)
-    if resilience is not None:
-        provider = getattr(resilience, "provider", None)
-        if provider:
-            return provider
-    return _ADAPTER_PROVIDER_NAMES.get(type(llm).__name__, "mal")
+    Any failure from describe_config() becomes ConfigurationError at this
+    boundary so planner construction never surfaces raw adapter exceptions.
+    """
+    if llm is None:
+        return "mal"
+    adapter_name = type(llm).__name__
+    describe_config = llm.describe_config
+    try:
+        described = describe_config()
+    except FairlibError:
+        raise
+    except Exception as exc:
+        raise ConfigurationError(
+            f"{adapter_name}.describe_config() failed: {exc}"
+        ) from exc
+    if not isinstance(described, ModelDescription):
+        raise ConfigurationError(
+            f"{adapter_name}.describe_config() must return ModelDescription; "
+            f"got {type(described).__name__}."
+        )
+    if not isinstance(described.provider, str) or not described.provider:
+        raise ConfigurationError(
+            f"{adapter_name}.describe_config() must report a non-empty str provider."
+        )
+    return described.provider
 
 
 def sanitizer_enabled_from_settings(explicit: Optional[bool] = None) -> bool:

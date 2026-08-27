@@ -26,9 +26,7 @@ def test_json_fallback_dict_tool_input_parses():
 
 
 def test_json_fallback_numeric_thought_parses():
-    step = _parse(
-        {"thought": 42, "action": {"tool_name": "t", "tool_input": "x"}}
-    )
+    step = _parse({"thought": 42, "action": {"tool_name": "t", "tool_input": "x"}})
     assert step.thought.text == "42"
 
 

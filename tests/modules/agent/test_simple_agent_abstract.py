@@ -12,7 +12,7 @@ from typing import Any, Dict, List, Tuple, Union
 
 import pytest
 
-from fairlib.core.interfaces.llm import AbstractChatModel
+from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.message import Action, FinalAnswer, Message, Thought, ToolCallBatch
 from fairlib.modules.action.executor import ToolExecutor
@@ -24,12 +24,28 @@ from fairlib.modules.memory.base import WorkingMemory
 class _DummyLLM(AbstractChatModel):
     """Never actually called by the tests below — planners return pre-canned steps."""
 
-    def invoke(self, messages, **kwargs): return Message(role="assistant", content="")
-    async def ainvoke(self, messages, **kwargs): return Message(role="assistant", content="")
-    def stream(self, messages, **kwargs): yield Message(role="assistant", content="")
+    def invoke(self, messages, **kwargs):
+        return Message(role="assistant", content="")
+
+    async def ainvoke(self, messages, **kwargs):
+        return Message(role="assistant", content="")
+
+    def stream(self, messages, **kwargs):
+        yield Message(role="assistant", content="")
+
     async def astream(self, messages, **kwargs):
         yield Message(role="assistant", content="")
-    def get_model_capabilities(self) -> Dict[str, Any]: return {}
+
+    def get_model_capabilities(self) -> Dict[str, Any]:
+        return {}
+
+    def describe_config(self) -> ModelDescription:
+        return ModelDescription(
+            adapter="_DummyLLM",
+            model_name="dummy",
+            provider="mal",
+            adapter_kwargs={},
+        )
 
 
 class _FakePlanner(AbstractPlanner):

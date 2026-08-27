@@ -7,12 +7,12 @@ round-trip, and the full aplan path over a mock LLM.
 """
 
 import asyncio
-
-import pytest
 from unittest.mock import AsyncMock, MagicMock
 
+import pytest
+
 from fairlib.core.errors import PlannerParseError
-from fairlib.core.interfaces.llm import AbstractChatModel
+from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
 from fairlib.core.message import Action, FinalAnswer, Message, Thought, ToolCallBatch
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.planning.multi_action_planner import MultiActionReActPlanner
@@ -75,7 +75,9 @@ def test_empty_actions_raises():
 
 def test_missing_thought_raises():
     with pytest.raises(PlannerParseError):
-        _parser()._parse_response('{"actions": [{"tool_name": "a", "tool_input": "x"}]}')
+        _parser()._parse_response(
+            '{"actions": [{"tool_name": "a", "tool_input": "x"}]}'
+        )
 
 
 def test_invalid_json_raises():
@@ -92,7 +94,9 @@ def test_action_missing_tool_input_raises():
     "step",
     [
         ToolCallBatch(thought=Thought(text="one"), actions=(Action("calc", "1+1"),)),
-        ToolCallBatch(thought=Thought(text="two"), actions=(Action("a", "x"), Action("b", "y"))),
+        ToolCallBatch(
+            thought=Thought(text="two"), actions=(Action("a", "x"), Action("b", "y"))
+        ),
         FinalAnswer(text="the answer"),
     ],
 )
@@ -104,13 +108,18 @@ def test_format_turn_for_memory_round_trips(step):
     # Each arm parses back to the same kind it serialized from.
     assert type(again) is type(step)
     if isinstance(step, ToolCallBatch):
-        assert [a.tool_name for a in again.actions] == [a.tool_name for a in step.actions]
+        assert [a.tool_name for a in again.actions] == [
+            a.tool_name for a in step.actions
+        ]
     else:
         assert again.text == step.text
 
 
 def test_aplan_over_mock_llm_returns_batch():
     llm = MagicMock(spec=AbstractChatModel)
+    llm.describe_config.return_value = ModelDescription(
+        adapter="Mock", model_name="m", provider="mal", adapter_kwargs={}
+    )
     llm.ainvoke = AsyncMock(
         return_value=Message(
             role="assistant",
@@ -133,10 +142,9 @@ def test_aplan_over_mock_llm_returns_batch():
 # plan path; that policy is covered for every planner in
 # tests/modules/planning/test_base_text_planner.py.
 
+
 def test_actions_exceeding_cap_raises_planner_parse_error():
-    actions = ", ".join(
-        '{"tool_name": "calc", "tool_input": "1"}' for _ in range(3)
-    )
+    actions = ", ".join('{"tool_name": "calc", "tool_input": "1"}' for _ in range(3))
     payload = '{"thought": "t", "actions": [' + actions + "]}"
     with pytest.raises(PlannerParseError) as excinfo:
         _parser(max_actions_per_turn=2)._parse_response(payload)

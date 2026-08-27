@@ -37,7 +37,7 @@ class _FakeCrossEncoder:
 
     def predict(self, pairs):
         self.calls.append(list(pairs))
-        return list(self.scores[:len(pairs)])
+        return list(self.scores[: len(pairs)])
 
 
 def test_sync_rerank_basic(monkeypatch):
@@ -48,7 +48,9 @@ def test_sync_rerank_basic(monkeypatch):
     # scores for d0, d1, d2 -> best is d1, then d2, then d0
     ce = _FakeCrossEncoder(scores=[0.1, 0.9, 0.5])
 
-    retr = rr_mod.CrossEncoderRerankingRetriever(base=base, cross_encoder=ce, rerank_k=10)
+    retr = rr_mod.CrossEncoderRerankingRetriever(
+        base=base, cross_encoder=ce, rerank_k=10
+    )
 
     out = retr.retrieve("q", top_k=2)
     assert [d.page_content for d in out] == ["d1", "d2"]
@@ -74,7 +76,9 @@ def test_sync_respects_rerank_k_and_kwargs(monkeypatch):
     monkeypatch.setattr(rr_mod, "Document", _Doc, raising=True)
     base_docs = [_Doc("a"), _Doc("b"), _Doc("c")]
     base = _FakeBaseRetriever(docs_sync=base_docs)
-    ce = _FakeCrossEncoder(scores=[0.2, 0.3])  # only 2 will be considered due to rerank_k
+    ce = _FakeCrossEncoder(
+        scores=[0.2, 0.3]
+    )  # only 2 will be considered due to rerank_k
     retr = rr_mod.CrossEncoderRerankingRetriever(base, ce, rerank_k=2)
 
     out = retr.retrieve("query", top_k=5, foo=123)
@@ -108,7 +112,9 @@ async def test_async_rerank_basic(monkeypatch):
     base = _FakeBaseRetriever(docs_async=base_docs)
     ce = _FakeCrossEncoder(scores=[0.0, 2.0, 1.0])
 
-    retr = rr_mod.CrossEncoderRerankingRetriever(base=base, cross_encoder=ce, rerank_k=5)
+    retr = rr_mod.CrossEncoderRerankingRetriever(
+        base=base, cross_encoder=ce, rerank_k=5
+    )
     out = await retr.aretrieve("query-async", top_k=2)
 
     # Should re-order by CE scores: q (2.0), r (1.0)

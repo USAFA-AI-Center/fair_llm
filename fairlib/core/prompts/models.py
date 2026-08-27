@@ -1,0 +1,191 @@
+"""Typed prompt wire models for agent config export and load."""
+
+from __future__ import annotations
+
+from typing import Any, List, Optional
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic_core import PydanticCustomError
+
+from fairlib.core.prompts.builders import PromptBuilder
+from fairlib.core.prompts.items import (
+    Example,
+    FormatInstruction,
+    RoleDefinition,
+    WorkerInstruction,
+)
+
+
+def _validate_mandatory_instructions_list(value: Any) -> Any:
+    """Require a list of strings for mandatory_instructions wire fields."""
+    if not isinstance(value, list):
+        raise PydanticCustomError(
+            "mandatory_instructions_type",
+            "'mandatory_instructions' must be a JSON array; got {type_name}.",
+            {"type_name": type(value).__name__},
+        )
+    for item in value:
+        if not isinstance(item, str):
+            raise PydanticCustomError(
+                "mandatory_instructions_item",
+                "Each 'mandatory_instructions' entry must be a string; got {item}.",
+                {"item": repr(item)},
+            )
+    return value
+
+
+class WorkerInstructionEntry(BaseModel):
+    """One worker description in prompt content."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+    role_description: str
+
+
+class PromptContent(BaseModel):
+    """Loadable prompt builder fields (no hand-written tool catalog)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    role_definition: Optional[str] = None
+    worker_instructions: List[WorkerInstructionEntry] = Field(default_factory=list)
+    format_instructions: List[str] = Field(default_factory=list)
+    examples: List[str] = Field(default_factory=list)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _coerce_null_lists(cls, data: Any) -> Any:
+        """Treat null list fields as empty lists for load resilience."""
+        if isinstance(data, dict):
+            for key in ("worker_instructions", "format_instructions", "examples"):
+                if data.get(key) is None:
+                    data = dict(data)
+                    data[key] = []
+        return data
+
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_hand_written_tool_instructions(cls, data: Any) -> Any:
+        """Forbid content-level tool_instructions; catalogs come from the registry."""
+        if isinstance(data, dict) and "tool_instructions" in data:
+            raise PydanticCustomError(
+                "tool_instructions_forbidden",
+                "tool_instructions in prompt content is not supported; "
+                "tool descriptions are generated from the tool registry.",
+                {},
+            )
+        return data
+
+    @classmethod
+    def from_builder(cls, builder: PromptBuilder) -> PromptContent:
+        """Extract loadable content from a PromptBuilder."""
+        role_text = None
+        if builder.role_definition is not None:
+            role_text = builder.role_definition.text or None
+        return cls(
+            role_definition=role_text,
+            worker_instructions=[
+                WorkerInstructionEntry(
+                    name=wi.name, role_description=wi.role_description
+                )
+                for wi in builder.worker_instructions
+            ],
+            format_instructions=[fi.text for fi in builder.format_instructions],
+            examples=[ex.text for ex in builder.examples],
+        )
+
+    def apply_to(self, builder: PromptBuilder) -> PromptBuilder:
+        """Replace builder content from this model."""
+        role: Optional[RoleDefinition] = None
+        if self.role_definition:
+            role = RoleDefinition(self.role_definition)
+        builder.role_definition = role
+        builder.worker_instructions.clear()
+        builder.worker_instructions.extend(
+            WorkerInstruction(w.name, w.role_description)
+            for w in self.worker_instructions
+        )
+        builder.format_instructions.clear()
+        builder.format_instructions.extend(
+            FormatInstruction(text) for text in self.format_instructions
+        )
+        builder.examples.clear()
+        builder.examples.extend(Example(text) for text in self.examples)
+        return builder
+
+
+class PromptRendered(BaseModel):
+    """Derived prompt surface for audit and diffing; ignored on load."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    mandatory_instructions: List[str] = Field(default_factory=list)
+    tool_instructions: str = ""
+    system_prompt: str = ""
+    date_context: Optional[str] = None
+
+    @field_validator("mandatory_instructions", mode="before")
+    @classmethod
+    def _validate_mandatory_instructions(cls, value: Any) -> Any:
+        """Validate rendered mandatory_instructions as a string list."""
+        return _validate_mandatory_instructions_list(value)
+
+
+class PromptsSection(BaseModel):
+    """Nested prompts: loadable content plus optional rendered audit block."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    content: PromptContent = Field(default_factory=PromptContent)
+    rendered: Optional[PromptRendered] = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _normalize_prompts_layout(cls, data: Any) -> Any:
+        """Accept flat 1.0 prompt dicts or nested content/rendered layout."""
+        if isinstance(data, dict):
+            if "rendered" in data and "content" not in data:
+                raise PydanticCustomError(
+                    "prompts_content_required",
+                    "'prompts.content' is required when the nested prompts layout is used.",
+                    {},
+                )
+            if "content" not in data and "rendered" not in data:
+                return {"content": data}
+        return data
+
+
+class PromptCapture(BaseModel):
+    """Structured capture payload from a text planner."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    content: PromptContent
+    mandatory_instructions: List[str] = Field(default_factory=list)
+    tool_instructions: str = ""
+    system_prompt: str = ""
+    date_context: Optional[str] = None
+    planner_class: Optional[str] = None
+    provider: Optional[str] = None
+    sanitizer_enabled: Optional[bool] = None
+    stream_enabled: Optional[bool] = None
+    max_actions_per_turn: Optional[int] = None
+
+    @field_validator("mandatory_instructions", mode="before")
+    @classmethod
+    def _validate_mandatory_instructions(cls, value: Any) -> Any:
+        """Validate capture mandatory_instructions as a string list."""
+        return _validate_mandatory_instructions_list(value)
+
+    def to_prompts_section(self) -> PromptsSection:
+        """Build the wire prompts section from this capture."""
+        return PromptsSection(
+            content=self.content,
+            rendered=PromptRendered(
+                mandatory_instructions=self.mandatory_instructions,
+                tool_instructions=self.tool_instructions,
+                system_prompt=self.system_prompt,
+                date_context=self.date_context,
+            ),
+        )

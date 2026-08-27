@@ -32,6 +32,7 @@ import math
 from typing import List, NamedTuple, Optional, Tuple, Union
 
 from fairlib.core.base_agent import BaseAgent
+from fairlib.core.capabilities import AgentCapability
 from fairlib.core.errors import (
     ActionVerificationError,
     ConfigurationError,
@@ -45,7 +46,6 @@ from fairlib.core.errors import (
     ValidatorError,
     ValidatorRejectedError,
 )
-from fairlib.core.tool_observations import synthetic_tool_observation
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
     ActionVerificationEvent,
@@ -70,6 +70,11 @@ from fairlib.core.interfaces.action_verifier import (
     VerificationContext,
     VerificationResult,
 )
+from fairlib.core.interfaces.event_bus import AbstractEventBus
+from fairlib.core.interfaces.executor import (
+    AbstractToolExecutor,
+    ToolCallResult,
+)
 from fairlib.core.interfaces.lifecycle_hooks import (
     POST_TOOL_SPEC,
     PRE_MODEL_SPEC,
@@ -80,18 +85,13 @@ from fairlib.core.interfaces.lifecycle_hooks import (
     PreModelHookContext,
     PreToolHookContext,
 )
-from fairlib.core.interfaces.event_bus import AbstractEventBus
-from fairlib.core.interfaces.executor import (
-    AbstractToolExecutor,
-    ToolCallResult,
-)
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.tools import SideEffect
 from fairlib.core.message import Action, FinalAnswer, Message, Thought, ToolCallBatch
 from fairlib.core.streaming import consume_model_stream
-from fairlib.core.capabilities import AgentCapability
+from fairlib.core.tool_observations import synthetic_tool_observation
 
 logger = logging.getLogger(__name__)
 
@@ -386,6 +386,11 @@ class SimpleAgent(BaseAgent):
         _warn_if_hooks_register_no_points(lifecycle_hooks)
         self._lifecycle_hooks = lifecycle_hooks
         self._checkpoints = []
+
+    @property
+    def max_actions_per_turn(self) -> int:
+        """Upper bound on tool calls the agent accepts in one turn."""
+        return self._max_actions_per_turn
 
     # ======================================================================
     # Public API - the single entry point

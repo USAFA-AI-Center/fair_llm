@@ -1,4 +1,3 @@
-
 from fairlib.core.checkpoint import AgentCheckpoint
 from fairlib.core.message import Message
 from fairlib.utils.response_pool import ResponsePool
@@ -29,7 +28,9 @@ def test_checkpoint_rewinds_by_truncating_history(tmp_path):
     agent = _CheckpointAgent()
     agent.memory = WorkingMemory(max_size=10)
     agent.memory.add_message(Message(role="user", content="one"))
-    checkpoint = agent.save_state(tmp_path / "checkpoint.json", metadata={"label": "after-one"})
+    checkpoint = agent.save_state(
+        tmp_path / "checkpoint.json", metadata={"label": "after-one"}
+    )
     agent.memory.add_message(Message(role="assistant", content="two"))
 
     assert len(agent.memory.history) == 2
@@ -50,7 +51,9 @@ def test_json_session_store_roundtrip_and_registry_recovery(tmp_path):
     store = JsonSessionStore(tmp_path)
     original = _CheckpointAgent()
     original.memory = WorkingMemory(max_size=10)
-    original.memory.add_message(Message(role="user", content="persist me", metadata={"k": "v"}))
+    original.memory.add_message(
+        Message(role="user", content="persist me", metadata={"k": "v"})
+    )
     cp = original.save_state(metadata={"tag": "anchor"})
 
     store.save_agent("session-1", original, metadata={"owner": "test"})
@@ -72,7 +75,12 @@ def test_json_session_store_search_and_interrupt_recovery(tmp_path):
     agent = _CheckpointAgent()
     agent.memory = WorkingMemory(max_size=10)
     agent.memory.add_message(Message(role="user", content="algebra homework help"))
-    store.save_agent("math-session", agent, metadata={"topic": "algebra"}, status=SessionStatus.RUNNING)
+    store.save_agent(
+        "math-session",
+        agent,
+        metadata={"topic": "algebra"},
+        status=SessionStatus.RUNNING,
+    )
 
     other = _CheckpointAgent()
     other.memory = WorkingMemory(max_size=10)

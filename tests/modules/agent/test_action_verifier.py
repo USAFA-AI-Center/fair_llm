@@ -94,7 +94,10 @@ async def test_agent_appends_verification_feedback_on_reject(agent_components):
     thought = Thought(text="compute")
     action = Action(tool_name="calc", tool_input={"expr": "1+1"})
     agent_components["planner"].aplan = AsyncMock(
-        side_effect=[ToolCallBatch(thought=thought, actions=(action,)), FinalAnswer(text="done")]
+        side_effect=[
+            ToolCallBatch(thought=thought, actions=(action,)),
+            FinalAnswer(text="done"),
+        ]
     )
     agent_components["planner"].format_turn_for_memory = MagicMock(
         return_value=Message(role="assistant", content="turn")
@@ -137,7 +140,10 @@ async def test_agent_leaves_observation_unchanged_when_verifier_passes(
     thought = Thought(text="compute")
     action = Action(tool_name="calc", tool_input={"expr": "2+2"})
     agent_components["planner"].aplan = AsyncMock(
-        side_effect=[ToolCallBatch(thought=thought, actions=(action,)), FinalAnswer(text="done")]
+        side_effect=[
+            ToolCallBatch(thought=thought, actions=(action,)),
+            FinalAnswer(text="done"),
+        ]
     )
     agent_components["planner"].format_turn_for_memory = MagicMock(
         return_value=Message(role="assistant", content="turn")
@@ -223,7 +229,9 @@ async def test_action_verifier_error_aborts_run(agent_components):
     agent = _build_agent(agent_components, events=bus, action_verifier=broken)
     thought = Thought(text="compute")
     action = Action(tool_name="calc", tool_input={"expr": "1+1"}, call_id="c1")
-    agent_components["planner"].aplan = AsyncMock(return_value=ToolCallBatch(thought=thought, actions=(action,)))
+    agent_components["planner"].aplan = AsyncMock(
+        return_value=ToolCallBatch(thought=thought, actions=(action,))
+    )
     agent_components["planner"].format_turn_for_memory = MagicMock(
         return_value=Message(role="assistant", content="turn")
     )
@@ -256,7 +264,10 @@ async def test_verifier_cannot_mutate_tool_input_used_by_loop_guard(
     original_input = {"expr": "1+1"}
     action = Action(tool_name="calc", tool_input=original_input)
     agent_components["planner"].aplan = AsyncMock(
-        side_effect=[ToolCallBatch(thought=thought, actions=(action,)), FinalAnswer(text="done")]
+        side_effect=[
+            ToolCallBatch(thought=thought, actions=(action,)),
+            FinalAnswer(text="done"),
+        ]
     )
     agent_components["planner"].format_turn_for_memory = MagicMock(
         return_value=Message(role="assistant", content="turn")
@@ -344,9 +355,9 @@ async def test_persistent_verification_rejection_trips_consecutive_error_guard(
 
     result = await agent.arun("compute")
     assert result == "giving up"
-    assert any(
-        e.guard_type == GuardType.CONSECUTIVE_ERROR for e in guard_events
-    ), "persistent verification rejection must trip consecutive-error guard"
+    assert any(e.guard_type == GuardType.CONSECUTIVE_ERROR for e in guard_events), (
+        "persistent verification rejection must trip consecutive-error guard"
+    )
     assert len(unverified) == 1
     assert unverified[0].tool_attempts >= 2
     assert unverified[0].tool_failures == unverified[0].tool_attempts
@@ -365,7 +376,9 @@ async def test_malformed_verifier_return_becomes_action_verification_error(
     agent = _build_agent(agent_components, events=bus, action_verifier=return_true)
     thought = Thought(text="compute")
     action = Action(tool_name="calc", tool_input={"expr": "1+1"})
-    agent_components["planner"].aplan = AsyncMock(return_value=ToolCallBatch(thought=thought, actions=(action,)))
+    agent_components["planner"].aplan = AsyncMock(
+        return_value=ToolCallBatch(thought=thought, actions=(action,))
+    )
     agent_components["planner"].format_turn_for_memory = MagicMock(
         return_value=Message(role="assistant", content="turn")
     )
@@ -389,7 +402,9 @@ async def test_non_str_feedback_becomes_action_verification_error(agent_componen
     agent = _build_agent(agent_components, events=bus, action_verifier=bad_feedback)
     thought = Thought(text="compute")
     action = Action(tool_name="calc", tool_input={"expr": "1+1"})
-    agent_components["planner"].aplan = AsyncMock(return_value=ToolCallBatch(thought=thought, actions=(action,)))
+    agent_components["planner"].aplan = AsyncMock(
+        return_value=ToolCallBatch(thought=thought, actions=(action,))
+    )
     agent_components["planner"].format_turn_for_memory = MagicMock(
         return_value=Message(role="assistant", content="turn")
     )
@@ -414,7 +429,10 @@ async def test_verification_event_carries_call_id(agent_components):
     thought = Thought(text="compute")
     action = Action(tool_name="calc", tool_input={"expr": "2+2"}, call_id="call-xyz")
     agent_components["planner"].aplan = AsyncMock(
-        side_effect=[ToolCallBatch(thought=thought, actions=(action,)), FinalAnswer(text="done")]
+        side_effect=[
+            ToolCallBatch(thought=thought, actions=(action,)),
+            FinalAnswer(text="done"),
+        ]
     )
     agent_components["planner"].format_turn_for_memory = MagicMock(
         return_value=Message(role="assistant", content="turn")
@@ -441,7 +459,10 @@ async def test_no_verifier_observation_path_matches_baseline(agent_components):
 
     def _wire_planner_and_tool():
         agent_components["planner"].aplan = AsyncMock(
-            side_effect=[ToolCallBatch(thought=thought, actions=(action,)), FinalAnswer(text="done")]
+            side_effect=[
+                ToolCallBatch(thought=thought, actions=(action,)),
+                FinalAnswer(text="done"),
+            ]
         )
         agent_components["planner"].format_turn_for_memory = MagicMock(
             return_value=Message(role="assistant", content="turn")
@@ -494,7 +515,10 @@ async def test_verification_feedback_truncated_in_observation(agent_components):
     thought = Thought(text="compute")
     action = Action(tool_name="calc", tool_input={"expr": "1+1"})
     agent_components["planner"].aplan = AsyncMock(
-        side_effect=[ToolCallBatch(thought=thought, actions=(action,)), FinalAnswer(text="done")]
+        side_effect=[
+            ToolCallBatch(thought=thought, actions=(action,)),
+            FinalAnswer(text="done"),
+        ]
     )
     agent_components["planner"].format_turn_for_memory = MagicMock(
         return_value=Message(role="assistant", content="turn")

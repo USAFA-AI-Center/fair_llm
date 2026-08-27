@@ -43,9 +43,9 @@ def test_render_contains_app_content_mandatory_rules_and_catalog():
 
     rendered = planner.render_system_prompt()
 
-    assert "An app-supplied test role." in rendered        # app content
+    assert "An app-supplied test role." in rendered  # app content
     assert "RESPONSE FORMAT (MANDATORY JSON)" in rendered  # code-side contract
-    assert "echo_tool" in rendered                         # rendered catalog
+    assert "echo_tool" in rendered  # rendered catalog
 
 
 def test_render_of_bare_planner_is_contract_and_catalog_only():

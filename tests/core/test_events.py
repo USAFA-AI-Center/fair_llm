@@ -329,9 +329,7 @@ class TestToolCallEventStepAndCallIndex:
     def test_step_accepts_none_for_direct_drives(self):
         from fairlib.core.events import ToolCallPostEvent, ToolCallPreEvent
 
-        pre = ToolCallPreEvent(
-            step=None, tool_name="t", tool_input="x", call_index=2
-        )
+        pre = ToolCallPreEvent(step=None, tool_name="t", tool_input="x", call_index=2)
         post = ToolCallPostEvent(
             step=None,
             tool_name="t",

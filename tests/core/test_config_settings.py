@@ -32,7 +32,9 @@ def restore_settings() -> Iterator[None]:
         setattr(config_mod.settings, field_name, getattr(original, field_name))
 
 
-def test_load_settings_from_env_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_load_settings_from_env_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     settings_file = tmp_path / "consumer_settings.yml"
     settings_file.write_text(_MINIMAL_SETTINGS, encoding="utf-8")
     monkeypatch.setenv("FAIR_LLM_SETTINGS", str(settings_file))

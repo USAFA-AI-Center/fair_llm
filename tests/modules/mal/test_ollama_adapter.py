@@ -5,27 +5,30 @@ Unit tests for the Ollama (local_llama) adapter.
 All tests mock httpx — no real Ollama server needed.
 """
 
-import pytest
 import asyncio
-from unittest.mock import MagicMock, AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
 
 from fairlib.core.errors import DegradedResponse
 from fairlib.core.message import Message
-
 
 # ---------------------------------------------------------------------------
 # Helper to build a mock adapter
 # ---------------------------------------------------------------------------
 
+
 def _make_adapter(model_name="llama3", host="http://localhost:11434"):
     """Construct an OllamaAdapter with a mocked httpx.AsyncClient."""
-    with patch("fairlib.modules.mal.local_llama_adapter.HTTPX_INSTALLED", True), \
-         patch("fairlib.modules.mal.local_llama_adapter.httpx") as mock_httpx:
-
+    with (
+        patch("fairlib.modules.mal.local_llama_adapter.HTTPX_INSTALLED", True),
+        patch("fairlib.modules.mal.local_llama_adapter.httpx") as mock_httpx,
+    ):
         mock_client = MagicMock()
         mock_httpx.AsyncClient.return_value = mock_client
 
         from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
+
         adapter = OllamaAdapter(model_name=model_name, host=host)
 
         return adapter, {
@@ -36,11 +39,12 @@ def _make_adapter(model_name="llama3", host="http://localhost:11434"):
 
 # TestConstructor
 
-class TestConstructor:
 
+class TestConstructor:
     def test_import_error_without_httpx(self):
         with patch("fairlib.modules.mal.local_llama_adapter.HTTPX_INSTALLED", False):
             from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
+
             with pytest.raises(ImportError, match="httpx"):
                 OllamaAdapter()
 
@@ -59,8 +63,8 @@ class TestConstructor:
 
 # TestPreparePayload
 
-class TestPreparePayload:
 
+class TestPreparePayload:
     def test_basic_payload(self):
         adapter, _ = _make_adapter()
         msgs = [Message(role="user", content="hello")]
@@ -91,13 +95,18 @@ class TestPreparePayload:
         ]
         payload = adapter._prepare_payload(msgs, stream=False)
         assert len(payload["messages"]) == 4
-        assert [m["role"] for m in payload["messages"]] == ["system", "user", "assistant", "user"]
+        assert [m["role"] for m in payload["messages"]] == [
+            "system",
+            "user",
+            "assistant",
+            "user",
+        ]
 
 
 # TestAInvoke
 
-class TestAInvoke:
 
+class TestAInvoke:
     def test_ainvoke_returns_message(self):
         adapter, mocks = _make_adapter()
         mock_response = MagicMock()
@@ -116,6 +125,7 @@ class TestAInvoke:
         adapter, mocks = _make_adapter()
 
         import httpx
+
         mocks["client"].post = AsyncMock(side_effect=httpx.ConnectError("refused"))
 
         with pytest.raises(DegradedResponse) as ei:
@@ -129,6 +139,7 @@ class TestAInvoke:
         adapter, mocks = _make_adapter()
 
         import httpx
+
         mock_response = MagicMock()
         mock_response.status_code = 503
         mock_response.text = "no nodes available"
@@ -151,7 +162,9 @@ class TestAInvoke:
     def test_ainvoke_posts_to_correct_url(self):
         adapter, mocks = _make_adapter()
         mock_response = MagicMock()
-        mock_response.json.return_value = {"message": {"role": "assistant", "content": "ok"}}
+        mock_response.json.return_value = {
+            "message": {"role": "assistant", "content": "ok"}
+        }
         mock_response.raise_for_status = MagicMock()
         mocks["client"].post = AsyncMock(return_value=mock_response)
 
@@ -173,8 +186,8 @@ class TestAInvoke:
 
 # TestInvoke
 
-class TestInvoke:
 
+class TestInvoke:
     def test_invoke_delegates_to_ainvoke(self):
         adapter, _ = _make_adapter()
         with patch.object(adapter, "ainvoke", new_callable=AsyncMock) as mock_ainvoke:
@@ -185,8 +198,8 @@ class TestInvoke:
 
 # TestGetModelCapabilities
 
-class TestGetModelCapabilities:
 
+class TestGetModelCapabilities:
     def test_capabilities(self):
         adapter, _ = _make_adapter()
         caps = adapter.get_model_capabilities()
@@ -194,3 +207,101 @@ class TestGetModelCapabilities:
         assert caps["tool_calling"] is False
         assert caps["supports_streaming"] is True
         assert caps["supports_async"] is True
+
+
+def test_describe_config():
+    from fairlib.core.interfaces.llm import ModelDescription
+
+    adapter, _ = _make_adapter(model_name="llama3", host="http://ollama:11434")
+    assert adapter.describe_config() == ModelDescription(
+        adapter="OllamaAdapter",
+        model_name="llama3",
+        provider="ollama",
+        adapter_kwargs={"host": "http://ollama:11434"},
+    )
+
+
+def test_describe_config_preserves_ipv6_host():
+    from fairlib.core.interfaces.llm import ModelDescription
+
+    adapter, _ = _make_adapter(model_name="llama3", host="http://[::1]:11434")
+    assert adapter.describe_config() == ModelDescription(
+        adapter="OllamaAdapter",
+        model_name="llama3",
+        provider="ollama",
+        adapter_kwargs={"host": "http://[::1]:11434"},
+    )
+
+
+def test_bad_port_rejected_at_construction():
+    from fairlib.core.errors import ConfigurationError
+    from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
+
+    with pytest.raises(ConfigurationError, match="invalid port"):
+        OllamaAdapter("llama3", host="http://ollama:abc")
+
+
+def test_credentialed_host_rejected():
+    from fairlib.core.errors import ConfigurationError
+    from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
+
+    with pytest.raises(
+        ConfigurationError, match="must not embed credentials"
+    ) as excinfo:
+        OllamaAdapter("llama3", host="http://user:hunter2@ollama:11434")
+    message = str(excinfo.value)
+    assert "hunter2" not in message
+    assert "user:" not in message
+
+
+def test_invalid_host_with_credentials_redacts_password():
+    from fairlib.core.errors import ConfigurationError
+    from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
+
+    with pytest.raises(ConfigurationError, match="invalid") as excinfo:
+        OllamaAdapter("llama3", host="http://user:hunter2@[::1")
+    message = str(excinfo.value)
+    assert "hunter2" not in message
+    assert "user:" not in message
+
+
+def test_schemeless_userinfo_host_rejected_without_leaking_password():
+    from fairlib.core.errors import ConfigurationError
+    from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
+
+    with pytest.raises(ConfigurationError, match="http or https") as excinfo:
+        OllamaAdapter("llama3", host="user:s3cret@10.0.0.5:11434")
+    message = str(excinfo.value)
+    assert "s3cret" not in message
+
+
+def test_bare_host_port_without_scheme_rejected():
+    from fairlib.core.errors import ConfigurationError
+    from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
+
+    with pytest.raises(ConfigurationError, match="http or https"):
+        OllamaAdapter("llama3", host="localhost:11434")
+
+
+def test_non_http_scheme_rejected():
+    from fairlib.core.errors import ConfigurationError
+    from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
+
+    with pytest.raises(ConfigurationError, match="http or https"):
+        OllamaAdapter("llama3", host="ftp://ollama:11434")
+
+
+def test_host_without_hostname_rejected():
+    from fairlib.core.errors import ConfigurationError
+    from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
+
+    with pytest.raises(ConfigurationError, match="invalid"):
+        OllamaAdapter("llama3", host="http://:11434")
+
+
+def test_invalid_port_rejected():
+    from fairlib.core.errors import ConfigurationError
+    from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
+
+    with pytest.raises(ConfigurationError, match="invalid port"):
+        OllamaAdapter("llama3", host="http://localhost:99999")

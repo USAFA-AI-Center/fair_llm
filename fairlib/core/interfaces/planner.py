@@ -1,15 +1,18 @@
 import abc
 from typing import TYPE_CHECKING, List, Optional, Union
+
+from fairlib.core.errors import ConfigurationError
 from fairlib.core.message import (
-    Message,
     OBSERVATION_MARKER_KEY,
     OBSERVATION_PREFIX,
     FinalAnswer,
+    Message,
     ToolCallBatch,
 )
 
 if TYPE_CHECKING:
     from fairlib.core.interfaces.event_bus import AbstractEventBus
+    from fairlib.core.prompts.models import PromptCapture, PromptContent
 
 
 class AbstractPlanner(abc.ABC):
@@ -84,6 +87,16 @@ class AbstractPlanner(abc.ABC):
         planner without event support still satisfies the contract, and
         the agent can bind unconditionally without a hasattr probe.
         """
+
+    def capture_prompt_configuration(self) -> "PromptCapture":
+        """Return structured prompt content for agent config export."""
+        raise ConfigurationError(
+            "Planner does not support prompt configuration capture."
+        )
+
+    def apply_prompt_configuration(self, content: "PromptContent") -> None:
+        """Apply loadable prompt content onto this planner."""
+        raise ConfigurationError("Planner does not support prompt configuration apply.")
 
     @abc.abstractmethod
     def format_turn_for_memory(

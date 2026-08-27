@@ -92,6 +92,7 @@ from fairlib.core.message import (
     ToolCallBatch,
 )
 from fairlib.core.prompts import FormatInstruction, PromptBuilder, ToolInstruction
+from fairlib.core.prompts.models import PromptCapture, PromptContent
 from fairlib.core.streaming import consume_model_stream
 from fairlib.modules.planning.parse_helpers import (
     provider_from_llm,
@@ -126,6 +127,15 @@ class BaseTextPlanner(AbstractPlanner):
     # tool_registry setter then rejects None at construction and on any
     # later re-assignment.
     _registry_required = False
+
+    # Per-turn tool-call ceiling when the planner owns one (MultiAction).
+    # None means the planner does not enforce a ceiling; the agent still does.
+    _max_actions_per_turn: Optional[int] = None
+
+    @property
+    def max_actions_per_turn(self) -> Optional[int]:
+        """Read-only per-turn tool-call ceiling when this planner enforces one."""
+        return self._max_actions_per_turn
 
     def __init__(
         self,
@@ -187,9 +197,7 @@ class BaseTextPlanner(AbstractPlanner):
         """
 
     @abc.abstractmethod
-    def _parse_response(
-        self, response_text: str
-    ) -> Union[FinalAnswer, ToolCallBatch]:
+    def _parse_response(self, response_text: str) -> Union[FinalAnswer, ToolCallBatch]:
         """Parse the LLM text under this planner's contract.
 
         ToolCallBatch holds one shared Thought for the turn's whole ordered
@@ -266,8 +274,8 @@ class BaseTextPlanner(AbstractPlanner):
         """The planner's prompt content: the source builder, for customization.
 
         The read side of the customization surface. An implementor reads it
-        to inspect the current content, passes it to save_builder to export
-        a prompt file as an editing scaffold, or mutates it for programmatic
+        to inspect the current content, exports it via AgentFactory.save /
+        save_agent_config as an editing scaffold, or mutates it for programmatic
         tweaks such as appending an Example at runtime.
 
         Mandatory format instructions are still merged at build time so the
@@ -285,10 +293,9 @@ class BaseTextPlanner(AbstractPlanner):
         """Swap the planner's prompt content at runtime.
 
         The supported surface for every load-new-prompts flow: assigning a
-        builder loaded from a prompt file (core.prompts.load_builder), an
-        optimized configuration coming back from fair_prompt_optimizer
-        (the agent factory's load_prompts_into_agent drives this), an A/B prompt
-        variant mid-experiment, or a per-model overlay. Assignment
+        builder from an agent config file, an optimized configuration coming
+        back from fair_prompt_optimizer (load_prompts_into_agent drives this),
+        an A/B prompt variant mid-experiment, or a per-model overlay. Assignment
         invalidates the prepared-prompt cache, so the next plan call
         rebuilds from the new content - no reconstruction, same parser
         (mandatory rules are merged on every build).
@@ -374,6 +381,11 @@ class BaseTextPlanner(AbstractPlanner):
         explicit invalidate_prompt_cache call) makes a fresh one.
         """
         source = self.prompt_builder
+        if source.tool_instructions:
+            raise ConfigurationError(
+                "Hand-written tool_instructions on the prompt builder are not "
+                "supported; tool descriptions are generated from the registry."
+            )
         snapshot = self._catalog_snapshot()
         # Bind once and read from the local: a concurrent invalidation from
         # another thread between the freshness check and the subscript would
@@ -411,6 +423,33 @@ class BaseTextPlanner(AbstractPlanner):
         renders live under tests/modules/planning/snapshots/.
         """
         return self._prepared_builder().build_system_prompt_string()
+
+    def apply_prompt_configuration(self, content: PromptContent) -> None:
+        """Apply loadable prompt content and invalidate the prepared-prompt cache."""
+        content.apply_to(self.prompt_builder)
+        self.invalidate_prompt_cache()
+
+    def capture_prompt_configuration(self) -> PromptCapture:
+        """Capture the structured prompt surface this planner would send the model."""
+        prepared = self._prepared_builder()
+        date_line = prepared.get_date_context_line()
+        system_without_date = prepared.build_system_prompt_string(
+            include_date_context=False
+        )
+        return PromptCapture(
+            content=PromptContent.from_builder(self.prompt_builder),
+            mandatory_instructions=[
+                instruction.text for instruction in self._mandatory_instructions()
+            ],
+            tool_instructions=prepared.render_tool_catalog(),
+            system_prompt=system_without_date,
+            date_context=date_line,
+            planner_class=type(self).__name__,
+            provider=self._provider,
+            sanitizer_enabled=self._sanitizer_enabled,
+            stream_enabled=self._stream,
+            max_actions_per_turn=self.max_actions_per_turn,
+        )
 
     # Plan entry points.
 

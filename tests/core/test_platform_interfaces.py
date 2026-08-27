@@ -21,8 +21,18 @@ from fairlib.core.interfaces.trace import (
     AbstractTraceStepRecord,
 )
 from fairlib.core.message import Message
-from fairlib.core.session import JsonSessionStore, SessionRecord, SessionRegistry, SessionStatus
-from fairlib.core.trace import AgentRunTrace, TraceEventRecord, TraceRecorder, TraceStepRecord
+from fairlib.core.session import (
+    JsonSessionStore,
+    SessionRecord,
+    SessionRegistry,
+    SessionStatus,
+)
+from fairlib.core.trace import (
+    AgentRunTrace,
+    TraceEventRecord,
+    TraceRecorder,
+    TraceStepRecord,
+)
 from fairlib.utils.response_pool import ResponsePool, ResponsePoolState
 from fairlib.modules.memory.base import WorkingMemory
 
@@ -92,7 +102,9 @@ class _InMemorySessionStore(AbstractSessionStore):
             agent._checkpoints = list(record.checkpoints)
         return record
 
-    def search(self, query: str, *, limit: int | None = None) -> list[AbstractSessionRecord]:
+    def search(
+        self, query: str, *, limit: int | None = None
+    ) -> list[AbstractSessionRecord]:
         needle = query.lower()
         matches = [
             record
@@ -144,7 +156,9 @@ class _StubResponsePool(AbstractResponsePool):
         return ResponsePoolState(index=self._index)
 
     def load_state(self, state: ResponsePoolState | Mapping[str, int]) -> None:
-        index = state.index if isinstance(state, ResponsePoolState) else int(state["index"])
+        index = (
+            state.index if isinstance(state, ResponsePoolState) else int(state["index"])
+        )
         self._index = index % len(self._templates)
 
 

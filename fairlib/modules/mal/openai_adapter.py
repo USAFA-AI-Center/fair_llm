@@ -3,6 +3,7 @@
 This module provides a robust, asynchronous-first adapter for interacting with
 OpenAI's chat completion models, conforming to the AbstractChatModel interface.
 """
+
 import logging
 import os
 from typing import List, Dict, Any, AsyncIterator, Iterator, Optional
@@ -11,6 +12,7 @@ from typing import List, Dict, Any, AsyncIterator, Iterator, Optional
 try:
     import openai
     from openai import OpenAI, AsyncOpenAI
+
     OPENAI_INSTALLED = True
 except ImportError:
     openai = None
@@ -20,11 +22,12 @@ except ImportError:
 
 from fairlib.core.errors import AdapterError, DegradedResponse
 from fairlib.core.interfaces.event_bus import AbstractEventBus
-from fairlib.core.interfaces.llm import AbstractChatModel
+from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
 from fairlib.core.message import Message
 from fairlib.modules.mal.resilience import Resilience
 
 logger = logging.getLogger(__name__)
+
 
 class OpenAIAdapter(AbstractChatModel):
     """
@@ -35,7 +38,13 @@ class OpenAIAdapter(AbstractChatModel):
     and handles both synchronous and asynchronous operations for chat,
     streaming, and function/tool calling.
     """
-    def __init__(self, api_key: Optional[str] = None, model_name: str = "gpt-4o", timeout: Optional[float] = None):
+
+    def __init__(
+        self,
+        api_key: Optional[str] = None,
+        model_name: str = "gpt-4o",
+        timeout: Optional[float] = None,
+    ):
         """
         Initializes the OpenAIAdapter.
 
@@ -62,11 +71,14 @@ class OpenAIAdapter(AbstractChatModel):
                 "The 'openai' library is not installed. "
                 "Please install it with `pip install openai` to use this adapter."
             )
-        
+
         # Resolve API key from argument or environment variable
         resolved_api_key = api_key or os.getenv("OPENAI_API_KEY")
         if not resolved_api_key:
-            raise AdapterError("OpenAI API key not found. Please provide it directly or set the OPENAI_API_KEY environment variable.", provider="openai")
+            raise AdapterError(
+                "OpenAI API key not found. Please provide it directly or set the OPENAI_API_KEY environment variable.",
+                provider="openai",
+            )
 
         self._resilience = Resilience(provider="openai", timeout=timeout)
         self.timeout = self._resilience.timeout
@@ -76,6 +88,14 @@ class OpenAIAdapter(AbstractChatModel):
         self.sync_client = OpenAI(api_key=resolved_api_key, timeout=self.timeout)
         self.async_client = AsyncOpenAI(api_key=resolved_api_key, timeout=self.timeout)
         self.model_name = model_name
+
+    def describe_config(self) -> ModelDescription:
+        return ModelDescription(
+            adapter=type(self).__name__,
+            model_name=self.model_name,
+            provider="openai",
+            adapter_kwargs={},
+        )
 
     def _prepare_messages(self, messages: List[Message]) -> List[Dict[str, Any]]:
         """
@@ -98,11 +118,11 @@ class OpenAIAdapter(AbstractChatModel):
             # Add optional fields only if they are present in the source message
             if msg.name:
                 msg_dict["name"] = msg.name
-            
+
             # If the message from our history has tool_calls, include them.
             if msg.tool_calls:
                 msg_dict["tool_calls"] = msg.tool_calls
-            
+
             # tool_call_id is valid only on a role="tool" message; never
             # emit it onto system/user/assistant (OpenAI rejects that shape).
             if msg.role == "tool" and msg.tool_call_id:
@@ -128,15 +148,13 @@ class OpenAIAdapter(AbstractChatModel):
         openai_messages = self._prepare_messages(messages)
         try:
             response = self.sync_client.chat.completions.create(
-                model=self.model_name,
-                messages=openai_messages,
-                **kwargs
+                model=self.model_name, messages=openai_messages, **kwargs
             )
             response_message = response.choices[0].message
             return Message(
                 role="assistant",
                 content=response_message.content,
-                tool_calls=response_message.tool_calls
+                tool_calls=response_message.tool_calls,
             )
         except Exception as e:
             raise DegradedResponse.classify(e, provider="openai") from e
@@ -157,15 +175,13 @@ class OpenAIAdapter(AbstractChatModel):
             openai_messages = self._prepare_messages(messages)
             try:
                 response = await self.async_client.chat.completions.create(
-                    model=self.model_name,
-                    messages=openai_messages,
-                    **kwargs
+                    model=self.model_name, messages=openai_messages, **kwargs
                 )
                 response_message = response.choices[0].message
                 return Message(
                     role="assistant",
                     content=response_message.content,
-                    tool_calls=response_message.tool_calls
+                    tool_calls=response_message.tool_calls,
                 )
             except Exception as e:
                 raise DegradedResponse.classify(e, provider="openai") from e
@@ -188,10 +204,7 @@ class OpenAIAdapter(AbstractChatModel):
         openai_messages = self._prepare_messages(messages)
         try:
             stream = self.sync_client.chat.completions.create(
-                model=self.model_name,
-                messages=openai_messages,
-                stream=True,
-                **kwargs
+                model=self.model_name, messages=openai_messages, stream=True, **kwargs
             )
             for chunk in stream:
                 delta = chunk.choices[0].delta
@@ -200,7 +213,9 @@ class OpenAIAdapter(AbstractChatModel):
         except Exception as e:
             raise DegradedResponse.classify(e, provider="openai") from e
 
-    async def astream(self, messages: List[Message], **kwargs: Any) -> AsyncIterator[Message]:
+    async def astream(
+        self, messages: List[Message], **kwargs: Any
+    ) -> AsyncIterator[Message]:
         """
         Asynchronously streams the model's response chunk by chunk.
 
@@ -209,6 +224,7 @@ class OpenAIAdapter(AbstractChatModel):
                 instead of yielding an error-prose chunk, so consumers
                 react to a typed signal rather than to message text.
         """
+
         async def _call() -> AsyncIterator[Message]:
             openai_messages = self._prepare_messages(messages)
             try:
@@ -216,7 +232,7 @@ class OpenAIAdapter(AbstractChatModel):
                     model=self.model_name,
                     messages=openai_messages,
                     stream=True,
-                    **kwargs
+                    **kwargs,
                 )
                 async for chunk in stream:
                     delta = chunk.choices[0].delta
@@ -239,5 +255,5 @@ class OpenAIAdapter(AbstractChatModel):
             "supports_streaming": True,
             "supports_async": True,
             "supports_tool_calling": True,
-            "max_context_window": 128000, # Example for gpt-4-turbo
+            "max_context_window": 128000,  # Example for gpt-4-turbo
         }

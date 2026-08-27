@@ -129,7 +129,9 @@ async def test_e2_event_kept_contains_pinned_dropped_does_not():
     dropped_contents = [m.content for m in event.dropped]
 
     assert _PINNED_CONTENT in kept_contents, "pinned message must be in event.kept"
-    assert _PINNED_CONTENT not in dropped_contents, "pinned message must NOT be in event.dropped"
+    assert _PINNED_CONTENT not in dropped_contents, (
+        "pinned message must NOT be in event.dropped"
+    )
 
 
 @pytest.mark.asyncio

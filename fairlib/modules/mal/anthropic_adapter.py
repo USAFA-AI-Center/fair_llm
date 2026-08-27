@@ -3,6 +3,7 @@
 This module provides a robust, asynchronous-first adapter for interacting with
 Anthropic's Claude models, conforming to the AbstractChatModel interface.
 """
+
 import asyncio
 import logging
 import os
@@ -12,17 +13,19 @@ from typing import List, Dict, Any, Iterator, AsyncIterator, Tuple, Optional
 try:
     import anthropic
     from anthropic import Anthropic, AsyncAnthropic
+
     ANTHROPIC_INSTALLED = True
 except ImportError:
     ANTHROPIC_INSTALLED = False
 
 from fairlib.core.errors import AdapterError, DegradedResponse
 from fairlib.core.interfaces.event_bus import AbstractEventBus
-from fairlib.core.interfaces.llm import AbstractChatModel
+from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
 from fairlib.core.message import Message
 from fairlib.modules.mal.resilience import Resilience
 
 logger = logging.getLogger(__name__)
+
 
 class AnthropicAdapter(AbstractChatModel):
     """
@@ -33,7 +36,13 @@ class AnthropicAdapter(AbstractChatModel):
     and correctly handles the separation of the system prompt for optimal
     performance with Claude models.
     """
-    def __init__(self, api_key: Optional[str] = None, model_name: str = "claude-3-opus-20240229", timeout: Optional[float] = None):
+
+    def __init__(
+        self,
+        api_key: Optional[str] = None,
+        model_name: str = "claude-3-opus-20240229",
+        timeout: Optional[float] = None,
+    ):
         """
         Initializes the AnthropicAdapter.
 
@@ -66,7 +75,10 @@ class AnthropicAdapter(AbstractChatModel):
 
         resolved_api_key = api_key or os.getenv("ANTHROPIC_API_KEY")
         if not resolved_api_key:
-            raise AdapterError("Anthropic API key not found. Please provide it directly or set the ANTHROPIC_API_KEY environment variable.", provider="anthropic")
+            raise AdapterError(
+                "Anthropic API key not found. Please provide it directly or set the ANTHROPIC_API_KEY environment variable.",
+                provider="anthropic",
+            )
 
         self._resilience = Resilience(provider="anthropic", timeout=timeout)
         # Read by the SDK clients below and by callers inspecting the
@@ -77,10 +89,22 @@ class AnthropicAdapter(AbstractChatModel):
         # (the SDK otherwise defaults to 600s); the async resilience
         # wrapper is belt-and-suspenders on top of it.
         self.sync_client = Anthropic(api_key=resolved_api_key, timeout=self.timeout)
-        self.async_client = AsyncAnthropic(api_key=resolved_api_key, timeout=self.timeout)
+        self.async_client = AsyncAnthropic(
+            api_key=resolved_api_key, timeout=self.timeout
+        )
         self.model_name = model_name
 
-    def _prepare_messages(self, messages: List[Message]) -> Tuple[str, List[Dict[str, Any]]]:
+    def describe_config(self) -> ModelDescription:
+        return ModelDescription(
+            adapter=type(self).__name__,
+            model_name=self.model_name,
+            provider="anthropic",
+            adapter_kwargs={},
+        )
+
+    def _prepare_messages(
+        self, messages: List[Message]
+    ) -> Tuple[str, List[Dict[str, Any]]]:
         """
         Helper to convert framework messages to Anthropic's format.
 
@@ -168,7 +192,7 @@ class AnthropicAdapter(AbstractChatModel):
                     system=system_prompt,
                     messages=anthropic_messages,
                     max_tokens=max_tokens,
-                    **kwargs
+                    **kwargs,
                 )
             except anthropic.APIError as e:
                 raise DegradedResponse.classify(e, provider="anthropic") from e
@@ -193,7 +217,9 @@ class AnthropicAdapter(AbstractChatModel):
         """
         return asyncio.run(self.ainvoke(messages, **kwargs))
 
-    async def astream(self, messages: List[Message], **kwargs: Any) -> AsyncIterator[Message]:
+    async def astream(
+        self, messages: List[Message], **kwargs: Any
+    ) -> AsyncIterator[Message]:
         """
         Asynchronously streams the model's response chunk by chunk.
 
@@ -213,7 +239,7 @@ class AnthropicAdapter(AbstractChatModel):
                     system=system_prompt,
                     messages=anthropic_messages,
                     max_tokens=max_tokens,
-                    **kwargs
+                    **kwargs,
                 ) as stream:
                     async for text in stream.text_stream:
                         yield Message(role="assistant", content=text)
@@ -227,6 +253,7 @@ class AnthropicAdapter(AbstractChatModel):
         """
         Synchronously streams the model's response by wrapping the async streamer.
         """
+
         async def get_chunks():
             async for chunk in self.astream(messages, **kwargs):
                 yield chunk
@@ -250,7 +277,7 @@ class AnthropicAdapter(AbstractChatModel):
             "supports_streaming": True,
             "supports_async": True,
             "supports_system_prompt": True,
-            "max_context_window": 200000, # Example for claude-3-opus
+            "max_context_window": 200000,  # Example for claude-3-opus
         }
 
     # The 'chat' method from the base class is often sufficient, but providing

@@ -22,35 +22,39 @@ import requests
 from typing import List, Dict, Any, Iterator, AsyncIterator, Optional
 
 from fairlib.core.errors import AdapterError, DegradedResponse
-from fairlib.core.interfaces.llm import AbstractChatModel
+from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
 from fairlib.core.message import Message
 from fairlib.modules.mal.resilience import Resilience
 
 logger = logging.getLogger(__name__)
 
+_EXPORT_GEN_KWARGS = frozenset(
+    {"temperature", "max_tokens", "max_new_tokens", "top_p", "do_sample"}
+)
+
 
 class LoadBalancerAdapter(AbstractChatModel):
     """
     Adapter for vLLM Load Manager that distributes chat requests across GPU nodes.
-    
+
     This adapter connects to a vLLM load manager service and forwards chat requests
     in OpenAI-compatible format. It handles model validation, pre-loading, and
     automatic retry on transient failures.
     """
-    
+
     def __init__(
-        self, 
-        manager_ip: str, 
+        self,
+        manager_ip: str,
         model: str,
         port: int = 8123,
         timeout: Optional[float] = None,
         verbose: bool = True,
         preload_model: bool = True,
-        **kwargs
+        **kwargs,
     ):
         """
         Initialize the load balancer adapter.
-        
+
         Args:
             manager_ip: IP address of the vLLM load manager
             model: Model identifier (e.g., "mistralai/Mistral-7B-Instruct-v0.3")
@@ -73,58 +77,77 @@ class LoadBalancerAdapter(AbstractChatModel):
         self.model = model
         self.timeout = Resilience.normalize_timeout(timeout)
         self.verbose = verbose
-        
+
         self.base_url = f"http://{manager_ip}:{port}"
-        
+
         # Default generation parameters
         self.default_gen_kwargs = {
             "temperature": kwargs.pop("temperature", 0.7),
             "max_tokens": kwargs.pop("max_tokens", 512),
         }
         self.default_gen_kwargs.update(kwargs)
-        
+
         if self.verbose:
             logger.info("Initializing load balancer adapter for model: %s", self.model)
             logger.info("Manager: %s", self.base_url)
-        
+
         # Validate that the model is supported
         self._validate_model()
-        
+
         # Pre-load the model by sending a dummy request
         if preload_model:
             self._preload_model()
-    
+
+    def describe_config(self) -> ModelDescription:
+        """Export the active backend model and connection endpoint for audit.
+
+        describe_config reports the load-balancer pool endpoint (manager_ip and
+        port) plus whitelisted generation kwargs, not arbitrary constructor leftovers.
+        """
+        gen_kwargs = {
+            key: value
+            for key, value in self.default_gen_kwargs.items()
+            if key in _EXPORT_GEN_KWARGS
+        }
+        return ModelDescription(
+            adapter=type(self).__name__,
+            model_name=self.model,
+            provider="load_balancer",
+            adapter_kwargs={
+                "manager_ip": self.manager_ip,
+                "port": self.port,
+                **gen_kwargs,
+            },
+        )
+
     def _validate_model(self) -> None:
         """
         Check that the requested model is in the supported models list.
-        
+
         Raises:
             AdapterError: If the model is not supported
             DegradedResponse: If unable to connect to the load manager
         """
         try:
-            response = requests.get(
-                f"{self.base_url}/supported_models",
-                timeout=30
-            )
+            response = requests.get(f"{self.base_url}/supported_models", timeout=30)
             response.raise_for_status()
-            
+
             data = response.json()
             supported_models = data.get("supported_models", [])
-            
+
             if self.model not in supported_models:
                 raise AdapterError(
                     f"Model '{self.model}' is not in the supported models list. "
                     f"Available models: {supported_models}",
                     provider="load_balancer",
                 )
-            
+
             if self.verbose:
                 logger.info("Model '%s' is supported", self.model)
 
         except requests.exceptions.RequestException as e:
             raise DegradedResponse.classify(e, provider="load_balancer") from e
-    
+
     def _preload_model(self) -> None:
         """
         Send a dummy request to trigger model loading on a node.
@@ -132,9 +155,9 @@ class LoadBalancerAdapter(AbstractChatModel):
         """
         if self.verbose:
             logger.info("Pre-loading model '%s' on a node...", self.model)
-        
+
         dummy_messages = [{"role": "user", "content": "Hello"}]
-        
+
         try:
             self._send_chat_request(dummy_messages, max_tokens=1)
             if self.verbose:
@@ -143,44 +166,35 @@ class LoadBalancerAdapter(AbstractChatModel):
             if self.verbose:
                 logger.warning("Pre-load request failed: %s", e)
                 logger.warning("The model will be loaded on the first actual request.")
-    
+
     def _send_chat_request(
-        self, 
-        messages: List[Dict[str, Any]], 
-        retry: bool = True,
-        **kwargs
+        self, messages: List[Dict[str, Any]], retry: bool = True, **kwargs
     ) -> Dict[str, Any]:
         """
         Send a chat request to the load manager with retry logic.
-        
+
         Args:
             messages: List of message dictionaries in OpenAI format
             retry: Whether to retry on transient failures (default: True)
             **kwargs: Additional generation parameters
-            
+
         Returns:
             The parsed JSON response from the API
-            
+
         Raises:
             DegradedResponse: If the request fails after retries, carrying
                 the classification and recovery policy for the failure.
         """
         gen_kwargs = {**self.default_gen_kwargs, **kwargs}
-        
-        payload = {
-            "model": self.model,
-            "messages": messages,
-            **gen_kwargs
-        }
-        
+
+        payload = {"model": self.model, "messages": messages, **gen_kwargs}
+
         for attempt in range(2 if retry else 1):
             try:
                 response = requests.post(
-                    f"{self.base_url}/chat",
-                    json=payload,
-                    timeout=self.timeout
+                    f"{self.base_url}/chat", json=payload, timeout=self.timeout
                 )
-                
+
                 # Check for queue full or temporary errors (503)
                 if response.status_code == 503:
                     # The body is JSON from the load manager in the normal
@@ -191,11 +205,15 @@ class LoadBalancerAdapter(AbstractChatModel):
                     # (a proxy returning a bare string/number), where
                     # .json() succeeds but .get() does not exist.
                     try:
-                        error_msg = response.json().get("error", "No online nodes available")
+                        error_msg = response.json().get(
+                            "error", "No online nodes available"
+                        )
                     except (ValueError, AttributeError):
                         error_msg = response.text or "No online nodes available"
                     if attempt == 0 and retry:
-                        logger.warning("Queue full or no nodes available: %s", error_msg)
+                        logger.warning(
+                            "Queue full or no nodes available: %s", error_msg
+                        )
                         logger.warning("Retrying in 5 seconds...")
                         time.sleep(5)
                         continue
@@ -218,7 +236,7 @@ class LoadBalancerAdapter(AbstractChatModel):
 
                 response.raise_for_status()
                 return response.json()
-                
+
             except requests.exceptions.Timeout as e:
                 if attempt == 0 and retry:
                     logger.warning("Request timed out after %ss", self.timeout)
@@ -231,11 +249,11 @@ class LoadBalancerAdapter(AbstractChatModel):
                     provider="load_balancer",
                     raw_output=str(e),
                 ) from e
-                    
+
             except requests.exceptions.RequestException as e:
                 # Check if it's a response error we can parse
                 status = getattr(getattr(e, "response", None), "status_code", None)
-                if hasattr(e, 'response') and e.response is not None:
+                if hasattr(e, "response") and e.response is not None:
                     try:
                         error_data = e.response.json()
                         error_msg = error_data.get("error", str(e))
@@ -259,14 +277,14 @@ class LoadBalancerAdapter(AbstractChatModel):
             "Unexpected error in load balancer request loop",
             provider="load_balancer",
         )
-    
+
     def _messages_to_api_format(self, messages: List[Message]) -> List[Dict[str, Any]]:
         """
         Convert Message objects to OpenAI-compatible API format.
-        
+
         Args:
             messages: List of Message objects
-            
+
         Returns:
             List of dictionaries with role and content keys
         """
@@ -287,7 +305,7 @@ class LoadBalancerAdapter(AbstractChatModel):
                 api_msg["name"] = msg.name
             api_messages.append(api_msg)
         return api_messages
-    
+
     def invoke(self, messages: List[Message], **kwargs) -> Message:
         """
         Synchronously send a chat request and get a response.
@@ -327,54 +345,56 @@ class LoadBalancerAdapter(AbstractChatModel):
         assistant_message = choices[0].get("message", {})
         content = assistant_message.get("content", "")
         return Message(role="assistant", content=content)
-    
+
     async def ainvoke(self, messages: List[Message], **kwargs) -> Message:
         """
         Asynchronously send a chat request and get a response.
         Uses a background thread for the HTTP request.
-        
+
         Args:
             messages: List of Message objects representing the conversation history
             **kwargs: Additional generation parameters
-            
+
         Returns:
             A Message object containing the assistant's response
         """
         return await asyncio.to_thread(self.invoke, messages, **kwargs)
-    
+
     def stream(self, messages: List[Message], **kwargs) -> Iterator[Message]:
         """
         Streaming is not supported by the load manager.
         Falls back to returning the full response as a single message.
-        
+
         Args:
             messages: List of Message objects
             **kwargs: Additional generation parameters
-            
+
         Yields:
             A single Message object with the complete response
         """
         # Load manager doesn't expose streaming - return full response
         yield self.invoke(messages, **kwargs)
-    
-    async def astream(self, messages: List[Message], **kwargs) -> AsyncIterator[Message]:
+
+    async def astream(
+        self, messages: List[Message], **kwargs
+    ) -> AsyncIterator[Message]:
         """
         Async streaming fallback - returns full response.
-        
+
         Args:
             messages: List of Message objects
             **kwargs: Additional generation parameters
-            
+
         Yields:
             A single Message object with the complete response
         """
         result = await self.ainvoke(messages, **kwargs)
         yield result
-    
+
     def get_model_capabilities(self) -> Dict[str, Any]:
         """
         Return the capabilities of this adapter.
-        
+
         Returns:
             Dictionary describing supported features
         """
@@ -383,47 +403,40 @@ class LoadBalancerAdapter(AbstractChatModel):
             "streaming": False,
             "tool_calling": False,
             "distributed": True,
-            "model": self.model
+            "model": self.model,
         }
-    
+
     def get_health_status(self) -> Dict[str, Any]:
         """
         Get the health status of all nodes in the cluster.
-        
+
         Returns:
             Dictionary with node status information
-            
+
         Raises:
             DegradedResponse: If unable to connect to the load manager
         """
         try:
-            response = requests.get(
-                f"{self.base_url}/health",
-                timeout=30
-            )
+            response = requests.get(f"{self.base_url}/health", timeout=30)
             response.raise_for_status()
             return response.json()
         except requests.exceptions.RequestException as e:
             raise DegradedResponse.classify(e, provider="load_balancer") from e
-    
+
     def get_supported_models(self) -> List[str]:
         """
         Get the list of models supported by the load manager.
-        
+
         Returns:
             List of supported model identifiers
-            
+
         Raises:
             DegradedResponse: If unable to connect to the load manager
         """
         try:
-            response = requests.get(
-                f"{self.base_url}/supported_models",
-                timeout=30
-            )
+            response = requests.get(f"{self.base_url}/supported_models", timeout=30)
             response.raise_for_status()
             data = response.json()
             return data.get("supported_models", [])
         except requests.exceptions.RequestException as e:
             raise DegradedResponse.classify(e, provider="load_balancer") from e
-

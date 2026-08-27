@@ -15,8 +15,14 @@ import pytest
 from fairlib.core.errors import ConfigurationError, ToolInvocationError
 from fairlib.core.interfaces.tools import SideEffect, ToolOutput
 from fairlib.modules.action.executor import ToolExecutor
-from fairlib.modules.action.tools.builtin_tools.edit_file import EditFileInput, EditFileTool
-from fairlib.modules.action.tools.builtin_tools.write_file import WriteFileInput, WriteFileTool
+from fairlib.modules.action.tools.builtin_tools.edit_file import (
+    EditFileInput,
+    EditFileTool,
+)
+from fairlib.modules.action.tools.builtin_tools.write_file import (
+    WriteFileInput,
+    WriteFileTool,
+)
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
@@ -46,13 +52,17 @@ def test_tools_declare_mutating_contract(cls, tree):
 @pytest.mark.asyncio
 async def test_write_parent_traversal_rejected(tree):
     with pytest.raises(ToolInvocationError):
-        await WriteFileTool(tree).acall(WriteFileInput(path="../escape.txt", content="x"))
+        await WriteFileTool(tree).acall(
+            WriteFileInput(path="../escape.txt", content="x")
+        )
 
 
 # --- write_file ------------------------------------------------------------
 @pytest.mark.asyncio
 async def test_write_creates_new_file(tree):
-    out = await WriteFileTool(tree).acall(WriteFileInput(path="sub/new.txt", content="hi\n"))
+    out = await WriteFileTool(tree).acall(
+        WriteFileInput(path="sub/new.txt", content="hi\n")
+    )
     assert (tree / "sub" / "new.txt").read_text() == "hi\n"
     assert out.path == "sub/new.txt"
     assert out.bytes_written == len("hi\n".encode("utf-8"))
@@ -61,7 +71,9 @@ async def test_write_creates_new_file(tree):
 @pytest.mark.asyncio
 async def test_write_refuses_overwrite(tree):
     with pytest.raises(ToolInvocationError):
-        await WriteFileTool(tree).acall(WriteFileInput(path="notes.txt", content="clobber"))
+        await WriteFileTool(tree).acall(
+            WriteFileInput(path="notes.txt", content="clobber")
+        )
     # original untouched
     assert (tree / "notes.txt").read_text() == "hello world\n"
 

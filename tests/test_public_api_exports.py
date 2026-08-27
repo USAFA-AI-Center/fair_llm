@@ -1,14 +1,28 @@
-"""Top-level fairlib re-exports for tool extension primitives."""
+"""Top-level fairlib re-exports for tool extension primitives and agent config."""
+
+import ast
+from pathlib import Path
 
 from fairlib import (
+    AgentFactory,
+    ModelDescription,
     NetworkEgressDeniedError,
+    PromptsReloadedEvent,
     SideEffect,
     StringInput,
     TextResult,
     ToolInvocationError,
     ToolOutput,
     configure_settings,
+    deterministic_view,
+    extract_config,
+    extract_multi_agent_config,
+    load_agent,
+    load_multi_agent,
+    load_prompts_into_agent,
     load_settings,
+    save_agent_config,
+    save_multi_agent_config,
 )
 
 
@@ -36,8 +50,8 @@ def test_version_importable_from_fairlib() -> None:
 def test_grounding_types_importable_from_fairlib() -> None:
     from fairlib import (
         CitationCheckStatus,
-        CitationVerifier,
         CitationVerificationError,
+        CitationVerifier,
         GroundedContextBuilder,
         extract_citations,
     )
@@ -47,3 +61,47 @@ def test_grounding_types_importable_from_fairlib() -> None:
     assert GroundedContextBuilder is not None
     assert CitationVerifier is not None
     assert issubclass(CitationVerificationError, Exception)
+
+
+def test_all_public_names_resolve_via_getattr() -> None:
+    import fairlib
+
+    for name in fairlib.__all__:
+        assert getattr(fairlib, name) is not None
+
+
+def test_lazy_map_keys_have_type_checking_imports() -> None:
+    import fairlib
+
+    init_path = Path(fairlib.__file__).with_name("__init__.py")
+    tree = ast.parse(init_path.read_text(encoding="utf-8"))
+    imported: set[str] = set()
+    for node in tree.body:
+        if not isinstance(node, ast.If):
+            continue
+        test = node.test
+        if not (isinstance(test, ast.Name) and test.id == "TYPE_CHECKING"):
+            continue
+        for sub in node.body:
+            if isinstance(sub, ast.ImportFrom):
+                for alias in sub.names:
+                    imported.add(alias.asname or alias.name)
+            elif isinstance(sub, ast.Import):
+                for alias in sub.names:
+                    imported.add(alias.asname or alias.name)
+    missing = sorted(set(fairlib._LAZY_LOAD_MAP) - imported)
+    assert not missing, f"Missing TYPE_CHECKING imports: {missing}"
+
+
+def test_agent_config_verbs_importable_from_fairlib() -> None:
+    assert callable(save_agent_config)
+    assert callable(load_agent)
+    assert callable(load_prompts_into_agent)
+    assert callable(save_multi_agent_config)
+    assert callable(load_multi_agent)
+    assert callable(extract_config)
+    assert callable(extract_multi_agent_config)
+    assert callable(deterministic_view)
+    assert AgentFactory is not None
+    assert ModelDescription is not None
+    assert PromptsReloadedEvent is not None

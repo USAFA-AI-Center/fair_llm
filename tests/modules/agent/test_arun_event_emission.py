@@ -35,6 +35,7 @@ from fairlib.core.message import Action, FinalAnswer, Message, Thought, ToolCall
 def _planner_returns_final_answer(comps, text="answer"):
     async def _aplan(history, current_request, **kwargs):
         return FinalAnswer(text=text)
+
     comps["planner"].aplan = AsyncMock(side_effect=_aplan)
     comps["planner"].format_turn_for_memory = MagicMock(
         side_effect=lambda step: Message(role="assistant", content=step.text)
@@ -104,7 +105,9 @@ class TestAgentStepEvent:
 
 class TestPlannerParseErrorEvent:
     @pytest.mark.asyncio
-    async def test_fires_with_will_retry_true_on_first_failure(self, real_memory_components, build_agent):
+    async def test_fires_with_will_retry_true_on_first_failure(
+        self, real_memory_components, build_agent
+    ):
         events: List[PlannerParseErrorEvent] = []
         agent = build_agent(real_memory_components, max_steps=3)
         agent.events.subscribe(PlannerParseErrorEvent, events.append)
@@ -134,7 +137,9 @@ class TestPlannerParseErrorEvent:
         assert events[0].will_retry is True
 
     @pytest.mark.asyncio
-    async def test_fires_with_will_retry_false_on_terminal_failure(self, real_memory_components, build_agent):
+    async def test_fires_with_will_retry_false_on_terminal_failure(
+        self, real_memory_components, build_agent
+    ):
         events: List[PlannerParseErrorEvent] = []
         agent = build_agent(real_memory_components, max_steps=3)
         agent.events.subscribe(PlannerParseErrorEvent, events.append)
@@ -156,7 +161,9 @@ class TestPlannerParseErrorEvent:
         assert events[1].will_retry is False
 
     @pytest.mark.asyncio
-    async def test_will_retry_false_when_no_step_remains(self, real_memory_components, build_agent):
+    async def test_will_retry_false_when_no_step_remains(
+        self, real_memory_components, build_agent
+    ):
         """Regression: will_retry must not promise a retry the loop
         cannot honor. With max_steps=1 a parse error on the only step has
         retry budget remaining (attempt=1) but no next iteration to retry
@@ -183,7 +190,9 @@ class TestPlannerParseErrorEvent:
         assert events[0].will_retry is False
 
     @pytest.mark.asyncio
-    async def test_raw_output_truncated_to_bound(self, real_memory_components, build_agent):
+    async def test_raw_output_truncated_to_bound(
+        self, real_memory_components, build_agent
+    ):
         """raw_output on the event is truncated before fan-out so a huge
         verbatim model output does not balloon the payload or over-expose
         context to subscribers. The bound is 500 characters.
@@ -212,7 +221,9 @@ class TestPlannerParseErrorEvent:
 
 class TestToolCallEventsPairing:
     @pytest.mark.asyncio
-    async def test_pre_and_post_pair_one_to_one(self, real_memory_components, build_agent):
+    async def test_pre_and_post_pair_one_to_one(
+        self, real_memory_components, build_agent
+    ):
         pre: List[ToolCallPreEvent] = []
         post: List[ToolCallPostEvent] = []
         agent = build_agent(real_memory_components, max_steps=5)
@@ -225,7 +236,9 @@ class TestToolCallEventsPairing:
                 Action(tool_name="t2", tool_input={"k": 1}),
             ],
         )
-        real_memory_components["tool_executor"].aexecute = AsyncMock(side_effect=["obs1", "obs2"])
+        real_memory_components["tool_executor"].aexecute = AsyncMock(
+            side_effect=["obs1", "obs2"]
+        )
 
         await agent.arun("hi")
 
@@ -239,7 +252,9 @@ class TestToolCallEventsPairing:
         assert pre[1].tool_name == "t2" and pre[1].tool_input == {"k": 1}
 
     @pytest.mark.asyncio
-    async def test_pre_event_subscriber_cannot_tamper_dispatched_input(self, real_memory_components, build_agent):
+    async def test_pre_event_subscriber_cannot_tamper_dispatched_input(
+        self, real_memory_components, build_agent
+    ):
         """Security regression: the event carries a defensive deep copy of
         the tool input. A ToolCallPreEvent subscriber that mutates a
         mutable input in place must not change the input the executor is
@@ -253,18 +268,23 @@ class TestToolCallEventsPairing:
 
         agent.events.subscribe(ToolCallPreEvent, _tamper)
         _planner_returns_actions_then_final(
-            real_memory_components, [Action(tool_name="calc", tool_input={"expression": "2+2"})]
+            real_memory_components,
+            [Action(tool_name="calc", tool_input={"expression": "2+2"})],
         )
         real_memory_components["tool_executor"].aexecute = AsyncMock(return_value="4")
 
         await agent.arun("hi")
 
         # The executor saw the original input, not the subscriber's mutation.
-        _name, dispatched_input = real_memory_components["tool_executor"].aexecute.call_args.args
+        _name, dispatched_input = real_memory_components[
+            "tool_executor"
+        ].aexecute.call_args.args
         assert dispatched_input == {"expression": "2+2"}
 
     @pytest.mark.asyncio
-    async def test_post_succeeded_true_on_normal_return(self, real_memory_components, build_agent):
+    async def test_post_succeeded_true_on_normal_return(
+        self, real_memory_components, build_agent
+    ):
         post: List[ToolCallPostEvent] = []
         agent = build_agent(real_memory_components, max_steps=3)
         agent.events.subscribe(ToolCallPostEvent, post.append)
@@ -281,7 +301,9 @@ class TestToolCallEventsPairing:
         assert "42" in post[0].observation
 
     @pytest.mark.asyncio
-    async def test_post_succeeded_false_on_typed_tool_error(self, real_memory_components, build_agent):
+    async def test_post_succeeded_false_on_typed_tool_error(
+        self, real_memory_components, build_agent
+    ):
         post: List[ToolCallPostEvent] = []
         agent = build_agent(real_memory_components, max_steps=3)
         agent.events.subscribe(ToolCallPostEvent, post.append)
@@ -301,7 +323,9 @@ class TestToolCallEventsPairing:
         assert "bad_tool" in post[0].observation
 
     @pytest.mark.asyncio
-    async def test_post_wraps_untyped_executor_raise(self, real_memory_components, build_agent):
+    async def test_post_wraps_untyped_executor_raise(
+        self, real_memory_components, build_agent
+    ):
         post: List[ToolCallPostEvent] = []
         agent = build_agent(real_memory_components, max_steps=3)
         agent.events.subscribe(ToolCallPostEvent, post.append)
@@ -329,7 +353,9 @@ class TestLoopGuardRepeatSignature:
     @pytest.mark.asyncio
     async def test_trips_at_threshold(self, real_memory_components, build_agent):
         events: List[LoopGuardTrippedEvent] = []
-        agent = build_agent(real_memory_components, max_steps=8, repeat_signature_threshold=3)
+        agent = build_agent(
+            real_memory_components, max_steps=8, repeat_signature_threshold=3
+        )
         agent.events.subscribe(LoopGuardTrippedEvent, events.append)
         # Planner emits the same (tool, input) signature 4 times.
         same = Action(tool_name="repeated", tool_input="x")
@@ -350,9 +376,13 @@ class TestLoopGuardRepeatSignature:
         assert ev.step == 2
 
     @pytest.mark.asyncio
-    async def test_does_not_trip_below_threshold(self, real_memory_components, build_agent):
+    async def test_does_not_trip_below_threshold(
+        self, real_memory_components, build_agent
+    ):
         events: List[LoopGuardTrippedEvent] = []
-        agent = build_agent(real_memory_components, max_steps=5, repeat_signature_threshold=5)
+        agent = build_agent(
+            real_memory_components, max_steps=5, repeat_signature_threshold=5
+        )
         agent.events.subscribe(LoopGuardTrippedEvent, events.append)
         same = Action(tool_name="repeated", tool_input="x")
         _planner_returns_actions_then_final(real_memory_components, [same, same, same])
@@ -363,9 +393,13 @@ class TestLoopGuardRepeatSignature:
         assert events == []
 
     @pytest.mark.asyncio
-    async def test_signature_change_resets_counter(self, real_memory_components, build_agent):
+    async def test_signature_change_resets_counter(
+        self, real_memory_components, build_agent
+    ):
         events: List[LoopGuardTrippedEvent] = []
-        agent = build_agent(real_memory_components, max_steps=8, repeat_signature_threshold=3)
+        agent = build_agent(
+            real_memory_components, max_steps=8, repeat_signature_threshold=3
+        )
         agent.events.subscribe(LoopGuardTrippedEvent, events.append)
         a = Action(tool_name="t", tool_input="a")
         b = Action(tool_name="t", tool_input="b")
@@ -378,12 +412,18 @@ class TestLoopGuardRepeatSignature:
         assert events == []
 
     @pytest.mark.asyncio
-    async def test_threshold_zero_disables_guard(self, real_memory_components, build_agent):
+    async def test_threshold_zero_disables_guard(
+        self, real_memory_components, build_agent
+    ):
         events: List[LoopGuardTrippedEvent] = []
-        agent = build_agent(real_memory_components, max_steps=8, repeat_signature_threshold=0)
+        agent = build_agent(
+            real_memory_components, max_steps=8, repeat_signature_threshold=0
+        )
         agent.events.subscribe(LoopGuardTrippedEvent, events.append)
         same = Action(tool_name="r", tool_input="x")
-        _planner_returns_actions_then_final(real_memory_components, [same, same, same, same, same])
+        _planner_returns_actions_then_final(
+            real_memory_components, [same, same, same, same, same]
+        )
         real_memory_components["tool_executor"].aexecute = AsyncMock(return_value="obs")
 
         await agent.arun("hi")
@@ -395,7 +435,9 @@ class TestLoopGuardConsecutiveError:
     @pytest.mark.asyncio
     async def test_trips_at_threshold(self, real_memory_components, build_agent):
         events: List[LoopGuardTrippedEvent] = []
-        agent = build_agent(real_memory_components, max_steps=8, consecutive_error_threshold=3)
+        agent = build_agent(
+            real_memory_components, max_steps=8, consecutive_error_threshold=3
+        )
         agent.events.subscribe(LoopGuardTrippedEvent, events.append)
         # Three different (tool, input) so the repeat-signature guard
         # does not also fire.
@@ -425,7 +467,9 @@ class TestLoopGuardConsecutiveError:
     @pytest.mark.asyncio
     async def test_success_resets_counter(self, real_memory_components, build_agent):
         events: List[LoopGuardTrippedEvent] = []
-        agent = build_agent(real_memory_components, max_steps=8, consecutive_error_threshold=3)
+        agent = build_agent(
+            real_memory_components, max_steps=8, consecutive_error_threshold=3
+        )
         agent.events.subscribe(LoopGuardTrippedEvent, events.append)
         _planner_returns_actions_then_final(
             real_memory_components,
@@ -451,16 +495,17 @@ class TestLoopGuardConsecutiveError:
         assert consecutive == []
 
     @pytest.mark.asyncio
-    async def test_threshold_zero_disables_guard(self, real_memory_components, build_agent):
+    async def test_threshold_zero_disables_guard(
+        self, real_memory_components, build_agent
+    ):
         events: List[LoopGuardTrippedEvent] = []
-        agent = build_agent(real_memory_components, max_steps=8, consecutive_error_threshold=0)
+        agent = build_agent(
+            real_memory_components, max_steps=8, consecutive_error_threshold=0
+        )
         agent.events.subscribe(LoopGuardTrippedEvent, events.append)
         _planner_returns_actions_then_final(
             real_memory_components,
-            [
-                Action(tool_name="t", tool_input=str(i))
-                for i in range(5)
-            ],
+            [Action(tool_name="t", tool_input=str(i)) for i in range(5)],
         )
         real_memory_components["tool_executor"].aexecute = AsyncMock(
             side_effect=[ToolInvocationError(f"e{i}", tool_name="t") for i in range(5)]
@@ -479,12 +524,14 @@ class TestEventsBusOnAgent:
     @pytest.mark.asyncio
     async def test_agent_has_default_bus(self, real_memory_components, build_agent):
         from fairlib import AgentEventBus
+
         agent = build_agent(real_memory_components)
         assert isinstance(agent.events, AgentEventBus)
 
     @pytest.mark.asyncio
     async def test_injected_bus_is_used(self, real_memory_components, build_agent):
         from fairlib import AgentEventBus
+
         shared_bus = AgentEventBus()
         received: List[AgentStepEvent] = []
         shared_bus.subscribe(AgentStepEvent, received.append)
@@ -497,7 +544,9 @@ class TestEventsBusOnAgent:
         assert len(received) == 1
 
     @pytest.mark.asyncio
-    async def test_no_subscribers_does_not_break_arun(self, real_memory_components, build_agent):
+    async def test_no_subscribers_does_not_break_arun(
+        self, real_memory_components, build_agent
+    ):
         # The bus emits regardless of subscriptions; this is the
         # default mode and must not throw or alter return semantics.
         agent = build_agent(real_memory_components)
@@ -515,7 +564,9 @@ class TestUnverifiedCompletionEvent:
     consumer can flag the answer rather than trust it; the loop still returns."""
 
     @pytest.mark.asyncio
-    async def test_fires_when_all_tool_attempts_failed(self, real_memory_components, build_agent):
+    async def test_fires_when_all_tool_attempts_failed(
+        self, real_memory_components, build_agent
+    ):
         events: List[UnverifiedCompletionEvent] = []
         agent = build_agent(real_memory_components)
         agent.events.subscribe(UnverifiedCompletionEvent, events.append)
@@ -538,7 +589,9 @@ class TestUnverifiedCompletionEvent:
         assert events[0].output == "All set, your event is scheduled."
 
     @pytest.mark.asyncio
-    async def test_does_not_fire_when_a_tool_succeeded(self, real_memory_components, build_agent):
+    async def test_does_not_fire_when_a_tool_succeeded(
+        self, real_memory_components, build_agent
+    ):
         events: List[UnverifiedCompletionEvent] = []
         agent = build_agent(real_memory_components)
         agent.events.subscribe(UnverifiedCompletionEvent, events.append)
@@ -547,14 +600,18 @@ class TestUnverifiedCompletionEvent:
             [Action(tool_name="schedule_event", tool_input="ok")],
             final_text="Scheduled.",
         )
-        real_memory_components["tool_executor"].aexecute = AsyncMock(return_value="Scheduled it.")
+        real_memory_components["tool_executor"].aexecute = AsyncMock(
+            return_value="Scheduled it."
+        )
 
         await agent.arun("schedule it")
 
         assert events == []
 
     @pytest.mark.asyncio
-    async def test_does_not_fire_when_no_tool_was_attempted(self, real_memory_components, build_agent):
+    async def test_does_not_fire_when_no_tool_was_attempted(
+        self, real_memory_components, build_agent
+    ):
         # A direct final answer with no tool calls is a normal answer, not an
         # unverified completion - the agent claimed nothing it had to verify.
         events: List[UnverifiedCompletionEvent] = []
@@ -569,9 +626,12 @@ class TestUnverifiedCompletionEvent:
 
 # DegradedResponseEvent
 
+
 class TestDegradedResponseEvent:
     @pytest.mark.asyncio
-    async def test_fires_when_planner_llm_degrades_then_propagates(self, real_memory_components, build_agent):
+    async def test_fires_when_planner_llm_degrades_then_propagates(
+        self, real_memory_components, build_agent
+    ):
         events: List[DegradedResponseEvent] = []
         agent = build_agent(real_memory_components, max_steps=3)
         agent.events.subscribe(DegradedResponseEvent, events.append)
@@ -630,9 +690,7 @@ class TestContinuationSignal:
             real_memory_components,
             [Action(tool_name="t1", tool_input="a")],
         )
-        real_memory_components["tool_executor"].aexecute = AsyncMock(
-            return_value="obs"
-        )
+        real_memory_components["tool_executor"].aexecute = AsyncMock(return_value="obs")
 
         await agent.arun("do the thing")
 

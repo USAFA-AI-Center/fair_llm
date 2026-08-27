@@ -32,7 +32,7 @@ class ToolRegistry(AbstractToolRegistry):
         self._tools: Dict[str, AbstractTool] = {}
         self._groups: Dict[str, Tuple[str, ...]] = {}
 
-    def register_tool(self, tool: AbstractTool) -> None:
+    def _register_tool(self, tool: AbstractTool) -> None:
         """
         Adds a tool instance to the registry, making it available for use.
 
@@ -49,8 +49,6 @@ class ToolRegistry(AbstractToolRegistry):
             ConfigurationError: if the tool has no name, or a tool is already
                 registered under that name.
         """
-        if not tool.name:
-            raise ConfigurationError("Tool must have a name attribute.")
         if tool.name in self._tools:
             raise ConfigurationError(
                 f"A tool named '{tool.name}' is already registered; tool names must be "
