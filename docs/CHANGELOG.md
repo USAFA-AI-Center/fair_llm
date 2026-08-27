@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking
+
+- Custom `AbstractToolRegistry` subclasses must implement `_register_tool` instead
+  of overriding `register_tool`; name validation (including the `final_answer`
+  reservation) is enforced by the base `register_tool` template method.
+
 ### Added
 
 - Typed agent configuration documents (`AgentConfigDocument`, `MultiAgentConfigDocument`)

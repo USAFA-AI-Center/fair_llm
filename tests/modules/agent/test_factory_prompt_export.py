@@ -1742,7 +1742,7 @@ def test_export_rejects_none_planner_registry_mismatch():
             AgentFactory().export(agent)
 
 
-def test_load_accepts_empty_top_level_workers_on_v1_multi_agent(tmp_path):
+def test_read_document_normalizes_empty_top_level_workers_on_v1_multi_agent(tmp_path):
     path = tmp_path / "team.json"
     path.write_text(
         json.dumps(
