@@ -18,7 +18,6 @@ from typing import Any, Dict
 
 import yaml
 from pydantic import ValidationError
-from pydantic_core import PydanticSerializationError
 
 from fairlib.core.agent_config import (
     CONFIG_RECURSION_MSG,
@@ -27,13 +26,10 @@ from fairlib.core.agent_config import (
     DefaultModelOverlay,
     ModelSection,
     MultiAgentConfigDocument,
-    PromptsSection,
     ResolvedSettings,
     SanitizerRecord,
     StreamingRecord,
     ToolDispatchRecord,
-    _DEFAULT_MAX_STEPS,
-    _DEFAULT_PLANNER_TYPE,
     _wrap_validation_error,
     new_snapshot_id,
     new_snapshot_metadata,
@@ -65,6 +61,8 @@ from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
 logger = logging.getLogger(__name__)
 
 _ALLOWED_OUTPUT_FORMATS = frozenset({"json", "yaml"})
+_DEFAULT_PLANNER_TYPE = "SimpleReActPlanner"
+_DEFAULT_MAX_STEPS = 10
 _BUILTIN_PLANNER_CLASSES: Dict[str, type] = {
     "ReActPlanner": ReActPlanner,
     "SimpleReActPlanner": SimpleReActPlanner,
@@ -121,15 +119,21 @@ def _resolved_settings_from_capture(capture: PromptCapture) -> ResolvedSettings:
 
 
 def _enrich_capture(agent: SimpleAgent, capture: PromptCapture) -> PromptCapture:
-    """Fill capture fields the planner did not report from the running agent."""
-    updates: dict[str, Any] = {}
-    if capture.max_actions_per_turn is None:
-        max_actions = getattr(agent, "_max_actions_per_turn", None)
-        if max_actions is not None:
-            updates["max_actions_per_turn"] = int(max_actions)
-    if not updates:
+    """Record the effective max_actions_per_turn ceiling for export.
+
+    The planner reports its own ceiling (or None when it has none). The agent
+    always has a concrete ceiling. Export stores min(planner, agent) so the
+    audit value matches what SimpleAgent enforces on each turn.
+    """
+    agent_ceiling = agent.max_actions_per_turn
+    planner_ceiling = capture.max_actions_per_turn
+    if planner_ceiling is None:
+        effective = agent_ceiling
+    else:
+        effective = min(int(planner_ceiling), agent_ceiling)
+    if capture.max_actions_per_turn == effective:
         return capture
-    return capture.model_copy(update=updates)
+    return capture.model_copy(update={"max_actions_per_turn": effective})
 
 
 class AgentFactory:
@@ -142,6 +146,7 @@ class AgentFactory:
         tool_classes: Dict[str, type] | None = None,
         planner_classes: Dict[str, type] | None = None,
     ) -> None:
+        """Store an optional LLM and injectable tool/planner class maps."""
         self.llm = llm
         self.tool_classes = (
             dict(_BUILTIN_TOOL_CLASSES) if tool_classes is None else tool_classes
@@ -163,6 +168,10 @@ class AgentFactory:
         except UnicodeDecodeError as exc:
             raise ConfigurationError(
                 f"Config file {filepath} is not valid UTF-8: {exc}"
+            ) from exc
+        except OSError as exc:
+            raise ConfigurationError(
+                f"Cannot read config file {filepath}: {exc}"
             ) from exc
         suffix = filepath.suffix.lower()
         source = str(filepath)
@@ -213,6 +222,7 @@ class AgentFactory:
                     stack=(),
                     include_nested_workers=True,
                     description=tool.description,
+                    is_worker=True,
                 )
             manager_doc = self._export_agent_node(
                 manager,
@@ -256,6 +266,7 @@ class AgentFactory:
         return doc
 
     def _require_llm(self) -> AbstractChatModel:
+        """Return the factory LLM or raise when load operations need one."""
         if self.llm is None:
             raise ConfigurationError(
                 "AgentFactory requires an llm for load operations."
@@ -287,6 +298,14 @@ class AgentFactory:
     def from_multi_document(self, doc: MultiAgentConfigDocument) -> SimpleAgent:
         """Build a fan-out manager from a validated multi-agent document."""
         manager_spec = doc.manager.agent
+        if (
+            "stateless" in manager_spec.model_fields_set
+            and manager_spec.stateless is not None
+        ):
+            raise ConfigurationError(
+                "manager.agent.stateless cannot be honored; omit the field "
+                "(managers are always stateful)."
+            )
         if (
             manager_spec.planner_type is not None
             and manager_spec.planner_type != _MANAGER_PLANNER_TYPE
@@ -347,7 +366,9 @@ class AgentFactory:
         include_nested_workers: bool,
         description: str | None = None,
         for_multi_agent_manager: bool = False,
+        is_worker: bool = False,
     ) -> AgentConfigDocument:
+        """Serialize one agent node, optionally forcing worker-stateless export."""
         agent_id = id(agent)
         if agent_id in stack:
             raise ConfigurationError(
@@ -373,9 +394,7 @@ class AgentFactory:
             if for_multi_agent_manager:
                 agent_spec = AgentSpec(tools=tools)
             else:
-                effective_stateless = (
-                    True if description is not None else bool(agent.stateless)
-                )
+                effective_stateless = True if is_worker else bool(agent.stateless)
                 agent_spec = AgentSpec(
                     planner_type=planner.__class__.__name__,
                     tools=tools,
@@ -401,6 +420,7 @@ class AgentFactory:
                             stack=stack,
                             include_nested_workers=True,
                             description=tool.description,
+                            is_worker=True,
                         )
             return AgentConfigDocument(
                 version="1.1",
@@ -419,19 +439,8 @@ class AgentFactory:
                 exc, prefix="Invalid agent config export: "
             ) from exc
 
-    def _export_prompts(
-        self, agent: SimpleAgent, *, capture: PromptCapture | None = None
-    ) -> PromptsSection:
-        if capture is None:
-            capture = agent.planner.capture_prompt_configuration()
-            if not isinstance(capture, PromptCapture):
-                raise ConfigurationError(
-                    "capture_prompt_configuration() must return PromptCapture; "
-                    f"got {type(capture).__name__}."
-                )
-        return capture.to_prompts_section()
-
     def _build_from_document(self, doc: AgentConfigDocument) -> SimpleAgent:
+        """Construct a SimpleAgent (and nested workers) from one document."""
         agent_spec = doc.agent
         planner_type = (
             agent_spec.planner_type
@@ -467,6 +476,7 @@ class AgentFactory:
     def _build_worker_tools(
         self, workers: Dict[str, AgentConfigDocument]
     ) -> list[WorkerAgentTool]:
+        """Build WorkerAgentTool wrappers for every nested worker document."""
         worker_tools: list[WorkerAgentTool] = []
         for worker_name, worker_doc in workers.items():
             worker = self._build_from_document(worker_doc)
@@ -481,6 +491,7 @@ class AgentFactory:
         worker: SimpleAgent,
         worker_doc: AgentConfigDocument,
     ) -> WorkerAgentTool:
+        """Force worker-stateless and wrap a loaded worker as a tool."""
         explicit_false = (
             "stateless" in worker_doc.agent.model_fields_set
             and worker_doc.agent.stateless is False
@@ -498,6 +509,7 @@ class AgentFactory:
         return WorkerAgentTool(worker, name=worker_name, description=description)
 
     def _build_tool_registry(self, tool_names: list[str]) -> ToolRegistry:
+        """Instantiate tools from the injectable tool_classes map."""
         registry = ToolRegistry()
         seen: set[str] = set()
         for tool_name in tool_names:
@@ -522,6 +534,7 @@ class AgentFactory:
     def _build_planner(
         self, planner_type: str, tool_registry: ToolRegistry
     ) -> AbstractPlanner:
+        """Construct a planner from the injectable planner_classes map."""
         if planner_type not in self.planner_classes:
             raise ConfigurationError(
                 f"Unknown planner_type {planner_type!r}; supported values are "
@@ -552,6 +565,7 @@ class AgentFactory:
         *,
         explicit_false: bool = False,
     ) -> None:
+        """Ensure nested workers run stateless; warn when config said otherwise."""
         if explicit_false:
             logger.warning(
                 "Worker %r had stateless=False in config; forcing stateless=True",
@@ -566,12 +580,18 @@ class AgentFactory:
         *,
         output_format: str | None = None,
     ) -> None:
+        """Serialize a config document to JSON or YAML on disk."""
         filepath = Path(path)
         if "\x00" in str(filepath):
             raise ConfigurationError(
                 f"Config path must not contain a NUL byte: {path!r}."
             )
-        filepath.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            filepath.parent.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise ConfigurationError(
+                f"Cannot create config directory for {filepath}: {exc}"
+            ) from exc
         resolved = output_format or self._infer_format(filepath)
         if resolved not in _ALLOWED_OUTPUT_FORMATS:
             raise ConfigurationError(
@@ -590,21 +610,20 @@ class AgentFactory:
                     json.dumps(config, indent=2, ensure_ascii=False) + "\n",
                     encoding="utf-8",
                 )
-        except (
-            TypeError,
-            ValueError,
-            UnicodeDecodeError,
-            RecursionError,
-            PydanticSerializationError,
-        ) as exc:
-            if isinstance(exc, RecursionError):
-                raise ConfigurationError(CONFIG_RECURSION_MSG) from exc
+        except RecursionError as exc:
+            raise ConfigurationError(CONFIG_RECURSION_MSG) from exc
+        except (TypeError, ValueError) as exc:
             raise ConfigurationError(
                 f"Cannot serialize agent config for {filepath}: {exc}"
+            ) from exc
+        except OSError as exc:
+            raise ConfigurationError(
+                f"Cannot write config file {filepath}: {exc}"
             ) from exc
         logger.info("Saved agent configuration to %s", filepath)
 
     def _infer_format(self, path: Path) -> str:
+        """Choose json or yaml from the destination file suffix."""
         suffix = path.suffix.lower()
         if suffix in {".yaml", ".yml"}:
             return "yaml"

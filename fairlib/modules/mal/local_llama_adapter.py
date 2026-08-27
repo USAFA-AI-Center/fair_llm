@@ -33,6 +33,41 @@ except ImportError:
     HTTPX_INSTALLED = False
 
 
+def _redact_host_userinfo(host: str) -> str:
+    """Drop userinfo before the last @ for safe error text."""
+    if "@" not in host:
+        return host
+    if "//" in host:
+        scheme, _, rest = host.partition("//")
+        return f"{scheme}//{rest.rpartition('@')[2]}"
+    return host.rpartition("@")[2]
+
+
+def _parse_ollama_host(host: str) -> str:
+    """Return a credential-free http(s) host URL or raise ConfigurationError."""
+    host = host.strip().rstrip("/")
+    try:
+        parsed = urlsplit(host)
+    except ValueError as exc:
+        raise ConfigurationError(
+            f"Ollama host URL is invalid: {_redact_host_userinfo(host)!r}"
+        ) from exc
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise ConfigurationError(
+            "Ollama host URL must be an http or https URL with a host; "
+            f"got {_redact_host_userinfo(host)!r}."
+        )
+    netloc = parsed.netloc.rpartition("@")[2]
+    safe_host = urlunsplit(
+        (parsed.scheme, netloc, parsed.path.rstrip("/"), "", "")
+    ).rstrip("/")
+    if not safe_host:
+        raise ConfigurationError(
+            f"Ollama host URL is invalid: {_redact_host_userinfo(host)!r}"
+        )
+    return safe_host
+
+
 class OllamaAdapter(AbstractChatModel):
     """
     An adapter for interacting with local models via the Ollama API.
@@ -76,7 +111,7 @@ class OllamaAdapter(AbstractChatModel):
                 package="httpx",
             )
         self.model_name = model_name
-        self.host = host.strip("/")
+        self.host = _parse_ollama_host(host)
         self.api_url = f"{self.host}/api/chat"
         self._resilience = Resilience(provider="ollama", timeout=timeout)
         self.timeout = self._resilience.timeout
@@ -89,21 +124,11 @@ class OllamaAdapter(AbstractChatModel):
         )
 
     def describe_config(self) -> ModelDescription:
-        try:
-            parsed = urlsplit(self.host)
-        except ValueError as exc:
-            raise ConfigurationError(
-                f"Ollama host URL is invalid: {self.host!r}"
-            ) from exc
-        netloc = parsed.netloc.rpartition("@")[2]
-        safe_host = urlunsplit(
-            (parsed.scheme, netloc, parsed.path.rstrip("/"), "", "")
-        ).rstrip("/")
         return ModelDescription(
             adapter=type(self).__name__,
             model_name=self.model_name,
             provider="ollama",
-            adapter_kwargs={"host": safe_host},
+            adapter_kwargs={"host": self.host},
         )
 
     def _prepare_payload(

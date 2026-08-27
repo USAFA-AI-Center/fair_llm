@@ -129,11 +129,15 @@ def test_duplicate_json_recovers_when_sanitizer_enabled():
 
 
 def test_planner_constructor_wires_provider_from_llm():
-    class _ResilienceStub:
-        provider = "ollama"
+    from fairlib.core.interfaces.llm import ModelDescription
 
     llm = MagicMock(spec=AbstractChatModel)
-    llm._resilience = _ResilienceStub()
+    llm.describe_config.return_value = ModelDescription(
+        adapter="Mock",
+        model_name="mock",
+        provider="ollama",
+        adapter_kwargs={},
+    )
 
     planner = MultiActionReActPlanner(
         llm=llm,

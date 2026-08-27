@@ -70,7 +70,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Demo consolidated into `demos/demo_agent_config_export_load.py`
   (`demo_prompt_config_export.py` removed).
 - Single-agent configs export as version `1.1` with nested `prompts.content` /
-  `prompts.rendered`; version `1.0` flat prompt files still load.
+  `prompts.rendered`; version `1.0` flat prompt files still load. Pre-merge
+  exports that still carry `agent_type` must be re-exported (the field is no
+  longer accepted on load).
 - `agent_type` removed from the wire format (load always builds `SimpleAgent`).
 - `resolved_settings.sanitizer` and `streaming` are captured from the planner;
   `tool_dispatch` and `default_model` come from `AppSettings`.
@@ -146,6 +148,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   from `fairlib.core.prompts.items`).
 - `agent_type` from agent config wire format.
 - `max_steps` upper bound of 1000 on export (large values are allowed).
+- `FinalAnswerTool` (`fairlib.modules.action.tools.builtin_tools.final_answer`):
+  the `final_answer` name is reserved by the planner sentinel and rejected by
+  tool registries; the unused registerable stub has been removed.
 
 ## [0.6.1] - 2026-08-10
 

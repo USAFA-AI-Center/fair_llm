@@ -4,23 +4,38 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Optional
 
+from fairlib.core.errors import ConfigurationError
+from fairlib.core.interfaces.llm import ModelDescription
+
 if TYPE_CHECKING:
     from fairlib.core.interfaces.llm import AbstractChatModel
 
 
-def provider_from_llm(llm: AbstractChatModel) -> str:
+def provider_from_llm(llm: AbstractChatModel | None) -> str:
     """Resolve the MAL provider name for audit events from an LLM adapter."""
     if llm is None:
         return "mal"
-    resilience = getattr(llm, "_resilience", None)
-    if resilience is not None:
-        provider = getattr(resilience, "provider", None)
-        if provider:
-            return provider
-    describe = getattr(llm, "describe_config", None)
-    if callable(describe):
-        return describe().provider
-    return "mal"
+    adapter_name = type(llm).__name__
+    try:
+        described = llm.describe_config()
+    except AttributeError as exc:
+        raise ConfigurationError(
+            f"{adapter_name} must implement describe_config()."
+        ) from exc
+    except Exception as exc:
+        raise ConfigurationError(
+            f"{adapter_name}.describe_config() failed: {exc}"
+        ) from exc
+    if not isinstance(described, ModelDescription):
+        raise ConfigurationError(
+            f"{adapter_name}.describe_config() must return ModelDescription; "
+            f"got {type(described).__name__}."
+        )
+    if not isinstance(described.provider, str) or not described.provider:
+        raise ConfigurationError(
+            f"{adapter_name}.describe_config() must report a non-empty str provider."
+        )
+    return described.provider
 
 
 def sanitizer_enabled_from_settings(explicit: Optional[bool] = None) -> bool:

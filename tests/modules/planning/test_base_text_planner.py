@@ -63,6 +63,13 @@ class _EchoLLM:
         self.calls += 1
         return Message(role="assistant", content=self.content)
 
+    def describe_config(self):
+        from fairlib.core.interfaces.llm import ModelDescription
+
+        return ModelDescription(
+            adapter="Mock", model_name="m", provider="mal", adapter_kwargs={}
+        )
+
 
 HISTORY = [Message(role="user", content="hello")]
 

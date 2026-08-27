@@ -35,11 +35,11 @@ from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.tools import AbstractToolRegistry
 from fairlib.core.message import (
     FINAL_ANSWER_TOOL,
+    OBSERVATION_MARKER_KEY,
+    OBSERVATION_PREFIX,
     Action,
     FinalAnswer,
     Message,
-    OBSERVATION_MARKER_KEY,
-    OBSERVATION_PREFIX,
     Thought,
     ToolCallBatch,
 )
@@ -93,7 +93,7 @@ class MultiActionReActPlanner(BaseTextPlanner):
         # Resolved before the base constructor runs: _mandatory_instructions
         # states the ceiling to the model, so the limit the parser enforces
         # is one the model was actually told.
-        self._max_actions_per_turn = max(1, int(max_actions_per_turn))
+        ceiling = max(1, int(max_actions_per_turn))
         super().__init__(
             llm,
             tool_registry,
@@ -102,6 +102,8 @@ class MultiActionReActPlanner(BaseTextPlanner):
             provider=provider,
             stream=stream,
         )
+        self.max_actions_per_turn = ceiling
+        self._max_actions_per_turn = ceiling
 
     def _mandatory_instructions(self) -> List[FormatInstruction]:
         """The format rules _parse_multi_action_response depends on.

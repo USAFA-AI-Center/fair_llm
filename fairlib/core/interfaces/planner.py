@@ -1,10 +1,12 @@
 import abc
 from typing import TYPE_CHECKING, List, Optional, Union
+
+from fairlib.core.errors import ConfigurationError
 from fairlib.core.message import (
-    Message,
     OBSERVATION_MARKER_KEY,
     OBSERVATION_PREFIX,
     FinalAnswer,
+    Message,
     ToolCallBatch,
 )
 
@@ -88,16 +90,12 @@ class AbstractPlanner(abc.ABC):
 
     def capture_prompt_configuration(self) -> "PromptCapture":
         """Return structured prompt content for agent config export."""
-        from fairlib.core.errors import ConfigurationError
-
         raise ConfigurationError(
             "Planner does not support prompt configuration capture."
         )
 
     def apply_prompt_configuration(self, content: "PromptContent") -> None:
         """Apply loadable prompt content onto this planner."""
-        from fairlib.core.errors import ConfigurationError
-
         raise ConfigurationError("Planner does not support prompt configuration apply.")
 
     @abc.abstractmethod

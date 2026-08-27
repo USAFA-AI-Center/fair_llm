@@ -4,11 +4,13 @@ Tool registry that discovers and manages tools from MCP servers.
 
 Implements AbstractToolRegistry to integrate with existing code.
 """
+
 import logging
-from typing import Dict, List, TYPE_CHECKING
+from typing import TYPE_CHECKING, Dict, List
 
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry
+
 from .mcp_client import MCPClient
 from .mcp_tool_adapter import MCPToolAdapter
 
@@ -49,7 +51,7 @@ class MCPToolRegistry(AbstractToolRegistry):
         self._prefix = tool_prefix
         self._discovered = False
 
-    async def add_server(self, config: 'MCPServerConfig') -> None:
+    async def add_server(self, config: "MCPServerConfig") -> None:
         """
         Add and connect to an MCP server.
 
@@ -120,8 +122,7 @@ class MCPToolRegistry(AbstractToolRegistry):
             server_prefix = f"{name}_"
 
         self._tools = {
-            k: v for k, v in self._tools.items()
-            if not k.startswith(server_prefix)
+            k: v for k, v in self._tools.items() if not k.startswith(server_prefix)
         }
 
     async def close_all(self) -> None:
@@ -148,6 +149,7 @@ class MCPToolRegistry(AbstractToolRegistry):
         """
         if not tool.name:
             raise ConfigurationError("Tool must have a name attribute.")
+        self._validate_tool_name(tool.name)
         logger.info(f"Registering tool: {tool.name}")
         self._tools[tool.name] = tool
 
@@ -182,7 +184,7 @@ class MCPToolRegistry(AbstractToolRegistry):
         """Return total number of registered tools."""
         return len(self._tools)
 
-    async def __aenter__(self) -> 'MCPToolRegistry':
+    async def __aenter__(self) -> "MCPToolRegistry":
         """Async context manager entry."""
         return self
 

@@ -36,17 +36,12 @@ good developer experience in modern IDEs.
 """
 
 import importlib
-from importlib.metadata import PackageNotFoundError
-from importlib.metadata import version as _distribution_version
 from typing import TYPE_CHECKING
 
 # The installed distribution is named fair-llm; the import package is fairlib.
 # Version metadata lives on the distribution, so an uninstalled source tree
 # (no dist-info) reports a placeholder rather than raising at import time.
-try:
-    __version__ = _distribution_version("fair-llm")
-except PackageNotFoundError:
-    __version__ = "0.0.0"
+from fairlib.core.version import __version__
 
 # These are the absolute fairlib.core. lightweight data structures that are fundamental
 # to nearly every agentic process and have no heavy dependencies. They are

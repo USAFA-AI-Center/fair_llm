@@ -18,6 +18,7 @@ from fairlib.core.interfaces.tools import (
 )
 from fairlib.core.message import FinalAnswer, Message
 from fairlib.core.prompts import RoleDefinition
+from fairlib.core.prompts.models import PromptCapture, PromptContent
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.agent.factory import (
@@ -30,7 +31,6 @@ from fairlib.modules.agent.factory import (
     save_agent_config,
     save_multi_agent_config,
 )
-from fairlib.core.prompts.models import PromptCapture, PromptContent
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
 
@@ -466,7 +466,10 @@ def test_load_non_object_agent_section_raises_typed(tmp_path):
         ),
         encoding="utf-8",
     )
-    with pytest.raises(ConfigurationError, match="agent"):
+    with pytest.raises(
+        ConfigurationError,
+        match=r"agent: Input should be a valid dictionary",
+    ):
         _read_config(str(path))
 
 
@@ -509,7 +512,10 @@ def test_load_null_workers_raises_typed(tmp_path):
         ),
         encoding="utf-8",
     )
-    with pytest.raises(ConfigurationError, match="workers"):
+    with pytest.raises(
+        ConfigurationError,
+        match=r"workers: Input should be a valid dictionary",
+    ):
         _read_config(str(path))
 
 
@@ -526,7 +532,10 @@ def test_load_null_agent_raises_typed(tmp_path):
         ),
         encoding="utf-8",
     )
-    with pytest.raises(ConfigurationError, match="agent"):
+    with pytest.raises(
+        ConfigurationError,
+        match=r"agent: Input should be a valid dictionary",
+    ):
         _read_config(str(path))
 
 
@@ -550,7 +559,10 @@ def test_load_null_manager_raises_typed(tmp_path):
         ),
         encoding="utf-8",
     )
-    with pytest.raises(ConfigurationError, match="manager"):
+    with pytest.raises(
+        ConfigurationError,
+        match=r"'manager' must be a JSON object; got null",
+    ):
         _read_config(str(path))
 
 
@@ -680,7 +692,10 @@ def test_load_non_object_prompts_raises_typed(tmp_path):
         ),
         encoding="utf-8",
     )
-    with pytest.raises(ConfigurationError, match="prompts"):
+    with pytest.raises(
+        ConfigurationError,
+        match=r"prompts: Input should be a valid dictionary",
+    ):
         load_agent(str(path), llm)
 
 
@@ -698,7 +713,10 @@ def test_load_agent_non_object_agent_raises_typed(tmp_path):
         encoding="utf-8",
     )
     llm = _mock_llm()
-    with pytest.raises(ConfigurationError, match="agent"):
+    with pytest.raises(
+        ConfigurationError,
+        match=r"agent: Input should be a valid dictionary",
+    ):
         load_agent(str(path), llm)
 
 
@@ -1107,7 +1125,10 @@ def test_legacy_layout_non_dict_workers_raises(tmp_path, workers_value):
         ),
         encoding="utf-8",
     )
-    with pytest.raises(ConfigurationError, match="workers"):
+    with pytest.raises(
+        ConfigurationError,
+        match=r"'workers' must be a JSON object",
+    ):
         _read_config(str(path))
 
 
@@ -1332,3 +1353,292 @@ def test_worker_description_empty_string_round_trips(tmp_path):
     loaded = load_multi_agent(str(path), llm)
     tool = loaded.planner.tool_registry.get_all_tools()["beta"]
     assert tool.description == ""
+
+
+def test_yaml_float_version_coerces(tmp_path):
+    path = tmp_path / "float_ver.yaml"
+    path.write_text(
+        "version: 1.1\ntype: agent\nprompts: {}\nagent:\n  tools: []\n",
+        encoding="utf-8",
+    )
+    doc = AgentFactory.read_document(str(path))
+    assert doc.version == "1.1"
+
+
+def test_legacy_manager_type_guard_raises(tmp_path):
+    path = tmp_path / "bad_manager.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": "1.0",
+                "type": "multi_agent",
+                "workers": {
+                    "w": {
+                        "version": "1.0",
+                        "type": "agent",
+                        "prompts": {},
+                        "agent": {"tools": []},
+                    }
+                },
+                "manager": ["not", "an", "object"],
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(
+        ConfigurationError,
+        match=r"'manager' must be a JSON object",
+    ):
+        _read_config(str(path))
+
+
+def test_legacy_manager_workers_type_guard_raises(tmp_path):
+    path = tmp_path / "bad_mw.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": "1.0",
+                "type": "multi_agent",
+                "workers": {
+                    "w": {
+                        "version": "1.0",
+                        "type": "agent",
+                        "prompts": {},
+                        "agent": {"tools": []},
+                    }
+                },
+                "manager": {"prompts": {}, "agent": {"tools": []}, "workers": 7},
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(
+        ConfigurationError,
+        match=r"'manager.workers' must be a JSON object",
+    ):
+        _read_config(str(path))
+
+
+def test_from_multi_document_rejects_planner_type_mismatch():
+    from fairlib.core.agent_config import parse_multi_agent_document
+
+    doc = parse_multi_agent_document(
+        {
+            "version": "1.1",
+            "type": "multi_agent",
+            "max_delegation_steps": 15,
+            "manager": {
+                "version": "1.1",
+                "type": "agent",
+                "prompts": {},
+                "agent": {
+                    "tools": [],
+                    "planner_type": "SimpleReActPlanner",
+                },
+                "workers": {
+                    "w": {
+                        "version": "1.1",
+                        "type": "agent",
+                        "prompts": {},
+                        "agent": {"tools": []},
+                    }
+                },
+            },
+        }
+    )
+    with pytest.raises(ConfigurationError, match="planner_type"):
+        AgentFactory(_mock_llm()).from_multi_document(doc)
+
+
+def test_from_multi_document_rejects_max_steps_mismatch():
+    from fairlib.core.agent_config import parse_multi_agent_document
+
+    parsed = parse_multi_agent_document(
+        {
+            "version": "1.1",
+            "type": "multi_agent",
+            "max_delegation_steps": 15,
+            "manager": {
+                "version": "1.1",
+                "type": "agent",
+                "prompts": {},
+                "agent": {"tools": [], "max_steps": 9},
+                "workers": {
+                    "w": {
+                        "version": "1.1",
+                        "type": "agent",
+                        "prompts": {},
+                        "agent": {"tools": []},
+                    }
+                },
+            },
+        }
+    )
+    with pytest.raises(ConfigurationError, match="max_steps must match"):
+        AgentFactory(_mock_llm()).from_multi_document(parsed)
+
+
+def test_read_document_wraps_unicode_decode_error(tmp_path, monkeypatch):
+    path = tmp_path / "bad_utf8.json"
+    path.write_bytes(b"\xff\xfe not utf-8")
+    with pytest.raises(ConfigurationError, match="not valid UTF-8"):
+        AgentFactory.read_document(str(path))
+
+
+def test_build_tool_registry_wraps_constructor_type_error():
+    class NeedsArg:
+        def __init__(self, required):
+            self.required = required
+
+    factory = AgentFactory(_mock_llm(), tool_classes={"NeedsArg": NeedsArg})
+    with pytest.raises(ConfigurationError, match="Cannot construct tool"):
+        factory._build_tool_registry(["NeedsArg"])
+
+
+def test_parse_config_file_text_wraps_value_error(monkeypatch):
+    from fairlib.core import agent_config as ac
+
+    def _boom(*_a, **_k):
+        raise ValueError("hostile parse")
+
+    monkeypatch.setattr(ac.yaml, "load", _boom)
+    with pytest.raises(ConfigurationError, match="not valid YAML"):
+        ac.parse_config_file_text("x: 1", source="t.yaml", suffix=".yaml")
+
+
+def test_parse_config_file_text_wraps_recursion_error(monkeypatch):
+    from fairlib.core import agent_config as ac
+
+    def _boom(*_a, **_k):
+        raise RecursionError("deep")
+
+    monkeypatch.setattr(ac.yaml, "load", _boom)
+    with pytest.raises(ConfigurationError, match="recursion"):
+        ac.parse_config_file_text("x: 1", source="t.yaml", suffix=".yaml")
+
+
+def test_on_disk_save_omits_null_keys(tmp_path):
+    agent = _build_agent()
+    path = tmp_path / "agent.json"
+    save_agent_config(agent, str(path))
+    raw = path.read_text(encoding="utf-8")
+    assert ": null" not in raw
+    loaded = json.loads(raw)
+    assert None not in loaded.values()
+
+
+def test_write_document_wraps_recursion_error(tmp_path, monkeypatch):
+    agent = _build_agent()
+    factory = AgentFactory()
+    doc = factory.export(agent)
+
+    def _boom(*_a, **_k):
+        raise RecursionError("deep")
+
+    monkeypatch.setattr(type(doc), "model_dump", _boom)
+    with pytest.raises(ConfigurationError, match="recursion"):
+        factory._write_document(doc, str(tmp_path / "out.json"))
+
+
+def test_enrich_capture_exports_min_of_planner_and_agent_ceilings():
+    from fairlib.modules.agent.factory import _enrich_capture
+    from fairlib.modules.planning.multi_action_planner import MultiActionReActPlanner
+
+    llm = _mock_llm()
+    planner = MultiActionReActPlanner(llm, ToolRegistry(), max_actions_per_turn=8)
+    agent = SimpleAgent(
+        llm, planner, _real_executor(), _ListMemory(), max_actions_per_turn=2
+    )
+    capture = planner.capture_prompt_configuration()
+    assert capture.max_actions_per_turn == 8
+    enriched = _enrich_capture(agent, capture)
+    assert enriched.max_actions_per_turn == 2
+    exported = AgentFactory().export(agent)
+    assert exported.resolved_settings.tool_dispatch.max_actions_per_turn == 2
+
+
+@pytest.mark.parametrize("stateless", [True, False])
+def test_manager_stateless_rejected_on_load(tmp_path, stateless):
+    path = tmp_path / "mgr.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": "1.1",
+                "type": "multi_agent",
+                "max_delegation_steps": 15,
+                "manager": {
+                    "version": "1.1",
+                    "type": "agent",
+                    "prompts": {},
+                    "agent": {"tools": [], "stateless": stateless},
+                    "workers": {
+                        "w": {
+                            "version": "1.1",
+                            "type": "agent",
+                            "prompts": {},
+                            "agent": {"tools": []},
+                        }
+                    },
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigurationError, match="stateless cannot be honored"):
+        load_multi_agent(str(path), _mock_llm())
+
+
+def test_strict_wire_records_reject_true_to_one_coercion():
+    from fairlib.core.agent_config import ToolDispatchRecord
+
+    with pytest.raises(Exception):
+        ToolDispatchRecord(
+            max_actions_per_turn=True,
+            parallel_read_only=True,
+            max_parallel_tools=1,
+        )
+
+
+def test_strict_tool_dispatch_in_document_rejects_bool_ceiling():
+    from fairlib.core.agent_config import parse_agent_document
+
+    with pytest.raises(ConfigurationError, match="max_actions_per_turn"):
+        parse_agent_document(
+            {
+                "version": "1.1",
+                "type": "agent",
+                "prompts": {},
+                "resolved_settings": {
+                    "sanitizer": {"enabled": False},
+                    "streaming": {"enabled": False},
+                    "tool_dispatch": {
+                        "max_actions_per_turn": True,
+                        "parallel_read_only": True,
+                        "max_parallel_tools": 8,
+                    },
+                    "default_model": {"default_model": "demo"},
+                },
+            }
+        )
+
+
+def test_provider_from_llm_bad_provider_raises():
+    from fairlib.modules.planning.parse_helpers import provider_from_llm
+
+    llm = MagicMock(spec=AbstractChatModel)
+    llm.describe_config.return_value = ModelDescription(
+        adapter="Mock", model_name="m", provider="", adapter_kwargs={}
+    )
+    with pytest.raises(ConfigurationError, match="non-empty str provider"):
+        provider_from_llm(llm)
+
+
+def test_validate_config_version_rejects_bool_and_oversized():
+    from fairlib.core.agent_config import validate_config_version
+
+    with pytest.raises(ConfigurationError, match="unsupported version"):
+        validate_config_version({"version": True}, source="t")
+    with pytest.raises(ConfigurationError, match="unsupported version"):
+        validate_config_version({"version": 10**9}, source="t")
+    with pytest.raises(ConfigurationError, match="unsupported version"):
+        validate_config_version({"version": {"x": 1}}, source="t")

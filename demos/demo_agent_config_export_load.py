@@ -14,14 +14,14 @@ save_multi_agent_config, load_multi_agent, deterministic_view, and AgentFactory.
 Prompt content is written in Python: build_calculator_prompts constructs a
 PromptBuilder and sets its fields, and the builder is handed to the planner
 at construction (ReActPlanner(llm, registry, prompt_builder=...)) -
-the recommended shape for applications. The prompt-store JSON format
+the recommended shape for applications. The agent-config JSON/YAML format
 appears where serialization earns its place: exporting configs, and the
 save -> edit -> hot-swap loop below.
 
 It ends with the two live-swap surfaces, both mid-session with no agent
 reconstruction:
 
-- Prompt swap: save the running planner's prompts to a prompt-store file,
+- Prompt swap: save the running planner's prompts to an agent-config file,
   edit the file, and hot-swap it back through the planner.prompt_builder
   setter. The same mechanism behind every load-new-prompts flow (optimized
   configs from fair_prompt_optimizer, A/B prompt variants, per-model
@@ -52,13 +52,13 @@ from fairlib import (
     ToolExecutor,
     ToolRegistry,
     WeatherTool,
+    WorkerAgentTool,
     WorkingMemory,
+    build_worker_manager,
     deterministic_view,
     load_agent,
-    load_multi_agent,
     load_prompts_into_agent,
     save_agent_config,
-    save_multi_agent_config,
 )
 
 logging.basicConfig(
@@ -211,11 +211,24 @@ async def main():
     print(f"• Max steps: {config['agent']['max_steps']}")
     print(f"• Model: {config['model']['model_name']}")
 
-    stable = deterministic_view(config)
+    again = save_agent_config(
+        build_calculator_agent(llm, build_calculator_prompts()),
+        str(SCRATCH_DIR / "calculator_agent_twin.json"),
+    )
+    stable_a = deterministic_view(config)
+    stable_b = deterministic_view(again)
     print("\nDeterministic view (run-scoped fields stripped):")
-    print(f"• snapshot_id absent: {'snapshot_id' not in stable}")
+    print(f"• snapshot_id absent: {'snapshot_id' not in stable_a}")
     print(
-        f"• rendered tool catalog present: {'tool_instructions' in stable['prompts']['rendered']}"
+        f"• rendered tool catalog present: "
+        f"{'tool_instructions' in stable_a['prompts']['rendered']}"
+    )
+    print(f"• two fresh exports equal: {stable_a == stable_b}")
+    edited = json.loads(json.dumps(config))
+    edited["prompts"]["content"]["role_definition"] = "Edited role for diff demo."
+    print(
+        "• edited prompt produces visible diff: "
+        f"{deterministic_view(edited) != stable_a}"
     )
 
     described = llm.describe_config()
@@ -294,7 +307,7 @@ async def demonstrate_agent_factory_injectable(llm):
         side_effect = SideEffect.READ_ONLY
 
         async def acall(self, tool_input: StringInput) -> ToolOutput:
-            return TextResult(result=str(tool_input.text))
+            return TextResult(result=str(tool_input.input))
 
     print("\n" + "=" * 60)
     print("AGENTFACTORY INJECTABLE TOOL REGISTRY")
@@ -327,25 +340,51 @@ async def demonstrate_load_prompts_into_agent(agent: SimpleAgent, config_path: P
 
 
 async def demonstrate_multi_agent_round_trip(llm):
-    """Export a fan-out manager and reload via load_multi_agent."""
-    from fairlib.modules.agent.worker_manager import build_worker_manager
-    from fairlib.modules.agent.worker_tool import WorkerAgentTool
-
+    """Export a fan-out manager with two workers and run one real delegation."""
     print("\n" + "=" * 60)
     print("MULTI-AGENT EXPORT / LOAD")
     print("=" * 60)
 
-    worker = build_calculator_agent(llm, build_calculator_prompts())
-    worker.stateless = True
+    calc = build_calculator_agent(llm, build_calculator_prompts())
+    calc.stateless = True
+
+    weather_registry = ToolRegistry()
+    weather_registry.register_tool(WeatherTool())
+    weather = SimpleAgent(
+        llm=llm,
+        planner=ReActPlanner(llm, weather_registry),
+        tool_executor=ToolExecutor(weather_registry),
+        memory=WorkingMemory(),
+        max_steps=3,
+        stateless=True,
+        role_description="Answers weather questions.",
+    )
+
     manager = build_worker_manager(
         llm,
-        [WorkerAgentTool(worker, name="Calculator", description="Runs math.")],
+        [
+            WorkerAgentTool(calc, name="Calculator", description="Runs math."),
+            WorkerAgentTool(weather, name="Weather", description="Looks up weather."),
+        ],
     )
     team_path = SCRATCH_DIR / "calculator_team.json"
-    save_multi_agent_config(manager, str(team_path))
-    reloaded = load_multi_agent(str(team_path), llm)
-    assert "Calculator" in reloaded.planner.tool_registry.get_all_tools()
+    factory = AgentFactory(
+        llm,
+        tool_classes={
+            "SafeCalculatorTool": SafeCalculatorTool,
+            "WeatherTool": WeatherTool,
+        },
+    )
+    factory.save_multi(manager, str(team_path))
+    reloaded = factory.load_multi(str(team_path))
+    tools = reloaded.planner.tool_registry.get_all_tools()
+    assert "Calculator" in tools and "Weather" in tools
     print(f"Multi-agent round trip OK: {team_path}")
+    print(f"Workers: {sorted(tools)}")
+
+    reloaded.memory.clear()
+    response = await reloaded.arun("What is 12 times 7?")
+    print(f"Delegation query response: {response}")
 
 
 async def demonstrate_live_prompt_swap(agent: SimpleAgent):
@@ -358,7 +397,7 @@ async def demonstrate_live_prompt_swap(agent: SimpleAgent):
     format rules are merged on every build and cannot be customized away.
     """
     print("\n" + "=" * 60)
-    print("LIVE PROMPT SWAP (prompt store)")
+    print("LIVE PROMPT SWAP (agent config)")
     print("=" * 60)
 
     swap_path = SCRATCH_DIR / "calculator_prompts_swap.json"

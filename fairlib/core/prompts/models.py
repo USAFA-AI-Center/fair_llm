@@ -17,6 +17,7 @@ from fairlib.core.prompts.items import (
 
 
 def _validate_mandatory_instructions_list(value: Any) -> Any:
+    """Require a list of strings for mandatory_instructions wire fields."""
     if not isinstance(value, list):
         raise PydanticCustomError(
             "mandatory_instructions_type",
@@ -55,6 +56,7 @@ class PromptContent(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def _coerce_null_lists(cls, data: Any) -> Any:
+        """Treat null list fields as empty lists for load resilience."""
         if isinstance(data, dict):
             for key in ("worker_instructions", "format_instructions", "examples"):
                 if data.get(key) is None:
@@ -65,6 +67,7 @@ class PromptContent(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def _reject_hand_written_tool_instructions(cls, data: Any) -> Any:
+        """Forbid content-level tool_instructions; catalogs come from the registry."""
         if isinstance(data, dict) and "tool_instructions" in data:
             raise PydanticCustomError(
                 "tool_instructions_forbidden",
@@ -125,6 +128,7 @@ class PromptRendered(BaseModel):
     @field_validator("mandatory_instructions", mode="before")
     @classmethod
     def _validate_mandatory_instructions(cls, value: Any) -> Any:
+        """Validate rendered mandatory_instructions as a string list."""
         return _validate_mandatory_instructions_list(value)
 
 
@@ -139,6 +143,7 @@ class PromptsSection(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def _normalize_prompts_layout(cls, data: Any) -> Any:
+        """Accept flat 1.0 prompt dicts or nested content/rendered layout."""
         if isinstance(data, dict):
             if "rendered" in data and "content" not in data:
                 raise PydanticCustomError(
@@ -170,6 +175,7 @@ class PromptCapture(BaseModel):
     @field_validator("mandatory_instructions", mode="before")
     @classmethod
     def _validate_mandatory_instructions(cls, value: Any) -> Any:
+        """Validate capture mandatory_instructions as a string list."""
         return _validate_mandatory_instructions_list(value)
 
     def to_prompts_section(self) -> PromptsSection:

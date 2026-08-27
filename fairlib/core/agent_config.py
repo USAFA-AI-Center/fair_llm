@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from datetime import datetime
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, Dict, List, Literal, NoReturn, Optional
 from uuid import uuid4
 
 import yaml
@@ -19,20 +19,21 @@ from pydantic import (
 )
 from pydantic_core import PydanticCustomError
 
-from fairlib import __version__ as fairlib_version
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.prompts.models import PromptsSection
+from fairlib.core.version import __version__ as fairlib_version
 
 _SUPPORTED_VERSIONS = frozenset({"1.0", "1.1"})
 CONFIG_RECURSION_MSG = "config nesting exceeds the interpreter's recursion limit"
-_DEFAULT_PLANNER_TYPE = "SimpleReActPlanner"
-_DEFAULT_MAX_STEPS = 10
+# Reject version values whose string form would be pathological to compare.
+_MAX_VERSION_INT = 10**6
 
 
 class _NoAliasSafeLoader(yaml.SafeLoader):
-    """Reject YAML anchors/aliases in config files."""
+    """Reject YAML aliases in config files."""
 
-    def compose_node(self, parent, index):
+    def compose_node(self, parent: Any, index: Any) -> Any:
+        """Compose one YAML node, refusing alias events."""
         if self.check_event(yaml.events.AliasEvent):
             raise ConfigurationError("YAML aliases are not supported in config files.")
         return super().compose_node(parent, index)
@@ -50,6 +51,7 @@ def _wrap_validation_error(
 
 
 def _validate_integer_field(name: str, value: Any) -> Any:
+    """Require a real int (not bool) for wire integer fields."""
     if isinstance(value, bool) or not isinstance(value, int):
         raise PydanticCustomError(
             "integer_required",
@@ -60,6 +62,7 @@ def _validate_integer_field(name: str, value: Any) -> Any:
 
 
 def _coerce_version(value: Any) -> Any:
+    """Stringify a document version so YAML floats like 1.0 load cleanly."""
     if value is None:
         return value
     return str(value)
@@ -77,6 +80,8 @@ class ModelSection(BaseModel):
 
 
 class DefaultModelOverlay(BaseModel):
+    """Default-model overlay captured from AppSettings for audit diffs."""
+
     model_config = ConfigDict(extra="forbid")
 
     default_model: str
@@ -87,7 +92,7 @@ class DefaultModelOverlay(BaseModel):
 class SanitizerRecord(BaseModel):
     """Wire-side sanitizer slice with strict validation."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", strict=True)
 
     enabled: bool
 
@@ -95,7 +100,7 @@ class SanitizerRecord(BaseModel):
 class StreamingRecord(BaseModel):
     """Wire-side streaming slice with strict validation."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", strict=True)
 
     enabled: bool
 
@@ -103,7 +108,7 @@ class StreamingRecord(BaseModel):
 class ToolDispatchRecord(BaseModel):
     """Wire-side tool-dispatch slice with strict validation."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", strict=True)
 
     max_actions_per_turn: int = Field(ge=1)
     parallel_read_only: bool
@@ -133,6 +138,7 @@ class AgentSpec(BaseModel):
     @field_validator("max_steps", mode="before")
     @classmethod
     def _validate_max_steps(cls, value: Any) -> Any:
+        """Validate max_steps as a real int when present."""
         if value is None:
             return value
         return _validate_integer_field("max_steps", value)
@@ -150,6 +156,7 @@ class ConfigMetadata(BaseModel):
 
 
 def _strip_prompts_for_view(prompts: PromptsSection) -> Dict[str, Any]:
+    """Drop run-scoped rendered fields for deterministic comparison."""
     return prompts.model_dump(
         mode="json",
         exclude={"rendered": {"date_context"}},
@@ -164,7 +171,14 @@ class AgentConfigDocument(BaseModel):
     version: Literal["1.0", "1.1"] = "1.1"
     type: Literal["agent"] = "agent"
     snapshot_id: Optional[str] = None
-    description: Optional[str] = None
+    description: Optional[str] = Field(
+        default=None,
+        description=(
+            "Optional audit label. Nested worker documents use it as the "
+            "WorkerAgentTool description. On a single-agent root document it "
+            "is accepted for audit but may be omitted or unused on load."
+        ),
+    )
     prompts: PromptsSection = Field(default_factory=PromptsSection)
     model: Optional[ModelSection] = None
     agent: AgentSpec = Field(default_factory=AgentSpec)
@@ -175,11 +189,13 @@ class AgentConfigDocument(BaseModel):
     @field_validator("version", mode="before")
     @classmethod
     def _coerce_document_version(cls, value: Any) -> Any:
+        """Coerce version to a string for Literal matching."""
         return _coerce_version(value)
 
     @field_validator("resolved_settings", mode="before")
     @classmethod
     def _normalize_resolved_settings(cls, value: Any) -> Any:
+        """Treat an empty resolved_settings object as absent."""
         if value == {}:
             return None
         return value
@@ -222,16 +238,19 @@ class MultiAgentConfigDocument(BaseModel):
     @field_validator("version", mode="before")
     @classmethod
     def _coerce_document_version(cls, value: Any) -> Any:
+        """Coerce version to a string for Literal matching."""
         return _coerce_version(value)
 
     @field_validator("max_delegation_steps", mode="before")
     @classmethod
     def _validate_max_delegation_steps(cls, value: Any) -> Any:
+        """Validate max_delegation_steps as a real int."""
         return _validate_integer_field("max_delegation_steps", value)
 
     @model_validator(mode="before")
     @classmethod
     def _reject_null_manager(cls, data: Any) -> Any:
+        """Reject an explicit null manager before other layout migration."""
         if isinstance(data, dict) and "manager" in data and data["manager"] is None:
             raise PydanticCustomError(
                 "null_manager",
@@ -243,6 +262,7 @@ class MultiAgentConfigDocument(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def _migrate_legacy_layout(cls, data: Any) -> Any:
+        """Fold top-level 1.0 workers into manager.workers when present."""
         if not isinstance(data, dict):
             return data
         if data.get("type") != "multi_agent":
@@ -259,12 +279,11 @@ class MultiAgentConfigDocument(BaseModel):
         if not top_workers:
             return data
         migrated = dict(data)
+        # Explicit null manager is rejected by _reject_null_manager (runs after
+        # this before-validator because Pydantic reverses before order). Do not
+        # coerce None to {} here or that rejection is skipped.
         if "manager" in migrated and migrated["manager"] is None:
-            raise PydanticCustomError(
-                "null_manager",
-                "'manager' must be a JSON object; got null.",
-                {},
-            )
+            return data
         manager_raw = migrated.get("manager") or {}
         if not isinstance(manager_raw, dict):
             raise PydanticCustomError(
@@ -338,22 +357,24 @@ def parse_multi_agent_document(data: Dict[str, Any]) -> MultiAgentConfigDocument
         ) from exc
 
 
+def _wrap_parse_error(exc: Exception, label: str, *, source: str) -> NoReturn:
+    """Re-raise a parse failure as ConfigurationError naming the source file."""
+    if isinstance(exc, RecursionError):
+        raise ConfigurationError(CONFIG_RECURSION_MSG) from exc
+    raise ConfigurationError(
+        f"Config file {source} is not valid {label}: {exc}"
+    ) from exc
+
+
 def parse_config_file_text(text: str, *, source: str, suffix: str) -> Dict[str, Any]:
     """Parse JSON or YAML config file text."""
     parse_errors = (RecursionError, ValueError)
-
-    def _wrap_parse_error(exc: Exception, label: str) -> None:
-        if isinstance(exc, RecursionError):
-            raise ConfigurationError(CONFIG_RECURSION_MSG) from exc
-        raise ConfigurationError(
-            f"Config file {source} is not valid {label}: {exc}"
-        ) from exc
 
     if suffix in {".yaml", ".yml"}:
         try:
             loaded = yaml.load(text, Loader=_NoAliasSafeLoader)
         except parse_errors as exc:
-            _wrap_parse_error(exc, "YAML")
+            _wrap_parse_error(exc, "YAML", source=source)
         except yaml.YAMLError as exc:
             raise ConfigurationError(
                 f"Config file {source} is not valid YAML: {exc}"
@@ -365,13 +386,13 @@ def parse_config_file_text(text: str, *, source: str, suffix: str) -> Dict[str, 
             try:
                 loaded = yaml.load(text, Loader=_NoAliasSafeLoader)
             except parse_errors as exc:
-                _wrap_parse_error(exc, "YAML")
+                _wrap_parse_error(exc, "YAML", source=source)
             except yaml.YAMLError:
                 raise ConfigurationError(
                     f"Config file {source} is not valid JSON: {json_exc}"
                 ) from json_exc
         except parse_errors as exc:
-            _wrap_parse_error(exc, "JSON")
+            _wrap_parse_error(exc, "JSON", source=source)
     if loaded is None:
         raise ConfigurationError(f"Config file {source} is empty.")
     if not isinstance(loaded, dict):
@@ -388,6 +409,16 @@ def validate_config_version(config: Dict[str, Any], *, source: str) -> None:
     if version is None:
         raise ConfigurationError(
             f"Config file {source} is missing required 'version' field."
+        )
+    if isinstance(version, bool) or not isinstance(version, (str, int, float)):
+        raise ConfigurationError(
+            f"Config file {source} has unsupported version {version!r}; "
+            f"supported: {sorted(_SUPPORTED_VERSIONS)}."
+        )
+    if isinstance(version, int) and abs(version) > _MAX_VERSION_INT:
+        raise ConfigurationError(
+            f"Config file {source} has unsupported version {version!r}; "
+            f"supported: {sorted(_SUPPORTED_VERSIONS)}."
         )
     if str(version) not in _SUPPORTED_VERSIONS:
         raise ConfigurationError(
@@ -415,6 +446,9 @@ __all__ = [
     "ModelSection",
     "MultiAgentConfigDocument",
     "ResolvedSettings",
+    "SanitizerRecord",
+    "StreamingRecord",
+    "ToolDispatchRecord",
     "deterministic_view",
     "new_snapshot_id",
     "new_snapshot_metadata",

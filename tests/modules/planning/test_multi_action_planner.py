@@ -7,12 +7,12 @@ round-trip, and the full aplan path over a mock LLM.
 """
 
 import asyncio
-
-import pytest
 from unittest.mock import AsyncMock, MagicMock
 
+import pytest
+
 from fairlib.core.errors import PlannerParseError
-from fairlib.core.interfaces.llm import AbstractChatModel
+from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
 from fairlib.core.message import Action, FinalAnswer, Message, Thought, ToolCallBatch
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.planning.multi_action_planner import MultiActionReActPlanner
@@ -117,6 +117,9 @@ def test_format_turn_for_memory_round_trips(step):
 
 def test_aplan_over_mock_llm_returns_batch():
     llm = MagicMock(spec=AbstractChatModel)
+    llm.describe_config.return_value = ModelDescription(
+        adapter="Mock", model_name="m", provider="mal", adapter_kwargs={}
+    )
     llm.ainvoke = AsyncMock(
         return_value=Message(
             role="assistant",

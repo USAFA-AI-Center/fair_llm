@@ -22,6 +22,7 @@ from fairlib.core.errors import (
     ToolInvocationError,
     ToolNotFoundError,
 )
+from fairlib.core.message import FINAL_ANSWER_TOOL
 
 
 class SideEffect(str, Enum):
@@ -54,6 +55,7 @@ class SideEffect(str, Enum):
     body blocks must hand the blocking work to a thread (asyncio.to_thread)
     to actually run in parallel with its siblings.
     """
+
     READ_ONLY = "read_only"
     MUTATING = "mutating"
     EXTERNAL = "external"
@@ -82,6 +84,7 @@ class TextResult(ToolOutput):
     trivially-textual tool does not invent a one-field schema of its own. Its
     rendering is the text verbatim.
     """
+
     result: str
 
     def render(self) -> str:
@@ -94,6 +97,7 @@ class StringInput(BaseModel):
     Reused by every tool whose input is one free-text value, so a
     single-argument tool does not invent a one-field schema of its own.
     """
+
     input: str
 
 
@@ -131,7 +135,11 @@ def validate_network_egress_declaration(
                 f"(host: str, port: int); expected Sequence[Tuple[str, int]]"
             )
         host, port = item
-        if not isinstance(host, str) or not isinstance(port, int) or isinstance(port, bool):
+        if (
+            not isinstance(host, str)
+            or not isinstance(port, int)
+            or isinstance(port, bool)
+        ):
             raise ConfigurationError(
                 f"Tool '{tool_name}' network_egress[{idx}] must be "
                 f"(host: str, port: int)"
@@ -154,6 +162,7 @@ class AbstractTool(ABC):
     renders the returned output, so a tool never sees a raw string and never
     returns one.
     """
+
     name: str
     description: str
     input_schema: Type[BaseModel]
@@ -247,7 +256,20 @@ class AbstractToolRegistry(ABC):
     base provides type-safe lookup: get and try_get resolve a tool by its class
     and return a correctly-typed result, so wiring code resolves a tool by class
     and a rename surfaces at the type checker rather than as a runtime miss.
+
+    Reserved tool names: final_answer (see FINAL_ANSWER_TOOL) is the
+    planner's final-answer sentinel and must not be registered as a tool.
+    Concrete registries should call _validate_tool_name before accepting
+    a name.
     """
+
+    def _validate_tool_name(self, name: str) -> None:
+        """Reject reserved tool names such as the final-answer sentinel."""
+        if name.strip().lower() == FINAL_ANSWER_TOOL:
+            raise ConfigurationError(
+                f"Tool name {name!r} is reserved; it shadows the planner "
+                f"final-answer sentinel {FINAL_ANSWER_TOOL!r}."
+            )
 
     @abstractmethod
     def register_tool(self, tool: AbstractTool) -> None:

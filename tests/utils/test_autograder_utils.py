@@ -7,22 +7,23 @@ consistent, reliable grading results.
 """
 
 import json
-import pytest
-from unittest.mock import Mock
 from typing import List
+from unittest.mock import Mock
+
+import pytest
 
 # Import the modules to test
 from fairlib.core.errors import ConfigurationError
 from fairlib.utils.autograder_utils import (
+    FinalGrade,
+    GradeAggregator,
+    GradingCriterion,
+    aggregate_and_format_report,
+    configure_llm_deterministic,
     create_agent,
     format_report,
-    FinalGrade,
-    GradingCriterion,
-    GradeAggregator,
-    aggregate_and_format_report,
     run_consistent_grading,
     set_global_seed,
-    configure_llm_deterministic,
 )
 
 
@@ -33,9 +34,16 @@ class TestCreateAgent:
         # SimpleAgent requires an executor; the factory supplies one over
         # an empty registry so a tools=None agent builds cleanly.
         from unittest.mock import MagicMock
-        from fairlib.core.interfaces.llm import AbstractChatModel
+
+        from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
 
         llm = MagicMock(spec=AbstractChatModel)
+        llm.describe_config.return_value = ModelDescription(
+            adapter="Mock",
+            model_name="mock",
+            provider="mal",
+            adapter_kwargs={},
+        )
         agent = create_agent(llm, "a poet", stateless=True)
 
         assert agent.tool_executor is not None
@@ -44,10 +52,17 @@ class TestCreateAgent:
 
     def test_events_bus_shared_by_agent_and_executor(self):
         from unittest.mock import MagicMock
+
         from fairlib.core.event_bus import AgentEventBus
-        from fairlib.core.interfaces.llm import AbstractChatModel
+        from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
 
         llm = MagicMock(spec=AbstractChatModel)
+        llm.describe_config.return_value = ModelDescription(
+            adapter="Mock",
+            model_name="mock",
+            provider="mal",
+            adapter_kwargs={},
+        )
         bus = AgentEventBus()
         agent = create_agent(llm, "a TA", events=bus)
 

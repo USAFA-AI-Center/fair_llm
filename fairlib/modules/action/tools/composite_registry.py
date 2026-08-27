@@ -4,10 +4,11 @@ A composite registry that combines multiple tool registries.
 
 Allows using local tools and MCP tools together seamlessly.
 """
+
 from typing import Dict, List, Optional
 
-from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry
 from fairlib.core.errors import ConfigurationError, ToolNotFoundError
+from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry
 
 
 class CompositeToolRegistry(AbstractToolRegistry):
@@ -87,7 +88,10 @@ class CompositeToolRegistry(AbstractToolRegistry):
             ConfigurationError: If no registries are configured.
         """
         if not self._registries:
-            raise ConfigurationError("No registries configured. Add at least one registry first.")
+            raise ConfigurationError(
+                "No registries configured. Add at least one registry first."
+            )
+        self._validate_tool_name(tool.name)
         self._registries[0].register_tool(tool)
 
     def get_all_tools(self) -> Dict[str, AbstractTool]:

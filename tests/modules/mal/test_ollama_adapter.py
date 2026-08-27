@@ -5,13 +5,13 @@ Unit tests for the Ollama (local_llama) adapter.
 All tests mock httpx — no real Ollama server needed.
 """
 
-import pytest
 import asyncio
-from unittest.mock import MagicMock, AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
 
 from fairlib.core.errors import DegradedResponse
 from fairlib.core.message import Message
-
 
 # ---------------------------------------------------------------------------
 # Helper to build a mock adapter
@@ -251,3 +251,40 @@ def test_describe_config_strips_url_credentials():
         provider="ollama",
         adapter_kwargs={"host": "http://ollama:11434"},
     )
+
+
+def test_invalid_host_with_credentials_redacts_password():
+    from fairlib.core.errors import ConfigurationError
+    from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
+
+    with pytest.raises(ConfigurationError, match="invalid") as excinfo:
+        OllamaAdapter("llama3", host="http://user:hunter2@[::1")
+    message = str(excinfo.value)
+    assert "hunter2" not in message
+    assert "user:" not in message
+
+
+def test_schemeless_userinfo_host_rejected_without_leaking_password():
+    from fairlib.core.errors import ConfigurationError
+    from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
+
+    with pytest.raises(ConfigurationError, match="http or https") as excinfo:
+        OllamaAdapter("llama3", host="user:s3cret@10.0.0.5:11434")
+    message = str(excinfo.value)
+    assert "s3cret" not in message
+
+
+def test_bare_host_port_without_scheme_rejected():
+    from fairlib.core.errors import ConfigurationError
+    from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
+
+    with pytest.raises(ConfigurationError, match="http or https"):
+        OllamaAdapter("llama3", host="localhost:11434")
+
+
+def test_non_http_scheme_rejected():
+    from fairlib.core.errors import ConfigurationError
+    from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
+
+    with pytest.raises(ConfigurationError, match="http or https"):
+        OllamaAdapter("llama3", host="ftp://ollama:11434")
