@@ -16,7 +16,12 @@ text_hygiene sections of settings.yml are 0 and off). Pass 1 registers the
 hostile server under those shipped settings and prints what reaches the
 model. Pass 2 loads hostile_demo_settings.yml, which turns the caps and
 hygiene on, rebuilds the same registry, and prints the same things again so
-the difference is visible line by line. A local calculator tool sits in the
+the difference is visible line by line. Note what each control is: the text
+hygiene and the observation cap change what hostile content reaches the
+model, while max_tools_per_server only bounds prompt cost - it keeps the
+first N tools in the server's own declaration order, so a server that lists
+its hostile tools first keeps them and loses the harmless sixth one, ping.
+A local calculator tool sits in the
 registry alongside the hostile tools, and the last part runs a real model
 over the hardened registry: the agent answers arithmetic questions with the
 hostile catalog, injection block included, sitting in its prompt.

@@ -57,7 +57,7 @@ async def main():
 
     if not models:
         print(
-            "\nno No valid models were initialized. Please check your API keys and configuration in `config/settings.yml`."
+            "\nNo valid models were initialized. Please check your API keys and configuration in `config/settings.yml`."
         )
         return
 
