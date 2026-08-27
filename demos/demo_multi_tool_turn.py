@@ -15,16 +15,14 @@ What it shows:
     and a single action through aexecute - the LLM chooses which, not the demo.
   - One shared event bus carries the executor's ToolBatchScheduledEvent and
     per-call ToolCallPostEvent, so the scheduling decision is observable.
-  - A deterministic, model-free verification pass at the end drives the
-    executor directly with a mixed read/mutate batch and hard-asserts the
-    scheduling contract: original order preserved, read-only calls overlapped,
-    and the mutating call ran as a barrier.
+  - A closing pass drives the executor directly with a mixed read/mutate
+    batch and prints what the scheduler did: result order, how many reads
+    overlapped, and where the mutating call ran.
 
 Requirements: a local HuggingFace model (transformers; a GPU is recommended).
 The first run downloads the weights. Set FAIR_LLM_DEMO_MODEL to override the
-default. This is a demo script, not part of the unit suite; the model-driven
-part is best-effort on the model emitting clean multi-action JSON, while the
-verification pass at the end is deterministic and needs no model.
+default. The model-driven part depends on the model emitting clean
+multi-action JSON on a given run.
 
 Run:
     python demos/demo_multi_tool_turn.py
@@ -101,24 +99,26 @@ class _ReportWriterTool(AbstractTool):
         self._log = log
 
     async def acall(self, tool_input: StringInput) -> ToolOutput:
-        # A mutating barrier must never overlap a read.
-        assert _in_flight["now"] == 0, "mutating call overlapped a read"
+        # A mutating barrier never overlaps a read; record how many were in
+        # flight when the write started so the closing pass can show it.
+        _in_flight["reads_during_write"] = _in_flight["now"]
         self._log.append(tool_input.input)
         return TextResult(result="saved")
 
 
-async def _verify_scheduling_contract() -> None:
-    """Deterministic, model-free check of the batch scheduling contract.
+async def show_scheduling_contract() -> None:
+    """Drive the executor directly with a mixed read/mutate batch.
 
-    Drives the executor directly with a mixed read/mutate batch and
-    hard-asserts what the model-driven section can only show best-effort:
+    The model-driven section can only show a parallel batch when the model
+    happens to emit one; this pass shows the scheduling contract on demand:
     results come back in original call order, the read-only calls overlap,
-    and the mutating call runs strictly as a barrier.
+    and the mutating call runs as a barrier with no read in flight.
     """
     from fairlib.core.message import Action
 
     _in_flight["now"] = 0
     _in_flight["max"] = 0
+    _in_flight["reads_during_write"] = 0
     write_log: list = []
     registry = ToolRegistry()
     registry.register_tool(
@@ -142,18 +142,12 @@ async def _verify_scheduling_contract() -> None:
     ]
     results = await executor.aexecute_batch(calls)
 
-    assert [r.tool_name for r in results] == [c.tool_name for c in calls], (
-        "results must come back in original call order"
-    )
-    assert all(r.succeeded for r in results), "every call in the batch must succeed"
-    assert _in_flight["max"] >= 2, (
-        "the two leading read-only calls must have overlapped"
-    )
-    assert write_log == ["capitals-and-populations"], "the mutating call must have run"
-    print(
-        "[verify] scheduling contract holds: order preserved, reads overlapped "
-        f"(peak {_in_flight['max']}), mutating call ran as a barrier."
-    )
+    print("\n[scheduling] batch of four calls: read, read, write, read")
+    print(f"  results in original order: {[r.tool_name for r in results]}")
+    print(f"  every call succeeded:      {all(r.succeeded for r in results)}")
+    print(f"  peak concurrent reads:     {_in_flight['max']}")
+    print(f"  reads in flight at write:  {_in_flight['reads_during_write']}")
+    print(f"  write log after the batch: {write_log}")
 
 
 def _on_schedule(event: ToolBatchScheduledEvent) -> None:
@@ -226,7 +220,5 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
-    # The deterministic contract check runs first: it needs no model, so a
-    # broken scheduler fails fast before any weights download.
-    asyncio.run(_verify_scheduling_contract())
     asyncio.run(main())
+    asyncio.run(show_scheduling_contract())

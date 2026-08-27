@@ -258,7 +258,7 @@ def test_pdf_with_ocr_fallback(monkeypatch, tmp_path):
         def __init__(self):
             self._bytes = b"fake"
 
-        # pytesseract reads images via PIL.Image, but we’ll pass object directly to mocked pytesseract
+        # pytesseract reads images via PIL.Image, but we'll pass object directly to mocked pytesseract
 
     def _fake_convert_from_path(file_path, **kwargs):
         return [_FakeIMG()]

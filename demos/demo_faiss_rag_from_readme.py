@@ -5,10 +5,10 @@
 ================================================================================
 
 This mirrors demo_rag_from_documents.py, but:
-  • Uses DocumentProcessor (split_text_semantic) for chunking
-  • Stores/retrieves with FaissVectorStore (persistent)
-  • Always re-ranks via CrossEncoder
-  • Runs the full ReACT agent loop
+ - Uses DocumentProcessor (split_text_semantic) for chunking
+ - Stores/retrieves with FaissVectorStore (persistent)
+ - Always re-ranks via CrossEncoder
+ - Runs the full ReACT agent loop
 """
 
 import asyncio

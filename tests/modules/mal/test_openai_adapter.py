@@ -2,7 +2,7 @@
 
 """
 Unit tests for the OpenAI adapter.
-All tests mock the OpenAI client — no real API calls needed.
+All tests mock the OpenAI client - no real API calls needed.
 """
 
 import asyncio

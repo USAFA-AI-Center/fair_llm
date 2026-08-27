@@ -21,7 +21,7 @@ def test_init_with_custom_patterns():
     custom = [re.compile(r"forbidden", re.I)]
     mgr = BasicSecurityManager(patterns=custom)
     assert mgr.validation_patterns is custom
-    # ensure defaults aren’t present unless passed in
+    # ensure defaults aren't present unless passed in
     assert len(mgr.validation_patterns) == 1
 
 

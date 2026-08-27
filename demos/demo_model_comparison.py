@@ -8,7 +8,6 @@ Model Abstraction Layer (MAL).
 import asyncio
 from typing import Dict
 
-# --- Step 1: Import all necessary components ---
 from fairlib import (
     HuggingFaceAdapter,
     ReActPlanner,
@@ -58,7 +57,7 @@ async def main():
 
     if not models:
         print(
-            "\n❌ No valid models were initialized. Please check your API keys and configuration in `config/settings.yml`."
+            "\nno No valid models were initialized. Please check your API keys and configuration in `config/settings.yml`."
         )
         return
 

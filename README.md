@@ -286,106 +286,106 @@ The FAIR Agentic Framework is organized into a modular architecture. Below is an
 
 ```
 fair_llm/
-├── fairlib/
-│   ├── config/
-│   │   └── settings.yml
-│   ├── core/
-│   │   ├── interfaces/
-│   │   │   ├── communicator.py
-│   │   │   ├── embedder.py
-│   │   │   ├── executor.py
-│   │   │   ├── llm.py
-│   │   │   ├── memory.py
-│   │   │   ├── model_manager.py
-│   │   │   ├── perception.py
-│   │   │   ├── planner.py
-│   │   │   ├── security.py
-│   │   │   └── tools.py
-│   │   ├── base_agent.py
-│   │   ├── config.py
-│   │   ├── config_schemas.py      (includes MCPServerConfig, MCPSettings)
-│   │   ├── message.py
-│   │   ├── prompts/               (prompt items + builders + compatibility re-exports)
-│   │   └── types.py
-│   ├── modules/
-│   │   ├── action/
-│   │   │   ├── tools/
-│   │   │   │   ├── builtin_tools/
-│   │   │   │   │   ├── data_extractor.py
-│   │   │   │   │   ├── safe_calculator.py
-│   │   │   │   │   ├── weather.py
-│   │   │   │   │   └── web_searcher.py
-│   │   │   │   ├── advanced_calculus_tool.py
-│   │   │   │   ├── code_execution_tool.py
-│   │   │   │   ├── composite_registry.py  (CompositeToolRegistry)
-│   │   │   │   ├── grading_tool.py
-│   │   │   │   ├── graphing_tool.py
-│   │   │   │   ├── rag_tool.py
-│   │   │   │   └── registry.py
-│   │   │   └── executor.py
-│   │   ├── agent/
-│   │   │   ├── factory.py                 (save_agent_config, load_agent)
-│   │   │   ├── simple_agent.py
-│   │   │   ├── worker_manager.py          (build_worker_manager)
-│   │   │   └── worker_tool.py             (WorkerAgentTool)
-│   │   ├── communication/
-│   │   │   └── in_memory_communicator.py
-│   │   ├── learning/
-│   │   │   ├── base.py
-│   │   │   └── model_selector.py
-│   │   ├── mal/
-│   │   │   ├── anthropic_adapter.py
-│   │   │   ├── huggingface_adapter.py
-│   │   │   ├── load_balancer_adapter.py   (LoadBalancerAdapter - vLLM)
-│   │   │   ├── local_llama_adapter.py     (OllamaAdapter)
-│   │   │   └── openai_adapter.py
-│   │   ├── mcp/
-│   │   │   ├── client/
-│   │   │   │   ├── mcp_client.py
-│   │   │   │   ├── mcp_tool_adapter.py
-│   │   │   │   └── mcp_tool_registry.py
-│   │   │   └── server/
-│   │   │       └── mcp_server.py
-│   │   ├── memory/
-│   │   │   ├── base.py
-│   │   │   ├── embedder.py
-│   │   │   ├── retriever.py
-│   │   │   ├── retriever_rerank.py
-│   │   │   ├── summarization.py
-│   │   │   ├── vector_faiss.py
-│   │   │   └── vector_store.py            (ChromaDB)
-│   │   ├── perception/
-│   │   │   ├── echo_preprocessor.py
-│   │   │   └── text_parser.py
-│   │   ├── planning/
-│   │   │   ├── base_text_planner.py         (shared planner shell + prompt cache)
-│   │   │   ├── multi_action_planner.py    (MultiActionReActPlanner)
-│   │   │   ├── react_planner.py           (ReActPlanner)
-│   │   │   └── simple_react_planner.py    (SimpleReActPlanner)
-│   │   └── security/
-│   │       └── basic_security_manager.py
-│   ├── utils/
-│   │   ├── autograder_utils.py
-│   │   ├── chart_utils.py
-│   │   ├── document_processor.py
-│   │   ├── math_expression_parser.py
-│   │   ├── nuextract.py
-│   │   ├── rag_prompts.py
-│   │   ├── speech_util.py
-│   │   └── WolframGPT.py
-│   └── __init__.py                        (central API with lazy loading)
-├── demos/
-├── docs/
-│   ├── Agentic System Design Blueprint.pdf
-│   ├── fair_lib_dev_doc.pdf
-│   └── latex/
-├── tests/
-├── Jenkinsfile
-├── LICENSE.md
-├── pyproject.toml
-├── README.md
-├── requirements.txt
-└── uv.lock
+|-- fairlib/
+|   |-- config/
+|   |   `-- settings.yml
+|   |-- core/
+|   |   |-- interfaces/
+|   |   |   |-- communicator.py
+|   |   |   |-- embedder.py
+|   |   |   |-- executor.py
+|   |   |   |-- llm.py
+|   |   |   |-- memory.py
+|   |   |   |-- model_manager.py
+|   |   |   |-- perception.py
+|   |   |   |-- planner.py
+|   |   |   |-- security.py
+|   |   |   `-- tools.py
+|   |   |-- base_agent.py
+|   |   |-- config.py
+|   |   |-- config_schemas.py      (includes MCPServerConfig, MCPSettings)
+|   |   |-- message.py
+|   |   |-- prompts/               (prompt items + builders + compatibility re-exports)
+|   |   `-- types.py
+|   |-- modules/
+|   |   |-- action/
+|   |   |   |-- tools/
+|   |   |   |   |-- builtin_tools/
+|   |   |   |   |   |-- data_extractor.py
+|   |   |   |   |   |-- safe_calculator.py
+|   |   |   |   |   |-- weather.py
+|   |   |   |   |   `-- web_searcher.py
+|   |   |   |   |-- advanced_calculus_tool.py
+|   |   |   |   |-- code_execution_tool.py
+|   |   |   |   |-- composite_registry.py  (CompositeToolRegistry)
+|   |   |   |   |-- grading_tool.py
+|   |   |   |   |-- graphing_tool.py
+|   |   |   |   |-- rag_tool.py
+|   |   |   |   `-- registry.py
+|   |   |   `-- executor.py
+|   |   |-- agent/
+|   |   |   |-- factory.py                 (save_agent_config, load_agent)
+|   |   |   |-- simple_agent.py
+|   |   |   |-- worker_manager.py          (build_worker_manager)
+|   |   |   `-- worker_tool.py             (WorkerAgentTool)
+|   |   |-- communication/
+|   |   |   `-- in_memory_communicator.py
+|   |   |-- learning/
+|   |   |   |-- base.py
+|   |   |   `-- model_selector.py
+|   |   |-- mal/
+|   |   |   |-- anthropic_adapter.py
+|   |   |   |-- huggingface_adapter.py
+|   |   |   |-- load_balancer_adapter.py   (LoadBalancerAdapter - vLLM)
+|   |   |   |-- local_llama_adapter.py     (OllamaAdapter)
+|   |   |   `-- openai_adapter.py
+|   |   |-- mcp/
+|   |   |   |-- client/
+|   |   |   |   |-- mcp_client.py
+|   |   |   |   |-- mcp_tool_adapter.py
+|   |   |   |   `-- mcp_tool_registry.py
+|   |   |   `-- server/
+|   |   |       `-- mcp_server.py
+|   |   |-- memory/
+|   |   |   |-- base.py
+|   |   |   |-- embedder.py
+|   |   |   |-- retriever.py
+|   |   |   |-- retriever_rerank.py
+|   |   |   |-- summarization.py
+|   |   |   |-- vector_faiss.py
+|   |   |   `-- vector_store.py            (ChromaDB)
+|   |   |-- perception/
+|   |   |   |-- echo_preprocessor.py
+|   |   |   `-- text_parser.py
+|   |   |-- planning/
+|   |   |   |-- base_text_planner.py         (shared planner shell + prompt cache)
+|   |   |   |-- multi_action_planner.py    (MultiActionReActPlanner)
+|   |   |   |-- react_planner.py           (ReActPlanner)
+|   |   |   `-- simple_react_planner.py    (SimpleReActPlanner)
+|   |   `-- security/
+|   |       `-- basic_security_manager.py
+|   |-- utils/
+|   |   |-- autograder_utils.py
+|   |   |-- chart_utils.py
+|   |   |-- document_processor.py
+|   |   |-- math_expression_parser.py
+|   |   |-- nuextract.py
+|   |   |-- rag_prompts.py
+|   |   |-- speech_util.py
+|   |   `-- WolframGPT.py
+|   `-- __init__.py                        (central API with lazy loading)
+|-- demos/
+|-- docs/
+|   |-- Agentic System Design Blueprint.pdf
+|   |-- fair_lib_dev_doc.pdf
+|   `-- latex/
+|-- tests/
+|-- Jenkinsfile
+|-- LICENSE.md
+|-- pyproject.toml
+|-- README.md
+|-- requirements.txt
+`-- uv.lock
 ```
 ## Contributors
 

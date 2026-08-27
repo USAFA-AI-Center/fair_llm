@@ -2,7 +2,7 @@
 
 """
 Unit tests for the LoadBalancer adapter.
-All tests mock the requests library — no real vLLM server needed.
+All tests mock the requests library - no real vLLM server needed.
 """
 
 import asyncio
@@ -249,7 +249,7 @@ class TestAInvoke:
 
 class TestStream:
     def test_stream_yields_single_message(self, adapter_and_mocks):
-        """LoadBalancer doesn't support true streaming — returns full response."""
+        """LoadBalancer doesn't support true streaming - returns full response."""
         adapter, mock_requests = adapter_and_mocks
         mock_requests.post.return_value = _success_response("full response")
 

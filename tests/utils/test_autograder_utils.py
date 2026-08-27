@@ -12,7 +12,6 @@ from unittest.mock import Mock
 
 import pytest
 
-# Import the modules to test
 from fairlib.core.errors import ConfigurationError
 from fairlib.utils.autograder_utils import (
     FinalGrade,

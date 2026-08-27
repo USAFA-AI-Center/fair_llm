@@ -134,8 +134,6 @@ from fairlib import (
 from fairlib.core.events import ToolCallPostEvent
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.tools import AbstractTool, SideEffect
-
-# Step 1: Import from the fairlib.utils module and the central fairlib API
 from fairlib.utils.autograder_utils import (
     create_agent,
     format_report,

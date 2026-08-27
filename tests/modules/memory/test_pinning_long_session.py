@@ -136,7 +136,7 @@ async def test_e2_event_kept_contains_pinned_dropped_does_not():
 @pytest.mark.asyncio
 async def test_e_pinned_content_not_in_summary_content():
     """The pinned message content must not appear inside the LLM-generated
-    summary content. This pins the inverse of the kept/dropped split — the
+    summary content. This pins the inverse of the kept/dropped split - the
     summary cannot contain the pinned text either, because the pinned text
     was never fed to the summarization LLM.
     """

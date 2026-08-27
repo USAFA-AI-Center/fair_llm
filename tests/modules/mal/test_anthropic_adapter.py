@@ -2,7 +2,7 @@
 
 """
 Unit tests for the Anthropic adapter.
-All tests mock the Anthropic client — no real API calls needed.
+All tests mock the Anthropic client - no real API calls needed.
 Requires the 'anthropic' package to be installed (optional dependency).
 """
 
@@ -182,7 +182,7 @@ class TestAInvoke:
         )
 
         # The adapter catches anthropic.APIError specifically, but generic Exception
-        # will propagate — test that the adapter doesn't crash silently
+        # will propagate - test that the adapter doesn't crash silently
         with pytest.raises(Exception):
             asyncio.run(adapter.ainvoke([Message(role="user", content="hi")]))
 

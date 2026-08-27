@@ -220,9 +220,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   drives an agent over `SummarizingMemory`; `demo_structured_output` uses
   `arun(validator=...)` instead of a hand-rolled retry loop.
   `demos/mcp/mcp_hostile_server.py` declares tools that abuse every channel
-  into the prompt, and `demo_mcp_single_agent.py` shows the catalog and a
-  flood observation under the shipped settings, then under
-  `hostile_demo_settings.yml`, asserting each difference.
+  into the prompt, and `demo_mcp_hostile_server.py` connects an agent to it
+  under the shipped settings, then under `hostile_demo_settings.yml`, prints
+  what reaches the model each time, and runs a real model over the hardened
+  registry (`demo_mcp_single_agent.py` is gone; plain MCP tool calling is
+  `demo_mcp_agent_tool_calling.py`).
+- Demos never contain `assert` (rule in `CLAUDE.md`, enforced by the
+  `py-guard` hook): `demo_multi_tool_turn`, `demo_smarter_compaction`,
+  `demo_agent_config_export_load`, and the MCP demo print what happened
+  instead. The scripted-only switch (`FAIR_DEMO_SCRIPTED_ONLY`) is gone; a
+  demo always runs its model.
+- Presentation text is ASCII across the repository: emoji, bullets, arrows,
+  em dashes, and smart quotes in demos, prompts (`fairlib.utils.rag_prompts`),
+  the `WeatherTool` result, test comments, and the README folder tree are
+  spelled in ASCII. Invisible-character constants in the hostile MCP server
+  and the text-hygiene tests are written as `\u` escapes so nothing hidden
+  sits in the source.
+- CI (`.github/workflows/tests.yml`) runs only for pull requests whose base
+  is `main` (plus manual dispatch); pushes to feature branches do not run it.
 - `SimpleAgent`'s per-step machinery lives in sibling modules under
   `fairlib.modules.agent`: `turn_normalize` (input and plan shapes),
   `hooks` (the three lifecycle points), `tool_retry` (re-dispatch of

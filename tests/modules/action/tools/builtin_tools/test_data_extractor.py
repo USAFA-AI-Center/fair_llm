@@ -359,7 +359,7 @@ def test_extract_data_routes_csv_json_html(monkeypatch):
         "json_flattened",
     )
 
-    # HTML → tables + lists (and no LLM since tables exist)
+    # HTML -> tables + lists (and no LLM since tables exist)
     html = b"<table><tr><th>x</th></tr><tr><td>1</td></tr></table><dl><dt>A</dt><dd=B></dd></dl>"
     out_html = wd._extract_data("https://s.html", html, "text/html", "ctx")
     assert out_html and any(d.data_type == "table" for d in out_html)
@@ -382,7 +382,7 @@ def test_extract_pdf_and_excel(monkeypatch):
     # Patch the PyPDF2 object that the SUT already imported
     monkeypatch.setattr(de_mod, "PyPDF2", types.SimpleNamespace(PdfReader=FakeReader))
 
-    pdf_bytes = b"%PDF anything"  # arbitrary; it won’t be parsed by real PyPDF2 now
+    pdf_bytes = b"%PDF anything"  # arbitrary; it won't be parsed by real PyPDF2 now
     pdf_out = wd._extract_data("https://s.pdf", pdf_bytes, "application/pdf", "ctx")
     assert (
         pdf_out

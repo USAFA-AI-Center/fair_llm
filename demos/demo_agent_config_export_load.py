@@ -381,9 +381,8 @@ async def demonstrate_multi_agent_round_trip(llm):
     factory.save_multi(manager, str(team_path))
     reloaded = factory.load_multi(str(team_path))
     tools = reloaded.planner.tool_registry.get_all_tools()
-    assert "Calculator" in tools and "Weather" in tools
-    print(f"Multi-agent round trip OK: {team_path}")
-    print(f"Workers: {sorted(tools)}")
+    print(f"Multi-agent round trip: {team_path}")
+    print(f"Workers rebuilt from the file: {sorted(tools)}")
 
     from fairlib.core.errors import PlannerParseError
 

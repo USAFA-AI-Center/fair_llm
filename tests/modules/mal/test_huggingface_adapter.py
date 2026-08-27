@@ -2,7 +2,7 @@
 
 """
 Unit tests for the HuggingFace adapter with v4/v5 dual compatibility.
-All tests mock torch, transformers, model, and tokenizer — no GPU or downloads needed.
+All tests mock torch, transformers, model, and tokenizer - no GPU or downloads needed.
 """
 
 import asyncio
@@ -559,7 +559,7 @@ class TestGetModelCapabilities:
     def test_max_context_window_config_only(self):
         """Falls back to config value when tokenizer reports sentinel."""
         adapter, mocks = _make_adapter()
-        # 1e30-style sentinel HF uses to mean "no bound" — fails < 10_000_000
+        # 1e30-style sentinel HF uses to mean "no bound" - fails < 10_000_000
         mocks["tokenizer"].model_max_length = 1_000_000_000_000_000_019_884_624_838_656
         mocks["model"].config.max_position_embeddings = 8192
 

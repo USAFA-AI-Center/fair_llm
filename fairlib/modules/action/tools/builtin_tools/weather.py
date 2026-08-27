@@ -55,5 +55,5 @@ class WeatherTool(AbstractTool):
 
         # Hardcoded response; a real tool would call a weather service here.
         return TextResult(
-            result=f"The weather in {city} is currently 22°C with scattered clouds."
+            result=f"The weather in {city} is currently 22 degrees C with scattered clouds."
         )

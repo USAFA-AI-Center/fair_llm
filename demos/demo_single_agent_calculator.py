@@ -92,19 +92,19 @@ async def main():
     # This loop allows you to have a continuous conversation with the agent.
     while True:
         try:
-            user_input = input("\n👤 You: ")
+            user_input = input("\nYou: ")
             if user_input.lower() in ["exit", "quit"]:
-                print("🤖 Agent: Goodbye!")
+                print("Agent: Goodbye!")
                 break
 
             # This is the main call. The agent takes the input and runs its
             # entire Reason-Act loop to come up with a response.
             agent_response = await agent.arun(user_input)
             print(f"LLM Raw Output:\n{agent_response}")
-            print(f"🤖 Agent: {agent_response}")
+            print(f"Agent: {agent_response}")
 
         except KeyboardInterrupt:
-            print("\n🤖 Agent: Exiting...")
+            print("\nAgent: Exiting...")
             break
 
 

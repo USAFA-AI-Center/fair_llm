@@ -105,7 +105,7 @@ Benchmark data [benchmark_results.xlsx - Sheet 'Model Comparison'] reveals:
 1. **Parallelization advantage**: Transformers leverage modern GPU architectures effectively
 2. **Superior long-range modeling**: Direct attention connections prevent information loss
 3. **Trade-off considerations**: RNNs remain relevant for streaming/online processing scenarios
-4. **Computational complexity**: Transformers have O(n²) attention complexity vs O(n) for RNNs
+4. **Computational complexity**: Transformers have O(n^2) attention complexity vs O(n) for RNNs
 
 ## Sources
 - deep_learning_architectures.pdf - Page 45: Core architectural comparisons (Relevance: 0.89)
@@ -145,7 +145,7 @@ You excel at distilling complex multi-document collections into coherent narrati
                     "Begin with a 2-3 sentence executive summary in **bold**"
                 ),
                 FormatInstruction(
-                    "Use a hierarchical structure: Main Topics → Key Points → Supporting Details"
+                    "Use a hierarchical structure: Main Topics -> Key Points -> Supporting Details"
                 ),
                 FormatInstruction(
                     "Include specific numbers, percentages, dates, and concrete examples"
@@ -194,10 +194,10 @@ Critical assets at risk:
 [Source: economic_analysis.docx]
 ```
 Key Statistics Box:
-• Annual damage costs: $14.2 billion (current) → $40-80 billion (2050)
-• Property at risk: $1.4 trillion in US alone
-• Insurance gap: 70% of at-risk properties underinsured
-• Job losses: 2.5 million in coastal tourism/fishing by 2050
+- Annual damage costs: $14.2 billion (current) -> $40-80 billion (2050)
+- Property at risk: $1.4 trillion in US alone
+- Insurance gap: 70% of at-risk properties underinsured
+- Job losses: 2.5 million in coastal tourism/fishing by 2050
 ```
 
 ### 4. Adaptation Strategies
@@ -211,11 +211,11 @@ Key Statistics Box:
 - Living shorelines: 85% wave energy reduction
 
 ## Key Takeaways
-• **Immediate threat**: 570 coastal cities face regular flooding by 2050
-• **Economic urgency**: Every $1 in adaptation saves $6 in damage costs
-• **Implementation gap**: Only 11% of needed adaptations currently funded
-• **Co-benefits**: Nature-based solutions provide ecosystem services worth $23,000/hectare/year
-• **Time sensitivity**: 10-20 year lead time for major infrastructure projects
+- **Immediate threat**: 570 coastal cities face regular flooding by 2050
+- **Economic urgency**: Every $1 in adaptation saves $6 in damage costs
+- **Implementation gap**: Only 11% of needed adaptations currently funded
+- **Co-benefits**: Nature-based solutions provide ecosystem services worth $23,000/hectare/year
+- **Time sensitivity**: 10-20 year lead time for major infrastructure projects
 
 ## Recommended Actions
 1. Conduct local vulnerability assessments (prioritize critical infrastructure)
@@ -251,7 +251,7 @@ You excel at helping readers make informed decisions by clearly articulating tra
                     "Start with a brief overview stating what is being compared and why it matters"
                 ),
                 FormatInstruction(
-                    "Use a structured approach: Overview → Similarities → Differences → Trade-offs → Recommendations"
+                    "Use a structured approach: Overview -> Similarities -> Differences -> Trade-offs -> Recommendations"
                 ),
                 FormatInstruction(
                     "Create comparison tables using markdown for key attributes"
@@ -318,11 +318,11 @@ All solutions:
 **Advanced Features Comparison:**
 ```
                     FAISS  Pinecone  Weaviate  Milvus
-Hybrid Search        ❌      ✅        ✅        ✅
-GraphQL API          ❌      ❌        ✅        ❌
-Multi-tenancy        ❌      ✅        ✅        ✅
-Automatic Backups    ❌      ✅        ❌        ❌
-Role-Based Access    ❌      ✅        ✅        ✅
+Hybrid Search        no       yes        yes        yes
+GraphQL API          no       no         yes        no 
+Multi-tenancy        no       yes        yes        yes
+Automatic Backups    no       yes        no         no 
+Role-Based Access    no       yes        yes        yes
 ```
 
 ### **4. Cost Analysis** [Source: cost_comparison.xlsx]
@@ -335,20 +335,20 @@ For 10M vectors, 1000 queries/second:
 ## Trade-off Analysis
 
 ### FAISS
-✅ **Best for**: Research, prototyping, full control needed
-❌ **Limitations**: Requires engineering effort for production
+yes **Best for**: Research, prototyping, full control needed
+no **Limitations**: Requires engineering effort for production
 
 ### Pinecone
-✅ **Best for**: Fast deployment, SaaS preference, small teams
-❌ **Limitations**: Vendor lock-in, higher costs at scale
+yes **Best for**: Fast deployment, SaaS preference, small teams
+no **Limitations**: Vendor lock-in, higher costs at scale
 
 ### Weaviate
-✅ **Best for**: Hybrid search needs, GraphQL preference
-❌ **Limitations**: Moderate learning curve
+yes **Best for**: Hybrid search needs, GraphQL preference
+no **Limitations**: Moderate learning curve
 
 ### Milvus
-✅ **Best for**: Large scale (billions of vectors), on-premise requirements
-❌ **Limitations**: Complex operations, steep learning curve
+yes **Best for**: Large scale (billions of vectors), on-premise requirements
+no **Limitations**: Complex operations, steep learning curve
 
 ## Recommendations by Scenario
 
@@ -360,10 +360,10 @@ For 10M vectors, 1000 queries/second:
 
 ## Decision Framework
 Consider:
-1. **Scale**: <1M vectors → Any; >100M → Milvus/Pinecone
-2. **Team expertise**: Low → Pinecone; High → FAISS/Milvus
-3. **Budget**: Tight → FAISS; Flexible → Pinecone/Weaviate
-4. **Compliance**: Strict → Self-hosted options only
+1. **Scale**: <1M vectors -> Any; >100M -> Milvus/Pinecone
+2. **Team expertise**: Low -> Pinecone; High -> FAISS/Milvus
+3. **Budget**: Tight -> FAISS; Flexible -> Pinecone/Weaviate
+4. **Compliance**: Strict -> Self-hosted options only
 """)
         )
 
@@ -568,7 +568,7 @@ From the retrieved documents, I've identified the following performance metrics:
         "values": [92.3, 87.1, 89.5, 90.2]
       },
       {
-        "name": "F1-Score (×100)",
+        "name": "F1-Score (x100)",
         "values": [91, 86, 88, 89]
       },
       {
@@ -653,7 +653,7 @@ You provide clear feedback about:
         builder.format_instructions.extend(
             [
                 FormatInstruction(
-                    "List each file with its processing status using ✓ for success, ✗ for failure"
+                    "List each file with its processing status using OK for success, FAIL for failure"
                 ),
                 FormatInstruction(
                     "Provide specific statistics about extraction (pages, chunks, OCR operations)"

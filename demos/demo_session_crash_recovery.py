@@ -71,7 +71,7 @@ async def main() -> None:
         live_result = await live_agent.arun("Calculate 7 * 6.")
         print("Live result:", live_result)
 
-        # Persist while still marked running — simulates a crash mid-session.
+        # Persist while still marked running - simulates a crash mid-session.
         registry.persist(
             "classroom-demo",
             metadata={"course": "math142", "stage": "pre-crash"},

@@ -195,7 +195,6 @@ async def test_batch_turn_tool_events_bucket_under_the_agent_step():
     assert scheduled[0].payload["batch_size"] == 2
     assert scheduled[0].payload["step"] == 0
     assert any(e.event_type == "ToolBatchScheduledEvent" for e in step_zero.events)
-    # Parse errors bucket under their causal step too.
     from fairlib.core.events import (
         PlannerParseErrorEvent,
         ToolBatchScheduledEvent,
@@ -203,6 +202,7 @@ async def test_batch_turn_tool_events_bucket_under_the_agent_step():
     from fairlib.core.trace import _TRACE_EVENT_TYPES
 
     assert ToolBatchScheduledEvent in _TRACE_EVENT_TYPES
+    # Parse errors bucket under their causal step too.
     assert "step" in PlannerParseErrorEvent.__dataclass_fields__
 
 

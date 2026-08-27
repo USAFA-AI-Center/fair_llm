@@ -1,4 +1,4 @@
-"""Tests for json_utils — sanitization and safe parsing of malformed LLM JSON."""
+"""Tests for json_utils - sanitization and safe parsing of malformed LLM JSON."""
 
 import json
 
@@ -70,7 +70,7 @@ class TestSanitizeJsonString:
         assert json.loads(result)["text"] == "solve \\(x + 1 = 2\\)"
 
     def test_latex_log_command(self):
-        """\\log is not a valid JSON escape — \\l is invalid."""
+        """\\log is not a valid JSON escape - \\l is invalid."""
         bad = '{"text": "compute \\log_2(8)"}'
         result = sanitize_json_string(bad)
         parsed = json.loads(result)
@@ -93,7 +93,7 @@ class TestSanitizeJsonString:
         bad = '{"text": "\\frac{1}{2}"}'
         result = sanitize_json_string(bad)
         parsed = json.loads(result)
-        # \f is consumed as form feed — this is correct sanitizer behavior
+        # \f is consumed as form feed - this is correct sanitizer behavior
         assert parsed["text"] == "\x0crac{1}{2}"
 
     def test_latex_sqrt(self):

@@ -25,7 +25,7 @@ def test_collapses_whitespace_runs_to_single_spaces():
 def test_strips_control_and_format_characters():
     # Bidi override (Cf), zero-width space (Cf), escape byte (Cc) all
     # vanish; visible text survives.
-    text = "a‮b​c\x1bd"
+    text = "a\u202eb\u200bc\x1bd"
     assert collapse_untrusted_text(text, 100) == "abcd"
 
 
@@ -49,18 +49,18 @@ def test_non_string_input_is_coerced_and_cleaned():
 
 
 def test_format_char_between_spaces_leaves_single_space():
-    assert collapse_untrusted_text("a ​ b", 100) == "a b"
+    assert collapse_untrusted_text("a \u200b b", 100) == "a b"
 
 
 def test_strip_invisible_preserves_structure_and_removes_cc_cf():
-    text = "line one\n\tind‮ented\r\nend\x1b​"
+    text = "line one\n\tind\u202eented\r\nend\x1b\u200b"
     assert strip_invisible_text(text) == "line one\n\tindented\r\nend"
 
 
 def test_strip_invisible_normalizes_line_and_paragraph_separators():
     # U+2028/U+2029 render as line breaks but hide from newline-splitting
     # scanners; they normalize to a plain newline.
-    assert strip_invisible_text("a b c") == "a\nb\nc"
+    assert strip_invisible_text("a\u2028b\u2029c") == "a\nb\nc"
 
 
 def test_short_clean_text_passes_through():

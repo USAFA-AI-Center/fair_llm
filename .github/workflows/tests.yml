@@ -1,13 +1,13 @@
 name: Tests
 
-# Every push to every branch runs the gate, and every open pull request
-# (whatever its base branch) re-runs it on each push to the PR head, on
-# reopen, and when a draft is marked ready. A newer run on the same ref
-# cancels the one it supersedes.
+# The gate runs only on code inbound for main: every pull request whose base
+# is main, re-run on each push to the PR head, on reopen, and when a draft is
+# marked ready. Pushes to feature branches do not run it. A newer run on the
+# same PR cancels the one it supersedes. workflow_dispatch allows a manual run.
 on:
   pull_request:
+    branches: [main]
     types: [opened, synchronize, reopened, ready_for_review]
-  push:
   workflow_dispatch:
 
 concurrency:

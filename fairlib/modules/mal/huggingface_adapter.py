@@ -266,7 +266,7 @@ class HuggingFaceAdapter(AbstractChatModel):
                     "This model ships with custom Python code that must be explicitly trusted.\n"
                     "If you trust this model's source, pass trust_remote_code=True:\n"
                     "    HuggingFaceAdapter('model-name', trust_remote_code=True)\n\n"
-                    "WARNING: Only do this for models from sources you trust — "
+                    "WARNING: Only do this for models from sources you trust - "
                     "trust_remote_code runs arbitrary Python from the model repo.",
                     cause=e,
                 )
@@ -349,7 +349,7 @@ class HuggingFaceAdapter(AbstractChatModel):
                     "This model ships with custom Python code that must be explicitly trusted.\n"
                     "If you trust this model's source, pass trust_remote_code=True:\n"
                     "    HuggingFaceAdapter('model-name', trust_remote_code=True)\n\n"
-                    "WARNING: Only do this for models from sources you trust — "
+                    "WARNING: Only do this for models from sources you trust - "
                     "trust_remote_code runs arbitrary Python from the model repo.",
                     cause=e,
                 )

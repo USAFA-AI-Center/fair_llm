@@ -1,4 +1,4 @@
-# Hardened settings for demo_mcp_single_agent.py. Every value here is 0 or
+# Hardened settings for demo_mcp_hostile_server.py. Every value here is 0 or
 # off in the settings.yml fairlib ships with; this file turns the caps and
 # hygiene on so the same hostile server renders differently. Copy the
 # sections you want into your own settings.yml.

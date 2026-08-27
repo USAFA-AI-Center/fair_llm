@@ -300,7 +300,7 @@ def test_use_happy_path_with_cache(monkeypatch):
     assert "from_cache" not in out1  # first response shape (no from_cache key)
     assert provider.calls and provider.calls[0]["kwargs"]["count"] == 5
 
-    # Second call with same (enhanced) query → should serve from cache
+    # Second call with same (enhanced) query -> should serve from cache
     out2 = json.loads(_use(tool, "climate data", search_type="general"))
     assert out2["from_cache"] is True
     assert out2["results"] == out1["results"]
