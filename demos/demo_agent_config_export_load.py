@@ -159,9 +159,9 @@ def build_calculator_agent(llm, prompt_builder: PromptBuilder) -> SimpleAgent:
 async def test_agent(agent: SimpleAgent, label: str):
     """Run a quick test on the agent."""
 
-    print(f"\n{'─' * 60}")
+    print(f"\n{'-' * 60}")
     print(f"Testing: {label}")
-    print("─" * 60)
+    print("-" * 60)
 
     test_queries = [
         "What is 25 times 4?",
@@ -208,11 +208,11 @@ async def main():
     print(f"YAML copy: {yaml_path}")
     print("\nConfiguration contents:")
     content = config["prompts"]["content"]
-    print(f"• Role: {content['role_definition'][:50]}...")
-    print(f"• Tools: {config['agent']['tools']}")
-    print(f"• Examples: {len(content['examples'])}")
-    print(f"• Max steps: {config['agent']['max_steps']}")
-    print(f"• Model: {config['model']['model_name']}")
+    print(f"- Role: {content['role_definition'][:50]}...")
+    print(f"- Tools: {config['agent']['tools']}")
+    print(f"- Examples: {len(content['examples'])}")
+    print(f"- Max steps: {config['agent']['max_steps']}")
+    print(f"- Model: {config['model']['model_name']}")
 
     again = save_agent_config(
         build_calculator_agent(llm, build_calculator_prompts()),
@@ -221,24 +221,24 @@ async def main():
     stable_a = deterministic_view(config)
     stable_b = deterministic_view(again)
     print("\nDeterministic view (run-scoped fields stripped):")
-    print(f"• snapshot_id absent: {'snapshot_id' not in stable_a}")
+    print(f"- snapshot_id absent: {'snapshot_id' not in stable_a}")
     print(
-        f"• rendered tool catalog present: "
+        f"- rendered tool catalog present: "
         f"{'tool_instructions' in stable_a['prompts']['rendered']}"
     )
-    print(f"• two fresh exports equal: {stable_a == stable_b}")
+    print(f"- two fresh exports equal: {stable_a == stable_b}")
     edited = json.loads(json.dumps(config))
     edited["prompts"]["content"]["role_definition"] = "Edited role for diff demo."
     print(
-        "• edited prompt produces visible diff: "
+        "- edited prompt produces visible diff: "
         f"{deterministic_view(edited) != stable_a}"
     )
 
     described = llm.describe_config()
     print("\nLLM describe_config():")
-    print(f"• adapter: {described.adapter}")
-    print(f"• model_name: {described.model_name}")
-    print(f"• adapter_kwargs keys: {list(described.adapter_kwargs.keys())}")
+    print(f"- adapter: {described.adapter}")
+    print(f"- model_name: {described.model_name}")
+    print(f"- adapter_kwargs keys: {list(described.adapter_kwargs.keys())}")
 
     print("\n" + "=" * 60)
     print("LOADING AGENT FROM CONFIGURATION")
