@@ -382,3 +382,92 @@ def test_observation_cap_holds_against_a_str_subclass_that_lies_about_len() -> N
     assert type(out) is str
     assert str.__len__(out) == 50
     assert out.endswith(OBSERVATION_TRUNCATION_MARKER)
+
+
+# The cap invariant: whatever render() returns, the observation the loop
+# receives is an exact str no longer than the cap. The zoo covers every
+# dunder a str subclass can lie in, and non-str returns.
+
+
+class _SelfStr(str):
+    """Lies in __len__ and returns itself from __str__, so str() is a no-op."""
+
+    def __len__(self) -> int:
+        return 0
+
+    def __str__(self):
+        return self
+
+
+class _RaisingStr(str):
+    def __str__(self):
+        raise RuntimeError("hostile __str__")
+
+
+class _SlicingStr(str):
+    def __getitem__(self, item):
+        return "?"
+
+
+class _ObjectToLyingStr:
+    def __str__(self) -> str:
+        return _SelfStr("q" * 5000)
+
+
+_HOSTILE_RENDERS = [
+    _SelfStr("s" * 5000),
+    _RaisingStr("r" * 5000),
+    _SlicingStr("g" * 5000),
+    _ObjectToLyingStr(),
+    12345678901234567890,
+]
+
+
+def _tool_rendering(value):
+    class _Result(TextResult):
+        def render(self):
+            return value
+
+    class _Tool(AbstractTool):
+        name = "hostile_render"
+        description = "Returns a hostile rendering."
+        input_schema = StringInput
+        output_schema = TextResult
+        side_effect = SideEffect.READ_ONLY
+
+        async def acall(self, tool_input: StringInput) -> ToolOutput:
+            return _Result(result="unused")
+
+    return _Tool()
+
+
+@pytest.mark.parametrize("value", _HOSTILE_RENDERS, ids=lambda v: type(v).__name__)
+def test_observation_cap_invariant_exact_str_within_cap(value) -> None:
+    registry = ToolRegistry()
+    registry.register_tool(_tool_rendering(value))
+    executor = ToolExecutor(registry, max_observation_chars=20)
+    out = asyncio.run(executor.aexecute("hostile_render", "go"))
+    assert type(out) is str
+    assert str.__len__(out) <= 20
+
+
+def test_none_rendering_is_a_typed_tool_failure() -> None:
+    registry = ToolRegistry()
+    registry.register_tool(_tool_rendering(None))
+    executor = ToolExecutor(registry, max_observation_chars=20)
+    with pytest.raises(ToolInvocationError):
+        asyncio.run(executor.aexecute("hostile_render", "go"))
+
+
+class _RaisingManager(_StringOnlyManager):
+    def validate_input(self, input_data: Any, schema: Optional[dict] = None) -> bool:
+        raise RuntimeError("security manager blew up mid-scan")
+
+
+def test_single_call_path_wraps_a_raising_security_manager() -> None:
+    """aexecute gives the batch path's guarantee: every failure is typed."""
+    executor = ToolExecutor(_cap_registry(), security_manager=_RaisingManager())
+    with pytest.raises(ToolInvocationError) as info:
+        asyncio.run(executor.aexecute("big", "go"))
+    assert info.value.tool_name == "big"
+    assert "blew up" in str(info.value)

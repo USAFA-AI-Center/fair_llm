@@ -133,9 +133,14 @@ class ToolExecutor(AbstractToolExecutor):
         result and every rendered failure passes through it, so no tool has
         to cap its own output. A cap of 0 leaves the text untouched.
         """
-        # A plain str first: a tool is an attack surface, and a str subclass
-        # whose __len__ under-reports would otherwise slip past the bound.
-        text = str(text)
+        # An exact str first: a tool is an attack surface, and a str subclass
+        # can lie in __len__, __getitem__, or __str__ (returning itself), so
+        # the invariant is "measure and slice an exact str". str.__str__ is
+        # the base implementation and ignores every subclass override; plain
+        # str() would dispatch to the override.
+        if not isinstance(text, str):
+            text = str(text)
+        text = str.__str__(text)
         cap = self._max_observation_chars
         if cap <= 0 or len(text) <= cap:
             return text
@@ -192,20 +197,30 @@ class ToolExecutor(AbstractToolExecutor):
         self._emit_tool_pre(action, 0, None)
         try:
             observation = await self._run_to_observation(action)
-        except ToolInvocationError as exc:
+        except Exception as exc:
+            # Every failure on this path is typed, whatever raised it: the
+            # tool, the scan, a plugin security manager, or the rendering of
+            # a result. The batch path gives the same guarantee in _arun_one.
+            failure = (
+                exc
+                if isinstance(exc, ToolInvocationError)
+                else ToolInvocationError.wrap(tool_name, exc)
+            )
             self._emit_tool_post(
                 action,
                 0,
                 ToolCallResult(
                     tool_name=tool_name,
-                    observation=self._cap_observation(exc.render_observation()),
+                    observation=self._cap_observation(failure.render_observation()),
                     succeeded=False,
                     side_effect=side_effect,
-                    error=exc,
+                    error=failure,
                 ),
                 None,
             )
-            raise
+            if failure is exc:
+                raise
+            raise failure from exc
         self._emit_tool_post(
             action,
             0,

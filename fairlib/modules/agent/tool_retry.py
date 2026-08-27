@@ -22,13 +22,21 @@ BARRIER_SIDE_EFFECTS = frozenset({SideEffect.MUTATING, SideEffect.EXTERNAL})
 
 
 def clamp_tool_retry_after(retry_after: Optional[float]) -> Optional[float]:
-    """A tool-supplied retry delay, clamped to limits.agent.max_tool_retry_after_seconds."""
-    if retry_after is None:
+    """A tool-supplied retry delay, clamped to limits.agent.max_tool_retry_after_seconds.
+
+    The value is tool-authored: a header string, a bool, or an object whose
+    conversion raises means no delay, never a crash in the step loop.
+    """
+    if retry_after is None or isinstance(retry_after, bool):
         return None
-    if not math.isfinite(retry_after) or retry_after <= 0:
+    try:
+        value = float(retry_after)
+    except Exception:  # not a number: the tool forwarded something else
+        return None
+    if not math.isfinite(value) or value <= 0:
         return None
     cap = limit_float("limits", "agent", "max_tool_retry_after_seconds")
-    return min(retry_after, cap) if cap > 0 else retry_after
+    return min(value, cap) if cap > 0 else value
 
 
 async def retry_retryable_tool_failures(

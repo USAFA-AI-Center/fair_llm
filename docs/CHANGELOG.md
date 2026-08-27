@@ -238,11 +238,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sits in the source.
 - CI (`.github/workflows/tests.yml`) runs only for pull requests whose base
   is `main` (plus manual dispatch); pushes to feature branches do not run it.
-- `ToolExecutor`: when a security manager is configured, a tool input the
-  JSON encoder rejects (a lone surrogate the model emitted) is a typed
-  `ToolInvocationError` from the scan, not an untyped serialization error;
-  the observation cap measures a plain `str`, so a `str` subclass whose
-  `__len__` under-reports cannot slip past `limits.observation.max_result_chars`.
+- `ToolExecutor.aexecute` raises a typed `ToolInvocationError` for every
+  failure on the single-call path, as `aexecute_batch` already did: a tool
+  input the JSON encoder rejects (a lone surrogate the model emitted), a
+  security manager that raises from `validate_input`, or a result whose
+  rendering raises are all wrapped, never an untyped error out of the
+  executor. The observation cap measures and slices an exact `str`, so a
+  `str` subclass that lies in `__len__`, `__getitem__`, or `__str__` cannot
+  slip past `limits.observation.max_result_chars`.
+- `SimpleAgent` tool retry: a `retry_after` the tool did not supply as a
+  number (a header string, a bool, an object whose conversion raises) means
+  no delay; it no longer raises out of the step loop.
 - Safe logging: a `Mapping` argument that raises while the filter rebuilds
   it is replaced by a stand-in that renders every `%(key)s` as one
   unrenderable token, so a hostile mapping costs the record its values and

@@ -101,7 +101,12 @@ def _safe_arg(value: object) -> object:
 
 
 class _SafeLogFilter(logging.Filter):
-    """Collapse a record's message and args when safe_logs is on."""
+    """Collapse a record's message and args when safe_logs is on.
+
+    The filter sees a record the standard library has already built; a
+    Mapping argument whose __len__ or __bool__ raises fails inside
+    LogRecord.__init__ before any filter runs, which no filter can absorb.
+    """
 
     def filter(self, record: logging.LogRecord) -> bool:
         if not switch("logging", "safe_logs"):

@@ -743,3 +743,27 @@ async def test_agent_emits_tool_call_retry_event(real_memory_components, build_a
     assert events[0].retry_attempt == 1
     assert events[0].max_tool_retries == 1
     assert events[0].retry_after is None
+
+
+class _RaisingFloat:
+    def __float__(self) -> float:
+        raise RuntimeError("hostile __float__")
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [
+        ("5", 5.0),
+        ("abc", None),
+        (True, None),
+        (_RaisingFloat(), None),
+        (float("nan"), None),
+        (-1, None),
+        (0.5, 0.5),
+    ],
+    ids=["header-string", "text", "bool", "raising-float", "nan", "negative", "plain"],
+)
+def test_clamp_tool_retry_after_accepts_only_a_positive_number(value, expected):
+    from fairlib.modules.agent.tool_retry import clamp_tool_retry_after
+
+    assert clamp_tool_retry_after(value) == expected
