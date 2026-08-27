@@ -49,9 +49,7 @@ class ToolRegistry(AbstractToolRegistry):
             ConfigurationError: if the tool has no name, or a tool is already
                 registered under that name.
         """
-        if not tool.name:
-            raise ConfigurationError("Tool must have a name attribute.")
-        self._validate_tool_name(tool.name)
+        self._validate_tool_name(getattr(tool, "name", None))
         if tool.name in self._tools:
             raise ConfigurationError(
                 f"A tool named '{tool.name}' is already registered; tool names must be "

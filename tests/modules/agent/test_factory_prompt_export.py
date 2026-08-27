@@ -1478,7 +1478,7 @@ def test_from_multi_document_rejects_max_steps_mismatch():
         AgentFactory(_mock_llm()).from_multi_document(parsed)
 
 
-def test_read_document_wraps_unicode_decode_error(tmp_path, monkeypatch):
+def test_read_document_wraps_unicode_decode_error(tmp_path):
     path = tmp_path / "bad_utf8.json"
     path.write_bytes(b"\xff\xfe not utf-8")
     with pytest.raises(ConfigurationError, match="not valid UTF-8"):
@@ -1590,8 +1590,9 @@ def test_manager_stateless_rejected_on_load(tmp_path, stateless):
 
 def test_strict_wire_records_reject_true_to_one_coercion():
     from fairlib.core.agent_config import ToolDispatchRecord
+    from pydantic import ValidationError
 
-    with pytest.raises(Exception):
+    with pytest.raises(ValidationError):
         ToolDispatchRecord(
             max_actions_per_turn=True,
             parallel_read_only=True,
@@ -1638,10 +1639,40 @@ def test_validate_config_version_rejects_bool_and_oversized():
 
     with pytest.raises(ConfigurationError, match="unsupported version"):
         validate_config_version({"version": True}, source="t")
-    with pytest.raises(ConfigurationError, match="unsupported version"):
+    with pytest.raises(ConfigurationError, match="outside the supported range"):
         validate_config_version({"version": 10**9}, source="t")
+    with pytest.raises(ConfigurationError, match="outside the supported range"):
+        validate_config_version({"version": 10**5000}, source="t")
     with pytest.raises(ConfigurationError, match="unsupported version"):
         validate_config_version({"version": {"x": 1}}, source="t")
+
+
+def test_composite_registry_rejects_nameless_tool():
+    from fairlib.modules.action.tools.composite_registry import CompositeToolRegistry
+
+    class _NoName(AbstractTool):
+        name = None
+        description = "x"
+        input_schema = _QueryInput
+        output_schema = TextResult
+        side_effect = SideEffect.READ_ONLY
+
+        async def acall(self, tool_input) -> ToolOutput:
+            return TextResult(result="x")
+
+    with pytest.raises(ConfigurationError, match="non-empty str name"):
+        CompositeToolRegistry(ToolRegistry()).register_tool(_NoName())
+
+
+def test_planner_max_actions_per_turn_is_read_only():
+    from fairlib.modules.planning.multi_action_planner import MultiActionReActPlanner
+
+    llm = _mock_llm()
+    planner = MultiActionReActPlanner(llm, ToolRegistry(), max_actions_per_turn=2)
+    assert planner.max_actions_per_turn == 2
+    with pytest.raises(AttributeError):
+        planner.max_actions_per_turn = 3
+    assert planner._max_actions_per_turn == 2
 
 
 def test_export_uses_planner_registry_for_tool_list():

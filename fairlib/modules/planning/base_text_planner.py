@@ -130,7 +130,12 @@ class BaseTextPlanner(AbstractPlanner):
 
     # Per-turn tool-call ceiling when the planner owns one (MultiAction).
     # None means the planner does not enforce a ceiling; the agent still does.
-    max_actions_per_turn: Optional[int] = None
+    _max_actions_per_turn: Optional[int] = None
+
+    @property
+    def max_actions_per_turn(self) -> Optional[int]:
+        """Read-only per-turn tool-call ceiling when this planner enforces one."""
+        return self._max_actions_per_turn
 
     def __init__(
         self,

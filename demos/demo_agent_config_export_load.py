@@ -383,7 +383,7 @@ async def demonstrate_multi_agent_round_trip(llm):
     print(f"Workers: {sorted(tools)}")
 
     reloaded.memory.clear()
-    response = await reloaded.arun("What is 12 times 7?")
+    response = await reloaded.arun("What is 12 times 7?", max_retries=2)
     print(f"Delegation query response: {response}")
 
 

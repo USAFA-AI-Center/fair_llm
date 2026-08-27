@@ -12,16 +12,17 @@ if TYPE_CHECKING:
 
 
 def provider_from_llm(llm: AbstractChatModel | None) -> str:
-    """Resolve the MAL provider name for audit events from an LLM adapter."""
+    """Resolve the MAL provider name for audit events from an LLM adapter.
+
+    Any failure from describe_config() becomes ConfigurationError at this
+    boundary so planner construction never surfaces raw adapter exceptions.
+    """
     if llm is None:
         return "mal"
     adapter_name = type(llm).__name__
+    describe_config = llm.describe_config
     try:
-        described = llm.describe_config()
-    except AttributeError as exc:
-        raise ConfigurationError(
-            f"{adapter_name} must implement describe_config()."
-        ) from exc
+        described = describe_config()
     except Exception as exc:
         raise ConfigurationError(
             f"{adapter_name}.describe_config() failed: {exc}"

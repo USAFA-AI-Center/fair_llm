@@ -263,7 +263,9 @@ class AbstractToolRegistry(ABC):
     """
 
     def _validate_tool_name(self, name: str) -> None:
-        """Reject reserved tool names such as the final-answer sentinel."""
+        """Reject missing, empty, or reserved tool names."""
+        if not isinstance(name, str) or not name.strip():
+            raise ConfigurationError("Tool must have a non-empty str name.")
         if name.strip().lower() == FINAL_ANSWER_TOOL:
             raise ConfigurationError(
                 f"Tool name {name!r} is reserved; it shadows the planner "

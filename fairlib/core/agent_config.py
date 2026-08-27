@@ -421,8 +421,8 @@ def validate_config_version(config: Dict[str, Any], *, source: str) -> None:
         )
     if isinstance(version, int) and abs(version) > _MAX_VERSION_INT:
         raise ConfigurationError(
-            f"Config file {source} has unsupported version {version!r}; "
-            f"supported: {sorted(_SUPPORTED_VERSIONS)}."
+            f"Config file {source} has an integer version outside the "
+            f"supported range; supported: {sorted(_SUPPORTED_VERSIONS)}."
         )
     if str(version) not in _SUPPORTED_VERSIONS:
         raise ConfigurationError(

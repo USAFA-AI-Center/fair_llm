@@ -233,10 +233,12 @@ def test_describe_config_preserves_ipv6_host():
     )
 
 
-def test_describe_config_bad_port_does_not_raise():
-    adapter, _ = _make_adapter(model_name="llama3", host="http://ollama:abc")
-    described = adapter.describe_config()
-    assert described.adapter_kwargs["host"] == "http://ollama:abc"
+def test_bad_port_rejected_at_construction():
+    from fairlib.core.errors import ConfigurationError
+    from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
+
+    with pytest.raises(ConfigurationError, match="invalid port"):
+        OllamaAdapter("llama3", host="http://ollama:abc")
 
 
 def test_credentialed_host_rejected():
@@ -285,3 +287,19 @@ def test_non_http_scheme_rejected():
 
     with pytest.raises(ConfigurationError, match="http or https"):
         OllamaAdapter("llama3", host="ftp://ollama:11434")
+
+
+def test_host_without_hostname_rejected():
+    from fairlib.core.errors import ConfigurationError
+    from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
+
+    with pytest.raises(ConfigurationError, match="invalid"):
+        OllamaAdapter("llama3", host="http://:11434")
+
+
+def test_invalid_port_rejected():
+    from fairlib.core.errors import ConfigurationError
+    from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
+
+    with pytest.raises(ConfigurationError, match="invalid port"):
+        OllamaAdapter("llama3", host="http://localhost:99999")

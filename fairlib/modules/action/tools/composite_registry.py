@@ -91,7 +91,7 @@ class CompositeToolRegistry(AbstractToolRegistry):
             raise ConfigurationError(
                 "No registries configured. Add at least one registry first."
             )
-        self._validate_tool_name(tool.name)
+        self._validate_tool_name(getattr(tool, "name", None))
         self._registries[0].register_tool(tool)
 
     def get_all_tools(self) -> Dict[str, AbstractTool]:

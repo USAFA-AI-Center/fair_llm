@@ -90,9 +90,8 @@ class MultiActionReActPlanner(BaseTextPlanner):
             "max_actions_per_turn",
             required=True,
         )
-        # Resolved before the base constructor runs: _mandatory_instructions
-        # states the ceiling to the model, so the limit the parser enforces
-        # is one the model was actually told.
+        # Set before mandatory instructions merge: the parser and the prompt
+        # must agree on the same ceiling for this planner instance.
         ceiling = max(1, int(max_actions_per_turn))
         super().__init__(
             llm,
@@ -102,7 +101,6 @@ class MultiActionReActPlanner(BaseTextPlanner):
             provider=provider,
             stream=stream,
         )
-        self.max_actions_per_turn = ceiling
         self._max_actions_per_turn = ceiling
 
     def _mandatory_instructions(self) -> List[FormatInstruction]:

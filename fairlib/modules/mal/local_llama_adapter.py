@@ -45,6 +45,10 @@ def _redact_host_userinfo(host: str) -> str:
 
 def _parse_ollama_host(host: str) -> str:
     """Return a credential-free http(s) host URL or raise ConfigurationError."""
+    if not isinstance(host, str):
+        raise ConfigurationError(
+            f"Ollama host URL must be a str; got {type(host).__name__}."
+        )
     host = host.strip().rstrip("/")
     try:
         parsed = urlsplit(host)
@@ -62,9 +66,22 @@ def _parse_ollama_host(host: str) -> str:
             "Ollama host URL must not embed credentials; "
             f"got {_redact_host_userinfo(host)!r}."
         )
-    netloc = parsed.netloc
+    if not parsed.hostname:
+        raise ConfigurationError(
+            f"Ollama host URL is invalid: {_redact_host_userinfo(host)!r}."
+        )
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ConfigurationError(
+            f"Ollama host URL has an invalid port: {_redact_host_userinfo(host)!r}."
+        ) from exc
+    if port is not None and not (1 <= port <= 65535):
+        raise ConfigurationError(
+            f"Ollama host URL has an invalid port: {_redact_host_userinfo(host)!r}."
+        )
     safe_host = urlunsplit(
-        (parsed.scheme, netloc, parsed.path.rstrip("/"), "", "")
+        (parsed.scheme, parsed.netloc, parsed.path.rstrip("/"), "", "")
     ).rstrip("/")
     if not safe_host:
         raise ConfigurationError(

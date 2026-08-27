@@ -84,8 +84,7 @@ class MCPToolRegistry(AbstractToolRegistry):
 
         for tool_def in tools:
             adapter = MCPToolAdapter(client, tool_def, name_prefix=server_prefix)
-            self._tools[adapter.name] = adapter
-            logger.info(f"Registered MCP tool: {adapter.name}")
+            self.register_tool(adapter)
 
     async def discover_tools(self, refresh: bool = False) -> None:
         """
@@ -147,9 +146,7 @@ class MCPToolRegistry(AbstractToolRegistry):
         Note: Normally tools come from MCP servers via discovery,
         but this supports manual registration if needed.
         """
-        if not tool.name:
-            raise ConfigurationError("Tool must have a name attribute.")
-        self._validate_tool_name(tool.name)
+        self._validate_tool_name(getattr(tool, "name", None))
         logger.info(f"Registering tool: {tool.name}")
         self._tools[tool.name] = tool
 

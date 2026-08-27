@@ -161,10 +161,10 @@ class AgentFactory:
     def read_document(cls, path: str) -> AgentConfigDocument | MultiAgentConfigDocument:
         """Parse and validate a config file once."""
         filepath = Path(path)
-        if not filepath.exists():
-            raise FileNotFoundError(f"Config file not found: {filepath}")
         try:
             text = filepath.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            raise
         except UnicodeDecodeError as exc:
             raise ConfigurationError(
                 f"Config file {filepath} is not valid UTF-8: {exc}"
@@ -599,7 +599,7 @@ class AgentFactory:
             )
         try:
             filepath.parent.mkdir(parents=True, exist_ok=True)
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             raise ConfigurationError(
                 f"Cannot create config directory for {filepath}: {exc}"
             ) from exc
