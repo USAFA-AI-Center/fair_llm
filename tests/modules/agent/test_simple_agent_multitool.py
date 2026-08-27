@@ -206,6 +206,10 @@ def test_non_emitting_executor_is_accepted_and_stays_silent(mock_components):
     from fairlib.modules.agent.simple_agent import SimpleAgent
 
     class _NonEmittingExecutor(AbstractToolExecutor):
+        @property
+        def tool_registry(self):
+            return ToolRegistry()
+
         async def aexecute(self, tool_name, tool_input):
             return "obs"
 

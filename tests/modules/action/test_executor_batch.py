@@ -372,6 +372,10 @@ def test_aexecute_batch_is_abstract():
     and fails at construction, not at first batch turn."""
 
     class _SingleCallOnly(AbstractToolExecutor):
+        @property
+        def tool_registry(self):
+            return ToolRegistry()
+
         async def aexecute(self, tool_name: str, tool_input: object) -> str:
             return f"{tool_name}:{tool_input}"
 

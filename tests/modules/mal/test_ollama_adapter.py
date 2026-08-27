@@ -245,7 +245,9 @@ def test_credentialed_host_rejected():
     from fairlib.core.errors import ConfigurationError
     from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
 
-    with pytest.raises(ConfigurationError, match="must not embed credentials") as excinfo:
+    with pytest.raises(
+        ConfigurationError, match="must not embed credentials"
+    ) as excinfo:
         OllamaAdapter("llama3", host="http://user:hunter2@ollama:11434")
     message = str(excinfo.value)
     assert "hunter2" not in message

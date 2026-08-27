@@ -64,8 +64,14 @@ def _fixed_output_tool(tool_name, schema, output):
     return _Tool()
 
 
-def _real_executor(*tools):
-    registry = ToolRegistry()
+def _real_executor(*tools, planner=None) -> ToolExecutor:
+    if planner is not None and getattr(planner, "tool_registry", None) is not None:
+        registry = planner.tool_registry
+    else:
+        registry = ToolRegistry()
+        for tool in tools:
+            registry.register_tool(tool)
+        return ToolExecutor(registry)
     for tool in tools:
         registry.register_tool(tool)
     return ToolExecutor(registry)
@@ -105,7 +111,7 @@ def _build_agent() -> SimpleAgent:
     registry.register_tool(tool)
     planner = SimpleReActPlanner(llm, registry)
     planner.prompt_builder.role_definition = RoleDefinition("You are a test agent.")
-    return SimpleAgent(llm, planner, _real_executor(tool), _ListMemory())
+    return SimpleAgent(llm, planner, _real_executor(planner=planner), _ListMemory())
 
 
 def test_extract_config_includes_rendered_prompt_surface():
@@ -134,7 +140,7 @@ def test_extract_config_is_deterministic_for_identical_agents():
         planner = SimpleReActPlanner(llm, registry)
         planner.prompt_builder.role_definition = RoleDefinition("Same role.")
         planner.prompt_builder.format_instructions.append(FormatInstruction("Rule."))
-        return SimpleAgent(llm, planner, _real_executor(tool), _ListMemory())
+        return SimpleAgent(llm, planner, _real_executor(planner=planner), _ListMemory())
 
     left = deterministic_view(extract_config(_build()))
     right = deterministic_view(extract_config(_build()))
@@ -210,7 +216,7 @@ def test_extract_config_without_capture_raises_configuration_error():
         "Planner does not support prompt configuration capture."
     )
 
-    agent = SimpleAgent(llm, planner, _real_executor(), _ListMemory())
+    agent = SimpleAgent(llm, planner, _real_executor(planner=planner), _ListMemory())
     with pytest.raises(ConfigurationError, match="prompt configuration capture"):
         extract_config(agent)
 
@@ -224,7 +230,7 @@ def test_load_prompts_into_agent_restores_rendered_surface(tmp_path):
     agent = SimpleAgent(
         llm,
         planner,
-        _real_executor(_fixed_output_tool("lookup", _QueryInput, "x")),
+        _real_executor(planner=planner),
         _ListMemory(),
     )
     before = _render_without_date(agent.planner)
@@ -247,7 +253,7 @@ def test_load_prompts_into_agent_clears_stale_role_description(tmp_path):
     agent = SimpleAgent(
         llm,
         planner,
-        _real_executor(),
+        _real_executor(planner=planner),
         _ListMemory(),
         role_description="Original role.",
     )
@@ -268,10 +274,11 @@ def test_extract_config_cycle_raises_configuration_error():
     from fairlib.modules.agent.worker_tool import WorkerAgentTool
 
     llm = _mock_llm()
+    registry = ToolRegistry()
     dummy_worker = SimpleAgent(
         llm,
-        SimpleReActPlanner(llm, ToolRegistry()),
-        _real_executor(),
+        SimpleReActPlanner(llm, registry),
+        ToolExecutor(registry),
         _ListMemory(),
         stateless=True,
     )
@@ -294,10 +301,11 @@ def test_extract_config_allows_shared_worker_aliases():
     from fairlib.modules.agent.worker_tool import WorkerAgentTool
 
     llm = _mock_llm()
+    registry = ToolRegistry()
     shared_worker = SimpleAgent(
         llm,
-        SimpleReActPlanner(llm, ToolRegistry()),
-        _real_executor(),
+        SimpleReActPlanner(llm, registry),
+        ToolExecutor(registry),
         _ListMemory(),
         stateless=True,
     )
@@ -809,7 +817,7 @@ def test_load_agent_preserves_default_role_description_when_role_absent(tmp_path
     agent = SimpleAgent(
         llm,
         planner,
-        _real_executor(),
+        _real_executor(planner=planner),
         _ListMemory(),
     )
     path = tmp_path / "config.json"
@@ -860,10 +868,11 @@ def test_load_agent_round_trips_nested_workers(tmp_path):
     from fairlib.modules.agent.worker_tool import WorkerAgentTool
 
     llm = _mock_llm()
+    registry = ToolRegistry()
     dummy_worker = SimpleAgent(
         llm,
-        SimpleReActPlanner(llm, ToolRegistry()),
-        _real_executor(),
+        SimpleReActPlanner(llm, registry),
+        ToolExecutor(registry),
         _ListMemory(),
         stateless=True,
         role_description="alpha worker",
@@ -882,10 +891,11 @@ def test_save_multi_agent_config_round_trips_nested_workers(tmp_path):
     from fairlib.modules.agent.worker_tool import WorkerAgentTool
 
     llm = _mock_llm()
+    registry = ToolRegistry()
     dummy_worker = SimpleAgent(
         llm,
-        SimpleReActPlanner(llm, ToolRegistry()),
-        _real_executor(),
+        SimpleReActPlanner(llm, registry),
+        ToolExecutor(registry),
         _ListMemory(),
         stateless=True,
         role_description="alpha worker",
@@ -936,10 +946,11 @@ def test_multi_agent_manager_non_worker_tool_round_trip(tmp_path):
     from fairlib.modules.agent.worker_tool import WorkerAgentTool
 
     llm = _mock_llm()
+    registry = ToolRegistry()
     worker = SimpleAgent(
         llm,
-        SimpleReActPlanner(llm, ToolRegistry()),
-        _real_executor(),
+        SimpleReActPlanner(llm, registry),
+        ToolExecutor(registry),
         _ListMemory(),
         stateless=True,
     )
@@ -1029,7 +1040,7 @@ async def test_agent_run_with_saved_config_preserves_prompt_surface():
     agent = SimpleAgent(
         llm,
         planner,
-        _real_executor(_fixed_output_tool("lookup", _QueryInput, "observation")),
+        ToolExecutor(registry),
         _ListMemory(),
         max_steps=1,
     )
@@ -1085,10 +1096,11 @@ def test_export_subclass_agent_succeeds():
         pass
 
     llm = _mock_llm()
+    registry = ToolRegistry()
     agent = MyAgent(
         llm,
-        SimpleReActPlanner(llm, ToolRegistry()),
-        _real_executor(),
+        SimpleReActPlanner(llm, registry),
+        ToolExecutor(registry),
         _ListMemory(),
     )
     config = extract_config(agent)
@@ -1097,10 +1109,11 @@ def test_export_subclass_agent_succeeds():
 
 def test_export_large_max_steps_succeeds():
     llm = _mock_llm()
+    registry = ToolRegistry()
     agent = SimpleAgent(
         llm,
-        SimpleReActPlanner(llm, ToolRegistry()),
-        _real_executor(),
+        SimpleReActPlanner(llm, registry),
+        ToolExecutor(registry),
         _ListMemory(),
         max_steps=1001,
     )
@@ -1178,10 +1191,11 @@ def test_save_multi_agent_three_level_nested_round_trip(tmp_path):
     from fairlib.modules.agent.worker_tool import WorkerAgentTool
 
     llm = _mock_llm()
+    inner_registry = ToolRegistry()
     inner = SimpleAgent(
         llm,
-        SimpleReActPlanner(llm, ToolRegistry()),
-        _real_executor(),
+        SimpleReActPlanner(llm, inner_registry),
+        ToolExecutor(inner_registry),
         _ListMemory(),
         stateless=True,
     )
@@ -1230,10 +1244,11 @@ def _build_manager_with_max_steps(llm, max_steps: int):
     from fairlib.modules.agent.worker_manager import build_worker_manager
     from fairlib.modules.agent.worker_tool import WorkerAgentTool
 
+    worker_registry = ToolRegistry()
     worker = SimpleAgent(
         llm,
-        SimpleReActPlanner(llm, ToolRegistry()),
-        _real_executor(),
+        SimpleReActPlanner(llm, worker_registry),
+        ToolExecutor(worker_registry),
         _ListMemory(),
         stateless=True,
     )
@@ -1336,10 +1351,11 @@ def test_worker_description_empty_string_round_trips(tmp_path):
     from fairlib.modules.agent.worker_tool import WorkerAgentTool
 
     llm = _mock_llm()
+    registry = ToolRegistry()
     worker = SimpleAgent(
         llm,
-        SimpleReActPlanner(llm, ToolRegistry()),
-        _real_executor(),
+        SimpleReActPlanner(llm, registry),
+        ToolExecutor(registry),
         _ListMemory(),
         stateless=True,
         role_description="A helpful AI assistant.",
@@ -1547,7 +1563,11 @@ def test_enrich_capture_exports_min_of_planner_and_agent_ceilings():
     llm = _mock_llm()
     planner = MultiActionReActPlanner(llm, ToolRegistry(), max_actions_per_turn=8)
     agent = SimpleAgent(
-        llm, planner, _real_executor(), _ListMemory(), max_actions_per_turn=2
+        llm,
+        planner,
+        _real_executor(planner=planner),
+        _ListMemory(),
+        max_actions_per_turn=2,
     )
     capture = planner.capture_prompt_configuration()
     assert capture.max_actions_per_turn == 8
@@ -1589,8 +1609,9 @@ def test_manager_stateless_rejected_on_load(tmp_path, stateless):
 
 
 def test_strict_wire_records_reject_true_to_one_coercion():
-    from fairlib.core.agent_config import ToolDispatchRecord
     from pydantic import ValidationError
+
+    from fairlib.core.agent_config import ToolDispatchRecord
 
     with pytest.raises(ValidationError):
         ToolDispatchRecord(
@@ -1675,21 +1696,62 @@ def test_planner_max_actions_per_turn_is_read_only():
     assert planner._max_actions_per_turn == 2
 
 
-def test_export_uses_planner_registry_for_tool_list():
+def test_export_bare_planner_raises_typed_not_attribute_error():
+    from fairlib.core.interfaces.planner import AbstractPlanner
+
+    class MinimalPlanner(AbstractPlanner):
+        def plan(self, messages, user_input=None, **kwargs):
+            return FinalAnswer(content="x")
+
+        async def aplan(self, messages, user_input=None, **kwargs):
+            return FinalAnswer(content="x")
+
+        def format_turn_for_memory(self, step):
+            return Message(role="assistant", content="x")
+
+    llm = _mock_llm()
+    registry = ToolRegistry()
+    agent = SimpleAgent(
+        llm,
+        MinimalPlanner(),
+        ToolExecutor(registry),
+        _ListMemory(),
+    )
+    with pytest.raises(ConfigurationError, match="prompt configuration capture"):
+        AgentFactory().export(agent)
+
+
+def test_export_rejects_planner_executor_registry_mismatch():
     agent = _build_agent()
-    extra = _fixed_output_tool("extra", _QueryInput, "y")
-    agent.planner.tool_registry.register_tool(extra)
-    exported = AgentFactory().export(agent)
-    assert len(exported.agent.tools) == 2
-    assert exported.prompts.rendered.tool_instructions is not None
-    assert "extra" in exported.prompts.rendered.tool_instructions
+    agent.planner.tool_registry = ToolRegistry()
+    with pytest.raises(ConfigurationError, match="same object"):
+        AgentFactory().export(agent)
 
 
 def test_export_wraps_llm_describe_config_failure():
     agent = _build_agent()
     agent.llm.describe_config.side_effect = RuntimeError("boom")
-    with pytest.raises(ConfigurationError, match="describe_config\\(\\) failed during export"):
+    with pytest.raises(
+        ConfigurationError, match="describe_config\\(\\) failed during export"
+    ):
         AgentFactory().export(agent)
+
+
+def test_export_preserves_adapter_error_from_describe_config():
+    from fairlib.core.errors import AdapterError
+
+    agent = _build_agent()
+    agent.llm.describe_config.side_effect = AdapterError("adapter broke")
+    with pytest.raises(AdapterError, match="adapter broke"):
+        AgentFactory().export(agent)
+
+
+def test_read_document_wraps_nul_byte_path(tmp_path):
+    bad = tmp_path / "bad.json"
+    bad.write_text("{}", encoding="utf-8")
+    nul_path = str(bad).replace("bad.json", "bad\x00.json")
+    with pytest.raises(ConfigurationError, match="Cannot read config file"):
+        AgentFactory.read_document(nul_path)
 
 
 def test_load_rejects_legacy_agent_type_field(tmp_path):

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Optional
 
-from fairlib.core.errors import ConfigurationError
+from fairlib.core.errors import ConfigurationError, FairlibError
 from fairlib.core.interfaces.llm import ModelDescription
 
 if TYPE_CHECKING:
@@ -23,6 +23,8 @@ def provider_from_llm(llm: AbstractChatModel | None) -> str:
     describe_config = llm.describe_config
     try:
         described = describe_config()
+    except FairlibError:
+        raise
     except Exception as exc:
         raise ConfigurationError(
             f"{adapter_name}.describe_config() failed: {exc}"

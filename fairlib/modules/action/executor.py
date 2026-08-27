@@ -51,8 +51,8 @@ class ToolExecutor(AbstractToolExecutor):
     It owns the seam between the planner's raw tool_input and the typed tool
     contract: find the tool, validate the input, normalize it into the tool's
     input schema, await the tool, and render its typed output back to the
-    observation string. 
-    
+    observation string.
+
     Every failure on this path is raised as a typed ToolInvocationError. The agent
     loop catches that typed error and turns it into the tool-failure observation.
 
@@ -64,7 +64,13 @@ class ToolExecutor(AbstractToolExecutor):
     they were scheduled, and a failed call is a typed result rather than an
     exception across the batch boundary.
     """
+
     _PARALLEL_SAFE = frozenset({SideEffect.READ_ONLY, SideEffect.EXTERNAL_READ})
+
+    @property
+    def tool_registry(self) -> AbstractToolRegistry:
+        """The registry this executor dispatches tool calls from."""
+        return self._tool_registry
 
     def __init__(
         self,
@@ -95,7 +101,7 @@ class ToolExecutor(AbstractToolExecutor):
             max_parallel_tools: The concurrency ceiling for a parallel group.
                     Defaults to the centralized tool_dispatch config when not given.
         """
-        self.tool_registry = tool_registry
+        self._tool_registry = tool_registry
         self.security_manager = security_manager
         self._events = events
         # Fall back to the centralized config so the scheduling policy lives
@@ -215,7 +221,9 @@ class ToolExecutor(AbstractToolExecutor):
         # planner send a dict or a model, and the scanner only inspects strings - so scan the
         # normalized model's serialized form, which always carries every field's text, rather than
         # waving non-str input through. A rejected input is a tool failure.
-        if self.security_manager and not self.security_manager.validate_input(model.model_dump_json()):
+        if self.security_manager and not self.security_manager.validate_input(
+            model.model_dump_json()
+        ):
             raise ToolInvocationError(
                 f"Input validation failed for tool '{tool_name}'.",
                 tool_name=tool_name,
@@ -291,15 +299,16 @@ class ToolExecutor(AbstractToolExecutor):
                 "call_indices must match the number of calls when provided."
             )
         event_indices = (
-            list(call_indices)
-            if call_indices is not None
-            else list(range(len(calls)))
+            list(call_indices) if call_indices is not None else list(range(len(calls)))
         )
 
         side_effects = [self._scheduling_side_effect(call) for call in calls]
         groups = self._group_calls(side_effects)
         self._emit_batch_scheduled(
-            calls, side_effects, groups, step,
+            calls,
+            side_effects,
+            groups,
+            step,
             original_batch_size=original_batch_size,
         )
 
@@ -310,8 +319,11 @@ class ToolExecutor(AbstractToolExecutor):
                 gathered = await asyncio.gather(
                     *(
                         self._dispatch_indexed(
-                            calls[i], side_effects[i], event_indices[i],
-                            semaphore, step,
+                            calls[i],
+                            side_effects[i],
+                            event_indices[i],
+                            semaphore,
+                            step,
                         )
                         for i in indices
                     )
@@ -321,8 +333,11 @@ class ToolExecutor(AbstractToolExecutor):
             else:
                 for i in indices:
                     results[i] = await self._dispatch_indexed(
-                        calls[i], side_effects[i], event_indices[i],
-                        None, step,
+                        calls[i],
+                        side_effects[i],
+                        event_indices[i],
+                        None,
+                        step,
                     )
         # Every index is assigned exactly once above; the filter is a type guard.
         return [result for result in results if result is not None]
@@ -357,7 +372,9 @@ class ToolExecutor(AbstractToolExecutor):
         self._emit_tool_post(action, call_index, result, step)
         return result
 
-    async def _arun_one(self, action: Action, side_effect: SideEffect) -> ToolCallResult:
+    async def _arun_one(
+        self, action: Action, side_effect: SideEffect
+    ) -> ToolCallResult:
         """Run one call to a typed result, never raising across the batch boundary.
 
         A typed ToolInvocationError is captured verbatim (its subclass, tool_name,
@@ -495,7 +512,9 @@ class ToolExecutor(AbstractToolExecutor):
                 tool_name=tool.name,
                 kind=ToolInvocationError.Kind.EGRESS_DENIED,
             ) from exc
-        validate_egress = getattr(self.security_manager, "validate_network_egress", None)
+        validate_egress = getattr(
+            self.security_manager, "validate_network_egress", None
+        )
         if not callable(validate_egress):
             logger.warning(
                 "security_manager %s does not implement validate_network_egress; "
@@ -602,9 +621,7 @@ class ToolExecutor(AbstractToolExecutor):
             )
         )
 
-    def _emit_tool_pre(
-        self, action: Action, index: int, step: Optional[int]
-    ) -> None:
+    def _emit_tool_pre(self, action: Action, index: int, step: Optional[int]) -> None:
         """Emit a ToolCallPreEvent for one batch member, if a bus is set."""
         if self._events is None:
             return
@@ -741,9 +758,7 @@ class ToolExecutor(AbstractToolExecutor):
         schema where every field is defaulted - both are safe to satisfy
         with an empty dict input.
         """
-        return not any(
-            field.is_required() for field in schema.model_fields.values()
-        )
+        return not any(field.is_required() for field in schema.model_fields.values())
 
     @staticmethod
     def _maybe_json_object(text: str) -> Optional[dict]:

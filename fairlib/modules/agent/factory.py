@@ -38,10 +38,11 @@ from fairlib.core.agent_config import (
     parse_multi_agent_document,
     validate_config_version,
 )
-from fairlib.core.errors import ConfigurationError
+from fairlib.core.errors import ConfigurationError, FairlibError
 from fairlib.core.events import PromptsReloadedEvent
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.planner import AbstractPlanner
+from fairlib.core.interfaces.tools import AbstractToolRegistry
 from fairlib.core.prompts import PromptBuilder
 from fairlib.core.prompts.models import PromptCapture, PromptContent
 from fairlib.modules.action.executor import ToolExecutor
@@ -53,6 +54,7 @@ from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.agent.worker_manager import build_worker_manager
 from fairlib.modules.agent.worker_tool import WorkerAgentTool
 from fairlib.modules.memory.base import WorkingMemory
+from fairlib.modules.planning.base_text_planner import BaseTextPlanner
 from fairlib.modules.planning.multi_action_planner import MultiActionReActPlanner
 from fairlib.modules.planning.parse_helpers import provider_from_llm
 from fairlib.modules.planning.react_planner import ReActPlanner
@@ -136,6 +138,21 @@ def _enrich_capture(agent: SimpleAgent, capture: PromptCapture) -> PromptCapture
     return capture.model_copy(update={"max_actions_per_turn": effective})
 
 
+def _export_tool_registry(agent: SimpleAgent) -> AbstractToolRegistry:
+    """Return the executor registry after verifying planner alignment."""
+    registry = agent.tool_executor.tool_registry
+    planner = agent.planner
+    if isinstance(planner, BaseTextPlanner):
+        planner_registry = planner.tool_registry
+        if planner_registry is not None and planner_registry is not registry:
+            raise ConfigurationError(
+                "Cannot export agent config: planner.tool_registry and "
+                "tool_executor.tool_registry must be the same object. After "
+                "swapping the planner registry, update the executor to match."
+            )
+    return registry
+
+
 class AgentFactory:
     """Export and load agent configurations with injectable tool and planner maps."""
 
@@ -173,6 +190,10 @@ class AgentFactory:
             raise ConfigurationError(
                 f"Cannot read config file {filepath}: {exc}"
             ) from exc
+        except ValueError as exc:
+            raise ConfigurationError(
+                f"Cannot read config file {filepath}: {exc}"
+            ) from exc
         suffix = filepath.suffix.lower()
         source = str(filepath)
         config = parse_config_file_text(text, source=source, suffix=suffix)
@@ -194,7 +215,8 @@ class AgentFactory:
 
     def _reject_fan_out_manager_export(self, agent: SimpleAgent) -> None:
         """Fan-out managers must use export_multi / save_multi."""
-        for tool in agent.tool_executor.tool_registry.get_all_tools().values():
+        registry = _export_tool_registry(agent)
+        for tool in registry.get_all_tools().values():
             if isinstance(tool, WorkerAgentTool):
                 raise ConfigurationError(
                     "Agent has worker tools in its registry; use "
@@ -204,9 +226,10 @@ class AgentFactory:
 
     def export_multi(self, manager: SimpleAgent) -> MultiAgentConfigDocument:
         """Extract a fan-out manager configuration."""
+        manager_registry = _export_tool_registry(manager)
         worker_tools = [
             (name, tool)
-            for name, tool in manager.tool_executor.tool_registry.get_all_tools().items()
+            for name, tool in manager_registry.get_all_tools().items()
             if isinstance(tool, WorkerAgentTool)
         ]
         if not worker_tools:
@@ -378,14 +401,10 @@ class AgentFactory:
 
         try:
             planner = agent.planner
-            planner_registry = planner.tool_registry
-            if planner_registry is None:
-                raise ConfigurationError(
-                    "Cannot export agent config: planner has no tool_registry."
-                )
+            registry = _export_tool_registry(agent)
             tools = [
                 tool.__class__.__name__
-                for tool in planner_registry.get_all_tools().values()
+                for tool in registry.get_all_tools().values()
                 if not isinstance(tool, WorkerAgentTool)
             ]
             capture = planner.capture_prompt_configuration()
@@ -408,6 +427,8 @@ class AgentFactory:
                 )
             try:
                 described = agent.llm.describe_config()
+            except FairlibError:
+                raise
             except Exception as exc:
                 raise ConfigurationError(
                     f"{type(agent.llm).__name__}.describe_config() failed during "
@@ -424,7 +445,7 @@ class AgentFactory:
                 for (
                     name,
                     tool,
-                ) in agent.tool_executor.tool_registry.get_all_tools().items():
+                ) in registry.get_all_tools().items():
                     if isinstance(tool, WorkerAgentTool):
                         workers[name] = self._export_agent_node(
                             tool.worker,

@@ -382,9 +382,14 @@ async def demonstrate_multi_agent_round_trip(llm):
     print(f"Multi-agent round trip OK: {team_path}")
     print(f"Workers: {sorted(tools)}")
 
+    from fairlib.core.errors import PlannerParseError
+
     reloaded.memory.clear()
-    response = await reloaded.arun("What is 12 times 7?", max_retries=2)
-    print(f"Delegation query response: {response}")
+    try:
+        response = await reloaded.arun("What is 12 times 7?")
+        print(f"Delegation query response: {response}")
+    except PlannerParseError as e:
+        print(f"Delegation query (typed parse failure): {e}")
 
 
 async def demonstrate_live_prompt_swap(agent: SimpleAgent):

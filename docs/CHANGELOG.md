@@ -82,6 +82,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `OllamaAdapter` validates `host` at construction: only `http`/`https` URLs
   with a hostname are accepted; embedded credentials and scheme-less hosts raise
   `ConfigurationError` immediately rather than failing on first call.
+- Config files with a `.json` suffix no longer fall back to YAML parsing when
+  JSON decoding fails.
 - `resolved_settings.tool_dispatch.max_actions_per_turn` is planner-reported
   (per-agent effective value), not only the global `AppSettings` default.
 - `SimpleAgent(max_tool_retries=...)` - documents that retries remain limited
