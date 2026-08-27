@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Custom `AbstractToolRegistry` subclasses must implement `_register_tool` instead
   of overriding `register_tool`; name validation (including the `final_answer`
   reservation) is enforced by the base `register_tool` template method.
+- Custom `AbstractToolExecutor` implementations must implement the read-only
+  `tool_registry` property (see `core/interfaces/executor.py`).
 
 ### Added
 
