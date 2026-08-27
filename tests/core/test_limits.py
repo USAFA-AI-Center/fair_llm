@@ -8,7 +8,7 @@ import pytest
 import fairlib.core.config as config_mod
 from fairlib.core.config import configure_settings
 from fairlib.core.errors import ConfigurationError
-from fairlib.core.limits import bounded, limit, switch, unlimited
+from fairlib.core.limits import bounded, exact_str, limit, switch, unlimited
 
 _HARDENED = """\
 api_keys:
@@ -104,3 +104,76 @@ def test_bounded_marks_a_cut_inside_the_cap_when_there_is_room(cap, expected):
     out = bounded("0123456789", cap)
     assert out == expected
     assert len(out) == cap
+
+
+# The bound invariant: whatever object arrives, the result is an exact str
+# no longer than the cap. The zoo covers every dunder a str subclass can
+# lie in; text from a tool, a plugin, or a model is not trusted to measure
+# itself.
+
+
+class _SelfStr(str):
+    def __len__(self) -> int:
+        return 0
+
+    def __str__(self):
+        return self
+
+
+class _RaisingStr(str):
+    def __str__(self):
+        raise RuntimeError("hostile __str__")
+
+
+class _SlicingStr(str):
+    def __getitem__(self, item):
+        return "?"
+
+
+class _ToLyingStr:
+    def __str__(self) -> str:
+        return _SelfStr("q" * 100)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        _SelfStr("s" * 100),
+        _RaisingStr("r" * 100),
+        _SlicingStr("g" * 100),
+        _ToLyingStr(),
+    ],
+    ids=lambda v: type(v).__name__,
+)
+def test_exact_str_ignores_every_subclass_override(value):
+    out = exact_str(value)
+    assert type(out) is str
+    assert str.__len__(out) == 100
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        _SelfStr("s" * 100),
+        _RaisingStr("r" * 100),
+        _SlicingStr("g" * 100),
+        _ToLyingStr(),
+    ],
+    ids=lambda v: type(v).__name__,
+)
+def test_bounded_holds_against_a_str_subclass_that_lies(value):
+    out = bounded(value, 10)
+    assert type(out) is str
+    assert str.__len__(out) == 10
+    assert out.endswith("...")
+
+
+def test_hook_and_verifier_feedback_bound_holds_against_a_lying_str(
+    restore_settings_singleton,
+):
+    from fairlib.modules.agent.screening import bound_feedback
+
+    config_mod.settings.limits.agent.max_verification_feedback_chars = 10
+    out = bound_feedback(_SelfStr("f" * 1200))
+    assert type(out) is str
+    assert str.__len__(out) == 10

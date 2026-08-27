@@ -33,6 +33,7 @@ from fairlib.core.interfaces.tools import (
     is_verified_no_agent_side_egress,
     validate_network_egress_declaration,
 )
+from fairlib.core.limits import exact_str
 from fairlib.core.log import get_logger
 from fairlib.core.message import Action
 from fairlib.core.prompts.schema_render import render_schema_hint
@@ -133,14 +134,10 @@ class ToolExecutor(AbstractToolExecutor):
         result and every rendered failure passes through it, so no tool has
         to cap its own output. A cap of 0 leaves the text untouched.
         """
-        # An exact str first: a tool is an attack surface, and a str subclass
-        # can lie in __len__, __getitem__, or __str__ (returning itself), so
-        # the invariant is "measure and slice an exact str". str.__str__ is
-        # the base implementation and ignores every subclass override; plain
-        # str() would dispatch to the override.
-        if not isinstance(text, str):
-            text = str(text)
-        text = str.__str__(text)
+        # A tool is an attack surface: measure and slice an exact str, so a
+        # str subclass that lies in __len__, __getitem__, or __str__ cannot
+        # slip past the bound.
+        text = exact_str(text)
         cap = self._max_observation_chars
         if cap <= 0 or len(text) <= cap:
             return text
@@ -195,44 +192,14 @@ class ToolExecutor(AbstractToolExecutor):
         action = Action(tool_name=tool_name, tool_input=tool_input)
         side_effect = self._scheduling_side_effect(action)
         self._emit_tool_pre(action, 0, None)
-        try:
-            observation = await self._run_to_observation(action)
-        except Exception as exc:
-            # Every failure on this path is typed, whatever raised it: the
-            # tool, the scan, a plugin security manager, or the rendering of
-            # a result. The batch path gives the same guarantee in _arun_one.
-            failure = (
-                exc
-                if isinstance(exc, ToolInvocationError)
-                else ToolInvocationError.wrap(tool_name, exc)
-            )
-            self._emit_tool_post(
-                action,
-                0,
-                ToolCallResult(
-                    tool_name=tool_name,
-                    observation=self._cap_observation(failure.render_observation()),
-                    succeeded=False,
-                    side_effect=side_effect,
-                    error=failure,
-                ),
-                None,
-            )
-            if failure is exc:
-                raise
-            raise failure from exc
-        self._emit_tool_post(
-            action,
-            0,
-            ToolCallResult(
-                tool_name=tool_name,
-                observation=observation,
-                succeeded=True,
-                side_effect=side_effect,
-            ),
-            None,
-        )
-        return observation
+        # One path to a typed result for both dispatch shapes: _arun_one
+        # captures every failure, the tool's own or a plugin's, as a
+        # ToolInvocationError, which the single-call contract raises.
+        result = await self._arun_one(action, side_effect)
+        self._emit_tool_post(action, 0, result, None)
+        if result.error is not None:
+            raise result.error
+        return result.observation
 
     async def _run_to_observation(self, action: Action) -> str:
         """The single-call path: find, normalize, validate, run, render.
@@ -433,6 +400,7 @@ class ToolExecutor(AbstractToolExecutor):
             )
         except Exception as exc:
             wrapped = ToolInvocationError.wrap(action.tool_name, exc)
+            wrapped.__cause__ = exc
             return ToolCallResult(
                 tool_name=action.tool_name,
                 observation=self._cap_observation(wrapped.render_observation()),

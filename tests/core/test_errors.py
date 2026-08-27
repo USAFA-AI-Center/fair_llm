@@ -606,3 +606,41 @@ class TestPlannerRawOutputCap:
 
         config_mod.settings.limits.planner.max_raw_output_chars = 2000
         assert len(PlannerParseError("x", raw_output="y" * 10_000).raw_output) == 2000
+
+
+class TestFairlibErrorRendering:
+    """str(error) never raises and is an exact str, whatever the message was."""
+
+    def test_raising_message_renders_as_a_token(self):
+        from fairlib.core.errors import FairlibError, ToolInvocationError
+
+        class _RaisingStr(str):
+            def __str__(self):
+                raise RuntimeError("hostile __str__")
+
+        assert (
+            str(FairlibError(_RaisingStr("m"))) == "<unrenderable FairlibError message>"
+        )
+        rendered = ToolInvocationError(
+            _RaisingStr("m"), tool_name="t"
+        ).render_observation()
+        assert rendered.startswith("Error in tool 't': <unrenderable")
+
+    def test_lying_message_renders_as_an_exact_str(self):
+        from fairlib.core.errors import FairlibError
+
+        class _SelfStr(str):
+            def __len__(self):
+                return 0
+
+            def __str__(self):
+                return self
+
+        out = str(FairlibError(_SelfStr("y" * 50)))
+        assert type(out) is str
+        assert str.__len__(out) == 50
+
+    def test_plain_message_is_unchanged(self):
+        from fairlib.core.errors import FairlibError
+
+        assert str(FairlibError("plain")) == "plain"

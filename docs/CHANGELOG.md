@@ -243,12 +243,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   input the JSON encoder rejects (a lone surrogate the model emitted), a
   security manager that raises from `validate_input`, or a result whose
   rendering raises are all wrapped, never an untyped error out of the
-  executor. The observation cap measures and slices an exact `str`, so a
+  executor. Every plain head cut in fairlib (`fairlib.core.limits.bounded`,
+  which the hook and verifier feedback bounds, the planner and event text
+  bounds, and the MCP and autograder caps all use) and the observation cap
+  measure and slice an exact `str` (`fairlib.core.limits.exact_str`), so a
   `str` subclass that lies in `__len__`, `__getitem__`, or `__str__` cannot
-  slip past `limits.observation.max_result_chars`.
+  slip past a configured cap.
 - `SimpleAgent` tool retry: a `retry_after` the tool did not supply as a
   number (a header string, a bool, an object whose conversion raises) means
   no delay; it no longer raises out of the step loop.
+- `FairlibError.__str__` never raises and always returns an exact `str`: a
+  tool or plugin that raises a typed error with a message object whose
+  `__str__` raises or lies renders as an unrenderable-message token, so the
+  typed error survives every f-string, observation, and log line that
+  formats it.
 - Safe logging: a `Mapping` argument that raises while the filter rebuilds
   it is replaced by a stand-in that renders every `%(key)s` as one
   unrenderable token, so a hostile mapping costs the record its values and

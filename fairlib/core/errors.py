@@ -67,7 +67,19 @@ __all__ = [
 
 
 class FairlibError(Exception):
-    """Base class for all framework-raised errors."""
+    """Base class for all framework-raised errors.
+
+    Rendering never raises. The message can come from a tool or a plugin,
+    and a message whose __str__ raises or lies would otherwise turn a typed
+    error into an untyped one at the first f-string or log line that
+    formats it; the result is always an exact str.
+    """
+
+    def __str__(self) -> str:
+        try:
+            return str.__str__(super().__str__())
+        except Exception:  # a hostile message must not break the error itself
+            return f"<unrenderable {type(self).__name__} message>"
 
 
 class PlannerParseError(FairlibError):

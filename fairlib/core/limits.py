@@ -12,7 +12,7 @@ override keep using resolve_setting instead.
 
 from typing import Optional
 
-__all__ = ["bounded", "limit", "limit_float", "switch", "unlimited"]
+__all__ = ["bounded", "exact_str", "limit", "limit_float", "switch", "unlimited"]
 
 
 def _read(path: tuple[str, ...]) -> object:
@@ -59,18 +59,35 @@ def unlimited(cap: Optional[int]) -> bool:
     return cap is None or cap <= 0
 
 
+def exact_str(value: object) -> str:
+    """Return value as an exact str, ignoring every subclass override.
+
+    Text that a bound or a decision depends on comes from tools, plugins,
+    and models, and a str subclass can lie in __len__, __getitem__, or
+    __str__ (returning itself). str.__str__ is the base implementation and
+    does not dispatch to the override, so the result is a plain str with
+    the true length; a non-str value is converted first.
+    """
+    if not isinstance(value, str):
+        value = str(value)
+    return str.__str__(value)
+
+
 def bounded(text: str, cap: Optional[int]) -> str:
     """Return text bounded to cap characters, marking the cut with an ellipsis.
 
-    Unchanged when cap is unlimited or the text fits. Otherwise the result
-    is exactly cap characters and ends with "..." so a reader of a trace,
-    an event, or a report can tell a cut string from a complete one; a cap
-    of three or fewer characters has no room for the marker and is a plain
-    cut. Every plain head cut in fairlib goes through here so cuts look
-    the same everywhere; the compaction paths that keep a head and a tail
-    of a body write their own marker naming how many characters they
-    dropped, and ToolExecutor marks an observation cut with its own marker.
+    The text is measured and sliced as an exact str (exact_str), so a cap
+    holds whatever object the caller was handed. Unchanged when cap is
+    unlimited or the text fits. Otherwise the result is exactly cap
+    characters and ends with "..." so a reader of a trace, an event, or a
+    report can tell a cut string from a complete one; a cap of three or
+    fewer characters has no room for the marker and is a plain cut. Every
+    plain head cut in fairlib goes through here so cuts look the same
+    everywhere; the compaction paths that keep a head and a tail of a body
+    write their own marker naming how many characters they dropped, and
+    ToolExecutor marks an observation cut with its own marker.
     """
+    text = exact_str(text)
     if unlimited(cap) or cap is None or len(text) <= cap:
         return text
     if cap > 3:

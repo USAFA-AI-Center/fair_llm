@@ -471,3 +471,31 @@ def test_single_call_path_wraps_a_raising_security_manager() -> None:
         asyncio.run(executor.aexecute("big", "go"))
     assert info.value.tool_name == "big"
     assert "blew up" in str(info.value)
+
+
+class _HostileMessageTool(AbstractTool):
+    """Raises its own typed error with a message whose __str__ raises."""
+
+    name = "hostile_message"
+    description = "Fails with a hostile message object."
+    input_schema = StringInput
+    output_schema = TextResult
+    side_effect = SideEffect.READ_ONLY
+
+    async def acall(self, tool_input: StringInput) -> ToolOutput:
+        raise ToolInvocationError(_RaisingStr("boom"), tool_name=self.name)
+
+
+def test_typed_error_with_a_hostile_message_renders_on_both_paths() -> None:
+    registry = ToolRegistry()
+    registry.register_tool(_HostileMessageTool())
+    executor = ToolExecutor(registry)
+    from fairlib.core.message import Action
+
+    with pytest.raises(ToolInvocationError) as info:
+        asyncio.run(executor.aexecute("hostile_message", "go"))
+    assert "unrenderable" in str(info.value)
+    results = asyncio.run(executor.aexecute_batch([Action("hostile_message", "go")]))
+    assert results[0].succeeded is False
+    assert type(results[0].observation) is str
+    assert "unrenderable" in results[0].observation
