@@ -133,6 +133,9 @@ class ToolExecutor(AbstractToolExecutor):
         result and every rendered failure passes through it, so no tool has
         to cap its own output. A cap of 0 leaves the text untouched.
         """
+        # A plain str first: a tool is an attack surface, and a str subclass
+        # whose __len__ under-reports would otherwise slip past the bound.
+        text = str(text)
         cap = self._max_observation_chars
         if cap <= 0 or len(text) <= cap:
             return text
@@ -239,13 +242,19 @@ class ToolExecutor(AbstractToolExecutor):
 
         # The security scanner inspects strings, so scan the normalized model's
         # serialized form, which carries every field's text.
-        if self.security_manager and not self.security_manager.validate_input(
-            model.model_dump_json()
-        ):
-            raise ToolInvocationError(
-                f"Input validation failed for tool '{tool_name}'.",
-                tool_name=tool_name,
-            )
+        if self.security_manager:
+            try:
+                serialized = model.model_dump_json()
+            except Exception as exc:
+                # Serializing the input is part of the scan: a field the JSON
+                # encoder rejects (a lone surrogate the model emitted) is a
+                # typed tool failure, not an untyped crash out of the executor.
+                raise ToolInvocationError.wrap(tool_name, exc) from exc
+            if not self.security_manager.validate_input(serialized):
+                raise ToolInvocationError(
+                    f"Input validation failed for tool '{tool_name}'.",
+                    tool_name=tool_name,
+                )
 
         self._check_network_egress(tool)
 

@@ -64,6 +64,26 @@ class _SafeRendering:
         return operator.index(self._value)  # type: ignore[arg-type]
 
 
+class _UnrenderableMapping(dict):
+    """Stand-in for a Mapping argument that raised while being rebuilt.
+
+    Every %(key)s lookup renders the same fixed token, so a hostile
+    __getitem__ or items() costs the record its values, never the log call.
+    """
+
+    def __init__(self, original: object) -> None:
+        super().__init__()
+        self._token = f"<unrenderable {type(original).__name__}>"
+
+    def __missing__(self, key: object) -> str:
+        return self._token
+
+    def __bool__(self) -> bool:
+        # logging formats only when record.args is truthy; the stand-in holds
+        # no keys of its own, so it must say so explicitly.
+        return True
+
+
 def _safe_arg(value: object) -> object:
     """Return a message argument that renders as one bounded line.
 
@@ -92,8 +112,13 @@ class _SafeLogFilter(logging.Filter):
             record.args = tuple(_safe_arg(a) for a in args)
         elif isinstance(args, Mapping):
             # logging dispatches a single Mapping arg (not only a dict) to
-            # %(key)s lookups; rebuild it so every value is wrapped.
-            record.args = {k: _safe_arg(v) for k, v in args.items()}
+            # %(key)s lookups; rebuild it so every value is wrapped. The
+            # rebuild touches every key, which plain formatting would not,
+            # so a mapping that raises on access is replaced, not propagated.
+            try:
+                record.args = {k: _safe_arg(v) for k, v in args.items()}
+            except Exception:  # a hostile Mapping must not break the log call
+                record.args = _UnrenderableMapping(args)
         if record.exc_info:
             # Render the traceback here and hand the formatter the collapsed
             # text through exc_text, which it prefers over re-rendering.

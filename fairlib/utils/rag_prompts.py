@@ -317,12 +317,12 @@ All solutions:
 ### **3. Feature Completeness**
 **Advanced Features Comparison:**
 ```
-                    FAISS  Pinecone  Weaviate  Milvus
-Hybrid Search        no       yes        yes        yes
-GraphQL API          no       no         yes        no 
-Multi-tenancy        no       yes        yes        yes
-Automatic Backups    no       yes        no         no 
-Role-Based Access    no       yes        yes        yes
+Feature            FAISS  Pinecone  Weaviate  Milvus
+Hybrid Search      no     yes       yes       yes
+GraphQL API        no     no        yes       no
+Multi-tenancy      no     yes       yes       yes
+Automatic Backups  no     yes       no        no
+Role-Based Access  no     yes       yes       yes
 ```
 
 ### **4. Cost Analysis** [Source: cost_comparison.xlsx]

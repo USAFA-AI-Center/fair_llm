@@ -238,6 +238,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sits in the source.
 - CI (`.github/workflows/tests.yml`) runs only for pull requests whose base
   is `main` (plus manual dispatch); pushes to feature branches do not run it.
+- `ToolExecutor`: when a security manager is configured, a tool input the
+  JSON encoder rejects (a lone surrogate the model emitted) is a typed
+  `ToolInvocationError` from the scan, not an untyped serialization error;
+  the observation cap measures a plain `str`, so a `str` subclass whose
+  `__len__` under-reports cannot slip past `limits.observation.max_result_chars`.
+- Safe logging: a `Mapping` argument that raises while the filter rebuilds
+  it is replaced by a stand-in that renders every `%(key)s` as one
+  unrenderable token, so a hostile mapping costs the record its values and
+  never the log call.
 - `SimpleAgent`'s per-step machinery lives in sibling modules under
   `fairlib.modules.agent`: `turn_normalize` (input and plan shapes),
   `hooks` (the three lifecycle points), `tool_retry` (re-dispatch of

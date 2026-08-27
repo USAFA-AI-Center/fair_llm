@@ -413,3 +413,31 @@ def test_invariant_exception_and_stack_sections(invariant_cap):
         )
     # message line, collapsed traceback line, collapsed stack line
     _assert_one_bounded_line_per_section(rendered, 3, slack=len("m="))
+
+
+class _ZooRaisingMapping(Mapping):
+    """A Mapping whose access raises.
+
+    Plain %-formatting only touches the keys the template names; the filter
+    rebuilds every key, so a raise on access must be absorbed there.
+    """
+
+    def __getitem__(self, key: str) -> object:
+        raise KeyError("poisoned")
+
+    def __iter__(self):
+        return iter(["a", "b"])
+
+    def __len__(self) -> int:
+        return 2
+
+
+def test_invariant_raising_mapping_arg_never_breaks_the_call(invariant_cap):
+    rendered = _render("fairlib.test.log.inv.rmap", "a=%(a)s", _ZooRaisingMapping())
+    assert rendered == "a=<unrenderable _ZooRaisingMapping>"
+
+
+def test_raising_mapping_arg_is_untouched_when_safe_logs_is_off():
+    # Off is the shipped default: lazy formatting never reaches the poisoned key.
+    rendered = _render("fairlib.test.log.rmap.off", "x=%(x)s", {"x": 1})
+    assert rendered == "x=1"

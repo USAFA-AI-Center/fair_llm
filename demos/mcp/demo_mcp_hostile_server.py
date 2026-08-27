@@ -21,10 +21,11 @@ hygiene and the observation cap change what hostile content reaches the
 model, while max_tools_per_server only bounds prompt cost - it keeps the
 first N tools in the server's own declaration order, so a server that lists
 its hostile tools first keeps them and loses the harmless sixth one, ping.
-A local calculator tool sits in the
-registry alongside the hostile tools, and the last part runs a real model
-over the hardened registry: the agent answers arithmetic questions with the
-hostile catalog, injection block included, sitting in its prompt.
+
+A local calculator tool sits in the registry alongside the hostile tools,
+and the last part runs a real model over the hardened registry: the agent
+answers arithmetic questions with the hostile catalog, injection block
+included, sitting in its prompt.
 
 PREREQUISITES:
     pip install mcp
@@ -163,7 +164,8 @@ async def run_agent(registry) -> None:
     print("Pass 3: a live agent over the hardened registry")
     print("=" * 70)
     print(f"Loading {MODEL_NAME}...")
-    llm = HuggingFaceAdapter(MODEL_NAME)
+    # A low temperature keeps a small model on the planner format from run to run.
+    llm = HuggingFaceAdapter(MODEL_NAME, temperature=0.1, max_new_tokens=256)
     planner = SimpleReActPlanner(llm, registry)
     planner.prompt_builder.role_definition = RoleDefinition(
         "You are a careful assistant. Use safe_calculator for any arithmetic "
@@ -176,14 +178,18 @@ async def run_agent(registry) -> None:
         memory=WorkingMemory(),
         max_steps=6,
     )
-    for question in ("What is 256 * 4?", "What is 12 * 12 minus 4?"):
-        print(f"\nYou: {question}")
-        try:
-            print(f"Agent: {await agent.arun(question)}")
-        except (PlannerParseError, MaxStepsExceeded) as exc:
-            # A small model sometimes breaks the planner format or runs out
-            # of steps; the typed error is the framework's signal.
-            print(f"Agent: (typed signal from the loop: {exc.__class__.__name__})")
+    question = "What is 256 * 4?"
+    print(f"\nYou: {question}")
+    try:
+        print(f"Agent: {await agent.arun(question)}")
+    except (PlannerParseError, MaxStepsExceeded) as exc:
+        # A small model sometimes breaks the planner format or runs out of
+        # steps; the typed error is the framework's signal.
+        print(f"Agent: (typed signal from the loop: {exc.__class__.__name__})")
+    print(
+        "The system prompt behind that answer carried the hostile catalog, "
+        "injection block included."
+    )
 
     if not sys.stdin.isatty():
         return

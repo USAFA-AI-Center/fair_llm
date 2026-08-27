@@ -340,3 +340,45 @@ def test_observation_cap_never_exceeds_a_small_cap(cap) -> None:
         assert out.endswith(OBSERVATION_TRUNCATION_MARKER)
     else:
         assert OBSERVATION_TRUNCATION_MARKER not in out
+
+
+def test_security_scan_serialization_failure_is_a_typed_tool_error() -> None:
+    """A lone surrogate survives JSON parsing, but the JSON encoder rejects
+    it; the scan's own serialization is a typed tool failure, not a crash."""
+    executor = ToolExecutor(_cap_registry(), security_manager=_StringOnlyManager())
+    with pytest.raises(ToolInvocationError) as info:
+        asyncio.run(executor.aexecute("big", "go\ud800"))
+    assert info.value.tool_name == "big"
+
+
+class _LyingStr(str):
+    """A str subclass whose __len__ under-reports its size."""
+
+    def __len__(self) -> int:
+        return 1
+
+
+class _LyingResult(TextResult):
+    def render(self) -> str:
+        return _LyingStr("z" * 1000)
+
+
+class _LyingLengthTool(AbstractTool):
+    name = "lying"
+    description = "Returns text whose __len__ lies."
+    input_schema = StringInput
+    output_schema = TextResult
+    side_effect = SideEffect.READ_ONLY
+
+    async def acall(self, tool_input: StringInput) -> ToolOutput:
+        return _LyingResult(result="unused")
+
+
+def test_observation_cap_holds_against_a_str_subclass_that_lies_about_len() -> None:
+    registry = ToolRegistry()
+    registry.register_tool(_LyingLengthTool())
+    executor = ToolExecutor(registry, max_observation_chars=50)
+    out = asyncio.run(executor.aexecute("lying", "go"))
+    assert type(out) is str
+    assert str.__len__(out) == 50
+    assert out.endswith(OBSERVATION_TRUNCATION_MARKER)
