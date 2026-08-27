@@ -57,7 +57,12 @@ def _parse_ollama_host(host: str) -> str:
             "Ollama host URL must be an http or https URL with a host; "
             f"got {_redact_host_userinfo(host)!r}."
         )
-    netloc = parsed.netloc.rpartition("@")[2]
+    if "@" in parsed.netloc:
+        raise ConfigurationError(
+            "Ollama host URL must not embed credentials; "
+            f"got {_redact_host_userinfo(host)!r}."
+        )
+    netloc = parsed.netloc
     safe_host = urlunsplit(
         (parsed.scheme, netloc, parsed.path.rstrip("/"), "", "")
     ).rstrip("/")

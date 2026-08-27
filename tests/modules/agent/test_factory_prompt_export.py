@@ -1642,3 +1642,95 @@ def test_validate_config_version_rejects_bool_and_oversized():
         validate_config_version({"version": 10**9}, source="t")
     with pytest.raises(ConfigurationError, match="unsupported version"):
         validate_config_version({"version": {"x": 1}}, source="t")
+
+
+def test_export_uses_planner_registry_for_tool_list():
+    agent = _build_agent()
+    extra = _fixed_output_tool("extra", _QueryInput, "y")
+    agent.planner.tool_registry.register_tool(extra)
+    exported = AgentFactory().export(agent)
+    assert len(exported.agent.tools) == 2
+    assert exported.prompts.rendered.tool_instructions is not None
+    assert "extra" in exported.prompts.rendered.tool_instructions
+
+
+def test_export_wraps_llm_describe_config_failure():
+    agent = _build_agent()
+    agent.llm.describe_config.side_effect = RuntimeError("boom")
+    with pytest.raises(ConfigurationError, match="describe_config\\(\\) failed during export"):
+        AgentFactory().export(agent)
+
+
+def test_load_rejects_legacy_agent_type_field(tmp_path):
+    path = tmp_path / "legacy.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": "1.1",
+                "type": "agent",
+                "prompts": {"content": {"role_definition": "x"}},
+                "agent": {"tools": [], "agent_type": "SimpleAgent"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigurationError, match="agent_type"):
+        load_agent(str(path), _mock_llm())
+
+
+def test_load_ignores_resolved_settings_edits(tmp_path):
+    from fairlib.modules.action.tools.builtin_tools.safe_calculator import (
+        SafeCalculatorTool,
+    )
+
+    llm = _mock_llm()
+    registry = ToolRegistry()
+    registry.register_tool(SafeCalculatorTool())
+    planner = SimpleReActPlanner(llm, registry)
+    agent = SimpleAgent(llm, planner, ToolExecutor(registry), _ListMemory())
+    factory = AgentFactory(llm)
+    path = tmp_path / "agent.json"
+    factory.save(agent, str(path))
+    config = json.loads(path.read_text(encoding="utf-8"))
+    config["resolved_settings"]["tool_dispatch"]["max_actions_per_turn"] = 99
+    path.write_text(json.dumps(config), encoding="utf-8")
+    loaded = factory.load(str(path))
+    assert loaded.max_actions_per_turn == agent.max_actions_per_turn
+
+
+def test_export_rejects_hand_written_tool_instructions():
+    agent = _build_agent()
+    agent.planner.prompt_builder.tool_instructions = "hand-written catalog"
+    with pytest.raises(ConfigurationError, match="tool_instructions"):
+        AgentFactory().export(agent)
+
+
+def test_json_suffix_rejects_invalid_json_without_yaml_fallback(tmp_path):
+    path = tmp_path / "bad.json"
+    path.write_text("version: '1.1'\ntype: agent\n", encoding="utf-8")
+    with pytest.raises(ConfigurationError, match="not valid JSON"):
+        _read_config(str(path))
+
+
+def test_composite_and_mcp_registries_reject_final_answer_name():
+    from fairlib.modules.action.tools.composite_registry import CompositeToolRegistry
+    from fairlib.modules.mcp.client.mcp_tool_registry import MCPToolRegistry
+
+    class _NamedTool(AbstractTool):
+        name = "final_answer"
+        description = "reserved"
+        input_schema = _QueryInput
+        output_schema = TextResult
+        side_effect = SideEffect.READ_ONLY
+
+        async def acall(self, tool_input) -> ToolOutput:
+            return TextResult(result="x")
+
+    tool = _NamedTool()
+    with pytest.raises(ConfigurationError, match="reserved"):
+        ToolRegistry().register_tool(tool)
+    with pytest.raises(ConfigurationError, match="reserved"):
+        CompositeToolRegistry(ToolRegistry()).register_tool(tool)
+    mcp = MCPToolRegistry()
+    with pytest.raises(ConfigurationError, match="reserved"):
+        mcp.register_tool(tool)

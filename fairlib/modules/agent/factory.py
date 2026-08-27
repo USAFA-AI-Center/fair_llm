@@ -377,12 +377,17 @@ class AgentFactory:
         stack = stack + (agent_id,)
 
         try:
+            planner = agent.planner
+            planner_registry = planner.tool_registry
+            if planner_registry is None:
+                raise ConfigurationError(
+                    "Cannot export agent config: planner has no tool_registry."
+                )
             tools = [
                 tool.__class__.__name__
-                for tool in agent.tool_executor.tool_registry.get_all_tools().values()
+                for tool in planner_registry.get_all_tools().values()
                 if not isinstance(tool, WorkerAgentTool)
             ]
-            planner = agent.planner
             capture = planner.capture_prompt_configuration()
             if not isinstance(capture, PromptCapture):
                 raise ConfigurationError(
@@ -401,7 +406,13 @@ class AgentFactory:
                     max_steps=agent.max_steps,
                     stateless=effective_stateless,
                 )
-            described = agent.llm.describe_config()
+            try:
+                described = agent.llm.describe_config()
+            except Exception as exc:
+                raise ConfigurationError(
+                    f"{type(agent.llm).__name__}.describe_config() failed during "
+                    f"export: {exc}"
+                ) from exc
             model = ModelSection(
                 adapter=described.adapter,
                 model_name=described.model_name,

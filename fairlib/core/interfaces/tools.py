@@ -257,10 +257,9 @@ class AbstractToolRegistry(ABC):
     and return a correctly-typed result, so wiring code resolves a tool by class
     and a rename surfaces at the type checker rather than as a runtime miss.
 
-    Reserved tool names: final_answer (see FINAL_ANSWER_TOOL) is the
-    planner's final-answer sentinel and must not be registered as a tool.
-    Concrete registries should call _validate_tool_name before accepting
-    a name.
+    Reserved tool names: final_answer (FINAL_ANSWER_TOOL) is the planner
+    final-answer sentinel and must not be registered as a tool. Concrete
+    registries should call _validate_tool_name before accepting a name.
     """
 
     def _validate_tool_name(self, name: str) -> None:

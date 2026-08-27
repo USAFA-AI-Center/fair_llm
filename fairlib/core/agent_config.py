@@ -383,6 +383,10 @@ def parse_config_file_text(text: str, *, source: str, suffix: str) -> Dict[str, 
         try:
             loaded = json.loads(text)
         except json.JSONDecodeError as json_exc:
+            if suffix == ".json":
+                raise ConfigurationError(
+                    f"Config file {source} is not valid JSON: {json_exc}"
+                ) from json_exc
             try:
                 loaded = yaml.load(text, Loader=_NoAliasSafeLoader)
             except parse_errors as exc:

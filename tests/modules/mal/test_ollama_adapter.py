@@ -239,18 +239,15 @@ def test_describe_config_bad_port_does_not_raise():
     assert described.adapter_kwargs["host"] == "http://ollama:abc"
 
 
-def test_describe_config_strips_url_credentials():
-    from fairlib.core.interfaces.llm import ModelDescription
+def test_credentialed_host_rejected():
+    from fairlib.core.errors import ConfigurationError
+    from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
 
-    adapter, _ = _make_adapter(
-        model_name="llama3", host="http://user:hunter2@ollama:11434"
-    )
-    assert adapter.describe_config() == ModelDescription(
-        adapter="OllamaAdapter",
-        model_name="llama3",
-        provider="ollama",
-        adapter_kwargs={"host": "http://ollama:11434"},
-    )
+    with pytest.raises(ConfigurationError, match="must not embed credentials") as excinfo:
+        OllamaAdapter("llama3", host="http://user:hunter2@ollama:11434")
+    message = str(excinfo.value)
+    assert "hunter2" not in message
+    assert "user:" not in message
 
 
 def test_invalid_host_with_credentials_redacts_password():
