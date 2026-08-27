@@ -277,7 +277,9 @@ class MultiAgentConfigDocument(BaseModel):
                 {"value": type(top_workers).__name__},
             )
         if not top_workers:
-            return data
+            migrated = dict(data)
+            migrated.pop("workers", None)
+            return migrated
         migrated = dict(data)
         # Explicit null manager is rejected by _reject_null_manager (runs after
         # this before-validator because Pydantic reverses before order). Do not
@@ -372,7 +374,9 @@ def parse_config_file_text(text: str, *, source: str, suffix: str) -> Dict[str, 
 
     if suffix in {".yaml", ".yml"}:
         try:
-            loaded = yaml.load(text, Loader=_NoAliasSafeLoader)
+            loaded = yaml.load(  # nosec B506 - _NoAliasSafeLoader subclass rejects YAML aliases
+                text, Loader=_NoAliasSafeLoader
+            )
         except parse_errors as exc:
             _wrap_parse_error(exc, "YAML", source=source)
         except yaml.YAMLError as exc:
@@ -388,7 +392,9 @@ def parse_config_file_text(text: str, *, source: str, suffix: str) -> Dict[str, 
                     f"Config file {source} is not valid JSON: {json_exc}"
                 ) from json_exc
             try:
-                loaded = yaml.load(text, Loader=_NoAliasSafeLoader)
+                loaded = yaml.load(  # nosec B506 - _NoAliasSafeLoader subclass rejects YAML aliases
+                    text, Loader=_NoAliasSafeLoader
+                )
             except parse_errors as exc:
                 _wrap_parse_error(exc, "YAML", source=source)
             except yaml.YAMLError:

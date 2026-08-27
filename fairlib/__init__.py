@@ -633,6 +633,22 @@ if TYPE_CHECKING:
     from fairlib.modules.agent.simple_agent import SimpleAgent
     from fairlib.modules.agent.worker_tool import WorkerAgentTool, WorkerSubtaskInput
     from fairlib.modules.agent.worker_manager import build_worker_manager
+    from fairlib.modules.agent.factory import (
+        AgentFactory,
+        extract_config,
+        extract_multi_agent_config,
+        load_agent,
+        load_multi_agent,
+        load_prompts_into_agent,
+        save_agent_config,
+        save_multi_agent_config,
+    )
+    from fairlib.core.agent_config import (
+        AgentConfigDocument,
+        MultiAgentConfigDocument,
+        deterministic_view,
+    )
+    from fairlib.core.prompts.models import PromptCapture, PromptContent
 
     # Planners
     from fairlib.modules.planning.react_planner import ReActPlanner

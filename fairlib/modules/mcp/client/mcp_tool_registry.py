@@ -139,14 +139,13 @@ class MCPToolRegistry(AbstractToolRegistry):
 
     # AbstractToolRegistry Implementation
 
-    def register_tool(self, tool: AbstractTool) -> None:
+    def _register_tool(self, tool: AbstractTool) -> None:
         """
         Register a tool manually (not typical for MCP registry).
 
         Note: Normally tools come from MCP servers via discovery,
         but this supports manual registration if needed.
         """
-        self._validate_tool_name(getattr(tool, "name", None))
         logger.info(f"Registering tool: {tool.name}")
         self._tools[tool.name] = tool
 

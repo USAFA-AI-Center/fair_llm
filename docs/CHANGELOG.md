@@ -67,6 +67,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Multi-agent configs use version `1.1` with workers nested under `manager.workers`;
   version `1.0` multi-agent files with top-level `workers` are normalized on load.
 - `load_agent` rejects `type: multi_agent` configs; use `load_multi_agent`.
+- `AbstractToolExecutor.tool_registry` read-only property on `ToolExecutor`
+  exposes the executor's registry for export alignment checks.
+- `AbstractToolRegistry.register_tool` is a template method: name validation
+  (including the `final_answer` reservation) runs on every registry before
+  `_register_tool` stores the tool.
 - Demo consolidated into `demos/demo_agent_config_export_load.py`
   (`demo_prompt_config_export.py` removed).
 - Single-agent configs export as version `1.1` with nested `prompts.content` /

@@ -73,7 +73,7 @@ class CompositeToolRegistry(AbstractToolRegistry):
         """
         self._registries.remove(registry)
 
-    def register_tool(self, tool: AbstractTool) -> None:
+    def _register_tool(self, tool: AbstractTool) -> None:
         """
         Register a tool to the first (primary) registry.
 
@@ -91,7 +91,6 @@ class CompositeToolRegistry(AbstractToolRegistry):
             raise ConfigurationError(
                 "No registries configured. Add at least one registry first."
             )
-        self._validate_tool_name(getattr(tool, "name", None))
         self._registries[0].register_tool(tool)
 
     def get_all_tools(self) -> Dict[str, AbstractTool]:

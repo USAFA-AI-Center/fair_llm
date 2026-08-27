@@ -33,9 +33,11 @@ reconstruction:
 """
 
 import asyncio
+import atexit
 import json
 import logging
 import os
+import shutil
 import tempfile
 from pathlib import Path
 
@@ -70,6 +72,7 @@ logger = logging.getLogger(__name__)
 MODEL_NAME = "dolphin3-qwen25-3b"
 OUTPUT_DIR = Path(__file__).resolve().parent / "outputs"
 SCRATCH_DIR = Path(tempfile.mkdtemp(prefix="fair_agent_config_demo_"))
+atexit.register(shutil.rmtree, SCRATCH_DIR, ignore_errors=True)
 _WRITE_TRACKED_SAMPLES = os.getenv("FAIR_LLM_DEMO_WRITE_SAMPLES", "").lower() in (
     "1",
     "true",

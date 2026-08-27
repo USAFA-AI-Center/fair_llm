@@ -67,11 +67,6 @@ class ToolExecutor(AbstractToolExecutor):
 
     _PARALLEL_SAFE = frozenset({SideEffect.READ_ONLY, SideEffect.EXTERNAL_READ})
 
-    @property
-    def tool_registry(self) -> AbstractToolRegistry:
-        """The registry this executor dispatches tool calls from."""
-        return self._tool_registry
-
     def __init__(
         self,
         tool_registry: AbstractToolRegistry,
@@ -124,6 +119,11 @@ class ToolExecutor(AbstractToolExecutor):
         )
         self._parallel_read_only = bool(parallel_read_only)
         self._max_parallel_tools = max(1, int(max_parallel_tools))
+
+    @property
+    def tool_registry(self) -> AbstractToolRegistry:
+        """The registry this executor dispatches tool calls from."""
+        return self._tool_registry
 
     @property
     def event_bus(self) -> Optional[AbstractEventBus]:

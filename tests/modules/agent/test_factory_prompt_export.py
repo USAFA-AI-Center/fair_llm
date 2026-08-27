@@ -69,9 +69,6 @@ def _real_executor(*tools, planner=None) -> ToolExecutor:
         registry = planner.tool_registry
     else:
         registry = ToolRegistry()
-        for tool in tools:
-            registry.register_tool(tool)
-        return ToolExecutor(registry)
     for tool in tools:
         registry.register_tool(tool)
     return ToolExecutor(registry)
@@ -1726,6 +1723,46 @@ def test_export_rejects_planner_executor_registry_mismatch():
     agent.planner.tool_registry = ToolRegistry()
     with pytest.raises(ConfigurationError, match="same object"):
         AgentFactory().export(agent)
+
+
+def test_export_rejects_none_planner_registry_mismatch():
+    from unittest.mock import PropertyMock, patch
+
+    from fairlib.modules.planning.base_text_planner import BaseTextPlanner
+
+    agent = _build_agent()
+    assert isinstance(agent.planner, BaseTextPlanner)
+    with patch.object(
+        type(agent.planner),
+        "tool_registry",
+        new_callable=PropertyMock,
+        return_value=None,
+    ):
+        with pytest.raises(ConfigurationError, match="same object"):
+            AgentFactory().export(agent)
+
+
+def test_load_accepts_empty_top_level_workers_on_v1_multi_agent(tmp_path):
+    path = tmp_path / "team.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": "1.0",
+                "type": "multi_agent",
+                "workers": {},
+                "manager": {
+                    "prompts": {"role_definition": "Manager."},
+                    "agent": {"tools": []},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    doc = AgentFactory.read_document(str(path))
+    from fairlib.core.agent_config import MultiAgentConfigDocument
+
+    assert isinstance(doc, MultiAgentConfigDocument)
+    assert "workers" not in doc.model_dump(mode="json")
 
 
 def test_export_wraps_llm_describe_config_failure():

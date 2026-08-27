@@ -274,8 +274,8 @@ class BaseTextPlanner(AbstractPlanner):
         """The planner's prompt content: the source builder, for customization.
 
         The read side of the customization surface. An implementor reads it
-        to inspect the current content, passes it to save_builder to export
-        a prompt file as an editing scaffold, or mutates it for programmatic
+        to inspect the current content, exports it via AgentFactory.save /
+        save_agent_config as an editing scaffold, or mutates it for programmatic
         tweaks such as appending an Example at runtime.
 
         Mandatory format instructions are still merged at build time so the
@@ -293,10 +293,9 @@ class BaseTextPlanner(AbstractPlanner):
         """Swap the planner's prompt content at runtime.
 
         The supported surface for every load-new-prompts flow: assigning a
-        builder loaded from a prompt file (core.prompts.load_builder), an
-        optimized configuration coming back from fair_prompt_optimizer
-        (the agent factory's load_prompts_into_agent drives this), an A/B prompt
-        variant mid-experiment, or a per-model overlay. Assignment
+        builder from an agent config file, an optimized configuration coming
+        back from fair_prompt_optimizer (load_prompts_into_agent drives this),
+        an A/B prompt variant mid-experiment, or a per-model overlay. Assignment
         invalidates the prepared-prompt cache, so the next plan call
         rebuilds from the new content - no reconstruction, same parser
         (mandatory rules are merged on every build).

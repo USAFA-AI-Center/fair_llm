@@ -258,12 +258,13 @@ class AbstractToolRegistry(ABC):
     and a rename surfaces at the type checker rather than as a runtime miss.
 
     Reserved tool names: final_answer (FINAL_ANSWER_TOOL) is the planner
-    final-answer sentinel and must not be registered as a tool. Concrete
-    registries should call _validate_tool_name before accepting a name.
+    final-answer sentinel and must not be registered as a tool. register_tool
+    enforces that on every concrete registry via the template method below.
     """
 
-    def _validate_tool_name(self, name: str) -> None:
-        """Reject missing, empty, or reserved tool names."""
+    def _validate_tool_name(self, tool: AbstractTool) -> None:
+        """Reject tools with missing, empty, or reserved names."""
+        name = getattr(tool, "name", None)
         if not isinstance(name, str) or not name.strip():
             raise ConfigurationError("Tool must have a non-empty str name.")
         if name.strip().lower() == FINAL_ANSWER_TOOL:
@@ -272,9 +273,14 @@ class AbstractToolRegistry(ABC):
                 f"final-answer sentinel {FINAL_ANSWER_TOOL!r}."
             )
 
-    @abstractmethod
     def register_tool(self, tool: AbstractTool) -> None:
         """Add a tool to the registry, keyed by its name."""
+        self._validate_tool_name(tool)
+        self._register_tool(tool)
+
+    @abstractmethod
+    def _register_tool(self, tool: AbstractTool) -> None:
+        """Store tool after name validation (subclass hook)."""
         ...
 
     @abstractmethod

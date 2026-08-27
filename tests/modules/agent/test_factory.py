@@ -100,7 +100,7 @@ def test_load_agent_full_config_applies_role(tmp_path) -> None:
 
 
 def test_load_multi_agent_partial_worker_prompts_replace(tmp_path) -> None:
-    """The worker path (load_agent_from_config_dict) obeys the same replace
+    """The worker path (AgentFactory.load / load_multi_agent) obeys the same replace
     contract as load_agent: a role-less worker prompts section clears the
     shipped default role."""
     config = tmp_path / "team.json"

@@ -144,7 +144,7 @@ def _export_tool_registry(agent: SimpleAgent) -> AbstractToolRegistry:
     planner = agent.planner
     if isinstance(planner, BaseTextPlanner):
         planner_registry = planner.tool_registry
-        if planner_registry is not None and planner_registry is not registry:
+        if planner_registry is not registry:
             raise ConfigurationError(
                 "Cannot export agent config: planner.tool_registry and "
                 "tool_executor.tool_registry must be the same object. After "
