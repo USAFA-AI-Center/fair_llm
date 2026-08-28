@@ -1,4 +1,4 @@
-"""Prompt builder implementations for FAIR-LLM."""
+"""PromptBuilder: assembles the system prompt and the message list sent to the model."""
 
 from __future__ import annotations
 
@@ -19,10 +19,7 @@ from fairlib.core.prompts.items import (
 
 
 class PromptBuilder:
-    """
-    Assembles a system prompt and combines it with conversation history
-    to create a structured list of messages for a chat model.
-    """
+    """Assembles a system prompt from its items and combines it with history into a message list."""
 
     def __init__(self):
         self.role_definition: Optional[RoleDefinition] = None
@@ -33,15 +30,11 @@ class PromptBuilder:
         self.date_context: DateContextMixin = DateContextMixin()
 
     def clone(self) -> "PromptBuilder":
-        """Creates a deep copy of this builder instance."""
+        """Return a deep copy of this builder."""
         return copy.deepcopy(self)
 
     def add_tool_registry(self, tool_registry: AbstractToolRegistry) -> None:
-        """Populate the tool catalog from a registry.
-
-        Each entry is derived from the tool's input schema, so the field list the
-        model sees stays in lockstep with the schema the executor enforces.
-        """
+        """Add a ToolCatalogEntry for every registered tool, derived from its input schema."""
         for name, tool in tool_registry.get_all_tools().items():
             self.tool_instructions.append(
                 ToolCatalogEntry(name, tool.description, tool.input_schema)
@@ -58,9 +51,10 @@ class PromptBuilder:
         return self.date_context.get_current_date_context()["date_context"]
 
     def build_system_prompt_string(self, *, include_date_context: bool = True) -> str:
-        """
-        Builds the static system prompt string from all configured items.
-        This string contains the instructions for the agent.
+        """Build the system prompt string from all configured items.
+
+        include_date_context=False leaves the date section out, which gives a
+        stable string for export and comparison.
         """
         prompt_parts = []
         if self.role_definition:
@@ -90,11 +84,8 @@ class PromptBuilder:
             )
             prompt_parts.append(f"# --- Example Workflows ---\n{rendered_examples}")
         if include_date_context and self.date_context:
-            # Render the human-readable date line only: prompt bytes must be
-            # stable across plan calls within a day (a per-call timestamp
-            # defeats provider prompt caching and KV-cache reuse), and raw
-            # dict repr does not belong in a prompt. Set date_context to
-            # None to disable the section.
+            # Only the date line, so prompt bytes stay stable within a day
+            # for provider prompt caching. Set date_context to None to disable.
             date_line = self.get_date_context_line()
             if date_line:
                 prompt_parts.append(f"# --- Current Date Information ---\n{date_line}")
@@ -104,10 +95,7 @@ class PromptBuilder:
     def build_message_list(
         self, history: List[Message], user_input: Optional[str]
     ) -> List[Message]:
-        """
-        Constructs the final list of messages to be sent to the LLM using the
-        native chat format.
-        """
+        """Build the message list for the model: system prompt, history, then the user turn."""
         messages = []
         system_prompt_content = self.build_system_prompt_string()
 
@@ -116,18 +104,12 @@ class PromptBuilder:
 
         messages.extend(history)
 
-        # Falsy check, deliberately NOT an is-None check: None (the loop's
-        # continuation signal) and an empty string both mean "no user
-        # message this turn", so neither appends a user message and prompt
-        # bytes do not depend on which one arrives.
+        # Falsy check on purpose: None and "" both mean no user message this turn.
         if user_input:
             message = Message(role="user", content=user_input)
-            # Skip the append only when this turn is already the LAST
-            # history entry (the validator path pre-commits the user turn
-            # before building). The comparison is against the last entry
-            # alone: matching anywhere in history would silently drop a
-            # repeated message ("yes", "ok") as a false duplicate and
-            # invoke the model with no current user turn.
+            # Skip only when this turn is already the last history entry (the
+            # validator path pre-commits it); matching anywhere in history
+            # would drop a repeated "yes" or "ok" as a false duplicate.
             if not history or history[-1] != message:
                 messages.append(message)
 

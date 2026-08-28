@@ -272,3 +272,14 @@ async def test_grep_max_matches_truncates(tree):
     out = await GrepTool(tree).acall(GrepInput(pattern=".", max_matches=2))
     assert len(out.matches) == 2
     assert out.truncated is True
+
+
+@pytest.mark.asyncio
+async def test_read_file_byte_cap_reads_settings(tree, restore_settings_singleton):
+    import fairlib.core.config as config_mod
+
+    config_mod.settings.limits.files.max_read_bytes = 7
+    out = await ReadFileTool(tree).acall(ReadFileInput(path="readme.md"))
+    assert out.content == "# Title"
+    assert out.truncated is True
+    assert out.size_bytes > 7

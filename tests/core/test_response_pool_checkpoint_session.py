@@ -1,9 +1,9 @@
+from fairlib.core.base_agent import BaseAgent
 from fairlib.core.checkpoint import AgentCheckpoint
 from fairlib.core.message import Message
-from fairlib.utils.response_pool import ResponsePool
 from fairlib.core.session import JsonSessionStore, SessionRegistry, SessionStatus
 from fairlib.modules.memory.base import WorkingMemory
-from fairlib.core.base_agent import BaseAgent
+from fairlib.utils.response_pool import ResponsePool
 
 
 class _CheckpointAgent(BaseAgent):

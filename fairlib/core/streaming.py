@@ -1,18 +1,8 @@
-# fairlib.core.streaming.py
-"""
-Shared consumption of a streaming model call into typed bus events.
+"""Consume a streaming model call into typed bus events.
 
-consume_model_stream is the single implementation behind every streaming
-model call in the framework: the planner's turn completion and the
-agent's validator-rewrite call both delegate here, so the event contract
-(one start, contiguous chunk deltas, exactly one end per start) is
-written once. It lives in core because it depends only on the model and
-event-bus interfaces plus the core event types, and both the planning
-and agent modules consume it.
-
-consume_model_stream is a module function rather than a class: it is a
-stateless transform over one model call with no state or polymorphism
-to earn a class.
+consume_model_stream is the one implementation behind every streaming model
+call (planner turns and the validator rewrite), so the event contract of one
+start, contiguous chunk deltas, and exactly one end is written once.
 """
 
 import asyncio
@@ -32,12 +22,10 @@ from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import Message
 
-# Process-wide monotonic stream ids. next() on itertools.count is atomic
-# under CPython, so concurrent agents sharing the process never collide.
+# Process-wide monotonic stream ids; next() on itertools.count is atomic under CPython.
 _STREAM_IDS = itertools.count(1)
 
-# Loop sentinel distinct from every possible yielded value, so an adapter
-# that (incorrectly) yields None cannot end the stream early.
+# Loop sentinel distinct from any yielded value, so a yielded None cannot end the stream early.
 _STREAM_EXHAUSTED = object()
 
 
@@ -49,41 +37,20 @@ async def consume_model_stream(
     source: StreamSource,
     step: Optional[int] = None,
 ) -> str:
-    """Consume llm.astream to exhaustion, emitting typed stream events.
+    """Consume llm.astream to exhaustion, emitting typed stream events, and return the text.
 
-    Returns the accumulated response text, which the caller hands to the
-    same parse or return path the non-streaming ainvoke call feeds. When
-    events is None the model is still consumed via astream but nothing
-    is emitted.
+    When events is None the model is still consumed via astream but nothing
+    is emitted. The start event fires once the first chunk attempt resolves
+    whether the adapter streams natively; a call that fails before that emits
+    nothing. After a start, exactly one end event follows on every path.
+    Chunk events carry non-empty text deltas only.
 
-    Event contract:
-    - The start event is emitted only after the first chunk attempt
-      resolves whether the adapter streams natively; a call that fails
-      before its first chunk emits nothing (the stream never opened).
-      The one exception is the simulated replay: NotImplementedError
-      commits the call to streaming mode, so the start precedes the
-      replay invocation and a replay failure still closes the stream.
-      After a start, exactly one end event follows on every path.
-    - Chunk events carry non-empty text deltas only; empty or non-text
-      chunk contents are skipped without consuming a chunk_index.
-    - An adapter that does not stream (NotImplementedError before the
-      first chunk) is replayed via ainvoke as a single chunk with
-      simulated=True on start and end. A NotImplementedError raised
-      AFTER the first chunk propagates instead - falling back there
-      would invoke the model twice. An adapter that buffers internally
-      and yields one full chunk (the load balancer) reports
-      simulated=False: the caller cannot see through the adapter, by
-      the same agnosticism rule that keeps provider types inside the
-      MAL. A non-text response on the replay path accumulates as ""
-      and the caller's normal empty-content handling applies.
-    - Mid-stream DegradedResponse: end(DEGRADED) is emitted, the partial
-      accumulation is DISCARDED (parsing a truncated body would
-      manufacture parse errors that mask the real degradation), and the
-      typed error propagates.
-    - Cancellation: end(CANCELLED) is emitted and CancelledError
-      re-raised immediately - never swallowed.
-    - Any other exception: end(ERROR) is emitted and the exception
-      propagates unwrapped, so a start is never left dangling.
+    An adapter that raises NotImplementedError before the first chunk is
+    replayed via ainvoke as a single chunk with simulated=True; raised after
+    the first chunk it propagates, since a replay would invoke the model
+    twice. A mid-stream DegradedResponse emits end(DEGRADED), discards the
+    partial text, and propagates. Cancellation emits end(CANCELLED) and
+    re-raises; any other exception emits end(ERROR) and propagates unwrapped.
     """
     stream_id = next(_STREAM_IDS)
 
@@ -95,9 +62,8 @@ async def consume_model_stream(
         iterator = llm.astream(messages)
         first_chunk: Optional[Message] = await iterator.__anext__()
     except NotImplementedError:
-        # The adapter cannot stream, so the call is committed to the
-        # simulated mode: the start event precedes the replay invocation
-        # and a replay failure still closes the stream with an end event.
+        # Simulated mode: the start precedes the replay call so a replay
+        # failure still closes the stream with an end event.
         _emit(
             ModelStreamStartEvent(
                 stream_id=stream_id, source=source, step=step, simulated=True
@@ -180,12 +146,9 @@ async def consume_model_stream(
         try:
             chunk = first_chunk
             while chunk is not _STREAM_EXHAUSTED:
-                # A yielded None (or any shape without a content
-                # attribute) is a malformed adapter chunk and raises a
-                # typed AdapterError, closing the stream with end(ERROR)
-                # - it must not silently truncate the response. A
-                # conforming chunk whose content is empty or not text is
-                # skipped without consuming a chunk_index.
+                # A chunk without a content attribute is a malformed adapter
+                # chunk and closes the stream with a typed AdapterError rather
+                # than silently truncating the response.
                 try:
                     content = chunk.content
                 except AttributeError as exc:
@@ -204,10 +167,8 @@ async def consume_model_stream(
                         chunk_index=chunk_count,
                         step=step,
                     )
-                    # Counted before the emit so the end event's
-                    # chunk_count stays accurate even if a misbehaving
-                    # subscriber lets a BaseException escape the bus
-                    # mid-delivery.
+                    # Counted before the emit so chunk_count stays accurate if
+                    # a subscriber lets a BaseException escape mid-delivery.
                     chunk_count += 1
                     _emit(event)
                 try:
@@ -215,11 +176,9 @@ async def consume_model_stream(
                 except StopAsyncIteration:
                     chunk = _STREAM_EXHAUSTED
         finally:
-            # Consumer-side failures (a malformed chunk, a misbehaving
-            # subscriber) abandon the generator between yields; close it
-            # so adapter cleanup (e.g. a background generation thread's
-            # streamer) runs. On exhaustion this is a no-op. Errors from
-            # the close itself never mask the propagating cause.
+            # Close the generator so adapter cleanup runs when a consumer-side
+            # failure abandons it between yields; a close error never masks
+            # the propagating cause.
             aclose = getattr(iterator, "aclose", None)
             if aclose is not None:
                 try:

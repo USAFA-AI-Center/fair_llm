@@ -13,8 +13,8 @@ from fairlib.core.interfaces.tools import (
     TextResult,
     ToolOutput,
 )
-from fairlib.modules.planning.react_planner import ReActPlanner
 from fairlib.modules.action.tools.registry import ToolRegistry
+from fairlib.modules.planning.react_planner import ReActPlanner
 
 
 class _EchoTool(AbstractTool):

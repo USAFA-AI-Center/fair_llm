@@ -1,12 +1,11 @@
 # tests/modules/memory/test_base.py
-import pytest
 from unittest.mock import MagicMock
 
-from fairlib.modules.memory.base import WorkingMemory, LongTermMemory
-
-from fairlib.core.message import Message
+import pytest
 
 from fairlib.core.interfaces.memory import AbstractVectorStore
+from fairlib.core.message import Message
+from fairlib.modules.memory.base import LongTermMemory, WorkingMemory
 
 
 @pytest.fixture

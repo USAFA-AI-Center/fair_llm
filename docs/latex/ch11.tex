@@ -309,19 +309,19 @@ are configured with dependencies when they are constructed. This is a healthy
 design pattern because it keeps the tool itself generic while letting the
 application decide what backend or resource it should use.
 
-A good example is \texttt{KnowledgeBaseQueryTool}, which takes a retriever rather
+A good example is \texttt{RAGQueryTool}, which takes a retriever rather
 than being hardcoded to one storage backend. That means the same tool concept
 can sit on top of ChromaDB, FAISS, reranked retrieval, or some future retrieval
 path.
 
 \begin{lstlisting}[language=Python]
-from fairlib import ToolRegistry, KnowledgeBaseQueryTool, SimpleRetriever
+from fairlib import ToolRegistry, RAGQueryTool, SimpleRetriever
 
 retriever = SimpleRetriever(vector_store)
-knowledge_tool = KnowledgeBaseQueryTool(retriever)
+rag_tool = RAGQueryTool(retriever)
 
 registry = ToolRegistry()
-registry.register_tool(knowledge_tool)
+registry.register_tool(rag_tool)
 \end{lstlisting}
 
 This is worth noticing as a design lesson. A tool often represents a capability,
@@ -346,7 +346,7 @@ should study:
 \item
   \textbf{\texttt{GraphingTool}:} a capability that produces a concrete artifact.
 \item
-  \textbf{\texttt{KnowledgeBaseQueryTool}:} a retrieval-backed tool for RAG.
+  \textbf{\texttt{RAGQueryTool}:} a retrieval-backed tool for RAG.
 \item
   \textbf{\texttt{GradeEssayFromRubricTool}} and
   \textbf{\texttt{GradeCodeFromRubricTool}:} examples of tools that wrap more

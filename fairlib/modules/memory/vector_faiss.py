@@ -1,31 +1,35 @@
 # fairlib/modules/memory/vector_faiss.py
 
 from __future__ import annotations
-import os
+
 import json
+import os
 import pickle
-from typing import List, Dict, Any, Optional, Mapping
+from typing import Any, Dict, List, Mapping, Optional
+
 import numpy as np
 
 from fairlib.core.errors import ConfigurationError
-from fairlib.core.interfaces.memory import AbstractVectorStore, AbstractEmbedder
+from fairlib.core.interfaces.memory import AbstractEmbedder, AbstractVectorStore
 from fairlib.core.types import Document
 from fairlib.modules.memory.filters import metadata_matches
 
 try:
     import faiss
+
     try:
         faiss.omp_set_num_threads(os.cpu_count() or 1)
     except Exception:
         pass
     _FAISS_AVAILABLE = True
-except ImportError: 
+except ImportError:
     _FAISS_AVAILABLE = False
 
 try:
     import torch
+
     _TORCH_AVAILABLE = True
-except Exception: 
+except Exception:
     _TORCH_AVAILABLE = False
 
 
@@ -59,8 +63,8 @@ class FaissVectorStore(AbstractVectorStore):
         self._mapping_path = os.path.join(self.index_dir, "mapping.pkl")
         self._mapping_json_path = os.path.join(self.index_dir, "mapping.json")
 
-        self.index = None                 # faiss.Index (wrapped in IndexIDMap)
-        self.gpu_index = None             # optional GPU mirror
+        self.index = None  # faiss.Index (wrapped in IndexIDMap)
+        self.gpu_index = None  # optional GPU mirror
         self.index_dim: Optional[int] = None
         self.faiss_on_gpu = False
 
@@ -100,7 +104,11 @@ class FaissVectorStore(AbstractVectorStore):
         if self.normalize:
             faiss.normalize_L2(q)
 
-        search_index = self.gpu_index if (self.faiss_on_gpu and self.gpu_index is not None) else self.index
+        search_index = (
+            self.gpu_index
+            if (self.faiss_on_gpu and self.gpu_index is not None)
+            else self.index
+        )
         if metadata_filter:
             search_k = min(fetch_k or self.ntotal, self.ntotal)
         else:
@@ -128,6 +136,7 @@ class FaissVectorStore(AbstractVectorStore):
     ) -> List[Document]:
         # Default async behavior is fine, but explicit override is ok too.
         import asyncio
+
         return await asyncio.to_thread(
             self.similarity_search,
             query,
@@ -145,7 +154,10 @@ class FaissVectorStore(AbstractVectorStore):
         """Load index and mapping from disk. Returns True if successful."""
         has_json_mapping = os.path.exists(self._mapping_json_path)
         has_pickle_mapping = os.path.exists(self._mapping_path)
-        if not (os.path.exists(self._index_path) and (has_json_mapping or has_pickle_mapping)):
+        if not (
+            os.path.exists(self._index_path)
+            and (has_json_mapping or has_pickle_mapping)
+        ):
             return False
 
         cpu_index = faiss.read_index(self._index_path)
@@ -181,7 +193,12 @@ class FaissVectorStore(AbstractVectorStore):
 
         texts = [d.page_content for d in self._documents]
         metas = [d.metadata for d in self._documents]
-        payload = {"version": 1, "page_contents": texts, "metadatas": metas, "dim": self.index_dim}
+        payload = {
+            "version": 1,
+            "page_contents": texts,
+            "metadatas": metas,
+            "dim": self.index_dim,
+        }
         with open(self._mapping_json_path, "w", encoding="utf-8") as f:
             json.dump(payload, f, indent=2, sort_keys=True)
         # Keep the historical filename for existing tests and downstream tools
@@ -205,7 +222,9 @@ class FaissVectorStore(AbstractVectorStore):
             self._maybe_move_to_gpu()
         else:
             if self.index_dim is not None and self.index_dim != dim:
-                raise ConfigurationError(f"Embedding dimension mismatch: existing={self.index_dim}, new={dim}")
+                raise ConfigurationError(
+                    f"Embedding dimension mismatch: existing={self.index_dim}, new={dim}"
+                )
 
     def _maybe_move_to_gpu(self):
         """Create/refresh a GPU mirror if requested and available."""
@@ -217,7 +236,7 @@ class FaissVectorStore(AbstractVectorStore):
             self.faiss_on_gpu = False
             self.gpu_index = None
             return
-        try: 
+        try:
             res = faiss.StandardGpuResources()
             self.gpu_index = faiss.index_cpu_to_gpu(res, 0, self.index)
             self.faiss_on_gpu = True

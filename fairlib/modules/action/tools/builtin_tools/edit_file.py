@@ -3,10 +3,9 @@
 """
 The edit tool: replace one exact substring in an existing text file.
 
-The edit is anchored on an old_string that must occur exactly once in the file.
-Zero matches or more than one are refused as typed failures rather than guessed
-at, so an edit either lands on the one intended spot or does not happen at all.
-A binary file is refused, the same as the read tool.
+old_string must occur exactly once; zero or several matches are refused, so
+an edit either lands on the intended spot or does not happen. A binary file
+is refused.
 """
 
 from pydantic import BaseModel, Field
@@ -23,7 +22,9 @@ class EditFileInput(BaseModel):
     """A path within the root and the exact substring swap to apply."""
 
     path: str = Field(description="File path relative to the tool's root directory.")
-    old_string: str = Field(description="The exact text to replace; must occur exactly once.")
+    old_string: str = Field(
+        description="The exact text to replace; must occur exactly once."
+    )
     new_string: str = Field(description="The text to put in its place.")
 
 

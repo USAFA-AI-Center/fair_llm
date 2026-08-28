@@ -191,12 +191,14 @@ class TestPlannerParseErrorEvent:
 
     @pytest.mark.asyncio
     async def test_raw_output_truncated_to_bound(
-        self, real_memory_components, build_agent
+        self, real_memory_components, build_agent, restore_settings_singleton
     ):
-        """raw_output on the event is truncated before fan-out so a huge
-        verbatim model output does not balloon the payload or over-expose
-        context to subscribers. The bound is 500 characters.
+        """raw_output on the event is bounded before fan-out by
+        limits.agent.max_event_raw_output_chars (500 here).
         """
+        import fairlib.core.config as config_mod
+
+        config_mod.settings.limits.agent.max_event_raw_output_chars = 500
         events: List[PlannerParseErrorEvent] = []
         agent = build_agent(real_memory_components, max_steps=3)
         agent.events.subscribe(PlannerParseErrorEvent, events.append)
@@ -213,7 +215,7 @@ class TestPlannerParseErrorEvent:
 
         assert events  # at least the first attempt fired
         assert all(len(e.raw_output) == 500 for e in events)
-        assert all(e.raw_output == "x" * 500 for e in events)
+        assert all(e.raw_output == "x" * 497 + "..." for e in events)
 
 
 # ToolCallPre / ToolCallPost

@@ -1,11 +1,12 @@
 # tests/modules/tools/builtin_tools/test_web_searcher.py
 import asyncio
 import json
+
 import pytest
 
 import fairlib.modules.action.tools.builtin_tools.web_searcher as ws
-from fairlib.modules.action.tools.builtin_tools.web_searcher import WebSearchInput
 from fairlib.core.errors import ConfigurationError, ToolInvocationError
+from fairlib.modules.action.tools.builtin_tools.web_searcher import WebSearchInput
 
 
 def _use(tool, query: str, **kwargs) -> str:
@@ -299,7 +300,7 @@ def test_use_happy_path_with_cache(monkeypatch):
     assert "from_cache" not in out1  # first response shape (no from_cache key)
     assert provider.calls and provider.calls[0]["kwargs"]["count"] == 5
 
-    # Second call with same (enhanced) query → should serve from cache
+    # Second call with same (enhanced) query -> should serve from cache
     out2 = json.loads(_use(tool, "climate data", search_type="general"))
     assert out2["from_cache"] is True
     assert out2["results"] == out1["results"]
@@ -318,3 +319,27 @@ def test_use_all_providers_fail_and_error_shape(monkeypatch):
     assert "p1: bad A" in payload["details"][0]
     assert "p2: bad B" in payload["details"][1]
     assert payload["query"].startswith("query that fails")
+
+
+def test_query_log_line_is_newline_safe(monkeypatch, caplog, safe_logs_on):
+    # With logging.safe_logs on, the model-authored query cannot put a
+    # newline into the search log line.
+    import logging
+
+    tool = ws.WebSearcherTool(
+        {"google_api_key": "K", "google_search_engine_id": "CX", "max_results": 5}
+    )
+    monkeypatch.setattr(tool, "date_context_mix", _FakeDateContext(""))
+    provider = _FakeProvider(
+        name="p", results=[{"title": "A", "snippet": "s", "url": "https://x/a"}]
+    )
+    monkeypatch.setattr(tool, "providers", [provider])
+
+    hostile = "climate\n2026-01-01 00:00:00 CRITICAL fairlib.core FAKE: wipe"
+    with caplog.at_level(
+        logging.DEBUG, logger="fairlib.modules.action.tools.builtin_tools.web_searcher"
+    ):
+        _use(tool, hostile, search_type="general")
+    for r in caplog.records:
+        assert "\n" not in r.getMessage()
+        assert "\r" not in r.getMessage()

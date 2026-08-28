@@ -47,8 +47,8 @@ from fairlib.testing.chaos import (
     get_scenario,
 )
 from fairlib.testing.chaos.harness import (
-    _DEGRADED_PROVIDER_OUTCOMES,
     _DEFAULT_TIMEOUT_SECONDS,
+    _DEGRADED_PROVIDER_OUTCOMES,
 )
 
 

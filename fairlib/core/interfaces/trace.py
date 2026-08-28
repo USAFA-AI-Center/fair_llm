@@ -21,28 +21,23 @@ class AbstractAgentRunTrace(abc.ABC):
     """Structured trace for one agent run."""
 
     @abc.abstractmethod
-    def to_dict(self) -> dict[str, Any]:
-        ...
+    def to_dict(self) -> dict[str, Any]: ...
 
     @abc.abstractmethod
-    def save(self, path: str | Path) -> Path:
-        ...
+    def save(self, path: str | Path) -> Path: ...
 
 
 class AbstractTraceRecorder(abc.ABC):
     """Subscribe to an event bus and build an append-only run trace."""
 
     @abc.abstractmethod
-    def start(self) -> None:
-        ...
+    def start(self) -> None: ...
 
     @abc.abstractmethod
-    def stop(self) -> None:
-        ...
+    def stop(self) -> None: ...
 
     @abc.abstractmethod
-    def record(self, event: FairlibEvent) -> None:
-        ...
+    def record(self, event: FairlibEvent) -> None: ...
 
     @abc.abstractmethod
     def finish(
@@ -51,8 +46,7 @@ class AbstractTraceRecorder(abc.ABC):
         input_text: str,
         output: Optional[str] = None,
         error: Optional[BaseException] = None,
-    ) -> AbstractAgentRunTrace:
-        ...
+    ) -> AbstractAgentRunTrace: ...
 
     def __enter__(self) -> "AbstractTraceRecorder":
         self.start()

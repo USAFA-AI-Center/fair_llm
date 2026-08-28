@@ -47,14 +47,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `CitationVerifier` checks generated citations against that allowed set
   (and an optional `AbstractSourceLookup`) and reports a fabrication rate
   that excludes `could_not_check` and `source_unreachable`.
-  `KnowledgeBaseQueryTool` observations now use the numbered format, accumulate
-  a session-scoped `grounded_context` across retrieves, and expose
-  `reset_grounding()`. External lookup is opt-in via `AbstractSourceLookup`
-  (no concrete HTTP lookup ships in this release). Demo:
+  `RAGQueryTool` observations use the numbered format, accumulate a
+  session-scoped `grounded_context` across retrieves, and expose
+  `reset_grounding()`; the tool result carries no `Observation:` marker of
+  its own (the planner adds the framework marker once). External lookup is
+  opt-in via `AbstractSourceLookup` (no concrete HTTP lookup ships in this
+  release). Demo:
   `demos/demo_two_sided_grounding.py` (live local model by default).
 
 - `fairlib.testing.chaos` - seeded fault-injection helpers (`FaultInjector`,
-  `ChaosScenario`, `ChaosEventBus`) for reproducible resilience tests and demos.
+  `ChaosScenario`, `ChaosEventBus`) for reproducible resilience tests.
   Scenarios walk a deterministic schedule that dispatches provider failures and
   timeouts through real MAL paths; harness-level `RUN_ABORT` aborts `run_scheduled`
   with partial results; `DROP_EVENT` is proven against a real `ToolExecutor` in
@@ -62,9 +64,390 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   tool-raised chaos errors are absorbed by
   standard tool-error isolation (demonstrated); session save/restore is exercised
   via `JsonSessionStore` against a real agent.
+- Root-level exports: `load_agent`, `save_agent_config`, `BreakerState`,
+  `CircuitBreakerRegistry`, `DocumentProcessor`, and
+  `create_mcp_enhanced_registry` now resolve from the package root and are
+  listed in `__all__`, locked by `tests/test_public_api.py`.
+- `documents` optional extra (`pdfplumber`, `pdf2image`, `pytesseract`) for
+  `DocumentProcessor` PDF ingestion; `[all]` includes it. The README notes the
+  `poppler`/`tesseract` system binaries pip cannot install.
+- `fairlib.core.text_hygiene`: `collapse_untrusted_text` renders untrusted
+  text as one bounded visible line for a prompt, `strip_invisible_text`
+  removes invisible characters from a data body while keeping its line
+  structure, and `log_safe` is the one-line form for a log record. Invisible
+  means Unicode Cc (except newline, tab, and carriage return), Cf, and the
+  whole Default_Ignorable property (variation selectors, the combining
+  grapheme joiner, script fillers, and the reserved code points in those
+  blocks), so the invisible-ink byte channel is closed while ordinary
+  combining accents survive. Both transforms are opt-in; see Changed.
+- `RAGQueryTool` invisible-strips each retrieved passage body (when text
+  hygiene is on) before the grounder numbers and frames it, so a poisoned
+  document cannot smuggle a zero-width or bidi-override payload into the
+  grounded observation.
+- MCP tool adapter: schema property descriptions survive into the
+  synthesized Pydantic input model, and every piece of server-declared text
+  that reaches the tool catalog (property descriptions, property names, the
+  tool name) passes through `collapse_untrusted_text`, bounded by
+  `limits.mcp.max_schema_text_chars` and `limits.mcp.max_tool_name_chars`.
+  The raw property name is kept as the field alias and the raw tool name for
+  wire dispatch, so the server still receives its exact keys. When two
+  server-declared tool names clean to the same catalog name the registry
+  keeps the first and drops the collision with a warning. Malformed or
+  hostile schema shapes (null property definitions, boolean sub-schemas, a
+  non-list `required`) degrade to a plain description instead of dropping
+  the tool. Tool results are invisible-stripped with line structure kept
+  (all format characters go, including zero-width joiners, a deliberate
+  security-over-fidelity trade). Per-server caps on `MCPServerConfig`,
+  each 0 (unlimited) by default: `max_tool_description_chars` bounds the
+  description line, a schema declaring more than
+  `max_tool_schema_properties` properties or `required` entries falls back
+  to the permissive extra-allow input model (the tool still dispatches;
+  the call-time allowlist reads the raw schema), and tools past
+  `max_tools_per_server` are dropped with a warning. The registry builds
+  adapters in a worker thread, tracks tool ownership by exact server
+  identity (never by prefix matching) so `remove_server` and
+  `get_tools_by_server` cannot claim another server's tools, refuses a
+  server name that extends another's at an underscore boundary (`docs` vs
+  `docs_internal`) with a `ConfigurationError` because the composite
+  catalog names would collide, refuses `register_tool` on a name already
+  registered, swaps a server's replacement tool set in atomically after
+  discovery, and drops a definition without a usable string `name` (the
+  adapter raises the typed `MCPError`) while keeping the server's other
+  tools.
+- `DocumentProcessor.stats` gains `files_skipped_missing_deps`, counting
+  files skipped by the folder loaders because an optional extra is not
+  installed, so stats account for every attempted file.
 
 ### Changed
 
+- Every cap fairlib applies lives in `settings.yml` under `limits:` and
+  defaults to 0, which means unlimited; hardening is opt-in. The framework
+  ships without bounds so the effect of an unbounded tool result, summary, or
+  upload is visible rather than hidden. `fairlib.core.limits` (`limit`,
+  `limit_float`, `switch`, `bounded`, `unlimited`) reads the values without
+  importing the settings module at import time, so core modules can use it.
+  `bounded` is the plain head cut in fairlib: a cut string is exactly the
+  cap long and ends with `...`, so a trace, event, or report shows where a
+  cut happened; `collapse_untrusted_text`, `log_safe`, the schema hint on a
+  validation failure, and the lifecycle-hook audit values all cut through
+  it, as do the `WebDataExtractor` context and extraction text
+  (`limits.extraction`), the worker tool's raw_output and the parse-error
+  wording in the agent's correction message (`limits.agent`), and the text
+  every planner carries on a repair event
+  (`json_recovery.event_text`, bounded by `limits.planner.max_event_text_chars`
+  for `ReActPlanner` and `SimpleReActPlanner` alike). The compaction snips
+  that keep a head and a
+  tail, and the executor's observation cut, carry their own markers naming
+  the dropped length. The module constants and inline literals that held
+  these values are gone:
+
+  | Setting | Read by | Replaces |
+  |---|---|---|
+  | `limits.observation.max_result_chars` | `ToolExecutor`, every observation | per-tool caps, `MCPServerConfig.max_tool_result_chars` |
+  | `limits.observation.max_schema_hint_chars` | `ToolInputValidationError.render_observation` | `_MAX_SCHEMA_HINT_CHARS` |
+  | `limits.planner.max_raw_output_chars` | `PlannerParseError.raw_output` | `PLANNER_RAW_OUTPUT_MAX` |
+  | `limits.planner.max_event_text_chars` | planner repair events | `_EVENT_TEXT_MAX` |
+  | `limits.planner.max_stream_hold_chars` | `KVFinalAnswerStreamFilter` | `_MAX_HELD` |
+  | `limits.planner.max_kv_response_chars` | `match_simple_react_kv` | `_SIMPLE_REACT_KV_MAX_CHARS` |
+  | `limits.agent.max_event_raw_output_chars` | `PlannerParseErrorEvent.raw_output` | `_RAW_OUTPUT_EVENT_MAX` |
+  | `limits.agent.max_verification_feedback_chars` | verifier and lifecycle-hook feedback | `_VERIFICATION_FEEDBACK_EVENT_MAX`, `_HOOK_AUDIT_VALUE_MAX` |
+  | `limits.agent.max_tool_retry_after_seconds` | tool retry delay clamp | `_MAX_TOOL_RETRY_AFTER_SECONDS` |
+  | `limits.agent.max_steps_ceiling` | `load_agent` step validation | `_MAX_STEPS_CEILING` |
+  | `limits.agent.max_worker_raw_output_chars` | `WorkerAgentTool` rejected-answer raw_output | literal 200 |
+  | `limits.agent.max_correction_chars` | parse-error wording in the agent's correction message | literal 500 |
+  | `limits.extraction.max_llm_text_chars` | fetched page, document, or table text in every `WebDataExtractor` prompt (`_prompt_text`) | literal 5000 |
+  | `limits.extraction.max_context_chars` | the extraction context in every `WebDataExtractor` prompt and in result metadata (`_prompt_context`) | literal 200 |
+  | `limits.logging.max_record_chars` | `log_safe`, safe logging | `_DEFAULT_LOG_MAX_CHARS` |
+  | `limits.memory.max_summary_chars` | `SummarizingMemory` | `_DEFAULT_MAX_SUMMARY_CHARS` |
+  | `limits.memory.observation_snip_chars` | `SummarizingMemory` (0 never snips) | `_DEFAULT_OBSERVATION_SNIP_CHARS` |
+  | `limits.memory.max_artifact_chars` | `PathArtifactReGrounder` | `_DEFAULT_MAX_CHARS` |
+  | `limits.mcp.max_schema_text_chars` | MCP schema property text | `_MAX_SCHEMA_TEXT_CHARS` |
+  | `limits.mcp.max_tool_name_chars` | MCP tool names | `_MAX_TOOL_NAME_CHARS` |
+  | `limits.documents.max_upload_name_chars` | `save_uploaded_file` | `_MAX_UPLOAD_NAME_CHARS` |
+  | `limits.documents.max_upload_mb` | `save_uploaded_file` | `rag_system.document_processing.max_upload_bytes` |
+  | `limits.autograder.max_report_name_chars`, `max_raw_output_chars` | grade reports | `_MAX_REPORT_NAME_CHARS`, `_MAX_RAW_OUTPUT_CHARS` |
+  | `limits.files.max_read_bytes`, `max_write_bytes` | `ReadFileTool`, the write and edit file tools | `DEFAULT_MAX_BYTES`, `DEFAULT_MAX_WRITE_BYTES` |
+  | `limits.shell.default_timeout_seconds`, `max_timeout_seconds` | `ShellTool` (0 = no timeout) | `DEFAULT_TIMEOUT_SECONDS`, `MAX_TIMEOUT_SECONDS` |
+  | `limits.events.subscriber_warn_threshold` | `AgentEventBus` (0 = never warn) | `_SUBSCRIBER_WARN_THRESHOLD` |
+
+  `MCPServerConfig.max_tool_description_chars`, `max_tool_schema_properties`,
+  and `max_tools_per_server` stay per server and default to 0. Constructor
+  overrides keep working where they existed (`SummarizingMemory`,
+  `PathArtifactReGrounder`, `ReadFileTool`, the write tools, `ShellInput.timeout`)
+  and `ToolExecutor` gains `max_observation_chars`. The shipped state costs
+  what it says: no shell timeout unless one is set, no clamp on a
+  tool-supplied `retry_after`, no bound on the streaming parser's hold
+  buffer, and no observation snipping in compaction.
+  `demos/mcp/hostile_demo_settings.yml` is a copy-and-paste hardened profile.
+- Text hygiene is opt-in under `text_hygiene:` (`strip_invisible`,
+  `collapse_untrusted`, both off). Until switched on, `strip_invisible_text`
+  returns its input and `collapse_untrusted_text` only bounds length. A
+  `max_chars` of 0 or `None` is unbounded for both helpers and for `log_safe`.
+  One vendored table of invisible code points drives both the membership
+  check and the regex, and the strip is a single regex substitution.
+- Safe logging: every fairlib module obtains its logger from
+  `fairlib.core.log.get_logger`, which attaches a filter that, when
+  `logging.safe_logs` is on (off by default), collapses each record's message
+  and arguments to one line bounded by `limits.logging.max_record_chars` (every
+  non-string argument, numbers and bytes included, is wrapped so `%s`, `%r`,
+  `%a`, and `format()` render the collapsed text, numeric conversions
+  delegate to the object so `%d` and `%x` keep working, and a conversion that
+  raises renders as a fixed token),
+  and renders an attached `exc_info` traceback or `stack_info` to one bounded
+  line the same way (an exception message carries the same untrusted text).
+  Log call sites do not call `log_safe` by hand; `log_safe` stays exported
+  for one-off use.
+- One observation cap: `ToolExecutor` bounds every tool result and rendered
+  failure at the point the observation is built
+  (`limits.observation.max_result_chars`, one marker,
+  `fairlib.modules.action.executor.OBSERVATION_TRUNCATION_MARKER`).
+  `WebSearcherTool`'s `max_result_chars` config key,
+  `WebDataExtractor(max_result_chars=)`, the RAG tool's `max_result_chars`,
+  and `MCPServerConfig.max_tool_result_chars` are gone. Framework-authored
+  observations the agent synthesizes itself (a missing observation, a hook
+  veto, an abandoned retry) and text a post-tool lifecycle hook substitutes
+  are not capped; verifier feedback appended to an observation is bounded by
+  `limits.agent.max_verification_feedback_chars`.
+- `KnowledgeBaseQueryTool` is `RAGQueryTool` in
+  `fairlib.modules.action.tools.rag_tool`, its input model is `RAGQueryInput`,
+  and its tool name is `search_knowledge_base`; the description does not
+  speak of course materials. Prompts that name the old tool must change.
+- Demos: every demo assembles the `SimpleAgent` it exercises.
+  `demo_two_sided_grounding` runs retrieval through `RAGQueryTool` inside an
+  agent and verifies the agent's answer; `demo_hard_timeout` shows the typed
+  timeout at the adapter and out of `agent.arun`; `demo_huggingface` ends by
+  putting the adapter behind an agent; `demo_smarter_compaction` Part 2
+  drives an agent over `SummarizingMemory`; `demo_structured_output` uses
+  `arun(validator=...)` instead of a hand-rolled retry loop.
+  `demos/mcp/mcp_hostile_server.py` declares tools that abuse every channel
+  into the prompt, and `demo_mcp_hostile_server.py` connects an agent to it
+  under the shipped settings, then under `hostile_demo_settings.yml`, prints
+  what reaches the model each time, and runs a real model over the hardened
+  registry (`demo_mcp_single_agent.py` is gone; plain MCP tool calling is
+  `demo_mcp_agent_tool_calling.py`).
+- Demos never contain `assert` (rule in `CLAUDE.md`, enforced by the
+  `py-guard` hook): `demo_multi_tool_turn`, `demo_smarter_compaction`,
+  `demo_agent_config_export_load`, and the MCP demo print what happened
+  instead. The scripted-only switch (`FAIR_DEMO_SCRIPTED_ONLY`) is gone; a
+  demo always runs its model.
+- Presentation text is ASCII across the repository: emoji, bullets, arrows,
+  em dashes, and smart quotes in demos, prompts (`fairlib.utils.rag_prompts`),
+  the `WeatherTool` result, test comments, and the README folder tree are
+  spelled in ASCII. Invisible-character constants in the hostile MCP server
+  and the text-hygiene tests are written as `\u` escapes so nothing hidden
+  sits in the source.
+- CI (`.github/workflows/tests.yml`) runs only for pull requests whose base
+  is `main` (plus manual dispatch); pushes to feature branches do not run it.
+- `ToolExecutor.aexecute` raises a typed `ToolInvocationError` for every
+  failure on the single-call path, as `aexecute_batch` already did: a tool
+  input the JSON encoder rejects (a lone surrogate the model emitted), a
+  security manager that raises from `validate_input`, or a result whose
+  rendering raises are all wrapped, never an untyped error out of the
+  executor. Every plain head cut in fairlib (`fairlib.core.limits.bounded`,
+  which the hook and verifier feedback bounds, the planner and event text
+  bounds, and the MCP and autograder caps all use) and the observation cap
+  measure and slice an exact `str` (`fairlib.core.limits.exact_str`), so a
+  `str` subclass that lies in `__len__`, `__getitem__`, or `__str__` cannot
+  slip past a configured cap.
+- `SimpleAgent` tool retry: a `retry_after` the tool did not supply as a
+  number (a header string, a bool, an object whose conversion raises) means
+  no delay; it no longer raises out of the step loop.
+- `FairlibError.__str__` never raises and always returns an exact `str`: a
+  tool or plugin that raises a typed error with a message object whose
+  `__str__` raises or lies renders as an unrenderable-message token, so the
+  typed error survives every f-string, observation, and log line that
+  formats it.
+- `fairlib.core.limits.exception_text` is the one way a caught exception
+  becomes message text at a plugin or provider boundary: `DegradedResponse`
+  and `ToolInvocationError` classification, the action-verifier, lifecycle
+  hook, and validator wrappers, the tool-retry and `describe_config`
+  boundaries, `AgentFactory` construction errors, the executor's
+  schema-mismatch message, the MCP tool adapter, the HuggingFace and
+  load-balancer adapters' own diagnostics, and the RAG, grading, and
+  extraction tools' failure paths all use it, so an exception whose
+  `__str__` raises or lies renders as an unrenderable token instead of
+  escaping untyped. Its companion `exception_type_name` renders the type
+  name the same way (a metaclass whose `__name__` raises reads as
+  "exception"); `FairlibError`'s own fallback and
+  `BasicSecurityManager.sandbox_code_execution`'s error text use the
+  helpers too. `exact_isinstance` classifies a caught exception by its real
+  type, as an `except` clause does, so a `__class__` property that raises
+  or lies cannot break `ToolInvocationError` classification, the circuit
+  breaker, the egress check, the batch-dispatch wrappers, or the
+  HuggingFace adapter's degrade path.
+- `LoadBalancerAdapter` reports a load-manager body that is not JSON, or
+  not a JSON object, as a typed `DegradedResponse` of kind
+  `MALFORMED_RESPONSE` on every path that reads one (chat, health,
+  supported models); a `supported_models` entry that is not a list is the
+  same typed signal, and each name in it is read as an exact `str`.
+  `DegradedResponse` reads a provider exception's
+  `status_code`, `response`, and `retry_after`, and `ToolInvocationError`
+  reads an httpx response's status, under the same guard (a property that
+  raises reads as absent). Wrapper messages name the exception type and
+  its text instead of its `repr`. `autograder_utils._safe_display` hands
+  the raw value to `bounded`, which converts it under the same guard.
+- `AdvancedCalculusTool` parses expression text with the `ast` module and
+  builds its SymPy objects over a fixed allowlist of operators (`+ - * / **`,
+  unary sign), constants (`pi`, `E`, `oo`), and functions (trigonometric,
+  hyperbolic, `exp`, `log`/`ln`, `sqrt`, `Abs`); `sympify`, whose parser
+  falls back to `eval`, is never handed model-authored text. Attribute
+  access, subscripts, calls to any other name, keyword arguments, strings,
+  and non-numeric constants read as the tool's usual "Error parsing" observation
+  (a typed `ToolInputValidationError` at the parse seam), so
+  `derivative(__import__('os').system(...), x)` is rejected, not executed.
+  The variable of a command must be a plain identifier, and numeric
+  constants must be finite. The size of every number the tool handles is
+  bounded by the interpreter's integer-literal digit limit
+  (`sys.get_int_max_str_digits`, 4300 by default, 0 = no limit): one
+  measure, the largest number (rational or float, a float read from its
+  binary exponent) anywhere in a value, is applied to every value the
+  walker builds after SymPy builds it, so a number with more digits than
+  that (a coefficient SymPy distributes, as in `(10**4299*x)**4300`, or a
+  float such as `1e308**15`, included) or a power whose exponent's integer part
+  (a float exponent measured the same way)
+  is larger than that (rational exponents and exponents SymPy composes, such
+  as `(x**4300)**4300` or `exp(10**7*log(x))`, included) is refused before
+  any further computation; a power is estimated from the largest number
+  in its base before it is evaluated, a definite integral whose estimate
+  exceeds the limit is refused before integrating, and a result the
+  interpreter cannot render within the limit is the same refusal. So
+  `9**9**9`, `2**(10**10/3)`, `integral((x**4300)**4300, x, 0, 1)`,
+  `derivative((10**4299*x)**4300, x)`, and `derivative(10**4298*x**4300, x)`
+  all read as "too large to evaluate" instead of occupying the process or
+  echoing the interpreter's advice. The rule bounds the numbers SymPy
+  builds and renders; the algorithmic cost of a symbolic computation on
+  small numbers stays SymPy's own.
+  Parser and walker limits (source size, nesting depth) and a call with
+  the wrong number of arguments are the same typed rejection, and the tool
+  renders every failure through `exception_text`.
+- `GraphingTool` raises a `ToolInvocationError` carrying its tool name for
+  every failure: input with no plottable data, plotting code the sandbox
+  rejected or that produced no file (`raw_output` carries the code), and any
+  other error on the render path, wrapped through `ToolInvocationError.wrap`.
+  The executor renders and audits the failure; the tool emits no error JSON
+  and no error log record of its own, and a preview image that cannot be
+  generated is logged through `exception_text` while the plot is still
+  saved. Success is still the JSON metadata document.
+- The interactive calculator demos (`demo_advanced_calculator_calculus.py`,
+  `demo_single_agent_calculator.py`) end the session at end of input, so a
+  piped run exits after its last question.
+- `WebDataExtractor`'s API-documentation and form-interface prompts bound the
+  fetch's resolved URL (server-chosen through redirects) by
+  `limits.extraction.max_llm_text_chars`, the same cap as the fetched text.
+- Safe logging: a `Mapping` argument that raises while the filter rebuilds
+  it is replaced by a stand-in that renders every `%(key)s` as one
+  unrenderable token, so a hostile mapping costs the record its values and
+  never the log call.
+- `SimpleAgent`'s per-step machinery lives in sibling modules under
+  `fairlib.modules.agent`: `turn_normalize` (input and plan shapes),
+  `hooks` (the three lifecycle points), `tool_retry` (re-dispatch of
+  retryable failures), `verification` (post-action checks), and `screening`
+  (the shared outcome shape). The public class surface is unchanged.
+- Comments and docstrings across `fairlib/` say what the code does and why
+  in plain prose; no markdown, no history, no threat-model essays.
+- README: the install section is split into "Use fairlib in a project"
+  (`pip install fair-llm` and the extras) and "Develop fairlib" (clone and
+  `pip install -e ".[all,test]"`).
+
+- Compaction reinjection sinks clean untrusted text: the model-written
+  summary body is bounded by `limits.memory.max_summary_chars` (or
+  `SummarizingMemory(max_summary_chars=)`), invisible-stripped, and
+  banner-neutralized before it is framed, and `PathArtifactReGrounder` does
+  the same to each file body bounded by `limits.memory.max_artifact_chars`.
+  The banner vocabulary and the neutralizer live in
+  `fairlib.modules.memory._compaction_text`; the neutralizer runs after the
+  invisible strip (so a zero-width-split banner is caught when
+  `text_hygiene.strip_invisible` is on), rewrites a spelled banner phrase to
+  a hyphen-joined token, and absorbs the bar run touching it. The banner
+  grammar accepts any Unicode dash-punctuation character, the minus sign,
+  and the box-drawing horizontals as a bar, and the braille blank as a
+  space (the bar set is the minus sign, the horizontal line extension, and
+  every horizontal in the Box Drawing block, derived from the interpreter's
+  character names); tests pin the dash table and the derived set. The
+  pass is idempotent and is defense in depth: summary and re-ground
+  detection keys on Message metadata, never on this text.
+
+- `autograder_utils.format_report` and `aggregate_and_format_report` now
+  sanitize the untrusted grade file name and the grading model's output in
+  the report string they return, not only in their log lines. This covers
+  the success path as well as the error paths: the model-authored
+  `overall_feedback`, per-criterion `justification`, and `criterion` fields
+  of a well-formed grade are invisible-stripped and length-bounded (the
+  criterion label collapses to one line, prose keeps its structure) before
+  they render, so a submission that steers the grader into a valid grade
+  whose text fields carry a payload cannot smuggle a hidden or forged line
+  into a report a downstream agent or UI re-reads. The bounds are
+  `limits.autograder.max_report_name_chars` and `max_raw_output_chars`.
+  `format_report` also holds its "always return a report, never raise over
+  the fairlib boundary" contract on any malformed model output: the
+  parse-failure branch catches the whole `ValueError` family (a grading
+  model can emit a JSON integer literal past CPython's digit limit, which
+  `json.loads` raises as a bare `ValueError`, not the `JSONDecodeError`
+  subclass), and a final guarded branch degrades any other unanticipated
+  failure to a marked error report while logging the unexpected type.
+- `ToolInvocationError.render_observation` passes the rendered failure line
+  through `collapse_untrusted_text` (one visible line when text hygiene is
+  on); failure detail can quote whatever the tool talked to, so it gets the
+  same treatment as a result. Length is the executor's job.
+  `ToolInputValidationError.render_observation` appends the schema hint
+  with its newlines kept, bounded by `limits.observation.max_schema_hint_chars`.
+- `DocumentProcessor.save_uploaded_file` treats the caller-supplied file
+  name as untrusted: it rejects a non-string name, reduces it to a bare
+  basename, strips trailing dots and spaces, collapses the name to one
+  visible line bounded by `limits.documents.max_upload_name_chars` (control,
+  format, and invisible characters removed when text hygiene is on; a cut
+  name ends in the cut marker), and verifies the resolved path stays under
+  `files_directory`, raising `DocumentProcessingError` otherwise. Any
+  `ValueError`/`OSError` raised while normalizing a hostile name (an embedded
+  NUL, mixed separators) is converted to `DocumentProcessingError` so no
+  untyped error crosses the boundary. The basename reduction and the
+  containment check close path traversal (an absolute or `..`-bearing name
+  handed straight to `os.path.join` discards the base directory or keeps the
+  `..`, an arbitrary-file write outside the upload directory), and the name
+  collapse closes log injection (a name carrying a newline forges a log
+  record). The write opens with `O_NOFOLLOW`
+  where the platform provides it, so a symlink planted at the target name
+  between the containment check and the write is refused in the open
+  syscall itself (surfaced as `DocumentProcessingError`) rather than
+  followed - closing the check-then-act window instead of narrowing it.
+  Upload content is bounded by `limits.documents.max_upload_mb` when set:
+  an oversize base64 payload is rejected on its encoded length before the
+  decode allocates, and the byte length is checked again before the write.
+- `DocumentProcessor`: a file whose extractor needs a missing optional extra
+  now surfaces the actionable `ImportError` instead of silently yielding zero
+  segments; the folder loaders skip such files, keep the rest of the corpus,
+  and log the install guidance.
+- `enable_ocr` now defaults to `False` (was `True`) in both the config schema
+  and `settings.yml`. OCR needs the optional `documents` extra plus the
+  poppler and tesseract system binaries that pip cannot install, so a base
+  install must not assume it. With the default off, a base install
+  constructs and ingests non-OCR formats without touching the extra; a user
+  who sets `enable_ocr: true` without the libs now gets a loud
+  `MissingExtraError` at construction (it reliably signals intent). Consumers
+  that relied on OCR-by-default must set `enable_ocr: true` explicitly.
+- `pillow` 11.2.1 -> 12.3.0, in both `pyproject.toml` and the development
+  `requirements.txt`; `requirements.txt` also gains the `documents` extra
+  packages so the README's full-dependency dev flow covers PDF ingestion.
+- `demos/demo_huggingface_v5.py` renamed to `demos/demo_huggingface.py`; it is
+  the single HuggingFace adapter walkthrough for the pinned transformers 5.x.
+- Packaging: the wheel ships only the `fairlib` package. The setuptools
+  package discovery is scoped with `include = ["fairlib*"]`, so `demos`,
+  `tests`, `tutorials`, and `outputs` do not land as top-level packages in
+  a consumer's site-packages (an unscoped build's top_level.txt lists all
+  of them). Verified by building the wheel and confirming
+  top_level.txt contains only `fairlib`.
+- Packaging: `multidict` pinned `6.5.0 -> 6.5.1` in both `pyproject.toml` and
+  `requirements.txt`. 6.5.0 is yanked on PyPI (pip installs it with a warning,
+  uv and poetry refuse it); 6.5.1 is the drop-in next release.
+- Packaging: `requires-python` is now `>=3.11,<3.14`. Many pinned wheels
+  (torch, faiss-cpu, onnxruntime, numpy, lxml, and others) have no cp314
+  build and chromadb's pydantic.v1 shim is broken on 3.14, so a 3.14 install
+  fails deep in a build trace; the upper bound turns that into a single clear
+  "requires a different Python" message. The project stays on 3.11 - 3.13.
+- Packaging: removed the empty repository-root `__init__.py`. It made
+  `import fair_llm` resolve when Python ran from the directory above a source
+  clone, which is a trap (the library package is `fairlib`); nothing in the
+  workspace imported through it.
 - Prompt configuration export: `save_agent_config` / `load_agent` capture the full
   prompt surface to deterministic JSON or YAML. The `model` and `resolved_settings`
   sections are audit metadata; load paths use the caller-supplied `llm`.
@@ -170,6 +553,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `FinalAnswerTool` (`fairlib.modules.action.tools.builtin_tools.final_answer`):
   the `final_answer` name is reserved by the planner sentinel and rejected by
   tool registries; the unused registerable stub has been removed.
+- Demos that drove no real model or duplicated another demo's scenario:
+  `demo_synthetic_tool_result.py`, `demo_circuit_breaker.py`, and
+  `demo_degenerate_output_sanitizer.py` (no LLM; unit-test material),
+  `demo_degraded_response.py` (a scripted FakeProvider stood in for a real
+  model), `demo_single_agent_calculator_load_balancer.py` (variant of
+  `demo_single_agent_calculator.py`; the load balancer scenario lives in
+  `demo_multi_agent_load_balancer.py`), `demo_huggingface_v4.py`
+  (documented transformers v4 paths the pinned 5.1.0 environment cannot
+  exercise), and `demo_chaos_fault_suite.py` (drove a stub echo agent, no
+  real model; the chaos scenarios stay fully exercised by `tests/chaos/`).
+- `demos/outputs/calculator_agent.{json,yaml}`: `demo_agent_config_export_load.py`
+  writes every file to a scratch directory removed at exit, and
+  `demos/outputs/` is gitignored.
+
+### After this merge
+
+- Cut the next patch release with `/release`, then update `~/fairlib-tutorials`:
+  its `fair-llm` pin (`check_setup.py`, `README.md`, `HARDWARE.md`), its
+  `KnowledgeBaseQueryTool` / `course_knowledge_query` references
+  (`python/05_memory_that_survives.py`, `python/12_the_academy_archivist.py`,
+  both notebooks, `fairlib-part1.html`), and its imports to the top-level
+  `fairlib` exports.
 
 ## [0.6.1] - 2026-08-10
 
@@ -208,7 +613,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Breaking
 
-- Batch-only planner contract + unified dispatch (#113, the task 9.5 D0 reversal; ADR-0007).
+- Batch-only planner contract + unified dispatch (#113, the task 9.5 D0 reversal).
   One breaking cleanup in the pre-1.0 window; migrate once:
   - **Planner authors:** `plan`/`aplan` now return `Union[FinalAnswer, ToolCallBatch]` - the
     `Tuple[Thought, Action]` arm is gone and a single-action turn is a batch of one
@@ -373,7 +778,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   defaulted) with typed errors, warns on a stateful (`stateless=False`) worker, and
   custom schemas fold extra fields into the task text via the `_compose_task` hook.
   Workers-as-tools is the only multi-agent path (`HierarchicalAgentRunner` is
-  removed in this same release; see Breaking). Design record: ADR-0006. New exports: `WorkerAgentTool`,
+  removed in this same release; see Breaking). New exports: `WorkerAgentTool`,
   `WorkerSubtaskInput`, `build_worker_manager`; demo: `demos/demo_worker_fanout.py`
   (real local model end to end).
 

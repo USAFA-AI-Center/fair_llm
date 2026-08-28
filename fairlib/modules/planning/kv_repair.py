@@ -10,14 +10,14 @@ from typing import TYPE_CHECKING, Optional
 from fairlib.core.events import ToolInputRepairedEvent
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.tools import StringInput
+from fairlib.modules.planning.json_recovery import event_text
 
 if TYPE_CHECKING:
     from fairlib.core.interfaces.tools import AbstractToolRegistry
 
-_EVENT_TEXT_MAX = 500
 
 # Small local models sometimes pack several schema fields into one
-# tool_input line (host=foo, port=502). Require >=2 pairs before repair.
+# tool_input line (host=foo, port=502). Repair requires at least two pairs.
 _KV_FRAGMENT_RE = re.compile(r"(\w+)\s*=\s*([^,]+?)(?=,\s*\w+\s*=|$)")
 _GAP_ONLY_RE = re.compile(r"^[\s,]*$")
 
@@ -73,14 +73,12 @@ def repair_mangled_kv_tool_input(
 ) -> object:
     """Parse comma-separated key=value blobs into a dict when unambiguous.
 
-    Intended for ICS-style scalar fields (host, port, timeout_s). Values stay
-    strings; Pydantic model_validate owns numeric coercion. When matched
-    fragments do not cover the whole input (for example a comma inside a
-    value), repair is refused and the original string is returned unchanged.
-    When allowed_keys is provided, only those keys are kept so attacker-
-    influenceable extras cannot reach MCP tools that validate with
-    extra=allow. Successful rewrites emit ToolInputRepairedEvent when an
-    event bus is provided.
+    Values stay strings; Pydantic validation owns numeric coercion. When
+    the matched fragments do not cover the whole input (a comma inside a
+    value, for example), the original string is returned unchanged. When
+    allowed_keys is provided, only those keys are kept so undeclared
+    extras cannot reach tools that accept them. Successful rewrites emit
+    ToolInputRepairedEvent when an event bus is provided.
     """
     if not isinstance(tool_input, str):
         return tool_input
@@ -100,9 +98,8 @@ def repair_mangled_kv_tool_input(
         repaired = {
             key: value for key, value in repaired.items() if key in allowed_keys
         }
-        # Keep the filtered mapping even when only one in-schema key remains so
-        # dropped extras are never restored into the returned value. Empty
-        # after filter means refuse repair.
+        # The filtered mapping is kept even with one key left so dropped
+        # extras are never restored; an empty mapping refuses repair.
         if not repaired:
             return tool_input
     if event_bus is not None:
@@ -110,8 +107,8 @@ def repair_mangled_kv_tool_input(
             ToolInputRepairedEvent(
                 provider=provider,
                 tool_name=tool_name,
-                original_text=stripped[:_EVENT_TEXT_MAX],
-                repaired_text=json.dumps(repaired, sort_keys=True)[:_EVENT_TEXT_MAX],
+                original_text=event_text(stripped),
+                repaired_text=event_text(json.dumps(repaired, sort_keys=True)),
             )
         )
     return repaired
@@ -121,10 +118,10 @@ def filter_tool_input_to_schema(
     tool_input: object,
     allowed_keys: Optional[Set[str]],
 ) -> object:
-    """Drop undeclared keys from a dict tool_input when a whitelist is set.
+    """Drop undeclared keys from a dict tool_input when allowed_keys is set.
 
-    Used for JSON-shaped tool_input so extras never reach Action, memory, or
-    MCP even when KV repair did not run.
+    Applies to JSON-shaped tool_input so extras never reach the Action
+    even when KV repair did not run.
     """
     if allowed_keys is None or not isinstance(tool_input, dict):
         return tool_input
@@ -137,10 +134,8 @@ def should_repair_kv_tool_input(
 ) -> bool:
     """Only repair KV blobs for tools with multiple required schema fields.
 
-    Mirrors ToolExecutor._single_text_target: a schema with one required
-    field (and optional defaults) is a free-text tool and must not be
-    rewritten into a dict. Registry None refuses repair (callers that need
-    repair must construct a real planner with a registry).
+    A schema with one required field is a free-text tool and must not be
+    rewritten into a dict. A None registry refuses repair.
     """
     if tool_registry is None:
         return False

@@ -3,12 +3,10 @@
 """
 The read tool: return a window of a text file's contents.
 
-A read is bounded in two ways. A line offset and limit select a window, so an
-agent can open the part of a large file it cares about rather than the whole
-thing, and a byte cap bounds how much is ever pulled into context. The output
-carries the true byte size and a truncated flag, so the agent always knows
-whether there is more to fetch. A binary file is refused rather than decoded
-into noise.
+A line offset and limit select a window, and a byte cap bounds how much is
+ever pulled into context. The output carries the true byte size and a
+truncated flag, so the agent knows whether there is more to fetch. A binary
+file is refused.
 """
 
 from typing import Optional
@@ -18,7 +16,6 @@ from pydantic import BaseModel, Field
 from fairlib.core.errors import ToolInvocationError
 from fairlib.core.interfaces.tools import ToolOutput
 from fairlib.modules.action.tools.builtin_tools._rooted_file_tool import (
-    DEFAULT_MAX_BYTES,
     RootedFileTool,
     looks_binary,
 )
@@ -60,7 +57,11 @@ class FileContent(ToolOutput):
     def render(self) -> str:
         first = self.start_line + 1
         last = self.start_line + self.returned_lines
-        span = f"lines {first}-{last} of {self.total_lines}" if self.returned_lines else "no lines"
+        span = (
+            f"lines {first}-{last} of {self.total_lines}"
+            if self.returned_lines
+            else "no lines"
+        )
         header = f"{self.path} ({span}, {self.size_bytes} bytes"
         if self.truncated:
             header += ", truncated"
@@ -80,9 +81,14 @@ class ReadFileTool(RootedFileTool):
     input_schema = ReadFileInput
     output_schema = FileContent
 
-    def __init__(self, root, max_bytes: int = DEFAULT_MAX_BYTES):
+    def __init__(self, root, max_bytes: "int | None" = None):
+        """max_bytes defaults to limits.files.max_read_bytes; 0 reads whole files."""
+        from fairlib.core.config import resolve_setting
+
         super().__init__(root)
-        self._max_bytes = max_bytes
+        self._max_bytes = int(
+            resolve_setting(max_bytes, "limits", "files", "max_read_bytes") or 0
+        )
 
     async def acall(self, tool_input: ReadFileInput) -> ToolOutput:
         target = self._resolve(tool_input.path)
@@ -98,7 +104,7 @@ class ReadFileTool(RootedFileTool):
         size_bytes = target.stat().st_size
         try:
             with target.open("rb") as handle:
-                raw = handle.read(self._max_bytes)
+                raw = handle.read(self._max_bytes or -1)
         except OSError as exc:
             raise ToolInvocationError(
                 f"Could not read '{tool_input.path}': {exc}",

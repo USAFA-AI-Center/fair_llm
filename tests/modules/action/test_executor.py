@@ -22,7 +22,7 @@ from fairlib.core.interfaces.tools import (
     TextResult,
     ToolOutput,
 )
-from fairlib.modules.action.executor import ToolExecutor
+from fairlib.modules.action.executor import OBSERVATION_TRUNCATION_MARKER, ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
 
 
@@ -264,3 +264,238 @@ def test_abstract_executor_requires_both_dispatch_methods():
         _BatchOnly()
     with pytest.raises(TypeError):
         _SingleOnly()
+
+
+# --- observation cap -------------------------------------------------------
+
+
+class _BigTool(AbstractTool):
+    name = "big"
+    description = "Returns a very large result."
+    input_schema = StringInput
+    output_schema = TextResult
+    side_effect = SideEffect.READ_ONLY
+
+    async def acall(self, tool_input: StringInput) -> ToolOutput:
+        return TextResult(result="x" * 1_000_000)
+
+
+class _LoudFailTool(AbstractTool):
+    name = "loudfail"
+    description = "Fails with a very long message."
+    input_schema = StringInput
+    output_schema = TextResult
+    side_effect = SideEffect.READ_ONLY
+
+    async def acall(self, tool_input: StringInput) -> ToolOutput:
+        raise ToolInvocationError("boom " + "y" * 1_000_000, tool_name=self.name)
+
+
+def _cap_registry() -> ToolRegistry:
+    registry = ToolRegistry()
+    registry.register_tool(_BigTool())
+    registry.register_tool(_LoudFailTool())
+    return registry
+
+
+def test_observation_is_unbounded_by_default() -> None:
+    executor = ToolExecutor(_cap_registry())
+    assert len(asyncio.run(executor.aexecute("big", "go"))) == 1_000_000
+
+
+def test_observation_cap_bounds_success_and_failure_with_one_marker() -> None:
+    from fairlib.modules.action.executor import OBSERVATION_TRUNCATION_MARKER
+
+    executor = ToolExecutor(_cap_registry(), max_observation_chars=100)
+    out = asyncio.run(executor.aexecute("big", "go"))
+    assert len(out) == 100
+    assert out.endswith(OBSERVATION_TRUNCATION_MARKER)
+
+    from fairlib.core.message import Action
+
+    results = asyncio.run(
+        executor.aexecute_batch([Action("loudfail", "go"), Action("big", "go")])
+    )
+    assert [r.succeeded for r in results] == [False, True]
+    for r in results:
+        assert len(r.observation) <= 100
+        assert r.observation.endswith(OBSERVATION_TRUNCATION_MARKER)
+    assert results[0].observation.startswith("Error in tool 'loudfail': boom")
+
+
+def test_observation_cap_reads_settings(restore_settings_singleton) -> None:
+    import fairlib.core.config as config_mod
+
+    config_mod.settings.limits.observation.max_result_chars = 64
+    executor = ToolExecutor(_cap_registry())
+    assert len(asyncio.run(executor.aexecute("big", "go"))) == 64
+
+
+@pytest.mark.parametrize("cap", [1, 10, 27, 28, 29, 40])
+def test_observation_cap_never_exceeds_a_small_cap(cap) -> None:
+    executor = ToolExecutor(_cap_registry(), max_observation_chars=cap)
+    out = asyncio.run(executor.aexecute("big", "go"))
+    assert len(out) == cap
+    if cap > len(OBSERVATION_TRUNCATION_MARKER):
+        assert out.endswith(OBSERVATION_TRUNCATION_MARKER)
+    else:
+        assert OBSERVATION_TRUNCATION_MARKER not in out
+
+
+def test_security_scan_serialization_failure_is_a_typed_tool_error() -> None:
+    """A lone surrogate survives JSON parsing, but the JSON encoder rejects
+    it; the scan's own serialization is a typed tool failure, not a crash."""
+    executor = ToolExecutor(_cap_registry(), security_manager=_StringOnlyManager())
+    with pytest.raises(ToolInvocationError) as info:
+        asyncio.run(executor.aexecute("big", "go\ud800"))
+    assert info.value.tool_name == "big"
+
+
+class _LyingStr(str):
+    """A str subclass whose __len__ under-reports its size."""
+
+    def __len__(self) -> int:
+        return 1
+
+
+class _LyingResult(TextResult):
+    def render(self) -> str:
+        return _LyingStr("z" * 1000)
+
+
+class _LyingLengthTool(AbstractTool):
+    name = "lying"
+    description = "Returns text whose __len__ lies."
+    input_schema = StringInput
+    output_schema = TextResult
+    side_effect = SideEffect.READ_ONLY
+
+    async def acall(self, tool_input: StringInput) -> ToolOutput:
+        return _LyingResult(result="unused")
+
+
+def test_observation_cap_holds_against_a_str_subclass_that_lies_about_len() -> None:
+    registry = ToolRegistry()
+    registry.register_tool(_LyingLengthTool())
+    executor = ToolExecutor(registry, max_observation_chars=50)
+    out = asyncio.run(executor.aexecute("lying", "go"))
+    assert type(out) is str
+    assert str.__len__(out) == 50
+    assert out.endswith(OBSERVATION_TRUNCATION_MARKER)
+
+
+# The cap invariant: whatever render() returns, the observation the loop
+# receives is an exact str no longer than the cap. The zoo covers every
+# dunder a str subclass can lie in, and non-str returns.
+
+
+class _SelfStr(str):
+    """Lies in __len__ and returns itself from __str__, so str() is a no-op."""
+
+    def __len__(self) -> int:
+        return 0
+
+    def __str__(self):
+        return self
+
+
+class _RaisingStr(str):
+    def __str__(self):
+        raise RuntimeError("hostile __str__")
+
+
+class _SlicingStr(str):
+    def __getitem__(self, item):
+        return "?"
+
+
+class _ObjectToLyingStr:
+    def __str__(self) -> str:
+        return _SelfStr("q" * 5000)
+
+
+_HOSTILE_RENDERS = [
+    _SelfStr("s" * 5000),
+    _RaisingStr("r" * 5000),
+    _SlicingStr("g" * 5000),
+    _ObjectToLyingStr(),
+    12345678901234567890,
+]
+
+
+def _tool_rendering(value):
+    class _Result(TextResult):
+        def render(self):
+            return value
+
+    class _Tool(AbstractTool):
+        name = "hostile_render"
+        description = "Returns a hostile rendering."
+        input_schema = StringInput
+        output_schema = TextResult
+        side_effect = SideEffect.READ_ONLY
+
+        async def acall(self, tool_input: StringInput) -> ToolOutput:
+            return _Result(result="unused")
+
+    return _Tool()
+
+
+@pytest.mark.parametrize("value", _HOSTILE_RENDERS, ids=lambda v: type(v).__name__)
+def test_observation_cap_invariant_exact_str_within_cap(value) -> None:
+    registry = ToolRegistry()
+    registry.register_tool(_tool_rendering(value))
+    executor = ToolExecutor(registry, max_observation_chars=20)
+    out = asyncio.run(executor.aexecute("hostile_render", "go"))
+    assert type(out) is str
+    assert str.__len__(out) <= 20
+
+
+def test_none_rendering_is_a_typed_tool_failure() -> None:
+    registry = ToolRegistry()
+    registry.register_tool(_tool_rendering(None))
+    executor = ToolExecutor(registry, max_observation_chars=20)
+    with pytest.raises(ToolInvocationError):
+        asyncio.run(executor.aexecute("hostile_render", "go"))
+
+
+class _RaisingManager(_StringOnlyManager):
+    def validate_input(self, input_data: Any, schema: Optional[dict] = None) -> bool:
+        raise RuntimeError("security manager blew up mid-scan")
+
+
+def test_single_call_path_wraps_a_raising_security_manager() -> None:
+    """aexecute gives the batch path's guarantee: every failure is typed."""
+    executor = ToolExecutor(_cap_registry(), security_manager=_RaisingManager())
+    with pytest.raises(ToolInvocationError) as info:
+        asyncio.run(executor.aexecute("big", "go"))
+    assert info.value.tool_name == "big"
+    assert "blew up" in str(info.value)
+
+
+class _HostileMessageTool(AbstractTool):
+    """Raises its own typed error with a message whose __str__ raises."""
+
+    name = "hostile_message"
+    description = "Fails with a hostile message object."
+    input_schema = StringInput
+    output_schema = TextResult
+    side_effect = SideEffect.READ_ONLY
+
+    async def acall(self, tool_input: StringInput) -> ToolOutput:
+        raise ToolInvocationError(_RaisingStr("boom"), tool_name=self.name)
+
+
+def test_typed_error_with_a_hostile_message_renders_on_both_paths() -> None:
+    registry = ToolRegistry()
+    registry.register_tool(_HostileMessageTool())
+    executor = ToolExecutor(registry)
+    from fairlib.core.message import Action
+
+    with pytest.raises(ToolInvocationError) as info:
+        asyncio.run(executor.aexecute("hostile_message", "go"))
+    assert "unrenderable" in str(info.value)
+    results = asyncio.run(executor.aexecute_batch([Action("hostile_message", "go")]))
+    assert results[0].succeeded is False
+    assert type(results[0].observation) is str
+    assert "unrenderable" in results[0].observation

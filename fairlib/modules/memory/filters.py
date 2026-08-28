@@ -7,7 +7,9 @@ from typing import Any, Mapping
 MetadataFilter = Mapping[str, Any]
 
 
-def metadata_matches(metadata: Mapping[str, Any] | None, filters: MetadataFilter | None = None) -> bool:
+def metadata_matches(
+    metadata: Mapping[str, Any] | None, filters: MetadataFilter | None = None
+) -> bool:
     """Return True when document metadata satisfies all filter predicates.
 
     Supported predicate values:

@@ -1,9 +1,10 @@
 import asyncio
-import json
 import base64
+import json
 from pathlib import Path
-from PIL import Image
+
 import pytest
+from PIL import Image
 
 import fairlib.modules.action.tools.graphing_tool as gt_mod
 from fairlib.core.errors import ToolInvocationError
@@ -321,12 +322,55 @@ def test_use_happy_path_end_to_end(tmp_path):
     assert "data_analysis" in j
 
 
-def test_use_returns_error_when_execution_fails(tmp_path):
+def test_use_raises_when_execution_fails(tmp_path, caplog):
     sec = FakeSecurityManager(should_raise=True)
     tool = gt_mod.GraphingTool(security_manager=sec, output_dir=str(tmp_path))
 
     payload = {"data": {"columns": ["x", "y"], "rows": [[1, 2], [2, 3]]}}
-    result = _use(tool, json.dumps(payload))
-    j = json.loads(result)
-    assert j["status"] == "error"
-    assert "error" in j
+    with caplog.at_level("DEBUG", logger=gt_mod.logger.name):
+        with pytest.raises(ToolInvocationError) as info:
+            _use(tool, json.dumps(payload))
+    # One failure, one report: the raised error, no ERROR record of the tool's own.
+    assert not [
+        r for r in caplog.records if r.name == gt_mod.logger.name and r.levelno >= 40
+    ]
+    assert info.value.tool_name == tool.name
+    assert "Plot code execution failed" in str(info.value)
+    assert "Sandbox exploded" in str(info.value)
+    assert "savefig" in info.value.raw_output
+
+
+def test_input_without_data_is_a_typed_error(tmp_path, caplog):
+    # The tool's own rejection (no data to plot) reaches the executor as a
+    # ToolInvocationError; the executor renders and audits it, so the tool
+    # itself logs nothing and no traceback is emitted.
+    tool = gt_mod.GraphingTool(
+        security_manager=FakeSecurityManager(), output_dir=str(tmp_path)
+    )
+    with caplog.at_level("DEBUG", logger=gt_mod.logger.name):
+        with pytest.raises(ToolInvocationError) as info:
+            _use(tool, json.dumps({"instructions": "plot it"}))
+    assert info.value.tool_name == tool.name
+    assert "No data provided for plotting" in str(info.value)
+    assert not [r for r in caplog.records if r.name == gt_mod.logger.name]
+
+
+def test_raw_render_exception_is_wrapped_typed(tmp_path, monkeypatch):
+    class Hostile(Exception):
+        def __str__(self):
+            raise RuntimeError("no text for you")
+
+    tool = gt_mod.GraphingTool(
+        security_manager=FakeSecurityManager(), output_dir=str(tmp_path)
+    )
+
+    def boom(data):
+        raise Hostile()
+
+    monkeypatch.setattr(tool, "_analyze_data", boom)
+    payload = {"data": {"columns": ["x", "y"], "rows": [[1, 2], [2, 3]]}}
+    with pytest.raises(ToolInvocationError) as info:
+        _use(tool, json.dumps(payload))
+    assert info.value.tool_name == tool.name
+    assert "unrenderable" in str(info.value)
+    assert isinstance(info.value.__cause__, Hostile)

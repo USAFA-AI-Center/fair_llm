@@ -141,3 +141,14 @@ def test_security_settings_rejects_unknown_keys(tmp_path: Path) -> None:
     )
     with pytest.raises(ConfigurationError, match="Invalid settings"):
         load_settings(path=settings_file)
+
+
+def test_limits_sections_default_when_absent(tmp_path: Path) -> None:
+    """A consumer YAML without the opt-in sections validates with every cap at 0."""
+    settings_file = tmp_path / "s.yml"
+    settings_file.write_text(_MINIMAL_SETTINGS, encoding="utf-8")
+    loaded = load_settings(settings_file)
+    assert loaded.limits.observation.max_result_chars == 0
+    assert loaded.limits.shell.default_timeout_seconds == 0
+    assert loaded.logging.safe_logs is False
+    assert loaded.text_hygiene.strip_invisible is False

@@ -17,9 +17,9 @@ executor/agent event bus, and the helper-owned kwargs guard.
 
 import asyncio
 import json
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from unittest.mock import AsyncMock, MagicMock
 
 from fairlib.core.base_agent import BaseAgent
 from fairlib.core.errors import ConfigurationError
@@ -32,11 +32,11 @@ from fairlib.core.events import (
 from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
 from fairlib.core.interfaces.tools import SideEffect
 from fairlib.core.message import OBSERVATION_PREFIX, Message
-from fairlib.modules.agent.worker_manager import build_worker_manager
-from fairlib.modules.agent.worker_tool import WorkerAgentTool
-from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
+from fairlib.modules.agent.simple_agent import SimpleAgent
+from fairlib.modules.agent.worker_manager import build_worker_manager
+from fairlib.modules.agent.worker_tool import WorkerAgentTool
 from fairlib.modules.memory.base import WorkingMemory
 
 

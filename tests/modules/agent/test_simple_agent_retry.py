@@ -2,9 +2,9 @@
 """Tests for SimpleAgent retry-on-PlannerParseError behavior."""
 
 import asyncio
+from unittest.mock import AsyncMock
 
 import pytest
-from unittest.mock import AsyncMock
 
 from fairlib.core.errors import PlannerParseError
 from fairlib.core.message import FinalAnswer
@@ -39,7 +39,7 @@ def test_retry_once_then_succeed(mock_components):
 def test_two_consecutive_failures_propagates_planner_parse_error(mock_components):
     """Two consecutive PlannerParseErrors propagate to the caller.
 
-    The library does not return apology copy — the typed error reaches
+    The library does not return apology copy - the typed error reaches
     the implementor with raw_output preserved so they can route on cause.
     """
     agent = SimpleAgent(

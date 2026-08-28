@@ -1,11 +1,12 @@
 # tests/modules/memory/test_vector_faiss.py
+import importlib
 import os
 import pickle
+import sys
 import types
+
 import numpy as np
 import pytest
-import importlib
-import sys
 
 import fairlib.modules.memory.vector_faiss as vf_mod
 from fairlib.core.errors import ConfigurationError

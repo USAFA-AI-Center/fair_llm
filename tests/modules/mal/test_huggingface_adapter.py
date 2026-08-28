@@ -2,16 +2,16 @@
 
 """
 Unit tests for the HuggingFace adapter with v4/v5 dual compatibility.
-All tests mock torch, transformers, model, and tokenizer — no GPU or downloads needed.
+All tests mock torch, transformers, model, and tokenizer - no GPU or downloads needed.
 """
 
-import pytest
 import asyncio
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from fairlib.core.errors import AdapterError, DegradedResponse
 from fairlib.core.message import Message
-
 
 # ---------------------------------------------------------------------------
 # Helpers to build a mock adapter without hitting real model loading
@@ -559,7 +559,7 @@ class TestGetModelCapabilities:
     def test_max_context_window_config_only(self):
         """Falls back to config value when tokenizer reports sentinel."""
         adapter, mocks = _make_adapter()
-        # 1e30-style sentinel HF uses to mean "no bound" — fails < 10_000_000
+        # 1e30-style sentinel HF uses to mean "no bound" - fails < 10_000_000
         mocks["tokenizer"].model_max_length = 1_000_000_000_000_000_019_884_624_838_656
         mocks["model"].config.max_position_embeddings = 8192
 
@@ -1452,3 +1452,33 @@ def test_describe_config_exports_generation_kwargs():
     assert described.provider == "huggingface"
     assert "temperature" in described.adapter_kwargs
     assert "max_new_tokens" in described.adapter_kwargs
+
+
+class _HostileGenerationException(Exception):
+    def __str__(self):
+        raise RuntimeError("hostile __str__")
+
+
+def test_hostile_generation_exception_becomes_degraded_response():
+    """A pipeline exception whose __str__ raises still crosses the adapter as
+    a typed DegradedResponse."""
+    adapter, mocks = _make_adapter()
+    mocks["generator"].side_effect = _HostileGenerationException("simulated")
+    with pytest.raises(DegradedResponse) as info:
+        adapter.invoke([Message(role="user", content="hi")])
+    assert "<unrenderable _HostileGenerationException>" in str(info.value)
+
+
+class _HostileClassGenerationException(Exception):
+    @property
+    def __class__(self):
+        raise RuntimeError("hostile __class__")
+
+
+def test_hostile_class_generation_exception_becomes_degraded_response():
+    """The adapter's degrade path classifies by real type, so a __class__
+    property that raises still crosses as a typed DegradedResponse."""
+    adapter, mocks = _make_adapter()
+    mocks["generator"].side_effect = _HostileClassGenerationException("simulated")
+    with pytest.raises(DegradedResponse):
+        adapter.invoke([Message(role="user", content="hi")])

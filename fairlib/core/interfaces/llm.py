@@ -1,19 +1,12 @@
-# fairlib.core.interfaces/llm.py
 """
-This module defines the abstract interfaces for language models.
+Abstract interfaces for language models in the Model Abstraction Layer.
 
-The framework supports two primary types of language model interactions, each
-represented by its own abstract base class:
-1.  AbstractLanguageModel: For simpler text-completion models (text-in, text-out).
-2.  AbstractChatModel: For more sophisticated chat-based models that operate on a
-    structured list of messages. This is the primary interface used for agentic workflows.
-
-These contracts ensure that any language model can be seamlessly integrated into the
-framework's Model Abstraction Layer (MAL).
+AbstractLanguageModel covers text-completion models (text in, text out).
+AbstractChatModel covers chat models that operate on a structured list of
+messages and is the primary interface for agentic workflows.
 """
 
 import abc
-import logging
 from dataclasses import dataclass
 from typing import (
     TYPE_CHECKING,
@@ -26,12 +19,14 @@ from typing import (
     List,
 )
 
+from fairlib.core.log import get_logger
+
 if TYPE_CHECKING:
     from fairlib.core.interfaces.event_bus import AbstractEventBus
 
 from ..message import Message
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 
 @dataclass(frozen=True)
@@ -46,10 +41,8 @@ class ModelDescription:
 
 class AbstractLanguageModel(abc.ABC):
     """
-    An abstract interface for a standard text-completion language model.
-
-    This interface is best suited for models that take a single string prompt
-    and return a single string completion.
+    An abstract interface for a text-completion language model: a single
+    string prompt in, a single string completion out.
     """
 
     @abc.abstractmethod
@@ -81,9 +74,9 @@ class AbstractChatModel(abc.ABC):
     """
     An abstract interface for a chat-based language model.
 
-    This is the primary and more powerful interface used for building agents.
-    It operates on a list of Message objects, allowing it to understand
-    conversational history and roles (system, user, assistant, tool).
+    This is the primary interface for building agents. It operates on a list
+    of Message objects carrying conversational history and roles (system,
+    user, assistant, tool).
     """
 
     @abc.abstractmethod
@@ -128,10 +121,10 @@ class AbstractChatModel(abc.ABC):
         """
         Creates a synchronous iterator that streams chunks of the model's response.
 
-        Each yielded item should be a Message object, allowing the content to be
-        built up incrementally. Yielded chunks are response content only:
-        provider failures raise (below) rather than appearing as an
-        error-prose chunk spliced into the stream.
+        Each yielded item is a Message object so content can be built up
+        incrementally. Yielded chunks are response content only: provider
+        failures raise rather than appearing as an error-prose chunk spliced
+        into the stream.
 
         Args:
             messages: A list of Message objects representing the conversation.
@@ -141,10 +134,9 @@ class AbstractChatModel(abc.ABC):
             Message objects representing chunks of the response.
 
         Raises:
-            DegradedResponse: when the provider call fails, before or
-                during iteration. Consumers that render streams should
-                wrap iteration in a try/except rather than expecting an
-                error message chunk (the pre-v1.0 contract).
+            DegradedResponse: when the provider call fails, before or during
+                iteration. Consumers that render streams wrap iteration in a
+                try/except rather than expecting an error message chunk.
         """
         ...
 
@@ -171,11 +163,9 @@ class AbstractChatModel(abc.ABC):
     @abc.abstractmethod
     def get_model_capabilities(self) -> Dict[str, Any]:
         """
-        Returns a dictionary describing the capabilities of the model.
-
-        This allows the framework to introspect the model and understand its features,
-        such as whether it supports function calling, tool use, or other specific
-        structured outputs.
+        Returns a dictionary describing the capabilities of the model, so the
+        framework can introspect features such as function calling, tool use,
+        or structured outputs.
 
         Example:
             return {"function_calling": True, "tool_calling": False}
@@ -191,8 +181,8 @@ class AbstractChatModel(abc.ABC):
         """
         Estimates the number of tokens in a text string.
 
-        Default heuristic: len(text) // 4. Subclasses with access to a real
-        tokenizer (e.g. HuggingFaceAdapter) can override for accuracy.
+        The default heuristic is len(text) // 4. Subclasses with a real
+        tokenizer override it for accuracy.
         """
         return len(text) // 4
 
@@ -205,8 +195,8 @@ class AbstractChatModel(abc.ABC):
 
         Args:
             messages: The messages about to be sent to the model.
-            threshold: The fraction (0.0 - 1.0) of the context window at or above
-                which a warning is emitted. Defaults to 0.5 (50%).
+            threshold: The fraction (0.0 to 1.0) of the context window at or
+                above which a warning is emitted. Defaults to 0.5.
         """
         capabilities = self.get_model_capabilities()
         max_context = capabilities.get("max_context_window")
@@ -245,6 +235,6 @@ class AbstractChatModel(abc.ABC):
         """Optional hook for MAL observability; adapters override when supported."""
 
     def chat(self, messages: List[Message], temperature: float = 0.7) -> str:
-        """A simplified chat method for convenience, consistent with our demos."""
+        """A simplified chat method that returns the response content as a string."""
         response_message = self.invoke(messages, temperature=temperature)
         return response_message.content

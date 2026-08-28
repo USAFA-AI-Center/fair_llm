@@ -16,9 +16,9 @@ _last_error mirror - implementors catch the typed exception.
 """
 
 import asyncio
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from unittest.mock import AsyncMock, MagicMock
 
 from fairlib.core.errors import (
     AdapterError,
@@ -27,7 +27,6 @@ from fairlib.core.errors import (
     ToolInvocationError,
 )
 from fairlib.core.message import Action, FinalAnswer, Message, Thought, ToolCallBatch
-
 
 # AdapterError dispatch
 

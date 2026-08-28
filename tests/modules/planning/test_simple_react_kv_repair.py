@@ -112,8 +112,12 @@ def test_should_repair_requires_two_required_fields():
     assert should_repair_kv_tool_input("search", registry) is False
 
 
-def test_match_simple_react_kv_rejects_oversized_input():
+def test_match_simple_react_kv_rejects_oversized_input(restore_settings_singleton):
+    import fairlib.core.config as config_mod
+
     huge = ("Thought: x\n" * 20000) + "Action:\ntool_name: t\ntool_input: y"
+    assert match_simple_react_kv(huge) is not None
+    config_mod.settings.limits.planner.max_kv_response_chars = 65536
     assert match_simple_react_kv(huge) is None
 
 
@@ -313,3 +317,29 @@ def test_mcp_adapter_schemaless_refuse_undeclared_args():
     with pytest.raises(ToolInvocationError, match="no declared input"):
         asyncio.run(adapter.acall(payload))
     mock_client.call_tool.assert_not_called()
+
+
+def test_repair_event_text_is_bounded_by_setting(restore_settings_singleton):
+    import fairlib.core.config as config_mod
+    from fairlib.core.event_bus import AgentEventBus
+    from fairlib.core.events import ToolInputRepairedEvent
+
+    config_mod.settings.limits.planner.max_event_text_chars = 24
+    registry = ToolRegistry()
+    registry.register_tool(_ProbeTool())
+    planner = SimpleReActPlanner(llm=None, tool_registry=registry)
+    bus = AgentEventBus()
+    events: list[ToolInputRepairedEvent] = []
+    bus.subscribe(ToolInputRepairedEvent, events.append)
+    planner.bind_event_bus(bus)
+    text = (
+        "Thought: probe\n"
+        "Action:\n"
+        "tool_name: ics_port_probe\n"
+        "tool_input: host=" + "h" * 80 + ", port=502"
+    )
+    planner._parse_simplified_response(text)
+    assert len(events) == 1
+    assert len(events[0].original_text) == 24
+    assert events[0].original_text.endswith("...")
+    assert len(events[0].repaired_text) == 24

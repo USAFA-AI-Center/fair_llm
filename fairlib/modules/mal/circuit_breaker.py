@@ -8,7 +8,6 @@ breaker state unless they share a Resilience instance.
 
 from __future__ import annotations
 
-import logging
 import threading
 import time
 import weakref
@@ -17,25 +16,29 @@ from enum import Enum
 from typing import Awaitable, Callable, Dict, List, Optional, Set, TypeVar
 
 from fairlib.core.errors import DegradedResponse
+from fairlib.core.limits import exact_isinstance
+from fairlib.core.log import get_logger
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 T = TypeVar("T")
 
 # Provider-health kinds that increment the rolling failure window.
-_HEALTH_KINDS = frozenset({
-    DegradedResponse.Kind.CONNECTION,
-    DegradedResponse.Kind.TIMEOUT,
-    DegradedResponse.Kind.SERVER_ERROR,
-    DegradedResponse.Kind.RATE_LIMIT,
-})
+_HEALTH_KINDS = frozenset(
+    {
+        DegradedResponse.Kind.CONNECTION,
+        DegradedResponse.Kind.TIMEOUT,
+        DegradedResponse.Kind.SERVER_ERROR,
+        DegradedResponse.Kind.RATE_LIMIT,
+    }
+)
 
 _all_registries: Set["CircuitBreakerRegistry"] = weakref.WeakSet()
 
 
 def counts_against_breaker(exc: BaseException) -> bool:
     """Return True when exc is a provider-health failure worth counting."""
-    if not isinstance(exc, DegradedResponse):
+    if not exact_isinstance(exc, DegradedResponse):
         return False
     return exc.kind in _HEALTH_KINDS
 
@@ -81,7 +84,9 @@ class CircuitBreaker:
     _failure_times: List[float] = field(default_factory=list, init=False, repr=False)
     _opened_at: Optional[float] = field(default=None, init=False, repr=False)
     _probe_in_flight: bool = field(default=False, init=False, repr=False)
-    _lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
+    _lock: threading.Lock = field(
+        default_factory=threading.Lock, init=False, repr=False
+    )
     _listeners_ref: List[StateChangeListener] = field(
         default_factory=list, init=False, repr=False
     )
@@ -284,6 +289,7 @@ def build_breaker_registry(settings=None) -> CircuitBreakerRegistry:
     if settings is None:
         try:
             from fairlib.core.config import settings as app_settings
+
             settings = app_settings.breaker
         except (ImportError, FileNotFoundError, AttributeError):
             settings = None

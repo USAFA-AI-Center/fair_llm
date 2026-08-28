@@ -1,10 +1,18 @@
 name: Tests
 
+# The gate runs only on code inbound for main: every pull request whose base
+# is main, re-run on each push to the PR head, on reopen, and when a draft is
+# marked ready. Pushes to feature branches do not run it. A newer run on the
+# same PR cancels the one it supersedes. workflow_dispatch allows a manual run.
 on:
   pull_request:
     branches: [main]
-  push:
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   unit-tests:
@@ -24,7 +32,9 @@ jobs:
         run: pip install -e ".[all,test]"
 
       - name: Ruff lint (full tree)
-        run: ruff check fairlib/ tests/
+        run: ruff check fairlib/ tests/ demos/
+      - name: Ruff format check (full tree)
+        run: ruff format --check fairlib/ tests/ demos/
 
       - name: Run test suite
         run: pytest tests/ -v
@@ -44,7 +54,9 @@ jobs:
         run: pip install -e ".[test]"
 
       - name: Ruff lint (full tree)
-        run: ruff check fairlib/ tests/
+        run: ruff check fairlib/ tests/ demos/
+      - name: Ruff format check (full tree)
+        run: ruff format --check fairlib/ tests/ demos/
 
       - name: Run slim-install tests
         run: pytest tests/test_optional_install.py tests/test_public_api_exports.py -v

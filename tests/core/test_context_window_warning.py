@@ -1,8 +1,7 @@
 """Tests for AbstractChatModel context window usage warning."""
 
 import logging
-from typing import Any, Dict, Generator, AsyncGenerator
-
+from typing import Any, AsyncGenerator, Dict, Generator
 
 from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
 from fairlib.core.message import Message
@@ -44,7 +43,7 @@ class FakeChatModel(AbstractChatModel):
 class TestEstimateTokenCount:
     def test_default_heuristic(self):
         model = FakeChatModel(max_context_window=1000)
-        # 40 chars → 10 tokens
+        # 40 chars -> 10 tokens
         assert model.estimate_token_count("a" * 40) == 10
 
     def test_empty_string(self):
@@ -55,7 +54,7 @@ class TestEstimateTokenCount:
 class TestCheckContextWindowUsage:
     def test_no_warning_below_threshold(self, caplog):
         model = FakeChatModel(max_context_window=1000)
-        # 80 chars → ~20 tokens → 2% of 1000
+        # 80 chars -> ~20 tokens -> 2% of 1000
         messages = [Message(role="user", content="a" * 80)]
         with caplog.at_level(logging.WARNING):
             model._check_context_window_usage(messages)
@@ -63,7 +62,7 @@ class TestCheckContextWindowUsage:
 
     def test_warning_above_threshold(self, caplog):
         model = FakeChatModel(max_context_window=100)
-        # 240 chars → ~60 tokens → 60% of 100
+        # 240 chars -> ~60 tokens -> 60% of 100
         messages = [Message(role="user", content="a" * 240)]
         with caplog.at_level(logging.WARNING):
             model._check_context_window_usage(messages)
@@ -92,7 +91,7 @@ class TestCheckContextWindowUsage:
 
     def test_no_system_prompt_callout_when_absent(self, caplog):
         model = FakeChatModel(max_context_window=100)
-        # 240 chars → ~60 tokens → 60%
+        # 240 chars -> ~60 tokens -> 60%
         messages = [Message(role="user", content="a" * 240)]
         with caplog.at_level(logging.WARNING):
             model._check_context_window_usage(messages)
@@ -101,7 +100,7 @@ class TestCheckContextWindowUsage:
 
     def test_custom_threshold(self, caplog):
         model = FakeChatModel(max_context_window=100)
-        # 120 chars → ~30 tokens → 30% (below default 50% but at custom 0.3)
+        # 120 chars -> ~30 tokens -> 30% (below default 50% but at custom 0.3)
         messages = [Message(role="user", content="a" * 120)]
         with caplog.at_level(logging.WARNING):
             model._check_context_window_usage(messages, threshold=0.3)

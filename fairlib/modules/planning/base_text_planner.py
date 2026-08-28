@@ -1,82 +1,43 @@
 # fairlib.modules.planning/base_text_planner.py
 """Shared shell for the text planners.
 
-Every text planner in fairlib (ReActPlanner, SimpleReActPlanner,
-MultiActionReActPlanner) drives the same loop: keep a default
-prompt builder, merge the mandatory format instructions its parser depends on,
-attach a catalog of callable things, build the message list, invoke the LLM,
-and parse the response or raise the typed error the agent retry path routes
-on. This class owns that shell once; the planners supply only what genuinely
-differs, through the hooks below.
+ReActPlanner, SimpleReActPlanner, and MultiActionReActPlanner all drive the
+same loop: merge the mandatory format instructions their parser depends on
+into the prompt builder, attach the tool catalog, build the message list,
+invoke the LLM, and parse the response or raise PlannerParseError. This
+base owns that loop; a subclass supplies only the hooks that differ.
 
-"Text" names the transport, and it is the axis that scopes this base: these
-planners obtain structure by PARSING TEXT COMPLETIONS under a mandatory
-format contract. A future native tool-calling planner (the provider returns
-structured calls; see the keyed tool_result work) will still be ReAct-shaped
-and produce the same PlanStep union, but it has no format contract to merge
-and no text to parse - it will not subclass this base.
+"Text" names the transport: these planners obtain structure by parsing text
+completions under a format contract. A native tool-calling planner has no
+contract to merge and no text to parse, so it does not subclass this base.
 
-The hooks are the template-method seam for PLANNER AUTHORS: a subclass
-overrides them, and only the base calls them. Application code consuming a
-planner never touches an underscore hook - its surface is the constructor,
-prompt_builder, tool_registry, invalidate_prompt_cache, and plan/aplan.
-
-fairlib ships NO prompt content. A planner contributes exactly two things to
-the prompt: its mandatory format instructions (the parser contract, in code,
-un-overridable) and the live tool or worker catalog (rendered from the
-registry). Everything else - role, workflow guidance, worked examples,
-worker descriptions - is application content, supplied through the
-prompt_builder constructor parameter or property. Capable models operate on
-the mandatory contract alone; small local models typically need the
-application to provide a role and one or two worked examples of the desired
-behavior (prompt content couples to MODELS, not to fairlib versions, which
-is why the framework does not author it).
+fairlib ships no prompt content. A planner contributes the mandatory format
+instructions (in code, not overridable) and the live tool catalog rendered
+from the registry. Role, workflow guidance, and worked examples are
+application content supplied through the prompt_builder parameter or
+property.
 
 Hooks a subclass provides:
-    _mandatory_instructions    the format rules the parser depends on. An
-                               instance method so a planner may parameterize
-                               them (the multi-action planner states its
-                               per-turn ceiling here).
-    _parse_response            text -> FinalAnswer | ToolCallBatch (a
-                               single-action turn is a batch of one),
-                               raising PlannerParseError on any deviation.
-    _attach_catalog            optional: what the planner can call. The
-                               default implementation renders the tool
-                               registry plus the final_answer instruction.
-    _resolve_user_input      optional: transform the incoming user input
-                               before the build (SimpleReActPlanner
-                               synthesizes a continuation prompt when the
-                               input is None mid-session - the loop's
-                               continuation signal).
+    _mandatory_instructions: the format rules the parser depends on.
+    _parse_response: text -> FinalAnswer or ToolCallBatch, raising
+        PlannerParseError on any deviation.
+    _attach_catalog: optional; the default renders the tool registry plus
+        the final_answer instruction.
+    _resolve_user_input: optional; transforms the incoming user input
+        before the build.
 
-Prompt cache: the merged, catalog-attached builder is prepared once and
-reused across plan calls, keyed on the active builder object and the catalog
-snapshot, so a 60-step run does not deep-copy the builder and re-render
-every tool's Pydantic schema per step. The cache invalidates when
-prompt_builder or tool_registry is re-assigned or when the catalog
-snapshot changes: a tool or worker added, removed, or replaced under the
-same name (the snapshot holds the entry objects and compares by identity).
-Mutating a builder returned by prompt_builder - default or user-supplied -
-or a tool or worker object IN PLACE after wiring is not detected; re-assign
-prompt_builder / the registry, or
-call invalidate_prompt_cache(), to pick the change up (exception: a
-ToolCatalogEntry renders its construction-time text - replace the entry,
-invalidation cannot refresh it)
-(the agent factory's load_prompts_into_agent does the latter). The date-context
-section stays fresh: PromptBuilder renders it at build_message_list time,
-which the base calls per plan.
+The prepared builder is cached per (source builder, catalog snapshot) so a
+long run does not re-render every tool schema per step. Re-assigning
+prompt_builder or tool_registry, or a catalog entry change, invalidates it;
+in-place edits are not detected and need invalidate_prompt_cache().
 
-Stored-turn indent policy (documented once, here): the JSON turn serializers
-use json.dumps(indent=4) deliberately - stored turns render in the shape the
-parser expects, so history keeps reinforcing the response format (and stays
-consistent with the pretty-printed examples applications typically supply).
-The whitespace token cost is the accepted price.
+Stored turns are serialized with json.dumps(indent=4) so history renders in
+the shape the parser expects and keeps reinforcing the response format.
 """
 
 import abc
 import asyncio
 import json
-import logging
 from typing import List, Optional, Tuple, Union
 
 from fairlib.core.errors import ConfigurationError, PlannerParseError
@@ -85,6 +46,7 @@ from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.tools import AbstractToolRegistry
+from fairlib.core.log import get_logger
 from fairlib.core.message import (
     FINAL_ANSWER_TOOL,
     FinalAnswer,
@@ -99,33 +61,29 @@ from fairlib.modules.planning.parse_helpers import (
     sanitizer_enabled_from_settings,
 )
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 PlanStep = Union[FinalAnswer, ToolCallBatch]
 
 # Catalog snapshot: (entry name, entry object) pairs sorted by name. The
-# cache entry holds these references STRONGLY and compares them by identity:
-# an id()-based fingerprint gave false cache hits when a replaced tool was
-# garbage-collected and its address reused by the same-named replacement
-# (exactly what an MCP re-discovery produces - it clears the registry before
-# re-registering).
+# cache holds the entry objects strongly and compares them by identity, so a
+# replaced tool whose address is recycled cannot produce a false hit.
 _CatalogSnapshot = Tuple[Tuple[str, object], ...]
 # Prompt-cache entry: (source builder, catalog snapshot, prepared builder).
 _PreparedCache = Tuple[PromptBuilder, _CatalogSnapshot, PromptBuilder]
 
 
 class BaseTextPlanner(AbstractPlanner):
-    """The shared class shell every fairlib text planner subclasses.
+    """The shared shell every fairlib text planner subclasses.
 
-    Concrete planners keep their own parsers, prompts, and memory formats;
-    this base owns construction, the builder property, the mandatory-
-    instruction merge, catalog attachment, the plan/aplan shim, the parse
-    preamble, and the prompt cache.
+    Owns construction, the builder and registry properties, the mandatory-
+    instruction merge, catalog attachment, plan/aplan, the parse preamble,
+    and the prompt cache. Subclasses supply the parser, format rules, and
+    memory formats.
     """
 
     # Subclasses that cannot function without a registry set this True; the
-    # tool_registry setter then rejects None at construction and on any
-    # later re-assignment.
+    # tool_registry setter then rejects None.
     _registry_required = False
 
     # Per-turn tool-call ceiling when the planner owns one (MultiAction).
@@ -149,23 +107,19 @@ class BaseTextPlanner(AbstractPlanner):
     ):
         """Shared construction for the text-planner family.
 
-        stream: whether aplan consumes the model via astream and emits
-        ModelStream events on the bound bus. None (the default) falls
-        back to the streaming.enabled config setting. This flag governs
-        only the planner's own turn completions; SimpleAgent's separate
-        stream flag governs the validator-rewrite call, so enabling one
-        does not enable the other (the shared config default enables
-        both). The plan result is identical either way.
+        stream controls whether aplan consumes the model via astream and
+        emits ModelStream events on the bound bus; None falls back to the
+        streaming.enabled config setting. It governs only the planner's
+        own completions, not SimpleAgent's validator-rewrite call. The
+        plan result is identical either way.
         """
-        # Fall back to the centralized config so the streaming policy lives
-        # in the Pydantic schema, not in ad-hoc call sites. The flag is
-        # bool()'d, so required=True turns a missing value into a typed
-        # ConfigurationError rather than letting None mean False silently.
+        # Resolve the streaming flag from the centralized config;
+        # required=True turns a missing value into a typed ConfigurationError.
         from fairlib.core.config import resolve_setting
 
         self.llm = llm
-        # Cache slot first: the tool_registry assignment below routes
-        # through the invalidating setter.
+        # The cache slot exists before tool_registry is assigned because the
+        # setter clears it.
         self._prepared_cache: Optional[_PreparedCache] = None
         self.tool_registry = tool_registry
         self._user_prompt_builder = prompt_builder
@@ -175,13 +129,11 @@ class BaseTextPlanner(AbstractPlanner):
             resolve_setting(stream, "streaming", "enabled", required=True)
         )
         self._event_bus: Optional[AbstractEventBus] = None
-        # fairlib ships no prompt content: the default builder is EMPTY, and
-        # the prepared prompt is mandatory rules + catalog until the
-        # application supplies content through prompt_builder.
+        # The default builder is empty: fairlib ships no prompt content.
         self._default_builder = PromptBuilder()
 
     def bind_event_bus(self, bus: AbstractEventBus) -> None:
-        """Emit DegenerateOutputTrimmedEvent on the bus when trim recovery succeeds."""
+        """Bind the bus that receives the planner's recovery and stream events."""
         self._event_bus = bus
 
     # Hooks a subclass supplies.
@@ -191,32 +143,25 @@ class BaseTextPlanner(AbstractPlanner):
         """The format rules this planner's parser depends on.
 
         Must be constant for the planner's lifetime: the prepared prompt is
-        cached and this hook's output is not part of the cache key. A
-        planner that parameterizes the rules freezes the parameter at
-        construction (the multi-action per-turn ceiling does).
+        cached and this hook's output is not part of the cache key.
         """
 
     @abc.abstractmethod
     def _parse_response(self, response_text: str) -> Union[FinalAnswer, ToolCallBatch]:
         """Parse the LLM text under this planner's contract.
 
-        ToolCallBatch holds one shared Thought for the turn's whole ordered
-        action set (the model reasons once, ReAct-style, then issues N
-        independent calls; a single-action turn is a batch of one).
-        FinalAnswer ends the loop. Annotated with the expanded union (not
-        the PlanStep alias) so overrides may declare covariantly narrowed
-        returns and conformance tooling can compare the member sets.
+        Returns a ToolCallBatch (one shared Thought and N actions; a
+        single-action turn is a batch of one) or a FinalAnswer, and raises
+        PlannerParseError on any deviation.
         """
 
     def _final_answer_instruction(self) -> Optional[ToolInstruction]:
         """The catalog line advertising the final_answer sentinel, or None.
 
-        INVARIANT: every planner's prepared prompt must advertise the
-        final_answer sentinel SOMEWHERE - without it the model never emits
-        the sentinel and the agent loop runs to max_steps. None here is
-        legal only for a planner whose mandatory instructions advertise it
-        inline instead. The invariant is pinned for every shipped planner
-        by tests/modules/planning/test_final_answer_advertised.py.
+        Every planner's prepared prompt must advertise the sentinel
+        somewhere, or the model never emits it and the loop runs to
+        max_steps. None is legal only for a planner whose mandatory
+        instructions advertise it inline.
         """
         return ToolInstruction(
             FINAL_ANSWER_TOOL,
@@ -234,13 +179,9 @@ class BaseTextPlanner(AbstractPlanner):
     def _catalog_snapshot(self) -> _CatalogSnapshot:
         """The attachable catalog as (name, entry object) pairs, name-sorted.
 
-        For registry-backed planners the entries are the tool instances, so
-        registering, removing, or REPLACING a tool - same name, new object,
-        as a composite-registry shadow or an MCP refresh produces -
-        invalidates the prompt cache (the cache compares entries by
-        identity and keeps them alive, so a recycled id can never alias).
-        Mutating a tool's attributes in place on the same object is not
-        detected - call invalidate_prompt_cache() to force a rebuild.
+        Registering, removing, or replacing a tool under the same name
+        changes the snapshot and invalidates the prompt cache. Mutating a
+        tool in place is not detected; call invalidate_prompt_cache().
         """
         if self.tool_registry is None:
             return ()
@@ -254,16 +195,12 @@ class BaseTextPlanner(AbstractPlanner):
     def _resolve_user_input(
         self, history: List[Message], user_input: Optional[str]
     ) -> Optional[str]:
-        """Resolve the input the prompt is built with. Default: as-is.
+        """Resolve the input the prompt is built with; the default is as-is.
 
-        The hook for planners whose prompt needs a synthesized input in some
-        turn shapes. Concretely: mid-session, SimpleAgent drives follow-up
-        steps with user_input None - the unambiguous continuation signal
-        (the real driver is the observation already in history);
-        SimpleReActPlanner overrides this to substitute a continuation
-        prompt ("review the original request, finish or take the next
-        step") because small models stall on a turn with no user message.
-        Planners for strong models leave it as-is.
+        Mid-session, SimpleAgent drives follow-up steps with user_input
+        None as the continuation signal. SimpleReActPlanner overrides this
+        to substitute a continuation prompt because small models stall on
+        a turn with no user message.
         """
         return user_input
 
@@ -273,16 +210,12 @@ class BaseTextPlanner(AbstractPlanner):
     def prompt_builder(self) -> PromptBuilder:
         """The planner's prompt content: the source builder, for customization.
 
-        The read side of the customization surface. An implementor reads it
-        to inspect the current content, exports it via AgentFactory.save /
-        save_agent_config as an editing scaffold, or mutates it for programmatic
-        tweaks such as appending an Example at runtime.
-
-        Mandatory format instructions are still merged at build time so the
-        parser keeps working whatever the builder carries. After mutating a
-        builder in place, re-assign this property or call
-        invalidate_prompt_cache() - the prepared-prompt cache cannot see
-        in-place edits.
+        Read it to inspect the current content, export it through
+        AgentFactory.save or save_agent_config as an editing scaffold, or
+        mutate it for programmatic tweaks. Mandatory format instructions are
+        merged at build time whatever the builder carries. After an in-place
+        mutation, re-assign this property or call invalidate_prompt_cache();
+        the prepared-prompt cache cannot see in-place edits.
         """
         if self._user_prompt_builder is not None:
             return self._user_prompt_builder
@@ -292,14 +225,13 @@ class BaseTextPlanner(AbstractPlanner):
     def prompt_builder(self, value: PromptBuilder):
         """Swap the planner's prompt content at runtime.
 
-        The supported surface for every load-new-prompts flow: assigning a
-        builder from an agent config file, an optimized configuration coming
-        back from fair_prompt_optimizer (load_prompts_into_agent drives this),
-        an A/B prompt variant mid-experiment, or a per-model overlay. Assignment
-        invalidates the prepared-prompt cache, so the next plan call
-        rebuilds from the new content - no reconstruction, same parser
-        (mandatory rules are merged on every build).
-        demos/demo_agent_config_export_load.py shows the full save / edit /
+        The supported surface for every load-new-prompts flow: a builder
+        from an agent config file, an optimized configuration coming back
+        from fair_prompt_optimizer (load_prompts_into_agent drives this), an
+        A/B variant mid-experiment, or a per-model overlay. Assignment
+        invalidates the prepared-prompt cache, so the next plan call rebuilds
+        from the new content with the mandatory rules merged.
+        demos/demo_agent_config_export_load.py shows the save, edit, and
         hot-swap loop.
         """
         self._user_prompt_builder = value
@@ -309,9 +241,8 @@ class BaseTextPlanner(AbstractPlanner):
     def tool_registry(self) -> Optional[AbstractToolRegistry]:
         """The attached tool registry, if any.
 
-        Assignment invalidates the prepared-prompt cache, mirroring the
-        prompt_builder setter, so swapping registries never serves a stale
-        catalog.
+        Assignment invalidates the prepared-prompt cache so a swapped
+        registry never serves a stale catalog.
         """
         return self._tool_registry
 
@@ -328,15 +259,10 @@ class BaseTextPlanner(AbstractPlanner):
     def invalidate_prompt_cache(self) -> None:
         """Force the next plan call to rebuild the prepared prompt.
 
-        The supported hook for pushing IN-PLACE edits through to the model:
-        a mutated prompt_builder (the agent factory's load_prompts_into_agent
-        calls this after hot-reloading prompts, and per-turn dynamic
-        PromptItem updates need it too), or a tool or worker whose
-        attributes changed on the same object. One carve-out: a
-        ToolCatalogEntry pre-renders its text at construction, so editing
-        one in place shows the old text even after invalidation - replace
-        the entry with a new one instead. Why the cache exists at all, and
-        why reuse is safe, is documented on _prepared_builder.
+        Needed after an in-place edit to the prompt builder or to a tool,
+        which the cache cannot see. A ToolCatalogEntry renders its text at
+        construction, so editing one in place needs a replacement entry,
+        not invalidation.
         """
         self._prepared_cache = None
 
@@ -346,9 +272,7 @@ class BaseTextPlanner(AbstractPlanner):
         """Whether the cached prepared builder still matches its inputs.
 
         Names compare by value; the builder and every catalog entry compare
-        by IDENTITY (never __eq__, which value-typed tools may override).
-        The cache holds strong references to everything it compares, so a
-        freed object's recycled address can never produce a false hit.
+        by identity, never __eq__.
         """
         if self._prepared_cache is None:
             return False
@@ -365,20 +289,11 @@ class BaseTextPlanner(AbstractPlanner):
     def _prepared_builder(self) -> PromptBuilder:
         """The merged, catalog-attached builder, prepared once and cached.
 
-        Why the cache exists: preparation clones the source builder, merges
-        the mandatory instructions, and renders every catalog entry's
-        Pydantic schema to text. Uncached, that whole pipeline reruns on
-        EVERY plan call - per step, per agent - though its inputs almost
-        never change within a run; a 60-step session pays it 60 times for
-        one distinct prompt. Cached, it runs once per (builder, catalog)
-        pair, and _prepared_cache holds that pair as the key plus the
-        prepared result (see _cache_is_fresh for the identity rules).
-
-        The prepared builder is only ever READ after preparation (its
-        build_message_list renders from it without mutating), so reuse
-        across plan calls is safe; anything that changes what it should
-        contain (builder re-assignment, a catalog snapshot change, an
-        explicit invalidate_prompt_cache call) makes a fresh one.
+        Preparation clones the source builder, merges the mandatory
+        instructions, and renders every catalog entry's schema to text, so
+        it runs once per (builder, catalog) pair rather than on every plan
+        call. The prepared builder is only read after preparation, so reuse
+        across calls is safe.
         """
         source = self.prompt_builder
         if source.tool_instructions:
@@ -387,10 +302,9 @@ class BaseTextPlanner(AbstractPlanner):
                 "supported; tool descriptions are generated from the registry."
             )
         snapshot = self._catalog_snapshot()
-        # Bind once and read from the local: a concurrent invalidation from
-        # another thread between the freshness check and the subscript would
-        # otherwise hit a None cache. Same-loop concurrent aplan calls are
-        # safe either way (no await between check and read).
+        # Bind once and read from the local so a concurrent invalidation
+        # between the freshness check and the subscript cannot hit a None
+        # cache.
         cached = self._prepared_cache
         if cached is not None and self._cache_is_fresh(source, snapshot):
             return cached[2]
@@ -411,16 +325,12 @@ class BaseTextPlanner(AbstractPlanner):
         return self._prepared_builder().build_message_list(history, resolved_input)
 
     def render_system_prompt(self) -> str:
-        """The complete system prompt this planner sends the model, rendered.
+        """The complete system prompt this planner sends the model.
 
-        The transparency view of the content-vs-contract split: the builder
-        holds only the application's content, so reading it does not show
-        the whole prompt - this does. It renders the prepared builder with
-        the mandatory format instructions merged and the tool or worker
-        catalog attached: everything the model sees except the conversation
-        (history and user input) appended at plan time. Read-only; uses the
-        same prepared-prompt cache as plan. The byte-pinned reference
-        renders live under tests/modules/planning/snapshots/.
+        Renders the prepared builder with the mandatory format instructions
+        merged and the tool catalog attached: everything the model sees
+        except the conversation appended at plan time. Read-only; shares
+        the prepared-prompt cache with plan.
         """
         return self._prepared_builder().build_system_prompt_string()
 
@@ -458,11 +368,10 @@ class BaseTextPlanner(AbstractPlanner):
     ) -> PlanStep:
         """Synchronous wrapper around aplan.
 
-        The parameter is named messages to match the AbstractPlanner
-        contract (it is the full conversation history the planner reads).
-        Callable only from synchronous code: inside a running event loop
-        the sync wrapper cannot block, so it raises a typed
-        ConfigurationError directing the caller to aplan.
+        messages is the full conversation history, named to match the
+        AbstractPlanner contract. Inside a running event loop the wrapper
+        cannot block, so it raises ConfigurationError directing the caller
+        to aplan.
         """
         try:
             asyncio.get_running_loop()
@@ -478,17 +387,15 @@ class BaseTextPlanner(AbstractPlanner):
     ) -> PlanStep:
         """Build the prompt, invoke the LLM, and parse the response.
 
-        messages is the full conversation history (named to match the
-        AbstractPlanner contract). kwargs is accepted for interface
-        conformance; the text-planner family reads one optional entry,
-        step (the agent loop step), which is stamped onto stream events
-        when streaming is enabled and otherwise ignored.
+        messages is the full conversation history. kwargs is accepted for
+        interface conformance; the only entry read is step, the agent loop
+        step, which is stamped onto stream events when streaming is
+        enabled.
         """
         prepared = self._prepare_and_build_messages(messages, user_input)
         if self._stream:
-            # Streaming consumption of the same call: deltas are emitted
-            # as ModelStream events on the bound bus and the accumulated
-            # text takes the identical guard + parse path below.
+            # Deltas are emitted as ModelStream events on the bound bus; the
+            # accumulated text takes the same parse path below.
             content: object = await consume_model_stream(
                 self.llm,
                 prepared,
@@ -499,8 +406,8 @@ class BaseTextPlanner(AbstractPlanner):
         else:
             response_message = await self.llm.ainvoke(prepared)
             content = response_message.content
-        # Parse preamble, owned here so every planner rejects a missing or
-        # non-string completion identically, before its parser runs.
+        # Every planner rejects a missing or non-string completion
+        # identically, before its parser runs.
         if not isinstance(content, str):
             raise PlannerParseError(
                 f"{type(self).__name__}: the model returned no usable text "
@@ -512,18 +419,14 @@ class BaseTextPlanner(AbstractPlanner):
     # Shared helpers.
 
     def _is_final_answer_name(self, tool_name: str) -> bool:
-        """THE sentinel-match policy: case-insensitive, whitespace-tolerant.
+        """Sentinel match: case-insensitive and whitespace-tolerant.
 
-        One documented behavior for every planner: a model emitting
-        'Final_Answer' finishes cleanly instead of dispatching a tool that
-        does not exist.
+        A model emitting 'Final_Answer' finishes cleanly instead of
+        dispatching a tool that does not exist.
         """
         return tool_name.strip().lower() == FINAL_ANSWER_TOOL
 
     @staticmethod
     def _dump_turn(payload: dict) -> Message:
-        """Serialize a turn payload in the shared stored-turn JSON shape.
-
-        indent=4 is deliberate; see the module docstring for the policy.
-        """
+        """Serialize a turn payload in the shared stored-turn JSON shape."""
         return Message(role="assistant", content=json.dumps(payload, indent=4))

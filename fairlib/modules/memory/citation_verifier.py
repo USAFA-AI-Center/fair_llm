@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import logging
 from typing import Optional
 
 from fairlib.core.errors import (
@@ -30,8 +29,9 @@ from fairlib.core.interfaces.grounding import (
     AbstractCitationVerifier,
     AbstractSourceLookup,
 )
+from fairlib.core.log import get_logger
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 
 class CitationVerifier(AbstractCitationVerifier):

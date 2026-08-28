@@ -758,10 +758,10 @@ async def test_pre_tool_hook_survives_bad_repr_tool_input(agent_components):
 @pytest.mark.asyncio
 async def test_batch_partial_veto_preserves_original_step_indices(agent_components):
     from fairlib.modules.action.executor import ToolExecutor
-    from fairlib.modules.action.tools.registry import ToolRegistry
     from fairlib.modules.action.tools.builtin_tools.safe_calculator import (
         SafeCalculatorTool,
     )
+    from fairlib.modules.action.tools.registry import ToolRegistry
 
     async def block_first(ctx: PreToolHookContext) -> HookResult:
         if ctx.tool_name == "blocked":
@@ -1106,3 +1106,34 @@ async def test_inert_hooks_warn_on_per_call_arun(agent_components, caplog):
     with caplog.at_level(logging.WARNING):
         await agent.arun("go", lifecycle_hooks=_MisnamedAsyncHooks())
     assert [r for r in caplog.records if "registers no hook points" in r.getMessage()]
+
+
+class _HostileReprException(Exception):
+    def __repr__(self):
+        raise RuntimeError("hostile __repr__")
+
+
+class _RaisingHostileHooks(AbstractLifecycleHooks):
+    async def pre_tool(self, context):
+        raise _HostileReprException("payload")
+
+
+@pytest.mark.asyncio
+async def test_hook_raising_a_hostile_exception_is_a_typed_error():
+    """A hook bug surfaces as LifecycleHookError, with its audit event
+    emitted, even when the exception it raised cannot be repr'd."""
+    from fairlib.core.interfaces.lifecycle_hooks import (
+        PRE_TOOL_SPEC,
+        LifecycleHookRunner,
+        PreToolHookContext,
+    )
+
+    events = []
+    runner = LifecycleHookRunner(emit=events.append, audit_max_len=100)
+    ctx = PreToolHookContext(step=1, tool_name="t", tool_input={})
+    with pytest.raises(LifecycleHookError) as info:
+        await runner.run(
+            _RaisingHostileHooks(), PRE_TOOL_SPEC, ctx, step=1, tool_name="t"
+        )
+    assert "_HostileReprException: payload" in str(info.value)
+    assert len(events) == 1

@@ -12,7 +12,6 @@ section.
 from __future__ import annotations
 
 import json
-import logging
 from pathlib import Path
 from typing import Any, Dict
 
@@ -43,6 +42,8 @@ from fairlib.core.events import PromptsReloadedEvent
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.tools import AbstractToolRegistry
+from fairlib.core.limits import exception_text, limit
+from fairlib.core.log import get_logger
 from fairlib.core.prompts import PromptBuilder
 from fairlib.core.prompts.models import PromptCapture, PromptContent
 from fairlib.modules.action.executor import ToolExecutor
@@ -60,7 +61,7 @@ from fairlib.modules.planning.parse_helpers import provider_from_llm
 from fairlib.modules.planning.react_planner import ReActPlanner
 from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 _ALLOWED_OUTPUT_FORMATS = frozenset({"json", "yaml"})
 _DEFAULT_PLANNER_TYPE = "SimpleReActPlanner"
@@ -72,6 +73,21 @@ _BUILTIN_PLANNER_CLASSES: Dict[str, type] = {
 }
 _BUILTIN_TOOL_CLASSES: Dict[str, type] = {"SafeCalculatorTool": SafeCalculatorTool}
 _MANAGER_PLANNER_TYPE = MultiActionReActPlanner.__name__
+
+
+def _within_step_ceiling(value: int, key: str) -> int:
+    """Reject a step count above limits.agent.max_steps_ceiling when one is set.
+
+    Every step is an LLM call, so a deployment may cap the step counts a
+    hand-edited config file can ask for. The shipped setting is 0, unlimited.
+    """
+    ceiling = limit("limits", "agent", "max_steps_ceiling")
+    if ceiling and value > ceiling:
+        raise ConfigurationError(
+            f"'{key}' must be at most {ceiling} "
+            f"(limits.agent.max_steps_ceiling); got {value}."
+        )
+    return value
 
 
 def _resolved_settings_from_capture(capture: PromptCapture) -> ResolvedSettings:
@@ -354,7 +370,9 @@ class AgentFactory:
             self._require_llm(),
             list(tool_registry.get_all_tools().values()),
             prompt_builder=prompt_builder,
-            max_steps=doc.max_delegation_steps,
+            max_steps=_within_step_ceiling(
+                doc.max_delegation_steps, "max_delegation_steps"
+            ),
         )
         self._sync_role_description_from_content(manager, doc.manager.prompts.content)
         return manager
@@ -432,7 +450,7 @@ class AgentFactory:
             except Exception as exc:
                 raise ConfigurationError(
                     f"{type(agent.llm).__name__}.describe_config() failed during "
-                    f"export: {exc}"
+                    f"export: {exception_text(exc)}"
                 ) from exc
             model = ModelSection(
                 adapter=described.adapter,
@@ -479,10 +497,11 @@ class AgentFactory:
             if agent_spec.planner_type is not None
             else _DEFAULT_PLANNER_TYPE
         )
-        max_steps = (
+        max_steps = _within_step_ceiling(
             agent_spec.max_steps
             if agent_spec.max_steps is not None
-            else _DEFAULT_MAX_STEPS
+            else _DEFAULT_MAX_STEPS,
+            "max_steps",
         )
         tool_registry = self._build_tool_registry(agent_spec.tools)
         for worker_name, worker_doc in doc.workers.items():
@@ -559,7 +578,8 @@ class AgentFactory:
                 registry.register_tool(self.tool_classes[tool_name]())
             except TypeError as exc:
                 raise ConfigurationError(
-                    f"Cannot construct tool {tool_name!r} from tool_classes: {exc}"
+                    f"Cannot construct tool {tool_name!r} from tool_classes: "
+                    f"{exception_text(exc)}"
                 ) from exc
         return registry
 
@@ -578,7 +598,7 @@ class AgentFactory:
             return cls(llm, tool_registry, provider=provider_from_llm(llm))
         except TypeError as exc:
             raise ConfigurationError(
-                f"Cannot construct planner {planner_type!r}: {exc}"
+                f"Cannot construct planner {planner_type!r}: {exception_text(exc)}"
             ) from exc
 
     def _sync_role_description_from_content(

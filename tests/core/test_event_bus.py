@@ -16,7 +16,20 @@ from typing import List
 import pytest
 
 from fairlib import AgentEventBus, EventBusError, FairlibError, FairlibEvent
-from fairlib.core.event_bus import _SUBSCRIBER_WARN_THRESHOLD
+
+_SUBSCRIBER_WARN_THRESHOLD = 100
+
+
+@pytest.fixture(autouse=True)
+def _warn_threshold(restore_settings_singleton):
+    """The warning is off by default; these tests turn it on at 100."""
+    import fairlib.core.config as config_mod
+
+    config_mod.settings.limits.events.subscriber_warn_threshold = (
+        _SUBSCRIBER_WARN_THRESHOLD
+    )
+
+
 from fairlib.core.events import MemorySummarizedEvent
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.message import Message

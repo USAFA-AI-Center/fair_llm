@@ -6,13 +6,12 @@ import types
 
 import numpy as np
 
+import fairlib.modules.memory.vector_faiss as vf_mod
 from fairlib.core.types import Document
 from fairlib.modules.memory.retriever import SimpleRetriever
 from fairlib.modules.memory.vector_inmemory import InMemoryVectorStore
 from fairlib.utils.chunking import FixedSizeChunker, SemanticChunker, SentenceChunker
 from fairlib.utils.document_processor import DocumentProcessor
-
-import fairlib.modules.memory.vector_faiss as vf_mod
 
 
 class _DummyEmbedder:

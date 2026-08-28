@@ -8,11 +8,12 @@ This file includes a DummyEmbedder for testing and a functional
 SentenceTransformerEmbedder for production use.
 """
 
-import logging
 from typing import List
-from fairlib.core.interfaces.embedder import AbstractEmbedder
 
-logger = logging.getLogger(__name__)
+from fairlib.core.interfaces.embedder import AbstractEmbedder
+from fairlib.core.log import get_logger
+
+logger = get_logger(__name__)
 
 # Handle Optional Dependency
 # This block safely imports the 'sentence_transformers' library. If the library
@@ -20,10 +21,12 @@ logger = logging.getLogger(__name__)
 # allowing the use of other components like the DummyEmbedder.
 try:
     from sentence_transformers import SentenceTransformer
+
     SENTENCE_TRANSFORMERS_AVAILABLE = True
 except ImportError:
     SentenceTransformer = None
     SENTENCE_TRANSFORMERS_AVAILABLE = False
+
 
 class DummyEmbedder(AbstractEmbedder):
     """
@@ -34,6 +37,7 @@ class DummyEmbedder(AbstractEmbedder):
     loaded. It returns fixed-size, predictable vectors of ones, which is useful
     for unit testing the data flow through the system.
     """
+
     def embed_documents(self, texts: list) -> List[List[float]]:
         """
         Generates a list of dummy vectors for a corresponding list of texts.
@@ -54,6 +58,7 @@ class DummyEmbedder(AbstractEmbedder):
     # It relies on the default asynchronous implementations provided by the
     # AbstractEmbedder base class, which is sufficient for this simple case.
 
+
 class SentenceTransformerEmbedder(AbstractEmbedder):
     """
     A concrete implementation of AbstractEmbedder that uses the popular
@@ -62,7 +67,8 @@ class SentenceTransformerEmbedder(AbstractEmbedder):
     This class is a wrapper around a SentenceTransformer model, making it
     compatible with the FAIR-LLM framework's memory systems.
     """
-    def __init__(self, model_name: str = 'all-MiniLM-L6-v2'):
+
+    def __init__(self, model_name: str = "all-MiniLM-L6-v2"):
         """
         Initializes the embedder and loads the specified sentence-transformer model.
 

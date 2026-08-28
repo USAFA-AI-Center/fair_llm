@@ -14,14 +14,13 @@ import asyncio
 import contextlib
 import queue
 import time
-from unittest.mock import MagicMock, AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 import requests as _real_requests
 
 from fairlib.core.errors import ConfigurationError, DegradedResponse
 from fairlib.core.message import Message
-
 
 # ---------------------------------------------------------------------------
 # OpenAI

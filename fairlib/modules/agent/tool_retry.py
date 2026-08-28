@@ -1,0 +1,133 @@
+# fairlib/modules/agent/tool_retry.py
+"""Opt-in re-dispatch of retryable tool failures within one planner turn."""
+
+import asyncio
+import math
+from typing import List, Optional, Tuple
+
+from fairlib.core.errors import ConfigurationError, FairlibError
+from fairlib.core.events import ToolCallRetryEvent, defensive_copy
+from fairlib.core.interfaces.event_bus import AbstractEventBus
+from fairlib.core.interfaces.executor import AbstractToolExecutor, ToolCallResult
+from fairlib.core.interfaces.tools import SideEffect
+from fairlib.core.limits import exact_isinstance, exception_text, limit_float
+from fairlib.core.message import Action
+
+__all__ = ["clamp_tool_retry_after", "retry_retryable_tool_failures"]
+
+# Only idempotent reads are re-dispatched; a failed barrier may have partly
+# mutated state, so nothing before a later barrier is retried either.
+RETRYABLE_SIDE_EFFECTS = frozenset({SideEffect.READ_ONLY, SideEffect.EXTERNAL_READ})
+BARRIER_SIDE_EFFECTS = frozenset({SideEffect.MUTATING, SideEffect.EXTERNAL})
+
+
+def clamp_tool_retry_after(retry_after: Optional[float]) -> Optional[float]:
+    """A tool-supplied retry delay, clamped to limits.agent.max_tool_retry_after_seconds.
+
+    The value is tool-authored: a header string, a bool, or an object whose
+    conversion raises means no delay, never a crash in the step loop.
+    """
+    if retry_after is None or isinstance(retry_after, bool):
+        return None
+    try:
+        value = float(retry_after)
+    except Exception:  # not a number: the tool forwarded something else
+        return None
+    if not math.isfinite(value) or value <= 0:
+        return None
+    cap = limit_float("limits", "agent", "max_tool_retry_after_seconds")
+    return min(value, cap) if cap > 0 else value
+
+
+async def retry_retryable_tool_failures(
+    *,
+    tool_executor: AbstractToolExecutor,
+    events: AbstractEventBus,
+    max_tool_retries: int,
+    dispatch_actions: List[Action],
+    dispatch_indices: List[int],
+    results: List[ToolCallResult],
+    step: int,
+    original_batch_size: int,
+) -> List[ToolCallResult]:
+    """Re-dispatch retryable failures up to max_tool_retries times.
+
+    Each retry emits ToolCallRetryEvent per call, sleeps for the longest
+    clamped retry_after among them, and re-enters aexecute_batch so the
+    executor's own pre and post events stay observable.
+    """
+    updated = list(results)
+    for retry_attempt in range(1, max_tool_retries + 1):
+        pending: List[Tuple[int, Action]] = []
+        for pos, (action, result) in enumerate(zip(dispatch_actions, updated)):
+            if (
+                result.succeeded
+                or result.error is None
+                or not result.error.retryable
+                or result.side_effect not in RETRYABLE_SIDE_EFFECTS
+            ):
+                continue
+            if any(
+                later.side_effect in BARRIER_SIDE_EFFECTS
+                for later in updated[pos + 1 :]
+            ):
+                continue
+            pending.append((pos, action))
+        if not pending:
+            break
+
+        retry_actions = [action for _, action in pending]
+        retry_call_indices = [dispatch_indices[pos] for pos, _ in pending]
+        per_call_retry_afters = [
+            clamp_tool_retry_after(
+                updated[pos].error.retry_after
+                if updated[pos].error is not None
+                else None
+            )
+            for pos, _ in pending
+        ]
+        clamped_retry_after = max(
+            (value for value in per_call_retry_afters if value is not None),
+            default=None,
+        )
+        for (pos, action), call_index, per_call_retry_after in zip(
+            pending, retry_call_indices, per_call_retry_afters
+        ):
+            events.emit(
+                ToolCallRetryEvent(
+                    step=step,
+                    tool_name=action.tool_name,
+                    tool_input=defensive_copy(action.tool_input),
+                    call_index=call_index,
+                    retry_attempt=retry_attempt,
+                    max_tool_retries=max_tool_retries,
+                    retry_after=per_call_retry_after,
+                )
+            )
+
+        if clamped_retry_after is not None:
+            await asyncio.sleep(clamped_retry_after)
+
+        try:
+            retry_results = await tool_executor.aexecute_batch(
+                retry_actions,
+                step=step,
+                call_indices=retry_call_indices,
+                original_batch_size=original_batch_size,
+            )
+        except Exception as exc:
+            if exact_isinstance(exc, FairlibError):
+                raise
+            raise ConfigurationError(
+                "Tool executor raised an untyped error during batch dispatch: "
+                f"{exception_text(exc)}"
+            ) from exc
+        if len(retry_results) != len(retry_actions):
+            raise ConfigurationError(
+                f"Tool executor returned {len(retry_results)} results for "
+                f"{len(retry_actions)} retry actions; aexecute_batch must "
+                "return exactly one result per action, in order."
+            )
+        for (pos, _), new_result in zip(pending, retry_results):
+            updated[pos] = new_result
+    return updated

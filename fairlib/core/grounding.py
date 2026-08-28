@@ -1,11 +1,8 @@
-"""Value types for two-sided RAG grounding.
+"""Value types and helpers for two-sided RAG grounding.
 
-Pre-generation grounding numbers retrieved documents as [S1]..[Sn] and
-asks the model to cite only those markers. Post-generation verification
-checks extracted citations against that allowed set and, when a locator
-is present, against an optional external lookup. Fabrication rate
-excludes citations that could not be checked or whose injected source
-link was unreachable.
+Retrieved documents are numbered [S1]..[Sn] before generation, and extracted
+citations are checked against that set (and an optional external lookup)
+afterwards. The fabrication rate excludes citations that could not be checked.
 """
 
 from __future__ import annotations
@@ -21,9 +18,8 @@ from fairlib.core.types import Document
 # Trailing punctuation commonly glued to a URL in prose.
 _URL_TRAIL = ".,;:)]}>'\""
 
-# One bracket group: [S1], [ S99 ], [s1, S2], [S1-S3], [S1; S2].
-# The leading S is required (case-insensitive) so bare [1] footnotes
-# are not treated as grounding markers.
+# One bracket group: [S1], [ S99 ], [s1, S2], [S1-S3], [S1; S2]. The leading
+# S is required so bare [1] footnotes are not treated as markers.
 _MARKER_GROUP_RE = re.compile(r"\[\s*([Ss]\s*\d+(?:\s*(?:[-,;])\s*[Ss]\s*\d+)*)\s*\]")
 _MARKER_RANGE_RE = re.compile(
     r"^[Ss]\s*(\d+)\s*-\s*[Ss]\s*(\d+)$",
@@ -33,7 +29,7 @@ _MARKER_SINGLE_RE = re.compile(r"^[Ss]\s*(\d+)$", re.IGNORECASE)
 _URL_RE = re.compile(r"https?://[^\s]+", re.IGNORECASE)
 _DOI_RE = re.compile(r"\b(?:doi:\s*)?(10\.\d{4,9}/[-._;()/:A-Z0-9]+)", re.IGNORECASE)
 _BARE_DOI_RE = re.compile(r"^10\.\d{4,9}/[-._;()/:A-Z0-9]+$", re.IGNORECASE)
-# Cap expanded marker ranges so a hostile [S1-S999999999] cannot OOM verify/build.
+# Cap on expanded marker ranges so [S1-S999999999] cannot exhaust memory.
 _MAX_MARKER_RANGE_SPAN = 32
 
 _LOCATOR_KEYS = ("url", "uri", "href", "doi", "locator")
@@ -55,15 +51,11 @@ _DELIMITER_ESCAPES = (
 class CitationCheckStatus(str, Enum):
     """Outcome of one citation check.
 
-    verified: the citation maps to an injected source. When no lookup is
-        configured, membership in the injected set is enough (marker,
-        metadata locator, or content-embedded locator). When a lookup is
-        configured, locator cites are also checked for external reachability.
-    not_found: a check ran and the citation is not in the allowed set.
-    could_not_check: a lookup was configured but could not complete
-        (timeout, egress denial, or UNAVAILABLE).
-    source_unreachable: the citation maps to an injected source, but the
-        source's external locator was looked up and does not exist.
+    verified: the citation maps to an injected source (and, when a lookup is
+    configured, its locator is reachable). not_found: the citation is not in
+    the allowed set. could_not_check: a configured lookup could not complete.
+    source_unreachable: the citation maps to an injected source whose
+    external locator does not exist.
     """
 
     VERIFIED = "verified"
@@ -126,12 +118,7 @@ class GroundedContext:
         return None
 
     def source_by_locator(self, locator: str) -> Optional[GroundedSource]:
-        """Return the first source whose primary or content locator matches.
-
-        Metadata (primary) locators win over content-embedded extras so a
-        URL that is both an S2 metadata field and an S1 content mention is
-        attributed to the metadata source.
-        """
+        """Return the first source whose locator matches; metadata locators win over content-embedded ones."""
         needle = normalize_locator(locator)
         if not needle:
             return None
@@ -181,11 +168,10 @@ class CitationCheck:
 
 @dataclass(frozen=True)
 class CitationReport:
-    """Aggregate citation checks plus an honest fabrication rate.
+    """Aggregate citation checks plus a fabrication rate.
 
-    fabrication_rate is not_found / (verified + not_found). Citations
-    with status could_not_check or source_unreachable are excluded. None
-    when nothing was checkable, rather than 0.0.
+    fabrication_rate is not_found / (verified + not_found), excluding
+    could_not_check and source_unreachable; None when nothing was checkable.
     """
 
     checks: tuple[CitationCheck, ...]
@@ -247,12 +233,7 @@ def compute_fabrication_rate(checks: Sequence[CitationCheck]) -> Optional[float]
 
 
 def normalize_locator(locator: str) -> str:
-    """Canonicalize a URL or DOI for allowed-set comparison.
-
-    Trailing slashes on http(s) locators, hostname case, and doi.org
-    wrappers are treated as the same source so equivalent citations are
-    not scored as not_found.
-    """
+    """Canonicalize a URL or DOI so trailing slashes, hostname case, and doi.org wrappers compare equal."""
     stripped = locator.strip()
     if not stripped:
         return ""
@@ -280,8 +261,8 @@ def normalize_locator(locator: str) -> str:
 def escape_grounding_delimiters(text: str) -> str:
     """Break delimiter tokens and [S#] markers inside untrusted retrieved text.
 
-    Neutralization uses the same marker-group grammar as extract_citations so
-    spaced, lowercase, list, and range forms cannot survive into the prompt.
+    Uses the same marker grammar as extract_citations so no marker form
+    survives into the prompt.
     """
     escaped = text
     for token, replacement in _DELIMITER_ESCAPES:
@@ -289,8 +270,7 @@ def escape_grounding_delimiters(text: str) -> str:
         escaped = pattern.sub(replacement, escaped)
 
     def _neutralize_group(match: re.Match[str]) -> str:
-        # Turn every S<digits> into S-<digits> so the extractor will not
-        # treat the span as a live citation marker.
+        # S<digits> becomes S-<digits>, which the extractor does not match.
         return re.sub(r"([Ss])(\s*)(\d+)", r"\1-\3", match.group(0))
 
     return _MARKER_GROUP_RE.sub(_neutralize_group, escaped)
@@ -387,7 +367,7 @@ def _indices_from_marker_group(inner: str) -> list[int]:
                 start, end = end, start
             span = end - start + 1
             if span > _MAX_MARKER_RANGE_SPAN:
-                # Refuse huge expansions; keep endpoints so the cite stays visible.
+                # Keep only the endpoints of an oversized range.
                 indices.extend([start] if start == end else [start, end])
             else:
                 indices.extend(range(start, end + 1))
@@ -399,11 +379,10 @@ def _indices_from_marker_group(inner: str) -> list[int]:
 
 
 def extract_citations(text: str) -> tuple[ExtractedCitation, ...]:
-    """Extract [S#] markers, URLs, and DOIs from generated text.
+    """Extract [S#] markers, URLs, and DOIs from generated text, in left-to-right order.
 
-    Marker grammar covers lists, ranges, optional whitespace, and
-    case-insensitive S. Spans are returned in left-to-right order. A URL
-    or DOI that sits inside a larger URL match is not emitted twice.
+    Marker grammar covers lists, ranges, optional whitespace, and lowercase s.
+    A span inside a larger URL match is not emitted twice.
     """
     if not text:
         return ()
@@ -417,8 +396,7 @@ def extract_citations(text: str) -> tuple[ExtractedCitation, ...]:
                 return True
         return False
 
-    # Occupy URL spans first so a marker token inside a path is not
-    # counted as an independent citation.
+    # URLs are occupied first so a marker inside a path is not a separate citation.
     for match in _URL_RE.finditer(text):
         raw = match.group(0).rstrip(_URL_TRAIL)
         end = match.start() + len(raw)
@@ -438,8 +416,7 @@ def extract_citations(text: str) -> tuple[ExtractedCitation, ...]:
         occupied.append((match.start(), match.end()))
         indices = _indices_from_marker_group(match.group(1))
         if not indices:
-            # Recognized but unparseable group (e.g. [S1-S3-S5]): keep it
-            # visible as a not_found marker with no index.
+            # An unparseable group such as [S1-S3-S5] stays visible as a marker with no index.
             spans.append(
                 (
                     match.start(),

@@ -1,34 +1,29 @@
 # fairlib.modules.planning/react_planner.py
 """The standard ReAct planner for powerful, JSON-compliant models.
 
-Implements the ReAct (Reason + Act) pattern with a strict-JSON output
-contract: the model answers every turn with a single JSON object carrying a
-'thought' string and an 'action' object. Best for high-end models that
-reliably adhere to complex formatting rules; smaller or local models are
-better served by SimpleReActPlanner (fairlib.modules.planning
-.simple_react_planner), which asks for a forgiving key-value format instead.
+The model answers every turn with a single JSON object carrying a 'thought'
+string and an 'action' object. Smaller or local models are better served by
+SimpleReActPlanner, which asks for a forgiving key-value format.
 
-When a weak local model ignores the JSON contract and emits SimpleReAct-style
-Thought/Action key-value text instead, this planner accepts that shape as a
-resilience fallback after JSON parse fails (and applies the same gated
-comma-KV tool_input repair used by SimpleReActPlanner). Shared JSON loading
-also extracts the first balanced object so role prefixes (e.g. 'assistant')
-and trailing sibling objects from local chat models still parse.
+When a model ignores the JSON contract and emits SimpleReAct-style
+Thought/Action text instead, this planner accepts that shape as a fallback
+after the JSON parse fails, applying the same gated comma-KV tool_input
+repair. JSON loading also extracts the first balanced object so role
+prefixes and trailing sibling objects from local chat models still parse.
 
 fairlib ships no prompt content for this planner: applications supply role,
 examples, and workflow text through prompt_builder. Only the parser-coupled
-mandatory format rules live here,
-next to the parser that depends on them.
+mandatory format rules live here.
 """
 
 import json
-import logging
 from typing import List, Optional, Union
 
 from fairlib.core.errors import PlannerParseError
 from fairlib.core.events import LeadingJsonRecoveredEvent, PlannerKvFallbackEvent
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.tools import AbstractToolRegistry
+from fairlib.core.log import get_logger
 from fairlib.core.message import (
     FINAL_ANSWER_TOOL,
     Action,
@@ -43,6 +38,7 @@ from fairlib.modules.planning.base_text_planner import (
 )
 from fairlib.modules.planning.json_recovery import (
     emit_leading_json_recovered,
+    event_text,
     load_json_with_degenerate_fallback,
     try_load_leading_json_value,
 )
@@ -57,31 +53,22 @@ from fairlib.modules.planning.simple_react_kv import (
     simple_react_kv_tool_input_remainder,
 )
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 
 class ReActPlanner(BaseTextPlanner):
-    """
-    The standard ReAct planner, designed for powerful, JSON-compliant models.
-    It uses the native chat format to communicate with the LLM.
+    """The standard ReAct planner for JSON-compliant models.
 
-    The class shell (builder property, mandatory-instruction merge, plan/
-    aplan shim, parse preamble, prompt cache) lives on BaseTextPlanner;
-    this class supplies the JSON prompt content and parser.
-
-    Primary contract is JSON. As a resilience fallback for weak local models,
-    SimpleReAct-style KV blocks are accepted when JSON parsing fails.
-
-    Note: If you provide a custom prompt_builder, the mandatory JSON format
-    instructions will be automatically merged to ensure parser compatibility.
-    You can customize the role_definition and examples without breaking parsing
-    (after the first plan call, re-assign prompt_builder or call
-    invalidate_prompt_cache so the prepared-prompt cache picks the edit up).
+    BaseTextPlanner owns the class shell; this class supplies the JSON
+    format rules and parser, with SimpleReAct-style KV blocks accepted as
+    a fallback when JSON parsing fails. A custom prompt_builder has the
+    mandatory JSON format instructions merged automatically, so
+    role_definition and examples can be customized without breaking
+    parsing.
     """
 
-    # Enforced by the base tool_registry setter: None is rejected at
-    # construction and on any later re-assignment - a ReAct planner without
-    # tools is a miswiring, not a configuration.
+    # The base tool_registry setter rejects None: a ReAct planner without
+    # tools is a miswiring.
     _registry_required = True
 
     def __init__(
@@ -131,11 +118,9 @@ class ReActPlanner(BaseTextPlanner):
     def _mandatory_instructions(self) -> List[FormatInstruction]:
         """The format rules _parse_json_response depends on.
 
-        Parser-coupled, so they live here in code rather than in the prompt
-        file: editing them without editing the parser breaks every turn.
-        The base merges them ahead of any builder content on every build,
-        for the default and user builders alike, so the parser contract
-        cannot be customized away.
+        They live in code next to the parser because editing one without
+        the other breaks every turn. The base merges them ahead of any
+        builder content, so the contract cannot be customized away.
         """
         return [
             FormatInstruction(
@@ -168,12 +153,9 @@ class ReActPlanner(BaseTextPlanner):
     ) -> Message:
         """Serialize a plan step as the JSON shape this planner's parser accepts.
 
-        Mirrors the Example prompts in the default builder so the stored
-        history reinforces the format the model is expected to emit. A
-        batch here is always a batch of one (this planner parses exactly
-        one action per turn), and it serializes to the single-"action"
-        payload the prompt teaches, so stored memory bytes match what the
-        model reads in its examples.
+        Stored history then reinforces the format the model is expected to
+        emit. A batch here is always a batch of one, serialized to the
+        single-action payload the prompt teaches.
         """
         if isinstance(step, FinalAnswer):
             payload = {
@@ -238,7 +220,7 @@ class ReActPlanner(BaseTextPlanner):
                     provider=getattr(self, "_provider", "mal"),
                     original_length=len(response_text),
                     tool_name=tool_name,
-                    original_text=response_text[:500],
+                    original_text=event_text(response_text),
                 )
             )
             return
@@ -262,8 +244,8 @@ class ReActPlanner(BaseTextPlanner):
         thought_text = response_data.get("thought")
         action_data = response_data.get("action")
 
-        # Only a MISSING thought is a contract violation; an empty
-        # thought string is accepted, matching MultiActionReActPlanner.
+        # Only a missing thought is a contract violation; an empty string
+        # is accepted.
         if thought_text is None or not action_data:
             raise PlannerParseError(
                 "The JSON response is missing 'thought' or 'action' keys.",
@@ -280,9 +262,8 @@ class ReActPlanner(BaseTextPlanner):
             )
 
         thought = Thought(text=str(thought_text))
-        # Strip tool_name whitespace: the sentinel comparison strips, so
-        # " Final_Answer " finishes cleanly - a padded tool name must
-        # dispatch equally cleanly instead of missing the registry.
+        # The sentinel comparison strips whitespace, so a padded tool name
+        # must dispatch equally cleanly instead of missing the registry.
         tool_name = str(tool_name).strip()
         tool_input = self._maybe_repair_tool_input(tool_name, tool_input)
 
@@ -300,18 +281,16 @@ class ReActPlanner(BaseTextPlanner):
         """Parse the JSON response under the ReAct contract.
 
         Expects a single JSON object with a top-level 'thought' string and
-        an 'action' object containing 'tool_name' and 'tool_input'. When the
-        full string is not valid JSON, a leading JSON object is recovered
-        before SimpleReAct-style KV fallback (so trailing KV cannot hijack a
-        valid leading ReAct object). Any other deviation raises
-        PlannerParseError so the agent's retry loop can re-prompt the model.
+        an 'action' object containing 'tool_name' and 'tool_input'. When
+        the full string is not valid JSON, a leading JSON object is
+        recovered before the KV fallback so trailing KV cannot hijack a
+        valid leading object.
 
         Raises:
-            PlannerParseError: when the response is not valid JSON (and not
-                recoverable as leading JSON or KV), is not a JSON object, or
-                is missing required keys. The response text rides on the
-                error's raw_output attribute (capped at PLANNER_RAW_OUTPUT_MAX
-                by the error type).
+            PlannerParseError: when the response is not valid JSON and not
+                recoverable as leading JSON or KV, is not a JSON object, or
+                is missing required keys. The response text rides on
+                raw_output.
         """
         try:
             response_data, leading_retained = load_json_with_degenerate_fallback(
@@ -330,8 +309,8 @@ class ReActPlanner(BaseTextPlanner):
             return step
 
         except json.JSONDecodeError as e:
-            # Prefer a leading JSON object over KV when both appear: otherwise
-            # trailing Thought/Action scaffolding hijacks the intended action.
+            # Prefer a leading JSON object over KV so trailing Thought/Action
+            # scaffolding cannot hijack the intended action.
             leading_loaded = try_load_leading_json_value(
                 response_text,
                 event_bus=getattr(self, "_event_bus", None),
@@ -341,8 +320,8 @@ class ReActPlanner(BaseTextPlanner):
             if leading_loaded is not None:
                 leading, retained_text = leading_loaded
                 if isinstance(leading, dict):
-                    # Object-shaped leading JSON: surface the specific
-                    # contract error rather than claiming "not valid JSON".
+                    # Surface the specific contract error rather than
+                    # claiming the response was not valid JSON.
                     try:
                         step = self._step_from_react_json_data(leading, response_text)
                     except PlannerParseError:
@@ -362,12 +341,12 @@ class ReActPlanner(BaseTextPlanner):
                                 provider=getattr(self, "_provider", "mal"),
                                 original_length=len(response_text),
                                 retained_length=len(retained_text),
-                                original_text=response_text[:500],
+                                original_text=event_text(response_text),
                             )
                         )
                     return step
-                # Leading value is not object-shaped; fall through to KV
-                # or the generic JSON error without claiming recovery.
+                # A non-object leading value falls through to KV or the
+                # generic JSON error.
             kv_step = self._parse_kv_fallback(response_text)
             if kv_step is not None:
                 return kv_step
@@ -380,10 +359,9 @@ class ReActPlanner(BaseTextPlanner):
             ) from e
 
         except (KeyError, TypeError, AttributeError) as e:
-            # AttributeError covers valid-JSON-but-wrong-shape completions:
-            # a bare list, string, or null at the top level, or a string
-            # where the 'action' object should be - .get on a non-dict.
-            # Untyped, these escape the agent's PlannerParseError retry path.
+            # AttributeError covers valid JSON of the wrong shape: a bare
+            # list, string, or null, or a string where the 'action' object
+            # should be.
             logger.warning("ReActPlanner: LLM response was missing required keys.")
             raise PlannerParseError(
                 "ReActPlanner: LLM response was valid JSON but missing "

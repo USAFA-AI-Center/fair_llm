@@ -1,53 +1,38 @@
 # fairlib.modules.planning/streaming.py
-"""
-Incremental final-answer filtering for the key-value planner format.
+"""Incremental final-answer filtering for the key-value planner format.
 
-A raw planner stream carries the whole completion - Thought, Action,
-tool_name, tool_input - but a chat surface should render only the
+A raw planner stream carries the whole completion (Thought, Action,
+tool_name, tool_input), but a chat surface should render only the
 final-answer text. KVFinalAnswerStreamFilter consumes the deltas of one
-SimpleReActPlanner stream (default, unanchored) and passes through exactly
-the answer text the parser's PRIMARY key-value shape commits. For a
-ReActPlanner stream, construct KVFinalAnswerStreamFilter(anchored=True) so
-the filter matches match_simple_react_kv(anchored=True): a leading chat
-role prefix is skipped, and the remaining text must start with Thought:.
-Otherwise a chat surface can stream a phantom final answer the ReAct
-parser rejects. It lives in the planning module because it encodes the KV
-wire format the planner's parser owns; the format-neutral contract is
+SimpleReActPlanner stream and passes through exactly the answer text the
+parser's primary key-value shape commits. For a ReActPlanner stream,
+construct it with anchored=True so it matches the anchored form of
+match_simple_react_kv: a leading chat role prefix is skipped and the
+remaining text must start with Thought:. The format-neutral contract is
 fairlib.core.interfaces.streaming.AbstractStreamFilter.
 
-Scope: the KV shape only. The parser also accepts a secondary JSON
-object shape (and the stored-turn format deliberately uses it for
-multi-line answers); a JSON-shaped final answer is invisible to this
-filter and yields nothing. A consumer should treat "the run returned an
-answer but the filter emitted nothing" as fall back to the returned
-text. Likewise, VALIDATOR_REWRITE streams carry plain answer text with
-no KV scaffolding and must not be passed through this filter at all -
-route streams by their StreamSource.
+Scope: the KV shape only. A JSON-shaped final answer is invisible to this
+filter and yields nothing, so a consumer whose run returned an answer but
+whose filter emitted nothing falls back to the returned text.
+VALIDATOR_REWRITE streams carry plain answer text and must not pass through
+this filter at all; route streams by their StreamSource.
 
-The matching mirrors the parser's binding regex, which is a security
-property, not a convenience: the parser matches Thought: first, then the
-first Action: after it that is followed (across only whitespace) by
-tool_name:, then tool_input:, so marker phrases in un-anchored positions
-- the cheapest thing a prompt-injected document can make a model echo -
-can neither arm the filter nor suppress a real answer. Marker literals
-are the parser's own (case-insensitive, no space before the colon), the
-whitespace the parser's regex or strip() would remove is removed here
-incrementally, a value separated from its marker by newlines binds the
-way the regex's whitespace-crossing does, and for unanchored (SimpleReAct)
-streams the answer stops at the first newline after it starts. For
-anchored (ReAct) streams the answer is the full tool_input remainder
-(multi-line bodies included), matching simple_react_kv_tool_input_remainder.
-A turn whose bound action names any
-other tool yields nothing: the filter concludes no user-facing text
-will arrive rather than replaying hallucinated continuations. Held
-partial lines and withheld whitespace runs are capped; a stream that
-exceeds a cap is treated as malformed and yields nothing more.
+The matching mirrors the parser's binding rules so marker phrases in
+un-anchored positions, the cheapest thing a prompt-injected document can
+make a model echo, can neither arm the filter nor suppress a real answer.
+Marker literals are the parser's own, whitespace the parser strips is
+removed incrementally, and for unanchored streams the answer stops at the
+first newline; anchored streams pass the full tool_input remainder. A turn
+whose bound action names any other tool yields nothing. Held partial lines
+and withheld whitespace runs are capped; past the cap the stream is treated
+as malformed and yields nothing more.
 """
 
 import re
 from enum import Enum, auto
 
 from fairlib.core.interfaces.streaming import AbstractStreamFilter
+from fairlib.core.limits import limit
 from fairlib.core.message import FINAL_ANSWER_TOOL
 from fairlib.modules.planning.simple_react_kv import strip_chat_role_prefix
 
@@ -60,21 +45,23 @@ _TOOL_NAME_START_RE = re.compile(r"\s*tool_name:", re.IGNORECASE)
 _TOOL_INPUT_START_RE = re.compile(r"\s*tool_input:", re.IGNORECASE)
 _TOOL_INPUT_ANY_RE = re.compile(r"tool_input:", re.IGNORECASE)
 
-# Upper bound on a single partial line held while scanning for markers,
-# and on a withheld trailing-whitespace run inside the answer. Marker
-# lines are tens of characters and no real answer carries tens of
-# kilobytes of contiguous whitespace; past the cap the stream is treated
-# as malformed, because holding more would let untrusted model output
-# grow memory without limit.
-_MAX_HELD = 65536
+
+def _over_hold(text: str) -> bool:
+    """Whether held text exceeds limits.planner.max_stream_hold_chars.
+
+    Applies to a partial line held while scanning for markers and to a
+    withheld trailing-whitespace run; past the cap the stream is treated
+    as malformed. 0 holds without limit.
+    """
+    cap = limit("limits", "planner", "max_stream_hold_chars")
+    return cap > 0 and len(text) > cap
 
 
 def _is_leading_role_line(line: str) -> bool:
     """True when line is only a chat-role prefix token or blank.
 
     Mirrors strip_chat_role_prefix on a single streamed line so anchored
-    mode can skip an echoed assistant/user/system label before requiring
-    Thought: at the start of the remaining text.
+    mode can skip an echoed role label before requiring Thought:.
     """
     if not line.strip():
         return True
@@ -94,15 +81,13 @@ class _FilterState(Enum):
 class KVFinalAnswerStreamFilter(AbstractStreamFilter):
     """Passes through only the final-answer text of one KV planner stream.
 
-    One instance serves exactly one stream: create it on
-    ModelStreamStartEvent (or before the run) and call finish() at the
-    end event. Feeding a second stream into a used filter is a consumer
-    bug; the DONE state makes it inert rather than wrong.
+    One instance serves exactly one stream: create it at stream start and
+    call finish() at the end event. A used filter is inert.
 
-    anchored=False (default) matches SimpleReActPlanner's primary KV
-    parse, which accepts Thought: after a prose preamble. anchored=True
-    matches ReActPlanner's KV fallback: skip a leading chat-role prefix,
-    then require Thought: at the start of the remaining text.
+    anchored=False matches SimpleReActPlanner's primary KV parse, which
+    accepts Thought: after a prose preamble. anchored=True matches
+    ReActPlanner's KV fallback: skip a leading chat-role prefix, then
+    require Thought: at the start of the remaining text.
     """
 
     def __init__(self, *, anchored: bool = False) -> None:
@@ -112,13 +97,9 @@ class KVFinalAnswerStreamFilter(AbstractStreamFilter):
         self._role_prefix_done = not anchored
         self._prefix_space_ok = anchored
         self._prefix_newline_ok = anchored
-        # The parser strips the resolved tool_input value at both ends;
-        # mirror that incrementally. Whitespace before the answer is
-        # skipped (crossing newlines, like the regex's marker-to-value
-        # whitespace), and a trailing whitespace run is withheld until
-        # later text proves it interior - at line or stream end it is
-        # dropped, so the filtered stream never diverges from the
-        # FinalAnswer text the parser commits.
+        # The parser strips the tool_input value at both ends; mirror that
+        # incrementally. Leading whitespace is skipped, and a trailing
+        # whitespace run is withheld until later text proves it interior.
         self._answer_started = False
         self._held_whitespace = ""
 
@@ -134,16 +115,15 @@ class KVFinalAnswerStreamFilter(AbstractStreamFilter):
 
             newline = self._buffer.find("\n")
             if newline == -1:
-                # Partial line held back - except in ARMED state, where
-                # the answer must start flowing before its newline ever
-                # arrives (the answer line is usually the last line).
+                # A partial line is held back, except in ARMED state where
+                # the answer must start flowing before its newline arrives.
                 if self._state is _FilterState.ARMED:
                     match = _TOOL_INPUT_START_RE.match(self._buffer)
                     if match:
                         self._buffer = self._buffer[match.end() :]
                         self._state = _FilterState.STREAMING
                         continue
-                if len(self._buffer) > _MAX_HELD:
+                if _over_hold(self._buffer):
                     # Untrusted output with no newline is not a marker
                     # line; stop holding it (and any later text).
                     self._buffer = ""
@@ -169,26 +149,24 @@ class KVFinalAnswerStreamFilter(AbstractStreamFilter):
                     out.append(kept)
                 self._held_whitespace = ""
         elif buffer and self._state is not _FilterState.DONE:
-            # The stream ended on an unterminated line; the parser's
-            # regex still resolves it, so consume it as a final line.
+            # The stream ended on an unterminated line; the parser still
+            # resolves it, so consume it as a final line.
             self._consume_line(buffer, out)
         self._state = _FilterState.DONE
-        # Unanchored: a withheld trailing-whitespace run is dropped - the
+        # Unanchored: a withheld trailing-whitespace run is dropped, as the
         # parser strips it from the committed answer.
         return "".join(out)
 
-    # ------------------------------------------------------------------
-    # State machine internals
-    # ------------------------------------------------------------------
+    # State machine internals.
 
     def _stream_answer(self, out: list[str]) -> None:
         """Emit answer text from the buffer.
 
-        Unanchored (SimpleReAct): mirror the primary KV parse - skip
-        leading whitespace, then pass through until the answer's first
-        newline. Anchored (ReAct): mirror simple_react_kv_tool_input_remainder
-        (drop at most one leading space and one leading newline, keep
-        interior indent, rstrip only trailing newlines).
+        Unanchored: skip leading whitespace, then pass through until the
+        answer's first newline. Anchored: mirror
+        simple_react_kv_tool_input_remainder (drop at most one leading
+        space and one leading newline, keep interior indent, strip only
+        trailing newlines).
         """
         if self._anchored and (self._prefix_space_ok or self._prefix_newline_ok):
             if self._prefix_space_ok:
@@ -220,7 +198,7 @@ class KVFinalAnswerStreamFilter(AbstractStreamFilter):
             self._buffer = ""
             kept = combined.rstrip("\n")
             self._held_whitespace = combined[len(kept) :]
-            if len(self._held_whitespace) > _MAX_HELD:
+            if _over_hold(self._held_whitespace):
                 self._held_whitespace = ""
                 self._state = _FilterState.DONE
             if kept:
@@ -232,9 +210,9 @@ class KVFinalAnswerStreamFilter(AbstractStreamFilter):
             kept = combined.rstrip()
             self._held_whitespace = combined[len(kept) :]
             self._buffer = ""
-            if len(self._held_whitespace) > _MAX_HELD:
+            if _over_hold(self._held_whitespace):
                 # A whitespace flood is not answer text; drop it and end
-                # the stream rather than holding it unbounded.
+                # the stream.
                 self._held_whitespace = ""
                 self._state = _FilterState.DONE
             if kept:
@@ -261,13 +239,12 @@ class KVFinalAnswerStreamFilter(AbstractStreamFilter):
                     self._state = _FilterState.DONE
                 return
             self._state = _FilterState.SCANNING
-            # Action: must begin a later line (optional indent), matching
-            # parse_helpers._find_line_label - do not bind Action: embedded
-            # in the Thought text on this same line.
+            # Action: must begin a later line, so one embedded in the
+            # Thought text on this line does not bind.
             return
         if self._state is _FilterState.SCANNING:
-            # New lines must present Action: at line start (optional indent),
-            # matching parse_helpers._find_line_label.
+            # Action: must sit at line start with optional indent, matching
+            # simple_react_kv._find_line_label.
             line_match = _ACTION_LINE_RE.match(line)
             if line_match is not None:
                 self._scan_for_action(line, out)
@@ -277,8 +254,8 @@ class KVFinalAnswerStreamFilter(AbstractStreamFilter):
                 return
             match = _TOOL_NAME_START_RE.match(line)
             if match is None:
-                # Non-whitespace between Action: and tool_name: breaks
-                # this binding; the parser backtracks to a later Action:.
+                # Non-whitespace between Action: and tool_name: breaks the
+                # binding; the parser backtracks to a later Action:.
                 self._state = _FilterState.SCANNING
                 self._consume_line(line, out)
                 return
@@ -291,25 +268,22 @@ class KVFinalAnswerStreamFilter(AbstractStreamFilter):
             return
         if self._state is _FilterState.ARMED:
             if not line.strip():
-                # Whitespace between the name and tool_input is the
-                # regex's \s* - allowed, keep waiting.
+                # Whitespace between the name and tool_input is allowed.
                 return
             match = _TOOL_INPUT_START_RE.match(line)
             if match is not None:
                 self._resolve_input_text(line[match.end() :], out)
                 return
-            # A non-whitespace line here joins the parser's captured
-            # name, so the committed name is no longer the bare
-            # sentinel: this turn is not a clean final answer.
+            # A non-whitespace line here joins the captured name, so the
+            # committed name is not the bare sentinel.
             self._state = _FilterState.DONE
             return
 
     def _scan_for_action(self, text: str, out: list[str]) -> None:
         """Bind one Action: at the start of text.
 
-        A non-binding Action: does not hunt for a later Action: on the same
-        line: parse_helpers likewise refuses
-        'Action: junk Action: tool_name: ...'.
+        A non-binding Action: does not hunt for a later Action: on the
+        same line; the parser likewise refuses that shape.
         """
         match = _ACTION_LINE_RE.match(text)
         if match is None:
@@ -328,10 +302,9 @@ class KVFinalAnswerStreamFilter(AbstractStreamFilter):
     def _bind_name_text(self, name_text: str, out: list[str]) -> None:
         """Consume text following a bound tool_name: marker.
 
-        The parser's name capture is non-greedy up to the first
-        tool_input: literal and whitespace-stripped, so the name may sit
-        on the marker's line, a later line, or run straight into
-        tool_input: with no separator.
+        The parser captures the name up to the first tool_input: literal
+        and strips it, so the name may sit on the marker's line, a later
+        line, or run straight into tool_input: with no separator.
         """
         input_match = _TOOL_INPUT_ANY_RE.search(name_text)
         if input_match is not None:
@@ -348,18 +321,16 @@ class KVFinalAnswerStreamFilter(AbstractStreamFilter):
             self._state = _FilterState.ARMED
         else:
             # A bound tool-call turn: no user-facing text will follow.
-            # Going DONE avoids replaying hallucinated post-action text.
             self._state = _FilterState.DONE
 
     def _resolve_input_text(self, input_text: str, out: list[str]) -> None:
         """Consume text following the bound tool_input: marker.
 
-        A non-blank remainder on the marker's line starts the answer. For
-        unanchored streams that line is the whole answer (its newline already
-        ended it). For anchored streams, continue in STREAMING so later lines
-        join the body the way simple_react_kv_tool_input_remainder does. A
-        blank remainder means the value follows across whitespace - enter
-        STREAMING to skip it and pass the answer through as it arrives.
+        A non-blank remainder on the marker's line starts the answer: for
+        unanchored streams that line is the whole answer, and anchored
+        streams continue in STREAMING so later lines join the body. A
+        blank remainder means the value follows across whitespace, so
+        STREAMING skips it and passes the answer through as it arrives.
         """
         if input_text.strip():
             # Drop one leading space after the marker (KV "tool_input: value").
@@ -370,7 +341,7 @@ class KVFinalAnswerStreamFilter(AbstractStreamFilter):
                 self._prefix_newline_ok = False
                 self._state = _FilterState.STREAMING
                 # Re-join a newline when more lines already sit in the buffer
-                # so multi-line bodies match simple_react_kv_tool_input_remainder.
+                # so multi-line bodies stay intact.
                 self._buffer = body + (("\n" + self._buffer) if self._buffer else "")
                 self._stream_answer(out)
                 return
@@ -378,8 +349,7 @@ class KVFinalAnswerStreamFilter(AbstractStreamFilter):
             self._state = _FilterState.DONE
             return
         self._state = _FilterState.STREAMING
-        # The marker line's blank remainder and its consumed newline are
-        # exactly the whitespace the pre-answer skip removes; restore
-        # them so _stream_answer sees the stream from the marker onward.
+        # Restore the marker line's blank remainder and its consumed newline
+        # so _stream_answer sees the stream from the marker onward.
         self._buffer = input_text + "\n" + self._buffer
         self._stream_answer(out)

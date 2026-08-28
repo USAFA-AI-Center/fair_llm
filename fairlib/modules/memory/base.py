@@ -1,12 +1,13 @@
 # memory/base.py
 
-import logging
-from typing import List, Union, Optional, Dict, Any
+from typing import Any, Dict, List, Optional, Union
+
+from fairlib.core.interfaces.memory import AbstractMemory, AbstractVectorStore
+from fairlib.core.log import get_logger
 from fairlib.core.message import Message
 from fairlib.core.types import Document
-from fairlib.core.interfaces.memory import AbstractMemory, AbstractVectorStore
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 
 class WorkingMemory(AbstractMemory):
@@ -14,6 +15,7 @@ class WorkingMemory(AbstractMemory):
     Manages the short-term, in-context memory for an agent's reasoning loop.
     This is essentially the conversation history.
     """
+
     def __init__(self, max_size: int = 20):
         self.history: List[Message] = []
         self.max_size = max_size
@@ -24,7 +26,7 @@ class WorkingMemory(AbstractMemory):
         # Keep the history from growing indefinitely
         if len(self.history) > self.max_size:
             # Simple trimming strategy: remove the oldest messages after the system prompt
-            self.history = self.history[:1] + self.history[-self.max_size+1:]
+            self.history = self.history[:1] + self.history[-self.max_size + 1 :]
 
     def get_history(self) -> List[Message]:
         """Returns the current conversation history."""
@@ -34,15 +36,19 @@ class WorkingMemory(AbstractMemory):
         """Clears the memory."""
         self.history = []
 
+
 class LongTermMemory(AbstractMemory):
     """
     Manages the long-term, retrievable memory for an agent using a vector store.
     Used for Retrieval-Augmented Generation (RAG).
     """
+
     def __init__(self, vector_store: AbstractVectorStore):
         self.vector_store = vector_store
 
-    def add_document(self, content: Union[str, List[str]], metadata: Optional[Dict[str, Any]] = None):
+    def add_document(
+        self, content: Union[str, List[str]], metadata: Optional[Dict[str, Any]] = None
+    ):
         """Adds a document to the long-term memory (vector store).
 
         Accepts plain text for convenience and wraps it into Document objects, which are the
@@ -51,7 +57,9 @@ class LongTermMemory(AbstractMemory):
         """
         if isinstance(content, str):
             content = [content]
-        self.vector_store.add_documents([Document(page_content=c, metadata=metadata or {}) for c in content])
+        self.vector_store.add_documents(
+            [Document(page_content=c, metadata=metadata or {}) for c in content]
+        )
 
     def retrieve_relevant_chunks(
         self,

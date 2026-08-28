@@ -1,7 +1,8 @@
 # tests/modules/tools/builtin_tools/test_data_extractor.py
 import json
-import types
 import sys
+import types
+
 import pandas as pd
 
 # Stub PyPDF2 before the SUT is imported, so no real module is loaded
@@ -358,7 +359,7 @@ def test_extract_data_routes_csv_json_html(monkeypatch):
         "json_flattened",
     )
 
-    # HTML → tables + lists (and no LLM since tables exist)
+    # HTML -> tables + lists (and no LLM since tables exist)
     html = b"<table><tr><th>x</th></tr><tr><td>1</td></tr></table><dl><dt>A</dt><dd=B></dd></dl>"
     out_html = wd._extract_data("https://s.html", html, "text/html", "ctx")
     assert out_html and any(d.data_type == "table" for d in out_html)
@@ -381,7 +382,7 @@ def test_extract_pdf_and_excel(monkeypatch):
     # Patch the PyPDF2 object that the SUT already imported
     monkeypatch.setattr(de_mod, "PyPDF2", types.SimpleNamespace(PdfReader=FakeReader))
 
-    pdf_bytes = b"%PDF anything"  # arbitrary; it won’t be parsed by real PyPDF2 now
+    pdf_bytes = b"%PDF anything"  # arbitrary; it won't be parsed by real PyPDF2 now
     pdf_out = wd._extract_data("https://s.pdf", pdf_bytes, "application/pdf", "ctx")
     assert (
         pdf_out
@@ -507,3 +508,143 @@ def test_format_results_success_and_docs_only():
     j2 = json.loads(s2)
     assert j2["status"] in ("partial",) and j2["data_found"] is False
     assert "suggestions" in j2
+
+
+def test_llm_extractor_bounds_text_and_context_by_settings(restore_settings_singleton):
+    import fairlib.core.config as config_mod
+
+    config_mod.settings.limits.extraction.max_llm_text_chars = 30
+    config_mod.settings.limits.extraction.max_context_chars = 8
+    payload = {"columns": ["k", "v"], "rows": [["a", "1"]]}
+    llm = FakeLLM(payload=payload)
+    out = de_mod.LLMDataExtractor(llm).extract_from_text(
+        "x" * 100, "c" * 20, "https://s"
+    )
+    prompt = llm.calls[0][0].content
+    assert "x" * 27 + "..." in prompt
+    assert "x" * 28 not in prompt
+    assert "c" * 5 + "..." in prompt
+    assert "c" * 6 not in prompt
+    assert out is not None
+    assert out.metadata["context"] == "c" * 5 + "..."
+
+
+def test_any_data_prompt_bounds_page_text_and_context_by_settings(
+    restore_settings_singleton,
+):
+    import fairlib.core.config as config_mod
+
+    config_mod.settings.limits.extraction.max_llm_text_chars = 30
+    config_mod.settings.limits.extraction.max_context_chars = 8
+    payload = {"columns": ["k", "v"], "rows": [["a", "1"]], "data_type": "x"}
+    llm = FakeLLM(payload=payload)
+    wd = de_mod.WebDataExtractor(llm)
+    html = "<html><body><p>" + "y" * 200 + "</p></body></html>"
+    out = wd._llm_extract_any_data(html, "https://s", "c" * 20)
+    prompt = llm.calls[0][0].content
+    assert "y" * 27 + "..." in prompt
+    assert "y" * 28 not in prompt
+    assert "c" * 5 + "..." in prompt
+    assert "c" * 6 not in prompt
+    assert out is not None
+    assert out.metadata["extraction_context"] == "c" * 5 + "..."
+
+
+def test_api_constructor_prompts_bound_context_and_content_by_settings(
+    restore_settings_singleton,
+):
+    # Every prompt the module builds routes the context and the fetched
+    # content through the same two helpers, so one setting bounds them all.
+    import fairlib.core.config as config_mod
+
+    config_mod.settings.limits.extraction.max_llm_text_chars = 40
+    config_mod.settings.limits.extraction.max_context_chars = 8
+    hostile_context = "c" * 500
+    hostile_cell = "v" * 500
+    cases = [
+        (
+            {
+                "url": "https://api.ex/d",
+                "method": "GET",
+                "headers": {},
+                "explanation": "e",
+            },
+            lambda api: api._handle_api_documentation(
+                "https://api.ex",
+                {"columns": ["Parameter"], "rows": [[hostile_cell]]},
+                hostile_context,
+            ),
+        ),
+        (
+            {
+                "download_urls": ["https://ex/f.csv"],
+                "format": "csv",
+                "explanation": "e",
+            },
+            lambda api: api._handle_data_portal(
+                {"links": [hostile_cell]}, hostile_context
+            ),
+        ),
+        (
+            {
+                "url": "https://ex/f",
+                "method": "GET",
+                "params": {},
+                "data": {},
+                "explanation": "e",
+            },
+            lambda api: api._handle_form_interface(
+                "https://ex", {"select": [hostile_cell]}, hostile_context
+            ),
+        ),
+    ]
+    for payload, call in cases:
+        llm = FakeLLM(payload=payload)
+        assert call(de_mod.GenericAPIConstructor(llm)) is not None
+        prompt = llm.calls[0][0].content
+        assert "c" * 5 + "..." in prompt
+        assert "c" * 6 not in prompt
+        assert "v" * 500 not in prompt
+        assert "..." in prompt and len(prompt) < 1000
+
+
+def test_api_constructor_prompts_bound_the_resolved_base_url_by_settings(
+    restore_settings_singleton,
+):
+    # The base URL is the fetch's resolved URL, chosen by the server through
+    # its redirects, so it is fetched text and takes the fetched-text cap.
+    import fairlib.core.config as config_mod
+
+    config_mod.settings.limits.extraction.max_llm_text_chars = 40
+    hostile_url = "https://ex/" + "u" * 500
+    cases = [
+        (
+            {
+                "url": "https://api.ex/d",
+                "method": "GET",
+                "headers": {},
+                "explanation": "e",
+            },
+            lambda api: api._handle_api_documentation(
+                hostile_url, {"columns": ["Parameter"], "rows": [["p"]]}, "ctx"
+            ),
+        ),
+        (
+            {
+                "url": "https://ex/f",
+                "method": "GET",
+                "params": {},
+                "data": {},
+                "explanation": "e",
+            },
+            lambda api: api._handle_form_interface(
+                hostile_url, {"select": ["A"]}, "ctx"
+            ),
+        ),
+    ]
+    for payload, call in cases:
+        llm = FakeLLM(payload=payload)
+        assert call(de_mod.GenericAPIConstructor(llm)) is not None
+        prompt = llm.calls[0][0].content
+        assert "Base URL: https://ex/" + "u" * 10 in prompt
+        assert "u" * 100 not in prompt

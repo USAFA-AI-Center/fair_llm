@@ -500,10 +500,16 @@ async def test_no_verifier_observation_path_matches_baseline(agent_components):
 
 
 @pytest.mark.asyncio
-async def test_verification_feedback_truncated_in_observation(agent_components):
-    """Observation feedback is capped at 500 chars, same as the event."""
+async def test_verification_feedback_truncated_in_observation(
+    agent_components, restore_settings_singleton
+):
+    """With limits.agent.max_verification_feedback_chars set, observation
+    feedback and the event carry the same bounded text."""
+    import fairlib.core.config as config_mod
+
+    config_mod.settings.limits.agent.max_verification_feedback_chars = 500
     long_feedback = "x" * 600
-    truncated = long_feedback[:500]
+    truncated = "x" * 497 + "..."  # bounded() marks the cut inside the cap
 
     async def reject_long(_ctx: VerificationContext) -> VerificationResult:
         return VerificationResult.reject(long_feedback)
@@ -543,3 +549,33 @@ async def test_verification_feedback_truncated_in_observation(agent_components):
     assert len(memory_contents) == 1
     assert memory_contents[0].endswith(f"Verification failed: {truncated}")
     assert long_feedback not in memory_contents[0]
+
+
+class _HostileReprException(Exception):
+    def __repr__(self):
+        raise RuntimeError("hostile __repr__")
+
+
+class _RaisingHostileVerifier(AbstractActionVerifier):
+    async def averify(self, context: VerificationContext) -> VerificationResult:
+        raise _HostileReprException("payload")
+
+
+@pytest.mark.asyncio
+async def test_verifier_raising_a_hostile_exception_is_a_typed_error():
+    """A consumer verifier bug surfaces as ActionVerificationError even when
+    the exception it raised cannot be repr'd."""
+    from fairlib.modules.agent.screening import ToolCallScreeningOutcome
+    from fairlib.modules.agent.verification import verify_observation
+
+    outcome = ToolCallScreeningOutcome(
+        tool_name="t", observation="obs", succeeded=True, tool_input={}
+    )
+    with pytest.raises(ActionVerificationError) as info:
+        await verify_observation(
+            events=AgentEventBus(),
+            action_verifier=_RaisingHostileVerifier(),
+            step=1,
+            outcome=outcome,
+        )
+    assert "_HostileReprException: payload" in str(info.value)

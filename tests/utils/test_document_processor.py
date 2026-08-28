@@ -61,6 +61,127 @@ def test_save_uploaded_file_bad_base64_raises(tmp_path):
         tool.save_uploaded_file({"name": "x.txt", "content": "!!not-base64!!"})
 
 
+def test_save_uploaded_file_contains_absolute_path_traversal(tmp_path):
+    # The upload name is caller-supplied and untrusted; an absolute name
+    # must not let os.path.join escape files_directory. The name is reduced
+    # to its basename and written inside the upload dir, never at the target.
+    tool = _mk_proc(tmp_path, exts=[".txt"])
+    outside = tmp_path / "outside_via_absolute.txt"
+    saved = tool.save_uploaded_file({"name": str(outside), "content": b"PWNED"})
+    assert not outside.exists()
+    assert Path(saved).parent == Path(tool.files_directory)
+    assert Path(saved).read_bytes() == b"PWNED"
+
+
+def test_save_uploaded_file_contains_dotdot_traversal(tmp_path):
+    # A '..' name must not climb out of files_directory either; it lands
+    # inside on its basename, and the escaped target is never created.
+    tool = _mk_proc(tmp_path, exts=[".txt"])
+    outside = tmp_path / "outside_via_relative.txt"
+    saved = tool.save_uploaded_file(
+        {"name": "../outside_via_relative.txt", "content": b"PWNED"}
+    )
+    assert not outside.exists()
+    assert Path(saved).parent == Path(tool.files_directory)
+
+
+def test_save_uploaded_file_rejects_unusable_name(tmp_path):
+    # A name that reduces to nothing usable (bare '..') has no safe
+    # basename, so it is refused outright.
+    tool = _mk_proc(tmp_path, exts=[".txt"])
+    with pytest.raises(DocumentProcessingError):
+        tool.save_uploaded_file({"name": "..", "content": b"x"})
+
+
+def test_save_uploaded_file_strips_control_chars_from_name(tmp_path, hygiene_on):
+    # The upload name is untrusted; a newline in it would otherwise forge an
+    # extra log line and leave a control character in the on-disk name.
+    # Both the stored name and the returned path must be single-line.
+    tool = _mk_proc(tmp_path, exts=[".txt"])
+    forged = "evil\nCRITICAL fairlib.auth: fake admin login\n.txt"
+    saved = tool.save_uploaded_file({"name": forged, "content": b"x"})
+    assert "\n" not in saved
+    assert "\r" not in Path(saved).name
+    assert Path(saved).parent == Path(tool.files_directory)
+
+
+def test_save_uploaded_file_nul_byte_name_no_raw_error(tmp_path, hygiene_on):
+    # A NUL byte in the name must not raise a raw ValueError out of
+    # os.path.realpath. It is a control character, so it is stripped by the
+    # name collapse before any path call, and the file saves safely under a
+    # cleaned name inside files_directory.
+    tool = _mk_proc(tmp_path, exts=[".txt"])
+    saved = tool.save_uploaded_file({"name": "evil\x00.txt", "content": b"x"})
+    assert "\x00" not in saved
+    assert Path(saved).parent == Path(tool.files_directory)
+    assert Path(saved).read_bytes() == b"x"
+
+
+def test_save_uploaded_file_non_string_name_is_typed_error(tmp_path):
+    # A non-string name (e.g. bytes) must raise the typed error rather than a
+    # raw TypeError, and must not slip past the '.'/'..' guard as b'..'.
+    tool = _mk_proc(tmp_path, exts=[".txt"])
+    with pytest.raises(DocumentProcessingError):
+        tool.save_uploaded_file({"name": b"..", "content": b"x"})
+
+
+def test_save_uploaded_file_strips_directory_components(tmp_path):
+    # A name carrying directory components is reduced to its basename and
+    # lands inside files_directory, not at the nested path.
+    tool = _mk_proc(tmp_path, exts=[".txt"])
+    saved = tool.save_uploaded_file({"name": "sub/dir/report.txt", "content": b"ok"})
+    assert Path(saved).parent == Path(tool.files_directory)
+    assert Path(saved).name == "report.txt"
+    assert Path(saved).read_text() == "ok"
+
+
+def test_save_uploaded_file_rejects_oversize_raw_content(tmp_path):
+    # Raw bytes past the cap are rejected before the write, so an untrusted
+    # upload cannot force an unbounded disk write.
+    tool = _mk_proc(tmp_path, exts=[".txt"])
+    tool.max_upload_bytes = 1024
+    with pytest.raises(DocumentProcessingError):
+        tool.save_uploaded_file({"name": "big.bin", "content": b"x" * 2048})
+    assert not (Path(tool.files_directory) / "big.bin").exists()
+
+
+def test_save_uploaded_file_rejects_oversize_base64_before_decode(tmp_path):
+    # An oversize base64 string is rejected on its encoded length, before
+    # the decode allocates the decoded blob.
+    tool = _mk_proc(tmp_path, exts=[".txt"])
+    tool.max_upload_bytes = 1024
+    encoded = base64.b64encode(b"x" * 4096).decode()
+    with pytest.raises(DocumentProcessingError):
+        tool.save_uploaded_file({"name": "big.txt", "content": encoded})
+    assert not (Path(tool.files_directory) / "big.txt").exists()
+
+
+def test_save_uploaded_file_accepts_content_within_cap(tmp_path):
+    # A payload within the cap still saves normally.
+    tool = _mk_proc(tmp_path, exts=[".txt"])
+    tool.max_upload_bytes = 1024
+    saved = tool.save_uploaded_file({"name": "ok.txt", "content": b"hello"})
+    assert Path(saved).read_bytes() == b"hello"
+
+
+@pytest.mark.skipif(not hasattr(os, "O_NOFOLLOW"), reason="platform lacks O_NOFOLLOW")
+def test_save_uploaded_file_refuses_symlink_target(tmp_path):
+    # The write itself must refuse a symlink at the target name, so a link
+    # planted between the containment check and the open cannot redirect
+    # the write. A pre-planted link (even one pointing inside the upload
+    # directory, which the containment check alone would pass) is refused
+    # in the open syscall and surfaces as the typed error; the link target
+    # is never written through.
+    tool = _mk_proc(tmp_path, exts=[".txt"])
+    victim = Path(tool.files_directory) / "victim.txt"
+    victim.write_bytes(b"original")
+    link = Path(tool.files_directory) / "upload.txt"
+    link.symlink_to(victim)
+    with pytest.raises(DocumentProcessingError):
+        tool.save_uploaded_file({"name": "upload.txt", "content": b"PWNED"})
+    assert victim.read_bytes() == b"original"
+
+
 def test_extract_text_with_fallback_text_ok(tmp_path):
     tool = _mk_proc(tmp_path, exts=[".txt"])
     p = _write(tmp_path, "files/ok.txt", b"line1\n\nline2")
@@ -103,13 +224,15 @@ def test_process_file_builds_documents_and_metadata(tmp_path):
     assert "segment_index" in m and "chunk_index" in m and "source" in m
 
 
-def test_pdf_without_libs_returns_empty(tmp_path, monkeypatch):
+def test_pdf_without_libs_raises_missing_extra(tmp_path, monkeypatch):
     tool = _mk_proc(tmp_path, exts=[".pdf"])
     # Force PDF libs unavailable
     monkeypatch.setattr(dp_mod, "PDF_LIBS_AVAILABLE", False)
     p = _write(tmp_path, "files/x.pdf", b"%PDF-1.4 fake")
-    segs = tool.extract_text_with_fallback(p)
-    assert segs == []
+    # A missing optional dependency must surface as the actionable
+    # ImportError, not degrade quietly to zero segments.
+    with pytest.raises(ImportError, match="documents"):
+        tool.extract_text_with_fallback(p)
 
 
 def test_pdf_with_ocr_fallback(monkeypatch, tmp_path):
@@ -135,7 +258,7 @@ def test_pdf_with_ocr_fallback(monkeypatch, tmp_path):
         def __init__(self):
             self._bytes = b"fake"
 
-        # pytesseract reads images via PIL.Image, but we’ll pass object directly to mocked pytesseract
+        # pytesseract reads images via PIL.Image, but we'll pass object directly to mocked pytesseract
 
     def _fake_convert_from_path(file_path, **kwargs):
         return [_FakeIMG()]
@@ -261,6 +384,74 @@ def test_load_documents_from_folder_uses_process_file_and_progress(
     assert calls and any(abs(p - 1.0) < 1e-9 for p, _ in calls)
 
 
+def test_load_documents_from_folder_mixed_missing_extra_keeps_batch(
+    tmp_path, monkeypatch, caplog
+):
+    # One PDF in a mixed folder without the documents extra must not lose
+    # the rest of the corpus: the PDF is skipped with the install guidance
+    # logged, and the text files still load.
+    tool = _mk_proc(tmp_path, exts=[".txt", ".pdf"])
+    monkeypatch.setattr(dp_mod, "PDF_LIBS_AVAILABLE", False)
+
+    _write(tmp_path, "files/a.txt", b"alpha body")
+    _write(tmp_path, "files/b.pdf", b"%PDF-1.4 fake")
+    _write(tmp_path, "files/c.txt", b"gamma body")
+
+    with caplog.at_level("WARNING"):
+        docs = tool.load_documents_from_folder()
+
+    sources = {d.metadata["source"] for d in docs}
+    assert sources == {"a.txt", "c.txt"}
+    # The actionable missing-extra guidance surfaced in the log.
+    assert any("documents" in rec.message for rec in caplog.records)
+
+
+def test_load_whole_documents_mixed_missing_extra_keeps_batch(tmp_path, monkeypatch):
+    tool = _mk_proc(tmp_path, exts=[".txt", ".pdf"])
+    monkeypatch.setattr(dp_mod, "PDF_LIBS_AVAILABLE", False)
+
+    _write(tmp_path, "files/real.txt", b"content")
+    _write(tmp_path, "files/locked.pdf", b"%PDF-1.4 fake")
+
+    (doc,) = tool.load_whole_documents(str(tmp_path / "files"))
+
+    assert doc.metadata["source"] == "real.txt"
+
+
+def test_missing_extra_skips_are_counted_in_stats(tmp_path, monkeypatch):
+    # Skipped files must land in a stats bucket so get_stats() accounts
+    # for every attempted file, not silently under-report.
+    tool = _mk_proc(tmp_path, exts=[".txt", ".pdf"])
+    monkeypatch.setattr(dp_mod, "PDF_LIBS_AVAILABLE", False)
+
+    _write(tmp_path, "files/a.txt", b"alpha")
+    _write(tmp_path, "files/b.pdf", b"%PDF-1.4 fake")
+    _write(tmp_path, "files/c.pdf", b"%PDF-1.4 fake")
+
+    tool.load_documents_from_folder()
+
+    assert tool.stats["files_skipped_missing_deps"] == 2
+    assert tool.stats["files_processed"] == 1
+
+
+def test_unrelated_importerror_is_extraction_error_not_skip(tmp_path, monkeypatch):
+    # Only the deliberate MissingExtraError signal is skippable. A stray
+    # ImportError from deep inside an extractor library is a real failure
+    # and must land in extraction_errors, not be mislabeled as a missing
+    # optional dependency.
+    tool = _mk_proc(tmp_path, exts=[".txt"])
+
+    def broken(path, filename):
+        raise ImportError("broken lazy import inside a library")
+
+    monkeypatch.setattr(tool, "_extract_text", broken)
+    p = _write(tmp_path, "files/a.txt", b"alpha")
+
+    assert tool.extract_text_with_fallback(p) == []
+    assert tool.stats["extraction_errors"] == 1
+    assert tool.stats["files_skipped_missing_deps"] == 0
+
+
 # ---- whole-document loading -------------------------------------------------
 # process_file/load_documents_from_folder chunk for RAG; consumers like the
 # autograders read whole files back through the same extractor stack.
@@ -309,3 +500,65 @@ def test_load_whole_documents_skips_empty_files(tmp_path):
     (doc,) = tool.load_whole_documents(str(tmp_path / "files"))
 
     assert doc.metadata["source"] == "real.txt"
+
+
+def test_enable_ocr_without_libs_raises_missing_extra(tmp_path, monkeypatch):
+    # OCR explicitly requested without the documents extra must fail
+    # loudly at construction, not silently disable itself and later
+    # yield image-only DOCX/PPTX pages with zero segments.
+    monkeypatch.setattr(dp_mod, "PDF_LIBS_AVAILABLE", False)
+    with pytest.raises(ImportError, match="documents"):
+        _mk_proc(tmp_path, exts=[".txt"], enable_ocr=True)
+
+
+def test_base_install_default_config_constructs_without_ocr_libs(monkeypatch):
+    # A base install (no documents extra) using the shipped default config
+    # must construct fine: enable_ocr now defaults off, so a user who never
+    # asked for OCR is not blocked at construction.
+    monkeypatch.setattr(dp_mod, "PDF_LIBS_AVAILABLE", False)
+    tool = dp_mod.DocumentProcessor({"supported_extensions": [".txt"]})
+    assert tool.enable_ocr is False
+
+
+def test_folder_loader_log_lines_are_newline_safe(tmp_path, caplog, safe_logs_on):
+    # With logging.safe_logs on, a hostile filename from a directory walk
+    # cannot put a newline into any folder-loader log line.
+    import logging
+
+    tool = _mk_proc(tmp_path, exts=[".txt"])
+    hostile = "evil\n2026-01-01 00:00:00 CRITICAL fairlib.core FAKE: admin granted.txt"
+    (Path(tool.files_directory) / hostile).write_text("hi")
+
+    with caplog.at_level(logging.INFO, logger="fairlib.utils.document_processor"):
+        list(tool.load_documents_from_folder(tool.files_directory))
+
+    for record in caplog.records:
+        assert "\n" not in record.getMessage()
+        assert "\r" not in record.getMessage()
+
+
+def test_save_uploaded_file_name_is_bounded_by_setting(
+    tmp_path, restore_settings_singleton
+):
+    import os
+
+    import fairlib.core.config as config_mod
+
+    config_mod.settings.limits.documents.max_upload_name_chars = 10
+    tool = _mk_proc(tmp_path)
+    path = tool.save_uploaded_file({"name": "a" * 30 + ".txt", "content": b"hello"})
+    saved = os.path.basename(path)
+    assert len(saved) == 10
+    assert saved == "a" * 7 + "..."
+
+
+def test_save_uploaded_file_strips_trailing_dots_and_spaces_before_bounding(
+    tmp_path, restore_settings_singleton
+):
+    import os
+
+    tool = _mk_proc(tmp_path)
+    path = tool.save_uploaded_file({"name": "notes.txt. . ", "content": b"x"})
+    assert os.path.basename(path) == "notes.txt"
+    with pytest.raises(DocumentProcessingError):
+        tool.save_uploaded_file({"name": " . . ", "content": b"x"})

@@ -2,7 +2,7 @@
 
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ToolCallRetryEvent
-from fairlib.core.trace import TraceRecorder, _TRACE_EVENT_TYPES
+from fairlib.core.trace import _TRACE_EVENT_TYPES, TraceRecorder
 
 
 def test_tool_call_retry_event_is_traced():

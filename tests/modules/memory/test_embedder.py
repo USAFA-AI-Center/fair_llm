@@ -1,6 +1,6 @@
 # tests/modules/memory/test_embedder.py
-import pytest
 import numpy as np
+import pytest
 
 import fairlib.modules.memory.embedder as embedder_mod
 import fairlib.modules.memory.retriever as retriever_mod

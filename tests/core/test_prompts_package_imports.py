@@ -1,6 +1,7 @@
 from fairlib.core.capabilities import (
     AgentCapability as CapabilitySurfaceAgentCapability,
 )
+from fairlib.core.history import History as CoreSurfaceHistory
 from fairlib.core.message import Message
 from fairlib.core.prompts import (
     AgentCapability,
@@ -14,7 +15,6 @@ from fairlib.core.prompts import (
     ToolInstruction,
     WorkerInstruction,
 )
-from fairlib.core.history import History as CoreSurfaceHistory
 
 
 def test_prompts_package_preserves_legacy_public_import_surface():

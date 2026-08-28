@@ -1,6 +1,7 @@
 import pytest
-from fairlib.modules.communication.in_memory_communicator import InMemoryCommunicator
+
 from fairlib.core.message import Message
+from fairlib.modules.communication.in_memory_communicator import InMemoryCommunicator
 
 
 class TestInMemoryCommunicator:

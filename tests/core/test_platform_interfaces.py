@@ -33,8 +33,8 @@ from fairlib.core.trace import (
     TraceRecorder,
     TraceStepRecord,
 )
-from fairlib.utils.response_pool import ResponsePool, ResponsePoolState
 from fairlib.modules.memory.base import WorkingMemory
+from fairlib.utils.response_pool import ResponsePool, ResponsePoolState
 
 
 class _StubAgent(BaseAgent):

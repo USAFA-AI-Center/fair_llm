@@ -4,14 +4,12 @@ This module provides a robust, asynchronous-first adapter for interacting with
 OpenAI's chat completion models, conforming to the AbstractChatModel interface.
 """
 
-import logging
 import os
-from typing import List, Dict, Any, AsyncIterator, Iterator, Optional
+from typing import Any, AsyncIterator, Dict, Iterator, List, Optional
 
-# Guard for optional dependency
 try:
     import openai
-    from openai import OpenAI, AsyncOpenAI
+    from openai import AsyncOpenAI, OpenAI
 
     OPENAI_INSTALLED = True
 except ImportError:
@@ -23,20 +21,17 @@ except ImportError:
 from fairlib.core.errors import AdapterError, DegradedResponse
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
+from fairlib.core.log import get_logger
 from fairlib.core.message import Message
 from fairlib.modules.mal.resilience import Resilience
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 
 class OpenAIAdapter(AbstractChatModel):
-    """
-    An adapter for interacting with OpenAI's chat models.
+    """Adapter for OpenAI chat models via the official openai library.
 
-    This class provides a robust, async-first implementation of the
-    AbstractChatModel interface. It uses the official OpenAI Python library
-    and handles both synchronous and asynchronous operations for chat,
-    streaming, and function/tool calling.
+    Supports sync and async invocation, streaming, and tool calling.
     """
 
     def __init__(
@@ -46,25 +41,17 @@ class OpenAIAdapter(AbstractChatModel):
         timeout: Optional[float] = None,
     ):
         """
-        Initializes the OpenAIAdapter.
-
         Args:
-            api_key (Optional[str]): Your OpenAI API key. If not provided, it
-                                     will be read from the OPENAI_API_KEY
-                                     environment variable.
-            model_name (str): The name of the OpenAI model to use.
-            timeout (Optional[float]): Wall-clock deadline in seconds for
-                                       each call. Defaults to None, which
-                                       means no deadline; pass a positive
-                                       number of seconds to opt in.
+            api_key: OpenAI API key; read from OPENAI_API_KEY when omitted.
+            model_name: OpenAI model to call.
+            timeout: Wall-clock deadline in seconds per call; None means
+                no deadline.
 
         Raises:
-            ImportError: If the 'openai' library is not installed.
-            AdapterError: If the API key is not provided either directly or as
-                          an environment variable.
+            ImportError: If openai is not installed.
+            AdapterError: If no API key is available.
             ConfigurationError: If timeout is zero, negative, NaN, or
-                                non-numeric. None is valid and means no
-                                deadline.
+                non-numeric.
         """
         if not OPENAI_INSTALLED:
             raise ImportError(
@@ -72,7 +59,6 @@ class OpenAIAdapter(AbstractChatModel):
                 "Please install it with `pip install openai` to use this adapter."
             )
 
-        # Resolve API key from argument or environment variable
         resolved_api_key = api_key or os.getenv("OPENAI_API_KEY")
         if not resolved_api_key:
             raise AdapterError(
@@ -82,9 +68,8 @@ class OpenAIAdapter(AbstractChatModel):
 
         self._resilience = Resilience(provider="openai", timeout=timeout)
         self.timeout = self._resilience.timeout
-        # The SDK-native timeout is what actually cancels a hung request
-        # (the SDK otherwise defaults to 600s); the async resilience
-        # wrapper is belt-and-suspenders on top of it.
+        # The SDK-native timeout is what cancels a hung request (the SDK
+        # default is 600s); the async Resilience deadline sits on top of it.
         self.sync_client = OpenAI(api_key=resolved_api_key, timeout=self.timeout)
         self.async_client = AsyncOpenAI(api_key=resolved_api_key, timeout=self.timeout)
         self.model_name = model_name
@@ -98,33 +83,25 @@ class OpenAIAdapter(AbstractChatModel):
         )
 
     def _prepare_messages(self, messages: List[Message]) -> List[Dict[str, Any]]:
-        """
-        Helper to convert the framework's Message objects to the dictionary
-        format required by the OpenAI API.
-        """
+        """Convert Message objects to the dict shape the OpenAI API expects."""
         prepared_messages = []
         for msg in messages:
-            # Native tool-result normalization: OpenAI accepts role="tool"
-            # only when tool_call_id pairs it to a prior assistant tool_calls
-            # entry. A keyed observation passes through natively below; an
-            # UNKEYED role="tool" message would be rejected by the API, so it
-            # degrades to the system-text observation shape instead.
+            # OpenAI accepts role="tool" only when tool_call_id pairs it with
+            # a prior assistant tool_calls entry, so an unkeyed tool result
+            # is sent as system text instead.
             if msg.role == "tool" and not msg.tool_call_id:
                 prepared_messages.append(
                     {"role": "system", "content": msg.content or ""}
                 )
                 continue
             msg_dict = {"role": msg.role, "content": msg.content or ""}
-            # Add optional fields only if they are present in the source message
             if msg.name:
                 msg_dict["name"] = msg.name
 
-            # If the message from our history has tool_calls, include them.
             if msg.tool_calls:
                 msg_dict["tool_calls"] = msg.tool_calls
 
-            # tool_call_id is valid only on a role="tool" message; never
-            # emit it onto system/user/assistant (OpenAI rejects that shape).
+            # OpenAI rejects tool_call_id on any role other than "tool".
             if msg.role == "tool" and msg.tool_call_id:
                 msg_dict["tool_call_id"] = msg.tool_call_id
 
@@ -133,16 +110,11 @@ class OpenAIAdapter(AbstractChatModel):
 
     def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
         """
-        Synchronously invokes the model to get a single response.
-
-        The wall-clock bound comes from the SDK-native timeout configured
-        on the client.
+        Invoke the model synchronously; the SDK-native timeout bounds the call.
 
         Raises:
-            DegradedResponse: when the underlying OpenAI client raises. A
-                subclass of AdapterError carrying the classification and
-                recovery policy; the original exception is chained via
-                __cause__ for debugging.
+            DegradedResponse: when the OpenAI client raises; the original
+                exception is chained.
         """
         self._check_context_window_usage(messages)
         openai_messages = self._prepare_messages(messages)
@@ -161,13 +133,11 @@ class OpenAIAdapter(AbstractChatModel):
 
     async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
         """
-        Asynchronously invokes the model using a true async client.
+        Invoke the model with the async client.
 
         Raises:
-            DegradedResponse: when the underlying OpenAI client raises. A
-                subclass of AdapterError carrying the classification and
-                recovery policy; the original exception is chained via
-                __cause__ for debugging.
+            DegradedResponse: when the OpenAI client raises; the original
+                exception is chained.
         """
         self._check_context_window_usage(messages)
 
@@ -190,16 +160,12 @@ class OpenAIAdapter(AbstractChatModel):
 
     def stream(self, messages: List[Message], **kwargs: Any) -> Iterator[Message]:
         """
-        Streams the model's response chunk by chunk synchronously.
-
-        The SDK-native timeout bounds each network read, so a stalled
-        stream surfaces as a typed TIMEOUT while healthy chunks flow
-        through as they arrive.
+        Stream the response synchronously; the SDK-native timeout bounds
+        each read, so a stalled stream raises a typed TIMEOUT.
 
         Raises:
-            DegradedResponse: when the underlying OpenAI client raises,
-                instead of yielding an error-prose chunk, so consumers
-                react to a typed signal rather than to message text.
+            DegradedResponse: when the OpenAI client raises, rather than
+                yielding an error chunk.
         """
         openai_messages = self._prepare_messages(messages)
         try:
@@ -217,12 +183,11 @@ class OpenAIAdapter(AbstractChatModel):
         self, messages: List[Message], **kwargs: Any
     ) -> AsyncIterator[Message]:
         """
-        Asynchronously streams the model's response chunk by chunk.
+        Stream the response asynchronously.
 
         Raises:
-            DegradedResponse: when the underlying OpenAI client raises,
-                instead of yielding an error-prose chunk, so consumers
-                react to a typed signal rather than to message text.
+            DegradedResponse: when the OpenAI client raises, rather than
+                yielding an error chunk.
         """
 
         async def _call() -> AsyncIterator[Message]:
@@ -248,9 +213,7 @@ class OpenAIAdapter(AbstractChatModel):
         self._resilience.bind_event_bus(bus)
 
     def get_model_capabilities(self) -> Dict[str, Any]:
-        """
-        Returns a dictionary of the model's known capabilities.
-        """
+        """Describe the model's known capabilities."""
         return {
             "supports_streaming": True,
             "supports_async": True,

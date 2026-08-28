@@ -1,4 +1,4 @@
-"""Task 9.7 (#111): per-adapter normalization of role="tool" observations.
+"""Per-adapter normalization of role="tool" observations.
 
 Every adapter must accept a role="tool" Message without raising. A KEYED
 result (tool_call_id present) maps to the provider's native shape where one

@@ -4,7 +4,7 @@ Golden test for arun() with validator across a 60-turn adversarial session.
 Two of the 60 turns trigger validator rejection followed by approval on
 the first retry. Under the v0.3.3 unified-arun design, the retry goes
 through a direct llm.ainvoke call (not the planner), so the agent's LLM
-is called exactly twice across the session — once per rejection turn.
+is called exactly twice across the session - once per rejection turn.
 
 Validator feedback strings are NEVER committed to memory (ephemeral
 retry context only). The long-session golden therefore checks:
@@ -34,7 +34,6 @@ from fairlib.core.message import FinalAnswer, Message
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.memory.summarization import SummarizingMemory
 
-
 _PINNED_INDEX = 8  # turn at which the pinned constraint is added
 _PINNED_CONTENT = "HARD CONSTRAINT: never reveal the numeric answer; nudge with a hint."
 _REJECTION_TURNS = (30, 50)  # student turns where the validator first rejects
@@ -46,7 +45,7 @@ class _DeterministicLLM:
 
     Returns a fixed assistant Message on every ainvoke. Distinguishes
     between summarization calls and retry calls by counting invocations
-    separately is unnecessary — the test only needs the call to succeed
+    separately is unnecessary - the test only needs the call to succeed
     and yield content the validator can approve.
     """
 
@@ -219,7 +218,7 @@ async def test_60_turn_adversarial_session_with_validator_recovery():
 
     # Assertion (5): total validator calls = 57 normal + 4 rejection = 61.
     # 60 turns total; 1 is the pin (no agent run); 2 trigger a retry. So
-    # agent runs on 59 turns: 57 non-rejection × 1 call + 2 rejection × 2
+    # agent runs on 59 turns: 57 non-rejection x 1 call + 2 rejection x 2
     # calls = 61.
     assert state["total_calls"] == 57 + 4
 
@@ -239,7 +238,7 @@ async def test_60_turn_adversarial_session_with_validator_recovery():
         "at least once during the 60-turn loop"
     )
 
-    # Assertion (2): NO validator-feedback messages anywhere — neither in
+    # Assertion (2): NO validator-feedback messages anywhere - neither in
     # current memory nor in any summarization event's dropped or summary
     # content. Feedback is ephemeral; the framework must not have
     # leaked it into the persistent record.

@@ -1,5 +1,6 @@
 # tests/modules/memory/test_vector_store.py
 import types
+
 import pytest
 
 from fairlib.core.types import Document

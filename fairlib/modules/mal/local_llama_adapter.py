@@ -1,30 +1,23 @@
-# fairlib.modules.mal/local_llama_adapter.py
-"""
-This module provides a model adapter for connecting to local language models
-served by the Ollama platform.
+"""Adapter for local models served by Ollama.
 
-This adapter requires a running Ollama instance. To run a model, execute a
-command in your terminal like: ollama run llama3
-
-It also requires the httpx library for async HTTP requests.
-You can install it with: pip install httpx
+Requires a running Ollama instance (for example, ollama run llama3) and
+the httpx library.
 """
 
 import asyncio
 import json
-import logging
 from typing import Any, AsyncIterator, Dict, Iterator, List, Optional
 from urllib.parse import urlsplit, urlunsplit
 
 from fairlib.core.errors import ConfigurationError, DegradedResponse
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
+from fairlib.core.log import get_logger
 from fairlib.core.message import Message
 from fairlib.modules.mal.resilience import Resilience
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
-# Guard for optional dependency
 try:
     import httpx
 
@@ -91,13 +84,9 @@ def _parse_ollama_host(host: str) -> str:
 
 
 class OllamaAdapter(AbstractChatModel):
-    """
-    An adapter for interacting with local models via the Ollama API.
+    """Chat adapter for an Ollama server's /api/chat endpoint.
 
-    This class handles communication with an Ollama server's '/api/chat'
-    endpoint, supporting single-shot and streaming interactions in both a
-    synchronous and asynchronous manner. It is designed to be a robust and
-    performant component of the Model Abstraction Layer (MAL).
+    Supports single-shot and streaming calls, both sync and async.
     """
 
     def __init__(
@@ -107,22 +96,16 @@ class OllamaAdapter(AbstractChatModel):
         timeout: Optional[float] = None,
     ):
         """
-        Initializes the OllamaAdapter.
-
         Args:
-            model_name (str): The name of the model to use that is served by
-                              Ollama (e.g., "llama3", "mistral").
-            host (str): The URL of the running Ollama server.
-            timeout (Optional[float]): Wall-clock deadline in seconds for
-                                       each call. Defaults to None, which
-                                       means no deadline; pass a positive
-                                       number of seconds to opt in.
+            model_name: Name of a model served by Ollama, such as llama3.
+            host: URL of the running Ollama server.
+            timeout: Wall-clock deadline in seconds per call; None means
+                no deadline.
 
         Raises:
-            ImportError: If the 'httpx' library is not installed.
+            ImportError: If httpx is not installed.
             ConfigurationError: If timeout is zero, negative, NaN, or
-                                non-numeric. None is valid and means no
-                                deadline.
+                non-numeric.
         """
         if not HTTPX_INSTALLED:
             from fairlib.core.optional_deps import missing_extra_error
@@ -156,12 +139,10 @@ class OllamaAdapter(AbstractChatModel):
     def _prepare_payload(
         self, messages: List[Message], stream: bool, **kwargs: Any
     ) -> Dict[str, Any]:
-        """Helper to create the JSON payload for the Ollama API."""
-        # The Ollama API expects a list of dictionaries, not our Message objects.
-        # Native tool-result normalization: local chat models are prompted by
-        # text planners, so a role="tool" observation degrades to the
-        # system-text shape those prompts teach (template support for a tool
-        # role is model-dependent and unkeyed results have no pairing).
+        """Build the JSON payload for the Ollama chat endpoint."""
+        # A role="tool" observation is sent as system text: local chat
+        # templates do not reliably support a tool role, and the text
+        # planners that drive these models teach the system-text shape.
         dict_messages = [
             {
                 "role": "system" if msg.role == "tool" else msg.role,
@@ -179,13 +160,11 @@ class OllamaAdapter(AbstractChatModel):
 
     async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
         """
-        Makes a single, asynchronous call to the Ollama chat endpoint.
+        Make one asynchronous call to the Ollama chat endpoint.
 
         Raises:
-            DegradedResponse: on connection failure or non-2xx response
-                from the Ollama server. A subclass of AdapterError carrying
-                the classification and recovery policy; the original
-                exception is chained.
+            DegradedResponse: on connection failure, transport timeout, or
+                a non-2xx response; the original exception is chained.
         """
 
         async def _call() -> Message:
@@ -199,9 +178,8 @@ class OllamaAdapter(AbstractChatModel):
                     role=assistant_message.get("role", "assistant"),
                     content=assistant_message.get("content", "").strip(),
                 )
-            # httpx.TimeoutException covers the transport's own timer
-            # (ReadTimeout etc.) winning the race against the outer
-            # wait_for - both must surface as the same typed TIMEOUT.
+            # httpx's own timeout must surface as the same typed TIMEOUT
+            # as the outer wait_for deadline.
             except (
                 httpx.ConnectError,
                 httpx.HTTPStatusError,
@@ -212,24 +190,18 @@ class OllamaAdapter(AbstractChatModel):
         return await self._resilience.invoke_async(_call)
 
     def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        """
-        Makes a single, synchronous call by wrapping the async version.
-        This is suitable for testing or scripts that are not fully async.
-        """
-        # This is a simple way to run an async method from a sync context.
+        """Synchronous wrapper around ainvoke."""
         return asyncio.run(self.ainvoke(messages, **kwargs))
 
     async def astream(
         self, messages: List[Message], **kwargs: Any
     ) -> AsyncIterator[Message]:
         """
-        Creates an asynchronous generator that streams chunks of the model's response.
+        Stream chunks of the model's response asynchronously.
 
         Raises:
-            DegradedResponse: on connection failure or non-2xx response
-                from the Ollama server, instead of yielding an error-prose
-                chunk, so consumers react to a typed signal rather than to
-                message text.
+            DegradedResponse: on connection failure, transport timeout, or
+                a non-2xx response, rather than yielding an error chunk.
         """
 
         async def _call() -> AsyncIterator[Message]:
@@ -245,8 +217,8 @@ class OllamaAdapter(AbstractChatModel):
                             delta = chunk.get("message", {}).get("content", "")
                             if delta:
                                 yield Message(role="assistant", content=delta)
-            # See ainvoke: transport timeouts classify to the same typed
-            # TIMEOUT as the resilience layer's per-chunk deadline.
+            # As in ainvoke, transport timeouts classify to the same typed
+            # TIMEOUT as the per-chunk deadline.
             except (
                 httpx.ConnectError,
                 httpx.HTTPStatusError,
@@ -258,15 +230,12 @@ class OllamaAdapter(AbstractChatModel):
             yield msg
 
     def stream(self, messages: List[Message], **kwargs: Any) -> Iterator[Message]:
-        """
-        Creates a synchronous generator by wrapping the async streamer.
-        """
+        """Synchronous generator wrapping astream."""
 
         async def get_chunks():
             async for chunk in self.astream(messages, **kwargs):
                 yield chunk
 
-        # This approach runs the async generator until it's exhausted.
         loop = asyncio.get_event_loop()
         gen = get_chunks()
         while True:
@@ -279,10 +248,8 @@ class OllamaAdapter(AbstractChatModel):
         self._resilience.bind_event_bus(bus)
 
     def get_model_capabilities(self) -> Dict[str, Any]:
-        """
-        Returns a dictionary describing the capabilities of the model.
-        """
-        # Standard Ollama models do not support OpenAI-style function/tool calling.
+        """Describe the model's capabilities."""
+        # Ollama models do not support OpenAI-style function or tool calling.
         return {
             "function_calling": False,
             "tool_calling": False,

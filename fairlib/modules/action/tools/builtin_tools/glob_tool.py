@@ -3,10 +3,9 @@
 """
 The glob tool: find files by name pattern, most-recently-modified first.
 
-Matches are returned sorted by modification time, newest first, because in a
-working tree recency is a strong relevance signal - the files an agent most
-likely wants are the ones that changed last. Each match carries its size and
-modification time so the agent can judge what to open without a second call.
+Matches are sorted newest first because recency is a strong relevance signal
+in a working tree. Each match carries its size and modification time so the
+agent can judge what to open without a second call.
 """
 
 from typing import List
@@ -33,10 +32,7 @@ class GlobInput(BaseModel):
 
 
 class GlobMatch(BaseModel):
-    """One matching path and its relevance signals.
-
-    modified is the modification time as epoch seconds.
-    """
+    """One matching path. modified is the modification time as epoch seconds."""
 
     path: str
     is_dir: bool

@@ -263,7 +263,10 @@ def test_unicode_whitespace_parity_is_chunking_independent():
     assert whole == charwise == "hi"
 
 
-def test_streaming_whitespace_flood_is_capped():
+def test_streaming_whitespace_flood_is_capped(restore_settings_singleton):
+    import fairlib.core.config as config_mod
+
+    config_mod.settings.limits.planner.max_stream_hold_chars = 65536
     stream_filter = KVFinalAnswerStreamFilter()
     head = "Thought: x\nAction:\ntool_name: final_answer\ntool_input: hi"
     out = stream_filter.feed(head)

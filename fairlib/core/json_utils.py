@@ -1,104 +1,72 @@
-"""JSON parsing utilities for handling malformed LLM output.
+"""JSON parsing with recovery from the invalid backslash escapes LLM output often contains.
 
-LLMs frequently produce invalid JSON when their output contains LaTeX notation
-(e.g., \\(x\\), \\log_2, \\ln) or other backslash-heavy content. Standard
-json.loads() rejects these because \\( , \\l, etc. are not valid JSON escape
-sequences.
-
-This module provides a sanitizer that fixes invalid backslash escapes before
-parsing, allowing the JSON structure to be recovered without losing content.
-
-Lives in core: the planners import it at module top and modules may import only
-core; JSON recovery is part of the PlannerParseError contract.
+LaTeX such as \\(x\\) or \\log_2 is not a valid JSON escape, so json.loads
+rejects it. The sanitizer doubles those backslashes before a retry so the
+structure is recovered without losing content.
 """
 
 import json
 import re
-import logging
 from typing import Any
 
 from fairlib.core.errors import PlannerParseError
+from fairlib.core.log import get_logger
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
-# Valid JSON escape sequences after the backslash character:
-# " \ / b f n r t uXXXX
-_VALID_JSON_ESCAPES = re.compile(
-    r'\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4})'
-)
+# The escape sequences JSON allows after a backslash.
+_VALID_JSON_ESCAPES = re.compile(r'\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4})')
 
 
 def sanitize_json_string(text: str) -> str:
-    """Fix invalid backslash escape sequences in a JSON string.
+    """Double every backslash that does not start a valid JSON escape.
 
-    Replaces lone backslashes that are NOT part of a valid JSON escape
-    sequence with double-backslashes so that json.loads() can parse them.
-
-    Examples of what gets fixed:
-        \\(x\\)  -> \\\\(x\\\\)     (LaTeX inline math)
-        \\log_2  -> \\\\log_2       (LaTeX commands)
-        \\ln(3)  -> \\\\ln(3)       (LaTeX commands)
-
-    Valid escapes are left untouched:
-        \\"      -> \\"             (escaped quote)
-        \\n      -> \\n             (newline)
-        \\\\     -> \\\\            (escaped backslash)
+    LaTeX such as \\(x\\) becomes \\\\(x\\\\); valid escapes like \\n and
+    \\" are left untouched.
     """
-    if '\\' not in text:
+    if "\\" not in text:
         return text
 
     result = []
     i = 0
     while i < len(text):
-        if text[i] == '\\':
-            # Check if this backslash starts a valid JSON escape
+        if text[i] == "\\":
             remaining = text[i:]
             match = _VALID_JSON_ESCAPES.match(remaining)
             if match:
-                # Valid escape — keep as-is and skip past it
                 result.append(match.group())
                 i += match.end()
             else:
-                # Invalid escape — double the backslash
-                result.append('\\\\')
+                result.append("\\\\")
                 i += 1
         else:
             result.append(text[i])
             i += 1
 
-    return ''.join(result)
+    return "".join(result)
 
 
 def safe_json_loads(text: str) -> Any:
-    """Parse JSON with automatic recovery from invalid backslash escapes.
-
-    First attempts standard json.loads(). If that fails with a JSONDecodeError,
-    sanitizes invalid escape sequences and retries. This two-pass approach
-    avoids unnecessary modification of already-valid JSON.
+    """Parse JSON, retrying once on sanitized text when the first pass fails.
 
     Args:
         text: JSON string to parse.
 
     Returns:
-        Parsed JSON object.
+        The parsed JSON value.
 
     Raises:
-        json.JSONDecodeError: If the text cannot be parsed even after
-            sanitization.
-        PlannerParseError: If the text is nested too deeply for the parser.
-            Model output is the usual source of such payloads, and the typed
-            error routes them through the planner retry path instead of
-            crashing the run with a bare RecursionError.
+        json.JSONDecodeError: If the text cannot be parsed even after sanitization.
+        PlannerParseError: If the text is nested too deeply to parse; the typed
+            error routes model output through the planner retry path instead
+            of a bare RecursionError.
     """
-    # One handler covers both parse attempts: the depth of the payload is a
-    # property of the text, not of which pass parsed it, so the sanitized
-    # retry must convert a RecursionError identically to the first attempt.
+    # One RecursionError handler covers both parse attempts.
     try:
         try:
             return json.loads(text)
         except json.JSONDecodeError as original_error:
-            # Only retry if the error mentions an escape issue
-            if '\\' in text:
+            if "\\" in text:
                 sanitized = sanitize_json_string(text)
                 try:
                     result = json.loads(sanitized)
@@ -107,7 +75,7 @@ def safe_json_loads(text: str) -> Any:
                     )
                     return result
                 except json.JSONDecodeError:
-                    pass  # Fall through to raise original error
+                    pass
             raise original_error
     except RecursionError as exc:
         raise PlannerParseError(

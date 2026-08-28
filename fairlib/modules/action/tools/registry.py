@@ -1,9 +1,8 @@
 # action/tools/registry.py
 """
-This module provides a concrete implementation of the AbstractToolRegistry.
+The concrete in-process tool registry.
 """
 
-import logging
 from typing import Dict, Iterable, Tuple
 
 from fairlib.core.errors import ConfigurationError, ToolGroupNotFoundError
@@ -13,41 +12,37 @@ from fairlib.core.interfaces.tools import (
     SideEffect,
     validate_network_egress_declaration,
 )
+from fairlib.core.log import get_logger
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 
 class ToolRegistry(AbstractToolRegistry):
-    """A concrete tool registry holding tools by name, with named groups.
+    """A tool registry keyed by tool name, with named groups.
 
-    Tools are stored once, keyed by name (the planner's dispatch key, which
-    must be unique). Type-safe lookup - get, try_get, get_by_name - comes from
-    AbstractToolRegistry. A group is a named tag over the registered tools: a
-    tool may belong to several groups, and get_group returns a registry view of
-    just that group's tools.
+    Names must be unique because the planner dispatches on them. A group is a
+    named tag over registered tools; a tool may belong to several, and
+    get_group returns a registry view of one group's tools.
     """
 
     def __init__(self) -> None:
-        """Initialize an empty registry with no tools and no groups."""
+        """Start with no tools and no groups."""
         self._tools: Dict[str, AbstractTool] = {}
         self._groups: Dict[str, Tuple[str, ...]] = {}
 
     def _register_tool(self, tool: AbstractTool) -> None:
         """
-        Adds a tool instance to the registry, making it available for use.
+        Add a tool under its name, validating its egress and side-effect declarations.
 
-        The tool is stored using its name attribute as the key. A name is the
-        identifier the planner emits to dispatch the tool, so it must be unique:
-        registering a second tool under a name already present would silently
-        shadow the first and make dispatch ambiguous. That is a configuration
-        error, raised rather than swallowed.
+        A second tool under an existing name would shadow the first and make
+        dispatch ambiguous, so it is a ConfigurationError.
 
         Args:
-            tool: An instance of a class that inherits from AbstractTool.
+            tool: The tool to register.
 
         Raises:
-            ConfigurationError: if the tool has no name, or a tool is already
-                registered under that name.
+            ConfigurationError: if the tool has no name, a tool is already
+                registered under that name, or a declaration is malformed.
         """
         if tool.name in self._tools:
             raise ConfigurationError(
@@ -67,32 +62,16 @@ class ToolRegistry(AbstractToolRegistry):
         self._tools[tool.name] = tool
 
     def get_all_tools(self) -> Dict[str, AbstractTool]:
-        """
-        Returns a name-to-tool mapping of every tool in the registry.
-
-        The returned dict is a snapshot: mutating it does not change the
-        registry, so the unique-name guard in register_tool stays the only
-        way tools enter. The type-safe getters built on this method read a
-        consistent view.
-
-        Returns:
-            A new dictionary where keys are tool names and values are the
-            tool instances.
-        """
+        """A snapshot of every tool by name; mutating it does not change the registry."""
         return dict(self._tools)
 
     def register_group(self, name: str, tools: Iterable[AbstractTool]) -> None:
         """Register a named group of related tools.
 
-        Each tool is registered if it is not already present; passing a tool
-        that is already registered (the same instance) just tags it into the
-        group, so a tool may belong to more than one group. A tool listed more
-        than once in the same call is tagged once. The group name itself must be
-        unique, and a group must have at least one member.
-
-        The whole group is validated before anything is mutated: if any member
-        is invalid the registry is left untouched and the group is not recorded,
-        so a failed call never leaves some of the group's tools registered.
+        A tool not yet present is registered; an already-registered instance is
+        only tagged into the group, so a tool may belong to several groups. The
+        whole group is validated before anything is mutated, so a failed call
+        leaves the registry untouched.
 
         Args:
             name: The group's name.
@@ -139,11 +118,7 @@ class ToolRegistry(AbstractToolRegistry):
         self._groups[name] = tuple(members)
 
     def get_group(self, name: str) -> "ToolRegistry":
-        """Return a registry view of the tools in a named group.
-
-        The view is a ToolRegistry holding the same tool instances, so the
-        type-safe getters work on it (e.g. group.get(SomeTool)) and it can be
-        handed to an agent as its toolset.
+        """Return a new ToolRegistry holding the same instances as the named group.
 
         Args:
             name: The group's name.

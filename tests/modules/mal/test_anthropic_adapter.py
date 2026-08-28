@@ -2,13 +2,14 @@
 
 """
 Unit tests for the Anthropic adapter.
-All tests mock the Anthropic client — no real API calls needed.
+All tests mock the Anthropic client - no real API calls needed.
 Requires the 'anthropic' package to be installed (optional dependency).
 """
 
-import pytest
 import asyncio
-from unittest.mock import MagicMock, AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
 
 # Skip the entire module if the anthropic SDK is not installed.
 # The adapter guards this with try/except ImportError, so Anthropic and
@@ -17,7 +18,6 @@ pytest.importorskip("anthropic", reason="anthropic SDK not installed")
 
 from fairlib.core.errors import AdapterError
 from fairlib.core.message import Message
-
 
 # ---------------------------------------------------------------------------
 # Helper to build a mock adapter
@@ -182,7 +182,7 @@ class TestAInvoke:
         )
 
         # The adapter catches anthropic.APIError specifically, but generic Exception
-        # will propagate — test that the adapter doesn't crash silently
+        # will propagate - test that the adapter doesn't crash silently
         with pytest.raises(Exception):
             asyncio.run(adapter.ainvoke([Message(role="user", content="hi")]))
 

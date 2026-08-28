@@ -2,13 +2,14 @@
 
 """
 Unit tests for the LoadBalancer adapter.
-All tests mock the requests library — no real vLLM server needed.
+All tests mock the requests library - no real vLLM server needed.
 """
 
-import pytest
 import asyncio
-import requests as _real_requests
 from unittest.mock import MagicMock, patch
+
+import pytest
+import requests as _real_requests
 
 from fairlib.core.errors import AdapterError, DegradedResponse
 from fairlib.core.message import Message
@@ -248,7 +249,7 @@ class TestAInvoke:
 
 class TestStream:
     def test_stream_yields_single_message(self, adapter_and_mocks):
-        """LoadBalancer doesn't support true streaming — returns full response."""
+        """LoadBalancer doesn't support true streaming - returns full response."""
         adapter, mock_requests = adapter_and_mocks
         mock_requests.post.return_value = _success_response("full response")
 
@@ -410,3 +411,39 @@ def test_describe_config_exports_endpoint_and_generation_kwargs(adapter_and_mock
     assert "temperature" in kwargs
     assert "max_tokens" in kwargs
     assert "verbose" not in kwargs
+
+
+class TestMalformedManagerBodies:
+    """A body that is not a JSON object is a typed MALFORMED_RESPONSE."""
+
+    def test_supported_models_list_body(self, adapter_and_mocks):
+        adapter, mock_requests = adapter_and_mocks
+        mock_requests.get.return_value.json.return_value = ["not", "an", "object"]
+        with pytest.raises(DegradedResponse) as info:
+            adapter.get_supported_models()
+        assert info.value.kind is DegradedResponse.Kind.MALFORMED_RESPONSE
+
+    def test_health_body_that_is_not_json(self, adapter_and_mocks):
+        adapter, mock_requests = adapter_and_mocks
+        mock_requests.get.return_value.json.side_effect = TypeError("boom")
+        with pytest.raises(DegradedResponse) as info:
+            adapter.get_health_status()
+        assert info.value.kind is DegradedResponse.Kind.MALFORMED_RESPONSE
+
+    def test_chat_body_that_is_a_scalar(self, adapter_and_mocks):
+        adapter, mock_requests = adapter_and_mocks
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.raise_for_status = MagicMock()
+        resp.json.return_value = 42
+        mock_requests.post.return_value = resp
+        with pytest.raises(DegradedResponse) as info:
+            adapter.invoke([Message(role="user", content="hi")])
+        assert info.value.kind is DegradedResponse.Kind.MALFORMED_RESPONSE
+
+    def test_supported_models_entry_that_is_not_a_list(self, adapter_and_mocks):
+        adapter, mock_requests = adapter_and_mocks
+        mock_requests.get.return_value.json.return_value = {"supported_models": 12345}
+        with pytest.raises(DegradedResponse) as info:
+            adapter.get_supported_models()
+        assert info.value.kind is DegradedResponse.Kind.MALFORMED_RESPONSE

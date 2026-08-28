@@ -1,29 +1,18 @@
-# fairlib.modules.mal/huggingface_adapter.py
+"""Adapter for running local Hugging Face transformer models as chat agents.
 
-"""
-huggingface_adapter.py
-
-A flexible adapter for running local Hugging Face transformer models as chat agents.
-This module supports full precision and quantized models (via bitsandbytes),
-streaming output, and CLI interaction. It wraps HuggingFace's transformers pipeline
-into an interface that is agent-ready.
-
-This module also includes:
-- A CLI tool for interactive conversation with a model
-- Alias-based model lookup
-- Proper prompt formatting for chat models (with fallback)
-- Dual compatibility with transformers v4 and v5
+Supports full-precision and 4-bit quantized loading (via bitsandbytes),
+streaming output, alias-based model lookup, chat-template prompt formatting
+with a plain-text fallback, and both transformers v4 and v5. run_cli offers
+an interactive command-line loop.
 """
 
-import asyncio
-import logging
 import argparse
+import asyncio
 import os
 import queue
 from threading import Thread
-from typing import List, Dict, Any, AsyncIterator, Iterator, Optional
+from typing import Any, AsyncIterator, Dict, Iterator, List, Optional
 
-# Import critical dependencies, detect install state
 try:
     import torch
 
@@ -37,9 +26,9 @@ try:
     from transformers import (
         AutoModelForCausalLM,
         AutoTokenizer,
+        BitsAndBytesConfig,
         TextIteratorStreamer,
         pipeline,
-        BitsAndBytesConfig,
     )
 
     TRANSFORMERS_INSTALLED = True
@@ -54,17 +43,16 @@ except ImportError:
 
 from fairlib.core.errors import DegradedResponse
 from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
+from fairlib.core.limits import exact_isinstance, exception_text
+from fairlib.core.log import get_logger
 from fairlib.core.message import Message
 from fairlib.modules.mal.resilience import Resilience
 
-# [v5 CHANGE] Version detection - gates all v5-specific behavior in this module.
-# Transformers v5 introduced several breaking changes:
-#   - apply_chat_template() may return BatchEncoding instead of str
-#   - Jinja2 chat templates reject unexpected dict keys (metadata, None fields)
-#   - AsyncTextIteratorStreamer added for true async streaming
-#   - attn_implementation kwarg added to from_pretrained()
-# We detect the version once at import time so each method can branch accordingly.
-# The try/except handles edge cases where transformers is mocked in tests.
+# Transformers v5 differs from v4 in ways this module branches on:
+# apply_chat_template may return a BatchEncoding, chat templates reject
+# unexpected dict keys, AsyncTextIteratorStreamer exists, and
+# from_pretrained accepts attn_implementation. The version is detected once
+# here; the try/except tolerates a mocked transformers module in tests.
 TRANSFORMERS_V5 = False
 if TRANSFORMERS_INSTALLED:
     try:
@@ -76,57 +64,54 @@ if TRANSFORMERS_INSTALLED:
     except Exception:
         pass
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
-# Optional aliases for popular models
+# Short aliases for popular models.
 MODEL_REGISTRY = {
-    # --- Dolphin Models ---
+    # Dolphin models
     "dolphin3-llama32-3b": "cognitivecomputations/Dolphin3.0-Llama3.2-3B",
     "dolphin3-llama31-8b": "cognitivecomputations/Dolphin3.0-Llama3.1-8B",
     "dolphin3-qwen25-0.5b": "cognitivecomputations/Dolphin3.0-Qwen2.5-0.5B",
     "dolphin3-qwen25-3b": "cognitivecomputations/Dolphin3.0-Qwen2.5-3b",
     "dolphin27-mixtral-8x7b": "cognitivecomputations/dolphin-2.7-mixtral-8x7b",
-    # --- Mistral / Mixtral ---
+    # Mistral and Mixtral
     "mistral-7b": "mistralai/Mistral-7B-Instruct-v0.1",
     "mistral-8b": "mistralai/Ministral-8B-Instruct-2410",
     "mistral-nemo": "mistralai/Mistral-Nemo-Instruct-2407",
     "openhermes": "teknium/OpenHermes-2.5-Mistral-7B",
     "nous": "NousResearch/Nous-Hermes-2-Mixtral-8x7B-DPO",
-    # --- Tiny and Fast Models ---
+    # Tiny and fast models
     "tinyllama": "TinyLlama/TinyLlama-1.1B-Chat-v1.0",
     "phi": "microsoft/phi-2",
     "phi4-mini-r": "microsoft/Phi-4-mini-reasoning",
     "phi4": "microsoft/phi-4",
-    # --- LLaMA 2 and 3 ---
+    # LLaMA 2 and 3
     "llama2-7b": "meta-llama/Llama-2-7b-chat-hf",
     "llama2-13b": "meta-llama/Llama-2-13b-chat-hf",
     "llama3-8b": "meta-llama/Meta-Llama-3-8B-Instruct",
     "llama3-70b": "meta-llama/Llama-3.3-70B-Instruct",
-    # --- Zephyr / RedPajama / DeepSeek ---
+    # Zephyr, RedPajama, DeepSeek
     "zephyr": "HuggingFaceH4/zephyr-7b-beta",
     "redpajama": "togethercomputer/RedPajama-INCITE-Chat-3B-v1",
     "deepseek-coder": "deepseek-ai/deepseek-coder-6.7b-instruct",
-    # --- Reka R1 Family ---
+    # Reka R1 family
     "reka-r1": "reka-ai/R1",
     "reka-mini": "reka-ai/R1-Mini",
-    # --- Qwen 2.5 ---
+    # Qwen 2.5
     "qwen25-7b": "Qwen/Qwen2.5-7B-Instruct",
     "qwen25-14b": "Qwen/Qwen2.5-14B-Instruct",
     "qwen25-coder-7b": "Qwen/Qwen2.5-Coder-7B-Instruct",
-    # --- Gemma 2/3 ---
+    # Gemma 2 and 3
     "gemma": "google/gemma-7b-it",
     "gemma2-9b": "google/gemma-2-9b-it",
     "gemma3-12b": "google/gemma-3-12b-it",
-    # --- Other Good Models ---
+    # Other models
     "openchat": "openchat/openchat-3.5-1210",
 }
 
 
 class HuggingFaceAdapter(AbstractChatModel):
-    """
-    Adapter for HuggingFace transformer models used in chat-style interactions.
-    Supports both transformers v4 and v5.
-    """
+    """Chat adapter for local HuggingFace causal language models on transformers v4 or v5."""
 
     def __init__(
         self,
@@ -140,14 +125,12 @@ class HuggingFaceAdapter(AbstractChatModel):
         self.model_name = MODEL_REGISTRY.get(model_name.lower(), model_name)
         self.verbose = kwargs.pop("verbose", True)
         self.enable_streaming = stream
-        # Shared normalization: None (the default) means no generation
-        # deadline; zero/negative/NaN are rejected with a typed error.
-        # Pass a positive number of seconds to opt in.
+        # None means no generation deadline; zero, negative, or NaN raise
+        # ConfigurationError.
         self.timeout = Resilience.normalize_timeout(kwargs.pop("timeout", None))
 
-        # [v5 CHANGE] HF_TOKEN is the standard env var recognized by huggingface_hub
-        # and transformers v5. We check it first, with fallback to the legacy name
-        # HUGGING_FACE_HUB_TOKEN for backwards compatibility with older setups.
+        # HF_TOKEN is the env var huggingface_hub reads; HUGGING_FACE_HUB_TOKEN
+        # is the older name and remains accepted.
         self.auth_token = (
             auth_token or os.getenv("HF_TOKEN") or os.getenv("HUGGING_FACE_HUB_TOKEN")
         )
@@ -191,28 +174,22 @@ class HuggingFaceAdapter(AbstractChatModel):
                 load_in_4bit=True, bnb_4bit_compute_dtype=compute_dtype
             )
         else:
-            # In transformers v5, dtype replaced torch_dtype in from_pretrained().
+            # from_pretrained names this kwarg dtype on v5 and torch_dtype on v4.
             if TRANSFORMERS_V5:
                 model_kwargs["dtype"] = dtype
             else:
                 model_kwargs["torch_dtype"] = dtype
 
-        # [v5 CHANGE] Auto-enable Scaled Dot-Product Attention (SDPA) on v5.
-        # v5 exposes the attn_implementation kwarg on from_pretrained(). Setting
-        # "sdpa" uses PyTorch's optimized attention kernel for significantly faster
-        # inference. This kwarg does not exist in v4 and would cause an error.
-        # Users can override via kwargs (e.g., attn_implementation="flash_attention_2").
+        # v5 accepts attn_implementation on from_pretrained, and sdpa selects
+        # PyTorch's fused attention kernel; v4 rejects the kwarg. Callers may
+        # override it through kwargs.
         if TRANSFORMERS_V5:
             model_kwargs.setdefault("attn_implementation", "sdpa")
 
         self.model = self._load_model(model_kwargs)
 
-        # Post-load: fix incomplete FP8 dequantization.
-        # Some FP8 models (e.g. *-FP8) retain Float8 weights when loaded on
-        # GPUs without native FP8 support (compute capability < 8.9).
-        # Transformers logs "will dequantize to bf16" but may leave expert
-        # layers in FP8, causing dtype mismatch crashes during forward passes.
-        # We detect this and cast any remaining FP8 parameters to a usable dtype.
+        # Some FP8 checkpoints keep Float8 weights on GPUs without native FP8
+        # support, which crashes later forward passes with a dtype mismatch.
         self._reconcile_model_dtypes()
 
         self.default_gen_kwargs = {
@@ -228,7 +205,7 @@ class HuggingFaceAdapter(AbstractChatModel):
             )
         except Exception as e:
             self._log_and_raise(
-                f"Failed to create text-generation pipeline for '{self.model_name}': {e}\n\n"
+                f"Failed to create text-generation pipeline for '{self.model_name}': {exception_text(e)}\n\n"
                 "The model and tokenizer loaded successfully, but the generation pipeline "
                 "could not be initialized. Possible causes:\n"
                 "  - The model may not be a causal (text-generation) model. Models like\n"
@@ -248,15 +225,15 @@ class HuggingFaceAdapter(AbstractChatModel):
         )
 
     def _log_and_raise(self, msg: str, cause=None):
-        """Log a friendly error message (when verbose) and raise a typed degradation.
+        """Log the message when verbose and raise a typed error.
 
-        An ImportError-family cause re-raises as ImportError (a missing
-        dependency is a setup problem, not a provider degradation);
-        everything else raises DegradedResponse with the kind classified
-        from the cause. NameError is deliberately not in the import
-        family: it usually indicates a library-internal bug, which
-        should surface as the typed signal, not as a fabricated
-        missing-dependency message.
+        An ImportError-family cause re-raises as ImportError, because a
+        missing dependency is a setup problem rather than a provider
+        degradation. Any other cause raises DegradedResponse with the kind
+        classified from the cause.
+
+        NameError is excluded from the import family because it usually
+        signals a library bug rather than a missing package.
         """
         if self.verbose:
             logger.error("[HuggingFaceAdapter] %s", msg)
@@ -284,22 +261,22 @@ class HuggingFaceAdapter(AbstractChatModel):
         try:
             return AutoTokenizer.from_pretrained(self.model_name, **loading_args)
         except ValueError as e:
-            if "trust_remote_code" in str(e).lower():
+            if "trust_remote_code" in exception_text(e).lower():
                 self._log_and_raise(
                     f"The model '{self.model_name}' requires custom code to load its tokenizer.\n\n"
                     "This model ships with custom Python code that must be explicitly trusted.\n"
                     "If you trust this model's source, pass trust_remote_code=True:\n"
                     "    HuggingFaceAdapter('model-name', trust_remote_code=True)\n\n"
-                    "WARNING: Only do this for models from sources you trust — "
+                    "WARNING: Only do this for models from sources you trust - "
                     "trust_remote_code runs arbitrary Python from the model repo.",
                     cause=e,
                 )
             self._log_and_raise(
-                f"Failed to load tokenizer for '{self.model_name}': {e}",
+                f"Failed to load tokenizer for '{self.model_name}': {exception_text(e)}",
                 cause=e,
             )
         except OSError as e:
-            err = str(e).lower()
+            err = exception_text(e).lower()
             if "gated repo" in err or "401" in err:
                 self._log_and_raise(
                     f"The model '{self.model_name}' is a gated model that requires access approval.\n\n"
@@ -321,14 +298,14 @@ class HuggingFaceAdapter(AbstractChatModel):
                     cause=e,
                 )
             self._log_and_raise(
-                f"Failed to download tokenizer for '{self.model_name}': {e}\n\n"
+                f"Failed to download tokenizer for '{self.model_name}': {exception_text(e)}\n\n"
                 "Check your internet connection and try again. If you are behind a firewall\n"
                 "or proxy, ensure HuggingFace Hub (huggingface.co) is accessible.",
                 cause=e,
             )
         except Exception as e:
             self._log_and_raise(
-                f"Unexpected error loading tokenizer for '{self.model_name}': {e}",
+                f"Unexpected error loading tokenizer for '{self.model_name}': {exception_text(e)}",
                 cause=e,
             )
 
@@ -338,7 +315,7 @@ class HuggingFaceAdapter(AbstractChatModel):
             return AutoModelForCausalLM.from_pretrained(self.model_name, **model_kwargs)
         except (ImportError, NameError, ModuleNotFoundError) as e:
             self._log_and_raise(
-                f"Failed to load '{self.model_name}': {e}\n\n"
+                f"Failed to load '{self.model_name}': {exception_text(e)}\n\n"
                 "This usually means the model requires a quantization library that is "
                 "not installed. Common fixes:\n"
                 "  - GPTQ models:  pip install optimum auto-gptq\n"
@@ -349,7 +326,7 @@ class HuggingFaceAdapter(AbstractChatModel):
                 cause=e,
             )
         except RuntimeError as e:
-            err = str(e).lower()
+            err = exception_text(e).lower()
             if "cuda out of memory" in err or (
                 "cuda" in err and "out of memory" in err
             ):
@@ -363,26 +340,26 @@ class HuggingFaceAdapter(AbstractChatModel):
                     cause=e,
                 )
             self._log_and_raise(
-                f"Failed to load model '{self.model_name}': {e}",
+                f"Failed to load model '{self.model_name}': {exception_text(e)}",
                 cause=e,
             )
         except ValueError as e:
-            if "trust_remote_code" in str(e).lower():
+            if "trust_remote_code" in exception_text(e).lower():
                 self._log_and_raise(
                     f"The model '{self.model_name}' requires custom code to load.\n\n"
                     "This model ships with custom Python code that must be explicitly trusted.\n"
                     "If you trust this model's source, pass trust_remote_code=True:\n"
                     "    HuggingFaceAdapter('model-name', trust_remote_code=True)\n\n"
-                    "WARNING: Only do this for models from sources you trust — "
+                    "WARNING: Only do this for models from sources you trust - "
                     "trust_remote_code runs arbitrary Python from the model repo.",
                     cause=e,
                 )
             self._log_and_raise(
-                f"Failed to load model '{self.model_name}': {e}",
+                f"Failed to load model '{self.model_name}': {exception_text(e)}",
                 cause=e,
             )
         except OSError as e:
-            err = str(e).lower()
+            err = exception_text(e).lower()
             if "gated repo" in err or "401" in err:
                 self._log_and_raise(
                     f"The model '{self.model_name}' is a gated model that requires access approval.\n\n"
@@ -405,18 +382,18 @@ class HuggingFaceAdapter(AbstractChatModel):
                     cause=e,
                 )
             self._log_and_raise(
-                f"Failed to download model '{self.model_name}': {e}\n\n"
+                f"Failed to download model '{self.model_name}': {exception_text(e)}\n\n"
                 "Check your internet connection and try again. If you are behind a firewall\n"
                 "or proxy, ensure HuggingFace Hub (huggingface.co) is accessible.",
                 cause=e,
             )
         except Exception as e:
             self._log_and_raise(
-                f"Unexpected error loading model '{self.model_name}': {e}",
+                f"Unexpected error loading model '{self.model_name}': {exception_text(e)}",
                 cause=e,
             )
 
-    # Also detect torch.cuda.OutOfMemoryError (PyTorch 1.13+) at module level
+    # torch.cuda.OutOfMemoryError exists on PyTorch 1.13 and later.
     _OOM_EXCEPTIONS = (RuntimeError,)
     if (
         TORCH_INSTALLED
@@ -427,16 +404,12 @@ class HuggingFaceAdapter(AbstractChatModel):
 
     def _reconcile_model_dtypes(self):
         """
-        Ensures all model parameters share a compute-compatible dtype.
+        Cast any remaining Float8 parameters to the model's dominant non-FP8 dtype.
 
-        FP8-quantized models loaded on GPUs without native FP8 support
-        (compute capability < 8.9) may retain Float8 weights despite
-        transformers' attempted auto-dequantization.  This scans for any
-        remaining FP8 parameters and casts them in-place to the dominant
-        non-FP8 dtype already present in the model (typically bfloat16).
-
-        Parameter-level casting preserves device placement for models
-        distributed across multiple devices via device_map="auto".
+        FP8 checkpoints loaded on GPUs without native FP8 support (compute
+        capability below 8.9) can keep Float8 weights despite transformers'
+        auto-dequantization. Casting per parameter preserves device
+        placement under device_map="auto".
         """
         fp8_params = []
         dtype_counts: Dict[str, int] = {}
@@ -474,31 +447,25 @@ class HuggingFaceAdapter(AbstractChatModel):
 
     def _prepare_messages(self, messages: List[Message]) -> List[Dict[str, Any]]:
         """
-        Convert Message objects to clean dicts with only populated fields.
+        Convert Message objects to dicts containing only populated fields.
 
-        [v5 CHANGE] This method replaces the old Message.to_dict() / asdict() approach.
-        The old code dumped every dataclass field, producing dicts like:
-            {"role": "user", "content": "hi", "name": None, "tool_calls": None,
-             "tool_call_id": None, "metadata": {}}
-        In v4, apply_chat_template was lenient and ignored extra keys. In v5, the
-        Jinja2 chat templates became strict - unexpected keys like "metadata" or
-        None-valued fields cause template rendering errors or get inserted literally
-        into the prompt. This method only includes fields that are actually set.
+        Transformers v5 chat templates are strict: unexpected keys such as
+        metadata, or None-valued fields, break rendering or leak into the
+        prompt.
         """
         prepared = []
         for msg in messages:
-            # Native tool-result normalization: most chat templates reject an
-            # unknown "tool" role, and local models here are prompted by text
-            # planners - degrade a tool observation to the system-text shape.
+            # Most chat templates reject a tool role, and local models are
+            # prompted by text planners, so a tool observation is sent as
+            # system text.
             role = "system" if msg.role == "tool" else msg.role
             msg_dict = {"role": role, "content": msg.content or ""}
             if msg.name:
                 msg_dict["name"] = msg.name
             if msg.tool_calls:
                 msg_dict["tool_calls"] = msg.tool_calls
-            # Only a message still carrying role="tool" may keep tool_call_id;
-            # a degraded tool observation must not leak a stray key into the
-            # strict v5 chat template (see this method's v5 note above).
+            # Only a message still carrying role="tool" keeps tool_call_id, so
+            # a degraded observation leaks no stray key into the template.
             if role == "tool" and msg.tool_call_id:
                 msg_dict["tool_call_id"] = msg.tool_call_id
             prepared.append(msg_dict)
@@ -506,16 +473,11 @@ class HuggingFaceAdapter(AbstractChatModel):
 
     def _format_prompt(self, messages: List[Message]) -> str:
         """
-        Formats a list of Message objects into a single, correctly formatted
-        prompt string using the tokenizer's chat template.
+        Render messages to a prompt string with the tokenizer's chat template.
 
-        [v5 CHANGE] In v4, apply_chat_template(tokenize=False) always returns a
-        plain string. In v5, some tokenizers return a BatchEncoding object instead
-        (a dict-like with input_ids, attention_mask, etc.). The old code passed
-        this directly to the pipeline and crashed. We now check the return type:
-          - str -> use directly (v4 behavior, also works on most v5 tokenizers)
-          - BatchEncoding (has input_ids) -> decode back to string
-          - anything else -> str() fallback
+        On v5 apply_chat_template may return a BatchEncoding instead of a
+        str; that case is decoded back to text. Models without a chat
+        template fall back to a plain role: content transcript.
         """
         try:
             chat_history = self._prepare_messages(messages)
@@ -524,7 +486,6 @@ class HuggingFaceAdapter(AbstractChatModel):
             )
             if isinstance(templated, str):
                 return templated
-            # [v5 CHANGE] Handle BatchEncoding return - decode token ids back to text
             if hasattr(templated, "input_ids"):
                 return self.tokenizer.decode(
                     templated.input_ids[0], skip_special_tokens=False
@@ -537,25 +498,24 @@ class HuggingFaceAdapter(AbstractChatModel):
     def _is_oom_error(self, e: Exception) -> bool:
         """Check if an exception is a CUDA out-of-memory error."""
         if hasattr(torch, "cuda") and hasattr(torch.cuda, "OutOfMemoryError"):
-            if isinstance(e, torch.cuda.OutOfMemoryError):
+            if exact_isinstance(e, torch.cuda.OutOfMemoryError):
                 return True
-        return isinstance(e, RuntimeError) and "cuda out of memory" in str(e).lower()
+        return (
+            exact_isinstance(e, RuntimeError)
+            and "cuda out of memory" in exception_text(e).lower()
+        )
 
     def _degraded(self, e: Exception, *, phase: str) -> DegradedResponse:
-        """Build a typed DegradedResponse for a failed inference.
+        """Build the typed DegradedResponse for a failed inference.
 
-        Out-of-memory failures classify as RESOURCE_EXHAUSTED - local
-        capacity ran out, distinct from a CONTEXT_LENGTH window overflow but
-        sharing its recovery: not retryable as-is, recoverable by shrinking
-        the context (should_compress=True), so a caller can compress history
-        and retry. DegradedResponse.for_kind() fills that policy from the
-        table, so the kind alone decides it. Everything else goes to
-        DegradedResponse.classify().
+        Out-of-memory failures classify as RESOURCE_EXHAUSTED, which shares
+        CONTEXT_LENGTH's recovery policy: not retryable as-is, recoverable
+        by compressing history. Everything else goes through
+        DegradedResponse.classify.
         """
-        # The v4 astream fallback delegates to ainvoke(), which already
-        # raises a typed DegradedResponse - pass it through rather than
-        # re-classifying its message text.
-        if isinstance(e, DegradedResponse):
+        # The v4 astream fallback delegates to ainvoke, which already raises
+        # a typed DegradedResponse; pass it through unchanged.
+        if exact_isinstance(e, DegradedResponse):
             return e
         if self._is_oom_error(e):
             return DegradedResponse.for_kind(
@@ -564,25 +524,22 @@ class HuggingFaceAdapter(AbstractChatModel):
                 "Try reducing max_new_tokens, shortening conversation history, "
                 "or using a quantized/smaller model.",
                 provider="huggingface",
-                raw_output=str(e),
+                raw_output=exception_text(e),
             )
         return DegradedResponse.classify(e, provider="huggingface")
 
     def invoke(self, messages: List[Message], **kwargs) -> Message:
         """
-        Synchronously generates a chat response given message history.
+        Generate one chat response synchronously.
 
-        [v5 CHANGE] Uses return_full_text=False instead of the old approach of
-        slicing the prompt off by string length: result[0]['generated_text'][len(prompt):]
-        That slicing is fragile - if the tokenizer re-encodes the prompt slightly
-        differently (which v5 does in some cases), the slice index is wrong and
-        output is garbled. return_full_text=False works correctly on both v4 and v5.
+        return_full_text=False makes the pipeline return only the completion,
+        which stays correct when the tokenizer re-encodes the prompt
+        differently on v5.
         """
         self._check_context_window_usage(messages)
 
-        # Local inference has no transport to cancel, so the wall-clock
-        # bound is transformers' own cooperative max_time deadline, which
-        # stops generation from inside the loop.
+        # Local inference has no transport to cancel, so the wall-clock bound
+        # is transformers' cooperative max_time deadline.
         try:
             prompt_string = self._format_prompt(messages)
             if TRANSFORMERS_V5:
@@ -614,39 +571,31 @@ class HuggingFaceAdapter(AbstractChatModel):
             raise self._degraded(e, phase="inference") from e
 
     async def ainvoke(self, messages: List[Message], **kwargs) -> Message:
-        """Async version of invoke, using a background thread.
+        """Run invoke in a background thread.
 
         Raises:
-            DegradedResponse: the typed signal raised inside invoke()
-                propagates through unchanged so callers see one typed
-                failure mode.
+            DegradedResponse: propagated unchanged from invoke.
         """
         return await asyncio.to_thread(self.invoke, messages, **kwargs)
 
     def stream(self, messages: List[Message], **kwargs) -> Iterator[Message]:
         """
-        Streams chat response tokens using TextIteratorStreamer and a background thread.
-
-        [v5 CHANGE] Replaced the old TextStreamer (which only prints to stdout and
-        cannot be iterated) with TextIteratorStreamer (produces an iterable queue).
-        A background Thread runs model.generate() while the caller iterates chunks.
-        This works on both v4 and v5.
+        Stream response chunks from TextIteratorStreamer while a background
+        thread runs generate. Works on v4 and v5.
         """
         if not self.enable_streaming:
             raise NotImplementedError("Streaming not enabled for this instance")
 
-        # Two cooperative deadlines bound this path: max_time
-        # stops generate() from inside its loop, and the streamer's queue
-        # timeout raises queue.Empty if no chunk arrives in time - so a
-        # stall surfaces per-chunk while healthy chunks flow immediately.
+        # Two cooperative deadlines bound this path: max_time stops generate
+        # from inside its loop, and the streamer's queue timeout raises
+        # queue.Empty when no chunk arrives in time.
         try:
             prompt_string = self._format_prompt(messages)
             inputs = self.tokenizer(prompt_string, return_tensors="pt").to(
                 self.model.device
             )
             # skip_special_tokens keeps streamed text identical to the
-            # invoke/ainvoke pipeline output, which strips specials when
-            # decoding: the same call must parse the same either way.
+            # invoke output, which strips specials when decoding.
             streamer = TextIteratorStreamer(
                 self.tokenizer,
                 skip_prompt=True,
@@ -679,18 +628,16 @@ class HuggingFaceAdapter(AbstractChatModel):
         self, messages: List[Message], **kwargs
     ) -> AsyncIterator[Message]:
         """
-        Async streaming.
+        Stream response chunks asynchronously.
 
-        [v5 CHANGE] Transformers v5 added AsyncTextIteratorStreamer, which is a
-        native async iterable — it integrates with "async for" without blocking
-        the event loop. On v4, this class does not exist, so we fall back to
-        ainvoke() and yield a single complete Message.
+        On v5 AsyncTextIteratorStreamer feeds async for without blocking the
+        event loop. v4 has no async streamer, so the call falls back to
+        ainvoke and yields one complete Message.
         """
         if not self.enable_streaming:
             raise NotImplementedError("Streaming not enabled for this instance")
 
         try:
-            # [v5 CHANGE] Use AsyncTextIteratorStreamer for true non-blocking async streaming
             if TRANSFORMERS_V5:
                 from transformers import AsyncTextIteratorStreamer
 
@@ -699,12 +646,7 @@ class HuggingFaceAdapter(AbstractChatModel):
                     self.model.device
                 )
 
-                # Same two cooperative deadlines as stream(): max_time
-                # bounds generate() and the streamer timeout bounds each
-                # chunk wait, so this path honors the same wall-clock
-                # contract.
-                # Same parity rule as the sync streamer: specials are
-                # stripped so streamed text matches ainvoke output.
+                # Same deadlines and special-token stripping as stream.
                 async_streamer = AsyncTextIteratorStreamer(
                     self.tokenizer,
                     skip_prompt=True,
@@ -728,8 +670,6 @@ class HuggingFaceAdapter(AbstractChatModel):
 
                 thread.join()
             else:
-                # [v4 FALLBACK] AsyncTextIteratorStreamer does not exist in v4,
-                # so we delegate to ainvoke() and yield a single complete Message.
                 result = await self.ainvoke(messages, **kwargs)
                 yield result
         except (queue.Empty, asyncio.TimeoutError) as e:
@@ -742,7 +682,7 @@ class HuggingFaceAdapter(AbstractChatModel):
             raise self._degraded(e, phase="async streaming") from e
 
     def estimate_token_count(self, text: str) -> int:
-        """Uses the real tokenizer for accurate token counting."""
+        """Count tokens with the model's own tokenizer."""
         return len(self.tokenizer.encode(text))
 
     def get_model_capabilities(self) -> Dict[str, Any]:
@@ -751,11 +691,9 @@ class HuggingFaceAdapter(AbstractChatModel):
             "streaming": self.enable_streaming,
             "tool_calling": False,
         }
-        # Some tokenizers advertise a 128K-style context via sliding-window
-        # scaling (e.g. YaRN) that is not active by default. The model's
-        # max_position_embeddings is the hard positional limit and is the
-        # safer upper bound. Take the minimum of the two to avoid warning
-        # users they're "fine" well past the real cliff.
+        # Some tokenizers advertise a scaled context (such as YaRN) that is
+        # not active by default; max_position_embeddings is the hard limit,
+        # so the smaller of the two wins.
         tokenizer_max = getattr(self.tokenizer, "model_max_length", None)
         model_config = getattr(self.model, "config", None)
         config_max = getattr(model_config, "max_position_embeddings", None)
@@ -774,7 +712,7 @@ def run_cli():
     """
     Simple command-line interface to interact with a local LLM using the adapter.
     """
-    cli_logger = logging.getLogger(__name__ + ".cli")
+    cli_logger = get_logger(__name__ + ".cli")
     parser = argparse.ArgumentParser(description="Run HuggingFace LLM in CLI")
     parser.add_argument(
         "--model", type=str, default="mistral-7b", help="Model name or alias"

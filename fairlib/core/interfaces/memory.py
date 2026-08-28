@@ -1,13 +1,13 @@
-# fairlib.core.interfaces/memory.py
 """
-This module defines the abstract interfaces for all memory-related components
-in the framework. These contracts ensure that different memory systems and their
-sub-components are interchangeable and support both sync and async operations.
+Abstract interfaces for the framework's memory components. Each contract
+supports both sync and async operations so memory systems and their
+sub-components are interchangeable.
 """
 
 import abc
 import asyncio
-from typing import Any, Mapping, List, Optional, Sequence
+from typing import Any, List, Mapping, Optional, Sequence
+
 from ..message import Message
 from ..types import Document
 
@@ -16,6 +16,7 @@ class AbstractMemory(abc.ABC):
     """
     A high-level interface for an agent's conversational memory.
     """
+
     @abc.abstractmethod
     def add_message(self, message: Message):
         """Adds a message to the memory."""
@@ -44,11 +45,11 @@ class AbstractArtifactReGrounder(abc.ABC):
     """
     Re-reads ground-truth artifacts after a destructive memory compaction.
 
-    SummarizingMemory calls refresh() after a successful cheap-pass or LLM
-    compaction so external facts (source files an agent is editing, notes on
-    disk, etc.) are re-injected as pinned messages instead of trusting the
-    summary to have retained them. Implementations must not raise across the
-    memory boundary for routine IO failure; return what they could refresh.
+    SummarizingMemory calls refresh after a successful compaction so external
+    facts (source files an agent is editing, notes on disk) are re-injected as
+    pinned messages instead of trusting the summary to have retained them.
+    Implementations must not raise across the memory boundary for routine IO
+    failure; they return what they could refresh.
     """
 
     @abc.abstractmethod
@@ -65,6 +66,7 @@ class AbstractEmbedder(abc.ABC):
     """
     An interface for a class that can convert text into numerical vectors.
     """
+
     @abc.abstractmethod
     def embed_documents(self, texts: List[str]) -> List[List[float]]:
         """Synchronously embeds a list of documents."""
@@ -89,6 +91,7 @@ class AbstractVectorStore(abc.ABC):
     An interface for a vector database that stores documents and their
     embeddings for efficient similarity searching.
     """
+
     @abc.abstractmethod
     def add_documents(self, documents: List[Document]):
         """
@@ -123,7 +126,6 @@ class AbstractVectorStore(abc.ABC):
         """
         Asynchronously finds the k most similar document chunks to a query.
         """
-        # Provides a default async implementation.
         return await asyncio.to_thread(
             self.similarity_search,
             query,
@@ -138,6 +140,7 @@ class AbstractRetriever(abc.ABC):
     An interface for retrieving relevant documents from a vector store.
     This acts as a bridge between the agent's tools and the vector store.
     """
+
     @abc.abstractmethod
     def retrieve(self, query: str, top_k: int = 5, **kwargs) -> List[Document]:
         """Synchronously retrieves the top_k relevant documents for a query."""

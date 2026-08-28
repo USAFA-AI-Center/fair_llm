@@ -1,68 +1,49 @@
-"""Typed exceptions for the FAIR-LLM framework.
+"""Typed exceptions for the framework.
 
-Single source of truth for the framework's error taxonomy. Consumers
-catch these to route recovery distinctly. The framework raises them
-instead of returning magic strings or untyped error messages, so caller
-retry / fallback / escalation logic can respond appropriately to the
-kind of failure that occurred.
+Every failure that crosses a fairlib boundary is a FairlibError subclass so
+callers can route recovery by type. Each class docstring below says when it
+is raised.
 
 Hierarchy:
 
     FairlibError
-        PlannerParseError       - planner could not extract usable content
-        AdapterError            - LLM adapter / provider failure
-            DegradedResponse    - typed degradation signal carrying a
-                                  classification (DegradedResponse.Kind)
-                                  and the policy fields a caller needs to
-                                  react (retryable, should_compress,
-                                  retry_after)
-        ToolInvocationError     - tool executor raised during tool.acall()
-            ToolInputValidationError - tool_input did not match the tool's
-                                  input schema; rejected before dispatch
-            NetworkEgressDeniedError - security policy rejected declared or
-                                  runtime network egress for a tool
-        EgressPolicyDeniedError - security manager rejected a host/port before
-                                  a tool name is known (wrapped at dispatch)
-        MaxStepsExceeded        - agent reached max_steps without a FinalAnswer
-        InvalidAgentInputError  - caller handed an agent entry-point a
-                                  malformed input (e.g. wrong role on a
-                                  pre-built user Message)
-        ValidatorRejectedError  - arun(validator=) exhausted max_retries
-                                  with all attempts rejected
-        ValidatorError          - the consumer-supplied validator itself
-                                  raised; the original cause is preserved
-                                  via __cause__
-        ActionVerificationError - the consumer-supplied action verifier
-                                  raised; the original cause is preserved
-                                  via __cause__
-        LifecycleHookError      - the consumer-supplied lifecycle hook
-                                  raised; the original cause is preserved
-                                  via __cause__
-        EventBusError           - the event bus API was misused (non-event
-                                  type passed to subscribe, non-event value
-                                  passed to emit)
-        ConfigurationError      - configuration or required environment is
-                                  missing or malformed (e.g. an absent API
-                                  key, an unreadable settings value)
-        DocumentProcessingError - a document or its content could not be
-                                  read, parsed, or extracted
-        CitationVerificationError - citation verifier or source lookup
-                                  infrastructure failed (distinct from a
-                                  could_not_check citation status)
-        ToolLookupError         - a tool-registry lookup could not be
-                                  satisfied
-            ToolNotFoundError   - no registered tool matches the requested
-                                  type or name
-            AmbiguousToolError  - more than one registered tool matches the
-                                  requested type; disambiguate by name
-            ToolGroupNotFoundError - no tool group is registered under the
-                                  requested group name
+        PlannerParseError
+        AdapterError
+            DegradedResponse
+        MCPError
+        ToolInvocationError
+            ToolInputValidationError
+            NetworkEgressDeniedError
+        EgressPolicyDeniedError
+        MaxStepsExceeded
+        InvalidAgentInputError
+        ValidatorRejectedError
+        ValidatorError
+        ActionVerificationError
+        LifecycleHookError
+        EventBusError
+        ConfigurationError
+        DocumentProcessingError
+        CitationVerificationError
+        ToolLookupError
+            ToolNotFoundError
+            AmbiguousToolError
+            ToolGroupNotFoundError
 """
 
 from enum import Enum
 from typing import Any, List, Optional
 
 from pydantic import ValidationError
+
+from fairlib.core.limits import (
+    bounded,
+    exact_isinstance,
+    exception_text,
+    exception_type_name,
+    limit,
+)
+from fairlib.core.text_hygiene import collapse_untrusted_text
 
 __all__ = [
     "FairlibError",
@@ -94,52 +75,47 @@ __all__ = [
 class FairlibError(Exception):
     """Base class for all framework-raised errors.
 
-    Catch this to handle any fairlib-raised failure uniformly.
+    Rendering never raises an Exception. The message can come from a tool
+    or a plugin, and a message whose __str__ raises or lies would otherwise
+    turn a typed error into an untyped one at the first f-string or log
+    line that formats it; the result is always an exact str.
     """
 
-
-# Upper bound on the raw model output carried on a PlannerParseError's
-# raw_output attribute. Enforced in PlannerParseError.__init__, so the cap
-# holds at every raise site by construction; raisers pass raw_output
-# untruncated. The agent's event payload applies its own, deliberately
-# tighter exposure cap before fan-out (see simple_agent._RAW_OUTPUT_EVENT_MAX).
-PLANNER_RAW_OUTPUT_MAX = 2000
+    def __str__(self) -> str:
+        try:
+            return str.__str__(super().__str__())
+        except Exception:  # a hostile message must not break the error itself
+            return f"<unrenderable {exception_type_name(self)} message>"
 
 
 class PlannerParseError(FairlibError):
-    """Raised when the planner cannot extract any usable content from the LLM response.
+    """Raised when the planner cannot extract usable content from the model response.
 
-    Part of the planner contract: concrete planners should raise this
-    (rather than returning a generic FinalAnswer) when the LLM response
-    contains nothing usable, so the agent or runner can trigger its
-    retry-with-corrective-message loop.
+    Planners raise this instead of returning a generic FinalAnswer so the
+    agent can run its corrective-reprompt retry.
 
     Attributes:
         raw_output: The unparsed LLM response, preserved so callers can
-            log it or feed it back as context on retry, capped at
-            PLANNER_RAW_OUTPUT_MAX characters here so a runaway completion
-            never rides the exception through logs and retry context. None
-            when the raiser did not pass one.
+            log it or feed it back as context on retry. Bounded by
+            limits.planner.max_raw_output_chars when set. None when the
+            raiser did not pass one.
     """
 
     def __init__(self, message: str = "", *, raw_output: Optional[str] = None) -> None:
         super().__init__(message)
         self.raw_output = (
-            raw_output[:PLANNER_RAW_OUTPUT_MAX] if raw_output is not None else None
+            bounded(raw_output, limit("limits", "planner", "max_raw_output_chars"))
+            if raw_output is not None
+            else None
         )
 
 
 class AdapterError(FairlibError):
-    """Raised when an LLM adapter fails in a way the caller should know about.
-
-    Examples: authentication failure, API timeout, quota exhaustion,
-    structured-output retries exhausted, malformed provider response.
+    """Raised when an LLM adapter or provider call fails.
 
     Attributes:
-        raw_output: The unparsed response text from the provider, if any,
-            so callers can log or display it for debugging.
-        provider: Short name of the adapter that raised (e.g. "openai",
-            "anthropic", "huggingface"), for routing / observability.
+        raw_output: The unparsed provider response text, if any.
+        provider: Short adapter name such as "openai", for routing and observability.
     """
 
     def __init__(
@@ -155,88 +131,49 @@ class AdapterError(FairlibError):
 
 
 class DegradedResponse(AdapterError):
-    """Typed degradation signal raised when an adapter call falls back.
+    """Typed degradation signal raised when a provider call fails in a classifiable way.
 
-    Subclasses AdapterError, so every existing except AdapterError site
-    keeps catching it; new code can catch DegradedResponse specifically to
-    read the policy fields. Pairs a classification (kind) with the
-    machine-readable policy a caller needs to recover, replacing the
-    fallback prose strings adapters used to yield.
+    Subclasses AdapterError so existing handlers keep catching it. Build one
+    with classify(exc) for a raw provider exception or for_kind(kind, message)
+    when the adapter already knows what went wrong.
 
-    Everything an adapter needs lives on this one class: the Kind
-    classification enum is nested here, and the two builders are
-    classmethods - DegradedResponse.classify(exc) for a raw provider
-    exception, DegradedResponse.for_kind(kind, message) when the adapter
-    already knows what went wrong. One import covers raising and catching.
-
-    retryable and should_compress are independent recovery axes, not a
-    hierarchy: retryable is about resending the request unchanged;
-    should_compress is about recovering by shrinking the context first.
-    Check should_compress before retryable - a context overflow is not
-    fixed by resending the same oversized prompt, so it is deliberately
-    retryable=False. Both flags are derived from the per-kind _POLICY
-    table in __init__ - callers choose the kind and never hand-write the
-    policy, so kind and policy cannot drift apart.
+    retryable and should_compress are independent axes: retryable means
+    resending the unchanged request may succeed, should_compress means the
+    context must shrink first (such failures are retryable=False). Both come
+    from the per-kind _POLICY table, never from the caller.
 
     Attributes:
-        kind: The Kind classification - what went wrong.
-        retryable: True if retrying the same, unchanged call may succeed
-            (transient failures: rate limit, timeout, connection, 5xx).
-            False when resending unchanged cannot help: permanent failures
-            (auth, quota, bad request) and overflow cases that first need
-            the context compressed (context length, GPU out-of-memory).
-            Derived from _POLICY[kind]; not settable by callers.
-        should_compress: True if the caller should compress / shrink its
-            context and retry (context-length overflow, GPU OOM). An
-            axis independent of retryable: a should_compress failure is
-            retryable=False, because resending the same oversized request
-            would just fail again - the caller must compress, then retry.
-            Derived from _POLICY[kind]; not settable by callers.
-        retry_after: Suggested back-off in seconds before retrying, when
-            the provider supplied one (e.g. a Retry-After header). None
-            means the caller should apply its own default back-off.
-        status_code: The HTTP status code behind the failure, when one is
-            available (the value classify() resolved the kind from). None
-            for non-HTTP failures (e.g. a local GPU OOM). Kept alongside
-            kind so callers can log it or route on something finer than
-            the coarse classification.
+        kind: The Kind classification.
+        retryable: True for transient failures (rate limit, timeout, connection, 5xx).
+        should_compress: True for context-length overflow and local resource exhaustion.
+        retry_after: Provider-suggested back-off in seconds, when supplied.
+        status_code: The HTTP status behind the failure, when available.
     """
 
     class Kind(str, Enum):
-        """What kind of provider failure occurred - the classification axis.
+        """What went wrong; the recovery policy is looked up from it.
 
-        This answers "what went wrong" and is kept deliberately separate
-        from policy (what to do about it). Policy lives in the
-        DegradedResponse fields retryable / should_compress / retry_after,
-        so recovery logic reacts to typed values rather than re-parsing
-        prose. Nested inside DegradedResponse so adapters import a single
-        name to raise and catch the signal.
-
-        Subclasses str (the SummarizationReason / GuardType convention) so
-        a DegradedResponse.kind compares equal to its plain string value.
+        Subclasses str so a kind compares equal to its plain string value.
         """
 
-        RATE_LIMIT = "rate_limit"          # provider throttled us (HTTP 429)
-        TIMEOUT = "timeout"                # request timed out (HTTP 408)
-        CONNECTION = "connection"          # could not reach the provider
-        SERVER_ERROR = "server_error"      # provider-side 5xx
-        AUTH = "auth"                      # bad / missing credentials (401/403)
-        QUOTA = "quota"                    # account quota or billing exhausted
+        RATE_LIMIT = "rate_limit"  # HTTP 429
+        TIMEOUT = "timeout"  # HTTP 408 or a transport timeout
+        CONNECTION = "connection"  # could not reach the provider
+        SERVER_ERROR = "server_error"  # provider-side 5xx
+        AUTH = "auth"  # HTTP 401/403
+        QUOTA = "quota"  # account quota or billing exhausted
         CONTEXT_LENGTH = "context_length"  # prompt exceeded the context window
-        RESOURCE_EXHAUSTED = "resource_exhausted"  # local capacity ran out (e.g. GPU OOM)
-        BAD_REQUEST = "bad_request"        # malformed request the provider rejected (400)
-        MALFORMED_RESPONSE = "malformed_response"  # provider replied with unusable content
-        CIRCUIT_OPEN = "circuit_open"      # fail-fast while the provider breaker is open
-        UNKNOWN = "unknown"                # could not be classified
+        RESOURCE_EXHAUSTED = "resource_exhausted"  # local capacity such as GPU memory
+        BAD_REQUEST = "bad_request"  # HTTP 400
+        MALFORMED_RESPONSE = (
+            "malformed_response"  # provider replied with unusable content
+        )
+        CIRCUIT_OPEN = "circuit_open"  # fail-fast while the provider breaker is open
+        UNKNOWN = "unknown"  # could not be classified
 
-    # Per-kind recovery policy: (retryable, should_compress). Single source
-    # of truth so classify() only has to resolve the kind.
-    #
-    # CONTEXT_LENGTH and RESOURCE_EXHAUSTED are not retryable as-is:
-    # resending the same oversized prompt fails again. Recovery is
-    # should_compress=True - shrink the context, then retry. RESOURCE_
-    # EXHAUSTED (e.g. GPU OOM) shares that recovery: the cause is local
-    # capacity rather than a window overflow, but the fix is the same.
+    # Per-kind recovery policy: (retryable, should_compress). CONTEXT_LENGTH
+    # and RESOURCE_EXHAUSTED are not retryable as-is; the fix is to shrink
+    # the context and then retry.
     _POLICY: dict = {
         Kind.RATE_LIMIT: (True, False),
         Kind.TIMEOUT: (True, False),
@@ -264,9 +201,6 @@ class DegradedResponse(AdapterError):
     ) -> None:
         super().__init__(message, raw_output=raw_output, provider=provider)
         self.kind = kind
-        # Policy is always resolved from the table, never hand-written, so
-        # a CONTEXT_LENGTH can never be constructed retryable=True by
-        # accident - the table is enforced, not just documented.
         self.retryable, self.should_compress = self._POLICY[kind]
         self.retry_after = retry_after
         self.status_code = status_code
@@ -282,13 +216,7 @@ class DegradedResponse(AdapterError):
         retry_after: Optional[float] = None,
         status_code: Optional[int] = None,
     ) -> "DegradedResponse":
-        """Build a DegradedResponse for a kind the caller already resolved.
-
-        Used by classify() and by adapters that recognize the failure
-        themselves (e.g. a HuggingFace GPU OOM mapped to
-        RESOURCE_EXHAUSTED). The recovery policy comes from the _POLICY
-        table via __init__, keyed by the kind.
-        """
+        """Build a DegradedResponse for a kind the caller already resolved."""
         return cls(
             message,
             kind=kind,
@@ -308,27 +236,20 @@ class DegradedResponse(AdapterError):
     ) -> "DegradedResponse":
         """Turn a raw provider exception into a typed DegradedResponse.
 
-        Classification (the Kind) is resolved from the exception; the
-        recovery policy (retryable / should_compress) is then looked up
-        from a single table via for_kind(). Raise the result with from exc
-        to preserve the original cause on __cause__.
+        Raise the result with "from exc" to keep the original cause.
 
         Args:
-            exc: The exception the provider SDK / transport raised.
-            provider: Short adapter name for routing / observability (e.g.
-                "openai", "anthropic", "ollama").
-            status_code: An HTTP status code the caller already knows,
-                for transports that flatten failures into plain exceptions
-                (e.g. a load balancer surfacing a 503 as a RuntimeError).
-                When given it drives classification directly instead of
-                being re-derived from the exception.
+            exc: The exception the provider SDK or transport raised.
+            provider: Short adapter name for routing and observability.
+            status_code: An HTTP status the caller already knows; when given
+                it drives classification instead of being read from exc.
 
         Returns:
             A DegradedResponse carrying the classification and policy fields.
         """
         status = status_code if status_code is not None else cls._status_code_of(exc)
         kind = cls._kind_of(exc, status)
-        text = str(exc)
+        text = exception_text(exc)
         return cls.for_kind(
             kind,
             f"{provider or 'provider'} call degraded ({kind.value}): {text}",
@@ -340,62 +261,53 @@ class DegradedResponse(AdapterError):
 
     @staticmethod
     def _status_code_of(exc: Any) -> Optional[int]:
-        """Best-effort extraction of an HTTP status code from an exception."""
-        code = getattr(exc, "status_code", None)
-        if code is None:
-            response = getattr(exc, "response", None)
-            code = getattr(response, "status_code", None)
+        """Best-effort extraction of an HTTP status code from an exception.
+
+        The attributes are the provider's; a property that raises reads as
+        no status, the same as a missing one.
+        """
         try:
+            code = getattr(exc, "status_code", None)
+            if code is None:
+                response = getattr(exc, "response", None)
+                code = getattr(response, "status_code", None)
             return int(code) if code is not None else None
-        except (TypeError, ValueError):
+        except Exception:
             return None
 
     @staticmethod
     def _retry_after_of(exc: Any) -> Optional[float]:
-        """Best-effort extraction of a Retry-After back-off (seconds)."""
-        value = getattr(exc, "retry_after", None)
-        if value is None:
-            headers = getattr(getattr(exc, "response", None), "headers", None)
-            if headers is not None:
-                try:
-                    value = headers.get("retry-after")
-                except AttributeError:
-                    value = None
+        """Best-effort extraction of a Retry-After back-off (seconds).
+
+        The attributes are the provider's; anything that raises or is not a
+        number reads as no back-off.
+        """
         try:
+            value = getattr(exc, "retry_after", None)
+            if value is None:
+                headers = getattr(getattr(exc, "response", None), "headers", None)
+                if headers is not None:
+                    value = headers.get("retry-after")
             return float(value) if value is not None else None
-        except (TypeError, ValueError):
+        except Exception:
             return None
 
     @classmethod
-    def _kind_of(cls, exc: Any, status: Optional[int] = None) -> "DegradedResponse.Kind":
-        """Map a raw provider exception to a Kind via heuristics.
+    def _kind_of(
+        cls, exc: Any, status: Optional[int] = None
+    ) -> "DegradedResponse.Kind":
+        """Map a raw provider exception to a Kind without importing any provider SDK.
 
-        The HTTP status code is the authoritative signal and is checked
-        first; the exception class name and message text are fallbacks
-        used only when no status resolved the kind. Text is untrusted:
-        a 401 whose body happens to say "timed out" must still classify
-        AUTH (never retryable with the same credentials), and a 429 whose
-        body mentions "quota" must still classify RATE_LIMIT (retryable).
-        No provider SDK is imported, so this stays dependency-free and
-        unit-testable without one.
-
-        The one exception to status-first: a context-length overflow is
-        probed in the message text before the status mapping, because
-        providers surface it as a plain 400 while it is actually
-        recoverable by compressing the context - the text is the only
-        signal that distinguishes it from a dead-end bad request.
-
-        status may be passed in by a caller that has already resolved it
-        (so it is not extracted twice); when omitted it is read from the
-        exception.
+        The HTTP status is authoritative; the exception class name and
+        message text are fallbacks used only when no status resolved the
+        kind. The one exception is context-length overflow, probed in the
+        text first because providers report it as a plain 400.
         """
         if status is None:
             status = cls._status_code_of(exc)
-        name = type(exc).__name__.lower()
-        text = str(exc).lower()
+        name = exception_type_name(exc).lower()
+        text = exception_text(exc).lower()
 
-        # Context-length overflow first: usually a 400, but it is
-        # retryable-after-compression, not a dead end.
         if (
             "context length" in text
             or "maximum context" in text
@@ -404,14 +316,10 @@ class DegradedResponse(AdapterError):
         ):
             return cls.Kind.CONTEXT_LENGTH
 
-        # Authoritative: the status code, when we have one.
         if status is not None:
             if status == 429:
-                # 429 is ambiguous: usually transient throttling, but
-                # OpenAI ships permanent billing exhaustion as 429 with
-                # the insufficient_quota marker - that must classify
-                # QUOTA (non-retryable), or a caller honoring the policy
-                # would retry a permanently failing call.
+                # OpenAI reports permanent billing exhaustion as a 429 with
+                # the insufficient_quota marker; that is QUOTA, not a retry.
                 if "insufficient_quota" in text or "insufficient_quota" in name:
                     return cls.Kind.QUOTA
                 return cls.Kind.RATE_LIMIT
@@ -424,8 +332,7 @@ class DegradedResponse(AdapterError):
             if status == 400:
                 return cls.Kind.BAD_REQUEST
 
-        # Fallback heuristics: exception class name, then message text.
-        # Only reached when the status did not resolve the kind.
+        # Fallbacks: exception class name, then message text.
         if "out of memory" in text or "outofmemory" in name:
             return cls.Kind.RESOURCE_EXHAUSTED
         if "quota" in text or "insufficient_quota" in name:
@@ -438,7 +345,11 @@ class DegradedResponse(AdapterError):
             return cls.Kind.AUTH
         if "connect" in name or "connection" in text:
             return cls.Kind.CONNECTION
-        if "internalservererror" in name or "serviceunavailable" in name or "unavailable" in text:
+        if (
+            "internalservererror" in name
+            or "serviceunavailable" in name
+            or "unavailable" in text
+        ):
             return cls.Kind.SERVER_ERROR
         if "badrequest" in name:
             return cls.Kind.BAD_REQUEST
@@ -447,28 +358,15 @@ class DegradedResponse(AdapterError):
 
 
 class MCPError(FairlibError):
-    """Raised when communication with an MCP server fails.
-
-    Covers the MCP transport and protocol: a connection that cannot be
-    established or times out, a call issued while disconnected, or a tool
-    invocation that times out. Typed so a consumer can catch MCP failures by
-    type rather than a raw ConnectionError or TimeoutError, which would not
-    carry the fairlib contract.
-    """
+    """Raised when MCP transport or protocol communication fails: connect, timeout, or a call while disconnected."""
 
 
 class ToolInvocationError(FairlibError):
-    """Raised when a tool's acall() method fails, or the executor cannot
-    dispatch to it (missing tool, input that does not match the schema).
-
-    The agent catches this so tool failures can surface as a typed
-    observation rather than a silently stringified "Error: ..." message.
+    """Raised when a tool's acall fails or the executor cannot dispatch to it.
 
     Attributes:
-        tool_name: Which tool raised, so the agent can include it in the
-            observation it hands back to the planner.
-        raw_output: The original exception text or partial output, for
-            debugging.
+        tool_name: The tool that raised.
+        raw_output: The original exception text or partial output.
         kind: Classification of the failure for recovery policy.
         retryable: True when resending the same call unchanged may succeed.
         retry_after: Suggested back-off in seconds before retrying, when known.
@@ -509,12 +407,12 @@ class ToolInvocationError(FairlibError):
     @classmethod
     def classify(cls, exc: Exception, *, tool_name: str) -> "ToolInvocationError":
         """Turn a raw exception into a typed ToolInvocationError with policy fields."""
-        if isinstance(exc, cls):
+        if exact_isinstance(exc, cls):
             if exc.tool_name == tool_name:
                 return exc
             return exc.with_tool_name(tool_name)
 
-        if isinstance(exc, EgressPolicyDeniedError):
+        if exact_isinstance(exc, EgressPolicyDeniedError):
             return NetworkEgressDeniedError(
                 str(exc),
                 host=exc.host,
@@ -523,11 +421,11 @@ class ToolInvocationError(FairlibError):
             )
 
         kind = cls.Kind.UNKNOWN
-        if isinstance(exc, TimeoutError):
+        if exact_isinstance(exc, TimeoutError):
             kind = cls.Kind.TIMEOUT
-        elif isinstance(exc, ConnectionError):
+        elif exact_isinstance(exc, ConnectionError):
             kind = cls.Kind.CONNECTION
-        elif isinstance(exc, ValidationError):
+        elif exact_isinstance(exc, ValidationError):
             kind = cls.Kind.VALIDATION
         else:
             try:
@@ -535,26 +433,32 @@ class ToolInvocationError(FairlibError):
             except ImportError:
                 httpx = None  # type: ignore[assignment,misc]
             if httpx is not None:
-                if isinstance(exc, httpx.TimeoutException):
+                if exact_isinstance(exc, httpx.TimeoutException):
                     kind = cls.Kind.TIMEOUT
-                elif isinstance(exc, httpx.HTTPStatusError):
-                    status = exc.response.status_code
+                elif exact_isinstance(exc, httpx.HTTPStatusError):
+                    # The response object is the tool's; a status that
+                    # cannot be read is no status.
+                    try:
+                        status = int(exc.response.status_code)
+                    except Exception:
+                        status = None
                     if status == 429:
                         kind = cls.Kind.RATE_LIMIT
                     elif status == 503:
-                        # Treat 503 as retryable capacity pressure (same as 429).
+                        # 503 is retryable capacity pressure, like 429.
                         kind = cls.Kind.RATE_LIMIT
-                elif isinstance(exc, httpx.TransportError):
+                elif exact_isinstance(exc, httpx.TransportError):
                     kind = cls.Kind.CONNECTION
 
         retryable = kind in cls._RETRYABLE_KINDS
         retry_after: Optional[float] = None
         if kind in (cls.Kind.TIMEOUT, cls.Kind.CONNECTION, cls.Kind.RATE_LIMIT):
             retry_after = DegradedResponse._retry_after_of(exc)
+        text = exception_text(exc)
         return cls(
-            f"Tool '{tool_name}' raised: {exc}",
+            f"Tool '{tool_name}' raised: {text}",
             tool_name=tool_name,
-            raw_output=str(exc),
+            raw_output=text,
             kind=kind,
             retryable=retryable,
             retry_after=retry_after,
@@ -562,15 +466,12 @@ class ToolInvocationError(FairlibError):
 
     @classmethod
     def wrap(cls, tool_name: str, exc: Exception) -> "ToolInvocationError":
-        """Wrap an untyped exception from a tool or executor into this type.
+        """Wrap an untyped exception into this type; every dispatch boundary uses this one path.
 
-        Single owner of the untyped-crash wrapping every dispatch boundary
-        applies (executor per-call path, batch default, agent loop), so the
-        failure message format cannot drift between them. When the inner
-        exception is already a ToolInvocationError from a different tool,
-        re-label tool_name to match the outer dispatch boundary.
+        A ToolInvocationError from a different tool is re-labeled with the
+        outer boundary's tool_name.
         """
-        if isinstance(exc, cls):
+        if exact_isinstance(exc, cls):
             if exc.tool_name == tool_name:
                 return exc
             return exc.with_tool_name(tool_name)
@@ -598,15 +499,21 @@ class ToolInvocationError(FairlibError):
         identical no matter which boundary caught the failure. Subclasses
         extend the text with their own guidance (see
         ToolInputValidationError).
+
+        The detail can quote text from whatever the tool talked to (an MCP
+        server's error message, an HTTP error body), so when
+        text_hygiene.collapse_untrusted is on the line is collapsed to one
+        visible line here. Length is bounded by the executor, not here.
         """
-        return f"Error in tool '{self.tool_name}': {self}"
+        return collapse_untrusted_text(
+            f"Error in tool '{self.tool_name}': {self}", None
+        )
 
 
 class EgressPolicyDeniedError(FairlibError):
-    """Raised when the security manager rejects a host/port before tool context.
+    """Raised when the security manager rejects a host/port before a tool name is known.
 
-    The executor or tool boundary wraps this into NetworkEgressDeniedError with
-    the dispatching tool's name.
+    The dispatch boundary wraps it into NetworkEgressDeniedError with the tool's name.
     """
 
     def __init__(self, message: str, *, host: str, port: int) -> None:
@@ -616,10 +523,7 @@ class EgressPolicyDeniedError(FairlibError):
 
 
 class NetworkEgressDeniedError(ToolInvocationError):
-    """Raised when a tool's declared network egress is not permitted.
-
-    The security manager rejected outbound access to a host/port the tool
-    declared via network_egress before dispatch ran.
+    """Raised when the security manager rejects a tool's declared network egress before dispatch.
 
     Attributes:
         host: The rejected hostname.
@@ -655,7 +559,7 @@ class NetworkEgressDeniedError(ToolInvocationError):
 
     @classmethod
     def classify(cls, exc: Exception, *, tool_name: str) -> ToolInvocationError:
-        """Delegate to base; egress denials are constructed via validate_network_egress."""
+        """Delegate to the base classifier; egress denials are constructed at the security check."""
         return ToolInvocationError.classify(exc, tool_name=tool_name)
 
     @classmethod
@@ -664,19 +568,11 @@ class NetworkEgressDeniedError(ToolInvocationError):
 
 
 class ToolInputValidationError(ToolInvocationError):
-    """Raised when tool_input does not match the tool's input schema.
-
-    The executor validates the planner's tool_input against the tool's Pydantic
-    input schema before dispatch; a mismatch is raised here rather than letting a
-    pydantic ValidationError leak. It subclasses ToolInvocationError so existing
-    handlers catch it unchanged, while callers that want to tell a bad-input
-    rejection apart from a failure inside the tool can catch this specifically.
+    """Raised when tool_input fails validation against the tool's input schema before dispatch.
 
     Attributes:
-        schema_hint: A rendered description of the tool's expected input fields,
-            so the agent loop can echo the shape back to the model as a
-            correction without re-deriving it from the schema. None when the
-            executor had no schema to describe.
+        schema_hint: Rendered description of the expected input fields, echoed
+            back to the model as a correction; None when no schema was available.
     """
 
     def __init__(
@@ -720,15 +616,22 @@ class ToolInputValidationError(ToolInvocationError):
         schema and the tool never ran - the fix is in the model's next
         message, so the hint travels with the observation everywhere it is
         stored or emitted.
+
+        The hint keeps its newlines (it is a field listing). Its length is
+        bounded by limits.observation.max_schema_hint_chars when set.
         """
         text = super().render_observation()
         if self.schema_hint:
-            text += f"\nExpected input for '{self.tool_name}':\n{self.schema_hint}"
+            hint = bounded(
+                self.schema_hint,
+                limit("limits", "observation", "max_schema_hint_chars"),
+            )
+            text += f"\nExpected input for '{self.tool_name}':\n{hint}"
         return text
 
     @classmethod
     def classify(cls, exc: Exception, *, tool_name: str) -> ToolInvocationError:
-        """Delegate to base; validation errors are constructed at dispatch."""
+        """Delegate to the base classifier; validation errors are constructed at dispatch."""
         return ToolInvocationError.classify(exc, tool_name=tool_name)
 
     @classmethod
@@ -737,23 +640,15 @@ class ToolInputValidationError(ToolInvocationError):
 
 
 class InvalidAgentInputError(FairlibError):
-    """Raised when an agent's public entry point receives a malformed input.
-
-    Today this is raised by SimpleAgent.arun when a caller passes a
-    Message whose role is not "user". The agent's user-turn entry point
-    is contractually a user message; any other role indicates a caller
-    error that would otherwise corrupt memory silently.
-    """
+    """Raised when an agent entry point receives malformed input, such as a Message whose role is not user."""
 
 
 class MaxStepsExceeded(FairlibError):
-    """Raised (or signalled) when the agent loop hits max_steps without
-    arriving at a FinalAnswer.
+    """Raised when the agent loop reaches max_steps without a FinalAnswer.
 
     Attributes:
         max_steps: The configured limit that was reached.
-        partial_history: The message list accumulated up to the point the
-            limit was hit, so callers can inspect or resume.
+        partial_history: The messages accumulated up to that point.
     """
 
     def __init__(
@@ -771,32 +666,14 @@ class MaxStepsExceeded(FairlibError):
 
 
 class ValidatorRejectedError(FairlibError):
-    """Raised when SimpleAgent.arun(validator=) exhausts max_retries
-    with every attempt rejected by the validator.
-
-    Mirrors the MaxStepsExceeded precedent: failures raise; the public
-    return contract of arun() is for success only. Callers catch this to
-    drive their own fallback (a deterministic redirect, a user-facing
-    error message, telemetry, etc.) and have access to the last response
-    and feedback so the fallback can be informed by what the agent
-    actually produced.
+    """Raised when SimpleAgent.arun(validator=) exhausts max_retries with every attempt rejected.
 
     Attributes:
-        last_response: The most recent assistant response, the one that
-            was rejected on the final attempt. Useful for trace logging
-            even when the caller substitutes a fallback string. Treat
-            this as potentially sensitive - it is the content the
-            validator deemed unsafe and may contain answer text,
-            confidential information, or other material the validator
-            was specifically gating against. Loggers that emit the full
-            exception attributes should redact it; the standard __str__
-            rendering only includes last_feedback (the why), not
-            last_response (the what).
+        last_response: The response rejected on the final attempt. It is the
+            content the validator gated against, so treat it as sensitive;
+            __str__ includes only last_feedback.
         last_feedback: The validator's feedback on the final attempt.
-            Empty when the validator returned Verdict.reject("").
-        attempt_count: How many total attempts were made before raising.
-            Equal to max_retries + 1 (the original attempt plus
-            max_retries corrective retries).
+        attempt_count: Total attempts made, equal to max_retries + 1.
     """
 
     def __init__(
@@ -816,21 +693,13 @@ class ValidatorRejectedError(FairlibError):
 
 
 class ValidatorError(FairlibError):
-    """Raised when the consumer-supplied validator itself raises.
+    """Raised when the consumer-supplied validator itself raises; the cause is on __cause__.
 
-    The original exception is preserved on __cause__ via the standard
-    raise-from chain. Aborts the retry loop without further attempts: a
-    validator that raises is a consumer bug, not a signal to retry. The
-    agent state (memory, tool observations) at the point of the raise is
-    left consistent - no half-written validator-feedback message from a
-    partial retry.
+    The retry loop aborts because a raising validator is a consumer bug, not
+    a signal to retry.
 
     Attributes:
-        attempt: Which attempt the validator raised on. attempt=1 is the
-            original validation; attempt=2 is the first corrective retry.
-            Useful for telemetry and for handlers that want to surface
-            different messaging depending on how far into the retry
-            sequence the consumer bug appeared.
+        attempt: The attempt the validator raised on; 1 is the original validation.
     """
 
     def __init__(self, message: str, *, attempt: int) -> None:
@@ -839,11 +708,7 @@ class ValidatorError(FairlibError):
 
 
 class ActionVerificationError(FairlibError):
-    """Raised when the consumer-supplied action verifier itself raises.
-
-    The original exception is preserved on __cause__. Aborts the agent run
-    without further steps: a verifier that raises is a consumer bug, not a
-    signal to self-correct.
+    """Raised when the consumer-supplied action verifier itself raises; the cause is on __cause__ and the run aborts.
 
     Attributes:
         step: Agent loop step when the verifier raised.
@@ -857,101 +722,58 @@ class ActionVerificationError(FairlibError):
 
 
 class LifecycleHookError(FairlibError):
-    """Raised when the consumer-supplied lifecycle hook itself raises.
-
-    The original exception is preserved on __cause__. Aborts the agent run
-    without further steps: a hook that raises is a consumer bug, not a
-    signal to self-correct.
+    """Raised when the consumer-supplied lifecycle hook itself raises; the cause is on __cause__ and the run aborts.
 
     Attributes:
         step: Agent loop step when the hook raised.
         hook_point: Which lifecycle transition was being intercepted.
     """
 
-    def __init__(
-        self, message: str, *, step: int, hook_point: str
-    ) -> None:
+    def __init__(self, message: str, *, step: int, hook_point: str) -> None:
         super().__init__(message)
         self.step = step
         self.hook_point = hook_point
 
 
 class EventBusError(FairlibError):
-    """Raised when the event bus API is misused.
-
-    Two misuse paths raise this: subscribe() with an event_type that is
-    not a FairlibEvent subclass, and emit() with a value that is not a
-    FairlibEvent instance. Both indicate a wiring bug in the caller, not
-    a runtime failure, but they stay inside the FairlibError taxonomy so
-    every framework-raised error is catchable through one base class.
-    """
+    """Raised when subscribe receives a non-event type or emit receives a non-event value."""
 
 
 class ConfigurationError(FairlibError):
     """Raised when configuration or the required environment is missing or malformed.
 
-    Examples: a required API key or environment variable is absent, a
-    settings value is unreadable or out of range, a tool or adapter was
-    constructed without a value it needs. Distinct from AdapterError,
-    which signals a provider call that failed at runtime; this signals a
-    setup problem the caller must fix before a call can succeed.
+    A setup problem the caller must fix before a call can succeed, as
+    opposed to AdapterError, which is a runtime provider failure.
     """
 
 
 class DocumentProcessingError(FairlibError):
-    """Raised when a document or its content cannot be read, parsed, or extracted.
-
-    Examples: an unsupported file type, an unreadable or corrupt file, a
-    parser that produced no usable text. Lets callers distinguish an
-    input-document problem from a model or tool failure.
-    """
+    """Raised when a document cannot be read, parsed, or extracted."""
 
 
 class CitationVerificationError(FairlibError):
-    """Raised when citation verification infrastructure itself fails.
+    """Raised when the citation verifier or source lookup itself breaks its contract.
 
-    Distinct from CitationCheckStatus.could_not_check, which is a normal
-    per-citation outcome (timeout, missing lookup, egress denial). This
-    error means the verifier or lookup broke its contract: a bug, not a
-    check result. The original exception is preserved on __cause__ when
-    wrapped.
+    Distinct from the could_not_check citation status, which is a normal
+    per-citation outcome.
     """
 
 
 class ToolLookupError(FairlibError):
     """Base for a tool-registry lookup that could not be satisfied.
 
-    Catch this to handle any typed-lookup failure uniformly; catch the
-    subclasses to distinguish "no such tool" from "more than one matches".
     Distinct from ToolInvocationError, which signals a tool that was found
     and dispatched but failed while running.
     """
 
 
 class ToolNotFoundError(ToolLookupError):
-    """Raised when no registered tool matches the requested type or name.
-
-    Raised by AbstractToolRegistry.get (by type) and get_by_name (by name).
-    The soft variants - try_get and a plain get_all_tools lookup - return
-    None or an empty result instead of raising.
-    """
+    """Raised by registry get and get_by_name when no registered tool matches; try_get returns None instead."""
 
 
 class AmbiguousToolError(ToolLookupError):
-    """Raised when a type lookup matches more than one registered tool.
-
-    AbstractToolRegistry.get and try_get resolve a tool by type and require
-    exactly one match. When several registered tools are instances of the
-    requested type (for example two adapters of the same class, or a lookup
-    by a shared base class), the type is not a unique key; look the tool up
-    by name instead.
-    """
+    """Raised when a lookup by type matches more than one registered tool; look up by name instead."""
 
 
 class ToolGroupNotFoundError(ToolLookupError):
-    """Raised when no tool group is registered under the requested name.
-
-    A group names a subset of registered tools. Asking for a group that was
-    never registered is distinct from asking for a missing tool, so it carries
-    its own type; both share ToolLookupError for callers that catch broadly.
-    """
+    """Raised when no tool group is registered under the requested name."""

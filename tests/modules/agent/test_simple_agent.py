@@ -2,7 +2,7 @@
 import asyncio
 from unittest.mock import AsyncMock
 
-from fairlib.core.message import Thought, Action, FinalAnswer, ToolCallBatch
+from fairlib.core.message import Action, FinalAnswer, Thought, ToolCallBatch
 from fairlib.modules.agent.simple_agent import SimpleAgent
 
 

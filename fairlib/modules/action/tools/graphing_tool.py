@@ -1,32 +1,44 @@
-import json
-import logging
 import base64
-from typing import Dict, Any, List, Optional, Tuple
+import json
 from datetime import datetime
 from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
 import matplotlib
-matplotlib.use('Agg')  # Use non-interactive backend
-import pandas as pd
-from PIL import Image
+
+matplotlib.use("Agg")  # Use non-interactive backend
 import io
 
-from fairlib.core.interfaces.tools import AbstractTool, SideEffect, StringInput, TextResult, ToolOutput
-from fairlib.core.interfaces.security import AbstractSecurityManager
-from fairlib.core.interfaces.llm import AbstractChatModel
-from fairlib.core.errors import ToolInvocationError
+import pandas as pd
+from PIL import Image
 
-logger = logging.getLogger(__name__)
+from fairlib.core.errors import ToolInvocationError
+from fairlib.core.interfaces.llm import AbstractChatModel
+from fairlib.core.interfaces.security import AbstractSecurityManager
+from fairlib.core.interfaces.tools import (
+    AbstractTool,
+    SideEffect,
+    StringInput,
+    TextResult,
+    ToolOutput,
+)
+from fairlib.core.limits import exception_text
+from fairlib.core.log import get_logger
+
+logger = get_logger(__name__)
 
 
 class GraphingTool(AbstractTool):
     """
-    A comprehensive graphing tool that:
-    1. Accepts structured data from the DataExtractor
-    2. Generates appropriate Python plotting code
-    3. Executes the code safely to create visualizations
-    4. Saves the plots and returns metadata for the summarizer
+    Generates plotting code for structured data, runs it through the security
+    manager's sandbox, and returns metadata for the saved plot.
+
+    Every failure is a ToolInvocationError carrying the tool name: input
+    with no plottable data, plotting code the sandbox rejected or that
+    produced no file (raw_output carries the code), or any other error on
+    the render path, wrapped.
     """
-    
+
     name = "graphing_tool"
     description = (
         "Creates data visualizations from structured data. Accepts extracted data "
@@ -36,63 +48,62 @@ class GraphingTool(AbstractTool):
     # Input is a free-text/JSON blob the tool parses itself.
     input_schema = StringInput
     output_schema = TextResult
-    # Writes plot image files to the output directory, so it mutates local
-    # state. It also calls the LLM, but local mutation is the binding,
-    # most-restrictive class.
+    # Writes plot files to the output directory, so local mutation is the
+    # binding class even though it also calls the LLM.
     side_effect = SideEffect.MUTATING
     required_capability = "filesystem_write"
 
-    def __init__(self,
-                 security_manager: AbstractSecurityManager,
-                 llm: Optional[AbstractChatModel] = None,
-                 output_dir: str = "./outputs",
-                 allowed_libraries: List[str] = None):
+    def __init__(
+        self,
+        security_manager: AbstractSecurityManager,
+        llm: Optional[AbstractChatModel] = None,
+        output_dir: str = "./outputs",
+        allowed_libraries: List[str] = None,
+    ):
         """
-        Initialize the graphing tool.
-        
         Args:
-            security_manager: Security manager for safe code execution
-            llm: Optional LLM for intelligent code generation
-            output_dir: Directory to save generated plots
-            allowed_libraries: List of allowed Python libraries for plotting
+            security_manager: Security manager whose sandbox runs the plotting code.
+            llm: Optional LLM for instruction-driven code generation.
+            output_dir: Directory to save generated plots.
+            allowed_libraries: Python libraries the generated code may use.
         """
         self.security_manager = security_manager
         self.llm = llm
         self.output_dir = Path(output_dir)
         self.output_dir.mkdir(exist_ok=True)
-        
-        # Default allowed libraries for safety
+
         self.allowed_libraries = allowed_libraries or [
-            'matplotlib', 'numpy', 'pandas', 'seaborn', 'datetime'
+            "matplotlib",
+            "numpy",
+            "pandas",
+            "seaborn",
+            "datetime",
         ]
-        
-        # Plot style configurations
+
         self.plot_styles = {
-            'default': {
-                'figure.figsize': (12, 8),
-                'font.size': 12,
-                'axes.labelsize': 14,
-                'axes.titlesize': 16,
-                'xtick.labelsize': 12,
-                'ytick.labelsize': 12,
-                'legend.fontsize': 12,
-                'figure.dpi': 100
+            "default": {
+                "figure.figsize": (12, 8),
+                "font.size": 12,
+                "axes.labelsize": 14,
+                "axes.titlesize": 16,
+                "xtick.labelsize": 12,
+                "ytick.labelsize": 12,
+                "legend.fontsize": 12,
+                "figure.dpi": 100,
             }
         }
-        
-        logger.info(f"GraphingTool initialized with output directory: {self.output_dir}")
-    
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
-        """Generate the plot over the validated input and wrap the JSON result.
 
-        Returns a TextResult carrying the JSON metadata string, the same
-        observation the tool produced before the typed contract.
-        """
+        logger.info(
+            f"GraphingTool initialized with output directory: {self.output_dir}"
+        )
+
+    async def acall(self, tool_input: StringInput) -> ToolOutput:
+        """Render the plot for the input and return the JSON metadata as a TextResult."""
         return TextResult(result=self._render(tool_input.input))
 
     def _render(self, tool_input: str) -> str:
         """
-        Main entry point for the graphing tool.
+        Parse the input, generate and run plotting code, and report the result.
 
         Args:
             tool_input: JSON string containing:
@@ -102,93 +113,91 @@ class GraphingTool(AbstractTool):
                 - instructions: Optional specific plotting instructions
 
         Returns:
-            JSON string with plot metadata and file path
+            JSON string with plot metadata and file path.
+
+        Raises:
+            ToolInvocationError: no plottable data, plotting code that failed
+                in the sandbox (raw_output carries the code), or any other
+                failure on the render path.
         """
         try:
-            # Parse input
             input_data = self._parse_input(tool_input)
-            
-            # Analyze data to determine best plot type
-            data_analysis = self._analyze_data(input_data['data'])
-            
-            # Generate plotting code
+
+            data_analysis = self._analyze_data(input_data["data"])
+
             plot_code = self._generate_plot_code(
-                input_data['data'],
+                input_data["data"],
                 data_analysis,
-                input_data.get('instructions', ''),
-                input_data.get('title', 'Data Visualization')
+                input_data.get("instructions", ""),
+                input_data.get("title", "Data Visualization"),
             )
-            
-            # Execute code safely
+
             execution_result = self._execute_plot_code(plot_code)
-            
-            if execution_result['success']:
-                # Save plot and get metadata
-                plot_metadata = self._save_plot(
-                    execution_result['plot_path'],
-                    input_data,
-                    data_analysis
+
+            if not execution_result["success"]:
+                raise ToolInvocationError(
+                    f"Plot code execution failed: {execution_result['error']}",
+                    tool_name=self.name,
+                    raw_output=plot_code,
                 )
-                
-                return json.dumps({
-                    'status': 'success',
-                    'plot_metadata': plot_metadata,
-                    'code_executed': plot_code,
-                    'data_analysis': data_analysis
-                }, indent=2)
-            else:
-                return json.dumps({
-                    'status': 'error',
-                    'error': execution_result['error'],
-                    'code_attempted': plot_code
-                }, indent=2)
-                
+
+            plot_metadata = self._save_plot(
+                execution_result["plot_path"], input_data, data_analysis
+            )
+
+            return json.dumps(
+                {
+                    "status": "success",
+                    "plot_metadata": plot_metadata,
+                    "code_executed": plot_code,
+                    "data_analysis": data_analysis,
+                },
+                indent=2,
+            )
+        except ToolInvocationError:
+            raise
         except Exception as e:
-            logger.error(f"GraphingTool error: {e}", exc_info=True)
-            return json.dumps({
-                'status': 'error',
-                'error': str(e)
-            }, indent=2)
-    
+            raise ToolInvocationError.wrap(self.name, e) from e
+
     def _parse_input(self, tool_input: str) -> Dict[str, Any]:
-        """Parse and validate input data"""
+        """Parse the input and normalize its data to the columns and rows form."""
         try:
             data = json.loads(tool_input)
         except json.JSONDecodeError:
-            # Try to parse as simple string instruction
-            data = {'instructions': tool_input}
-        
-        # Convert various input formats to standard columns/rows format
-        if 'data' not in data:
-            # Check if it's from WebDataExtractor format
-            if 'extracted_data' in data and data['extracted_data']:
-                # Use the first dataset
-                extracted = data['extracted_data'][0]
-                data['data'] = {
-                    'columns': extracted['columns'],
-                    'rows': extracted['rows']
+            # Non-JSON input is a bare instruction with no data.
+            data = {"instructions": tool_input}
+
+        if "data" not in data:
+            # WebDataExtractor output: use its first dataset.
+            if "extracted_data" in data and data["extracted_data"]:
+                extracted = data["extracted_data"][0]
+                data["data"] = {
+                    "columns": extracted["columns"],
+                    "rows": extracted["rows"],
                 }
             else:
-                raise ToolInvocationError("No data provided for plotting", tool_name=self.name)
+                raise ToolInvocationError(
+                    "No data provided for plotting", tool_name=self.name
+                )
         else:
-            # Check if data is in a non-standard format and convert it
-            data_content = data['data']
-            
-            # Handle different data formats
-            if isinstance(data_content, dict):
-                # Check for various common formats
-                if 'columns' not in data_content or 'rows' not in data_content:
-                    # Try to convert from other formats
-                    converted_data = self._convert_to_standard_format(data_content)
-                    data['data'] = converted_data
-        
-        return data
-    
-    def _convert_to_standard_format(self, data_content: Dict[str, Any]) -> Dict[str, Any]:
-        """Convert various data formats to standard columns/rows format"""
+            data_content = data["data"]
 
-        # Format 1: Separate arrays for each dimension (e.g., months and anomalies)
-        if isinstance(data_content, dict) and all(isinstance(v, list) for v in data_content.values()):
+            if isinstance(data_content, dict):
+                if "columns" not in data_content or "rows" not in data_content:
+                    converted_data = self._convert_to_standard_format(data_content)
+                    data["data"] = converted_data
+
+        return data
+
+    def _convert_to_standard_format(
+        self, data_content: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        """Convert parallel arrays, a list of records, or x/y keys to columns and rows."""
+
+        # Parallel arrays, one per dimension (e.g. months and anomalies).
+        if isinstance(data_content, dict) and all(
+            isinstance(v, list) for v in data_content.values()
+        ):
             keys = list(data_content.keys())
             if len(keys) >= 2:
                 x_key = keys[0]
@@ -197,21 +206,29 @@ class GraphingTool(AbstractTool):
                 y_values = data_content[y_key]
                 min_len = min(len(x_values), len(y_values))
                 return {
-                    'columns': [x_key, y_key],
-                    'rows': [[x_values[i], y_values[i]] for i in range(min_len)]
+                    "columns": [x_key, y_key],
+                    "rows": [[x_values[i], y_values[i]] for i in range(min_len)],
                 }
 
-        # Format 2: List of dictionaries
-        elif isinstance(data_content, list) and data_content and isinstance(data_content[0], dict):
+        # A list of records.
+        elif (
+            isinstance(data_content, list)
+            and data_content
+            and isinstance(data_content[0], dict)
+        ):
             columns = list(data_content[0].keys())
             rows = [[item.get(col) for col in columns] for item in data_content]
-            return {'columns': columns, 'rows': rows}
+            return {"columns": columns, "rows": rows}
 
-        # Format 3: Single dictionary with nested structure (x/y keys)
-        elif isinstance(data_content, dict) and 'x' in data_content and 'y' in data_content:
+        # Explicit x and y keys.
+        elif (
+            isinstance(data_content, dict)
+            and "x" in data_content
+            and "y" in data_content
+        ):
             return {
-                'columns': ['x', 'y'],
-                'rows': [[x, y] for x, y in zip(data_content['x'], data_content['y'])]
+                "columns": ["x", "y"],
+                "rows": [[x, y] for x, y in zip(data_content["x"], data_content["y"])],
             }
 
         raise ToolInvocationError(
@@ -221,81 +238,84 @@ class GraphingTool(AbstractTool):
             tool_name=self.name,
         )
 
-    
     def _analyze_data(self, data: Dict[str, Any]) -> Dict[str, Any]:
-        """Analyze data to determine characteristics and best plot type"""
-        columns = data.get('columns', [])
-        rows = data.get('rows', [])
-        
+        """Classify each column and suggest a plot type."""
+        columns = data.get("columns", [])
+        rows = data.get("rows", [])
+
         if not columns or not rows:
             raise ToolInvocationError("Empty data provided", tool_name=self.name)
-        
-        # Convert to DataFrame for easier analysis
+
         df = pd.DataFrame(rows, columns=columns)
-        
+
         analysis = {
-            'num_columns': len(columns),
-            'num_rows': len(rows),
-            'column_types': {},
-            'suggested_plot_type': 'line',
-            'has_time_series': False,
-            'has_categories': False,
-            'numeric_columns': [],
-            'date_columns': [],
-            'text_columns': []
+            "num_columns": len(columns),
+            "num_rows": len(rows),
+            "column_types": {},
+            "suggested_plot_type": "line",
+            "has_time_series": False,
+            "has_categories": False,
+            "numeric_columns": [],
+            "date_columns": [],
+            "text_columns": [],
         }
-        
-        # Analyze each column
+
         for col in columns:
-            # Try to infer data type
             sample_values = df[col].dropna().head(10)
-            
-            # Check for dates/time data
+
             if self._is_date_column(col, sample_values):
-                analysis['date_columns'].append(col)
-                analysis['has_time_series'] = True
-                analysis['column_types'][col] = 'date'
-            # Check for months (special case for text that represents time)
+                analysis["date_columns"].append(col)
+                analysis["has_time_series"] = True
+                analysis["column_types"][col] = "date"
+            # Month names are text that stands for time.
             elif self._is_month_column(col, sample_values):
-                analysis['date_columns'].append(col)
-                analysis['has_time_series'] = True
-                analysis['column_types'][col] = 'month'
-            # Check for numeric
+                analysis["date_columns"].append(col)
+                analysis["has_time_series"] = True
+                analysis["column_types"][col] = "month"
             elif pd.api.types.is_numeric_dtype(df[col]):
-                analysis['numeric_columns'].append(col)
-                analysis['column_types'][col] = 'numeric'
+                analysis["numeric_columns"].append(col)
+                analysis["column_types"][col] = "numeric"
             else:
-                analysis['text_columns'].append(col)
-                analysis['column_types'][col] = 'text'
-                if df[col].nunique() < len(df) * 0.5:  # Likely categorical
-                    analysis['has_categories'] = True
-        
-        # Suggest plot type based on data characteristics
-        analysis['suggested_plot_type'] = self._suggest_plot_type(analysis, df)
-        
+                analysis["text_columns"].append(col)
+                analysis["column_types"][col] = "text"
+                if df[col].nunique() < len(df) * 0.5:
+                    analysis["has_categories"] = True
+
+        analysis["suggested_plot_type"] = self._suggest_plot_type(analysis, df)
+
         return analysis
-    
+
     def _is_month_column(self, col_name: str, values: pd.Series) -> bool:
-        """Check if a column contains month names"""
-        months = ['january', 'february', 'march', 'april', 'may', 'june',
-                  'july', 'august', 'september', 'october', 'november', 'december']
-        
-        # Check column name
-        if 'month' in col_name.lower():
+        """Check if a column is named or filled with month names."""
+        months = [
+            "january",
+            "february",
+            "march",
+            "april",
+            "may",
+            "june",
+            "july",
+            "august",
+            "september",
+            "october",
+            "november",
+            "december",
+        ]
+
+        if "month" in col_name.lower():
             return True
-        
-        # Check if values are month names
+
         try:
             values_lower = values.astype(str).str.lower()
             if all(v in months for v in values_lower):
                 return True
         except Exception:
             pass
-        
+
         return False
-    
+
     def _is_date_column(self, col_name: str, values: pd.Series) -> bool:
-        date_keywords = ['date', 'time', 'year', 'month', 'day', 'timestamp']
+        date_keywords = ["date", "time", "year", "month", "day", "timestamp"]
         if any(keyword in col_name.lower() for keyword in date_keywords):
             return True
 
@@ -312,62 +332,57 @@ class GraphingTool(AbstractTool):
 
         return parsed.notna().mean() >= 0.8
 
-    
     def _suggest_plot_type(self, analysis: Dict[str, Any], df: pd.DataFrame) -> str:
-        """Suggest the best plot type based on data characteristics"""
-        num_numeric = len(analysis['numeric_columns'])
-        _num_date = len(analysis['date_columns'])
-        num_text = len(analysis['text_columns'])
-        num_rows = analysis['num_rows']
-        
-        # Time series data
-        if analysis['has_time_series'] and num_numeric >= 1:
-            return 'line'
-        
-        # Categorical comparisons
-        elif analysis['has_categories'] and num_numeric >= 1:
+        """Pick a plot type from the column classification."""
+        num_numeric = len(analysis["numeric_columns"])
+        _num_date = len(analysis["date_columns"])
+        num_text = len(analysis["text_columns"])
+        num_rows = analysis["num_rows"]
+
+        if analysis["has_time_series"] and num_numeric >= 1:
+            return "line"
+
+        elif analysis["has_categories"] and num_numeric >= 1:
             if num_rows < 20:
-                return 'bar'
+                return "bar"
             else:
-                return 'box'  # For many categories, box plot is clearer
-        
-        # Two numeric variables
-        elif num_numeric == 2 and not analysis['has_time_series']:
-            return 'scatter'
-        
-        # Single numeric variable
+                return "box"
+
+        elif num_numeric == 2 and not analysis["has_time_series"]:
+            return "scatter"
+
         elif num_numeric == 1 and num_text == 0:
-            return 'histogram'
-        
-        # Multiple numeric variables
+            return "histogram"
+
         elif num_numeric > 2:
-            return 'heatmap'
-        
-        # Default to bar chart
+            return "heatmap"
+
         else:
-            return 'bar'
-    
-    def _generate_plot_code(self, data: Dict[str, Any], 
-                           analysis: Dict[str, Any],
-                           instructions: str,
-                           title: str) -> str:
-        """Generate Python plotting code based on data and analysis"""
-        
+            return "bar"
+
+    def _generate_plot_code(
+        self,
+        data: Dict[str, Any],
+        analysis: Dict[str, Any],
+        instructions: str,
+        title: str,
+    ) -> str:
+        """Generate plotting code: LLM-driven when instructions are given, template otherwise."""
+
         if self.llm and instructions:
-            # Use LLM for custom plotting based on instructions
-            return self._generate_plot_code_with_llm(data, analysis, instructions, title)
+            return self._generate_plot_code_with_llm(
+                data, analysis, instructions, title
+            )
         else:
-            # Use template-based code generation
             return self._generate_plot_code_template(data, analysis, title)
-    
-    def _generate_plot_code_template(self, data: Dict[str, Any],
-                                    analysis: Dict[str, Any],
-                                    title: str) -> str:
-        """Generate plotting code using templates"""
-        
-        plot_type = analysis['suggested_plot_type']
-        
-        # Common imports and setup
+
+    def _generate_plot_code_template(
+        self, data: Dict[str, Any], analysis: Dict[str, Any], title: str
+    ) -> str:
+        """Assemble plotting code from the shared preamble, a per-type body, and the save epilogue."""
+
+        plot_type = analysis["suggested_plot_type"]
+
         code = """
 import matplotlib.pyplot as plt
 import numpy as np
@@ -388,22 +403,20 @@ df = pd.DataFrame(data['rows'], columns=data['columns'])
 fig, ax = plt.subplots(1, 1, figsize=(12, 8))
 
 """
-        
-        # Add plot-specific code
-        if plot_type == 'line':
+
+        if plot_type == "line":
             code += self._generate_line_plot_code(analysis)
-        elif plot_type == 'bar':
+        elif plot_type == "bar":
             code += self._generate_bar_plot_code(analysis)
-        elif plot_type == 'scatter':
+        elif plot_type == "scatter":
             code += self._generate_scatter_plot_code(analysis)
-        elif plot_type == 'histogram':
+        elif plot_type == "histogram":
             code += self._generate_histogram_code(analysis)
-        elif plot_type == 'box':
+        elif plot_type == "box":
             code += self._generate_box_plot_code(analysis)
         else:
             code += self._generate_default_plot_code(analysis)
-        
-        # Common ending
+
         code += f"""
 # Set title and labels
 plt.title('{title}', fontsize=16, fontweight='bold', pad=20)
@@ -420,25 +433,22 @@ plt.close()
 # Store result
 result = 'Plot saved successfully'
 """
-        
-        # Replace data placeholder
-        code = code.replace('{data_json}', json.dumps(data))
-        
+
+        code = code.replace("{data_json}", json.dumps(data))
+
         return code
-    
+
     def _generate_line_plot_code(self, analysis: Dict[str, Any]) -> str:
-        """Generate code for line plots"""
-        date_col = analysis['date_columns'][0] if analysis['date_columns'] else None
-        numeric_cols = analysis['numeric_columns']
-        
+        """Line plot body, with month-name or date handling on the x axis."""
+        date_col = analysis["date_columns"][0] if analysis["date_columns"] else None
+        numeric_cols = analysis["numeric_columns"]
+
         code = ""
-        
-        # Handle date/time conversion if needed
+
         if date_col:
-            col_type = analysis['column_types'].get(date_col, 'date')
-            
-            if col_type == 'month':
-                # Handle month names
+            col_type = analysis["column_types"].get(date_col, "date")
+
+            if col_type == "month":
                 code += f"""
 # Handle month names
 month_order = ['January', 'February', 'March', 'April', 'May', 'June',
@@ -458,7 +468,6 @@ else:
 
 """
             else:
-                # Regular date handling
                 code += f"""
 # Convert date column
 try:
@@ -475,17 +484,15 @@ except:
 
 """
         else:
-            # No date column, use index
             code += """
 x_data = range(len(df))
 x_labels = None
 
 """
-        
-        # Plot lines
+
         if len(numeric_cols) == 1:
             y_col = numeric_cols[0]
-            if date_col and analysis['column_types'].get(date_col) == 'month':
+            if date_col and analysis["column_types"].get(date_col) == "month":
                 code += f"""
 # Single line plot with months
 ax.plot(x_data, df['{y_col}'], marker='o', linewidth=2, markersize=8)
@@ -506,8 +513,7 @@ ax.set_xlabel('{date_col if date_col else "Index"}')
 ax.set_ylabel('{y_col}')
 """
         else:
-            # Multiple lines
-            x_col = date_col if date_col else 'Index'
+            x_col = date_col if date_col else "Index"
             code += f"""
 # Multiple line plot
 for col in {numeric_cols}:
@@ -516,25 +522,23 @@ for col in {numeric_cols}:
 ax.set_xlabel('{x_col}')
 ax.legend(loc='best')
 """
-        
-        # Format x-axis for dates
-        if date_col and analysis['column_types'].get(date_col) != 'month':
+
+        if date_col and analysis["column_types"].get(date_col) != "month":
             code += """
 # Format date axis
 if x_labels is None:
     fig.autofmt_xdate()
 """
-        
-        # Add grid
+
         code += """
 # Add grid for better readability
 ax.grid(True, alpha=0.3, linestyle='--')
 """
-        
+
         return code
-    
+
     def _generate_bar_plot_code(self, analysis: Dict[str, Any]) -> str:
-        """Generate code for bar plots"""
+        """Bar plot body."""
         columns = analysis.get("text_columns", []) + analysis.get("numeric_columns", [])
         if not columns:
             columns = list(analysis.get("column_types", {}).keys())
@@ -547,12 +551,10 @@ ax.grid(True, alpha=0.3, linestyle='--')
             analysis["numeric_columns"][0]
             if analysis["numeric_columns"]
             else (
-                columns[1]
-                if len(columns) > 1
-                else (columns[0] if columns else "value")
+                columns[1] if len(columns) > 1 else (columns[0] if columns else "value")
             )
         )
-        
+
         return f"""
 # Bar plot
 df_grouped = df.groupby('{cat_col}')['{num_col}'].sum().sort_values(ascending=False)
@@ -564,13 +566,13 @@ ax.set_ylabel('{num_col}')
 if len(df_grouped) > 10:
     plt.xticks(rotation=45, ha='right')
 """
-    
+
     def _generate_scatter_plot_code(self, analysis: Dict[str, Any]) -> str:
-        """Generate code for scatter plots"""
-        if len(analysis['numeric_columns']) >= 2:
-            x_col = analysis['numeric_columns'][0]
-            y_col = analysis['numeric_columns'][1]
-            
+        """Scatter plot body with a trend line."""
+        if len(analysis["numeric_columns"]) >= 2:
+            x_col = analysis["numeric_columns"][0]
+            y_col = analysis["numeric_columns"][1]
+
             return f"""
 # Scatter plot
 ax.scatter(df['{x_col}'], df['{y_col}'], alpha=0.6, s=50, edgecolor='black', linewidth=0.5)
@@ -585,15 +587,15 @@ ax.legend()
 """
         else:
             return self._generate_default_plot_code(analysis)
-    
+
     def _generate_histogram_code(self, analysis: Dict[str, Any]) -> str:
-        """Generate code for histograms"""
+        """Histogram body with mean and median lines."""
         num_col = (
             analysis["numeric_columns"][0]
             if analysis["numeric_columns"]
             else (analysis.get("columns") or ["value"])[0]
         )
-        
+
         return f"""
 # Histogram
 df['{num_col}'].hist(ax=ax, bins=30, alpha=0.7, color='skyblue', edgecolor='black')
@@ -607,12 +609,12 @@ ax.axvline(mean_val, color='red', linestyle='dashed', linewidth=2, label=f'Mean:
 ax.axvline(median_val, color='green', linestyle='dashed', linewidth=2, label=f'Median: {{median_val:.2f}}')
 ax.legend()
 """
-    
+
     def _generate_box_plot_code(self, analysis: Dict[str, Any]) -> str:
-        """Generate code for box plots"""
-        cat_col = analysis['text_columns'][0] if analysis['text_columns'] else None
-        num_cols = analysis['numeric_columns']
-        
+        """Box plot body."""
+        cat_col = analysis["text_columns"][0] if analysis["text_columns"] else None
+        num_cols = analysis["numeric_columns"]
+
         if cat_col and num_cols:
             return f"""
 # Box plot grouped by category
@@ -625,9 +627,9 @@ plt.suptitle('')  # Remove default title
 # Box plot of numeric columns
 df[{num_cols}].boxplot(ax=ax)
 """
-    
+
     def _generate_default_plot_code(self, analysis: Dict[str, Any]) -> str:
-        """Generate default plot when type can't be determined"""
+        """Fallback body when no plot type fits."""
         return """
 # Default plot - first numeric column
 numeric_cols = df.select_dtypes(include=[np.number]).columns
@@ -637,22 +639,25 @@ else:
     # Fallback to value counts
     df.iloc[:, 0].value_counts().plot(kind='bar', ax=ax)
 """
-    
-    def _generate_plot_code_with_llm(self, data: Dict[str, Any],
-                                    analysis: Dict[str, Any],
-                                    instructions: str,
-                                    title: str) -> str:
-        """Use LLM to generate custom plotting code"""
-        
+
+    def _generate_plot_code_with_llm(
+        self,
+        data: Dict[str, Any],
+        analysis: Dict[str, Any],
+        instructions: str,
+        title: str,
+    ) -> str:
+        """Ask the LLM for plotting code that follows the instructions."""
+
         from fairlib import Message
-        
+
         prompt = f"""
 Generate Python code to create a data visualization based on the following:
 
 Data structure:
-- Columns: {data['columns']}
-- Number of rows: {len(data['rows'])}
-- Sample rows: {data['rows'][:3]}
+- Columns: {data["columns"]}
+- Number of rows: {len(data["rows"])}
+- Sample rows: {data["rows"][:3]}
 
 Data analysis:
 {json.dumps(analysis, indent=2)}
@@ -670,10 +675,9 @@ Requirements:
 
 Generate only the Python code, no explanations:
 """
-        
+
         response = self.llm.chat([Message(role="system", content=prompt)])
-        
-        # Clean the response
+
         code = response.strip()
         if code.startswith("```python"):
             code = code[9:]
@@ -681,93 +685,86 @@ Generate only the Python code, no explanations:
             code = code[3:]
         if code.endswith("```"):
             code = code[:-3]
-        
-        # Ensure data is included
+
         if "data = " not in code:
             code = f"data = {json.dumps(data)}\n" + code
-        
+
         return code
-    
+
     def _execute_plot_code(self, code: str) -> Dict[str, Any]:
-        """Execute plotting code safely"""
+        """Run the code in the security manager's sandbox and report whether the plot file appeared."""
         try:
-            # Generate unique filename
             timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
             plot_filename = f"plot_{timestamp}.png"
             plot_path = self.output_dir / plot_filename
-            
-            # Replace placeholder with actual path
-            code = code.replace('__PLOT_PATH__', str(plot_path))
-            
-            # Execute code
-            result = self.security_manager.sandbox_code_execution(code, language='python')
-            
-            # Check if plot was created
+
+            code = code.replace("__PLOT_PATH__", str(plot_path))
+
+            result = self.security_manager.sandbox_code_execution(
+                code, language="python"
+            )
+
             if plot_path.exists():
                 return {
-                    'success': True,
-                    'plot_path': str(plot_path),
-                    'execution_result': result
+                    "success": True,
+                    "plot_path": str(plot_path),
+                    "execution_result": result,
                 }
             else:
                 return {
-                    'success': False,
-                    'error': f"Plot file not created. Execution result: {result}"
+                    "success": False,
+                    "error": f"Plot file not created. Execution result: {result}",
                 }
-                
+
         except Exception as e:
-            logger.error(f"Code execution error: {e}")
-            return {
-                'success': False,
-                'error': str(e)
-            }
-    
-    def _save_plot(self, plot_path: str, input_data: Dict[str, Any], 
-                   analysis: Dict[str, Any]) -> Dict[str, Any]:
-        """Save plot and generate metadata"""
-        
-        # Get plot file info
+            # Reported through the ToolInvocationError _render raises; the
+            # executor renders and audits it once.
+            return {"success": False, "error": exception_text(e)}
+
+    def _save_plot(
+        self, plot_path: str, input_data: Dict[str, Any], analysis: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        """Describe the saved plot file: path, size, dimensions, type, and a preview."""
+
         plot_file = Path(plot_path)
         file_size = plot_file.stat().st_size
-        
-        # Load image to get dimensions
+
         with Image.open(plot_path) as img:
             width, height = img.size
-        
+
         metadata = {
-            'file_path': str(plot_path),
-            'file_name': plot_file.name,
-            'file_size_bytes': file_size,
-            'dimensions': {'width': width, 'height': height},
-            'plot_type': analysis['suggested_plot_type'],
-            'data_shape': {
-                'columns': len(input_data['data']['columns']),
-                'rows': len(input_data['data']['rows'])
+            "file_path": str(plot_path),
+            "file_name": plot_file.name,
+            "file_size_bytes": file_size,
+            "dimensions": {"width": width, "height": height},
+            "plot_type": analysis["suggested_plot_type"],
+            "data_shape": {
+                "columns": len(input_data["data"]["columns"]),
+                "rows": len(input_data["data"]["rows"]),
             },
-            'creation_time': datetime.now().isoformat(),
-            'title': input_data.get('title', 'Data Visualization')
+            "creation_time": datetime.now().isoformat(),
+            "title": input_data.get("title", "Data Visualization"),
         }
-        
-        # Generate preview (base64 encoded thumbnail)
-        metadata['preview'] = self._generate_preview(plot_path)
-        
+
+        metadata["preview"] = self._generate_preview(plot_path)
+
         logger.info(f"Plot saved successfully: {plot_path}")
-        
+
         return metadata
-    
-    def _generate_preview(self, plot_path: str, max_size: Tuple[int, int] = (200, 200)) -> str:
-        """Generate a base64 encoded thumbnail preview"""
+
+    def _generate_preview(
+        self, plot_path: str, max_size: Tuple[int, int] = (200, 200)
+    ) -> str:
+        """A base64 PNG thumbnail of the plot as a data URL, or empty on failure."""
         try:
             with Image.open(plot_path) as img:
-                # Create thumbnail
                 img.thumbnail(max_size)
-                
-                # Convert to base64
+
                 buffer = io.BytesIO()
-                img.save(buffer, format='PNG')
+                img.save(buffer, format="PNG")
                 img_str = base64.b64encode(buffer.getvalue()).decode()
-                
+
                 return f"data:image/png;base64,{img_str}"
         except Exception as e:
-            logger.error(f"Failed to generate preview: {e}")
+            logger.error(f"Failed to generate preview: {exception_text(e)}")
             return ""

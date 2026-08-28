@@ -1,6 +1,11 @@
 import asyncio
+import time
 
-from sympy import simplify, expand
+import pytest
+import sympy
+from sympy import expand, simplify
+
+from fairlib.core.errors import ToolInputValidationError
 from fairlib.modules.action.tools.advanced_calculus_tool import (
     AdvancedCalculusTool,
     CalculusInput,
@@ -361,3 +366,315 @@ class TestAdvancedCalculusTool:
         result = self._use("derivative(invalid_function(x), x)")
         assert "Error" in result
         assert "Failed to compute" in result or "parsing" in result
+
+
+class TestExpressionAllowlist:
+    """The expression grammar is a fixed allowlist walked over the ast; nothing is eval'd."""
+
+    @pytest.fixture(autouse=True)
+    def _tool(self, tmp_path):
+        self.tool = AdvancedCalculusTool()
+        # A path that must never come into existence.
+        self.marker = tmp_path / "pwned"
+
+    def _use(self, expression: str) -> str:
+        output = asyncio.run(self.tool.acall(CalculusInput(expression=expression)))
+        return output.render()
+
+    def test_code_in_an_expression_is_rejected_not_executed(self):
+        payload = f"__import__('os').system('touch {self.marker}')"
+        for command in (
+            f"derivative({payload}, x)",
+            f"integral({payload}, x)",
+            f"integral(x, x, 0, {payload})",
+            f"integral(x, x, {payload}, 1)",
+        ):
+            result = self._use(command)
+            assert result.startswith("Error parsing"), (command, result)
+            assert "Unsupported call target: Attribute" in result
+        assert not self.marker.exists()
+
+    @pytest.mark.parametrize(
+        "expression, detail",
+        [
+            ("open('/etc/passwd').read()", "Unsupported call target: Attribute"),
+            ("().__class__.__bases__[0]", "Unsupported expression syntax: Subscript"),
+            ("(lambda: 1)()", "Unsupported call target: Lambda"),
+            ("[1][0]", "Unsupported expression syntax: Subscript"),
+            ("'abc'", "Only numeric constants are allowed"),
+            ("True + x", "Only numeric constants are allowed"),
+            ("x if 1 else 2", "Unsupported expression syntax: IfExp"),
+            ("x // 2", "Unsupported expression syntax: BinOp"),
+            ("x @ x", "Unsupported expression syntax: BinOp"),
+            ("f(x)", "Unsupported function 'f'"),
+            ("sin(*x)", "'sin' takes positional arguments only"),
+            ("sin(1, 2)", "'sin' was called with the wrong number of arguments"),
+            ("Abs()", "'Abs' was called with the wrong number of arguments"),
+            ("sqrt(4, 0)", "'sqrt' was called with the wrong number of arguments"),
+            ("x +", "Not a valid expression"),
+            ("import os", "Not a valid expression"),
+            ("-" * 2000 + "x", "Not a valid expression"),
+            ("-" * 100000 + "1", "Not a valid expression"),
+        ],
+    )
+    def test_constructs_outside_the_allowlist_are_typed_rejections(
+        self, expression, detail
+    ):
+        with pytest.raises(ToolInputValidationError) as info:
+            self.tool._parse_expression(expression)
+        assert detail in str(info.value)
+        assert info.value.tool_name == self.tool.name
+        # Through the tool, the same rejection is an error observation.
+        assert "Error parsing" in self._use(f"derivative({expression}, x)")
+
+    def test_keyword_arguments_are_rejected(self):
+        with pytest.raises(
+            ToolInputValidationError, match="'log' takes positional arguments only"
+        ):
+            self.tool._parse_expression("log(x, base=2)")
+
+    @pytest.mark.parametrize("var", ["1", "pi", "E", "a b", "x.y", ""])
+    def test_variable_must_be_a_plain_identifier(self, var):
+        result = self._use(f"derivative(x**2, {var})")
+        assert "Error parsing" in result
+        assert "is not a variable name" in result
+
+    def test_allowlisted_functions_and_constants_build_sympy_objects(self):
+        cases = [
+            ("derivative(sqrt(x), x)", "1/(2*sqrt(x))"),
+            ("derivative(sinh(x) + cosh(x), x)", "sinh(x) + cosh(x)"),
+            ("derivative(ln(x), x)", "1/x"),
+            ("integral(Abs(x), x, 0, 1)", "1/2"),
+            ("derivative(-x**2 + +x, x)", "1 - 2*x"),
+            ("integral(1/(1 + x**2), x, -oo, oo)", "pi"),
+            ("integral(0.5*x, x, 0, 2)", "1.0"),
+            ("derivative(2*pi*E*x, x)", "2*E*pi"),
+        ]
+        for expression, expected in cases:
+            result = self._use(expression)
+            assert "Error" not in result, result
+            assert simplify(result.split(" is: ", 1)[1].strip()) == simplify(
+                expected
+            ), (expression, result)
+
+    def test_constant_lookup_is_by_membership_not_truthiness(self, monkeypatch):
+        import fairlib.modules.action.tools.advanced_calculus_tool as module
+
+        monkeypatch.setitem(module._CONSTANTS, "zero", sympy.Integer(0))
+        value = self.tool._parse_expression("zero")
+        assert value == 0 and not isinstance(value, sympy.Symbol)
+
+    @pytest.mark.parametrize(
+        "expression",
+        [
+            "9**9**9",
+            "2**(10**10)",
+            "(9**4000)**9999",
+            "9**-387420489",
+            "(1/9)**387420489",
+            "sqrt(2)**(10**10)",
+            "x**(10**10)",
+            "(9**4000)*(9**4000)",
+            "((9**4000)*(9**4000))**2",
+            "(10**4299*x)**4300",
+            "(x/10**4299)**4300",
+            "(10**4299+x)**4300",
+            "((10**2000*x)**2000)**2",
+            "Abs(10**4299*x)**4300",
+            "(2*10**4299*x*y)**4300",
+            "x*10**4299*10**4299",
+            "2**(10**10/3)",
+            "3**(10**9/7)",
+            "sqrt(2)**(10**10/3)",
+            "x**(10**7/3)",
+            "10**(10**300/7)",
+        ],
+    )
+    def test_huge_numbers_are_refused_before_evaluation(self, expression):
+        started = time.perf_counter()
+        with pytest.raises(ToolInputValidationError, match="too large to evaluate"):
+            self.tool._parse_expression(expression)
+        assert time.perf_counter() - started < 1.0
+        observation = self._use(f"derivative({expression}*x, x)")
+        assert "too large to evaluate" in observation
+        assert "set_int_max_str_digits" not in observation
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "derivative(x*exp(1e308**13), x)",
+            "derivative(x*2**(10**4299*1.0), x)",
+            "derivative(x*sinh(1e308**20), x)",
+            "derivative(x*(10**4299*1.0)*(10**4299*1.0), x)",
+            "integral(exp(1e308**20)*x, x, 0, 1)",
+            "derivative(x*1e308**15, x)",
+            "integral(x**4300, x, 0, 1e308)",
+            "integral(x**(1e308**13), x, 0, 2)",
+            "integral(x**(1.0*10**7), x, 0, 2)",
+            "integral(exp(1e308**13*log(x)), x, 0, 2)",
+            "integral(x**(1e308**13)*x**(1e308**13), x, 0, 2)",
+            "derivative(2**(1.0*10**7), x)",
+        ],
+    )
+    def test_float_magnitude_is_measured_like_a_rational(self, command):
+        # A float carries an arbitrary binary exponent; its magnitude is read
+        # from that exponent, so a float past the limit is refused the same
+        # way an integer is, before any conversion is paid.
+        started = time.perf_counter()
+        observation = self._use(command)
+        assert time.perf_counter() - started < 1.0
+        assert "too large to evaluate" in observation, observation
+        assert "set_int_max_str_digits" not in observation
+
+    def test_ordinary_floats_still_evaluate(self):
+        parse = self.tool._parse_expression
+        x = sympy.Symbol("x")
+        assert parse("0.5*x") == sympy.Float(0.5) * x
+        assert parse("x**2.5") == x ** sympy.Float(2.5)
+        assert parse("x**(-3.5)") == x ** sympy.Float(-3.5)
+        assert parse("sqrt(4)") == 2
+        assert parse("1.5**2") == sympy.Float(1.5) ** 2
+        assert parse("1e300*x") == sympy.Float(1e300) * x
+        assert parse("2.0**4000") == sympy.Float(2.0) ** 4000
+        assert "1.0" in self._use("integral(0.5*x, x, 0, 2)")
+
+    def test_ordinary_numbers_evaluate(self):
+        parse = self.tool._parse_expression
+        x = sympy.Symbol("x")
+        assert parse("(2*x)**3") == 8 * x**3
+        assert parse("(x/3)**100") == x**100 / 3**100
+        assert parse("(x+1)**4300") == (x + 1) ** 4300
+        assert parse("x*10**4299") == x * 10**4299
+        assert parse("(1/2)**4000") == sympy.Rational(1, 2) ** 4000
+        assert parse("2**100") == 2**100
+        assert parse("9**4000") == 9**4000
+        assert parse("(9**4000)**1") == 9**4000
+        assert parse("9**4000 + 9**4000") == 2 * 9**4000
+        assert parse("x**4300") == sympy.Symbol("x") ** 4300
+        assert parse("2.0**4000") == sympy.Float(2.0) ** 4000
+        assert parse("pi**4000") == sympy.pi**4000
+
+    def test_definite_integral_size_is_estimated_before_integration(self):
+        result = self._use("integral(x**4300, x, 0, 2)")
+        assert "Error" not in result and f"{str(2**4301)[:12]}" in result
+        # Each case names the guard that refuses it, so removing one guard
+        # (and letting the render guard catch the same input later) fails.
+        for command, refusal in (
+            ("integral(x**4300, x, 0, 9**4000)", "The definite integral"),
+            ("integral(x**(4000/3), x, 0, 9**1000)", "The definite integral"),
+            ("integral(9**4000*x**4000, x, 0, 10)", "The definite integral"),
+            ("integral(9**4000*x, x, 0, 9**1000)", "The definite integral"),
+            ("integral(x**(10**7), x, 0, 2)", "An exponent in the expression"),
+            ("integral(x**100000, x, 0, 9)", "An exponent in the expression"),
+            ("integral(x, x, 0, 10**(10**300/7))", "An exponent in the expression"),
+        ):
+            started = time.perf_counter()
+            observation = self._use(command)
+            assert time.perf_counter() - started < 1.0
+            assert f"{refusal} is too large to evaluate" in observation, observation
+            assert "set_int_max_str_digits" not in observation
+
+    @pytest.mark.parametrize(
+        "expression",
+        [
+            "(x**4300)**4300",
+            "((x+1)**4300)**4300",
+            "exp(10**7*log(x))",
+            "x**4300*x**4300",
+            "exp(4300*log(x))*exp(4300*log(x))",
+            "-(x**4300)**4300",
+            "sqrt((x**4300)**4300)",
+        ],
+    )
+    def test_exponents_sympy_composes_are_measured_after_composition(self, expression):
+        started = time.perf_counter()
+        with pytest.raises(ToolInputValidationError, match="too large to evaluate"):
+            self.tool._parse_expression(expression)
+        assert time.perf_counter() - started < 1.0
+        observation = self._use(f"integral({expression}, x, 0, 1)")
+        assert "too large to evaluate" in observation
+
+    @pytest.mark.parametrize(
+        "expression",
+        [
+            "exp(10**7*log(x))",
+            "x**4300*x**4300",
+            "exp(4300*log(x))*exp(4300*log(x))",
+            "-(x**4300*x**4300)",
+        ],
+    )
+    def test_composed_exponents_off_the_power_path_are_measured(self, expression):
+        # These never pass through _power, so only the Pow-atom check on the
+        # built value can refuse them; the wording pins that check.
+        with pytest.raises(
+            ToolInputValidationError, match="An exponent in the expression"
+        ):
+            self.tool._parse_expression(expression)
+
+    def test_composed_exponents_within_the_limit_still_work(self):
+        parse = self.tool._parse_expression
+        x = sympy.Symbol("x")
+        assert parse("(x**2150)**2") == x**4300
+        assert parse("x**2000*x**2000") == x**4000
+        assert parse("(x**4300)**(1/2)") == sympy.sqrt(x**4300)
+        assert parse("exp(3*log(x))") == x**3
+        assert "sin(x)**2" in self._use("integral(2*sin(x)*cos(x), x)")
+
+    def test_a_result_beyond_the_limit_is_the_tools_own_refusal(self):
+        # No input estimate predicts a derivative's coefficient; rendering is
+        # where the interpreter's limit bites, and the tool owns that message.
+        observation = self._use("derivative(10**4298*x**4300, x)")
+        assert "The result is too large to evaluate" in observation
+        assert "set_int_max_str_digits" not in observation
+        with pytest.raises(ToolInputValidationError, match="The result is too large"):
+            self.tool._text(sympy.Integer(10) ** 5000)
+
+    @pytest.mark.parametrize("literal", ["1e400", "-1e400", "1e309*2"])
+    def test_non_finite_float_literals_are_rejected(self, literal):
+        with pytest.raises(
+            ToolInputValidationError, match="Only finite numeric constants"
+        ):
+            self.tool._parse_expression(literal)
+        assert "Only finite numeric constants" in self._use(
+            f"integral(x**2, x, 0, {literal})"
+        )
+
+    def test_parser_limit_rejections_name_the_cause(self):
+        for expression in ("-" * 2000 + "x", "-" * 100000 + "1"):
+            with pytest.raises(ToolInputValidationError) as info:
+                self.tool._parse_expression(expression)
+            message = str(info.value)
+            assert message.startswith("Not a valid expression: ")
+            assert len(message) > len("Not a valid expression: ")
+
+    def test_compute_catch_all_names_a_messageless_exception(self, monkeypatch):
+        def exhausted(command):
+            raise MemoryError()
+
+        monkeypatch.setattr(self.tool, "_handle_derivative", exhausted)
+        observation = self._use("derivative(x, x)")
+        assert observation.endswith("Details: MemoryError")
+
+    def test_fractional_exponents_still_work(self):
+        parse = self.tool._parse_expression
+        x = sympy.Symbol("x")
+        assert parse("x**(1/2)") == sympy.sqrt(x)
+        assert parse("2**(1/2)") == sympy.sqrt(2)
+        assert parse("9**(3/2)") == 27
+        assert "16/3" in self._use("integral(x**(1/2), x, 0, 4)")
+
+    def test_size_bound_follows_the_interpreter_limit(self, monkeypatch):
+        import sys as _sys
+
+        monkeypatch.setattr(_sys, "get_int_max_str_digits", lambda: 0)
+        assert self.tool._parse_expression("9**5000") == 9**5000
+        monkeypatch.setattr(_sys, "get_int_max_str_digits", lambda: 10)
+        with pytest.raises(ToolInputValidationError, match="the limit is 10 digits"):
+            self.tool._parse_expression("9**11")
+        assert self.tool._parse_expression("9**10") == 9**10
+
+    def test_sympify_is_not_imported(self):
+        import fairlib.modules.action.tools.advanced_calculus_tool as module
+
+        assert not hasattr(module, "sympify")
+        assert not hasattr(module, "parse_expr")

@@ -1,6 +1,5 @@
-# fairlib.utils.math_expression_parser.py
-
 import re
+
 
 def parse_math_expression(expr: str) -> str:
     """
@@ -26,7 +25,9 @@ def parse_math_expression(expr: str) -> str:
         return f"integral({inner_expr.strip()}, {var})"
 
     # Handle definite integral: ∫ₐᵇ (expr) dx
-    def_match = re.match(r"∫\s*([-\d\.]+)\s*to\s*([-\d\.]+)\s*\((.+)\)\s*d([a-zA-Z])", expr)
+    def_match = re.match(
+        r"∫\s*([-\d\.]+)\s*to\s*([-\d\.]+)\s*\((.+)\)\s*d([a-zA-Z])", expr
+    )
     if def_match:
         a = def_match.group(1)
         b = def_match.group(2)
@@ -35,7 +36,9 @@ def parse_math_expression(expr: str) -> str:
         return f"integral({inner_expr.strip()}, {var}, {a}, {b})"
 
     # Handle ∫ₐᵇ form using unicode subscripts (like ∫₀²)
-    unicode_def_match = re.match(r"∫₍?([-\d\.]+)?₎?⁽?([-\d\.]+)?⁾?\s*\((.+)\)\s*d([a-zA-Z])", expr)
+    unicode_def_match = re.match(
+        r"∫₍?([-\d\.]+)?₎?⁽?([-\d\.]+)?⁾?\s*\((.+)\)\s*d([a-zA-Z])", expr
+    )
     if unicode_def_match:
         a = unicode_def_match.group(1)
         b = unicode_def_match.group(2)

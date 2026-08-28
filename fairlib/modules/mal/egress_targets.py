@@ -8,7 +8,9 @@ from urllib.parse import urlparse
 from fairlib.core.interfaces.llm import AbstractChatModel
 
 
-def _host_port_from_url(url: str, default_port: Optional[int] = None) -> Optional[Tuple[str, int]]:
+def _host_port_from_url(
+    url: str, default_port: Optional[int] = None
+) -> Optional[Tuple[str, int]]:
     parsed = urlparse(url if "://" in url else f"http://{url}")
     host = parsed.hostname
     if not host:

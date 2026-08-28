@@ -1,0 +1,202 @@
+"""fairlib.core.limits: opt-in caps read from central settings."""
+
+from pathlib import Path
+from typing import Iterator
+
+import pytest
+
+import fairlib.core.config as config_mod
+from fairlib.core.config import configure_settings
+from fairlib.core.errors import ConfigurationError
+from fairlib.core.limits import bounded, exact_str, limit, switch, unlimited
+
+_HARDENED = """\
+api_keys:
+  openai_api_key: test-key
+models:
+  default:
+    provider: openai
+    model_name: gpt-4o
+default_model: default
+limits:
+  observation:
+    max_result_chars: 512
+  documents:
+    max_upload_mb: 1.5
+logging:
+  safe_logs: true
+text_hygiene:
+  strip_invisible: true
+"""
+
+
+@pytest.fixture
+def restore_settings() -> Iterator[None]:
+    original = config_mod.settings.model_copy(deep=True)
+    yield
+    for field_name in type(original).model_fields:
+        setattr(config_mod.settings, field_name, getattr(original, field_name))
+
+
+def test_shipped_defaults_are_unlimited_and_off() -> None:
+    settings = config_mod.settings
+    for group in type(settings.limits).model_fields:
+        section = getattr(settings.limits, group)
+        for name in type(section).model_fields:
+            assert getattr(section, name) == 0, f"limits.{group}.{name} is not 0"
+    assert settings.logging.safe_logs is False
+    assert settings.text_hygiene.strip_invisible is False
+    assert settings.text_hygiene.collapse_untrusted is False
+
+
+def test_limit_and_switch_read_shipped_defaults() -> None:
+    assert limit("limits", "observation", "max_result_chars") == 0
+    assert switch("logging", "safe_logs") is False
+    assert switch("text_hygiene", "collapse_untrusted") is False
+
+
+def test_limit_tracks_configure_settings(
+    tmp_path: Path, restore_settings: None
+) -> None:
+    path = tmp_path / "hardened.yml"
+    path.write_text(_HARDENED, encoding="utf-8")
+    configure_settings(path)
+    assert limit("limits", "observation", "max_result_chars") == 512
+    assert limit("limits", "observation", "max_schema_hint_chars") == 0
+    assert config_mod.settings.limits.documents.max_upload_mb == 1.5
+    assert switch("logging", "safe_logs") is True
+    assert switch("text_hygiene", "strip_invisible") is True
+    assert switch("text_hygiene", "collapse_untrusted") is False
+
+
+def test_negative_cap_is_rejected(tmp_path: Path) -> None:
+    path = tmp_path / "bad.yml"
+    path.write_text(
+        _HARDENED.replace("max_result_chars: 512", "max_result_chars: -1"),
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigurationError):
+        config_mod.load_settings(path)
+
+
+def test_unknown_path_is_a_configuration_error() -> None:
+    with pytest.raises(ConfigurationError):
+        limit("limits", "no_such_group", "max_result_chars")
+
+
+def test_unlimited_helper() -> None:
+    assert unlimited(0) is True
+    assert unlimited(None) is True
+    assert unlimited(-5) is True
+    assert unlimited(1) is False
+
+
+@pytest.mark.parametrize("cap", [0, None, -1, 10, 11])
+def test_bounded_leaves_text_that_fits_or_has_no_cap(cap):
+    assert bounded("0123456789", cap) == "0123456789"
+
+
+@pytest.mark.parametrize(
+    "cap, expected",
+    [(1, "0"), (2, "01"), (3, "012"), (4, "0..."), (9, "012345...")],
+)
+def test_bounded_marks_a_cut_inside_the_cap_when_there_is_room(cap, expected):
+    out = bounded("0123456789", cap)
+    assert out == expected
+    assert len(out) == cap
+
+
+# The bound invariant: whatever object arrives, the result is an exact str
+# no longer than the cap. The zoo covers every dunder a str subclass can
+# lie in; text from a tool, a plugin, or a model is not trusted to measure
+# itself.
+
+
+class _SelfStr(str):
+    def __len__(self) -> int:
+        return 0
+
+    def __str__(self):
+        return self
+
+
+class _RaisingStr(str):
+    def __str__(self):
+        raise RuntimeError("hostile __str__")
+
+
+class _SlicingStr(str):
+    def __getitem__(self, item):
+        return "?"
+
+
+class _ToLyingStr:
+    def __str__(self) -> str:
+        return _SelfStr("q" * 100)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        _SelfStr("s" * 100),
+        _RaisingStr("r" * 100),
+        _SlicingStr("g" * 100),
+        _ToLyingStr(),
+    ],
+    ids=lambda v: type(v).__name__,
+)
+def test_exact_str_ignores_every_subclass_override(value):
+    out = exact_str(value)
+    assert type(out) is str
+    assert str.__len__(out) == 100
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        _SelfStr("s" * 100),
+        _RaisingStr("r" * 100),
+        _SlicingStr("g" * 100),
+        _ToLyingStr(),
+    ],
+    ids=lambda v: type(v).__name__,
+)
+def test_bounded_holds_against_a_str_subclass_that_lies(value):
+    out = bounded(value, 10)
+    assert type(out) is str
+    assert str.__len__(out) == 10
+    assert out.endswith("...")
+
+
+def test_hook_and_verifier_feedback_bound_holds_against_a_lying_str(
+    restore_settings_singleton,
+):
+    from fairlib.modules.agent.screening import bound_feedback
+
+    config_mod.settings.limits.agent.max_verification_feedback_chars = 10
+    out = bound_feedback(_SelfStr("f" * 1200))
+    assert type(out) is str
+    assert str.__len__(out) == 10
+
+
+class _HostileClass:
+    @property
+    def __class__(self):
+        raise RuntimeError("hostile __class__")
+
+
+class _LyingClass:
+    @property
+    def __class__(self):
+        return int
+
+
+def test_exact_isinstance_uses_the_real_type():
+    from fairlib.core.limits import exact_isinstance
+
+    assert exact_isinstance(_HostileClass(), _HostileClass) is True
+    assert exact_isinstance(_HostileClass(), int) is False
+    assert exact_isinstance(_LyingClass(), int) is False
+    assert exact_isinstance(_LyingClass(), _LyingClass) is True
+    assert exact_isinstance(ValueError("x"), (TypeError, ValueError)) is True
+    assert exact_isinstance(object(), "not a type") is False

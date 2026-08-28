@@ -3,12 +3,10 @@
 """
 The grep tool: search file contents by regular expression.
 
-The search is pure Python over the file tree - it never shells out, so there is
-no command-injection surface and the result is deterministic and cross
-platform. The output leads with a per-file match-count summary before the
-matching lines themselves, so an agent reads the shape of the result (which
-files, how many hits) before the bodies, and can narrow with the path or glob
-filter on a follow-up call. Binary files are skipped.
+The search is pure Python over the file tree and never shells out, so there is
+no command-injection surface. The output leads with a per-file match-count
+summary before the matching lines, so an agent can narrow with the path or
+glob filter on a follow-up call. Binary files are skipped.
 """
 
 import re
@@ -19,13 +17,18 @@ from pydantic import BaseModel, Field
 
 from fairlib.core.errors import ToolInvocationError
 from fairlib.core.interfaces.tools import ToolOutput
-from fairlib.modules.action.tools.builtin_tools._rooted_file_tool import RootedFileTool, is_binary_file
+from fairlib.modules.action.tools.builtin_tools._rooted_file_tool import (
+    RootedFileTool,
+    is_binary_file,
+)
 
 
 class GrepInput(BaseModel):
     """A regex, an optional scope within the root, and an optional file filter."""
 
-    pattern: str = Field(description="Regular expression to search for in file contents.")
+    pattern: str = Field(
+        description="Regular expression to search for in file contents."
+    )
     path: str = Field(
         default="",
         description="File or directory within the root to search; empty searches the whole root.",
@@ -71,13 +74,11 @@ class GrepResult(ToolOutput):
     def render(self) -> str:
         if not self.matches:
             return f"No matches for /{self.pattern}/."
-        summary = "\n".join(
-            f"  {s.path}: {s.match_count}" for s in self.file_summaries
+        summary = "\n".join(f"  {s.path}: {s.match_count}" for s in self.file_summaries)
+        bodies = "\n".join(f"{m.path}:{m.line_number}: {m.line}" for m in self.matches)
+        header = (
+            f"Matches for /{self.pattern}/ across {len(self.file_summaries)} file(s)"
         )
-        bodies = "\n".join(
-            f"{m.path}:{m.line_number}: {m.line}" for m in self.matches
-        )
-        header = f"Matches for /{self.pattern}/ across {len(self.file_summaries)} file(s)"
         if self.truncated:
             header += " (truncated)"
         return f"{header}:\n{summary}\n\n{bodies}"

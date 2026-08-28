@@ -2,7 +2,6 @@
 
 import asyncio
 import json
-import logging
 from typing import List, Optional, Sequence, Tuple
 
 from pydantic import BaseModel, ValidationError
@@ -34,35 +33,35 @@ from fairlib.core.interfaces.tools import (
     is_verified_no_agent_side_egress,
     validate_network_egress_declaration,
 )
+from fairlib.core.limits import exact_isinstance, exact_str, exception_text
+from fairlib.core.log import get_logger
 from fairlib.core.message import Action
 from fairlib.core.prompts.schema_render import render_schema_hint
 from fairlib.core.tool_observations import synthetic_tool_observation
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
+
+# Appended to an observation cut at max_observation_chars; the cap counts it.
+OBSERVATION_TRUNCATION_MARKER = "\n... [observation truncated]"
 
 
 class ToolExecutor(AbstractToolExecutor):
     """
-    A concrete implementation of the AbstractToolExecutor. This class is
-    responsible for safely finding and running tools that an agent decides
-    to use. It acts as the "hands" of the agent, translating the agent's
-    intent into a real action.
+    Finds and runs the tools an agent decides to use.
 
     It owns the seam between the planner's raw tool_input and the typed tool
     contract: find the tool, validate the input, normalize it into the tool's
     input schema, await the tool, and render its typed output back to the
-    observation string.
+    observation string. Every failure on this path is raised as a typed
+    ToolInvocationError, which the agent loop turns into the tool-failure
+    observation.
 
-    Every failure on this path is raised as a typed ToolInvocationError. The agent
-    loop catches that typed error and turns it into the tool-failure observation.
-
-    A turn's batch of tool calls is dispatched through aexecute_batch, which reads
-    each tool's declared side-effect class to schedule the batch: contiguous
-    READ_ONLY and EXTERNAL_READ calls run concurrently (bounded by
-    max_parallel_tools), while MUTATING and EXTERNAL calls run as sequential
-    barriers. Results come back in the original call order regardless of how
-    they were scheduled, and a failed call is a typed result rather than an
-    exception across the batch boundary.
+    A turn's batch of tool calls goes through aexecute_batch, which schedules
+    by each tool's declared side-effect class: contiguous READ_ONLY and
+    EXTERNAL_READ calls run concurrently (bounded by max_parallel_tools),
+    while MUTATING and EXTERNAL calls run as sequential barriers. Results come
+    back in the original call order, and a failed call is a typed result
+    rather than an exception across the batch boundary.
     """
 
     _PARALLEL_SAFE = frozenset({SideEffect.READ_ONLY, SideEffect.EXTERNAL_READ})
@@ -75,10 +74,9 @@ class ToolExecutor(AbstractToolExecutor):
         events: Optional[AbstractEventBus] = None,
         parallel_read_only: Optional[bool] = None,
         max_parallel_tools: Optional[int] = None,
+        max_observation_chars: Optional[int] = None,
     ):
         """
-        Initializes the ToolExecutor.
-
         Args:
             tool_registry: An object that holds all the tools available to the
                            agent. This is how the executor finds the correct
@@ -95,14 +93,17 @@ class ToolExecutor(AbstractToolExecutor):
                     config when not given.
             max_parallel_tools: The concurrency ceiling for a parallel group.
                     Defaults to the centralized tool_dispatch config when not given.
+            max_observation_chars: Cap on the characters of any observation
+                    (a tool result or a rendered failure) handed back to the
+                    agent. Defaults to limits.observation.max_result_chars;
+                    0 means unlimited.
         """
         self._tool_registry = tool_registry
         self.security_manager = security_manager
         self._events = events
-        # Fall back to the centralized config so the scheduling policy lives
-        # in the Pydantic schema, not in ad-hoc call sites. Both knobs are
-        # int()/bool()'d below, so required=True turns a missing value into a
-        # typed ConfigurationError rather than a raw conversion TypeError.
+        # Both knobs default to the tool_dispatch config so the scheduling
+        # policy lives in the Pydantic schema. required=True turns a missing
+        # value into a ConfigurationError before the int() and bool() below.
         from fairlib.core.config import resolve_setting
 
         parallel_read_only = resolve_setting(
@@ -119,6 +120,35 @@ class ToolExecutor(AbstractToolExecutor):
         )
         self._parallel_read_only = bool(parallel_read_only)
         self._max_parallel_tools = max(1, int(max_parallel_tools))
+        self._max_observation_chars = int(
+            resolve_setting(
+                max_observation_chars, "limits", "observation", "max_result_chars"
+            )
+            or 0
+        )
+
+    def _cap_observation(self, text: str) -> str:
+        """Bound an observation to max_observation_chars, marking the cut.
+
+        This is the one place observation length is bounded: every tool
+        result and every rendered failure passes through it, so no tool has
+        to cap its own output. A cap of 0 leaves the text untouched.
+        """
+        # A tool is an attack surface: measure and slice an exact str, so a
+        # str subclass that lies in __len__, __getitem__, or __str__ cannot
+        # slip past the bound.
+        text = exact_str(text)
+        cap = self._max_observation_chars
+        if cap <= 0 or len(text) <= cap:
+            return text
+        if cap <= len(OBSERVATION_TRUNCATION_MARKER):
+            # No room for the marker inside the cap; a plain cut still
+            # honors the bound, which the marker would otherwise exceed.
+            return text[:cap]
+        return (
+            text[: cap - len(OBSERVATION_TRUNCATION_MARKER)]
+            + OBSERVATION_TRUNCATION_MARKER
+        )
 
     @property
     def tool_registry(self) -> AbstractToolRegistry:
@@ -127,22 +157,19 @@ class ToolExecutor(AbstractToolExecutor):
 
     @property
     def event_bus(self) -> Optional[AbstractEventBus]:
-        """The event bus batch dispatch emits on, or None when unwired.
+        """The event bus dispatch emits on, or None when unwired.
 
-        Read-only view of the events constructor argument, exposed so an agent
-        holding its own bus can verify at construction that tool events from
-        the batch path will land where its subscribers listen. After
-        bind_event_bus it returns the agent's bus.
+        Exposed so an agent holding its own bus can verify at construction
+        that tool events will land where its subscribers listen.
         """
         return self._events
 
     def bind_event_bus(self, bus: AbstractEventBus) -> None:
-        """Adopt the agent's event bus so batch dispatch emits on it.
+        """Adopt the agent's event bus so dispatch emits on it.
 
-        The agent calls this at construction when this executor was built
-        without a bus, so the single wiring path is the agent binding its bus
-        into every collaborator it owns. The emission code already gates on
-        self._events being None, so this is the one mutation seam.
+        The agent calls this at construction when the executor was built
+        without a bus, so the bus reaches every collaborator the agent owns
+        through one wiring path.
         """
         self._events = bus
 
@@ -165,50 +192,28 @@ class ToolExecutor(AbstractToolExecutor):
         action = Action(tool_name=tool_name, tool_input=tool_input)
         side_effect = self._scheduling_side_effect(action)
         self._emit_tool_pre(action, 0, None)
-        try:
-            observation = await self._run_to_observation(action)
-        except ToolInvocationError as exc:
-            self._emit_tool_post(
-                action,
-                0,
-                ToolCallResult(
-                    tool_name=tool_name,
-                    observation=exc.render_observation(),
-                    succeeded=False,
-                    side_effect=side_effect,
-                    error=exc,
-                ),
-                None,
-            )
-            raise
-        self._emit_tool_post(
-            action,
-            0,
-            ToolCallResult(
-                tool_name=tool_name,
-                observation=observation,
-                succeeded=True,
-                side_effect=side_effect,
-            ),
-            None,
-        )
-        return observation
+        # One path to a typed result for both dispatch shapes: _arun_one
+        # captures every failure, the tool's own or a plugin's, as a
+        # ToolInvocationError, which the single-call contract raises.
+        result = await self._arun_one(action, side_effect)
+        self._emit_tool_post(action, 0, result, None)
+        if result.error is not None:
+            raise result.error
+        return result.observation
 
     async def _run_to_observation(self, action: Action) -> str:
         """The single-call path: find, normalize, validate, run, render.
 
-        Raises ToolInvocationError on any failure, which is the single-call
-        contract aexecute exposes. The batch path runs this inside _arun_one,
-        which captures the typed failure into a ToolCallResult instead of
-        letting it cross the batch boundary.
+        Raises ToolInvocationError on any failure. The batch path runs this
+        inside _arun_one, which captures the typed failure into a
+        ToolCallResult instead of letting it cross the batch boundary.
         """
         tool_name = action.tool_name
         tool_input = action.tool_input
         try:
             tool = self.tool_registry.get_by_name(tool_name)
         except ToolNotFoundError as exc:
-            # A hallucinated tool name is a tool failure from the agent's point
-            # of view. Convert the typed lookup miss onto the tool-failure channel.
+            # A hallucinated tool name is a tool failure from the agent's point of view.
             raise ToolInvocationError(
                 f"Tool '{tool_name}' not found.",
                 tool_name=tool_name,
@@ -217,33 +222,35 @@ class ToolExecutor(AbstractToolExecutor):
 
         model = self._normalize_input(tool, tool_input)
 
-        # Prompt-injection check on the validated input's content. The typed contract lets the
-        # planner send a dict or a model, and the scanner only inspects strings - so scan the
-        # normalized model's serialized form, which always carries every field's text, rather than
-        # waving non-str input through. A rejected input is a tool failure.
-        if self.security_manager and not self.security_manager.validate_input(
-            model.model_dump_json()
-        ):
-            raise ToolInvocationError(
-                f"Input validation failed for tool '{tool_name}'.",
-                tool_name=tool_name,
-            )
+        # The security scanner inspects strings, so scan the normalized model's
+        # serialized form, which carries every field's text.
+        if self.security_manager:
+            try:
+                serialized = model.model_dump_json()
+            except Exception as exc:
+                # Serializing the input is part of the scan: a field the JSON
+                # encoder rejects (a lone surrogate the model emitted) is a
+                # typed tool failure, not an untyped crash out of the executor.
+                raise ToolInvocationError.wrap(tool_name, exc) from exc
+            if not self.security_manager.validate_input(serialized):
+                raise ToolInvocationError(
+                    f"Input validation failed for tool '{tool_name}'.",
+                    tool_name=tool_name,
+                )
 
         self._check_network_egress(tool)
 
         try:
             result = await tool.acall(model)
         except ToolInvocationError:
-            # The tool already typed its own failure; let it propagate verbatim
-            # so its tool_name and raw_output survive.
+            # The tool typed its own failure; propagate it so tool_name and raw_output survive.
             raise
         except Exception as exc:
             raise ToolInvocationError.wrap(tool_name, exc) from exc
 
         if not isinstance(result, ToolOutput):
-            # A tool that returns something other than its declared output
-            # schema has broken the contract. Surface it as a typed failure
-            # rather than letting a stray value reach the planner.
+            # A return that is not the declared output schema breaks the contract;
+            # surface it as a typed failure rather than let it reach the planner.
             raise ToolInvocationError(
                 f"Tool '{tool_name}' returned {type(result).__name__}, "
                 f"which is not a ToolOutput.",
@@ -259,7 +266,7 @@ class ToolExecutor(AbstractToolExecutor):
                 tool_name=tool_name,
                 raw_output=type(result).__name__,
             )
-        return rendered
+        return self._cap_observation(rendered)
 
     async def aexecute_batch(
         self,
@@ -272,22 +279,18 @@ class ToolExecutor(AbstractToolExecutor):
         """Schedule a turn's tool calls by side-effect class, preserving order.
 
         Contiguous READ_ONLY or EXTERNAL_READ calls form a parallel group
-        (bounded by max_parallel_tools); each MUTATING or EXTERNAL call is a
-        sequential barrier that runs alone. Groups run strictly in input order, so a
-        barrier observes everything before it and is observed by everything
-        after it. The returned list is aligned 1:1 with calls in original order,
-        and a failed call is a ToolCallResult with succeeded False - it never
-        aborts a sibling. With parallel_read_only False every call is a barrier,
-        which yields identical ordered results, just sequentially.
+        bounded by max_parallel_tools; each MUTATING or EXTERNAL call is a
+        sequential barrier. Groups run in input order, so a barrier observes
+        everything before it and is observed by everything after it. The
+        returned list is aligned 1:1 with calls, and a failed call is a
+        ToolCallResult with succeeded False rather than an exception. With
+        parallel_read_only False every call is a barrier.
 
-        The step keyword is the agent loop step the batch belongs to; it is
-        stamped on every event this dispatch emits. None means a direct
-        drive outside any agent loop, and events carry step None verbatim.
-
-        call_indices, when provided, must match len(calls) and supplies each
-        call's original index within the turn's batch for the events'
-        call_index field - the caller passes it when a lifecycle-hook veto
-        filtered the batch, so surviving calls keep their original turn
+        step is the agent loop step the batch belongs to and is stamped on
+        every event; None means a direct drive outside any agent loop.
+        call_indices, when given, must match len(calls) and supplies each
+        call's original index within the turn for the events' call_index
+        field, so a batch filtered by a lifecycle-hook veto keeps its original
         positions. original_batch_size likewise reports the turn's true size
         on the ToolBatchScheduledEvent.
         """
@@ -352,16 +355,12 @@ class ToolExecutor(AbstractToolExecutor):
     ) -> ToolCallResult:
         """Run one batch member with its events, gated by the group semaphore.
 
-        Events carry the caller's agent loop step and the call's original
-        batch index as call_index, so a call is addressable to its step and
-        its position in the turn at the same time. When the caller supplied
-        call_indices (a veto-filtered batch), call_index is the original
-        turn position rather than the position in this dispatch list.
+        Events carry the caller's step and the call's original position in
+        the turn as call_index.
         """
-        # The Pre event fires inside the semaphore gate, at actual call
-        # time: a call queued behind the parallelism cap has not started,
-        # and a subscriber using Pre events for in-flight accounting or
-        # timeout watchdogs must not see queued calls as running.
+        # The Pre event fires inside the semaphore gate, at actual call time,
+        # so a subscriber doing in-flight accounting never sees a queued call
+        # as running.
         if semaphore is not None:
             async with semaphore:
                 self._emit_tool_pre(action, call_index, step)
@@ -377,10 +376,9 @@ class ToolExecutor(AbstractToolExecutor):
     ) -> ToolCallResult:
         """Run one call to a typed result, never raising across the batch boundary.
 
-        A typed ToolInvocationError is captured verbatim (its subclass, tool_name,
-        and any schema_hint survive); an untyped raise is wrapped, mirroring the
-        agent loop's own defensive wrap, so a sibling in the same gather can never
-        be cancelled by another call's exception.
+        A ToolInvocationError is captured verbatim so its subclass, tool_name,
+        and schema_hint survive; any other exception is wrapped, so a sibling
+        in the same gather is never cancelled by another call's failure.
         """
         try:
             observation = await self._run_to_observation(action)
@@ -394,7 +392,7 @@ class ToolExecutor(AbstractToolExecutor):
         except ToolInvocationError as exc:
             return ToolCallResult(
                 tool_name=action.tool_name,
-                observation=exc.render_observation(),
+                observation=self._cap_observation(exc.render_observation()),
                 succeeded=False,
                 side_effect=side_effect,
                 error=exc,
@@ -402,9 +400,10 @@ class ToolExecutor(AbstractToolExecutor):
             )
         except Exception as exc:
             wrapped = ToolInvocationError.wrap(action.tool_name, exc)
+            wrapped.__cause__ = exc
             return ToolCallResult(
                 tool_name=action.tool_name,
-                observation=wrapped.render_observation(),
+                observation=self._cap_observation(wrapped.render_observation()),
                 succeeded=False,
                 side_effect=side_effect,
                 error=wrapped,
@@ -414,13 +413,11 @@ class ToolExecutor(AbstractToolExecutor):
     def _scheduling_side_effect(self, action: Action) -> SideEffect:
         """The side-effect class used to schedule a call.
 
-        An unknown tool name is scheduled as a MUTATING barrier - the most
-        conservative choice - so a hallucinated call never runs concurrently;
-        its not-found failure surfaces when _arun_one runs it. A registered tool
-        that omits the required side_effect attribute is treated the same way:
-        scheduling runs before _arun_one, outside its capture, so a missing
-        attribute must not raise across the batch boundary - it falls back to
-        the conservative MUTATING class and the tool runs as a barrier.
+        An unknown tool name and a tool with no side_effect attribute are both
+        scheduled as MUTATING, the most conservative class, so neither runs
+        concurrently. Scheduling runs before _arun_one and outside its
+        capture, so nothing raises here; the not-found failure surfaces when
+        _arun_one runs the call.
         """
         try:
             tool = self.tool_registry.get_by_name(action.tool_name)
@@ -537,7 +534,7 @@ class ToolExecutor(AbstractToolExecutor):
             try:
                 validate_egress(host, port)
             except (EgressPolicyDeniedError, NetworkEgressDeniedError) as exc:
-                if isinstance(exc, NetworkEgressDeniedError):
+                if exact_isinstance(exc, NetworkEgressDeniedError):
                     host = exc.host
                     port = exc.port
                     denied = (
@@ -566,12 +563,11 @@ class ToolExecutor(AbstractToolExecutor):
     def _group_calls(
         self, side_effects: List[SideEffect]
     ) -> List[Tuple[bool, List[int]]]:
-        """Partition call indices into ordered scheduling groups.
+        """Partition call indices into ordered (parallel, indices) groups.
 
-        Each group is (parallel, indices). A maximal contiguous run of
-        READ_ONLY or EXTERNAL_READ calls is one parallel group; every other
-        call is its own sequential barrier. With parallel_read_only disabled,
-        every call is a singleton barrier, so the batch runs fully sequentially.
+        A maximal contiguous run of READ_ONLY or EXTERNAL_READ calls is one
+        parallel group; every other call is its own barrier. With
+        parallel_read_only disabled every call is a singleton barrier.
         """
         n = len(side_effects)
         if not self._parallel_read_only:
@@ -625,12 +621,9 @@ class ToolExecutor(AbstractToolExecutor):
         """Emit a ToolCallPreEvent for one batch member, if a bus is set."""
         if self._events is None:
             return
-        # Deep copy the input for the same reason the agent loop does: a frozen
-        # event blocks rebinding but not in-place mutation of a mutable input,
-        # and a subscriber must not reach back into the value being dispatched.
-        # Best effort: an uncopyable input is passed by reference, because an
-        # audit-payload copy failure must never raise across the batch
-        # boundary or orphan sibling calls in the same gather.
+        # Deep copy the input so a subscriber cannot mutate the value being
+        # dispatched through the frozen event. Best effort: an uncopyable
+        # input is passed by reference rather than failing the batch.
         self._events.emit(
             ToolCallPreEvent(
                 step=step,
@@ -667,21 +660,16 @@ class ToolExecutor(AbstractToolExecutor):
 
         The planner may hand over an already-built model, a dict, or a string.
         A schema with no required fields accepts None, {}, or a blank string
-        as a no-argument call, resolved to an empty dict before any type-specific
-        handling runs. A JSON object is validated against the schema directly
-        (the structured multi-field call). A string with a single target field - a
-        schema with one field, or one required field and the rest defaulted - is
-        wrapped as that field, which is the common free-text tool (a calculator
-        expression, a search query, a blob the tool parses itself). When a JSON
-        object does not fit the schema but the schema has a single text target,
-        the original text is wrapped instead, so a tool that parses its own
-        input still receives it verbatim. Whatever the input shape, the schema's
-        own model_validate is the authority: a value that does not satisfy the
-        schema is rejected here, before dispatch, as a ToolInputValidationError.
+        as a no-argument call. A dict or JSON-object string is validated
+        against the schema directly. A string, or a dict that does not fit
+        the schema, is wrapped into the schema's single text target when it
+        has one (one field, or one required field with the rest defaulted),
+        so a tool that parses its own input receives it verbatim. The schema's
+        model_validate is the authority: anything it rejects is raised here,
+        before dispatch, as a ToolInputValidationError.
         """
         schema = tool.input_schema
 
-        # Check for an empty schema
         if self._has_no_required_fields(schema) and (
             tool_input is None
             or tool_input == {}
@@ -711,23 +699,20 @@ class ToolExecutor(AbstractToolExecutor):
                     try:
                         return schema.model_validate(obj)
                     except ValidationError:
-                        # A JSON-looking blob the tool wants to parse itself.
-                        # Fall through to wrap it as the single text field.
+                        # A JSON-looking blob the tool parses itself; wrap it as the text field.
                         pass
                 if target is not None:
                     return schema.model_validate({target: tool_input})
-                # No single target and not a JSON object: let pydantic parse the
-                # string as JSON so it raises a precise error.
+                # No single target and not a JSON object: let pydantic raise a precise error.
                 return schema.model_validate_json(tool_input)
 
             return schema.model_validate(tool_input)
         except (ValidationError, ValueError, TypeError) as exc:
-            # Carry the schema's field spec on the error so the agent loop can
-            # coach the model with the same shape the catalog showed up front,
-            # rather than leaving it to retry the same malformed call.
+            # Carry the schema's field spec so the agent loop can coach the
+            # model with the same shape the catalog showed up front.
             raise ToolInputValidationError(
                 f"Input for tool '{tool.name}' did not match its schema "
-                f"{schema.__name__}: {exc}",
+                f"{schema.__name__}: {exception_text(exc)}",
                 tool_name=tool.name,
                 raw_output=str(tool_input),
                 schema_hint=render_schema_hint(schema),
@@ -737,10 +722,9 @@ class ToolExecutor(AbstractToolExecutor):
     def _single_text_target(schema: type) -> Optional[str]:
         """The field name a bare string should be wrapped into, or None.
 
-        A schema with exactly one field, or with exactly one required field and
-        all others defaulted, has an unambiguous home for a free-text input.
-        Anything else (several required fields) does not, so a bare string can
-        only be a structured-input error there.
+        A schema with exactly one field, or exactly one required field with
+        the rest defaulted, has an unambiguous home for free text. Several
+        required fields do not.
         """
         fields = schema.model_fields
         if len(fields) == 1:
@@ -752,30 +736,23 @@ class ToolExecutor(AbstractToolExecutor):
 
     @staticmethod
     def _has_no_required_fields(schema: type) -> bool:
-        """Whether every field on schema is optional (has a default).
-
-        True for a genuinely empty schema (no fields at all) and for a
-        schema where every field is defaulted - both are safe to satisfy
-        with an empty dict input.
-        """
+        """Whether every field on schema has a default, so an empty dict satisfies it."""
         return not any(field.is_required() for field in schema.model_fields.values())
 
     @staticmethod
     def _maybe_json_object(text: str) -> Optional[dict]:
         """Parse text as a JSON object, or return None if it is not one.
 
-        Only a JSON object maps onto a multi-field schema. A bare JSON scalar
-        (a number, a quoted string) is left alone so it can take the
-        single-field wrapping path instead of being mis-normalized.
+        A bare JSON scalar is left alone so it takes the single-field
+        wrapping path instead.
         """
         stripped = text.strip()
         if not stripped.startswith("{"):
             return None
         try:
-            # strict=False tolerates literal control characters (raw newlines,
-            # tabs) inside string values. Local models routinely emit those
-            # when a delegation payload inlines source code or other
-            # multi-line text; everything else about the parse stays strict.
+            # strict=False tolerates literal control characters inside string
+            # values, which local models emit when a payload inlines
+            # multi-line text.
             parsed = json.loads(stripped, strict=False)
         except json.JSONDecodeError:
             return None

@@ -9,14 +9,13 @@ ToolRegistry, WorkingMemory) that make a fan-out manager, so it imports
 those concretes by design. Everything the manager does at runtime is the
 ordinary SimpleAgent batch loop; no dispatch code lives here. The adapter
 that turns a worker agent into a tool lives in
-fairlib.modules.agent.worker_tool, and the design is recorded in ADR-0006.
+fairlib.modules.agent.worker_tool.
 
 build_worker_manager is a module function rather than a class: it is a
 stateless construction transform with no state or polymorphism to earn a
 class.
 """
 
-import logging
 from typing import Any, Optional, Sequence
 
 from fairlib.core.errors import ConfigurationError
@@ -26,6 +25,7 @@ from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.log import get_logger
 from fairlib.core.prompts import PromptBuilder
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
@@ -38,7 +38,7 @@ from fairlib.modules.planning.multi_action_planner import MultiActionReActPlanne
 # would otherwise surface as a raw TypeError from an internal frame.
 _HELPER_OWNED_KWARGS = ("llm", "planner", "tool_executor", "memory")
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 
 def _propagate_security_manager(

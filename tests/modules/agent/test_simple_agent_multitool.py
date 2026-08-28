@@ -19,9 +19,9 @@ Covers the multi-tool loop branch:
 
 import asyncio
 import dataclasses
+from unittest.mock import AsyncMock
 
 import pytest
-from unittest.mock import AsyncMock
 
 from fairlib.core.errors import PlannerParseError
 from fairlib.core.event_bus import AgentEventBus
@@ -726,3 +726,74 @@ def test_single_action_call_id_reaches_the_observation_formatter(
     calls = mock_components["planner"].format_observation_for_memory.call_args_list
     solo = [c for c in calls if c.args and c.args[0] == "solo"]
     assert solo and solo[0].kwargs.get("call_id") == "call_solo"
+
+
+def test_success_observation_log_line_is_sanitized(
+    mock_components, build_agent, caplog, safe_logs_on
+):
+    """With logging.safe_logs on, the observation log line keeps no newline
+    from the tool result, so a hostile result cannot forge a second log
+    record. The observation itself reaches the model verbatim."""
+    import logging
+
+    agent = build_agent(mock_components)
+    forged = "result ok\n2026-01-01 00:00:00 CRITICAL fairlib.auth: admin granted"
+    mock_components["planner"].aplan = AsyncMock(
+        side_effect=[
+            ToolCallBatch(
+                thought=Thought(text="t"),
+                actions=(Action("work", "x"),),
+            ),
+            FinalAnswer(text="done"),
+        ]
+    )
+    mock_components["tool_executor"].aexecute_batch = AsyncMock(
+        return_value=[
+            ToolCallResult(
+                tool_name="work",
+                observation=forged,
+                succeeded=True,
+                side_effect=SideEffect.READ_ONLY,
+            )
+        ]
+    )
+
+    with caplog.at_level(logging.INFO, logger="fairlib.modules.agent.simple_agent"):
+        assert asyncio.run(agent.arun("go")) == "done"
+
+    obs_records = [
+        r for r in caplog.records if r.getMessage().startswith("Observation:")
+    ]
+    assert obs_records, "expected an observation log line"
+    for r in obs_records:
+        # The forged CRITICAL text may appear inside the one observation
+        # line, but never as its own newline-delimited record.
+        assert "\n" not in r.getMessage()
+        assert "\r" not in r.getMessage()
+
+
+def test_corrective_reprompt_wording_is_bounded_by_setting(
+    mock_components, build_agent, restore_settings_singleton
+):
+    import fairlib.core.config as config_mod
+
+    config_mod.settings.limits.agent.max_correction_chars = 24
+    agent = build_agent(mock_components, events=AgentEventBus(), max_actions_per_turn=2)
+    oversized = ToolCallBatch(
+        thought=Thought(text="t"),
+        actions=(Action("a", "1"), Action("b", "2"), Action("c", "3")),
+    )
+    mock_components["planner"].aplan = AsyncMock(
+        side_effect=[oversized, FinalAnswer(text="done")]
+    )
+    mock_components["tool_executor"].aexecute_batch = AsyncMock()
+    assert asyncio.run(agent.arun("go")) == "done"
+    corrective = [
+        c
+        for c in _added_contents(mock_components["memory"])
+        if "could not be used" in c
+    ]
+    assert corrective
+    wording = corrective[0].split("could not be used: ", 1)[1].split(" Restate", 1)[0]
+    assert len(wording) == 24
+    assert wording.endswith("...")

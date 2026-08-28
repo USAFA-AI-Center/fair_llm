@@ -2,35 +2,35 @@
 """
 Adapter that wraps an MCP tool as a fair_llm AbstractTool.
 
-An MCP tool is presented to the rest of the framework through the same typed
-contract as a native tool: a Pydantic input schema synthesized from the
-server's JSON schema, a side-effect class, a capability hook, and an async
-call. An agent cannot tell that the tool lives behind an MCP server rather
-than in process. The executor owns input normalization, so this adapter no longer
-parses raw strings itself; acall receives the validated input model, turns it
-back into the MCP arguments dict, and calls the server.
+An MCP tool is presented through the same typed contract as a native tool: a
+Pydantic input schema synthesized from the server's JSON schema, a side-effect
+class, and an async call. The executor owns input normalization; acall receives
+the validated input model, turns it back into the MCP arguments dict, and calls
+the server.
 """
 
-from typing import Any, Dict, Optional, Type, TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Dict, Optional, Type
 from urllib.parse import urlparse
-import logging
 
-from pydantic import BaseModel, ConfigDict, create_model
+from pydantic import BaseModel, ConfigDict, Field, create_model
 
-from fairlib.core.errors import ToolInvocationError
+from fairlib.core.errors import MCPError, ToolInvocationError
 from fairlib.core.interfaces.tools import (
+    VERIFIED_NO_AGENT_SIDE_EGRESS,
     AbstractTool,
     SideEffect,
     TextResult,
     ToolOutput,
-    VERIFIED_NO_AGENT_SIDE_EGRESS,
     is_verified_no_agent_side_egress,
 )
+from fairlib.core.limits import exception_text, limit
+from fairlib.core.log import get_logger
+from fairlib.core.text_hygiene import collapse_untrusted_text, strip_invisible_text
 
 if TYPE_CHECKING:
     from .mcp_client import MCPClient
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 
 # JSON-schema primitive types mapped to Python types for model synthesis.
@@ -44,35 +44,130 @@ _JSON_TYPE_MAP: Dict[str, type] = {
 }
 
 
-def _model_from_json_schema(model_name: str, schema: Dict[str, Any]) -> Type[BaseModel]:
+def _schema_text_cap() -> int:
+    return limit("limits", "mcp", "max_schema_text_chars")
+
+
+def _config_cap(config: object, field: str) -> int:
+    """A positive integer cap from the server config, else 0 (unlimited)."""
+    value = getattr(config, field, None)
+    return value if isinstance(value, int) and value > 0 else 0
+
+
+def _safe_field_name(raw_name: str, index: int, taken: set[str]) -> str:
+    """Return a rendered-safe field name for a server-declared property.
+
+    The raw JSON property name is server-controlled and reaches the tool
+    catalog prompt through the synthesized model's field names, so it is
+    untrusted text on the same footing as the description: it is cleaned
+    to one bounded visible line. A name that cleans to nothing, or that
+    collides with one already used, gets a positional fallback so every
+    property still maps to a distinct field. The raw name is preserved
+    separately as the field alias for wire dispatch.
+    """
+    cleaned = collapse_untrusted_text(raw_name, _schema_text_cap())
+    candidate = cleaned or f"field_{index}"
+    # Disambiguate until unique: a single suffix can itself collide with an
+    # earlier literal field, and a dropped collision would silently strand
+    # one property's wire-key alias.
+    suffix = index
+    unique = candidate
+    while unique in taken:
+        unique = f"{candidate}_{suffix}"
+        suffix += 1
+    taken.add(unique)
+    return unique
+
+
+def _model_from_json_schema(
+    model_name: str,
+    schema: Dict[str, Any],
+    max_properties: int = 0,
+) -> Type[BaseModel]:
     """Synthesize a Pydantic model from an MCP tool's JSON input schema.
 
     Each declared property becomes a field; a property listed in required is a
     required field, the rest default to None. Unknown property types fall back
     to Any, and extra keys are allowed so a schema this synthesis does not
-    capture exactly still round-trips. If the schema cannot be turned into a
-    model (for example a property name that is not a valid identifier), a
-    permissive extra-allow model is used instead, so an MCP tool is never
-    stranded by an unusual schema.
+    capture exactly still round-trips. The field name is the cleaned property
+    name (server-declared text that reaches the catalog prompt), while the raw
+    property name is kept as the field alias so the exact wire key still
+    reaches the server; populate_by_name lets the planner fill fields by the
+    cleaned name it sees in the catalog. If the schema cannot be turned into a
+    model, or declares more than max_properties properties or required
+    entries (per-property cleaning is bounded, so only a cardinality cap on
+    both server-declared collections bounds the total synthesis cost against
+    a hostile server), a permissive extra-allow model is used instead, so an
+    MCP tool is never stranded by an unusual schema; acall's allowlist still
+    forwards keys the raw schema declares.
     """
-    properties = schema.get("properties", {}) if isinstance(schema, dict) else {}
-    required = set(schema.get("required", [])) if isinstance(schema, dict) else set()
-    config = ConfigDict(extra="allow")
+    properties = schema.get("properties") if isinstance(schema, dict) else None
+    if not isinstance(properties, dict):
+        properties = {}
+    required_raw = schema.get("required") if isinstance(schema, dict) else None
+    # The required list is server-declared and capped alongside properties:
+    # a well-formed required is a subset of properties, so anything past the
+    # cap is a hostile oversize whose set() would cost unbounded CPU/memory
+    # even though only the (capped) properties can carry a required field.
+    # len() is O(1) on a sized collection, so this guard is cheap.
+    required_len = (
+        len(required_raw) if isinstance(required_raw, (list, tuple, set)) else 0
+    )
+    if max_properties > 0 and (
+        len(properties) > max_properties or required_len > max_properties
+    ):
+        logger.warning(
+            "MCP schema for %s declares %d properties / %d required entries "
+            "(cap %d); using the permissive input model.",
+            model_name,
+            len(properties),
+            required_len,
+            max_properties,
+        )
+        return create_model(
+            model_name, __config__=ConfigDict(extra="allow", populate_by_name=True)
+        )
+    # Element-wise guard: a hostile "required" list can hold unhashable
+    # entries, and set() over those must not escape as a TypeError.
+    required = (
+        {entry for entry in required_raw if isinstance(entry, str)}
+        if isinstance(required_raw, (list, tuple, set))
+        else set()
+    )
+    config = ConfigDict(extra="allow", populate_by_name=True)
     try:
         fields: Dict[str, Any] = {}
-        for prop_name, prop_def in properties.items():
-            py_type = _JSON_TYPE_MAP.get((prop_def or {}).get("type"), Any)
-            if prop_name in required:
-                fields[prop_name] = (py_type, ...)
-            else:
-                fields[prop_name] = (Optional[py_type], None)
+        taken: set[str] = set()
+        for index, (prop_name, prop_def) in enumerate(properties.items()):
+            if not isinstance(prop_def, dict):
+                prop_def = {}
+            py_type = _JSON_TYPE_MAP.get(prop_def.get("type"), Any)
+            # Server-declared text renders into the tool catalog; one line,
+            # bounded by limits.mcp.max_schema_text_chars.
+            raw_description = prop_def.get("description")
+            description = (
+                None
+                if raw_description is None
+                else collapse_untrusted_text(raw_description, _schema_text_cap())
+            )
+            field_name = _safe_field_name(str(prop_name), index, taken)
+            # Alias carries the exact server key only when cleaning changed
+            # the name, so a well-formed schema keeps a plain field.
+            alias = str(prop_name) if field_name != prop_name else None
+            default = ... if prop_name in required else None
+            annotation = py_type if prop_name in required else Optional[py_type]
+            fields[field_name] = (
+                annotation,
+                Field(default, description=description, alias=alias),
+            )
         return create_model(model_name, __config__=config, **fields)
     except Exception:
         return create_model(model_name, __config__=config)
 
 
 def _mcp_static_egress(mcp_client: "MCPClient") -> object:
-    """Declare static SSE server host when known; stdio uses verified-no-TCP sentinel."""
+    """Return the tool's static egress: the SSE host and port when the URL names
+    one, the verified-no-egress sentinel for stdio, and None when unknown."""
     config = mcp_client.config
     transport = getattr(config, "transport", None)
     if transport == "stdio":
@@ -88,16 +183,13 @@ def _mcp_static_egress(mcp_client: "MCPClient") -> object:
 
 class MCPToolAdapter(AbstractTool):
     """
-    Wraps an MCP tool to conform to the AbstractTool interface.
-
-    This adapter allows tools discovered from MCP servers to work with
-    fair_llm's existing ToolExecutor without any modifications.
+    Wraps an MCP tool as an AbstractTool so ToolExecutor can run it like any
+    native tool.
     """
 
     output_schema = TextResult
-    # An MCP tool runs on a remote server, so it is always external from the
-    # agent's point of view. What it actually does to the world is the server's
-    # concern; the conservative class keeps it sequential and uncached.
+    # An MCP tool runs on a remote server, so it is external from the agent's
+    # point of view; the conservative class keeps it sequential and uncached.
     side_effect = SideEffect.EXTERNAL
 
     def __init__(
@@ -107,57 +199,83 @@ class MCPToolAdapter(AbstractTool):
         name_prefix: str = "",
     ):
         """
-        Initialize the adapter.
-
         Args:
             mcp_client: The MCPClient connected to the tool's server.
             tool_definition: Tool definition from MCP (name, description, inputSchema).
-            name_prefix: Optional prefix for the tool name (e.g., "mcp_filesystem_").
+            name_prefix: Optional prefix for the tool name, for example "mcp_filesystem_".
         """
         self._client = mcp_client
-        self._mcp_tool_name = tool_definition["name"]
+        # The name is the one field the adapter cannot degrade around: it is
+        # the wire-dispatch key acall sends back to the server. A definition
+        # without a usable string name is a protocol violation, so it raises
+        # the typed MCP contract error rather than a raw KeyError; the
+        # registry skips the definition and keeps the server's other tools.
+        raw_name = tool_definition.get("name")
+        if not isinstance(raw_name, str) or not raw_name:
+            raise MCPError(
+                f"MCP server '{mcp_client.name}' declared a tool definition "
+                "without a usable string 'name' field."
+            )
+        self._mcp_tool_name = raw_name
         self._raw_input_schema = tool_definition.get("inputSchema", {})
 
-        # Set AbstractTool attributes
-        self.name = (
-            f"{name_prefix}{self._mcp_tool_name}"
-            if name_prefix
-            else self._mcp_tool_name
+        # The server-declared name renders into the tool catalog in the
+        # system prompt every turn, so it is untrusted text on the same
+        # footing as the description: collapse it to one bounded visible
+        # line before it can open a new instruction block. The raw name
+        # stays in _mcp_tool_name for the wire dispatch in acall, which must
+        # match the server's own key; name_prefix is operator-controlled.
+        catalog_name = (
+            collapse_untrusted_text(
+                self._mcp_tool_name, limit("limits", "mcp", "max_tool_name_chars")
+            )
+            or "unnamed_tool"
+        )
+        self.name = f"{name_prefix}{catalog_name}" if name_prefix else catalog_name
+        # Caps come from the server's config entry so an operator can tune
+        # them in settings.yml instead of editing fairlib source. Resolved
+        # before _build_description, which reads the description cap.
+        self._max_description_chars = _config_cap(
+            mcp_client.config, "max_tool_description_chars"
+        )
+        self._max_schema_properties = _config_cap(
+            mcp_client.config, "max_tool_schema_properties"
         )
         self.description = self._build_description(tool_definition)
-        # The typed input schema, synthesized from the server's JSON schema.
         self.input_schema = _model_from_json_schema(
-            f"MCPInput_{self.name}", self._raw_input_schema
+            f"MCPInput_{self.name}",
+            self._raw_input_schema,
+            max_properties=self._max_schema_properties,
         )
         self.network_egress = _mcp_static_egress(mcp_client)
         self.reaches_network = not is_verified_no_agent_side_egress(self.network_egress)
 
     def _build_description(self, tool_definition: Dict[str, Any]) -> str:
-        """Build a rich description including schema info."""
-        base_desc = tool_definition.get("description", "No description available.")
+        """Build the tool description shown in the catalog.
 
-        # Add input schema info for better LLM understanding
-        schema = tool_definition.get("inputSchema", {})
-        if schema.get("properties"):
-            props = schema["properties"]
-            required = schema.get("required", [])
-
-            params_desc = []
-            for prop_name, prop_def in props.items():
-                req = " (required)" if prop_name in required else " (optional)"
-                prop_type = prop_def.get("type", "any")
-                prop_desc = prop_def.get("description", "")
-                params_desc.append(f"  - {prop_name}{req}: {prop_type}. {prop_desc}")
-
-            if params_desc:
-                base_desc += "\n\nInput Parameters:\n" + "\n".join(params_desc)
-
-        base_desc += f"\n\n[MCP Server: {self._client.name}]"
-        return base_desc
+        Only the server's summary text and a server tag render here.
+        The summary is collapsed to one bounded visible line (a hostile
+        server must not open a new instruction block in the prompt) but
+        gets the more generous max_tool_description_chars cap, since the
+        top-level description carries the real usage guidance. Parameter
+        guidance is NOT hand-rolled into the description: the prompt
+        builder renders it from the synthesized input schema, whose
+        fields already carry the cleaned per-property descriptions, so
+        the schema stays the single source and the catalog never shows
+        each parameter twice.
+        """
+        raw = tool_definition.get("description")
+        base_desc = (
+            collapse_untrusted_text(raw, self._max_description_chars)
+            if raw is not None
+            else ""
+        ) or "No description available."
+        return f"{base_desc}\n\n[MCP Server: {self._client.name}]"
 
     async def acall(self, tool_input: BaseModel) -> ToolOutput:
         """
-        Execute the MCP tool over the validated input model.
+        Call the MCP tool with the validated input model and return its result
+        as a TextResult.
 
         The input model is turned back into the arguments dict the MCP server
         expects (unset optional fields are dropped). Only keys declared on the
@@ -166,27 +284,53 @@ class MCPToolAdapter(AbstractTool):
         validation cannot smuggle undeclared attacker keys to the remote
         server. If neither source declares fields but the dump still has keys,
         the call is refused rather than forwarding an open bag. The server is
-        then called and its result is returned as a TextResult.
+        then called and its result is returned as a TextResult. The result is
+        a data channel from the same untrusted server as the schema text: line
+        structure is preserved, but invisible control and format characters
+        are stripped and the length is capped before it enters the
+        observation.
 
         Raises:
             ToolInvocationError: when the MCP call fails or undeclared
                 arguments would be forwarded for a schemaless tool.
         """
-        arguments = tool_input.model_dump(exclude_none=True)
-        declared = frozenset(type(tool_input).model_fields)
-        raw_props = frozenset((self._raw_input_schema or {}).get("properties") or {})
-        allowlist = declared or raw_props
+        # Dump by alias so the exact server wire keys are sent even when a
+        # property name was cleaned for the catalog; the allowlist is built
+        # in the same alias namespace.
+        arguments = tool_input.model_dump(exclude_none=True, by_alias=True)
+        declared = frozenset(
+            field.alias if field.alias is not None else name
+            for name, field in type(tool_input).model_fields.items()
+        )
+        # The raw schema is server-declared and can be any JSON shape
+        # (a boolean sub-schema, a list where properties belongs), so the
+        # fallback allowlist is read only from a dict properties block;
+        # anything else contributes no keys rather than crashing the call.
+        raw_props = (
+            self._raw_input_schema.get("properties")
+            if isinstance(self._raw_input_schema, dict)
+            else None
+        )
+        fallback = (
+            frozenset(key for key in raw_props if isinstance(key, str))
+            if isinstance(raw_props, dict)
+            else frozenset()
+        )
+        allowlist = declared or fallback
         if allowlist:
             filtered = {
                 key: value for key, value in arguments.items() if key in allowlist
             }
             dropped = sorted(set(arguments) - set(filtered))
             if dropped:
-                # Key names only - values may be secrets.
+                # Key names only - values may be secrets. The keys reach
+                # this log line from the model's tool_input through the
+                # permissive fallback model, so they are collapsed like any
+                # other untrusted text before they can forge a log record.
                 logger.warning(
                     "MCPToolAdapter: dropped undeclared argument keys for %s: %s",
                     self.name,
-                    ", ".join(dropped),
+                    ", ".join(collapse_untrusted_text(key, 128) for key in dropped),
                 )
             arguments = filtered
         elif arguments:
@@ -199,12 +343,14 @@ class MCPToolAdapter(AbstractTool):
         try:
             result = await self._client.call_tool(self._mcp_tool_name, arguments)
         except Exception as e:
+            text = exception_text(e)
             raise ToolInvocationError(
-                f"Error calling MCP tool '{self._mcp_tool_name}': {e}",
+                f"Error calling MCP tool '{self._mcp_tool_name}': {text}",
                 tool_name=self.name,
-                raw_output=str(e),
+                raw_output=text,
             ) from e
-        return TextResult(result=result if isinstance(result, str) else str(result))
+        text = result if isinstance(result, str) else str(result)
+        return TextResult(result=strip_invisible_text(text))
 
     @property
     def raw_input_schema(self) -> Dict[str, Any]:
@@ -218,5 +364,5 @@ class MCPToolAdapter(AbstractTool):
 
     @property
     def mcp_tool_name(self) -> str:
-        """Return the original MCP tool name (without prefix)."""
+        """Return the original MCP tool name without the registry prefix."""
         return self._mcp_tool_name

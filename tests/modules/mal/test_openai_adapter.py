@@ -2,17 +2,17 @@
 
 """
 Unit tests for the OpenAI adapter.
-All tests mock the OpenAI client — no real API calls needed.
+All tests mock the OpenAI client - no real API calls needed.
 """
 
-import pytest
 import asyncio
-from unittest.mock import MagicMock, AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
 
 from fairlib.core.errors import AdapterError, DegradedResponse
 from fairlib.core.interfaces.llm import ModelDescription
 from fairlib.core.message import Message
-
 
 # ---------------------------------------------------------------------------
 # Helper to build a mock adapter
@@ -347,3 +347,32 @@ class TestGetModelCapabilities:
         assert caps["supports_async"] is True
         assert caps["supports_tool_calling"] is True
         assert "max_context_window" in caps
+
+
+class _HostileSdkException(Exception):
+    def __str__(self):
+        raise RuntimeError("hostile __str__")
+
+
+def test_hostile_sdk_exception_becomes_degraded_response():
+    """A provider exception whose __str__ raises still crosses the MAL
+    boundary as a typed DegradedResponse."""
+    from fairlib.core.errors import DegradedResponse
+    from fairlib.core.message import Message
+    from fairlib.modules.mal.openai_adapter import OpenAIAdapter
+
+    class _Completions:
+        def create(self, **kwargs):
+            raise _HostileSdkException("simulated")
+
+    class _Chat:
+        completions = _Completions()
+
+    class _Client:
+        chat = _Chat()
+
+    adapter = OpenAIAdapter(api_key="sk-test-not-real", model_name="gpt-4o")
+    adapter.sync_client = _Client()
+    with pytest.raises(DegradedResponse) as info:
+        adapter.invoke([Message(role="user", content="hi")])
+    assert "<unrenderable _HostileSdkException>" in str(info.value)

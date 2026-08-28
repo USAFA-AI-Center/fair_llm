@@ -5,19 +5,27 @@ import operator as op
 
 from pydantic import BaseModel, Field
 
-from fairlib.core.interfaces.tools import AbstractTool, SideEffect, TextResult, ToolOutput
 from fairlib.core.errors import ToolInvocationError
+from fairlib.core.interfaces.tools import (
+    AbstractTool,
+    SideEffect,
+    TextResult,
+    ToolOutput,
+)
 
 
 class CalculatorInput(BaseModel):
     """The arithmetic expression to evaluate."""
-    expression: str = Field(description="An arithmetic expression, e.g. '10 + 5 * (2 - 3)'.")
+
+    expression: str = Field(
+        description="An arithmetic expression, e.g. '10 + 5 * (2 - 3)'."
+    )
 
 
 class SafeCalculatorTool(AbstractTool):
     """
-    A calculator tool that safely evaluates mathematical expressions
-    using Python's AST (Abstract Syntax Tree). Supports +, -, *, /, and parentheses.
+    Evaluates arithmetic expressions by walking their AST, so no code is
+    executed. Supports +, -, *, /, and parentheses.
     """
 
     name = "safe_calculator"
@@ -30,24 +38,20 @@ class SafeCalculatorTool(AbstractTool):
     side_effect = SideEffect.READ_ONLY
 
     def __init__(self):
-        # Supported operators mapped to their actual implementations
         self._operators = {
             ast.Add: op.add,
             ast.Sub: op.sub,
             ast.Mult: op.mul,
             ast.Div: op.truediv,
-            ast.USub: op.neg,  # Unary minus
-            ast.UAdd: op.pos   # Unary plus
+            ast.USub: op.neg,
+            ast.UAdd: op.pos,
         }
 
     async def acall(self, tool_input: CalculatorInput) -> ToolOutput:
-        """
-        Evaluates a mathematical expression using the AST module.
-        """
+        """Evaluate the expression and return the result as a TextResult."""
         expression = tool_input.expression
         try:
-            # Parse the expression into an AST
-            expr_ast = ast.parse(expression, mode='eval')
+            expr_ast = ast.parse(expression, mode="eval")
             result = self._eval(expr_ast.body)
         except ToolInvocationError:
             raise
@@ -60,10 +64,7 @@ class SafeCalculatorTool(AbstractTool):
         return TextResult(result=f"The result of '{expression}' is {result}")
 
     def _eval(self, node):
-        """
-        Recursively evaluates an AST node.
-        Only allows safe operations: numbers, binary and unary math.
-        """
+        """Recursively evaluate an AST node, allowing only numbers and the supported operators."""
         if isinstance(node, ast.BinOp):
             left = self._eval(node.left)
             right = self._eval(node.right)
@@ -71,7 +72,9 @@ class SafeCalculatorTool(AbstractTool):
             if operator_type in self._operators:
                 return self._operators[operator_type](left, right)
             else:
-                raise ToolInvocationError(f"Unsupported operator: {operator_type}", tool_name=self.name)
+                raise ToolInvocationError(
+                    f"Unsupported operator: {operator_type}", tool_name=self.name
+                )
 
         elif isinstance(node, ast.UnaryOp):
             operand = self._eval(node.operand)
@@ -79,7 +82,9 @@ class SafeCalculatorTool(AbstractTool):
             if operator_type in self._operators:
                 return self._operators[operator_type](operand)
             else:
-                raise ToolInvocationError(f"Unsupported unary operator: {operator_type}", tool_name=self.name)
+                raise ToolInvocationError(
+                    f"Unsupported unary operator: {operator_type}", tool_name=self.name
+                )
 
         elif isinstance(node, ast.Num):  # Python 3.8 and earlier
             return node.n
@@ -88,7 +93,12 @@ class SafeCalculatorTool(AbstractTool):
             if isinstance(node.value, (int, float)):
                 return node.value
             else:
-                raise ToolInvocationError("Only numeric constants are allowed", tool_name=self.name)
+                raise ToolInvocationError(
+                    "Only numeric constants are allowed", tool_name=self.name
+                )
 
         else:
-            raise ToolInvocationError(f"Unsupported expression node: {type(node).__name__}", tool_name=self.name)
+            raise ToolInvocationError(
+                f"Unsupported expression node: {type(node).__name__}",
+                tool_name=self.name,
+            )

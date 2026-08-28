@@ -1,9 +1,8 @@
 """Lightweight agent checkpoints anchored to message-history positions.
 
-A checkpoint stores *where* in an agent's in-memory history to resume from, not a
-copy of the messages themselves.  Rewinding is therefore a list truncation and is
-safe to create often.  Crash recovery that needs message copies lives in the
-session store, which is intentionally a separate concern.
+A checkpoint records where in the agent's history to resume from, not the
+messages themselves, so rewinding is a list truncation. Crash recovery that
+needs message copies lives in the session store.
 """
 
 from __future__ import annotations
@@ -45,17 +44,17 @@ class AgentCheckpoint(AbstractCheckpoint):
 
         target = Path(path)
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(json.dumps(self.to_dict(), indent=2, sort_keys=True), encoding="utf-8")
+        target.write_text(
+            json.dumps(self.to_dict(), indent=2, sort_keys=True), encoding="utf-8"
+        )
         return target
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Self:
-        """Load the current or an older checkpoint shape.
+        """Load the current checkpoint shape or migrate the version-0 shape.
 
-        Version 0 was the prototype shape used in demos: a bare position mapping
-        of the form {"position": N}. The migration maps that position to
-        history_length and stamps the current version while preserving metadata
-        when present.
+        Version 0 is a bare {"position": N} mapping; its position becomes
+        history_length and the record is stamped with the current version.
         """
 
         raw = dict(data)
@@ -63,7 +62,9 @@ class AgentCheckpoint(AbstractCheckpoint):
         if version == 0:
             raw = {
                 "version": CHECKPOINT_VERSION,
-                "history_length": int(raw.get("history_length", raw.get("position", 0))),
+                "history_length": int(
+                    raw.get("history_length", raw.get("position", 0))
+                ),
                 "checkpoint_id": str(raw.get("checkpoint_id", uuid4().hex)),
                 "created_at": str(raw.get("created_at", _utc_now())),
                 "metadata": dict(raw.get("metadata", {})),

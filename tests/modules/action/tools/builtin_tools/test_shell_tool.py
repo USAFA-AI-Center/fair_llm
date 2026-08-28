@@ -122,3 +122,17 @@ def test_to_text_handles_bytes_str_and_none():
     assert _to_text(b"bytes here") == "bytes here"
     # invalid UTF-8 is replaced, not raised (U+FFFD per replaced byte)
     assert _to_text(b"\xff\xfe") == "\ufffd\ufffd"
+
+
+@pytest.mark.asyncio
+async def test_timeout_ceiling_reads_settings(root, restore_settings_singleton):
+    import fairlib.core.config as config_mod
+
+    config_mod.settings.limits.shell.max_timeout_seconds = 2
+    tool = ShellTool(root, AllowAllSecurity())
+    with pytest.raises(ToolInvocationError, match="exceeds limits.shell.max_timeout"):
+        await tool.acall(ShellInput(command="echo hi", timeout=5))
+    with pytest.raises(ToolInvocationError, match="No timeout was requested"):
+        await tool.acall(ShellInput(command="echo hi"))
+    out = await tool.acall(ShellInput(command="echo hi", timeout=1))
+    assert "hi" in out.render()

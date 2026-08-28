@@ -1,17 +1,10 @@
-"""
-Core prompt engineering infrastructure.
+"""Prompt construction: item value types, wire models, PromptBuilder, and schema rendering.
 
-The package is split by concern:
-- prompt item value types live in fairlib.core.prompts.items
-- prompt wire models live in fairlib.core.prompts.models
-- prompt builders live in fairlib.core.prompts.builders
-- schema-to-text rendering lives in fairlib.core.prompts.schema_render
-- conversation history lives in fairlib.core.history
-- agent capabilities live in fairlib.core.capabilities
-
-For backwards compatibility, every historical fairlib.core.prompts public
-name is lazily re-exported here, so imports such as
-"from fairlib.core.prompts import PromptBuilder, History" continue to work.
+The package is split by concern: item value types in items, the wire models
+(PromptContent, PromptRendered, PromptsSection, PromptCapture) in models,
+PromptBuilder in builders, and schema-to-text rendering in schema_render.
+Every public name, including History and AgentCapability from their own
+modules, is lazily re-exported here so "from fairlib.core.prompts import X" works.
 """
 
 from __future__ import annotations
@@ -29,7 +22,7 @@ _LAZY_LOAD_MAP = {
     "FormatInstruction": "fairlib.core.prompts.items",
     "Example": "fairlib.core.prompts.items",
     "DateContextMixin": "fairlib.core.prompts.items",
-    # Schema-to-text rendering (shared by the catalog and the tool executor)
+    # Schema-to-text rendering
     "render_schema_fields": "fairlib.core.prompts.schema_render",
     "render_schema_example": "fairlib.core.prompts.schema_render",
     "render_schema_hint": "fairlib.core.prompts.schema_render",
@@ -40,7 +33,7 @@ _LAZY_LOAD_MAP = {
     "PromptRendered": "fairlib.core.prompts.models",
     "PromptsSection": "fairlib.core.prompts.models",
     "PromptCapture": "fairlib.core.prompts.models",
-    # Compatibility re-exports for relocated concerns
+    # Re-exports from sibling modules
     "History": "fairlib.core.history",
     "AgentCapability": "fairlib.core.capabilities",
 }
@@ -84,6 +77,7 @@ def __dir__() -> list[str]:
 
 if TYPE_CHECKING:
     from fairlib.core.capabilities import AgentCapability
+    from fairlib.core.history import History
     from fairlib.core.prompts.builders import PromptBuilder
     from fairlib.core.prompts.items import (
         DateContextMixin,
@@ -106,4 +100,3 @@ if TYPE_CHECKING:
         render_schema_fields,
         render_schema_hint,
     )
-    from fairlib.core.history import History

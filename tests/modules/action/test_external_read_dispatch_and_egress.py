@@ -18,11 +18,11 @@ from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import NetworkEgressDeniedEvent, ToolBatchScheduledEvent
 from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.interfaces.tools import (
+    VERIFIED_NO_AGENT_SIDE_EGRESS,
     AbstractTool,
     SideEffect,
     TextResult,
     ToolOutput,
-    VERIFIED_NO_AGENT_SIDE_EGRESS,
 )
 from fairlib.core.message import Action
 from fairlib.modules.action.executor import ToolExecutor

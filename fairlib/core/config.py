@@ -1,4 +1,4 @@
-# fairlib.core.config.py
+"""Settings loading: YAML file -> validated AppSettings singleton, plus resolve_setting."""
 
 import os
 from pathlib import Path
@@ -25,34 +25,22 @@ def _resolve_config_path(path: Optional[Union[str, Path]] = None) -> Path:
 
 
 def load_settings(path: Optional[Union[str, Path]] = None) -> AppSettings:
-    """
-    Loads settings from a YAML file and validates them using Pydantic.
+    """Load a settings YAML file and validate it into AppSettings.
 
-    Resolution order when path is not given:
-    1. FAIR_LLM_SETTINGS environment variable (absolute or relative path)
-    2. Packaged fairlib/config/settings.yml inside the installed wheel
-
-    Consumers that should not depend on the packaged file can set
-    FAIR_LLM_SETTINGS to a project-local YAML, call configure_settings(path=...)
-    to replace the module-level singleton, or construct adapters with explicit
-    kwargs.
-
-    The module-level settings object is created at first import; changing
-    FAIR_LLM_SETTINGS after import does not reload configuration.
-
-    Whoever controls the process environment controls which YAML file is
-    loaded, including any security-related fields (for example allowed egress).
-    Parsing uses yaml.safe_load only (no arbitrary object deserialization).
+    Without an explicit path, the FAIR_LLM_SETTINGS environment variable is
+    used, then the packaged fairlib/config/settings.yml. The module-level
+    singleton is built at first import; use configure_settings to replace it.
+    Parsing uses yaml.safe_load only.
 
     Args:
-        path: Optional explicit path to a settings YAML file (str or Path).
+        path: Optional explicit path to a settings YAML file.
 
     Returns:
-        An instance of AppSettings containing the application configuration.
+        The validated AppSettings.
 
     Raises:
-        ConfigurationError: If the settings file is missing, empty, malformed,
-            or fails schema validation.
+        ConfigurationError: If the file is missing, unreadable, empty,
+            malformed, or fails schema validation.
     """
     config_path = _resolve_config_path(path)
 
@@ -88,12 +76,9 @@ def load_settings(path: Optional[Union[str, Path]] = None) -> AppSettings:
 def configure_settings(path: Optional[Union[str, Path]] = None) -> AppSettings:
     """Load YAML and update the module-level settings singleton in place.
 
-    Call before constructing ToolExecutor, SimpleAgent, or other components
-    that read via resolve_setting() or import settings from fairlib.
-    FAIR_LLM_SETTINGS still applies when path is None.
-
-    Mutates the existing AppSettings instance so every reference (including
-    fairlib.settings imported at package load) observes the new values.
+    The existing AppSettings instance is mutated so every reference, including
+    fairlib.settings, observes the new values. Call it before constructing
+    components that read settings.
     """
     loaded = load_settings(path)
     for field_name in type(loaded).model_fields:
@@ -101,7 +86,7 @@ def configure_settings(path: Optional[Union[str, Path]] = None) -> AppSettings:
     return settings
 
 
-# Create a single, validated settings object for the application to import
+# The validated settings singleton the rest of the framework imports.
 settings = load_settings()
 
 
@@ -123,21 +108,11 @@ def resolve_setting(
 def resolve_setting(
     explicit: Optional[T], *path: str, required: bool = False
 ) -> Optional[T]:
-    """Resolve an optional constructor override against central settings.
+    """Return explicit when given, else the settings value at the attribute path.
 
-    Collapses the repeated pattern where a component takes an override knob
-    defaulting to None and falls back to a field on the settings singleton
-    when the caller did not pass one. explicit wins whenever it is not None,
-    so a component stays constructable from an explicit value without reading
-    settings. When explicit is None the value is read from settings by
-    attribute path, e.g. resolve_setting(None, "tool_dispatch",
-    "max_actions_per_turn") returns settings.tool_dispatch.max_actions_per_turn.
-
-    An optional knob keeps its schema default and is returned as-is
-    (optional-and-missing -> default). A knob the component cannot run without
-    passes required=True, which turns a missing (None) value into a typed
-    ConfigurationError rather than letting None flow on as a silent
-    misconfiguration (mandatory-and-missing -> ConfigurationError).
+    resolve_setting(None, "tool_dispatch", "max_actions_per_turn") reads
+    settings.tool_dispatch.max_actions_per_turn. With required=True a None
+    result raises ConfigurationError instead of flowing on silently.
     """
     if explicit is not None:
         return explicit
@@ -146,9 +121,7 @@ def resolve_setting(
         try:
             value = getattr(value, attr)
         except AttributeError as exc:
-            # A bad path segment is a programmer error, but it crosses the
-            # config boundary, so it fails as a typed ConfigurationError like
-            # the missing-required case rather than a raw AttributeError.
+            # A bad path segment crosses the config boundary as a typed error.
             raise ConfigurationError(
                 "Setting path '" + ".".join(path) + "' does not exist: " + str(exc)
             ) from exc

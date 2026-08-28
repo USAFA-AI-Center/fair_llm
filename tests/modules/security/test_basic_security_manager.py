@@ -1,10 +1,11 @@
 import re
+
 import pytest
 
 from fairlib.core.errors import EgressPolicyDeniedError
 from fairlib.modules.security.basic_security_manager import (
-    BasicSecurityManager,
     DEFAULT_PROMPT_INJECTION_PATTERNS,
+    BasicSecurityManager,
 )
 
 
@@ -20,7 +21,7 @@ def test_init_with_custom_patterns():
     custom = [re.compile(r"forbidden", re.I)]
     mgr = BasicSecurityManager(patterns=custom)
     assert mgr.validation_patterns is custom
-    # ensure defaults aren’t present unless passed in
+    # ensure defaults aren't present unless passed in
     assert len(mgr.validation_patterns) == 1
 
 
@@ -107,3 +108,17 @@ def test_allowed_egress_accepts_yaml_list_shape():
     mgr.validate_network_egress("api.openai.com", 443)
     with pytest.raises(EgressPolicyDeniedError):
         mgr.validate_network_egress("other.host", 443)
+
+
+def test_sandbox_code_execution_renders_a_hostile_exception():
+    """The executed code is the model's, and so is the exception it raises;
+    one whose __str__ raises still comes back as the documented error text."""
+    mgr = BasicSecurityManager()
+    code = (
+        "class Boom(Exception):\n"
+        "    def __str__(self):\n"
+        "        raise RuntimeError('gotcha')\n"
+        "raise Boom('x')\n"
+    )
+    out = mgr.sandbox_code_execution(code, language="python")
+    assert out == "Error during execution: <unrenderable Boom>"

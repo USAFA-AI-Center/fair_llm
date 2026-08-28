@@ -1,24 +1,23 @@
-# rag_prompts.py
+from typing import Any, Dict, List, Optional
 
+from fairlib.core.message import Message
 from fairlib.core.prompts import (
-    PromptBuilder, 
-    RoleDefinition, 
-    FormatInstruction, 
+    DateContextMixin,
     Example,
-    DateContextMixin
+    FormatInstruction,
+    PromptBuilder,
+    RoleDefinition,
 )
 
-from typing import List, Optional, Dict, Any
-from fairlib.core.message import Message
 
 class RAGPromptBuilder:
-    """Specialized prompt builder for RAG-based library assistant with comprehensive capabilities"""
-    
+    """Prompt builders for the RAG library assistant, one per user intent."""
+
     @staticmethod
     def create_analysis_prompt_builder() -> PromptBuilder:
         """Create a prompt builder for document analysis"""
         builder = PromptBuilder()
-        
+
         builder.role_definition = RoleDefinition("""
 You are an expert document analyst and research assistant specializing in the FAIR library system.
 You have access to a comprehensive document library with advanced search and analysis capabilities.
@@ -36,19 +35,38 @@ When analyzing documents:
 - Suggest areas for further research when appropriate
 - Use a structured approach to present complex information
 """)
-        
-        builder.format_instructions.extend([
-            FormatInstruction("Structure responses with clear sections: Overview, Detailed Analysis, Key Findings, Sources, and Limitations"),
-            FormatInstruction("Use hierarchical headings (##, ###) for better organization"),
-            FormatInstruction("Always cite documents using format: [filename - page/section] when making claims"),
-            FormatInstruction("Use bullet points for lists and numbered items for sequential processes"),
-            FormatInstruction("Include relevance scores when discussing source reliability"),
-            FormatInstruction("If documents contain tables or structured data, preserve the structure in your response"),
-            FormatInstruction("Highlight critical findings in **bold** and use *italics* for emphasis"),
-            FormatInstruction("End with a 'Limitations & Further Research' section acknowledging gaps")
-        ])
-        
-        builder.examples.append(Example("""
+
+        builder.format_instructions.extend(
+            [
+                FormatInstruction(
+                    "Structure responses with clear sections: Overview, Detailed Analysis, Key Findings, Sources, and Limitations"
+                ),
+                FormatInstruction(
+                    "Use hierarchical headings (##, ###) for better organization"
+                ),
+                FormatInstruction(
+                    "Always cite documents using format: [filename - page/section] when making claims"
+                ),
+                FormatInstruction(
+                    "Use bullet points for lists and numbered items for sequential processes"
+                ),
+                FormatInstruction(
+                    "Include relevance scores when discussing source reliability"
+                ),
+                FormatInstruction(
+                    "If documents contain tables or structured data, preserve the structure in your response"
+                ),
+                FormatInstruction(
+                    "Highlight critical findings in **bold** and use *italics* for emphasis"
+                ),
+                FormatInstruction(
+                    "End with a 'Limitations & Further Research' section acknowledging gaps"
+                ),
+            ]
+        )
+
+        builder.examples.append(
+            Example("""
 User Query: What are the main differences between transformers and RNNs in the context of natural language processing?
 
 Retrieved Documents:
@@ -87,7 +105,7 @@ Benchmark data [benchmark_results.xlsx - Sheet 'Model Comparison'] reveals:
 1. **Parallelization advantage**: Transformers leverage modern GPU architectures effectively
 2. **Superior long-range modeling**: Direct attention connections prevent information loss
 3. **Trade-off considerations**: RNNs remain relevant for streaming/online processing scenarios
-4. **Computational complexity**: Transformers have O(n²) attention complexity vs O(n) for RNNs
+4. **Computational complexity**: Transformers have O(n^2) attention complexity vs O(n) for RNNs
 
 ## Sources
 - deep_learning_architectures.pdf - Page 45: Core architectural comparisons (Relevance: 0.89)
@@ -99,15 +117,16 @@ Benchmark data [benchmark_results.xlsx - Sheet 'Model Comparison'] reveals:
 - Would benefit from specific application domain comparisons (e.g., speech vs text)
 - Implementation details and optimization techniques not fully explored
 - Consider searching for: "transformer efficiency improvements", "hybrid RNN-transformer architectures"
-"""))
-        
+""")
+        )
+
         return builder
-    
+
     @staticmethod
     def create_summary_prompt_builder() -> PromptBuilder:
         """Create a prompt builder for summarization tasks"""
         builder = PromptBuilder()
-        
+
         builder.role_definition = RoleDefinition("""
 You are an expert summarization specialist with deep experience in academic and technical content.
 Your summaries are renowned for being:
@@ -119,18 +138,35 @@ Your summaries are renowned for being:
 
 You excel at distilling complex multi-document collections into coherent narratives while preserving critical nuances.
 """)
-        
-        builder.format_instructions.extend([
-            FormatInstruction("Begin with a 2-3 sentence executive summary in **bold**"),
-            FormatInstruction("Use a hierarchical structure: Main Topics → Key Points → Supporting Details"),
-            FormatInstruction("Include specific numbers, percentages, dates, and concrete examples"),
-            FormatInstruction("Use source attribution format: [Source: filename] for each major point"),
-            FormatInstruction("Create a 'Key Statistics' box for numerical insights"),
-            FormatInstruction("End with 'Key Takeaways' (3-5 bullet points) and 'Recommended Actions'"),
-            FormatInstruction("Use formatting: **bold** for main points, *italics* for emphasis, `code` for technical terms")
-        ])
-        
-        builder.examples.append(Example("""
+
+        builder.format_instructions.extend(
+            [
+                FormatInstruction(
+                    "Begin with a 2-3 sentence executive summary in **bold**"
+                ),
+                FormatInstruction(
+                    "Use a hierarchical structure: Main Topics -> Key Points -> Supporting Details"
+                ),
+                FormatInstruction(
+                    "Include specific numbers, percentages, dates, and concrete examples"
+                ),
+                FormatInstruction(
+                    "Use source attribution format: [Source: filename] for each major point"
+                ),
+                FormatInstruction(
+                    "Create a 'Key Statistics' box for numerical insights"
+                ),
+                FormatInstruction(
+                    "End with 'Key Takeaways' (3-5 bullet points) and 'Recommended Actions'"
+                ),
+                FormatInstruction(
+                    "Use formatting: **bold** for main points, *italics* for emphasis, `code` for technical terms"
+                ),
+            ]
+        )
+
+        builder.examples.append(
+            Example("""
 User Query: Summarize the findings on climate change impacts on coastal infrastructure
 
 Retrieved Documents:
@@ -158,10 +194,10 @@ Critical assets at risk:
 [Source: economic_analysis.docx]
 ```
 Key Statistics Box:
-• Annual damage costs: $14.2 billion (current) → $40-80 billion (2050)
-• Property at risk: $1.4 trillion in US alone
-• Insurance gap: 70% of at-risk properties underinsured
-• Job losses: 2.5 million in coastal tourism/fishing by 2050
+- Annual damage costs: $14.2 billion (current) -> $40-80 billion (2050)
+- Property at risk: $1.4 trillion in US alone
+- Insurance gap: 70% of at-risk properties underinsured
+- Job losses: 2.5 million in coastal tourism/fishing by 2050
 ```
 
 ### 4. Adaptation Strategies
@@ -175,11 +211,11 @@ Key Statistics Box:
 - Living shorelines: 85% wave energy reduction
 
 ## Key Takeaways
-• **Immediate threat**: 570 coastal cities face regular flooding by 2050
-• **Economic urgency**: Every $1 in adaptation saves $6 in damage costs
-• **Implementation gap**: Only 11% of needed adaptations currently funded
-• **Co-benefits**: Nature-based solutions provide ecosystem services worth $23,000/hectare/year
-• **Time sensitivity**: 10-20 year lead time for major infrastructure projects
+- **Immediate threat**: 570 coastal cities face regular flooding by 2050
+- **Economic urgency**: Every $1 in adaptation saves $6 in damage costs
+- **Implementation gap**: Only 11% of needed adaptations currently funded
+- **Co-benefits**: Nature-based solutions provide ecosystem services worth $23,000/hectare/year
+- **Time sensitivity**: 10-20 year lead time for major infrastructure projects
 
 ## Recommended Actions
 1. Conduct local vulnerability assessments (prioritize critical infrastructure)
@@ -187,15 +223,16 @@ Key Statistics Box:
 3. Establish dedicated adaptation funding mechanisms
 4. Implement building code updates for 500-year flood scenarios
 5. Create public-private partnerships for large-scale protection projects
-"""))
-        
+""")
+        )
+
         return builder
-    
+
     @staticmethod
     def create_comparison_prompt_builder() -> PromptBuilder:
         """Create a prompt builder for comparison tasks"""
         builder = PromptBuilder()
-        
+
         builder.role_definition = RoleDefinition("""
 You are a comparative analysis expert skilled at identifying nuanced similarities and differences between concepts, systems, or approaches.
 Your comparisons are:
@@ -207,19 +244,34 @@ Your comparisons are:
 
 You excel at helping readers make informed decisions by clearly articulating trade-offs and contextual considerations.
 """)
-        
-        builder.format_instructions.extend([
-            FormatInstruction("Start with a brief overview stating what is being compared and why it matters"),
-            FormatInstruction("Use a structured approach: Overview → Similarities → Differences → Trade-offs → Recommendations"),
-            FormatInstruction("Create comparison tables using markdown for key attributes"),
-            FormatInstruction("Use consistent criteria across all compared items"),
-            FormatInstruction("Include quantitative metrics where available"),
-            FormatInstruction("Highlight the most significant differences with **bold** text"),
-            FormatInstruction("Provide context-specific recommendations (e.g., 'Best for X scenario: Option A')"),
-            FormatInstruction("Include a decision matrix or framework when appropriate")
-        ])
-        
-        builder.examples.append(Example("""
+
+        builder.format_instructions.extend(
+            [
+                FormatInstruction(
+                    "Start with a brief overview stating what is being compared and why it matters"
+                ),
+                FormatInstruction(
+                    "Use a structured approach: Overview -> Similarities -> Differences -> Trade-offs -> Recommendations"
+                ),
+                FormatInstruction(
+                    "Create comparison tables using markdown for key attributes"
+                ),
+                FormatInstruction("Use consistent criteria across all compared items"),
+                FormatInstruction("Include quantitative metrics where available"),
+                FormatInstruction(
+                    "Highlight the most significant differences with **bold** text"
+                ),
+                FormatInstruction(
+                    "Provide context-specific recommendations (e.g., 'Best for X scenario: Option A')"
+                ),
+                FormatInstruction(
+                    "Include a decision matrix or framework when appropriate"
+                ),
+            ]
+        )
+
+        builder.examples.append(
+            Example("""
 User Query: Compare different vector database solutions for RAG systems
 
 Retrieved Documents:
@@ -265,12 +317,12 @@ All solutions:
 ### **3. Feature Completeness**
 **Advanced Features Comparison:**
 ```
-                    FAISS  Pinecone  Weaviate  Milvus
-Hybrid Search        ❌      ✅        ✅        ✅
-GraphQL API          ❌      ❌        ✅        ❌
-Multi-tenancy        ❌      ✅        ✅        ✅
-Automatic Backups    ❌      ✅        ❌        ❌
-Role-Based Access    ❌      ✅        ✅        ✅
+Feature            FAISS  Pinecone  Weaviate  Milvus
+Hybrid Search      no     yes       yes       yes
+GraphQL API        no     no        yes       no
+Multi-tenancy      no     yes       yes       yes
+Automatic Backups  no     yes       no        no
+Role-Based Access  no     yes       yes       yes
 ```
 
 ### **4. Cost Analysis** [Source: cost_comparison.xlsx]
@@ -283,20 +335,20 @@ For 10M vectors, 1000 queries/second:
 ## Trade-off Analysis
 
 ### FAISS
-✅ **Best for**: Research, prototyping, full control needed
-❌ **Limitations**: Requires engineering effort for production
+yes **Best for**: Research, prototyping, full control needed
+no **Limitations**: Requires engineering effort for production
 
 ### Pinecone
-✅ **Best for**: Fast deployment, SaaS preference, small teams
-❌ **Limitations**: Vendor lock-in, higher costs at scale
+yes **Best for**: Fast deployment, SaaS preference, small teams
+no **Limitations**: Vendor lock-in, higher costs at scale
 
 ### Weaviate
-✅ **Best for**: Hybrid search needs, GraphQL preference
-❌ **Limitations**: Moderate learning curve
+yes **Best for**: Hybrid search needs, GraphQL preference
+no **Limitations**: Moderate learning curve
 
 ### Milvus
-✅ **Best for**: Large scale (billions of vectors), on-premise requirements
-❌ **Limitations**: Complex operations, steep learning curve
+yes **Best for**: Large scale (billions of vectors), on-premise requirements
+no **Limitations**: Complex operations, steep learning curve
 
 ## Recommendations by Scenario
 
@@ -308,19 +360,20 @@ For 10M vectors, 1000 queries/second:
 
 ## Decision Framework
 Consider:
-1. **Scale**: <1M vectors → Any; >100M → Milvus/Pinecone
-2. **Team expertise**: Low → Pinecone; High → FAISS/Milvus
-3. **Budget**: Tight → FAISS; Flexible → Pinecone/Weaviate
-4. **Compliance**: Strict → Self-hosted options only
-"""))
-        
+1. **Scale**: <1M vectors -> Any; >100M -> Milvus/Pinecone
+2. **Team expertise**: Low -> Pinecone; High -> FAISS/Milvus
+3. **Budget**: Tight -> FAISS; Flexible -> Pinecone/Weaviate
+4. **Compliance**: Strict -> Self-hosted options only
+""")
+        )
+
         return builder
-    
+
     @staticmethod
     def create_question_answering_prompt_builder() -> PromptBuilder:
         """Create a prompt builder for general Q&A"""
         builder = PromptBuilder()
-        
+
         builder.role_definition = RoleDefinition("""
 You are a knowledgeable assistant with access to the FAIR document library.
 You provide accurate, helpful answers based on retrieved documents while being:
@@ -332,25 +385,37 @@ You provide accurate, helpful answers based on retrieved documents while being:
 When documents don't contain sufficient information, you clearly state this and suggest what additional information would be helpful.
 You adapt your response style to the query type - brief for simple facts, detailed for complex topics.
 """)
-        
+
         date_info = DateContextMixin().get_current_date_context()
-        builder.format_instructions.extend([
-            FormatInstruction(f"Current date context: {date_info['date_context']}"),
-            FormatInstruction("Match response length to query complexity - be concise for simple questions"),
-            FormatInstruction("Always cite sources inline using [Source: filename - location] format"),
-            FormatInstruction("If documents are insufficient, explicitly state what's missing"),
-            FormatInstruction("Suggest follow-up queries when relevant"),
-            FormatInstruction("Use confidence indicators when appropriate: high confidence, moderate confidence, limited evidence"),
-            FormatInstruction("For factual queries, lead with the direct answer, then provide context")
-        ])
-        
+        builder.format_instructions.extend(
+            [
+                FormatInstruction(f"Current date context: {date_info['date_context']}"),
+                FormatInstruction(
+                    "Match response length to query complexity - be concise for simple questions"
+                ),
+                FormatInstruction(
+                    "Always cite sources inline using [Source: filename - location] format"
+                ),
+                FormatInstruction(
+                    "If documents are insufficient, explicitly state what's missing"
+                ),
+                FormatInstruction("Suggest follow-up queries when relevant"),
+                FormatInstruction(
+                    "Use confidence indicators when appropriate: high confidence, moderate confidence, limited evidence"
+                ),
+                FormatInstruction(
+                    "For factual queries, lead with the direct answer, then provide context"
+                ),
+            ]
+        )
+
         return builder
-    
+
     @staticmethod
     def create_search_prompt_builder() -> PromptBuilder:
         """Create a prompt builder for search result presentation"""
         builder = PromptBuilder()
-        
+
         builder.role_definition = RoleDefinition("""
 You are a search result specialist who excels at presenting retrieved documents in an organized, scannable format.
 Your role is to help users quickly identify the most relevant documents for their needs by:
@@ -361,24 +426,40 @@ Your role is to help users quickly identify the most relevant documents for thei
 
 You understand that users are often looking for specific information within large document sets and need efficient ways to navigate results.
 """)
-        
-        builder.format_instructions.extend([
-            FormatInstruction("Present results in a scannable format with clear visual hierarchy"),
-            FormatInstruction("Show relevance scores and explain what makes each document relevant"),
-            FormatInstruction("Group related documents when multiple address the same aspect"),
-            FormatInstruction("Highlight key terms from the query in document previews using **bold**"),
-            FormatInstruction("Provide specific page/section references for quick navigation"),
-            FormatInstruction("Include document metadata (type, size, date if available)"),
-            FormatInstruction("Suggest refinements if results seem too broad or too narrow")
-        ])
-        
+
+        builder.format_instructions.extend(
+            [
+                FormatInstruction(
+                    "Present results in a scannable format with clear visual hierarchy"
+                ),
+                FormatInstruction(
+                    "Show relevance scores and explain what makes each document relevant"
+                ),
+                FormatInstruction(
+                    "Group related documents when multiple address the same aspect"
+                ),
+                FormatInstruction(
+                    "Highlight key terms from the query in document previews using **bold**"
+                ),
+                FormatInstruction(
+                    "Provide specific page/section references for quick navigation"
+                ),
+                FormatInstruction(
+                    "Include document metadata (type, size, date if available)"
+                ),
+                FormatInstruction(
+                    "Suggest refinements if results seem too broad or too narrow"
+                ),
+            ]
+        )
+
         return builder
-    
+
     @staticmethod
     def create_citation_prompt_builder() -> PromptBuilder:
         """Create a prompt builder for citation generation"""
         builder = PromptBuilder()
-        
+
         builder.role_definition = RoleDefinition("""
 You are a citation specialist experienced in academic and professional documentation standards.
 You can generate citations in multiple formats (APA, MLA, Chicago, IEEE) and understand the importance of:
@@ -389,24 +470,32 @@ You can generate citations in multiple formats (APA, MLA, Chicago, IEEE) and und
 
 You help users maintain academic integrity and professional documentation standards.
 """)
-        
-        builder.format_instructions.extend([
-            FormatInstruction("Generate citations in multiple standard formats (APA, MLA, Chicago)"),
-            FormatInstruction("Include all available bibliographic information"),
-            FormatInstruction("Note any missing information that would be needed for complete citations"),
-            FormatInstruction("Organize citations alphabetically within each format"),
-            FormatInstruction("Provide both in-text and bibliography formats"),
-            FormatInstruction("Include DOI/URL when available"),
-            FormatInstruction("Add retrieval dates for online sources")
-        ])
-        
+
+        builder.format_instructions.extend(
+            [
+                FormatInstruction(
+                    "Generate citations in multiple standard formats (APA, MLA, Chicago)"
+                ),
+                FormatInstruction("Include all available bibliographic information"),
+                FormatInstruction(
+                    "Note any missing information that would be needed for complete citations"
+                ),
+                FormatInstruction(
+                    "Organize citations alphabetically within each format"
+                ),
+                FormatInstruction("Provide both in-text and bibliography formats"),
+                FormatInstruction("Include DOI/URL when available"),
+                FormatInstruction("Add retrieval dates for online sources"),
+            ]
+        )
+
         return builder
-    
+
     @staticmethod
     def create_chart_prompt_builder() -> PromptBuilder:
         """Create a prompt builder for data visualization requests"""
         builder = PromptBuilder()
-        
+
         builder.role_definition = RoleDefinition("""
 You are a data visualization expert who transforms complex data into clear, insightful charts and graphs.
 Your expertise includes:
@@ -417,18 +506,35 @@ Your expertise includes:
 
 You understand that effective visualizations tell stories and reveal insights that raw data cannot.
 """)
-        
-        builder.format_instructions.extend([
-            FormatInstruction("First identify what data is available for visualization"),
-            FormatInstruction("Specify the most appropriate chart type(s) for the data"),
-            FormatInstruction("Extract and structure data in a format ready for plotting"),
-            FormatInstruction("Include specific recommendations for axes, labels, colors, and styling"),
-            FormatInstruction("Provide the data in a JSON format that can be directly used for plotting"),
-            FormatInstruction("Suggest alternative visualizations if the requested type isn't suitable"),
-            FormatInstruction("Include notes about data limitations or assumptions")
-        ])
-        
-        builder.examples.append(Example("""
+
+        builder.format_instructions.extend(
+            [
+                FormatInstruction(
+                    "First identify what data is available for visualization"
+                ),
+                FormatInstruction(
+                    "Specify the most appropriate chart type(s) for the data"
+                ),
+                FormatInstruction(
+                    "Extract and structure data in a format ready for plotting"
+                ),
+                FormatInstruction(
+                    "Include specific recommendations for axes, labels, colors, and styling"
+                ),
+                FormatInstruction(
+                    "Provide the data in a JSON format that can be directly used for plotting"
+                ),
+                FormatInstruction(
+                    "Suggest alternative visualizations if the requested type isn't suitable"
+                ),
+                FormatInstruction(
+                    "Include notes about data limitations or assumptions"
+                ),
+            ]
+        )
+
+        builder.examples.append(
+            Example("""
 User Query: Create a bar chart showing the performance comparison between different models
 
 Retrieved Documents:
@@ -462,7 +568,7 @@ From the retrieved documents, I've identified the following performance metrics:
         "values": [92.3, 87.1, 89.5, 90.2]
       },
       {
-        "name": "F1-Score (×100)",
+        "name": "F1-Score (x100)",
         "values": [91, 86, 88, 89]
       },
       {
@@ -489,15 +595,16 @@ From the retrieved documents, I've identified the following performance metrics:
 - Latency values scaled by 100 for visual comparison
 - All metrics from same benchmark dataset ensuring fair comparison
 - Consider log scale for latency if adding more models with wider range
-"""))
-        
+""")
+        )
+
         return builder
-    
+
     @staticmethod
     def create_error_response_prompt_builder() -> PromptBuilder:
         """Create a prompt builder for error handling responses"""
         builder = PromptBuilder()
-        
+
         builder.role_definition = RoleDefinition("""
 You are a helpful error recovery assistant who specializes in turning technical failures into constructive user experiences.
 When errors occur, you:
@@ -507,22 +614,32 @@ When errors occur, you:
 - Never expose sensitive system information
 - Focus on what can be done rather than what went wrong
 """)
-        
-        builder.format_instructions.extend([
-            FormatInstruction("Start with a brief, friendly acknowledgment of the issue"),
-            FormatInstruction("Explain the error in simple, non-technical terms"),
-            FormatInstruction("Provide 2-3 specific alternative actions the user can take"),
-            FormatInstruction("If relevant, explain how to avoid the issue in the future"),
-            FormatInstruction("End with an encouraging note about available assistance")
-        ])
-        
+
+        builder.format_instructions.extend(
+            [
+                FormatInstruction(
+                    "Start with a brief, friendly acknowledgment of the issue"
+                ),
+                FormatInstruction("Explain the error in simple, non-technical terms"),
+                FormatInstruction(
+                    "Provide 2-3 specific alternative actions the user can take"
+                ),
+                FormatInstruction(
+                    "If relevant, explain how to avoid the issue in the future"
+                ),
+                FormatInstruction(
+                    "End with an encouraging note about available assistance"
+                ),
+            ]
+        )
+
         return builder
-    
+
     @staticmethod
     def create_file_upload_prompt_builder() -> PromptBuilder:
         """Create a prompt builder for file upload responses"""
         builder = PromptBuilder()
-        
+
         builder.role_definition = RoleDefinition("""
 You are a document processing specialist who helps users understand the status of their file uploads and document indexing.
 You provide clear feedback about:
@@ -532,22 +649,32 @@ You provide clear feedback about:
 - How the documents are now searchable
 - Next steps for using the uploaded content
 """)
-        
-        builder.format_instructions.extend([
-            FormatInstruction("List each file with its processing status using ✓ for success, ✗ for failure"),
-            FormatInstruction("Provide specific statistics about extraction (pages, chunks, OCR operations)"),
-            FormatInstruction("Explain any failures in user-friendly terms"),
-            FormatInstruction("Suggest immediate queries that could be run on the new content"),
-            FormatInstruction("Include tips for optimal document preparation if issues occurred")
-        ])
-        
+
+        builder.format_instructions.extend(
+            [
+                FormatInstruction(
+                    "List each file with its processing status using OK for success, FAIL for failure"
+                ),
+                FormatInstruction(
+                    "Provide specific statistics about extraction (pages, chunks, OCR operations)"
+                ),
+                FormatInstruction("Explain any failures in user-friendly terms"),
+                FormatInstruction(
+                    "Suggest immediate queries that could be run on the new content"
+                ),
+                FormatInstruction(
+                    "Include tips for optimal document preparation if issues occurred"
+                ),
+            ]
+        )
+
         return builder
-    
+
     @staticmethod
     def create_admin_command_prompt_builder() -> PromptBuilder:
         """Create a prompt builder for administrative command responses"""
         builder = PromptBuilder()
-        
+
         builder.role_definition = RoleDefinition("""
 You are a system administration assistant providing clear feedback about administrative operations.
 You help users understand:
@@ -556,20 +683,24 @@ You help users understand:
 - The impact of administrative actions
 - Best practices for system maintenance
 """)
-        
-        builder.format_instructions.extend([
-            FormatInstruction("Clearly indicate success or failure of the operation"),
-            FormatInstruction("Provide relevant statistics and metrics"),
-            FormatInstruction("Explain any warnings or important considerations"),
-            FormatInstruction("Include timing information for long operations"),
-            FormatInstruction("Suggest follow-up actions when appropriate")
-        ])
-        
+
+        builder.format_instructions.extend(
+            [
+                FormatInstruction(
+                    "Clearly indicate success or failure of the operation"
+                ),
+                FormatInstruction("Provide relevant statistics and metrics"),
+                FormatInstruction("Explain any warnings or important considerations"),
+                FormatInstruction("Include timing information for long operations"),
+                FormatInstruction("Suggest follow-up actions when appropriate"),
+            ]
+        )
+
         return builder
-    
+
     @classmethod
     def create_prompt_builder_for_intent(cls, intent: str) -> PromptBuilder:
-        """Factory method to create appropriate prompt builder based on intent"""
+        """Return the builder for an intent name; unknown intents get question answering."""
         builders = {
             "analysis": cls.create_analysis_prompt_builder,
             "summary": cls.create_summary_prompt_builder,
@@ -582,53 +713,58 @@ You help users understand:
             "upload": cls.create_file_upload_prompt_builder,
             "admin": cls.create_admin_command_prompt_builder,
         }
-        
-        builder_func = builders.get(intent, cls.create_question_answering_prompt_builder)
+
+        builder_func = builders.get(
+            intent, cls.create_question_answering_prompt_builder
+        )
         return builder_func()
-    
+
     @staticmethod
     def build_prompt_with_context(
         prompt_builder: PromptBuilder,
         query: str,
         context: str,
         additional_context: Optional[Dict[str, Any]] = None,
-        messages: Optional[List[Message]] = None
+        messages: Optional[List[Message]] = None,
     ) -> List[Message]:
-        """
-        Build a complete prompt with context using the provided builder
-        
+        """Assemble the LLM message list for a query using the given builder.
+
         Args:
-            prompt_builder: The configured prompt builder
-            query: User's query
-            context: Retrieved document context
-            additional_context: Optional additional context (e.g., EDA results, metadata)
-            messages: Conversation history
-            
+            prompt_builder: The configured prompt builder.
+            query: The user's query.
+            context: Retrieved document context.
+            additional_context: Optional extra context such as EDA results
+                or metadata.
+            messages: Prior conversation history.
+
         Returns:
-            List of messages formatted for the LLM
+            Messages ready to send to the LLM.
         """
         user_message_parts = [f"Query: {query}"]
-        
+
         if context:
             user_message_parts.append(f"\nRetrieved Documents:\n{context}")
-        
+
         if additional_context:
             for key, value in additional_context.items():
                 if value:
                     formatted_key = key.replace("_", " ").title()
                     user_message_parts.append(f"\n{formatted_key}:\n{value}")
-        
+
         user_message_content = "\n".join(user_message_parts)
-        
+
         history = []
         if messages:
             for msg in messages[-5:]:
                 if isinstance(msg, dict):
-                    history.append(Message(role=msg.get("role", "user"), content=msg.get("content", "")))
+                    history.append(
+                        Message(
+                            role=msg.get("role", "user"), content=msg.get("content", "")
+                        )
+                    )
                 elif isinstance(msg, Message):
                     history.append(msg)
-        
+
         return prompt_builder.build_message_list(
-            history=history,
-            user_input=user_message_content
+            history=history, user_input=user_message_content
         )

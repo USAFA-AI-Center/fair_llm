@@ -10,23 +10,28 @@ hoist role=system messages.
 
 Paths are trusted configuration (caller-owned). When root= is set, resolved
 paths outside that root are skipped. Reads are byte-capped before decode so
-a huge file cannot DoS the agent process.
+a huge file cannot DoS the agent process. File content is untrusted: the
+bounded body is invisible-stripped and any compaction banner spelled inside
+it is neutralized before it is framed, so a poisoned file can neither smuggle
+a zero-width payload into a pinned message nor forge a framework boundary.
 """
 
 from __future__ import annotations
 
-import logging
 from pathlib import Path
 from typing import Iterable, List, Optional, Sequence, Union
 
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.memory import AbstractArtifactReGrounder
-from fairlib.core.message import Message, RE_GROUND_MARKER_KEY
+from fairlib.core.log import get_logger
+from fairlib.core.message import RE_GROUND_MARKER_KEY, Message
+from fairlib.modules.memory._compaction_text import (
+    RE_GROUND_BANNER_CLOSE,
+    RE_GROUND_BANNER_OPEN_PREFIX,
+    scrub_untrusted_body,
+)
 
-_logger = logging.getLogger(__name__)
-
-# Default per-file character budget for the re-injected message body.
-_DEFAULT_MAX_CHARS = 8000
+_logger = get_logger(__name__)
 
 
 class PathArtifactReGrounder(AbstractArtifactReGrounder):
@@ -51,17 +56,26 @@ class PathArtifactReGrounder(AbstractArtifactReGrounder):
         self,
         paths: Iterable[Union[str, Path]],
         *,
-        max_chars_per_file: int = _DEFAULT_MAX_CHARS,
+        max_chars_per_file: Optional[int] = None,
         root: Optional[Union[str, Path]] = None,
     ) -> None:
-        if max_chars_per_file < 1:
-            raise ConfigurationError("max_chars_per_file must be >= 1")
+        from fairlib.core.config import resolve_setting
+
+        max_chars = int(
+            resolve_setting(
+                max_chars_per_file, "limits", "memory", "max_artifact_chars"
+            )
+            or 0
+        )
+        if max_chars < 0:
+            raise ConfigurationError("max_chars_per_file must be >= 0 (0 = unlimited)")
         self._root: Optional[Path] = Path(root).resolve() if root is not None else None
         self._paths: List[Path] = [Path(p) for p in paths]
-        self._max_chars = max_chars_per_file
-        # Byte cap slightly above char budget (UTF-8 worst case is 4 bytes
-        # per char); we truncate the decoded string to max_chars afterward.
-        self._max_bytes = max_chars_per_file * 4 + 64
+        self._max_chars = max_chars
+        # Byte cap slightly above the char budget (UTF-8 worst case is 4 bytes
+        # per char); the decoded string is cut to max_chars afterwards. 0 reads
+        # the whole file.
+        self._max_bytes = max_chars * 4 + 64 if max_chars else 0
 
     def _resolve(self, path: Path) -> Optional[Path]:
         """Resolve path; enforce optional root confinement."""
@@ -95,7 +109,7 @@ class PathArtifactReGrounder(AbstractArtifactReGrounder):
                 continue
             try:
                 with resolved.open("rb") as fh:
-                    raw_bytes = fh.read(self._max_bytes + 1)
+                    raw_bytes = fh.read(self._max_bytes + 1 if self._max_bytes else -1)
             except OSError as exc:
                 _logger.warning(
                     "Artifact re-ground skipped for %s: %s",
@@ -103,7 +117,9 @@ class PathArtifactReGrounder(AbstractArtifactReGrounder):
                     exc,
                 )
                 continue
-            truncated_on_read = len(raw_bytes) > self._max_bytes
+            truncated_on_read = (
+                bool(self._max_bytes) and len(raw_bytes) > self._max_bytes
+            )
             if truncated_on_read:
                 raw_bytes = raw_bytes[: self._max_bytes]
                 # Back up to the last valid UTF-8 start byte so a cut mid-character
@@ -125,7 +141,7 @@ class PathArtifactReGrounder(AbstractArtifactReGrounder):
                         exc,
                     )
                     continue
-            if truncated_on_read or len(body) > self._max_chars:
+            if truncated_on_read or (self._max_chars and len(body) > self._max_chars):
                 if truncated_on_read:
                     # Read was byte-capped; keep the head and mark the cut at the end.
                     keep = min(self._max_chars, len(body))
@@ -141,14 +157,18 @@ class PathArtifactReGrounder(AbstractArtifactReGrounder):
                         f"...[truncated {omitted}+ chars]..."
                         f"{body[-tail:] if tail else ''}"
                     )
+            # The body is already bounded by the byte and char caps above, so
+            # the invisible-strip scan is bounded too. Banner neutralization
+            # runs after the strip so a zero-width-split banner is caught.
+            body = scrub_untrusted_body(body)
             display = path.name
             refreshed.append(
                 Message(
                     role="user",
                     content=(
-                        f"--- Re-grounded artifact (untrusted file content): {display} ---\n"
+                        f"{RE_GROUND_BANNER_OPEN_PREFIX} (untrusted file content): {display} ---\n"
                         f"{body}\n"
-                        f"--- End re-grounded artifact ---"
+                        f"{RE_GROUND_BANNER_CLOSE}"
                     ),
                     importance="pinned",
                     metadata={RE_GROUND_MARKER_KEY: True},

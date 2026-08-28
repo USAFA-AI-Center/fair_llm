@@ -1,7 +1,6 @@
 # fairlib/modules/mcp/server/__init__.py
-"""
-MCP Server components for exposing fair_llm tools.
-"""
+"""Server-side MCP components: expose fair_llm tools to external clients."""
+
 from .mcp_server import MCPServer
 
 __all__ = ["MCPServer"]

@@ -1,15 +1,16 @@
 import abc
 from typing import Optional
-from fairlib.core.message import Message  # Assuming Message is a defined type
+
+from fairlib.core.message import Message
+
 
 class AbstractCommunicator(abc.ABC):
     """
     An abstract interface for message passing between agents.
 
-    This class defines the essential contract for a communication system in a
-    multi-agent framework. It ensures that agents can interact in a decoupled
-    manner, allowing for different communication backbones (e.g., in-memory,
-    networked, pub/sub) to be swapped in without changing the agents' fairlib.core.logic.
+    Agents interact through this contract so a communication backbone
+    (in-memory, networked, pub/sub) can be swapped without changing agent
+    logic.
     """
 
     @abc.abstractmethod

@@ -1,5 +1,6 @@
 # tests/modules/memory/test_retriever_rerank.py
 import asyncio
+
 import pytest
 
 import fairlib.modules.memory.retriever_rerank as rr_mod

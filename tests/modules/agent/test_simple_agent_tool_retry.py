@@ -2,9 +2,9 @@
 
 import asyncio
 from typing import List
+from unittest.mock import AsyncMock
 
 import pytest
-from unittest.mock import AsyncMock
 
 from fairlib.core.errors import ToolInvocationError
 from fairlib.core.event_bus import AgentEventBus
@@ -20,7 +20,8 @@ from fairlib.core.interfaces.tools import (
 from fairlib.core.message import Action, FinalAnswer, Thought, ToolCallBatch
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
-from fairlib.modules.agent.simple_agent import _MAX_TOOL_RETRY_AFTER_SECONDS
+
+_MAX_TOOL_RETRY_AFTER_SECONDS = 60.0
 
 
 def _make_flaky_tool(tool_name: str, attempts: dict[str, int]) -> AbstractTool:
@@ -225,8 +226,13 @@ async def test_agent_honors_retry_after_before_redispatch(
 
 @pytest.mark.asyncio
 async def test_agent_clamps_retry_after_to_ceiling(
-    real_memory_components, build_agent, monkeypatch
+    real_memory_components, build_agent, monkeypatch, restore_settings_singleton
 ):
+    import fairlib.core.config as config_mod
+
+    config_mod.settings.limits.agent.max_tool_retry_after_seconds = (
+        _MAX_TOOL_RETRY_AFTER_SECONDS
+    )
     sleeps: list[float] = []
 
     async def fake_sleep(seconds: float) -> None:
@@ -737,3 +743,81 @@ async def test_agent_emits_tool_call_retry_event(real_memory_components, build_a
     assert events[0].retry_attempt == 1
     assert events[0].max_tool_retries == 1
     assert events[0].retry_after is None
+
+
+class _RaisingFloat:
+    def __float__(self) -> float:
+        raise RuntimeError("hostile __float__")
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [
+        ("5", 5.0),
+        ("abc", None),
+        (True, None),
+        (_RaisingFloat(), None),
+        (float("nan"), None),
+        (-1, None),
+        (0.5, 0.5),
+    ],
+    ids=["header-string", "text", "bool", "raising-float", "nan", "negative", "plain"],
+)
+def test_clamp_tool_retry_after_accepts_only_a_positive_number(value, expected):
+    from fairlib.modules.agent.tool_retry import clamp_tool_retry_after
+
+    assert clamp_tool_retry_after(value) == expected
+
+
+class _HostileStrException(Exception):
+    def __str__(self):
+        raise RuntimeError("hostile __str__")
+
+
+def test_executor_raising_a_hostile_exception_is_a_typed_error(
+    mock_components, build_agent
+):
+    """A custom executor that raises out of aexecute_batch is a broken
+    executor, reported as ConfigurationError even when its exception
+    cannot be rendered."""
+    from fairlib.core.errors import ConfigurationError
+
+    agent = build_agent(mock_components)
+    action = Action(tool_name="flaky", tool_input="x")
+    mock_components["planner"].aplan = AsyncMock(
+        return_value=ToolCallBatch(thought=Thought(text="try"), actions=(action,))
+    )
+    mock_components["tool_executor"].aexecute_batch = AsyncMock(
+        side_effect=_HostileStrException("payload")
+    )
+
+    with pytest.raises(ConfigurationError) as info:
+        asyncio.run(agent.arun("go"))
+    assert "<unrenderable _HostileStrException>" in str(info.value)
+
+
+class _HostileClassException(Exception):
+    @property
+    def __class__(self):
+        raise RuntimeError("hostile __class__")
+
+
+def test_executor_raising_a_hostile_class_is_a_typed_error(
+    mock_components, build_agent
+):
+    """The broken-executor check classifies by real type, so a __class__
+    property that raises still ends in ConfigurationError."""
+    from fairlib.core.errors import ConfigurationError
+
+    agent = build_agent(mock_components)
+    action = Action(tool_name="flaky", tool_input="x")
+    mock_components["planner"].aplan = AsyncMock(
+        return_value=ToolCallBatch(thought=Thought(text="try"), actions=(action,))
+    )
+    mock_components["tool_executor"].aexecute_batch = AsyncMock(
+        side_effect=_HostileClassException("payload")
+    )
+
+    with pytest.raises(ConfigurationError) as info:
+        asyncio.run(agent.arun("go"))
+    assert "payload" in str(info.value)
