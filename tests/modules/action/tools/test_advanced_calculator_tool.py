@@ -410,6 +410,7 @@ class TestExpressionAllowlist:
             ("sin(*x)", "'sin' takes positional arguments only"),
             ("sin(1, 2)", "'sin' was called with the wrong number of arguments"),
             ("Abs()", "'Abs' was called with the wrong number of arguments"),
+            ("sqrt(4, 0)", "'sqrt' was called with the wrong number of arguments"),
             ("x +", "Not a valid expression"),
             ("import os", "Not a valid expression"),
             ("-" * 2000 + "x", "Not a valid expression"),
@@ -508,6 +509,11 @@ class TestExpressionAllowlist:
             "integral(exp(1e308**20)*x, x, 0, 1)",
             "derivative(x*1e308**15, x)",
             "integral(x**4300, x, 0, 1e308)",
+            "integral(x**(1e308**13), x, 0, 2)",
+            "integral(x**(1.0*10**7), x, 0, 2)",
+            "integral(exp(1e308**13*log(x)), x, 0, 2)",
+            "integral(x**(1e308**13)*x**(1e308**13), x, 0, 2)",
+            "derivative(2**(1.0*10**7), x)",
         ],
     )
     def test_float_magnitude_is_measured_like_a_rational(self, command):
@@ -525,6 +531,8 @@ class TestExpressionAllowlist:
         x = sympy.Symbol("x")
         assert parse("0.5*x") == sympy.Float(0.5) * x
         assert parse("x**2.5") == x ** sympy.Float(2.5)
+        assert parse("x**(-3.5)") == x ** sympy.Float(-3.5)
+        assert parse("sqrt(4)") == 2
         assert parse("1.5**2") == sympy.Float(1.5) ** 2
         assert parse("1e300*x") == sympy.Float(1e300) * x
         assert parse("2.0**4000") == sympy.Float(2.0) ** 4000

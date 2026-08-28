@@ -75,7 +75,8 @@ _FUNCTIONS: Dict[str, Callable[..., sympy.Expr]] = {
     "exp": sympy.exp,
     "log": sympy.log,
     "ln": sympy.log,
-    "sqrt": sympy.sqrt,
+    # sqrt takes a second SymPy control parameter; the allowlist admits one argument.
+    "sqrt": lambda a: sympy.sqrt(a),
     "Abs": sympy.Abs,
     "abs": sympy.Abs,
 }
@@ -112,6 +113,17 @@ def _largest_log10(value: sympy.Expr) -> float:
     )
 
 
+def _exponent_over_limit(exponent: sympy.Expr, limit: int) -> bool:
+    """True when the magnitude of a numeric exponent exceeds the digit limit.
+    A Float exponent is measured from its binary exponent, so a float
+    exponent of ten to the 4004 is refused exactly as the integer one is."""
+    if exponent.is_Rational:
+        return abs(int(exponent)) > limit
+    if isinstance(exponent, sympy.Float):
+        return _float_log10_magnitude(exponent) > math.log10(limit)
+    return False
+
+
 class AdvancedCalculusTool(AbstractTool):
     """
     Symbolic differentiation and integration of single-variable expressions
@@ -134,10 +146,11 @@ class AdvancedCalculusTool(AbstractTool):
     the limit, or a power whose exponent's integer part exceeds it (however
     SymPy composed or distributed it), is refused before any further
     computation. A power is also estimated from the largest number in its
-    base before it is evaluated, a definite integral before integrating, and a result the
-    interpreter cannot render within the limit is the same refusal. The rule
-    bounds the size of the numbers SymPy builds and renders; the algorithmic
-    cost of a symbolic computation on small numbers is SymPy's own.
+    base before it is evaluated, a definite integral before integrating, and
+    a result the interpreter cannot render within the limit is the same
+    refusal. The rule bounds the size of the numbers SymPy builds and
+    renders; the algorithmic cost of a symbolic computation on small numbers
+    is SymPy's own.
     """
 
     name = "advanced_calculus_tool"
@@ -315,7 +328,7 @@ class AdvancedCalculusTool(AbstractTool):
         if _largest_log10(value) >= limit:
             raise self._too_large("A number in the expression")
         for power in value.atoms(sympy.Pow):
-            if power.exp.is_Rational and abs(int(power.exp)) > limit:
+            if _exponent_over_limit(power.exp, limit):
                 raise self._too_large("An exponent in the expression")
         return value
 
@@ -334,8 +347,8 @@ class AdvancedCalculusTool(AbstractTool):
         in the base before it is evaluated.
         """
         limit = sys.get_int_max_str_digits()
-        if limit and isinstance(exponent, sympy.Rational):
-            if abs(int(exponent)) > limit:
+        if limit and isinstance(exponent, (sympy.Rational, sympy.Float)):
+            if _exponent_over_limit(exponent, limit):
                 raise self._too_large("An exponent in the expression")
             if float(abs(exponent)) * _largest_log10(base) >= limit:
                 raise self._too_large("A power in the expression")
@@ -357,7 +370,11 @@ class AdvancedCalculusTool(AbstractTool):
             return
         bound_log10 = max(_largest_log10(lower), _largest_log10(upper))
         top_power = max(
-            (abs(int(p.exp)) for p in expr.atoms(sympy.Pow) if p.exp.is_Rational),
+            (
+                abs(int(p.exp))
+                for p in expr.atoms(sympy.Pow)
+                if p.exp.is_Rational or isinstance(p.exp, sympy.Float)
+            ),
             default=1,
         )
         estimate = (top_power + 1) * bound_log10 + _largest_log10(expr)

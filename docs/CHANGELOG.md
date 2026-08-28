@@ -303,7 +303,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   binary exponent) anywhere in a value, is applied to every value the
   walker builds after SymPy builds it, so a number with more digits than
   that (a coefficient SymPy distributes, as in `(10**4299*x)**4300`, or a
-  float such as `1.0*10**4299`, included) or a power whose exponent's integer part
+  float such as `1e308**15`, included) or a power whose exponent's integer part
+  (a float exponent measured the same way)
   is larger than that (rational exponents and exponents SymPy composes, such
   as `(x**4300)**4300` or `exp(10**7*log(x))`, included) is refused before
   any further computation; a power is estimated from the largest number
