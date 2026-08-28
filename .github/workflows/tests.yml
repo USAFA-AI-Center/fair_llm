@@ -4,11 +4,15 @@ name: Tests
 # is main, re-run on each push to the PR head, on reopen, and when a draft is
 # marked ready. Pushes to feature branches do not run it. A newer run on the
 # same PR cancels the one it supersedes. workflow_dispatch allows a manual run.
+# Local parity: `make qa-fast`, `make qa`, `make package-smoke` (see Makefile).
 on:
   pull_request:
     branches: [main]
     types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -31,13 +35,29 @@ jobs:
       - name: Install dependencies
         run: pip install -e ".[all,test]"
 
+      - name: pip check
+        run: python -m pip check
+
       - name: Ruff lint (full tree)
         run: ruff check fairlib/ tests/ demos/
       - name: Ruff format check (full tree)
         run: ruff format --check fairlib/ tests/ demos/
 
-      - name: Run test suite
-        run: pytest tests/ -v
+      - name: Run test suite with coverage floor
+        # Floor measured 2026-08-28 on main @ 3f8bfcd: ~88% line coverage.
+        # Do not lower this to obtain green; raise it when coverage improves.
+        run: >
+          pytest tests/ -v
+          --cov=fairlib
+          --cov-report=term-missing
+          --cov-fail-under=85
+
+      - name: uv lock --check
+        run: |
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.local/bin:$PATH"
+          uv lock --check
 
   slim-install-tests:
     runs-on: ubuntu-latest
@@ -53,6 +73,9 @@ jobs:
       - name: Install slim core + test extras
         run: pip install -e ".[test]"
 
+      - name: pip check
+        run: python -m pip check
+
       - name: Ruff lint (full tree)
         run: ruff check fairlib/ tests/ demos/
       - name: Ruff format check (full tree)
@@ -60,3 +83,21 @@ jobs:
 
       - name: Run slim-install tests
         run: pytest tests/test_optional_install.py tests/test_public_api_exports.py -v
+
+  package-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Build and install wheel
+        run: |
+          pip install build
+          python -m build
+          pip install --force-reinstall --no-deps dist/*.whl
+          python -c "import fairlib; print('fairlib import ok')"
