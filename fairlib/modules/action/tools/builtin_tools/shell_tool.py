@@ -10,6 +10,7 @@ directory and a timeout, not kernel-level isolation: a command can still reach
 paths outside the root by absolute path.
 """
 
+import asyncio
 import subprocess
 from pathlib import Path
 from typing import Optional
@@ -139,7 +140,10 @@ class ShellTool(_RootedTool):
                     tool_name=self.name,
                 )
         try:
-            completed = subprocess.run(  # nosec B602 - a shell tool runs shell commands by design; commands are screened by the injected security manager and run with the granted root as cwd
+            # The command blocks until it exits; a thread keeps the event
+            # loop free for everything else on it meanwhile.
+            completed = await asyncio.to_thread(
+                subprocess.run,  # nosec B602 - a shell tool runs shell commands by design; commands are screened by the injected security manager and run with the granted root as cwd
                 command,
                 shell=True,
                 cwd=str(self._root),

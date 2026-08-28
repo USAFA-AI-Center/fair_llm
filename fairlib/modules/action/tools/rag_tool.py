@@ -133,7 +133,7 @@ class RAGQueryTool(AbstractTool):
         query = tool_input.query
         logger.info("Querying knowledge base for: '%s'", query)
         try:
-            results = self.retriever.retrieve(query=query, top_k=self.top_k)
+            results = await self.retriever.aretrieve(query=query, top_k=self.top_k)
         except Exception as e:
             logger.error("RAG retrieval error: %s", exception_text(e), exc_info=True)
             raise ToolInvocationError(

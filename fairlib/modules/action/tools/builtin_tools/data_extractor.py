@@ -1,3 +1,4 @@
+import asyncio
 import json
 import re
 from datetime import datetime
@@ -752,8 +753,14 @@ class WebDataExtractor(AbstractTool):
         self.date_context = DateContextMixin()
 
     async def acall(self, tool_input: StringInput) -> ToolOutput:
-        """Extract data for the input and return the JSON results as a TextResult."""
-        return TextResult(result=self._extract(tool_input.input))
+        """Extract data for the input and return the JSON results as a TextResult.
+
+        Fetching and parsing are synchronous, so they go to a thread and the
+        event loop stays free meanwhile.
+        """
+        return TextResult(
+            result=await asyncio.to_thread(self._extract, tool_input.input)
+        )
 
     def _extract(self, tool_input: str) -> str:
         """Run the extraction for every URL in the input and format the results as JSON."""

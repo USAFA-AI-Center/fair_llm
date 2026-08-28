@@ -28,6 +28,9 @@ class _FakeRetriever:
             else [Document(page_content="chunk A"), Document(page_content="chunk B")]
         )
 
+    async def aretrieve(self, *args, **kwargs):
+        return self.retrieve(*args, **kwargs)
+
     def retrieve(self, query: str, top_k: int = 2, **kwargs):
         self.last_query = query
         self.last_top_k = top_k
@@ -85,6 +88,9 @@ class TestRAGQueryToolTopK:
 
     def test_use_raises_on_retriever_exception(self):
         class _BrokenRetriever:
+            async def aretrieve(self, *args, **kwargs):
+                return self.retrieve(*args, **kwargs)
+
             def retrieve(self, **kwargs):
                 raise RuntimeError("db down")
 
@@ -100,6 +106,9 @@ class TestRAGQueryToolSessionGrounding:
         class _SequencedRetriever:
             def __init__(self):
                 self.calls = 0
+
+            async def aretrieve(self, *args, **kwargs):
+                return self.retrieve(*args, **kwargs)
 
             def retrieve(self, query: str, top_k: int = 2, **kwargs):
                 self.calls += 1
@@ -146,6 +155,9 @@ class TestRAGQueryToolSessionGrounding:
 
     def test_parallel_acalls_get_unique_markers(self):
         class _PerQueryRetriever:
+            async def aretrieve(self, *args, **kwargs):
+                return self.retrieve(*args, **kwargs)
+
             def retrieve(self, query: str, top_k: int = 2, **kwargs):
                 return [Document(page_content=f"hit-for-{query}")]
 

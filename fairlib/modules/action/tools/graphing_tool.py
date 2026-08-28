@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import json
 from datetime import datetime
@@ -98,8 +99,14 @@ class GraphingTool(AbstractTool):
         )
 
     async def acall(self, tool_input: StringInput) -> ToolOutput:
-        """Render the plot for the input and return the JSON metadata as a TextResult."""
-        return TextResult(result=self._render(tool_input.input))
+        """Render the plot for the input and return the JSON metadata as a TextResult.
+
+        Rendering runs the sandbox and the plotting libraries synchronously,
+        so it goes to a thread and the event loop stays free meanwhile.
+        """
+        return TextResult(
+            result=await asyncio.to_thread(self._render, tool_input.input)
+        )
 
     def _render(self, tool_input: str) -> str:
         """

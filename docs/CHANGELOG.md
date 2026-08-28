@@ -7,6 +7,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `fairlib.testing.conformance`: the tool (effector) conformance suite. Thirteen
+  named checks written against the `AbstractTool` contract and the executor:
+  the declared attributes, the catalog entry rendered from the input schema,
+  the typed output on a sample input, failure on the typed channel (the tool
+  itself raises `ToolInvocationError`), the declared side-effect class
+  against observed behavior for the read classes (identical observations
+  for identical input, an untouched watched root), cooperation with the
+  event loop, and the observation backstop reached with the dict shape a
+  planner produces, directly and through `CompositeToolRegistry`. A check
+  that could not observe the property it names reports skipped, never
+  passed. A tool author declares one `ToolConformanceCase` (the tool, a
+  sample input, an optional failing input, an optional reset hook for a
+  single-use mutating sample, an optional timeout) and reads a
+  `ConformanceReport`; the suite never raises, treats the tool as untrusted
+  (every attribute read under a guard, every rendered text measured as an
+  exact str), is pytest-free, and ships in the wheel. Every tool fairlib
+  ships passes it (`tests/modules/action/tools/test_shipped_tools_conform.py`),
+  MCP-backed tools included, and a guard test that walks the package on
+  disk fails when a tool appears without a case. Demo:
+  `demos/demo_tool_conformance.py`.
+
+### Changed
+
+- Shipped tools whose bodies block hand that work to a thread, so the event
+  loop stays free for everything else on it (the event bus, streaming,
+  sibling agents, and the parallel read group) while the work runs:
+  `CodeExecutionTool` (the test runner), `ShellTool` (the command),
+  `GradeEssayFromRubricTool` and `GradeCodeFromRubricTool` (the model
+  call), `GraphingTool` (the sandbox and plotting), `WebDataExtractor`
+  (fetching and parsing); `RAGQueryTool` awaits the retriever's
+  `aretrieve`. The loop check of the conformance suite is what holds every
+  shipped tool to this.
+- `CodeExecutionTool` runs each submission in its own temporary working
+  directory (`student_code.py` and `test_submission.py`, the module names
+  the tests import), so concurrent calls never see each other's files and
+  nothing is written where the process runs.
+
 ## [0.6.2] - 2026-08-28
 
 ### Breaking

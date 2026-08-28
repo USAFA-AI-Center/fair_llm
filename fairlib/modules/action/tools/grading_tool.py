@@ -8,6 +8,7 @@ FinalGrade, so every rubric criterion is addressed. GradeEssayFromRubricTool
 grades written essays; GradeCodeFromRubricTool grades programming assignments.
 """
 
+import asyncio
 import json
 from typing import Optional, Sequence, Tuple
 
@@ -148,7 +149,9 @@ Your JSON Output:
                     schema=json.dumps(FinalGrade.model_json_schema(), indent=2),
                     **input_data,
                 )
-                response_text = self.llm.chat([Message(role="system", content=prompt)])
+                response_text = await asyncio.to_thread(
+                    self.llm.chat, [Message(role="system", content=prompt)]
+                )
 
                 # Strip the markdown fence an LLM sometimes wraps JSON in.
                 if response_text.strip().startswith("```json"):
@@ -243,7 +246,9 @@ Your JSON Output:
                     schema=json.dumps(FinalGrade.model_json_schema(), indent=2),
                     **input_data,
                 )
-                response_text = self.llm.chat([Message(role="system", content=prompt)])
+                response_text = await asyncio.to_thread(
+                    self.llm.chat, [Message(role="system", content=prompt)]
+                )
                 if response_text.strip().startswith("```json"):
                     response_text = response_text.strip()[7:-3]
                 validated_grade = FinalGrade.model_validate_json(response_text)
