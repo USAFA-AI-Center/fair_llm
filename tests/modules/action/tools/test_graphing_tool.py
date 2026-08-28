@@ -322,7 +322,7 @@ def test_use_happy_path_end_to_end(tmp_path):
     assert "data_analysis" in j
 
 
-def test_use_returns_error_when_execution_fails(tmp_path, caplog):
+def test_use_raises_when_execution_fails(tmp_path, caplog):
     sec = FakeSecurityManager(should_raise=True)
     tool = gt_mod.GraphingTool(security_manager=sec, output_dir=str(tmp_path))
 

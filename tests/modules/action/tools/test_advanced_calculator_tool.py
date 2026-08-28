@@ -408,6 +408,8 @@ class TestExpressionAllowlist:
             ("x @ x", "Unsupported expression syntax: BinOp"),
             ("f(x)", "Unsupported function 'f'"),
             ("sin(*x)", "'sin' takes positional arguments only"),
+            ("sin(1, 2)", "'sin' was called with the wrong number of arguments"),
+            ("Abs()", "'Abs' was called with the wrong number of arguments"),
             ("x +", "Not a valid expression"),
             ("import os", "Not a valid expression"),
             ("-" * 2000 + "x", "Not a valid expression"),
@@ -495,6 +497,38 @@ class TestExpressionAllowlist:
         observation = self._use(f"derivative({expression}*x, x)")
         assert "too large to evaluate" in observation
         assert "set_int_max_str_digits" not in observation
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "derivative(x*exp(1e308**13), x)",
+            "derivative(x*2**(10**4299*1.0), x)",
+            "derivative(x*sinh(1e308**20), x)",
+            "derivative(x*(10**4299*1.0)*(10**4299*1.0), x)",
+            "integral(exp(1e308**20)*x, x, 0, 1)",
+            "derivative(x*1e308**15, x)",
+            "integral(x**4300, x, 0, 1e308)",
+        ],
+    )
+    def test_float_magnitude_is_measured_like_a_rational(self, command):
+        # A float carries an arbitrary binary exponent; its magnitude is read
+        # from that exponent, so a float past the limit is refused the same
+        # way an integer is, before any conversion is paid.
+        started = time.perf_counter()
+        observation = self._use(command)
+        assert time.perf_counter() - started < 1.0
+        assert "too large to evaluate" in observation, observation
+        assert "set_int_max_str_digits" not in observation
+
+    def test_ordinary_floats_still_evaluate(self):
+        parse = self.tool._parse_expression
+        x = sympy.Symbol("x")
+        assert parse("0.5*x") == sympy.Float(0.5) * x
+        assert parse("x**2.5") == x ** sympy.Float(2.5)
+        assert parse("1.5**2") == sympy.Float(1.5) ** 2
+        assert parse("1e300*x") == sympy.Float(1e300) * x
+        assert parse("2.0**4000") == sympy.Float(2.0) ** 4000
+        assert "1.0" in self._use("integral(0.5*x, x, 0, 2)")
 
     def test_ordinary_numbers_evaluate(self):
         parse = self.tool._parse_expression

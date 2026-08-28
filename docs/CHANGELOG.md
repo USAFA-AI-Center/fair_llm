@@ -299,13 +299,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   constants must be finite. The size of every number the tool handles is
   bounded by the interpreter's integer-literal digit limit
   (`sys.get_int_max_str_digits`, 4300 by default, 0 = no limit): one
-  measure, the largest rational anywhere in a value, is applied to every
-  value the walker builds after SymPy builds it, so a number with more
-  digits than that (a coefficient SymPy distributes, as in
-  `(10**4299*x)**4300`, included) or a power whose exponent's integer part
+  measure, the largest number (rational or float, a float read from its
+  binary exponent) anywhere in a value, is applied to every value the
+  walker builds after SymPy builds it, so a number with more digits than
+  that (a coefficient SymPy distributes, as in `(10**4299*x)**4300`, or a
+  float such as `1.0*10**4299`, included) or a power whose exponent's integer part
   is larger than that (rational exponents and exponents SymPy composes, such
   as `(x**4300)**4300` or `exp(10**7*log(x))`, included) is refused before
-  any further computation; a power is estimated from the largest rational
+  any further computation; a power is estimated from the largest number
   in its base before it is evaluated, a definite integral whose estimate
   exceeds the limit is refused before integrating, and a result the
   interpreter cannot render within the limit is the same refusal. So
@@ -315,8 +316,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   echoing the interpreter's advice. The rule bounds the numbers SymPy
   builds and renders; the algorithmic cost of a symbolic computation on
   small numbers stays SymPy's own.
-  Parser and walker limits (source size, nesting depth) are the same typed
-  rejection, and the tool renders every failure through `exception_text`.
+  Parser and walker limits (source size, nesting depth) and a call with
+  the wrong number of arguments are the same typed rejection, and the tool
+  renders every failure through `exception_text`.
 - `GraphingTool` raises a `ToolInvocationError` carrying its tool name for
   every failure: input with no plottable data, plotting code the sandbox
   rejected or that produced no file (`raw_output` carries the code), and any

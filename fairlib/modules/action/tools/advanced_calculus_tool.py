@@ -18,6 +18,8 @@ from fairlib.core.interfaces.tools import (
 )
 from fairlib.core.limits import exception_text, exception_type_name
 
+_LOG10_2 = math.log10(2)
+
 
 class CalculusInput(BaseModel):
     """A symbolic calculus command."""
@@ -87,12 +89,27 @@ def _log10_magnitude(value: sympy.Rational) -> float:
     return math.log10(magnitude) if magnitude > 1 else 0.0
 
 
+def _float_log10_magnitude(value: sympy.Float) -> float:
+    """log10 of a Float's magnitude, from its binary exponent, so a value far
+    beyond a Python float's range is still measurable; inf when the logarithm
+    itself is beyond a float."""
+    _, _, exponent, bits = value._mpf_
+    try:
+        return float(exponent + bits) * _LOG10_2
+    except OverflowError:
+        return math.inf
+
+
 def _largest_log10(value: sympy.Expr) -> float:
-    """log10 of the largest rational anywhere in a built value, 0.0 when it
-    holds none. This is the one measure of "the numbers in this expression"
-    that every size check uses, so a coefficient SymPy distributes or folds
-    is measured wherever it ends up."""
-    return max((_log10_magnitude(r) for r in value.atoms(sympy.Rational)), default=0.0)
+    """log10 of the largest number, rational or float, anywhere in a built
+    value, 0.0 when it holds none. This is the one measure of "the numbers
+    in this expression" that every size check uses, so a coefficient SymPy
+    distributes or folds is measured wherever it ends up."""
+    return max(
+        [_log10_magnitude(r) for r in value.atoms(sympy.Rational)]
+        + [_float_log10_magnitude(f) for f in value.atoms(sympy.Float)],
+        default=0.0,
+    )
 
 
 class AdvancedCalculusTool(AbstractTool):
@@ -111,13 +128,13 @@ class AdvancedCalculusTool(AbstractTool):
 
     The size of every number the tool handles is bounded by the
     interpreter's own integer-literal digit limit (sys.get_int_max_str_digits,
-    0 meaning no limit). One measure, the largest rational anywhere in a
-    value, is applied to every value the walker builds after SymPy builds
-    it: a value holding a rational with more digits than the limit, or a
-    power whose exponent's integer part exceeds it (however SymPy composed
-    or distributed it), is refused before any further computation. A power
-    is also estimated from the largest rational in its base before it is
-    evaluated, a definite integral before integrating, and a result the
+    0 meaning no limit). One measure, the largest number (rational or
+    float) anywhere in a value, is applied to every value the walker builds
+    after SymPy builds it: a value holding a number with more digits than
+    the limit, or a power whose exponent's integer part exceeds it (however
+    SymPy composed or distributed it), is refused before any further
+    computation. A power is also estimated from the largest number in its
+    base before it is evaluated, a definite integral before integrating, and a result the
     interpreter cannot render within the limit is the same refusal. The rule
     bounds the size of the numbers SymPy builds and renders; the algorithmic
     cost of a symbolic computation on small numbers is SymPy's own.
@@ -282,9 +299,9 @@ class AdvancedCalculusTool(AbstractTool):
             raise self._too_large("The result") from e
 
     def _check_size(self, value: sympy.Expr) -> sympy.Expr:
-        """Return value, refusing a built value that holds a rational number
-        beyond the digit limit anywhere in it, or a power whose exponent's
-        integer part exceeds it.
+        """Return value, refusing a built value that holds a number beyond
+        the digit limit anywhere in it, or a power whose exponent's integer
+        part exceeds it.
 
         The check runs on the value SymPy produced, not on the operands, so an
         exponent SymPy composed from bounded parts ((x**4300)**4300,
@@ -295,7 +312,7 @@ class AdvancedCalculusTool(AbstractTool):
         limit = sys.get_int_max_str_digits()
         if not limit:
             return value
-        if int(_largest_log10(value)) + 1 > limit:
+        if _largest_log10(value) >= limit:
             raise self._too_large("A number in the expression")
         for power in value.atoms(sympy.Pow):
             if power.exp.is_Rational and abs(int(power.exp)) > limit:
@@ -309,19 +326,18 @@ class AdvancedCalculusTool(AbstractTool):
         spend the process computing a 370-million-digit integer; it extracts
         the integer part of a rational exponent the same way, and it
         distributes a power over a coefficient (a power of c times x becomes
-        that power of c times that power of x). An
-        exponent whose integer part exceeds the limit is refused whatever the
-        base (an irrational base such as sqrt(2) still yields an exact
-        integer power, and a symbolic base meets the exponent again under
-        integration), and the power is estimated as exponent times the digits
-        of the largest rational in the base before it is evaluated.
+        that power of c times that power of x). An exponent whose integer
+        part exceeds the limit is refused whatever the base (an irrational
+        base such as sqrt(2) still yields an exact integer power, and a
+        symbolic base meets the exponent again under integration), and the
+        power is estimated as exponent times the digits of the largest number
+        in the base before it is evaluated.
         """
         limit = sys.get_int_max_str_digits()
         if limit and isinstance(exponent, sympy.Rational):
             if abs(int(exponent)) > limit:
                 raise self._too_large("An exponent in the expression")
-            digits = int(float(abs(exponent)) * _largest_log10(base)) + 1
-            if digits > limit:
+            if float(abs(exponent)) * _largest_log10(base) >= limit:
                 raise self._too_large("A power in the expression")
         return self._check_size(base**exponent)
 
@@ -332,8 +348,8 @@ class AdvancedCalculusTool(AbstractTool):
 
         Integrating raises the expression's largest power by one and
         evaluates it at the bounds, so the result's digits are estimated as
-        that power plus one times the logarithm of the largest rational in
-        either bound, plus the digits of the largest rational in the
+        that power plus one times the logarithm of the largest number in
+        either bound, plus the digits of the largest number in the
         expression.
         """
         limit = sys.get_int_max_str_digits()
@@ -345,7 +361,7 @@ class AdvancedCalculusTool(AbstractTool):
             default=1,
         )
         estimate = (top_power + 1) * bound_log10 + _largest_log10(expr)
-        if int(estimate) + 1 > limit:
+        if estimate >= limit:
             raise self._too_large("The definite integral")
 
     def _build(self, node: ast.expr) -> sympy.Expr:
@@ -401,9 +417,15 @@ class AdvancedCalculusTool(AbstractTool):
                     f"'{func.id}' takes positional arguments only",
                     tool_name=self.name,
                 )
-            return self._check_size(
-                _FUNCTIONS[func.id](*(self._build(arg) for arg in node.args))
-            )
+            arguments = [self._build(arg) for arg in node.args]
+            try:
+                result = _FUNCTIONS[func.id](*arguments)
+            except TypeError as e:
+                raise ToolInputValidationError(
+                    f"'{func.id}' was called with the wrong number of arguments",
+                    tool_name=self.name,
+                ) from e
+            return self._check_size(result)
 
         raise ToolInputValidationError(
             f"Unsupported expression syntax: {type(node).__name__}",
