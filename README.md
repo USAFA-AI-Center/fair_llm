@@ -398,3 +398,14 @@ Developed by the USAFA AI Center team:
 ## Contributing
 
 Contributions are welcome! Please open an issue or submit a pull request with any enhancements, bug fixes, or new features.
+
+Before opening a PR, run the local QA entrypoints (same recipes as CI):
+
+```bash
+make qa-fast
+make qa
+```
+
+See [docs/QA_AND_DEPENDENCIES.md](docs/QA_AND_DEPENDENCIES.md) and
+[SECURITY.md](SECURITY.md) for coverage floors, Dependabot policy, and
+dependency-update expectations.
