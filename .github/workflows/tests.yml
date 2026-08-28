@@ -99,5 +99,7 @@ jobs:
         run: |
           pip install build
           python -m build
-          pip install --force-reinstall --no-deps dist/*.whl
-          python -c "import fairlib; print('fairlib import ok')"
+          tmpdir=$(mktemp -d)
+          python -m venv "$tmpdir/venv"
+          "$tmpdir/venv/bin/pip" install -q dist/*.whl
+          "$tmpdir/venv/bin/python" -c "import fairlib; print('fairlib import ok')"
