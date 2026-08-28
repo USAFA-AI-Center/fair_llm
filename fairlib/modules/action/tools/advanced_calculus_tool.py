@@ -108,12 +108,14 @@ class AdvancedCalculusTool(AbstractTool):
 
     The size of every number the tool handles is bounded by the
     interpreter's own integer-literal digit limit (sys.get_int_max_str_digits,
-    0 meaning no limit). On the way in, a number with more digits than that
-    or an exponent whose integer part is larger than that is refused before
-    SymPy computes anything, which keeps every evaluation polynomial in the
-    limit; a definite integral is also estimated before integrating. On the
-    way out, a result the interpreter cannot render within the limit is the
-    same refusal, so no path leaks the interpreter's own message.
+    0 meaning no limit). Every value the walker builds is checked after it
+    is built, so a rational number with more digits than the limit, or a
+    power whose exponent's integer part exceeds it (however SymPy combined
+    it), is refused before any further computation; a definite integral is
+    also estimated before integrating, and a result the interpreter cannot
+    render within the limit is the same refusal. The rule bounds the size of
+    the numbers SymPy builds and renders; the algorithmic cost of a symbolic
+    computation on small numbers is SymPy's own.
     """
 
     name = "advanced_calculus_tool"
@@ -164,7 +166,10 @@ class AdvancedCalculusTool(AbstractTool):
             else:
                 return "Error: Unsupported command. Use 'derivative(...)' or 'integral(...)'."
         except Exception as e:
-            return f"Error: Failed to compute expression. Details: {exception_text(e)}"
+            return (
+                "Error: Failed to compute expression. Details: "
+                f"{exception_text(e) or exception_type_name(e)}"
+            )
 
     def _handle_derivative(self, command: str) -> str:
         """
@@ -272,11 +277,23 @@ class AdvancedCalculusTool(AbstractTool):
             raise self._too_large("The result") from e
 
     def _check_size(self, value: sympy.Expr) -> sympy.Expr:
-        """Return value, refusing a rational number beyond the digit limit."""
+        """Return value, refusing a built value that holds a rational number
+        beyond the digit limit or a power whose exponent's integer part
+        exceeds it.
+
+        The check runs on the value SymPy produced, not on the operands, so an
+        exponent SymPy composed from bounded parts ((x**4300)**4300,
+        exp(n*log(x))) is measured after the composition.
+        """
         limit = sys.get_int_max_str_digits()
-        if limit and isinstance(value, sympy.Rational):
+        if not limit:
+            return value
+        if isinstance(value, sympy.Rational):
             if _rational_digits(value) > limit:
                 raise self._too_large("A number in the expression")
+        for power in value.atoms(sympy.Pow):
+            if power.exp.is_Rational and abs(int(power.exp)) > limit:
+                raise self._too_large("An exponent in the expression")
         return value
 
     def _power(self, base: sympy.Expr, exponent: sympy.Expr) -> sympy.Expr:
@@ -345,7 +362,9 @@ class AdvancedCalculusTool(AbstractTool):
             )
 
         if isinstance(node, ast.UnaryOp) and type(node.op) in _UNARY_OPERATORS:
-            return _UNARY_OPERATORS[type(node.op)](self._build(node.operand))
+            return self._check_size(
+                _UNARY_OPERATORS[type(node.op)](self._build(node.operand))
+            )
 
         if isinstance(node, ast.Constant):
             if isinstance(node.value, bool) or not isinstance(node.value, (int, float)):

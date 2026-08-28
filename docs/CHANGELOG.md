@@ -298,14 +298,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The variable of a command must be a plain identifier, and numeric
   constants must be finite. The size of every number the tool handles is
   bounded by the interpreter's integer-literal digit limit
-  (`sys.get_int_max_str_digits`, 4300 by default, 0 = no limit): a number
-  with more digits than that, an exponent whose integer part is larger than
-  that (rational exponents included), or a definite integral whose estimate
-  exceeds it is refused before SymPy computes anything, and a result the
-  interpreter cannot render within the limit is the same refusal, so
-  `9**9**9`, `2**(10**10/3)`, `integral(x**(10**7), x, 0, 2)`, and
-  `derivative(10**4298*x**4300, x)` all read as "too large to evaluate"
-  instead of occupying the process or echoing the interpreter's advice.
+  (`sys.get_int_max_str_digits`, 4300 by default, 0 = no limit): every
+  value the walker builds is checked after SymPy builds it, so a number with
+  more digits than that or a power whose exponent's integer part is larger
+  than that (rational exponents and exponents SymPy composes, such as
+  `(x**4300)**4300` or `exp(10**7*log(x))`, included) is refused before any
+  further computation; a definite integral whose estimate exceeds the limit
+  is refused before integrating, and a result the interpreter cannot render
+  within the limit is the same refusal. So `9**9**9`, `2**(10**10/3)`,
+  `integral((x**4300)**4300, x, 0, 1)`, and `derivative(10**4298*x**4300, x)`
+  all read as "too large to evaluate" instead of occupying the process or
+  echoing the interpreter's advice. The rule bounds the numbers SymPy
+  builds and renders; the algorithmic cost of a symbolic computation on
+  small numbers stays SymPy's own.
   Parser and walker limits (source size, nesting depth) are the same typed
   rejection, and the tool renders every failure through `exception_text`.
 - `GraphingTool` raises a `ToolInvocationError` carrying its tool name for

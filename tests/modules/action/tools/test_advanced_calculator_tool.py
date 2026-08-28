@@ -505,20 +505,55 @@ class TestExpressionAllowlist:
 
         result = self._use("integral(x**4300, x, 0, 2)")
         assert "Error" not in result and f"{str(2**4301)[:12]}" in result
-        for command in (
-            "integral(x**4300, x, 0, 9**4000)",
-            "integral(x**(10**7), x, 0, 2)",
-            "integral(x**100000, x, 0, 9)",
-            "integral(x**(4000/3), x, 0, 9**1000)",
-            "integral(9**4000*x**4000, x, 0, 10)",
-            "integral(9**4000*x, x, 0, 9**1000)",
-            "integral(x, x, 0, 10**(10**300/7))",
+        # Each case names the guard that refuses it, so removing one guard
+        # (and letting the render guard catch the same input later) fails.
+        for command, refusal in (
+            ("integral(x**4300, x, 0, 9**4000)", "The definite integral"),
+            ("integral(x**(4000/3), x, 0, 9**1000)", "The definite integral"),
+            ("integral(9**4000*x**4000, x, 0, 10)", "The definite integral"),
+            ("integral(9**4000*x, x, 0, 9**1000)", "The definite integral"),
+            ("integral(x**(10**7), x, 0, 2)", "An exponent in the expression"),
+            ("integral(x**100000, x, 0, 9)", "An exponent in the expression"),
+            ("integral(x, x, 0, 10**(10**300/7))", "An exponent in the expression"),
         ):
             started = time.perf_counter()
             observation = self._use(command)
             assert time.perf_counter() - started < 1.0
-            assert "too large to evaluate" in observation
+            assert f"{refusal} is too large to evaluate" in observation, observation
             assert "set_int_max_str_digits" not in observation
+
+    @pytest.mark.parametrize(
+        "expression",
+        [
+            "(x**4300)**4300",
+            "((x+1)**4300)**4300",
+            "exp(10**7*log(x))",
+            "x**4300*x**4300",
+            "exp(4300*log(x))*exp(4300*log(x))",
+            "-(x**4300)**4300",
+            "sqrt((x**4300)**4300)",
+        ],
+    )
+    def test_exponents_sympy_composes_are_measured_after_composition(self, expression):
+        import time
+
+        started = time.perf_counter()
+        with pytest.raises(
+            ToolInputValidationError, match="An exponent in the expression"
+        ):
+            self.tool._parse_expression(expression)
+        assert time.perf_counter() - started < 1.0
+        observation = self._use(f"integral({expression}, x, 0, 1)")
+        assert "An exponent in the expression is too large" in observation
+
+    def test_composed_exponents_within_the_limit_still_work(self):
+        parse = self.tool._parse_expression
+        x = sympy.Symbol("x")
+        assert parse("(x**2150)**2") == x**4300
+        assert parse("x**2000*x**2000") == x**4000
+        assert parse("(x**4300)**(1/2)") == sympy.sqrt(x**4300)
+        assert parse("exp(3*log(x))") == x**3
+        assert "sin(x)**2" in self._use("integral(2*sin(x)*cos(x), x)")
 
     def test_a_result_beyond_the_limit_is_the_tools_own_refusal(self):
         # No input estimate predicts a derivative's coefficient; rendering is
@@ -546,6 +581,14 @@ class TestExpressionAllowlist:
             message = str(info.value)
             assert message.startswith("Not a valid expression: ")
             assert len(message) > len("Not a valid expression: ")
+
+    def test_compute_catch_all_names_a_messageless_exception(self, monkeypatch):
+        def exhausted(command):
+            raise MemoryError()
+
+        monkeypatch.setattr(self.tool, "_handle_derivative", exhausted)
+        observation = self._use("derivative(x, x)")
+        assert observation.endswith("Details: MemoryError")
 
     def test_fractional_exponents_still_work(self):
         parse = self.tool._parse_expression

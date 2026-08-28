@@ -718,7 +718,7 @@ Generate only the Python code, no explanations:
 
         except Exception as e:
             # Reported through the ToolInvocationError _render raises; the
-            # executor logs and audits it once.
+            # executor renders and audits it once.
             return {"success": False, "error": exception_text(e)}
 
     def _save_plot(
