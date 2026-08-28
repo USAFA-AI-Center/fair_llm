@@ -322,13 +322,18 @@ def test_use_happy_path_end_to_end(tmp_path):
     assert "data_analysis" in j
 
 
-def test_use_returns_error_when_execution_fails(tmp_path):
+def test_use_returns_error_when_execution_fails(tmp_path, caplog):
     sec = FakeSecurityManager(should_raise=True)
     tool = gt_mod.GraphingTool(security_manager=sec, output_dir=str(tmp_path))
 
     payload = {"data": {"columns": ["x", "y"], "rows": [[1, 2], [2, 3]]}}
-    with pytest.raises(ToolInvocationError) as info:
-        _use(tool, json.dumps(payload))
+    with caplog.at_level("DEBUG", logger=gt_mod.logger.name):
+        with pytest.raises(ToolInvocationError) as info:
+            _use(tool, json.dumps(payload))
+    # One failure, one report: the raised error, no ERROR record of the tool's own.
+    assert not [
+        r for r in caplog.records if r.name == gt_mod.logger.name and r.levelno >= 40
+    ]
     assert info.value.tool_name == tool.name
     assert "Plot code execution failed" in str(info.value)
     assert "Sandbox exploded" in str(info.value)

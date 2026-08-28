@@ -472,6 +472,11 @@ class TestExpressionAllowlist:
             "x**(10**10)",
             "(9**4000)*(9**4000)",
             "((9**4000)*(9**4000))**2",
+            "2**(10**10/3)",
+            "3**(10**9/7)",
+            "sqrt(2)**(10**10/3)",
+            "x**(10**7/3)",
+            "10**(10**300/7)",
         ],
     )
     def test_huge_numbers_are_refused_before_evaluation(self, expression):
@@ -504,12 +509,51 @@ class TestExpressionAllowlist:
             "integral(x**4300, x, 0, 9**4000)",
             "integral(x**(10**7), x, 0, 2)",
             "integral(x**100000, x, 0, 9)",
+            "integral(x**(4000/3), x, 0, 9**1000)",
+            "integral(9**4000*x**4000, x, 0, 10)",
+            "integral(9**4000*x, x, 0, 9**1000)",
+            "integral(x, x, 0, 10**(10**300/7))",
         ):
             started = time.perf_counter()
             observation = self._use(command)
             assert time.perf_counter() - started < 1.0
             assert "too large to evaluate" in observation
             assert "set_int_max_str_digits" not in observation
+
+    def test_a_result_beyond_the_limit_is_the_tools_own_refusal(self):
+        # No input estimate predicts a derivative's coefficient; rendering is
+        # where the interpreter's limit bites, and the tool owns that message.
+        observation = self._use("derivative(10**4298*x**4300, x)")
+        assert "The result is too large to evaluate" in observation
+        assert "set_int_max_str_digits" not in observation
+        with pytest.raises(ToolInputValidationError, match="The result is too large"):
+            self.tool._text(sympy.Integer(10) ** 5000)
+
+    @pytest.mark.parametrize("literal", ["1e400", "-1e400", "1e309*2"])
+    def test_non_finite_float_literals_are_rejected(self, literal):
+        with pytest.raises(
+            ToolInputValidationError, match="Only finite numeric constants"
+        ):
+            self.tool._parse_expression(literal)
+        assert "Only finite numeric constants" in self._use(
+            f"integral(x**2, x, 0, {literal})"
+        )
+
+    def test_parser_limit_rejections_name_the_cause(self):
+        for expression in ("-" * 2000 + "x", "-" * 100000 + "1"):
+            with pytest.raises(ToolInputValidationError) as info:
+                self.tool._parse_expression(expression)
+            message = str(info.value)
+            assert message.startswith("Not a valid expression: ")
+            assert len(message) > len("Not a valid expression: ")
+
+    def test_fractional_exponents_still_work(self):
+        parse = self.tool._parse_expression
+        x = sympy.Symbol("x")
+        assert parse("x**(1/2)") == sympy.sqrt(x)
+        assert parse("2**(1/2)") == sympy.sqrt(2)
+        assert parse("9**(3/2)") == 27
+        assert "16/3" in self._use("integral(x**(1/2), x, 0, 4)")
 
     def test_size_bound_follows_the_interpreter_limit(self, monkeypatch):
         import sys as _sys

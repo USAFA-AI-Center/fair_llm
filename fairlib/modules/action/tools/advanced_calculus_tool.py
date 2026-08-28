@@ -16,7 +16,7 @@ from fairlib.core.interfaces.tools import (
     TextResult,
     ToolOutput,
 )
-from fairlib.core.limits import exception_text
+from fairlib.core.limits import exception_text, exception_type_name
 
 
 class CalculusInput(BaseModel):
@@ -108,9 +108,12 @@ class AdvancedCalculusTool(AbstractTool):
 
     The size of every number the tool handles is bounded by the
     interpreter's own integer-literal digit limit (sys.get_int_max_str_digits,
-    0 meaning no limit): a numeric value with more digits than that, an
-    integer exponent larger than that, or a definite integral whose result
-    would have more digits than that is refused before SymPy computes it.
+    0 meaning no limit). On the way in, a number with more digits than that
+    or an exponent whose integer part is larger than that is refused before
+    SymPy computes anything, which keeps every evaluation polynomial in the
+    limit; a definite integral is also estimated before integrating. On the
+    way out, a result the interpreter cannot render within the limit is the
+    same refusal, so no path leaks the interpreter's own message.
     """
 
     name = "advanced_calculus_tool"
@@ -179,10 +182,10 @@ class AdvancedCalculusTool(AbstractTool):
 
             expr = self._parse_expression(expr_str)
 
-            derivative = diff(expr, var)
+            derivative = self._text(diff(expr, var))
 
             # A result still wrapped in Derivative(...) means SymPy could not evaluate it.
-            if str(derivative).startswith("Derivative("):
+            if derivative.startswith("Derivative("):
                 return f"Error: Failed to compute derivative of {expr_str}. The expression may contain unsupported functions."
 
             return f"The derivative of {expr_str} with respect to {var_str} is: {derivative}"
@@ -211,19 +214,19 @@ class AdvancedCalculusTool(AbstractTool):
             expr = self._parse_expression(expr_str)
 
             if len(parts) == 2:
-                result = integrate(expr, var)
+                result = self._text(integrate(expr, var))
                 # A result still wrapped in Integral(...) means SymPy could not evaluate it.
-                if str(result).startswith("Integral("):
+                if result.startswith("Integral("):
                     return f"Error: Failed to compute integral of {expr_str}. The expression may contain unsupported functions."
                 return f"The indefinite integral of {expr_str} with respect to {var_str} is: {result}"
 
             a = self._parse_expression(parts[2])
             b = self._parse_expression(parts[3])
             self._check_definite_size(expr, a, b)
-            result = integrate(expr, (var, a, b))
-            if str(result).startswith("Integral("):
+            result = self._text(integrate(expr, (var, a, b)))
+            if result.startswith("Integral("):
                 return f"Error: Failed to compute integral of {expr_str}. The expression may contain unsupported functions."
-            return f"The definite integral of {expr_str} from {a} to {b} with respect to {var_str} is: {result}"
+            return f"The definite integral of {expr_str} from {self._text(a)} to {self._text(b)} with respect to {var_str} is: {result}"
 
         except (ValueError, ToolInputValidationError) as e:
             return f"Error parsing integral expression. Details: {exception_text(e)}"
@@ -248,7 +251,8 @@ class AdvancedCalculusTool(AbstractTool):
             return self._build(tree.body)
         except (SyntaxError, ValueError, RecursionError, MemoryError) as e:
             raise ToolInputValidationError(
-                f"Not a valid expression: {exception_text(e)}", tool_name=self.name
+                f"Not a valid expression: {exception_text(e) or exception_type_name(e)}",
+                tool_name=self.name,
             ) from e
 
     def _too_large(self, what: str) -> ToolInputValidationError:
@@ -257,6 +261,15 @@ class AdvancedCalculusTool(AbstractTool):
             f"{sys.get_int_max_str_digits()} digits)",
             tool_name=self.name,
         )
+
+    def _text(self, value: sympy.Expr) -> str:
+        """Render a SymPy value, refusing one the interpreter cannot convert
+        within the digit limit; the estimates on the way in keep evaluation
+        cheap, and this keeps the result within the same rule."""
+        try:
+            return str(value)
+        except ValueError as e:
+            raise self._too_large("The result") from e
 
     def _check_size(self, value: sympy.Expr) -> sympy.Expr:
         """Return value, refusing a rational number beyond the digit limit."""
@@ -270,19 +283,21 @@ class AdvancedCalculusTool(AbstractTool):
         """Raise base to exponent within the digit limit.
 
         SymPy evaluates a numeric power eagerly, so 9**9**9 would otherwise
-        spend the process computing a 370-million-digit integer. An integer
-        exponent larger than the limit is refused whatever the base (an
-        irrational base such as sqrt(2) still yields an exact integer power,
-        and a symbolic base meets the exponent again under integration); a
-        rational base is also measured by exponent times its digits.
+        spend the process computing a 370-million-digit integer, and it
+        extracts the integer part of a rational exponent the same way. An
+        exponent whose integer part exceeds the limit is refused whatever the
+        base (an irrational base such as sqrt(2) still yields an exact
+        integer power, and a symbolic base meets the exponent again under
+        integration); a rational base is also measured by exponent times its
+        digits.
         """
         limit = sys.get_int_max_str_digits()
-        if limit and isinstance(exponent, sympy.Integer):
-            magnitude = abs(int(exponent))
-            if magnitude > limit:
+        if limit and isinstance(exponent, sympy.Rational):
+            if abs(int(exponent)) > limit:
                 raise self._too_large("An exponent in the expression")
             if isinstance(base, sympy.Rational):
-                if int(magnitude * _log10_magnitude(base)) + 1 > limit:
+                digits = int(float(abs(exponent)) * _log10_magnitude(base)) + 1
+                if digits > limit:
                     raise self._too_large("A power in the expression")
         return self._check_size(base**exponent)
 
@@ -291,9 +306,10 @@ class AdvancedCalculusTool(AbstractTool):
     ) -> None:
         """Refuse a definite integral whose value would exceed the digit limit.
 
-        Integrating raises the expression's largest integer power by one and
+        Integrating raises the expression's largest power by one and
         evaluates it at the bounds, so the result's digits are estimated as
-        that power plus one times the logarithm of the larger rational bound.
+        that power plus one times the logarithm of the larger rational bound,
+        plus the digits of the largest rational coefficient in the expression.
         """
         limit = sys.get_int_max_str_digits()
         if not limit:
@@ -307,10 +323,13 @@ class AdvancedCalculusTool(AbstractTool):
             default=0.0,
         )
         top_power = max(
-            (abs(int(p.exp)) for p in expr.atoms(sympy.Pow) if p.exp.is_Integer),
+            (abs(int(p.exp)) for p in expr.atoms(sympy.Pow) if p.exp.is_Rational),
             default=1,
         )
-        if int((top_power + 1) * bound_log10) + 1 > limit:
+        coefficient_log10 = max(
+            (_log10_magnitude(r) for r in expr.atoms(sympy.Rational)), default=0.0
+        )
+        if int((top_power + 1) * bound_log10 + coefficient_log10) + 1 > limit:
             raise self._too_large("The definite integral")
 
     def _build(self, node: ast.expr) -> sympy.Expr:
@@ -335,6 +354,10 @@ class AdvancedCalculusTool(AbstractTool):
                 )
             if isinstance(node.value, int):
                 return self._check_size(sympy.Integer(node.value))
+            if not math.isfinite(node.value):
+                raise ToolInputValidationError(
+                    "Only finite numeric constants are allowed", tool_name=self.name
+                )
             return sympy.Float(node.value)
 
         if isinstance(node, ast.Name):

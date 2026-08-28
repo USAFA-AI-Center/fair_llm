@@ -295,22 +295,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and non-numeric constants read as the tool's usual "Error parsing" observation
   (a typed `ToolInputValidationError` at the parse seam), so
   `derivative(__import__('os').system(...), x)` is rejected, not executed.
-  The variable of a command must be a plain identifier. The size of every
-  number the tool handles is bounded by the interpreter's integer-literal
-  digit limit (`sys.get_int_max_str_digits`, 4300 by default, 0 = no
-  limit): a number with more digits than that, an integer exponent larger
-  than that, or a definite integral whose value would exceed it is refused
-  before SymPy computes anything, so `9**9**9`, `sqrt(2)**(10**10)`, and
-  `integral(x**(10**7), x, 0, 2)` all read as "too large to evaluate"
-  instead of occupying the process. Parser and walker limits (source size,
-  nesting depth) are the same typed rejection, and the tool renders every
-  failure through `exception_text`.
+  The variable of a command must be a plain identifier, and numeric
+  constants must be finite. The size of every number the tool handles is
+  bounded by the interpreter's integer-literal digit limit
+  (`sys.get_int_max_str_digits`, 4300 by default, 0 = no limit): a number
+  with more digits than that, an exponent whose integer part is larger than
+  that (rational exponents included), or a definite integral whose estimate
+  exceeds it is refused before SymPy computes anything, and a result the
+  interpreter cannot render within the limit is the same refusal, so
+  `9**9**9`, `2**(10**10/3)`, `integral(x**(10**7), x, 0, 2)`, and
+  `derivative(10**4298*x**4300, x)` all read as "too large to evaluate"
+  instead of occupying the process or echoing the interpreter's advice.
+  Parser and walker limits (source size, nesting depth) are the same typed
+  rejection, and the tool renders every failure through `exception_text`.
 - `GraphingTool` raises a `ToolInvocationError` carrying its tool name for
   every failure: input with no plottable data, plotting code the sandbox
   rejected or that produced no file (`raw_output` carries the code), and any
   other error on the render path, wrapped through `ToolInvocationError.wrap`.
   The executor renders and audits the failure; the tool emits no error JSON
-  and no log traceback of its own, and a preview image that cannot be
+  and no error log record of its own, and a preview image that cannot be
   generated is logged through `exception_text` while the plot is still
   saved. Success is still the JSON metadata document.
 - The interactive calculator demos (`demo_advanced_calculator_calculus.py`,
