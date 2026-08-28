@@ -1,0 +1,41 @@
+name: Security
+
+# Hard dependency vulnerability gate. Complements (and often replaces) GitHub
+# Dependency Review on this private repository.
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pip-audit:
+    name: pip-audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install package and audit tooling
+        run: |
+          pip install -e ".[all,test]"
+          pip install pip-audit
+
+      - name: pip check
+        run: python -m pip check
+
+      - name: pip-audit (fail on vulns not in baseline ignore list)
+        run: make qa-security PIP_AUDIT=pip-audit

@@ -1,0 +1,55 @@
+# Dependabot version updates for fair_llm.
+# Security updates are a separate GitHub setting — do not assume they are
+# enabled just because this file exists (see SECURITY.md).
+version: 2
+
+updates:
+  - package-ecosystem: "pip"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 10
+    labels:
+      - "dependencies"
+      - "python"
+    commit-message:
+      prefix: "deps"
+      prefix-development: "deps-dev"
+    groups:
+      # Noise control for tooling only. ML / provider / numerical stack stays
+      # ungrouped so each bump is reviewable (reproducibility risk).
+      lint-and-test:
+        patterns:
+          - "ruff"
+          - "pytest*"
+          - "coverage*"
+          - "pytest-cov"
+          - "pip-audit"
+        update-types:
+          - "minor"
+          - "patch"
+    # Deliberately ungrouped (open their own PRs):
+    #   torch, transformers, accelerate, datasets, tokenizers, safetensors,
+    #   openai, anthropic, numpy, pandas, scipy, scikit-learn, bcrypt,
+    #   kubernetes, and other production runtime packages.
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 5
+    labels:
+      - "dependencies"
+      - "github-actions"
+      - "security"
+    commit-message:
+      prefix: "ci"
+    groups:
+      actions-minor-patch:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
