@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.2] - 2026-08-28
+
 ### Breaking
 
 - Custom `AbstractToolRegistry` subclasses must implement `_register_tool` instead
@@ -566,15 +568,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `demos/outputs/calculator_agent.{json,yaml}`: `demo_agent_config_export_load.py`
   writes every file to a scratch directory removed at exit, and
   `demos/outputs/` is gitignored.
-
-### After this merge
-
-- Cut the next patch release with `/release`, then update `~/fairlib-tutorials`:
-  its `fair-llm` pin (`check_setup.py`, `README.md`, `HARDWARE.md`), its
-  `KnowledgeBaseQueryTool` / `course_knowledge_query` references
-  (`python/05_memory_that_survives.py`, `python/12_the_academy_archivist.py`,
-  both notebooks, `fairlib-part1.html`), and its imports to the top-level
-  `fairlib` exports.
 
 ## [0.6.1] - 2026-08-10
 
