@@ -33,7 +33,7 @@ from fairlib.core.interfaces.tools import (
     is_verified_no_agent_side_egress,
     validate_network_egress_declaration,
 )
-from fairlib.core.limits import exact_str
+from fairlib.core.limits import exact_str, exception_text
 from fairlib.core.log import get_logger
 from fairlib.core.message import Action
 from fairlib.core.prompts.schema_render import render_schema_hint
@@ -712,7 +712,7 @@ class ToolExecutor(AbstractToolExecutor):
             # model with the same shape the catalog showed up front.
             raise ToolInputValidationError(
                 f"Input for tool '{tool.name}' did not match its schema "
-                f"{schema.__name__}: {exc}",
+                f"{schema.__name__}: {exception_text(exc)}",
                 tool_name=tool.name,
                 raw_output=str(tool_input),
                 schema_hint=render_schema_hint(schema),

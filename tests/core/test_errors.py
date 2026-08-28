@@ -644,3 +644,59 @@ class TestFairlibErrorRendering:
         from fairlib.core.errors import FairlibError
 
         assert str(FairlibError("plain")) == "plain"
+
+
+class _HostileStrException(Exception):
+    def __str__(self):
+        raise RuntimeError("hostile __str__")
+
+
+class _LyingStrException(Exception):
+    def __str__(self):
+        class _Lying(str):
+            def __len__(self):
+                return 0
+
+        return _Lying("y" * 40)
+
+
+class _HostilePropertyException(Exception):
+    @property
+    def status_code(self):
+        raise RuntimeError("hostile property")
+
+    @property
+    def retry_after(self):
+        raise RuntimeError("hostile property")
+
+
+class TestExceptionTextAtBoundaries:
+    """A raw exception from a plugin or provider becomes typed text, never a crash."""
+
+    def test_exception_text_never_raises_and_is_exact(self):
+        from fairlib.core.limits import exception_text
+
+        assert (
+            exception_text(_HostileStrException())
+            == "<unrenderable _HostileStrException>"
+        )
+        text = exception_text(_LyingStrException())
+        assert type(text) is str and str.__len__(text) == 40
+        assert exception_text(ValueError("plain")) == "plain"
+
+    def test_degraded_response_classifies_a_hostile_provider_exception(self):
+        from fairlib.core.errors import DegradedResponse
+
+        degraded = DegradedResponse.classify(_HostileStrException(), provider="p")
+        assert isinstance(degraded, DegradedResponse)
+        assert "<unrenderable _HostileStrException>" in str(degraded)
+        degraded = DegradedResponse.classify(_HostilePropertyException(), provider="p")
+        assert degraded.status_code is None
+        assert degraded.retry_after is None
+
+    def test_tool_invocation_error_wraps_a_hostile_tool_exception(self):
+        from fairlib.core.errors import ToolInvocationError
+
+        wrapped = ToolInvocationError.wrap("t", _HostileStrException())
+        assert wrapped.tool_name == "t"
+        assert wrapped.raw_output == "<unrenderable _HostileStrException>"

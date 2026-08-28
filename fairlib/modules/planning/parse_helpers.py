@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Optional
 
 from fairlib.core.errors import ConfigurationError, FairlibError
 from fairlib.core.interfaces.llm import ModelDescription
+from fairlib.core.limits import exception_text
 
 if TYPE_CHECKING:
     from fairlib.core.interfaces.llm import AbstractChatModel
@@ -27,7 +28,7 @@ def provider_from_llm(llm: AbstractChatModel | None) -> str:
         raise
     except Exception as exc:
         raise ConfigurationError(
-            f"{adapter_name}.describe_config() failed: {exc}"
+            f"{adapter_name}.describe_config() failed: {exception_text(exc)}"
         ) from exc
     if not isinstance(described, ModelDescription):
         raise ConfigurationError(

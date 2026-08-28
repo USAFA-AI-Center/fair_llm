@@ -12,7 +12,15 @@ override keep using resolve_setting instead.
 
 from typing import Optional
 
-__all__ = ["bounded", "exact_str", "limit", "limit_float", "switch", "unlimited"]
+__all__ = [
+    "bounded",
+    "exact_str",
+    "exception_text",
+    "limit",
+    "limit_float",
+    "switch",
+    "unlimited",
+]
 
 
 def _read(path: tuple[str, ...]) -> object:
@@ -71,6 +79,20 @@ def exact_str(value: object) -> str:
     if not isinstance(value, str):
         value = str(value)
     return str.__str__(value)
+
+
+def exception_text(exc: BaseException) -> str:
+    """Return the message of exc as an exact str, never raising.
+
+    A caught exception can come from a plugin, a provider SDK, or a tool,
+    and its __str__ is theirs: one that raises or returns a lying str
+    subclass would turn the typed error being built from it into an
+    untyped one. Use this wherever a raw exception becomes message text.
+    """
+    try:
+        return exact_str(str(exc))
+    except Exception:  # a hostile __str__ must not break the caller's error path
+        return f"<unrenderable {type(exc).__name__}>"
 
 
 def bounded(text: str, cap: Optional[int]) -> str:

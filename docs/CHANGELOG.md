@@ -257,6 +257,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `__str__` raises or lies renders as an unrenderable-message token, so the
   typed error survives every f-string, observation, and log line that
   formats it.
+- `fairlib.core.limits.exception_text` is the one way a caught exception
+  becomes message text at a plugin or provider boundary: `DegradedResponse`
+  and `ToolInvocationError` classification, the action-verifier, lifecycle
+  hook, and validator wrappers, the tool-retry and `describe_config`
+  boundaries, `AgentFactory` construction errors, and the MCP tool adapter
+  all use it, so an exception whose `__str__` raises or lies renders as an
+  unrenderable token instead of escaping untyped. `DegradedResponse` reads
+  a provider exception's `status_code`, `response`, and `retry_after` the
+  same way (a property that raises reads as absent). Wrapper messages name
+  the exception type and its text instead of its `repr`.
+  `autograder_utils._safe_display` hands the raw value to `bounded`, which
+  converts it under the same guard.
 - Safe logging: a `Mapping` argument that raises while the filter rebuilds
   it is replaced by a stand-in that renders every `%(key)s` as one
   unrenderable token, so a hostile mapping costs the record its values and

@@ -36,7 +36,7 @@ from typing import Any, List, Optional
 
 from pydantic import ValidationError
 
-from fairlib.core.limits import bounded, limit
+from fairlib.core.limits import bounded, exception_text, limit
 from fairlib.core.text_hygiene import collapse_untrusted_text
 
 __all__ = [
@@ -243,7 +243,7 @@ class DegradedResponse(AdapterError):
         """
         status = status_code if status_code is not None else cls._status_code_of(exc)
         kind = cls._kind_of(exc, status)
-        text = str(exc)
+        text = exception_text(exc)
         return cls.for_kind(
             kind,
             f"{provider or 'provider'} call degraded ({kind.value}): {text}",
@@ -255,30 +255,35 @@ class DegradedResponse(AdapterError):
 
     @staticmethod
     def _status_code_of(exc: Any) -> Optional[int]:
-        """Best-effort extraction of an HTTP status code from an exception."""
-        code = getattr(exc, "status_code", None)
-        if code is None:
-            response = getattr(exc, "response", None)
-            code = getattr(response, "status_code", None)
+        """Best-effort extraction of an HTTP status code from an exception.
+
+        The attributes are the provider's; a property that raises reads as
+        no status, the same as a missing one.
+        """
         try:
+            code = getattr(exc, "status_code", None)
+            if code is None:
+                response = getattr(exc, "response", None)
+                code = getattr(response, "status_code", None)
             return int(code) if code is not None else None
-        except (TypeError, ValueError):
+        except Exception:
             return None
 
     @staticmethod
     def _retry_after_of(exc: Any) -> Optional[float]:
-        """Best-effort extraction of a Retry-After back-off (seconds)."""
-        value = getattr(exc, "retry_after", None)
-        if value is None:
-            headers = getattr(getattr(exc, "response", None), "headers", None)
-            if headers is not None:
-                try:
-                    value = headers.get("retry-after")
-                except AttributeError:
-                    value = None
+        """Best-effort extraction of a Retry-After back-off (seconds).
+
+        The attributes are the provider's; anything that raises or is not a
+        number reads as no back-off.
+        """
         try:
+            value = getattr(exc, "retry_after", None)
+            if value is None:
+                headers = getattr(getattr(exc, "response", None), "headers", None)
+                if headers is not None:
+                    value = headers.get("retry-after")
             return float(value) if value is not None else None
-        except (TypeError, ValueError):
+        except Exception:
             return None
 
     @classmethod
@@ -295,7 +300,7 @@ class DegradedResponse(AdapterError):
         if status is None:
             status = cls._status_code_of(exc)
         name = type(exc).__name__.lower()
-        text = str(exc).lower()
+        text = exception_text(exc).lower()
 
         if (
             "context length" in text
@@ -438,10 +443,11 @@ class ToolInvocationError(FairlibError):
         retry_after: Optional[float] = None
         if kind in (cls.Kind.TIMEOUT, cls.Kind.CONNECTION, cls.Kind.RATE_LIMIT):
             retry_after = DegradedResponse._retry_after_of(exc)
+        text = exception_text(exc)
         return cls(
-            f"Tool '{tool_name}' raised: {exc}",
+            f"Tool '{tool_name}' raised: {text}",
             tool_name=tool_name,
-            raw_output=str(exc),
+            raw_output=text,
             kind=kind,
             retryable=retryable,
             retry_after=retry_after,

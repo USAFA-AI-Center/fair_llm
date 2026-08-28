@@ -61,7 +61,7 @@ from fairlib.core.interfaces.lifecycle_hooks import (
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.interfaces.planner import AbstractPlanner
-from fairlib.core.limits import bounded, limit
+from fairlib.core.limits import bounded, exception_text, limit
 from fairlib.core.log import get_logger
 from fairlib.core.message import Action, FinalAnswer, Message
 from fairlib.core.streaming import consume_model_stream
@@ -916,7 +916,8 @@ class SimpleAgent(BaseAgent):
             raise
         except Exception as exc:
             raise ValidatorError(
-                f"Validator raised on attempt {attempt}: {exc!r}.",
+                f"Validator raised on attempt {attempt}: "
+                f"{type(exc).__name__}: {exception_text(exc)}.",
                 attempt=attempt,
             ) from exc
 

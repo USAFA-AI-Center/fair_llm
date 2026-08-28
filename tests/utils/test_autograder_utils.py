@@ -922,3 +922,24 @@ def test_report_name_is_bounded_by_setting(restore_settings_singleton):
     report = format_report("not valid json", "x" * 50 + ".txt")
     assert "x" * 50 not in report
     assert "x" * 9 + "..." in report
+
+
+def test_safe_display_holds_against_a_hostile_str(restore_settings_singleton):
+    """The report renderer hands the raw value to bounded, so a value whose
+    __str__ raises or lies is rendered under the same guard as any text."""
+    import fairlib.core.config as config_mod
+    from fairlib.utils.autograder_utils import _safe_display
+
+    class _Raising(str):
+        def __str__(self):
+            raise RuntimeError("hostile __str__")
+
+    class _Lying(str):
+        def __len__(self):
+            return 0
+
+    config_mod.settings.limits.autograder.max_raw_output_chars = 20
+    out = _safe_display(_Raising("h" * 100))
+    assert type(out) is str and str.__len__(out) == 20
+    out = _safe_display(_Lying("h" * 100))
+    assert type(out) is str and str.__len__(out) == 20

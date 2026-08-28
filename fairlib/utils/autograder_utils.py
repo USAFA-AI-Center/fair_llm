@@ -57,8 +57,10 @@ def _safe_display(text: object) -> str:
     so the invisible-character scan (applied when text hygiene is on) never
     runs over more of a runaway grader completion than the report keeps.
     """
+    # bounded() converts and measures an exact str itself; converting here
+    # first would run the value's own __str__ outside that guard.
     return strip_invisible_text(
-        bounded(str(text), limit("limits", "autograder", "max_raw_output_chars"))
+        bounded(text, limit("limits", "autograder", "max_raw_output_chars"))
     )
 
 

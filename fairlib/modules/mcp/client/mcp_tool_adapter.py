@@ -23,7 +23,7 @@ from fairlib.core.interfaces.tools import (
     ToolOutput,
     is_verified_no_agent_side_egress,
 )
-from fairlib.core.limits import limit
+from fairlib.core.limits import exception_text, limit
 from fairlib.core.log import get_logger
 from fairlib.core.text_hygiene import collapse_untrusted_text, strip_invisible_text
 
@@ -343,10 +343,11 @@ class MCPToolAdapter(AbstractTool):
         try:
             result = await self._client.call_tool(self._mcp_tool_name, arguments)
         except Exception as e:
+            text = exception_text(e)
             raise ToolInvocationError(
-                f"Error calling MCP tool '{self._mcp_tool_name}': {e}",
+                f"Error calling MCP tool '{self._mcp_tool_name}': {text}",
                 tool_name=self.name,
-                raw_output=str(e),
+                raw_output=text,
             ) from e
         text = result if isinstance(result, str) else str(result)
         return TextResult(result=strip_invisible_text(text))

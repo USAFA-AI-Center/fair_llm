@@ -10,7 +10,7 @@ from fairlib.core.events import ToolCallRetryEvent, defensive_copy
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.executor import AbstractToolExecutor, ToolCallResult
 from fairlib.core.interfaces.tools import SideEffect
-from fairlib.core.limits import limit_float
+from fairlib.core.limits import exception_text, limit_float
 from fairlib.core.message import Action
 
 __all__ = ["clamp_tool_retry_after", "retry_retryable_tool_failures"]
@@ -119,7 +119,8 @@ async def retry_retryable_tool_failures(
             if isinstance(exc, FairlibError):
                 raise
             raise ConfigurationError(
-                f"Tool executor raised an untyped error during batch dispatch: {exc}"
+                "Tool executor raised an untyped error during batch dispatch: "
+                f"{exception_text(exc)}"
             ) from exc
         if len(retry_results) != len(retry_actions):
             raise ConfigurationError(

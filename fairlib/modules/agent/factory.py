@@ -42,7 +42,7 @@ from fairlib.core.events import PromptsReloadedEvent
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.tools import AbstractToolRegistry
-from fairlib.core.limits import limit
+from fairlib.core.limits import exception_text, limit
 from fairlib.core.log import get_logger
 from fairlib.core.prompts import PromptBuilder
 from fairlib.core.prompts.models import PromptCapture, PromptContent
@@ -450,7 +450,7 @@ class AgentFactory:
             except Exception as exc:
                 raise ConfigurationError(
                     f"{type(agent.llm).__name__}.describe_config() failed during "
-                    f"export: {exc}"
+                    f"export: {exception_text(exc)}"
                 ) from exc
             model = ModelSection(
                 adapter=described.adapter,
@@ -578,7 +578,8 @@ class AgentFactory:
                 registry.register_tool(self.tool_classes[tool_name]())
             except TypeError as exc:
                 raise ConfigurationError(
-                    f"Cannot construct tool {tool_name!r} from tool_classes: {exc}"
+                    f"Cannot construct tool {tool_name!r} from tool_classes: "
+                    f"{exception_text(exc)}"
                 ) from exc
         return registry
 
@@ -597,7 +598,7 @@ class AgentFactory:
             return cls(llm, tool_registry, provider=provider_from_llm(llm))
         except TypeError as exc:
             raise ConfigurationError(
-                f"Cannot construct planner {planner_type!r}: {exc}"
+                f"Cannot construct planner {planner_type!r}: {exception_text(exc)}"
             ) from exc
 
     def _sync_role_description_from_content(
