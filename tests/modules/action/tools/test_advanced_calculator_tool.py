@@ -1,4 +1,5 @@
 import asyncio
+import time
 
 import pytest
 import sympy
@@ -472,6 +473,13 @@ class TestExpressionAllowlist:
             "x**(10**10)",
             "(9**4000)*(9**4000)",
             "((9**4000)*(9**4000))**2",
+            "(10**4299*x)**4300",
+            "(x/10**4299)**4300",
+            "(10**4299+x)**4300",
+            "((10**2000*x)**2000)**2",
+            "Abs(10**4299*x)**4300",
+            "(2*10**4299*x*y)**4300",
+            "x*10**4299*10**4299",
             "2**(10**10/3)",
             "3**(10**9/7)",
             "sqrt(2)**(10**10/3)",
@@ -480,8 +488,6 @@ class TestExpressionAllowlist:
         ],
     )
     def test_huge_numbers_are_refused_before_evaluation(self, expression):
-        import time
-
         started = time.perf_counter()
         with pytest.raises(ToolInputValidationError, match="too large to evaluate"):
             self.tool._parse_expression(expression)
@@ -492,6 +498,12 @@ class TestExpressionAllowlist:
 
     def test_ordinary_numbers_evaluate(self):
         parse = self.tool._parse_expression
+        x = sympy.Symbol("x")
+        assert parse("(2*x)**3") == 8 * x**3
+        assert parse("(x/3)**100") == x**100 / 3**100
+        assert parse("(x+1)**4300") == (x + 1) ** 4300
+        assert parse("x*10**4299") == x * 10**4299
+        assert parse("(1/2)**4000") == sympy.Rational(1, 2) ** 4000
         assert parse("2**100") == 2**100
         assert parse("9**4000") == 9**4000
         assert parse("(9**4000)**1") == 9**4000
@@ -501,8 +513,6 @@ class TestExpressionAllowlist:
         assert parse("pi**4000") == sympy.pi**4000
 
     def test_definite_integral_size_is_estimated_before_integration(self):
-        import time
-
         result = self._use("integral(x**4300, x, 0, 2)")
         assert "Error" not in result and f"{str(2**4301)[:12]}" in result
         # Each case names the guard that refuses it, so removing one guard
@@ -535,16 +545,29 @@ class TestExpressionAllowlist:
         ],
     )
     def test_exponents_sympy_composes_are_measured_after_composition(self, expression):
-        import time
-
         started = time.perf_counter()
+        with pytest.raises(ToolInputValidationError, match="too large to evaluate"):
+            self.tool._parse_expression(expression)
+        assert time.perf_counter() - started < 1.0
+        observation = self._use(f"integral({expression}, x, 0, 1)")
+        assert "too large to evaluate" in observation
+
+    @pytest.mark.parametrize(
+        "expression",
+        [
+            "exp(10**7*log(x))",
+            "x**4300*x**4300",
+            "exp(4300*log(x))*exp(4300*log(x))",
+            "-(x**4300*x**4300)",
+        ],
+    )
+    def test_composed_exponents_off_the_power_path_are_measured(self, expression):
+        # These never pass through _power, so only the Pow-atom check on the
+        # built value can refuse them; the wording pins that check.
         with pytest.raises(
             ToolInputValidationError, match="An exponent in the expression"
         ):
             self.tool._parse_expression(expression)
-        assert time.perf_counter() - started < 1.0
-        observation = self._use(f"integral({expression}, x, 0, 1)")
-        assert "An exponent in the expression is too large" in observation
 
     def test_composed_exponents_within_the_limit_still_work(self):
         parse = self.tool._parse_expression
