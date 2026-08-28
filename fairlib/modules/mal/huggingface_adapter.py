@@ -43,7 +43,7 @@ except ImportError:
 
 from fairlib.core.errors import DegradedResponse
 from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
-from fairlib.core.limits import exception_text
+from fairlib.core.limits import exact_isinstance, exception_text
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message
 from fairlib.modules.mal.resilience import Resilience
@@ -498,10 +498,10 @@ class HuggingFaceAdapter(AbstractChatModel):
     def _is_oom_error(self, e: Exception) -> bool:
         """Check if an exception is a CUDA out-of-memory error."""
         if hasattr(torch, "cuda") and hasattr(torch.cuda, "OutOfMemoryError"):
-            if isinstance(e, torch.cuda.OutOfMemoryError):
+            if exact_isinstance(e, torch.cuda.OutOfMemoryError):
                 return True
         return (
-            isinstance(e, RuntimeError)
+            exact_isinstance(e, RuntimeError)
             and "cuda out of memory" in exception_text(e).lower()
         )
 
@@ -515,7 +515,7 @@ class HuggingFaceAdapter(AbstractChatModel):
         """
         # The v4 astream fallback delegates to ainvoke, which already raises
         # a typed DegradedResponse; pass it through unchanged.
-        if isinstance(e, DegradedResponse):
+        if exact_isinstance(e, DegradedResponse):
             return e
         if self._is_oom_error(e):
             return DegradedResponse.for_kind(

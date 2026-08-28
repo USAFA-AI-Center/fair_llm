@@ -20,6 +20,7 @@ from pydantic import (
 from pydantic_core import PydanticCustomError
 
 from fairlib.core.errors import ConfigurationError
+from fairlib.core.limits import exact_isinstance
 from fairlib.core.prompts.models import PromptsSection
 from fairlib.core.version import __version__ as fairlib_version
 
@@ -361,7 +362,7 @@ def parse_multi_agent_document(data: Dict[str, Any]) -> MultiAgentConfigDocument
 
 def _wrap_parse_error(exc: Exception, label: str, *, source: str) -> NoReturn:
     """Re-raise a parse failure as ConfigurationError naming the source file."""
-    if isinstance(exc, RecursionError):
+    if exact_isinstance(exc, RecursionError):
         raise ConfigurationError(CONFIG_RECURSION_MSG) from exc
     raise ConfigurationError(
         f"Config file {source} is not valid {label}: {exc}"

@@ -61,7 +61,13 @@ from fairlib.core.interfaces.lifecycle_hooks import (
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.interfaces.planner import AbstractPlanner
-from fairlib.core.limits import bounded, exception_text, exception_type_name, limit
+from fairlib.core.limits import (
+    bounded,
+    exact_isinstance,
+    exception_text,
+    exception_type_name,
+    limit,
+)
 from fairlib.core.log import get_logger
 from fairlib.core.message import Action, FinalAnswer, Message
 from fairlib.core.streaming import consume_model_stream
@@ -693,7 +699,7 @@ class SimpleAgent(BaseAgent):
                     "return exactly one result per action, in order."
                 )
             if dispatch_failure is not None:
-                if isinstance(dispatch_failure, FairlibError):
+                if exact_isinstance(dispatch_failure, FairlibError):
                     raise dispatch_failure
                 raise ConfigurationError(
                     "Tool executor raised an untyped error during batch "

@@ -22,6 +22,7 @@ from fairlib.core.interfaces.tools import (
     TextResult,
     ToolOutput,
 )
+from fairlib.core.limits import exception_text
 from fairlib.core.log import get_logger
 
 logger = get_logger(__name__)
@@ -709,8 +710,8 @@ Generate only the Python code, no explanations:
                 }
 
         except Exception as e:
-            logger.error(f"Code execution error: {e}")
-            return {"success": False, "error": str(e)}
+            logger.error(f"Code execution error: {exception_text(e)}")
+            return {"success": False, "error": exception_text(e)}
 
     def _save_plot(
         self, plot_path: str, input_data: Dict[str, Any], analysis: Dict[str, Any]

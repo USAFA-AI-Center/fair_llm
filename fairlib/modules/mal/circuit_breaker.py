@@ -16,6 +16,7 @@ from enum import Enum
 from typing import Awaitable, Callable, Dict, List, Optional, Set, TypeVar
 
 from fairlib.core.errors import DegradedResponse
+from fairlib.core.limits import exact_isinstance
 from fairlib.core.log import get_logger
 
 logger = get_logger(__name__)
@@ -37,7 +38,7 @@ _all_registries: Set["CircuitBreakerRegistry"] = weakref.WeakSet()
 
 def counts_against_breaker(exc: BaseException) -> bool:
     """Return True when exc is a provider-health failure worth counting."""
-    if not isinstance(exc, DegradedResponse):
+    if not exact_isinstance(exc, DegradedResponse):
         return False
     return exc.kind in _HEALTH_KINDS
 

@@ -794,3 +794,30 @@ def test_executor_raising_a_hostile_exception_is_a_typed_error(
     with pytest.raises(ConfigurationError) as info:
         asyncio.run(agent.arun("go"))
     assert "<unrenderable _HostileStrException>" in str(info.value)
+
+
+class _HostileClassException(Exception):
+    @property
+    def __class__(self):
+        raise RuntimeError("hostile __class__")
+
+
+def test_executor_raising_a_hostile_class_is_a_typed_error(
+    mock_components, build_agent
+):
+    """The broken-executor check classifies by real type, so a __class__
+    property that raises still ends in ConfigurationError."""
+    from fairlib.core.errors import ConfigurationError
+
+    agent = build_agent(mock_components)
+    action = Action(tool_name="flaky", tool_input="x")
+    mock_components["planner"].aplan = AsyncMock(
+        return_value=ToolCallBatch(thought=Thought(text="try"), actions=(action,))
+    )
+    mock_components["tool_executor"].aexecute_batch = AsyncMock(
+        side_effect=_HostileClassException("payload")
+    )
+
+    with pytest.raises(ConfigurationError) as info:
+        asyncio.run(agent.arun("go"))
+    assert "payload" in str(info.value)

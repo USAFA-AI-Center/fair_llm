@@ -33,7 +33,7 @@ from fairlib.core.interfaces.tools import (
     is_verified_no_agent_side_egress,
     validate_network_egress_declaration,
 )
-from fairlib.core.limits import exact_str, exception_text
+from fairlib.core.limits import exact_isinstance, exact_str, exception_text
 from fairlib.core.log import get_logger
 from fairlib.core.message import Action
 from fairlib.core.prompts.schema_render import render_schema_hint
@@ -534,7 +534,7 @@ class ToolExecutor(AbstractToolExecutor):
             try:
                 validate_egress(host, port)
             except (EgressPolicyDeniedError, NetworkEgressDeniedError) as exc:
-                if isinstance(exc, NetworkEgressDeniedError):
+                if exact_isinstance(exc, NetworkEgressDeniedError):
                     host = exc.host
                     port = exc.port
                     denied = (

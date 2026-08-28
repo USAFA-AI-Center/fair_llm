@@ -8,6 +8,7 @@ from typing import Any, List, Optional, Pattern, Sequence, Tuple
 
 from fairlib.core.errors import ConfigurationError, EgressPolicyDeniedError
 from fairlib.core.interfaces.security import AbstractSecurityManager
+from fairlib.core.limits import exception_text
 from fairlib.core.log import get_logger
 
 logger = get_logger(__name__)
@@ -148,7 +149,8 @@ class BasicSecurityManager(AbstractSecurityManager):
                     "result", 'Execution finished without a "result" variable.'
                 )
             except Exception as e:
-                return f"Error during execution: {e}"
+                # The code is the model's; so is the exception it raised.
+                return f"Error during execution: {exception_text(e)}"
         else:
             return f"Unsupported language: {language}"
 

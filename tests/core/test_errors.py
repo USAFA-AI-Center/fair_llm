@@ -751,3 +751,43 @@ class TestHostileTypeNameAtBoundaries:
         wrapped = ToolInvocationError.wrap("t", exc)
         assert wrapped.tool_name == "t"
         assert wrapped.kind is not ToolInvocationError.Kind.RATE_LIMIT
+
+
+class _HostileNameFairlibError(FairlibError, metaclass=_HostileMeta):
+    pass
+
+
+def test_fairlib_error_with_a_hostile_type_name_renders():
+    """The error base class's own fallback does not trust its metaclass either."""
+    error = _HostileNameFairlibError(_HostileNameException())
+    assert str(error) == "<unrenderable exception message>"
+
+
+class _HostileClassException(Exception):
+    @property
+    def __class__(self):
+        raise RuntimeError("hostile __class__")
+
+
+class TestHostileClassAtBoundaries:
+    """A __class__ property that raises cannot break exception classification."""
+
+    def test_tool_invocation_error_wraps_a_hostile_class(self):
+        from fairlib.core.errors import ToolInvocationError
+
+        wrapped = ToolInvocationError.wrap("t", _HostileClassException("boom"))
+        assert wrapped.tool_name == "t"
+        assert wrapped.raw_output == "boom"
+
+    def test_degraded_response_classifies_a_hostile_class(self):
+        from fairlib.core.errors import DegradedResponse
+
+        degraded = DegradedResponse.classify(
+            _HostileClassException("boom"), provider="p"
+        )
+        assert isinstance(degraded, DegradedResponse)
+
+    def test_circuit_breaker_does_not_count_a_hostile_class(self):
+        from fairlib.modules.mal.circuit_breaker import counts_against_breaker
+
+        assert counts_against_breaker(_HostileClassException("boom")) is False

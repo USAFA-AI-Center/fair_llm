@@ -268,7 +268,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `__str__` raises or lies renders as an unrenderable token instead of
   escaping untyped. Its companion `exception_type_name` renders the type
   name the same way (a metaclass whose `__name__` raises reads as
-  "exception"). `DegradedResponse` reads a provider exception's
+  "exception"); `FairlibError`'s own fallback and
+  `BasicSecurityManager.sandbox_code_execution`'s error text use the
+  helpers too. `exact_isinstance` classifies a caught exception by its real
+  type, as an `except` clause does, so a `__class__` property that raises
+  or lies cannot break `ToolInvocationError` classification, the circuit
+  breaker, the egress check, the batch-dispatch wrappers, or the
+  HuggingFace adapter's degrade path.
+- `LoadBalancerAdapter` reports a load-manager body that is not JSON, or
+  not a JSON object, as a typed `DegradedResponse` of kind
+  `MALFORMED_RESPONSE` on every path that reads one (chat, health,
+  supported models). `DegradedResponse` reads a provider exception's
   `status_code`, `response`, and `retry_after`, and `ToolInvocationError`
   reads an httpx response's status, under the same guard (a property that
   raises reads as absent). Wrapper messages name the exception type and

@@ -1467,3 +1467,18 @@ def test_hostile_generation_exception_becomes_degraded_response():
     with pytest.raises(DegradedResponse) as info:
         adapter.invoke([Message(role="user", content="hi")])
     assert "<unrenderable _HostileGenerationException>" in str(info.value)
+
+
+class _HostileClassGenerationException(Exception):
+    @property
+    def __class__(self):
+        raise RuntimeError("hostile __class__")
+
+
+def test_hostile_class_generation_exception_becomes_degraded_response():
+    """The adapter's degrade path classifies by real type, so a __class__
+    property that raises still crosses as a typed DegradedResponse."""
+    adapter, mocks = _make_adapter()
+    mocks["generator"].side_effect = _HostileClassGenerationException("simulated")
+    with pytest.raises(DegradedResponse):
+        adapter.invoke([Message(role="user", content="hi")])

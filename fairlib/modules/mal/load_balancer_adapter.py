@@ -13,7 +13,7 @@ import requests
 
 from fairlib.core.errors import AdapterError, DegradedResponse
 from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
-from fairlib.core.limits import exact_str, exception_text
+from fairlib.core.limits import exact_isinstance, exact_str, exception_text
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message
 from fairlib.modules.mal.resilience import Resilience
@@ -23,6 +23,30 @@ logger = get_logger(__name__)
 _EXPORT_GEN_KWARGS = frozenset(
     {"temperature", "max_tokens", "max_new_tokens", "top_p", "do_sample"}
 )
+
+
+def _json_dict(response: Any, what: str) -> Dict[str, Any]:
+    """The load manager's JSON body as a dict, or a typed malformed-response signal.
+
+    A reverse proxy in front of the manager can answer with HTML, an empty
+    body, or a bare JSON list or scalar; none of those may cross the MAL as
+    an untyped error.
+    """
+    try:
+        data = response.json()
+    except Exception as exc:
+        raise DegradedResponse.for_kind(
+            DegradedResponse.Kind.MALFORMED_RESPONSE,
+            f"The load manager's {what} response is not JSON: {exception_text(exc)}",
+            provider="load_balancer",
+        ) from exc
+    if not exact_isinstance(data, dict):
+        raise DegradedResponse.for_kind(
+            DegradedResponse.Kind.MALFORMED_RESPONSE,
+            f"The load manager's {what} response is not a JSON object.",
+            provider="load_balancer",
+        )
+    return data
 
 
 class LoadBalancerAdapter(AbstractChatModel):
@@ -117,7 +141,7 @@ class LoadBalancerAdapter(AbstractChatModel):
             response = requests.get(f"{self.base_url}/supported_models", timeout=30)
             response.raise_for_status()
 
-            data = response.json()
+            data = _json_dict(response, "supported models")
             supported_models = data.get("supported_models", [])
 
             if self.model not in supported_models:
@@ -211,7 +235,7 @@ class LoadBalancerAdapter(AbstractChatModel):
                     )
 
                 response.raise_for_status()
-                return response.json()
+                return _json_dict(response, "chat")
 
             except requests.exceptions.Timeout as e:
                 if attempt == 0 and retry:
@@ -344,7 +368,7 @@ class LoadBalancerAdapter(AbstractChatModel):
         try:
             response = requests.get(f"{self.base_url}/health", timeout=30)
             response.raise_for_status()
-            return response.json()
+            return _json_dict(response, "health")
         except requests.exceptions.RequestException as e:
             raise DegradedResponse.classify(e, provider="load_balancer") from e
 
@@ -358,7 +382,7 @@ class LoadBalancerAdapter(AbstractChatModel):
         try:
             response = requests.get(f"{self.base_url}/supported_models", timeout=30)
             response.raise_for_status()
-            data = response.json()
+            data = _json_dict(response, "supported models")
             return data.get("supported_models", [])
         except requests.exceptions.RequestException as e:
             raise DegradedResponse.classify(e, provider="load_balancer") from e

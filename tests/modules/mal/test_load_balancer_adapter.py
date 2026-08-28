@@ -411,3 +411,32 @@ def test_describe_config_exports_endpoint_and_generation_kwargs(adapter_and_mock
     assert "temperature" in kwargs
     assert "max_tokens" in kwargs
     assert "verbose" not in kwargs
+
+
+class TestMalformedManagerBodies:
+    """A body that is not a JSON object is a typed MALFORMED_RESPONSE."""
+
+    def test_supported_models_list_body(self, adapter_and_mocks):
+        adapter, mock_requests = adapter_and_mocks
+        mock_requests.get.return_value.json.return_value = ["not", "an", "object"]
+        with pytest.raises(DegradedResponse) as info:
+            adapter.get_supported_models()
+        assert info.value.kind is DegradedResponse.Kind.MALFORMED_RESPONSE
+
+    def test_health_body_that_is_not_json(self, adapter_and_mocks):
+        adapter, mock_requests = adapter_and_mocks
+        mock_requests.get.return_value.json.side_effect = TypeError("boom")
+        with pytest.raises(DegradedResponse) as info:
+            adapter.get_health_status()
+        assert info.value.kind is DegradedResponse.Kind.MALFORMED_RESPONSE
+
+    def test_chat_body_that_is_a_scalar(self, adapter_and_mocks):
+        adapter, mock_requests = adapter_and_mocks
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.raise_for_status = MagicMock()
+        resp.json.return_value = 42
+        mock_requests.post.return_value = resp
+        with pytest.raises(DegradedResponse) as info:
+            adapter.invoke([Message(role="user", content="hi")])
+        assert info.value.kind is DegradedResponse.Kind.MALFORMED_RESPONSE

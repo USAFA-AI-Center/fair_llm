@@ -177,3 +177,26 @@ def test_hook_and_verifier_feedback_bound_holds_against_a_lying_str(
     out = bound_feedback(_SelfStr("f" * 1200))
     assert type(out) is str
     assert str.__len__(out) == 10
+
+
+class _HostileClass:
+    @property
+    def __class__(self):
+        raise RuntimeError("hostile __class__")
+
+
+class _LyingClass:
+    @property
+    def __class__(self):
+        return int
+
+
+def test_exact_isinstance_uses_the_real_type():
+    from fairlib.core.limits import exact_isinstance
+
+    assert exact_isinstance(_HostileClass(), _HostileClass) is True
+    assert exact_isinstance(_HostileClass(), int) is False
+    assert exact_isinstance(_LyingClass(), int) is False
+    assert exact_isinstance(_LyingClass(), _LyingClass) is True
+    assert exact_isinstance(ValueError("x"), (TypeError, ValueError)) is True
+    assert exact_isinstance(object(), "not a type") is False

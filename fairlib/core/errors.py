@@ -36,7 +36,13 @@ from typing import Any, List, Optional
 
 from pydantic import ValidationError
 
-from fairlib.core.limits import bounded, exception_text, exception_type_name, limit
+from fairlib.core.limits import (
+    bounded,
+    exact_isinstance,
+    exception_text,
+    exception_type_name,
+    limit,
+)
 from fairlib.core.text_hygiene import collapse_untrusted_text
 
 __all__ = [
@@ -79,7 +85,7 @@ class FairlibError(Exception):
         try:
             return str.__str__(super().__str__())
         except Exception:  # a hostile message must not break the error itself
-            return f"<unrenderable {type(self).__name__} message>"
+            return f"<unrenderable {exception_type_name(self)} message>"
 
 
 class PlannerParseError(FairlibError):
@@ -401,12 +407,12 @@ class ToolInvocationError(FairlibError):
     @classmethod
     def classify(cls, exc: Exception, *, tool_name: str) -> "ToolInvocationError":
         """Turn a raw exception into a typed ToolInvocationError with policy fields."""
-        if isinstance(exc, cls):
+        if exact_isinstance(exc, cls):
             if exc.tool_name == tool_name:
                 return exc
             return exc.with_tool_name(tool_name)
 
-        if isinstance(exc, EgressPolicyDeniedError):
+        if exact_isinstance(exc, EgressPolicyDeniedError):
             return NetworkEgressDeniedError(
                 str(exc),
                 host=exc.host,
@@ -415,11 +421,11 @@ class ToolInvocationError(FairlibError):
             )
 
         kind = cls.Kind.UNKNOWN
-        if isinstance(exc, TimeoutError):
+        if exact_isinstance(exc, TimeoutError):
             kind = cls.Kind.TIMEOUT
-        elif isinstance(exc, ConnectionError):
+        elif exact_isinstance(exc, ConnectionError):
             kind = cls.Kind.CONNECTION
-        elif isinstance(exc, ValidationError):
+        elif exact_isinstance(exc, ValidationError):
             kind = cls.Kind.VALIDATION
         else:
             try:
@@ -427,9 +433,9 @@ class ToolInvocationError(FairlibError):
             except ImportError:
                 httpx = None  # type: ignore[assignment,misc]
             if httpx is not None:
-                if isinstance(exc, httpx.TimeoutException):
+                if exact_isinstance(exc, httpx.TimeoutException):
                     kind = cls.Kind.TIMEOUT
-                elif isinstance(exc, httpx.HTTPStatusError):
+                elif exact_isinstance(exc, httpx.HTTPStatusError):
                     # The response object is the tool's; a status that
                     # cannot be read is no status.
                     try:
@@ -441,7 +447,7 @@ class ToolInvocationError(FairlibError):
                     elif status == 503:
                         # 503 is retryable capacity pressure, like 429.
                         kind = cls.Kind.RATE_LIMIT
-                elif isinstance(exc, httpx.TransportError):
+                elif exact_isinstance(exc, httpx.TransportError):
                     kind = cls.Kind.CONNECTION
 
         retryable = kind in cls._RETRYABLE_KINDS
@@ -465,7 +471,7 @@ class ToolInvocationError(FairlibError):
         A ToolInvocationError from a different tool is re-labeled with the
         outer boundary's tool_name.
         """
-        if isinstance(exc, cls):
+        if exact_isinstance(exc, cls):
             if exc.tool_name == tool_name:
                 return exc
             return exc.with_tool_name(tool_name)

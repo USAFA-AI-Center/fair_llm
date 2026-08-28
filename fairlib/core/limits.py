@@ -9,16 +9,18 @@ The settings import happens inside each call, so the values track
 configure_settings() at any time. Components with a constructor
 override keep using resolve_setting instead.
 
-It also holds the small text helpers a cap depends on, kept here because
+It also holds the small helpers a boundary depends on, kept here because
 they import nothing: exact_str, bounded, exception_text, and
 exception_type_name render text from objects a tool, a plugin, or a
-provider handed in, without trusting those objects to describe themselves.
+provider handed in, and exact_isinstance classifies such an object, without
+trusting the object to describe itself.
 """
 
 from typing import Optional
 
 __all__ = [
     "bounded",
+    "exact_isinstance",
     "exact_str",
     "exception_text",
     "exception_type_name",
@@ -85,6 +87,21 @@ def exact_str(value: object) -> str:
     if not isinstance(value, str):
         value = str(value)
     return str.__str__(value)
+
+
+def exact_isinstance(value: object, types: "type | tuple[type, ...]") -> bool:
+    """isinstance by the real type only, so a __class__ property cannot lie or raise.
+
+    The builtin consults value.__class__, which an object can define as a
+    property that raises or returns something else; except clauses match
+    on type(value), and so does this. Use it to classify a caught exception
+    that a plugin, a provider, or a tool raised. Anything that still raises
+    reads as not an instance.
+    """
+    try:
+        return issubclass(type(value), types)
+    except Exception:
+        return False
 
 
 def exception_type_name(exc: BaseException) -> str:
