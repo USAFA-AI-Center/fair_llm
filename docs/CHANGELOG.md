@@ -278,7 +278,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `LoadBalancerAdapter` reports a load-manager body that is not JSON, or
   not a JSON object, as a typed `DegradedResponse` of kind
   `MALFORMED_RESPONSE` on every path that reads one (chat, health,
-  supported models). `DegradedResponse` reads a provider exception's
+  supported models); a `supported_models` entry that is not a list is the
+  same typed signal, and each name in it is read as an exact `str`.
+  `DegradedResponse` reads a provider exception's
   `status_code`, `response`, and `retry_after`, and `ToolInvocationError`
   reads an httpx response's status, under the same guard (a property that
   raises reads as absent). Wrapper messages name the exception type and
