@@ -16,7 +16,7 @@ provider handed in, and exact_isinstance classifies such an object, without
 trusting the object to describe itself.
 """
 
-from typing import Optional
+from typing import Optional, TypeGuard, TypeVar, overload
 
 __all__ = [
     "bounded",
@@ -87,6 +87,17 @@ def exact_str(value: object) -> str:
     if not isinstance(value, str):
         value = str(value)
     return str.__str__(value)
+
+
+_T = TypeVar("_T")
+
+
+@overload
+def exact_isinstance(value: object, types: "type[_T]") -> "TypeGuard[_T]": ...
+
+
+@overload
+def exact_isinstance(value: object, types: "tuple[type, ...]") -> bool: ...
 
 
 def exact_isinstance(value: object, types: "type | tuple[type, ...]") -> bool:

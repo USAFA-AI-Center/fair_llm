@@ -49,6 +49,18 @@ def _json_dict(response: Any, what: str) -> Dict[str, Any]:
     return data
 
 
+def _model_list(data: Dict[str, Any]) -> List[str]:
+    """The supported_models entry of a manager body as a list of names."""
+    models = data.get("supported_models", [])
+    if not exact_isinstance(models, list):
+        raise DegradedResponse.for_kind(
+            DegradedResponse.Kind.MALFORMED_RESPONSE,
+            "The load manager's supported_models entry is not a list.",
+            provider="load_balancer",
+        )
+    return [exact_str(name) for name in models]
+
+
 class LoadBalancerAdapter(AbstractChatModel):
     """Adapter for a vLLM load manager service.
 
@@ -142,7 +154,7 @@ class LoadBalancerAdapter(AbstractChatModel):
             response.raise_for_status()
 
             data = _json_dict(response, "supported models")
-            supported_models = data.get("supported_models", [])
+            supported_models = _model_list(data)
 
             if self.model not in supported_models:
                 raise AdapterError(
@@ -383,6 +395,6 @@ class LoadBalancerAdapter(AbstractChatModel):
             response = requests.get(f"{self.base_url}/supported_models", timeout=30)
             response.raise_for_status()
             data = _json_dict(response, "supported models")
-            return data.get("supported_models", [])
+            return _model_list(data)
         except requests.exceptions.RequestException as e:
             raise DegradedResponse.classify(e, provider="load_balancer") from e

@@ -440,3 +440,10 @@ class TestMalformedManagerBodies:
         with pytest.raises(DegradedResponse) as info:
             adapter.invoke([Message(role="user", content="hi")])
         assert info.value.kind is DegradedResponse.Kind.MALFORMED_RESPONSE
+
+    def test_supported_models_entry_that_is_not_a_list(self, adapter_and_mocks):
+        adapter, mock_requests = adapter_and_mocks
+        mock_requests.get.return_value.json.return_value = {"supported_models": 12345}
+        with pytest.raises(DegradedResponse) as info:
+            adapter.get_supported_models()
+        assert info.value.kind is DegradedResponse.Kind.MALFORMED_RESPONSE
