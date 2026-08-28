@@ -286,6 +286,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   raises reads as absent). Wrapper messages name the exception type and
   its text instead of its `repr`. `autograder_utils._safe_display` hands
   the raw value to `bounded`, which converts it under the same guard.
+- `AdvancedCalculusTool` parses expression text with the `ast` module and
+  builds its SymPy objects over a fixed allowlist of operators (`+ - * / **`,
+  unary sign), constants (`pi`, `E`, `oo`), and functions (trigonometric,
+  hyperbolic, `exp`, `log`/`ln`, `sqrt`, `Abs`); `sympify`, whose parser
+  falls back to `eval`, is never handed model-authored text. Attribute
+  access, subscripts, calls to any other name, keyword arguments, strings,
+  and non-numeric constants read as the tool's usual "Error parsing" observation
+  (a typed `ToolInputValidationError` at the parse seam), so
+  `derivative(__import__('os').system(...), x)` is rejected, not executed.
+  The variable of a command must be a plain identifier. The size of every
+  number the tool handles is bounded by the interpreter's integer-literal
+  digit limit (`sys.get_int_max_str_digits`, 4300 by default, 0 = no
+  limit): a number with more digits than that, an integer exponent larger
+  than that, or a definite integral whose value would exceed it is refused
+  before SymPy computes anything, so `9**9**9`, `sqrt(2)**(10**10)`, and
+  `integral(x**(10**7), x, 0, 2)` all read as "too large to evaluate"
+  instead of occupying the process. Parser and walker limits (source size,
+  nesting depth) are the same typed rejection, and the tool renders every
+  failure through `exception_text`.
+- `GraphingTool` raises a `ToolInvocationError` carrying its tool name for
+  every failure: input with no plottable data, plotting code the sandbox
+  rejected or that produced no file (`raw_output` carries the code), and any
+  other error on the render path, wrapped through `ToolInvocationError.wrap`.
+  The executor renders and audits the failure; the tool emits no error JSON
+  and no log traceback of its own, and a preview image that cannot be
+  generated is logged through `exception_text` while the plot is still
+  saved. Success is still the JSON metadata document.
+- The interactive calculator demos (`demo_advanced_calculator_calculus.py`,
+  `demo_single_agent_calculator.py`) end the session at end of input, so a
+  piped run exits after its last question.
+- `WebDataExtractor`'s API-documentation and form-interface prompts bound the
+  fetch's resolved URL (server-chosen through redirects) by
+  `limits.extraction.max_llm_text_chars`, the same cap as the fetched text.
 - Safe logging: a `Mapping` argument that raises while the filter rebuilds
   it is replaced by a stand-in that renders every `%(key)s` as one
   unrenderable token, so a hostile mapping costs the record its values and
@@ -515,6 +548,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (documented transformers v4 paths the pinned 5.1.0 environment cannot
   exercise), and `demo_chaos_fault_suite.py` (drove a stub echo agent, no
   real model; the chaos scenarios stay fully exercised by `tests/chaos/`).
+- `demos/outputs/calculator_agent.{json,yaml}`: `demo_agent_config_export_load.py`
+  writes every file to a scratch directory removed at exit, and
+  `demos/outputs/` is gitignored.
 
 ### After this merge
 

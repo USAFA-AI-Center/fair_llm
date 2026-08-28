@@ -103,7 +103,8 @@ async def main():
             print(f"LLM Raw Output:\n{agent_response}")
             print(f"Agent: {agent_response}")
 
-        except KeyboardInterrupt:
+        except (EOFError, KeyboardInterrupt):
+            # End of piped input or Ctrl-C: the session is over.
             print("\nAgent: Exiting...")
             break
 

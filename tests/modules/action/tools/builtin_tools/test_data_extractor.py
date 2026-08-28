@@ -606,3 +606,45 @@ def test_api_constructor_prompts_bound_context_and_content_by_settings(
         assert "c" * 6 not in prompt
         assert "v" * 500 not in prompt
         assert "..." in prompt and len(prompt) < 1000
+
+
+def test_api_constructor_prompts_bound_the_resolved_base_url_by_settings(
+    restore_settings_singleton,
+):
+    # The base URL is the fetch's resolved URL, chosen by the server through
+    # its redirects, so it is fetched text and takes the fetched-text cap.
+    import fairlib.core.config as config_mod
+
+    config_mod.settings.limits.extraction.max_llm_text_chars = 40
+    hostile_url = "https://ex/" + "u" * 500
+    cases = [
+        (
+            {
+                "url": "https://api.ex/d",
+                "method": "GET",
+                "headers": {},
+                "explanation": "e",
+            },
+            lambda api: api._handle_api_documentation(
+                hostile_url, {"columns": ["Parameter"], "rows": [["p"]]}, "ctx"
+            ),
+        ),
+        (
+            {
+                "url": "https://ex/f",
+                "method": "GET",
+                "params": {},
+                "data": {},
+                "explanation": "e",
+            },
+            lambda api: api._handle_form_interface(
+                hostile_url, {"select": ["A"]}, "ctx"
+            ),
+        ),
+    ]
+    for payload, call in cases:
+        llm = FakeLLM(payload=payload)
+        assert call(de_mod.GenericAPIConstructor(llm)) is not None
+        prompt = llm.calls[0][0].content
+        assert "Base URL: https://ex/" + "u" * 10 in prompt
+        assert "u" * 100 not in prompt

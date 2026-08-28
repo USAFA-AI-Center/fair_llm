@@ -42,10 +42,12 @@ logger = get_logger(__name__)
 
 
 def _prompt_text(text: str) -> str:
-    """Fetched page, document, or table text, bounded before it enters a prompt.
+    """Fetched text, bounded before it enters a prompt.
 
-    Every prompt this module builds routes untrusted body text through
-    here (limits.extraction.max_llm_text_chars; 0 = unlimited).
+    Every prompt this module builds routes untrusted fetched text through
+    here (limits.extraction.max_llm_text_chars; 0 = unlimited): page,
+    document, and table text, and the fetch's resolved URL, which the
+    server chose through its redirects.
     """
     return bounded(text, limit("limits", "extraction", "max_llm_text_chars"))
 
@@ -335,7 +337,7 @@ Analyze this API documentation and construct a valid API URL to fetch data.
 
 User's Request: {_prompt_context(user_context)}
 
-Base URL: {base_url}
+Base URL: {_prompt_text(base_url)}
 
 Documentation Content:
 {_prompt_text(json.dumps(content, indent=2))}
@@ -413,7 +415,7 @@ User's Request: {_prompt_context(user_context)}
 Form Elements Found:
 {_prompt_text(json.dumps(content, indent=2))}
 
-Base URL: {base_url}
+Base URL: {_prompt_text(base_url)}
 
 Instructions:
 1. Identify form fields and their possible values

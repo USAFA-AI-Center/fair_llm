@@ -107,8 +107,9 @@ async def main():
             agent_response = await agent.arun(parsed_input)
             print(f"Agent: {agent_response}")
 
-        except KeyboardInterrupt:
-            print("\nAgent: Session ended by user.")
+        except (EOFError, KeyboardInterrupt):
+            # End of piped input or Ctrl-C: the session is over.
+            print("\nAgent: Session ended.")
             break
         except Exception as e:
             print(f"Agent error: {e}")

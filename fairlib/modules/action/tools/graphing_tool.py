@@ -32,6 +32,11 @@ class GraphingTool(AbstractTool):
     """
     Generates plotting code for structured data, runs it through the security
     manager's sandbox, and returns metadata for the saved plot.
+
+    Every failure is a ToolInvocationError carrying the tool name: input
+    with no plottable data, plotting code the sandbox rejected or that
+    produced no file (raw_output carries the code), or any other error on
+    the render path, wrapped.
     """
 
     name = "graphing_tool"
@@ -108,7 +113,12 @@ class GraphingTool(AbstractTool):
                 - instructions: Optional specific plotting instructions
 
         Returns:
-            JSON string with plot metadata and file path
+            JSON string with plot metadata and file path.
+
+        Raises:
+            ToolInvocationError: no plottable data, plotting code that failed
+                in the sandbox (raw_output carries the code), or any other
+                failure on the render path.
         """
         try:
             input_data = self._parse_input(tool_input)
@@ -124,33 +134,30 @@ class GraphingTool(AbstractTool):
 
             execution_result = self._execute_plot_code(plot_code)
 
-            if execution_result["success"]:
-                plot_metadata = self._save_plot(
-                    execution_result["plot_path"], input_data, data_analysis
+            if not execution_result["success"]:
+                raise ToolInvocationError(
+                    f"Plot code execution failed: {execution_result['error']}",
+                    tool_name=self.name,
+                    raw_output=plot_code,
                 )
 
-                return json.dumps(
-                    {
-                        "status": "success",
-                        "plot_metadata": plot_metadata,
-                        "code_executed": plot_code,
-                        "data_analysis": data_analysis,
-                    },
-                    indent=2,
-                )
-            else:
-                return json.dumps(
-                    {
-                        "status": "error",
-                        "error": execution_result["error"],
-                        "code_attempted": plot_code,
-                    },
-                    indent=2,
-                )
+            plot_metadata = self._save_plot(
+                execution_result["plot_path"], input_data, data_analysis
+            )
 
+            return json.dumps(
+                {
+                    "status": "success",
+                    "plot_metadata": plot_metadata,
+                    "code_executed": plot_code,
+                    "data_analysis": data_analysis,
+                },
+                indent=2,
+            )
+        except ToolInvocationError:
+            raise
         except Exception as e:
-            logger.error(f"GraphingTool error: {e}", exc_info=True)
-            return json.dumps({"status": "error", "error": str(e)}, indent=2)
+            raise ToolInvocationError.wrap(self.name, e) from e
 
     def _parse_input(self, tool_input: str) -> Dict[str, Any]:
         """Parse the input and normalize its data to the columns and rows form."""
@@ -758,5 +765,5 @@ Generate only the Python code, no explanations:
 
                 return f"data:image/png;base64,{img_str}"
         except Exception as e:
-            logger.error(f"Failed to generate preview: {e}")
+            logger.error(f"Failed to generate preview: {exception_text(e)}")
             return ""
