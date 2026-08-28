@@ -13,7 +13,7 @@ from fairlib.core.interfaces.action_verifier import (
     VerificationResult,
 )
 from fairlib.core.interfaces.event_bus import AbstractEventBus
-from fairlib.core.limits import exception_text
+from fairlib.core.limits import exception_text, exception_type_name
 from fairlib.modules.agent.screening import ToolCallScreeningOutcome, bound_feedback
 
 __all__ = ["coerce_action_verifier", "safe_action_verify", "verify_observation"]
@@ -120,7 +120,8 @@ async def safe_action_verify(
     except Exception as exc:
         raise ActionVerificationError(
             f"Action verifier raised on step {step} for tool "
-            f"'{context.tool_name}': {type(exc).__name__}: {exception_text(exc)}.",
+            f"'{context.tool_name}': {exception_type_name(exc)}: "
+            f"{exception_text(exc)}.",
             step=step,
             tool_name=context.tool_name,
         ) from exc

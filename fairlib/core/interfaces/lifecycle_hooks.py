@@ -27,7 +27,7 @@ from fairlib.core.events import (
     LifecycleHookEvent,
     LifecycleHookPoint,
 )
-from fairlib.core.limits import bounded, exception_text
+from fairlib.core.limits import bounded, exception_text, exception_type_name
 from fairlib.core.message import Message
 
 
@@ -340,7 +340,7 @@ class LifecycleHookRunner:
         except Exception as exc:
             raise LifecycleHookError(
                 f"Lifecycle hook raised on step {step} at {spec.point.value}: "
-                f"{type(exc).__name__}: {exception_text(exc)}.",
+                f"{exception_type_name(exc)}: {exception_text(exc)}.",
                 step=step,
                 hook_point=spec.point.value,
             ) from exc

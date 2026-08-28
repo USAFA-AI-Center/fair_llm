@@ -1452,3 +1452,18 @@ def test_describe_config_exports_generation_kwargs():
     assert described.provider == "huggingface"
     assert "temperature" in described.adapter_kwargs
     assert "max_new_tokens" in described.adapter_kwargs
+
+
+class _HostileGenerationException(Exception):
+    def __str__(self):
+        raise RuntimeError("hostile __str__")
+
+
+def test_hostile_generation_exception_becomes_degraded_response():
+    """A pipeline exception whose __str__ raises still crosses the adapter as
+    a typed DegradedResponse."""
+    adapter, mocks = _make_adapter()
+    mocks["generator"].side_effect = _HostileGenerationException("simulated")
+    with pytest.raises(DegradedResponse) as info:
+        adapter.invoke([Message(role="user", content="hi")])
+    assert "<unrenderable _HostileGenerationException>" in str(info.value)

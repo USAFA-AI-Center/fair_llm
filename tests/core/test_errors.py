@@ -700,3 +700,54 @@ class TestExceptionTextAtBoundaries:
         wrapped = ToolInvocationError.wrap("t", _HostileStrException())
         assert wrapped.tool_name == "t"
         assert wrapped.raw_output == "<unrenderable _HostileStrException>"
+
+
+class _HostileMeta(type):
+    @property
+    def __name__(cls):
+        raise RuntimeError("hostile __name__")
+
+
+class _HostileNameException(Exception, metaclass=_HostileMeta):
+    def __str__(self):
+        raise RuntimeError("hostile __str__ too")
+
+
+class TestHostileTypeNameAtBoundaries:
+    """A metaclass whose __name__ raises cannot break the type-name reads either."""
+
+    def test_exception_type_name_and_text_fall_back(self):
+        from fairlib.core.limits import exception_text, exception_type_name
+
+        assert exception_type_name(_HostileNameException()) == "exception"
+        assert exception_text(_HostileNameException()) == "<unrenderable exception>"
+        assert exception_type_name(ValueError("x")) == "ValueError"
+
+    def test_degraded_response_classifies_a_hostile_type_name(self):
+        from fairlib.core.errors import DegradedResponse
+
+        degraded = DegradedResponse.classify(_HostileNameException(), provider="p")
+        assert isinstance(degraded, DegradedResponse)
+        assert "<unrenderable exception>" in str(degraded)
+
+    def test_tool_invocation_error_wraps_a_hostile_type_name(self):
+        from fairlib.core.errors import ToolInvocationError
+
+        wrapped = ToolInvocationError.wrap("t", _HostileNameException())
+        assert wrapped.tool_name == "t"
+        assert wrapped.raw_output == "<unrenderable exception>"
+
+    def test_httpx_status_that_cannot_be_read_is_no_status(self):
+        httpx = pytest.importorskip("httpx")
+        from fairlib.core.errors import ToolInvocationError
+
+        class _Response:
+            @property
+            def status_code(self):
+                raise RuntimeError("hostile status_code")
+
+        request = httpx.Request("GET", "https://example.invalid/")
+        exc = httpx.HTTPStatusError("boom", request=request, response=_Response())
+        wrapped = ToolInvocationError.wrap("t", exc)
+        assert wrapped.tool_name == "t"
+        assert wrapped.kind is not ToolInvocationError.Kind.RATE_LIMIT

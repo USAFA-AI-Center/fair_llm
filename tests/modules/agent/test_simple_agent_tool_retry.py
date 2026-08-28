@@ -767,3 +767,30 @@ def test_clamp_tool_retry_after_accepts_only_a_positive_number(value, expected):
     from fairlib.modules.agent.tool_retry import clamp_tool_retry_after
 
     assert clamp_tool_retry_after(value) == expected
+
+
+class _HostileStrException(Exception):
+    def __str__(self):
+        raise RuntimeError("hostile __str__")
+
+
+def test_executor_raising_a_hostile_exception_is_a_typed_error(
+    mock_components, build_agent
+):
+    """A custom executor that raises out of aexecute_batch is a broken
+    executor, reported as ConfigurationError even when its exception
+    cannot be rendered."""
+    from fairlib.core.errors import ConfigurationError
+
+    agent = build_agent(mock_components)
+    action = Action(tool_name="flaky", tool_input="x")
+    mock_components["planner"].aplan = AsyncMock(
+        return_value=ToolCallBatch(thought=Thought(text="try"), actions=(action,))
+    )
+    mock_components["tool_executor"].aexecute_batch = AsyncMock(
+        side_effect=_HostileStrException("payload")
+    )
+
+    with pytest.raises(ConfigurationError) as info:
+        asyncio.run(agent.arun("go"))
+    assert "<unrenderable _HostileStrException>" in str(info.value)

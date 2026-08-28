@@ -17,6 +17,7 @@ from fairlib import AbstractTool, FinalGrade
 from fairlib.core.errors import ToolInvocationError
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.tools import SideEffect, ToolOutput
+from fairlib.core.limits import exception_text
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message
 from fairlib.modules.mal.egress_targets import (
@@ -162,12 +163,13 @@ Your JSON Output:
                 )
             except Exception as e:
                 logger.error(
-                    f"Unexpected error in GradeEssayFromRubricTool: {e}", exc_info=True
+                    f"Unexpected error in GradeEssayFromRubricTool: {exception_text(e)}",
+                    exc_info=True,
                 )
                 raise ToolInvocationError(
                     "An unexpected error occurred during final grading.",
                     tool_name=self.name,
-                    raw_output=str(e),
+                    raw_output=exception_text(e),
                 ) from e
         logger.error("Final attempt to generate valid grade JSON failed.")
         raise ToolInvocationError(
@@ -253,12 +255,13 @@ Your JSON Output:
                 )
             except Exception as e:
                 logger.error(
-                    f"Unexpected error in GradeCodeFromRubricTool: {e}", exc_info=True
+                    f"Unexpected error in GradeCodeFromRubricTool: {exception_text(e)}",
+                    exc_info=True,
                 )
                 raise ToolInvocationError(
                     "An unexpected error occurred during final grading.",
                     tool_name=self.name,
-                    raw_output=str(e),
+                    raw_output=exception_text(e),
                 ) from e
         logger.error("Final attempt to generate valid code grade JSON failed.")
         raise ToolInvocationError(

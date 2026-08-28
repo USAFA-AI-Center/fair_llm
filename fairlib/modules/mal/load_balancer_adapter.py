@@ -13,6 +13,7 @@ import requests
 
 from fairlib.core.errors import AdapterError, DegradedResponse
 from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
+from fairlib.core.limits import exact_str, exception_text
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message
 from fairlib.modules.mal.resilience import Resilience
@@ -221,7 +222,7 @@ class LoadBalancerAdapter(AbstractChatModel):
                     DegradedResponse.Kind.TIMEOUT,
                     f"Request timed out after {self.timeout}s (after retry)",
                     provider="load_balancer",
-                    raw_output=str(e),
+                    raw_output=exception_text(e),
                 ) from e
 
             except requests.exceptions.RequestException as e:
@@ -229,11 +230,15 @@ class LoadBalancerAdapter(AbstractChatModel):
                 if hasattr(e, "response") and e.response is not None:
                     try:
                         error_data = e.response.json()
-                        error_msg = error_data.get("error", str(e))
-                    except (ValueError, AttributeError):
-                        error_msg = str(e)
+                        # The body is the provider's; render whatever it put
+                        # under "error" as an exact str.
+                        error_msg = exact_str(
+                            error_data.get("error", exception_text(e))
+                        )
+                    except Exception:
+                        error_msg = exception_text(e)
                 else:
-                    error_msg = str(e)
+                    error_msg = exception_text(e)
 
                 if attempt == 0 and retry:
                     logger.warning("Request failed: %s", error_msg)

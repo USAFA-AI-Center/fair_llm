@@ -34,7 +34,7 @@ from fairlib.core.interfaces.tools import (
     TextResult,
     ToolOutput,
 )
-from fairlib.core.limits import bounded, limit
+from fairlib.core.limits import bounded, exception_text, limit
 from fairlib.core.log import get_logger
 from fairlib.core.prompts import DateContextMixin
 
@@ -677,7 +677,7 @@ Output JSON:
             )
 
         except Exception as e:
-            logger.error(f"LLM extraction failed: {str(e)}")
+            logger.error(f"LLM extraction failed: {exception_text(e)}")
             return None
 
     def _infer_data_type(self, columns: List[str]) -> str:
@@ -783,8 +783,8 @@ class WebDataExtractor(AbstractTool):
         except ToolInvocationError:
             raise
         except Exception as e:
-            logger.error(f"WebDataExtractor error: {str(e)}", exc_info=True)
-            return json.dumps({"error": f"Data extraction failed: {str(e)}"})
+            logger.error(f"WebDataExtractor error: {exception_text(e)}", exc_info=True)
+            return json.dumps({"error": f"Data extraction failed: {exception_text(e)}"})
 
     def _parse_input(self, tool_input: str) -> Dict[str, Any]:
         """Parse the tool input, JSON or plain text, into URLs, context, and date context."""
@@ -1290,7 +1290,7 @@ If no actual data is found, return:
                     confidence_score=0.7,
                 )
         except Exception as e:
-            logger.error(f"LLM extraction failed: {str(e)}")
+            logger.error(f"LLM extraction failed: {exception_text(e)}")
 
         return None
 

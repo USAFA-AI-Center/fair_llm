@@ -36,7 +36,7 @@ from typing import Any, List, Optional
 
 from pydantic import ValidationError
 
-from fairlib.core.limits import bounded, exception_text, limit
+from fairlib.core.limits import bounded, exception_text, exception_type_name, limit
 from fairlib.core.text_hygiene import collapse_untrusted_text
 
 __all__ = [
@@ -69,10 +69,10 @@ __all__ = [
 class FairlibError(Exception):
     """Base class for all framework-raised errors.
 
-    Rendering never raises. The message can come from a tool or a plugin,
-    and a message whose __str__ raises or lies would otherwise turn a typed
-    error into an untyped one at the first f-string or log line that
-    formats it; the result is always an exact str.
+    Rendering never raises an Exception. The message can come from a tool
+    or a plugin, and a message whose __str__ raises or lies would otherwise
+    turn a typed error into an untyped one at the first f-string or log
+    line that formats it; the result is always an exact str.
     """
 
     def __str__(self) -> str:
@@ -299,7 +299,7 @@ class DegradedResponse(AdapterError):
         """
         if status is None:
             status = cls._status_code_of(exc)
-        name = type(exc).__name__.lower()
+        name = exception_type_name(exc).lower()
         text = exception_text(exc).lower()
 
         if (
@@ -430,7 +430,12 @@ class ToolInvocationError(FairlibError):
                 if isinstance(exc, httpx.TimeoutException):
                     kind = cls.Kind.TIMEOUT
                 elif isinstance(exc, httpx.HTTPStatusError):
-                    status = exc.response.status_code
+                    # The response object is the tool's; a status that
+                    # cannot be read is no status.
+                    try:
+                        status = int(exc.response.status_code)
+                    except Exception:
+                        status = None
                     if status == 429:
                         kind = cls.Kind.RATE_LIMIT
                     elif status == 503:

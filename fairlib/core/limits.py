@@ -8,6 +8,11 @@ at module scope (config imports errors, which imports text_hygiene).
 The settings import happens inside each call, so the values track
 configure_settings() at any time. Components with a constructor
 override keep using resolve_setting instead.
+
+It also holds the small text helpers a cap depends on, kept here because
+they import nothing: exact_str, bounded, exception_text, and
+exception_type_name render text from objects a tool, a plugin, or a
+provider handed in, without trusting those objects to describe themselves.
 """
 
 from typing import Optional
@@ -16,6 +21,7 @@ __all__ = [
     "bounded",
     "exact_str",
     "exception_text",
+    "exception_type_name",
     "limit",
     "limit_float",
     "switch",
@@ -81,21 +87,35 @@ def exact_str(value: object) -> str:
     return str.__str__(value)
 
 
+def exception_type_name(exc: BaseException) -> str:
+    """Return the type name of exc as an exact str, never raising an Exception.
+
+    The type is the raiser's too: a metaclass whose __name__ raises reads
+    as the fixed word "exception".
+    """
+    try:
+        return exact_str(type(exc).__name__)
+    except Exception:  # a hostile metaclass must not break the caller's error path
+        return "exception"
+
+
 def exception_text(exc: BaseException) -> str:
-    """Return the message of exc as an exact str, never raising.
+    """Return the message of exc as an exact str, never raising an Exception.
 
     A caught exception can come from a plugin, a provider SDK, or a tool,
     and its __str__ is theirs: one that raises or returns a lying str
     subclass would turn the typed error being built from it into an
     untyped one. Use this wherever a raw exception becomes message text.
+    A BaseException raised by the message itself (a process signal such
+    as KeyboardInterrupt) propagates, as it would from any call.
     """
     try:
         return exact_str(str(exc))
     except Exception:  # a hostile __str__ must not break the caller's error path
-        return f"<unrenderable {type(exc).__name__}>"
+        return f"<unrenderable {exception_type_name(exc)}>"
 
 
-def bounded(text: str, cap: Optional[int]) -> str:
+def bounded(text: object, cap: Optional[int]) -> str:
     """Return text bounded to cap characters, marking the cut with an ellipsis.
 
     The text is measured and sliced as an exact str (exact_str), so a cap

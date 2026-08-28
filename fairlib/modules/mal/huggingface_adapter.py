@@ -43,6 +43,7 @@ except ImportError:
 
 from fairlib.core.errors import DegradedResponse
 from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
+from fairlib.core.limits import exception_text
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message
 from fairlib.modules.mal.resilience import Resilience
@@ -204,7 +205,7 @@ class HuggingFaceAdapter(AbstractChatModel):
             )
         except Exception as e:
             self._log_and_raise(
-                f"Failed to create text-generation pipeline for '{self.model_name}': {e}\n\n"
+                f"Failed to create text-generation pipeline for '{self.model_name}': {exception_text(e)}\n\n"
                 "The model and tokenizer loaded successfully, but the generation pipeline "
                 "could not be initialized. Possible causes:\n"
                 "  - The model may not be a causal (text-generation) model. Models like\n"
@@ -260,7 +261,7 @@ class HuggingFaceAdapter(AbstractChatModel):
         try:
             return AutoTokenizer.from_pretrained(self.model_name, **loading_args)
         except ValueError as e:
-            if "trust_remote_code" in str(e).lower():
+            if "trust_remote_code" in exception_text(e).lower():
                 self._log_and_raise(
                     f"The model '{self.model_name}' requires custom code to load its tokenizer.\n\n"
                     "This model ships with custom Python code that must be explicitly trusted.\n"
@@ -271,11 +272,11 @@ class HuggingFaceAdapter(AbstractChatModel):
                     cause=e,
                 )
             self._log_and_raise(
-                f"Failed to load tokenizer for '{self.model_name}': {e}",
+                f"Failed to load tokenizer for '{self.model_name}': {exception_text(e)}",
                 cause=e,
             )
         except OSError as e:
-            err = str(e).lower()
+            err = exception_text(e).lower()
             if "gated repo" in err or "401" in err:
                 self._log_and_raise(
                     f"The model '{self.model_name}' is a gated model that requires access approval.\n\n"
@@ -297,14 +298,14 @@ class HuggingFaceAdapter(AbstractChatModel):
                     cause=e,
                 )
             self._log_and_raise(
-                f"Failed to download tokenizer for '{self.model_name}': {e}\n\n"
+                f"Failed to download tokenizer for '{self.model_name}': {exception_text(e)}\n\n"
                 "Check your internet connection and try again. If you are behind a firewall\n"
                 "or proxy, ensure HuggingFace Hub (huggingface.co) is accessible.",
                 cause=e,
             )
         except Exception as e:
             self._log_and_raise(
-                f"Unexpected error loading tokenizer for '{self.model_name}': {e}",
+                f"Unexpected error loading tokenizer for '{self.model_name}': {exception_text(e)}",
                 cause=e,
             )
 
@@ -314,7 +315,7 @@ class HuggingFaceAdapter(AbstractChatModel):
             return AutoModelForCausalLM.from_pretrained(self.model_name, **model_kwargs)
         except (ImportError, NameError, ModuleNotFoundError) as e:
             self._log_and_raise(
-                f"Failed to load '{self.model_name}': {e}\n\n"
+                f"Failed to load '{self.model_name}': {exception_text(e)}\n\n"
                 "This usually means the model requires a quantization library that is "
                 "not installed. Common fixes:\n"
                 "  - GPTQ models:  pip install optimum auto-gptq\n"
@@ -325,7 +326,7 @@ class HuggingFaceAdapter(AbstractChatModel):
                 cause=e,
             )
         except RuntimeError as e:
-            err = str(e).lower()
+            err = exception_text(e).lower()
             if "cuda out of memory" in err or (
                 "cuda" in err and "out of memory" in err
             ):
@@ -339,11 +340,11 @@ class HuggingFaceAdapter(AbstractChatModel):
                     cause=e,
                 )
             self._log_and_raise(
-                f"Failed to load model '{self.model_name}': {e}",
+                f"Failed to load model '{self.model_name}': {exception_text(e)}",
                 cause=e,
             )
         except ValueError as e:
-            if "trust_remote_code" in str(e).lower():
+            if "trust_remote_code" in exception_text(e).lower():
                 self._log_and_raise(
                     f"The model '{self.model_name}' requires custom code to load.\n\n"
                     "This model ships with custom Python code that must be explicitly trusted.\n"
@@ -354,11 +355,11 @@ class HuggingFaceAdapter(AbstractChatModel):
                     cause=e,
                 )
             self._log_and_raise(
-                f"Failed to load model '{self.model_name}': {e}",
+                f"Failed to load model '{self.model_name}': {exception_text(e)}",
                 cause=e,
             )
         except OSError as e:
-            err = str(e).lower()
+            err = exception_text(e).lower()
             if "gated repo" in err or "401" in err:
                 self._log_and_raise(
                     f"The model '{self.model_name}' is a gated model that requires access approval.\n\n"
@@ -381,14 +382,14 @@ class HuggingFaceAdapter(AbstractChatModel):
                     cause=e,
                 )
             self._log_and_raise(
-                f"Failed to download model '{self.model_name}': {e}\n\n"
+                f"Failed to download model '{self.model_name}': {exception_text(e)}\n\n"
                 "Check your internet connection and try again. If you are behind a firewall\n"
                 "or proxy, ensure HuggingFace Hub (huggingface.co) is accessible.",
                 cause=e,
             )
         except Exception as e:
             self._log_and_raise(
-                f"Unexpected error loading model '{self.model_name}': {e}",
+                f"Unexpected error loading model '{self.model_name}': {exception_text(e)}",
                 cause=e,
             )
 
@@ -499,7 +500,10 @@ class HuggingFaceAdapter(AbstractChatModel):
         if hasattr(torch, "cuda") and hasattr(torch.cuda, "OutOfMemoryError"):
             if isinstance(e, torch.cuda.OutOfMemoryError):
                 return True
-        return isinstance(e, RuntimeError) and "cuda out of memory" in str(e).lower()
+        return (
+            isinstance(e, RuntimeError)
+            and "cuda out of memory" in exception_text(e).lower()
+        )
 
     def _degraded(self, e: Exception, *, phase: str) -> DegradedResponse:
         """Build the typed DegradedResponse for a failed inference.
@@ -520,7 +524,7 @@ class HuggingFaceAdapter(AbstractChatModel):
                 "Try reducing max_new_tokens, shortening conversation history, "
                 "or using a quantized/smaller model.",
                 provider="huggingface",
-                raw_output=str(e),
+                raw_output=exception_text(e),
             )
         return DegradedResponse.classify(e, provider="huggingface")
 

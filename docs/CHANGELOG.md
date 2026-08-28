@@ -261,14 +261,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   becomes message text at a plugin or provider boundary: `DegradedResponse`
   and `ToolInvocationError` classification, the action-verifier, lifecycle
   hook, and validator wrappers, the tool-retry and `describe_config`
-  boundaries, `AgentFactory` construction errors, and the MCP tool adapter
-  all use it, so an exception whose `__str__` raises or lies renders as an
-  unrenderable token instead of escaping untyped. `DegradedResponse` reads
-  a provider exception's `status_code`, `response`, and `retry_after` the
-  same way (a property that raises reads as absent). Wrapper messages name
-  the exception type and its text instead of its `repr`.
-  `autograder_utils._safe_display` hands the raw value to `bounded`, which
-  converts it under the same guard.
+  boundaries, `AgentFactory` construction errors, the executor's
+  schema-mismatch message, the MCP tool adapter, the HuggingFace and
+  load-balancer adapters' own diagnostics, and the RAG, grading, and
+  extraction tools' failure paths all use it, so an exception whose
+  `__str__` raises or lies renders as an unrenderable token instead of
+  escaping untyped. Its companion `exception_type_name` renders the type
+  name the same way (a metaclass whose `__name__` raises reads as
+  "exception"). `DegradedResponse` reads a provider exception's
+  `status_code`, `response`, and `retry_after`, and `ToolInvocationError`
+  reads an httpx response's status, under the same guard (a property that
+  raises reads as absent). Wrapper messages name the exception type and
+  its text instead of its `repr`. `autograder_utils._safe_display` hands
+  the raw value to `bounded`, which converts it under the same guard.
 - Safe logging: a `Mapping` argument that raises while the filter rebuilds
   it is replaced by a stand-in that renders every `%(key)s` as one
   unrenderable token, so a hostile mapping costs the record its values and

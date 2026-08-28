@@ -61,7 +61,7 @@ from fairlib.core.interfaces.lifecycle_hooks import (
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.interfaces.planner import AbstractPlanner
-from fairlib.core.limits import bounded, exception_text, limit
+from fairlib.core.limits import bounded, exception_text, exception_type_name, limit
 from fairlib.core.log import get_logger
 from fairlib.core.message import Action, FinalAnswer, Message
 from fairlib.core.streaming import consume_model_stream
@@ -697,7 +697,7 @@ class SimpleAgent(BaseAgent):
                     raise dispatch_failure
                 raise ConfigurationError(
                     "Tool executor raised an untyped error during batch "
-                    f"dispatch: {dispatch_failure}"
+                    f"dispatch: {exception_text(dispatch_failure)}"
                 ) from dispatch_failure
             if self.max_tool_retries > 0 and dispatch_actions:
                 results = await retry_retryable_tool_failures(
@@ -917,7 +917,7 @@ class SimpleAgent(BaseAgent):
         except Exception as exc:
             raise ValidatorError(
                 f"Validator raised on attempt {attempt}: "
-                f"{type(exc).__name__}: {exception_text(exc)}.",
+                f"{exception_type_name(exc)}: {exception_text(exc)}.",
                 attempt=attempt,
             ) from exc
 

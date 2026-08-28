@@ -19,7 +19,7 @@ from fairlib.core.grounding import GroundedContext, GroundedSource, documents_fr
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.grounding import AbstractGroundedContextBuilder
 from fairlib.core.interfaces.tools import SideEffect, TextResult, ToolOutput
-from fairlib.core.limits import bounded, limit
+from fairlib.core.limits import bounded, exception_text, limit
 from fairlib.core.log import get_logger
 from fairlib.core.text_hygiene import strip_invisible_text
 from fairlib.core.types import Document
@@ -135,11 +135,11 @@ class RAGQueryTool(AbstractTool):
         try:
             results = self.retriever.retrieve(query=query, top_k=self.top_k)
         except Exception as e:
-            logger.error("RAG retrieval error: %s", str(e), exc_info=True)
+            logger.error("RAG retrieval error: %s", exception_text(e), exc_info=True)
             raise ToolInvocationError(
                 "Could not query the knowledge base due to an internal error.",
                 tool_name=self.name,
-                raw_output=str(e),
+                raw_output=exception_text(e),
             ) from e
 
         if not results:
