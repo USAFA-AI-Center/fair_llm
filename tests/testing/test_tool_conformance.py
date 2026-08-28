@@ -516,3 +516,125 @@ def test_reaches_network_with_verified_no_egress_is_a_contradiction():
     report = check_tool_conformance(_case(_ContradictoryEgressTool()))
     assert _status(report, "network_declaration") is CheckStatus.FAILED
     assert "verified no agent-side egress" in _detail(report, "network_declaration")
+
+
+class _NoneRenderOutput(ToolOutput):
+    def render(self):  # type: ignore[override]
+        return None
+
+
+class _NoneRenderTool(EchoTool):
+    output_schema = _NoneRenderOutput
+
+    async def acall(self, tool_input: StringInput) -> ToolOutput:
+        return _NoneRenderOutput()
+
+
+def test_a_render_that_returns_no_str_is_a_finding():
+    report = check_tool_conformance(_case(_NoneRenderTool()))
+    assert _status(report, "returns_output_schema") is CheckStatus.FAILED
+    assert "returned NoneType, not a str" in _detail(report, "returns_output_schema")
+
+
+class _OtherInput(BaseModel):
+    text: str
+
+
+def test_a_case_that_hands_the_wrong_model_is_blamed_not_the_tool():
+    report = check_tool_conformance(
+        _case(
+            EchoTool(),
+            sample_input=_OtherInput(text="x"),
+            failing_input=_OtherInput(text="y"),
+        )
+    )
+    assert "case error: sample_input" in _detail(report, "returns_output_schema")
+    assert "case error: failing_input" in _detail(report, "typed_failure")
+
+
+def test_a_slow_reset_hook_is_not_charged_to_the_tool():
+    def slow_reset():
+        time.sleep(0.12)
+
+    report = check_tool_conformance(_case(EchoTool(), reset=slow_reset))
+    assert _status(report, "acall_cooperates_with_the_loop") is CheckStatus.PASSED
+    assert report.ok, report.render()
+
+
+def test_a_raising_reset_hook_is_the_cases_fault():
+    def bad_reset():
+        raise ZeroDivisionError("reset exploded")
+
+    report = check_tool_conformance(_case(EchoTool(), reset=bad_reset))
+    assert _status(report, "returns_output_schema") is CheckStatus.FAILED
+    assert _detail(report, "returns_output_schema").startswith(
+        "acall raised reset hook raised"
+    )
+    assert "ZeroDivisionError" in _detail(report, "acall_cooperates_with_the_loop")
+
+
+class _HangsOnLaterCallsTool(EchoTool):
+    def __init__(self):
+        self.calls = 0
+
+    async def acall(self, tool_input: StringInput) -> ToolOutput:
+        self.calls += 1
+        if self.calls >= 5:
+            await asyncio.Event().wait()
+        return await super().acall(tool_input)
+
+
+def test_timeout_seconds_bounds_the_executor_path_too():
+    started = time.perf_counter()
+    report = check_tool_conformance(
+        _case(_HangsOnLaterCallsTool(), timeout_seconds=0.3)
+    )
+    assert time.perf_counter() - started < 10
+    assert _status(report, "observation_backstop") is CheckStatus.FAILED
+    assert "exceeded timeout_seconds" in _detail(report, "observation_backstop")
+
+
+class _TwoFieldFilling(BaseModel):
+    text: str
+    mode: str
+
+    @model_validator(mode="before")
+    @classmethod
+    def _fill(cls, data):
+        if isinstance(data, dict) and "text" not in data:
+            return {**data, "text": "filled"}
+        return data
+
+
+class _TwoFieldTool(EchoTool):
+    input_schema = _TwoFieldFilling
+
+
+def test_required_field_probe_counts_only_a_missing_error_for_that_field():
+    report = check_tool_conformance(
+        _case(_TwoFieldTool(), sample_input=_TwoFieldFilling(text="hello", mode="m"))
+    )
+    # text is filled by the validator: the missing error for it never appears.
+    assert _status(report, "input_schema") is CheckStatus.FAILED
+    assert "'text' is not enforced" in _detail(report, "input_schema")
+
+
+class _LyingNameError(ToolInvocationError):
+    pass
+
+
+class _NeStr(str):
+    def __ne__(self, other):
+        return False
+
+
+class _WrongNameNeTool(EchoTool):
+    async def acall(self, tool_input: StringInput) -> ToolOutput:
+        if tool_input.input == "fail":
+            raise ToolInvocationError("fail", tool_name=_NeStr("somebody_else"))
+        return self._reply(tool_input)
+
+
+def test_typed_failure_compares_tool_names_as_exact_strs():
+    report = check_tool_conformance(_case(_WrongNameNeTool()))
+    assert _status(report, "typed_failure") is CheckStatus.FAILED

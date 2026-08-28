@@ -38,7 +38,7 @@ import time
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Awaitable, Callable, FrozenSet, List, Optional, Tuple
+from typing import Awaitable, Callable, FrozenSet, List, Optional, Tuple, TypeVar
 
 from pydantic import BaseModel, ValidationError
 
@@ -71,6 +71,8 @@ from fairlib.modules.action.tools.registry import ToolRegistry
 _BLOCKING_BUDGET_SECONDS = 0.05
 _TICK_SECONDS = 0.005
 _SNIPPET_CHARS = 80
+
+_R = TypeVar("_R")
 
 
 class CheckStatus(str, Enum):
@@ -146,9 +148,13 @@ class ToolConformanceCase:
         reset: Called before every behavioral call of the tool, so a MUTATING
             tool whose sample can only be applied once (an edit that consumes
             its target) is put back into the state the sample expects. None
-            for a tool whose sample can be repeated.
-        timeout_seconds: Wall-clock bound on one call; a call that overruns it
-            is a failed finding. 0 means unbounded.
+            for a tool whose sample can be repeated. The hook is the case's
+            own code: it runs outside the timed window and outside
+            timeout_seconds, and a hook that raises is reported as the
+            case's fault, not the tool's.
+        timeout_seconds: Wall-clock bound on each call of the tool, whether
+            made directly or through the executor; a call that overruns it is
+            a failed finding. 0 means unbounded.
         label: A name for the report; the tool's name when None.
     """
 
@@ -174,15 +180,31 @@ class ToolConformanceCase:
             return exact_str(name)
         return type(self.tool).__name__
 
-    async def call(self, tool_input: BaseModel) -> ToolOutput:
-        """Run the tool on tool_input after the reset hook, within the timeout."""
-        if self.reset is not None:
+    def prepare(self) -> None:
+        """Run the reset hook; a hook that raises is a ResetHookError."""
+        if self.reset is None:
+            return
+        try:
             self.reset()
+        except Exception as exc:
+            raise ResetHookError(
+                f"reset hook raised {exception_type_name(exc)}: {exception_text(exc)}"
+            ) from exc
+
+    async def bounded(self, awaitable: Awaitable[_R]) -> _R:
+        """Await a call of the tool within timeout_seconds (0 = unbounded)."""
         if self.timeout_seconds > 0:
-            return await asyncio.wait_for(
-                self.tool.acall(tool_input), timeout=self.timeout_seconds
-            )
-        return await self.tool.acall(tool_input)
+            return await asyncio.wait_for(awaitable, timeout=self.timeout_seconds)
+        return await awaitable
+
+    async def call(self, tool_input: BaseModel) -> ToolOutput:
+        """Run the reset hook, then the tool on tool_input within the timeout."""
+        self.prepare()
+        return await self.bounded(self.tool.acall(tool_input))
+
+
+class ResetHookError(ConfigurationError):
+    """A case's reset hook raised: the case is at fault, not the tool."""
 
 
 _Check = Callable[[ToolConformanceCase], Awaitable[ConformanceFinding]]
@@ -203,12 +225,36 @@ def _skipped(check: str, detail: str) -> ConformanceFinding:
 def _failure_text(exc: BaseException) -> str:
     if exact_isinstance(exc, asyncio.TimeoutError):
         return "the call exceeded timeout_seconds"
+    if exact_isinstance(exc, ResetHookError):
+        return exception_text(exc)
     return f"{exception_type_name(exc)}: {exception_text(exc)}"
 
 
-def _rendered(result: ToolOutput) -> str:
-    """The observation as an exact str; a render that lies about itself cannot pass."""
-    return exact_str(result.render())
+def _rendered(result: ToolOutput) -> Tuple[Optional[str], str]:
+    """The observation as an exact str, or None with the reason.
+
+    A render that returns anything but a str breaks the ToolOutput contract
+    the executor enforces, so it is reported rather than coerced; a str
+    subclass is normalized so one that lies about itself cannot pass.
+    """
+    raw = result.render()
+    if not isinstance(raw, str):
+        return None, f"render() returned {type(raw).__name__}, not a str"
+    return exact_str(raw), ""
+
+
+def _case_input_error(
+    case: ToolConformanceCase, tool_input: BaseModel, field: str
+) -> str:
+    """Detail text when a case hands the tool the wrong model; empty when the input fits."""
+    schema = getattr(case.tool, "input_schema", None)
+    if inspect.isclass(schema) and issubclass(schema, BaseModel):
+        if not isinstance(tool_input, schema):
+            return (
+                f"case error: {field} is {type(tool_input).__name__}, "
+                f"not the tool's input_schema {schema.__name__}"
+            )
+    return ""
 
 
 # The declared contract.
@@ -250,8 +296,18 @@ async def _check_input_schema(case: ToolConformanceCase) -> ConformanceFinding:
         }
         try:
             schema.model_validate(payload)
-        except ValidationError:
-            continue
+        except ValidationError as exc:
+            missing = [
+                e
+                for e in exc.errors()
+                if e.get("type") == "missing" and e.get("loc") == (field_name,)
+            ]
+            if missing:
+                continue
+            return _skipped(
+                "input_schema",
+                f"could not build a payload that isolates required field {field_name!r}",
+            )
         return _failed(
             "input_schema",
             f"required field {field_name!r} is not enforced: a payload without it validated",
@@ -363,6 +419,9 @@ async def _check_returns_output_schema(case: ToolConformanceCase) -> Conformance
     check = "returns_output_schema"
     if case.sample_input is None:
         return _skipped(check, "no sample_input")
+    case_error = _case_input_error(case, case.sample_input, "sample_input")
+    if case_error:
+        return _failed(check, case_error)
     try:
         result = await case.call(case.sample_input)
     except Exception as exc:
@@ -377,9 +436,11 @@ async def _check_returns_output_schema(case: ToolConformanceCase) -> Conformance
             check, f"acall returned {type(result).__name__}, not {schema.__name__}"
         )
     try:
-        rendered = _rendered(result)
+        rendered, render_error = _rendered(result)
     except Exception as exc:
         return _failed(check, f"render raised {_failure_text(exc)}")
+    if rendered is None:
+        return _failed(check, render_error)
     if case.expected_fragment is not None and case.expected_fragment not in rendered:
         return _failed(check, f"observation lacks {case.expected_fragment!r}")
     return _passed(check, f"{type(result).__name__}, {len(rendered)} chars rendered")
@@ -389,13 +450,16 @@ async def _check_typed_failure(case: ToolConformanceCase) -> ConformanceFinding:
     check = "typed_failure"
     if case.failing_input is None:
         return _skipped(check, "no failing_input")
+    case_error = _case_input_error(case, case.failing_input, "failing_input")
+    if case_error:
+        return _failed(check, case_error)
     # acall, not invoke: the executor would wrap a raw exception at the
     # boundary, but the contract asks the tool itself to raise the typed
     # error so the failure carries its kind and retry policy.
     try:
         result = await case.call(case.failing_input)
     except ToolInvocationError as exc:
-        if exc.tool_name != case.tool.name:
+        if exact_str(exc.tool_name) != exact_str(case.tool.name):
             return _failed(
                 check, f"ToolInvocationError names {exc.tool_name!r}, not the tool"
             )
@@ -407,7 +471,10 @@ async def _check_typed_failure(case: ToolConformanceCase) -> ConformanceFinding:
             "raise the typed error so the failure carries its kind and retry policy",
         )
     try:
-        snippet = bounded(_rendered(result), _SNIPPET_CHARS)
+        text, _ = _rendered(result)
+        snippet = (
+            bounded(text, _SNIPPET_CHARS) if text is not None else type(result).__name__
+        )
     except Exception:
         snippet = type(result).__name__
     return _failed(
@@ -452,10 +519,12 @@ async def _check_side_effect_behaviour(case: ToolConformanceCase) -> Conformance
         return _skipped(check, f"{side_effect.value}: idempotence is not required")
     before = _fingerprint(case.watched_root) if case.watched_root else None
     try:
-        first = _rendered(await case.call(case.sample_input))
-        second = _rendered(await case.call(case.sample_input))
+        first, first_error = _rendered(await case.call(case.sample_input))
+        second, second_error = _rendered(await case.call(case.sample_input))
     except Exception as exc:
         return _failed(check, f"acall raised {_failure_text(exc)}")
+    if first is None or second is None:
+        return _failed(check, first_error or second_error)
     if first != second:
         return _failed(
             check,
@@ -483,10 +552,14 @@ async def _check_cooperates_with_loop(case: ToolConformanceCase) -> ConformanceF
             await asyncio.sleep(_TICK_SECONDS)
             ticks += 1
 
+    try:
+        case.prepare()
+    except ResetHookError as exc:
+        return _failed(check, _failure_text(exc))
     task = asyncio.create_task(ticker())
     started = time.perf_counter()
     try:
-        await case.call(case.sample_input)
+        await case.bounded(case.tool.acall(case.sample_input))
     except Exception as exc:
         return _failed(check, f"acall raised {_failure_text(exc)}")
     finally:
@@ -515,9 +588,11 @@ async def _check_observation_backstop(case: ToolConformanceCase) -> ConformanceF
     if case.sample_input is None:
         return _skipped(check, "no sample_input")
     try:
-        full = _rendered(await case.call(case.sample_input))
+        full, render_error = _rendered(await case.call(case.sample_input))
     except Exception as exc:
         return _failed(check, f"acall raised {_failure_text(exc)}")
+    if full is None:
+        return _failed(check, render_error)
     # The executor writes the marker only when the cap leaves room for it, so
     # the cap sits above the marker's length and below the full observation.
     floor = len(OBSERVATION_TRUNCATION_MARKER) + 1
@@ -536,18 +611,20 @@ async def _check_observation_backstop(case: ToolConformanceCase) -> ConformanceF
     # proves the declared input schema round-trips through normalization.
     payload = case.sample_input.model_dump()
     try:
-        if case.reset is not None:
-            case.reset()
+        case.prepare()
         direct = exact_str(
-            await ToolExecutor(local, max_observation_chars=cap).aexecute(
-                case.tool.name, payload
+            await case.bounded(
+                ToolExecutor(local, max_observation_chars=cap).aexecute(
+                    case.tool.name, payload
+                )
             )
         )
-        if case.reset is not None:
-            case.reset()
+        case.prepare()
         through_composite = exact_str(
-            await ToolExecutor(composite, max_observation_chars=cap).aexecute(
-                case.tool.name, payload
+            await case.bounded(
+                ToolExecutor(composite, max_observation_chars=cap).aexecute(
+                    case.tool.name, payload
+                )
             )
         )
     except Exception as exc:
@@ -568,11 +645,12 @@ async def _check_observation_backstop(case: ToolConformanceCase) -> ConformanceF
         # The whole observation, uncapped, must be the same whichever
         # registry the tool is reached through.
         try:
-            if case.reset is not None:
-                case.reset()
+            case.prepare()
             composite_full = exact_str(
-                await ToolExecutor(composite, max_observation_chars=0).aexecute(
-                    case.tool.name, payload
+                await case.bounded(
+                    ToolExecutor(composite, max_observation_chars=0).aexecute(
+                        case.tool.name, payload
+                    )
                 )
             )
         except Exception as exc:
@@ -643,6 +721,7 @@ __all__ = [
     "CheckStatus",
     "ConformanceFinding",
     "ConformanceReport",
+    "ResetHookError",
     "ToolConformanceCase",
     "acheck_tool_conformance",
     "check_tool_conformance",

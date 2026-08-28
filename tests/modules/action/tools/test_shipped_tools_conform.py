@@ -14,7 +14,7 @@ import json
 import time
 from pathlib import Path
 from typing import Callable, Dict, List
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -100,14 +100,33 @@ _COLLABORATOR_SECONDS = 0.08
 
 
 class FakeLLM:
-    """A chat model double: one canned reply, no provider."""
+    """A chat model double: one canned reply, no provider, at a model call's cost."""
 
     def __init__(self, reply: str):
         self.reply = reply
 
+    def _answer(self, messages: List[Message]) -> str:
+        # A submission marked EXPLODE gets an unparseable reply every time.
+        if any("EXPLODE" in m.content for m in messages):
+            return "this is not the JSON you asked for"
+        return self.reply
+
     def chat(self, messages: List[Message]) -> str:
         time.sleep(_COLLABORATOR_SECONDS)
-        return self.reply
+        return self._answer(messages)
+
+    async def ainvoke(self, messages: List[Message], **kwargs) -> Message:
+        await asyncio.sleep(_COLLABORATOR_SECONDS)
+        return Message(role="assistant", content=self._answer(messages))
+
+
+class RefusingSecurityManager(BasicSecurityManager):
+    """Screens like the basic manager and refuses one marked command."""
+
+    def validate_input(self, input_data, schema=None) -> bool:
+        if "forbidden" in str(input_data):
+            return False
+        return super().validate_input(input_data, schema)
 
 
 class FakeRetriever:
@@ -115,6 +134,8 @@ class FakeRetriever:
 
     def retrieve(self, query: str, top_k: int = 5, **kwargs) -> List[Document]:
         time.sleep(_COLLABORATOR_SECONDS)
+        if query == "explode":
+            raise ConnectionError("vector store unreachable")
         return [
             Document(
                 "The frost limit for pier work is 2 degrees C.", {"source": "manual"}
@@ -146,12 +167,20 @@ class EchoWorker(BaseAgent):
 
     async def arun(self, user_input) -> str:
         text = user_input.content if isinstance(user_input, Message) else user_input
+        if "explode" in text:
+            return 42  # type: ignore[return-value]
         return f"worker says: {text}"
 
 
 def _mcp_adapter() -> MCPToolAdapter:
     client = MagicMock()
-    client.call_tool = AsyncMock(return_value="mcp says hello to the conformance suite")
+
+    async def call_tool(name, arguments):
+        if arguments.get("query") == "explode":
+            raise ConnectionError("server gone")
+        return "mcp says hello to the conformance suite"
+
+    client.call_tool = call_tool
     definition = {
         "name": "greet",
         "description": "Greet the caller from a remote MCP server.",
@@ -186,6 +215,7 @@ def _rag_case(tmp) -> ToolConformanceCase:
         tool,
         RAGQueryInput(query="frost limit for pier work"),
         "frost limit",
+        failing_input=RAGQueryInput(query="explode"),
         reset=tool.reset_grounding,
     )
 
@@ -202,6 +232,7 @@ CASES: Dict[str, Callable] = {
         GrepTool(_file_root(tmp)),
         GrepInput(pattern="hello", path="."),
         "a.txt",
+        failing_input=GrepInput(pattern="hello", path="../.."),
         watched_root=tmp / "root",
     ),
     "glob": lambda tmp: ToolConformanceCase(
@@ -214,6 +245,7 @@ CASES: Dict[str, Callable] = {
         ListDirTool(_file_root(tmp)),
         ListDirInput(path="."),
         "a.txt",
+        failing_input=ListDirInput(path="../.."),
         watched_root=tmp / "root",
     ),
     "write_file": lambda tmp: ToolConformanceCase(
@@ -233,9 +265,10 @@ CASES: Dict[str, Callable] = {
         reset=lambda: _restore_file(tmp / "root"),
     ),
     "shell": lambda tmp: ToolConformanceCase(
-        ShellTool(_file_root(tmp), BasicSecurityManager()),
+        ShellTool(_file_root(tmp), RefusingSecurityManager()),
         ShellInput(command="echo conformance suite output line " * 2),
         "conformance suite",
+        failing_input=ShellInput(command="echo forbidden"),
     ),
     "safe_calculator": lambda tmp: ToolConformanceCase(
         SafeCalculatorTool(),
@@ -269,6 +302,13 @@ CASES: Dict[str, Callable] = {
             essay="An essay.",
         ),
         "final_score",
+        failing_input=GradeEssayInput(
+            rubric="clarity 5",
+            content_feedback="fine",
+            style_feedback="fine",
+            fact_check_results="none",
+            essay="EXPLODE",
+        ),
     ),
     "grade_code": lambda tmp: ToolConformanceCase(
         GradeCodeFromRubricTool(FakeLLM(_GRADE_JSON)),
@@ -280,6 +320,13 @@ CASES: Dict[str, Callable] = {
             code="print(1)",
         ),
         "final_score",
+        failing_input=GradeCodeInput(
+            rubric="clarity 5",
+            test_results="all passed",
+            static_analysis="clean",
+            logic_review="sound",
+            code="EXPLODE",
+        ),
     ),
     "graphing": lambda tmp: ToolConformanceCase(
         GraphingTool(
@@ -315,7 +362,7 @@ CASES: Dict[str, Callable] = {
 
 
 def _with_sample_from_schema(
-    case: ToolConformanceCase, text: str
+    case: ToolConformanceCase, text: str, failing_text: str
 ) -> ToolConformanceCase:
     """Fill a dynamically shaped input schema's first required field with text."""
     schema = case.tool.input_schema
@@ -324,6 +371,7 @@ def _with_sample_from_schema(
         case.tool,
         schema(**{field: text}),
         case.expected_fragment,
+        failing_input=schema(**{field: failing_text}),
         watched_root=case.watched_root,
     )
 
@@ -331,17 +379,28 @@ def _with_sample_from_schema(
 # Tools whose only behavior is a live service get the static checks only.
 STATIC_ONLY = {"web_searcher", "web_data_extractor"}
 
+# Tools with no input that refuses on the typed channel: the calculus tool and
+# the weather tool report a bad command as observation text by their
+# documented contract, glob has no invalid pattern, and the code runner
+# reports a failed or timed-out run as text (a pre-existing contract gap, held
+# here so the exemption stays visible).
+NO_FAILING_INPUT = {"advanced_calculus", "weather", "code_execution", "glob"}
+
 
 @pytest.mark.parametrize("key", sorted(CASES))
 def test_shipped_tool_conforms(key, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     case = CASES[key](tmp_path)
     if key in ("worker_agent", "mcp_adapter"):
-        case = _with_sample_from_schema(case, "hello from the conformance suite")
+        case = _with_sample_from_schema(
+            case, "hello from the conformance suite", "explode"
+        )
     report = check_tool_conformance(case)
     assert report.ok, report.render()
-    behaved = "returns_output_schema" not in {f.check for f in report.skipped}
-    assert behaved or key in STATIC_ONLY, report.render()
+    skipped = {f.check for f in report.skipped}
+    assert "returns_output_schema" not in skipped or key in STATIC_ONLY, report.render()
+    exempt = STATIC_ONLY | NO_FAILING_INPUT
+    assert "typed_failure" not in skipped or key in exempt, report.render()
 
 
 def _shipped_tool_classes():

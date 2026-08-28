@@ -114,6 +114,19 @@ class ShellTool(_RootedTool):
             )
         self._security = security
 
+    def _run(
+        self, command: str, timeout: "int | None"
+    ) -> "subprocess.CompletedProcess[str]":
+        """Run the screened command in the root; the blocking call the thread carries."""
+        return subprocess.run(  # nosec B602 - a shell tool runs shell commands by design; commands are screened by the injected security manager and run with the granted root as cwd
+            command,
+            shell=True,
+            cwd=str(self._root),
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+
     async def acall(self, tool_input: ShellInput) -> ToolOutput:
         command = tool_input.command
         if not self._security.validate_input(command):
@@ -142,15 +155,7 @@ class ShellTool(_RootedTool):
         try:
             # The command blocks until it exits; a thread keeps the event
             # loop free for everything else on it meanwhile.
-            completed = await asyncio.to_thread(
-                subprocess.run,  # nosec B602 - a shell tool runs shell commands by design; commands are screened by the injected security manager and run with the granted root as cwd
-                command,
-                shell=True,
-                cwd=str(self._root),
-                capture_output=True,
-                text=True,
-                timeout=timeout,
-            )
+            completed = await asyncio.to_thread(self._run, command, timeout)
         except subprocess.TimeoutExpired as exc:
             return ShellResult(
                 command=command,

@@ -22,7 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   passed. A tool author declares one `ToolConformanceCase` (the tool, a
   sample input, an optional failing input, an optional reset hook for a
   single-use mutating sample, an optional timeout) and reads a
-  `ConformanceReport`; the suite never raises, treats the tool as untrusted
+  `ConformanceReport`; no check raises (a failing tool is described, not
+  thrown), the suite treats the tool as untrusted
   (every attribute read under a guard, every rendered text measured as an
   exact str), is pytest-free, and ships in the wheel. Every tool fairlib
   ships passes it (`tests/modules/action/tools/test_shipped_tools_conform.py`),
@@ -38,13 +39,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `CodeExecutionTool` (the test runner), `ShellTool` (the command),
   `GradeEssayFromRubricTool` and `GradeCodeFromRubricTool` (the model
   call), `GraphingTool` (the sandbox and plotting), `WebDataExtractor`
-  (fetching and parsing); `RAGQueryTool` awaits the retriever's
-  `aretrieve`. The loop check of the conformance suite is what holds every
-  shipped tool to this.
+  (fetching and parsing); the graders await the chat model's `ainvoke`;
+  `RAGQueryTool` awaits the retriever's `aretrieve`. The loop check of the
+  conformance suite holds every shipped tool with a behavioral case to
+  this.
 - `CodeExecutionTool` runs each submission in its own temporary working
-  directory (`student_code.py` and `test_submission.py`, the module names
-  the tests import), so concurrent calls never see each other's files and
-  nothing is written where the process runs.
+  directory: the submission is the module `student_code` and the tests run
+  from `test_submission.py` with that directory as the working directory,
+  so concurrent calls never see each other's files and nothing is written
+  where the process runs. Migration: a test module that imports
+  `temp_student_code` is pointed at `student_code` automatically; write new
+  tests against `student_code`. A test that read files relative to the
+  process working directory now resolves them against the temporary
+  directory.
+- `GraphingTool` names each plot file uniquely per call (a timestamp plus a
+  random suffix), so two renders in the same second never share a file or
+  report each other's image. `WebDataExtractor` opens a fresh HTTP session
+  per fetch.
 
 ## [0.6.2] - 2026-08-28
 

@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import json
+import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -701,8 +702,9 @@ Generate only the Python code, no explanations:
     def _execute_plot_code(self, code: str) -> Dict[str, Any]:
         """Run the code in the security manager's sandbox and report whether the plot file appeared."""
         try:
+            # Unique per call: two renders in one second must not share a file.
             timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-            plot_filename = f"plot_{timestamp}.png"
+            plot_filename = f"plot_{timestamp}_{uuid.uuid4().hex[:8]}.png"
             plot_path = self.output_dir / plot_filename
 
             code = code.replace("__PLOT_PATH__", str(plot_path))

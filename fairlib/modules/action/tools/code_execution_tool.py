@@ -38,7 +38,9 @@ def sandbox_code_execution(code: str, tests: str) -> str:
 
     Each call gets its own temporary directory as the working directory, so
     concurrent calls never see each other's modules and nothing is written
-    where the process runs.
+    where the process runs. The submission is the module student_code; a
+    test module written against the older name temp_student_code is pointed
+    at it.
     """
     logger.warning(
         "Executing code in a NON-SECURE sandbox. For demonstration purposes only."
@@ -47,7 +49,12 @@ def sandbox_code_execution(code: str, tests: str) -> str:
         with tempfile.TemporaryDirectory(prefix="fairlib_code_execution_") as workdir:
             root = Path(workdir)
             (root / "student_code.py").write_text(code, encoding="utf-8")
-            (root / "test_submission.py").write_text(tests, encoding="utf-8")
+            (root / "test_submission.py").write_text(
+                tests.replace("from temp_student_code", "from student_code").replace(
+                    "import temp_student_code", "import student_code"
+                ),
+                encoding="utf-8",
+            )
             command = [sys.executable, "-m", "pytest", "test_submission.py"]
             result = subprocess.run(
                 command, capture_output=True, text=True, timeout=30, cwd=workdir
