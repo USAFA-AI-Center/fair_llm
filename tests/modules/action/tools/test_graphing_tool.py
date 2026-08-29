@@ -374,3 +374,35 @@ def test_raw_render_exception_is_wrapped_typed(tmp_path, monkeypatch):
     assert info.value.tool_name == tool.name
     assert "unrenderable" in str(info.value)
     assert isinstance(info.value.__cause__, Hostile)
+
+
+@pytest.mark.asyncio
+async def test_concurrent_renders_never_overlap_in_the_sandbox(tmp_path):
+    # pyplot is process-global, so the sandbox section runs one render at a time.
+    import time as _time
+
+    class OverlapCountingSecurityManager(FakeSecurityManager):
+        active = 0
+        peak = 0
+
+        def sandbox_code_execution(self, code: str, language: str = "python"):
+            OverlapCountingSecurityManager.active += 1
+            OverlapCountingSecurityManager.peak = max(
+                OverlapCountingSecurityManager.peak,
+                OverlapCountingSecurityManager.active,
+            )
+            _time.sleep(0.05)
+            try:
+                return super().sandbox_code_execution(code, language)
+            finally:
+                OverlapCountingSecurityManager.active -= 1
+
+    tool = gt_mod.GraphingTool(
+        security_manager=OverlapCountingSecurityManager(), output_dir=str(tmp_path)
+    )
+    payload = json.dumps({"data": {"columns": ["x", "y"], "rows": [[1, 2], [2, 3]]}})
+    results = await asyncio.gather(
+        *(tool.acall(StringInput(input=payload)) for _ in range(4))
+    )
+    assert all(json.loads(r.render())["status"] == "success" for r in results)
+    assert OverlapCountingSecurityManager.peak == 1

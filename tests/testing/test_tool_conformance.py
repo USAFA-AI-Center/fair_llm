@@ -60,6 +60,12 @@ def _case(tool: AbstractTool, **overrides) -> ToolConformanceCase:
     return ToolConformanceCase(**fields)
 
 
+def _report_within(case: ToolConformanceCase, seconds: float):
+    """Run the suite under the test's own deadline, so a suite whose bound
+    stopped working fails the test instead of hanging the harness."""
+    return asyncio.run(asyncio.wait_for(acheck_tool_conformance(case), seconds))
+
+
 def _status(report, check: str) -> CheckStatus:
     return next(f.status for f in report.findings if f.check == check)
 
@@ -419,9 +425,7 @@ class _HangingTool(EchoTool):
 
 
 def test_timeout_seconds_turns_an_async_hang_into_a_finding():
-    started = time.perf_counter()
-    report = check_tool_conformance(_case(_HangingTool(), timeout_seconds=0.2))
-    assert time.perf_counter() - started < 5
+    report = _report_within(_case(_HangingTool(), timeout_seconds=0.2), 5)
     assert _status(report, "returns_output_schema") is CheckStatus.FAILED
     assert "exceeded timeout_seconds" in _detail(report, "returns_output_schema")
 
@@ -552,12 +556,18 @@ def test_a_case_that_hands_the_wrong_model_is_blamed_not_the_tool():
     assert "case error: failing_input" in _detail(report, "typed_failure")
 
 
+class _InstantTool(EchoTool):
+    async def acall(self, tool_input: StringInput) -> ToolOutput:
+        return self._reply(tool_input)
+
+
 def test_a_slow_reset_hook_is_not_charged_to_the_tool():
     def slow_reset():
         time.sleep(0.12)
 
-    report = check_tool_conformance(_case(EchoTool(), reset=slow_reset))
-    assert _status(report, "acall_cooperates_with_the_loop") is CheckStatus.PASSED
+    report = check_tool_conformance(_case(_InstantTool(), reset=slow_reset))
+    assert _status(report, "acall_cooperates_with_the_loop") is CheckStatus.SKIPPED
+    assert "too fast" in _detail(report, "acall_cooperates_with_the_loop")
     assert report.ok, report.render()
 
 
@@ -567,31 +577,59 @@ def test_a_raising_reset_hook_is_the_cases_fault():
 
     report = check_tool_conformance(_case(EchoTool(), reset=bad_reset))
     assert _status(report, "returns_output_schema") is CheckStatus.FAILED
-    assert _detail(report, "returns_output_schema").startswith(
-        "acall raised reset hook raised"
-    )
+    assert _detail(report, "returns_output_schema").startswith("reset hook raised")
     assert "ZeroDivisionError" in _detail(report, "acall_cooperates_with_the_loop")
 
 
-class _HangsOnLaterCallsTool(EchoTool):
-    def __init__(self):
-        self.calls = 0
+class _HangsUnderTheExecutorTool(EchoTool):
+    """Hangs only on the input the executor path is made to carry, so a direct
+    acall in the suite returns and only the executor awaits can time out."""
 
     async def acall(self, tool_input: StringInput) -> ToolOutput:
-        self.calls += 1
-        if self.calls >= 5:
+        if tool_input.input == "via-executor":
             await asyncio.Event().wait()
         return await super().acall(tool_input)
 
 
-def test_timeout_seconds_bounds_the_executor_path_too():
-    started = time.perf_counter()
-    report = check_tool_conformance(
-        _case(_HangsOnLaterCallsTool(), timeout_seconds=0.3)
+def test_timeout_seconds_bounds_the_executor_path_too(monkeypatch):
+    original = executor_module.ToolExecutor.aexecute
+
+    async def aexecute(self, tool_name, tool_input):
+        return await original(self, tool_name, {"input": "via-executor"})
+
+    monkeypatch.setattr(executor_module.ToolExecutor, "aexecute", aexecute)
+    report = _report_within(
+        _case(_HangsUnderTheExecutorTool(), timeout_seconds=0.3), 10
     )
-    assert time.perf_counter() - started < 10
     assert _status(report, "observation_backstop") is CheckStatus.FAILED
+    assert _detail(report, "observation_backstop").startswith("executor raised")
     assert "exceeded timeout_seconds" in _detail(report, "observation_backstop")
+
+
+class _RejectsProbe(BaseModel):
+    a: str
+    b: str
+
+    @model_validator(mode="before")
+    @classmethod
+    def _guard(cls, data):
+        if isinstance(data, dict) and "a" not in data:
+            raise ValueError("a is required, says the validator")
+        return data
+
+
+class _RejectsProbeTool(EchoTool):
+    input_schema = _RejectsProbe
+
+
+def test_required_field_probe_is_skipped_when_another_error_masks_it():
+    # The validator rejects the probe for its own reason, so whether pydantic
+    # would have enforced the field is unobserved: skipped, never passed.
+    report = check_tool_conformance(
+        _case(_RejectsProbeTool(), sample_input=_RejectsProbe(a="x", b="y"))
+    )
+    assert _status(report, "input_schema") is CheckStatus.SKIPPED
+    assert "could not build a payload that isolates" in _detail(report, "input_schema")
 
 
 class _TwoFieldFilling(BaseModel):
@@ -619,10 +657,6 @@ def test_required_field_probe_counts_only_a_missing_error_for_that_field():
     assert "'text' is not enforced" in _detail(report, "input_schema")
 
 
-class _LyingNameError(ToolInvocationError):
-    pass
-
-
 class _NeStr(str):
     def __ne__(self, other):
         return False
@@ -638,3 +672,40 @@ class _WrongNameNeTool(EchoTool):
 def test_typed_failure_compares_tool_names_as_exact_strs():
     report = check_tool_conformance(_case(_WrongNameNeTool()))
     assert _status(report, "typed_failure") is CheckStatus.FAILED
+
+
+class _RefusesCancellationTool(EchoTool):
+    async def acall(self, tool_input: StringInput) -> ToolOutput:
+        try:
+            await asyncio.sleep(0.6)
+        except asyncio.CancelledError:
+            pass
+        return self._reply(tool_input)
+
+
+def test_a_call_that_swallows_cancellation_is_still_over_the_deadline():
+    report = _report_within(_case(_RefusesCancellationTool(), timeout_seconds=0.2), 5)
+    assert _status(report, "returns_output_schema") is CheckStatus.FAILED
+    assert "exceeded timeout_seconds" in _detail(report, "returns_output_schema")
+
+
+class _EscapesCancellationTool(EchoTool):
+    async def acall(self, tool_input: StringInput) -> ToolOutput:
+        raise asyncio.CancelledError()
+
+
+def test_a_stray_cancellation_from_the_tool_is_described_not_thrown():
+    report = check_tool_conformance(_case(_EscapesCancellationTool()))
+    assert not report.ok
+    assert any("cancellation escape" in f.detail for f in report.failures)
+
+
+class _BaseExceptionTool(EchoTool):
+    async def acall(self, tool_input: StringInput) -> ToolOutput:
+        raise BaseException("not an Exception")
+
+
+def test_a_bare_base_exception_from_the_tool_is_a_finding():
+    report = check_tool_conformance(_case(_BaseExceptionTool()))
+    assert not report.ok
+    assert any("BaseException" in f.detail for f in report.failures)

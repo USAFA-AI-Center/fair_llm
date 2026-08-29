@@ -42,7 +42,11 @@ from typing import Awaitable, Callable, FrozenSet, List, Optional, Tuple, TypeVa
 
 from pydantic import BaseModel, ValidationError
 
-from fairlib.core.errors import ConfigurationError, ToolInvocationError
+from fairlib.core.errors import (
+    ConfigurationError,
+    FairlibError,
+    ToolInvocationError,
+)
 from fairlib.core.interfaces.tools import (
     AbstractTool,
     SideEffect,
@@ -128,10 +132,10 @@ class ConformanceReport:
 class ToolConformanceCase:
     """What the suite needs to know about one tool.
 
-    The behavioral checks call the tool several times (about seven for a
-    read class, five otherwise), so the sample must be safe to repeat; a
-    tool that spends money, sends mail, or actuates a device needs a
-    sample that does none of that.
+    The behavioral checks call the tool up to nine times per report (the
+    sample five to eight times, the failing input once), so both inputs
+    must be safe to repeat; a tool that spends money, sends mail, or
+    actuates a device needs inputs that do none of that.
 
     Attributes:
         tool: The tool under test, fully constructed.
@@ -192,10 +196,22 @@ class ToolConformanceCase:
             ) from exc
 
     async def bounded(self, awaitable: Awaitable[_R]) -> _R:
-        """Await a call of the tool within timeout_seconds (0 = unbounded)."""
-        if self.timeout_seconds > 0:
-            return await asyncio.wait_for(awaitable, timeout=self.timeout_seconds)
-        return await awaitable
+        """Await a call of the tool within timeout_seconds (0 = unbounded).
+
+        A body that swallows its cancellation and returns late is still
+        over the deadline: the elapsed time is checked on return as well.
+        """
+        if self.timeout_seconds <= 0:
+            return await awaitable
+        started = time.perf_counter()
+        result = await asyncio.wait_for(awaitable, timeout=self.timeout_seconds)
+        elapsed = time.perf_counter() - started
+        if elapsed > self.timeout_seconds:
+            raise CallDeadlineError(
+                f"the call returned after {elapsed:.3f}s, "
+                f"over timeout_seconds={self.timeout_seconds}"
+            )
+        return result
 
     async def call(self, tool_input: BaseModel) -> ToolOutput:
         """Run the reset hook, then the tool on tool_input within the timeout."""
@@ -205,6 +221,10 @@ class ToolConformanceCase:
 
 class ResetHookError(ConfigurationError):
     """A case's reset hook raised: the case is at fault, not the tool."""
+
+
+class CallDeadlineError(FairlibError):
+    """A call of the tool ran past the case's timeout_seconds and returned late."""
 
 
 _Check = Callable[[ToolConformanceCase], Awaitable[ConformanceFinding]]
@@ -223,7 +243,9 @@ def _skipped(check: str, detail: str) -> ConformanceFinding:
 
 
 def _failure_text(exc: BaseException) -> str:
-    if exact_isinstance(exc, asyncio.TimeoutError):
+    if exact_isinstance(exc, asyncio.TimeoutError) or exact_isinstance(
+        exc, CallDeadlineError
+    ):
         return "the call exceeded timeout_seconds"
     if exact_isinstance(exc, ResetHookError):
         return exception_text(exc)
@@ -424,6 +446,8 @@ async def _check_returns_output_schema(case: ToolConformanceCase) -> Conformance
         return _failed(check, case_error)
     try:
         result = await case.call(case.sample_input)
+    except ResetHookError as exc:
+        return _failed(check, _failure_text(exc))
     except Exception as exc:
         return _failed(check, f"acall raised {_failure_text(exc)}")
     schema = getattr(case.tool, "output_schema", ToolOutput)
@@ -458,6 +482,8 @@ async def _check_typed_failure(case: ToolConformanceCase) -> ConformanceFinding:
     # error so the failure carries its kind and retry policy.
     try:
         result = await case.call(case.failing_input)
+    except ResetHookError as exc:
+        return _failed(check, _failure_text(exc))
     except ToolInvocationError as exc:
         if exact_str(exc.tool_name) != exact_str(case.tool.name):
             return _failed(
@@ -521,6 +547,8 @@ async def _check_side_effect_behaviour(case: ToolConformanceCase) -> Conformance
     try:
         first, first_error = _rendered(await case.call(case.sample_input))
         second, second_error = _rendered(await case.call(case.sample_input))
+    except ResetHookError as exc:
+        return _failed(check, _failure_text(exc))
     except Exception as exc:
         return _failed(check, f"acall raised {_failure_text(exc)}")
     if first is None or second is None:
@@ -589,6 +617,8 @@ async def _check_observation_backstop(case: ToolConformanceCase) -> ConformanceF
         return _skipped(check, "no sample_input")
     try:
         full, render_error = _rendered(await case.call(case.sample_input))
+    except ResetHookError as exc:
+        return _failed(check, _failure_text(exc))
     except Exception as exc:
         return _failed(check, f"acall raised {_failure_text(exc)}")
     if full is None:
@@ -627,6 +657,8 @@ async def _check_observation_backstop(case: ToolConformanceCase) -> ConformanceF
                 )
             )
         )
+    except ResetHookError as exc:
+        return _failed(check, _failure_text(exc))
     except Exception as exc:
         return _failed(check, f"executor raised {_failure_text(exc)}")
     for label, observation in (("direct", direct), ("composite", through_composite)):
@@ -689,12 +721,29 @@ TOOL_CHECKS: Tuple[str, ...] = tuple(name for name, _ in _CHECKS)
 
 
 async def acheck_tool_conformance(case: ToolConformanceCase) -> ConformanceReport:
-    """Run every check over the case and return the report; never raises."""
+    """Run every check over the case and return the report.
+
+    Nothing the tool throws escapes, whatever its base class; only the
+    caller's own interrupts (KeyboardInterrupt, SystemExit, a cancellation
+    of the suite's task) propagate.
+    """
     findings: List[ConformanceFinding] = []
     for name, check in _CHECKS:
         try:
             findings.append(await check(case))
-        except Exception as exc:
+        except (KeyboardInterrupt, SystemExit):
+            raise
+        except asyncio.CancelledError:
+            task = asyncio.current_task()
+            if task is not None and task.cancelling():
+                # The suite's own task is being cancelled; that is the caller's.
+                raise
+            findings.append(
+                _failed(
+                    name, "the tool let a cancellation escape that was not the suite's"
+                )
+            )
+        except BaseException as exc:
             findings.append(_failed(name, f"check raised {_failure_text(exc)}"))
     return ConformanceReport(case.report_name, tuple(findings))
 
@@ -718,6 +767,7 @@ def check_tool_conformance(case: ToolConformanceCase) -> ConformanceReport:
 
 __all__ = [
     "TOOL_CHECKS",
+    "CallDeadlineError",
     "CheckStatus",
     "ConformanceFinding",
     "ConformanceReport",

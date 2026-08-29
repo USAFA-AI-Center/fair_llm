@@ -44,3 +44,34 @@ async def test_a_failing_test_is_reported_in_the_observation(tmp_path, monkeypat
         )
     )
     assert "1 failed" in result.render()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "test_code",
+    [
+        "from temp_student_code import TAG\n\n\ndef test_tag():\n    assert TAG == 'X'\n",
+        "import temp_student_code\n\n\ndef test_tag():\n    assert temp_student_code.TAG == 'X'\n",
+        "import temp_student_code as legacy\n\n\ndef test_tag():\n    assert legacy.TAG == 'X'\n",
+    ],
+)
+async def test_the_legacy_module_name_resolves_to_the_submission(
+    tmp_path, monkeypatch, test_code
+):
+    monkeypatch.chdir(tmp_path)
+    result = await CodeExecutionTool().acall(
+        CodeExecutionInput(student_code="TAG = 'X'\n", test_code=test_code)
+    )
+    assert "1 passed" in result.render(), result.render()
+
+
+@pytest.mark.asyncio
+async def test_test_text_is_never_edited(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    result = await CodeExecutionTool().acall(
+        CodeExecutionInput(
+            student_code="NAME = 'from temp_student_code'\n",
+            test_code="from student_code import NAME\n\n\ndef test_name():\n    assert NAME == 'from temp_student_code'\n",
+        )
+    )
+    assert "1 passed" in result.render(), result.render()

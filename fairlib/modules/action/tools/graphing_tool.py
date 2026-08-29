@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import json
+import threading
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -28,6 +29,9 @@ from fairlib.core.limits import exception_text
 from fairlib.core.log import get_logger
 
 logger = get_logger(__name__)
+
+# pyplot keeps one current-figure stack per process; every render takes this.
+_PLOT_LOCK = threading.Lock()
 
 
 class GraphingTool(AbstractTool):
@@ -700,7 +704,17 @@ Generate only the Python code, no explanations:
         return code
 
     def _execute_plot_code(self, code: str) -> Dict[str, Any]:
-        """Run the code in the security manager's sandbox and report whether the plot file appeared."""
+        """Run the code in the security manager's sandbox and report whether the plot file appeared.
+
+        The plotting code drives pyplot's process-global figure state, so
+        renders are serialized process-wide: a body handed to a thread owns
+        every piece of state it touches, and what the library owns for the
+        whole process gets one serialization point.
+        """
+        with _PLOT_LOCK:
+            return self._execute_plot_code_locked(code)
+
+    def _execute_plot_code_locked(self, code: str) -> Dict[str, Any]:
         try:
             # Unique per call: two renders in one second must not share a file.
             timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")

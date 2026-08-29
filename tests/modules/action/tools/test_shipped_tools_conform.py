@@ -239,6 +239,7 @@ CASES: Dict[str, Callable] = {
         GlobTool(_file_root(tmp)),
         GlobInput(pattern="*.txt"),
         "a.txt",
+        failing_input=GlobInput(pattern="/etc/*"),
         watched_root=tmp / "root",
     ),
     "list_dir": lambda tmp: ToolConformanceCase(
@@ -379,12 +380,12 @@ def _with_sample_from_schema(
 # Tools whose only behavior is a live service get the static checks only.
 STATIC_ONLY = {"web_searcher", "web_data_extractor"}
 
-# Tools with no input that refuses on the typed channel: the calculus tool and
-# the weather tool report a bad command as observation text by their
-# documented contract, glob has no invalid pattern, and the code runner
-# reports a failed or timed-out run as text (a pre-existing contract gap, held
-# here so the exemption stays visible).
-NO_FAILING_INPUT = {"advanced_calculus", "weather", "code_execution", "glob"}
+# Tools with no input that refuses on the typed channel: the calculus tool
+# reports a bad command as observation text by its documented contract, the
+# weather tool has no failure path at all, and the code runner reports a
+# failed or timed-out run as text (a pre-existing contract gap, held here so
+# the exemption stays visible).
+NO_FAILING_INPUT = {"advanced_calculus", "weather", "code_execution"}
 
 
 @pytest.mark.parametrize("key", sorted(CASES))

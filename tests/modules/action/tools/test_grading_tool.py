@@ -44,8 +44,6 @@ class _RecordingLLM:
         self._response = response
 
     async def ainvoke(self, messages, **kwargs):
-        from fairlib.core.message import Message
-
         return Message(role="assistant", content=self.chat(messages))
 
     def chat(self, messages):

@@ -10,6 +10,7 @@ ToolConformanceCase.
 
 from fairlib.testing.conformance.tools import (
     TOOL_CHECKS,
+    CallDeadlineError,
     CheckStatus,
     ConformanceFinding,
     ConformanceReport,
@@ -21,6 +22,7 @@ from fairlib.testing.conformance.tools import (
 
 __all__ = [
     "TOOL_CHECKS",
+    "CallDeadlineError",
     "CheckStatus",
     "ConformanceFinding",
     "ConformanceReport",

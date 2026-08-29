@@ -22,8 +22,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   passed. A tool author declares one `ToolConformanceCase` (the tool, a
   sample input, an optional failing input, an optional reset hook for a
   single-use mutating sample, an optional timeout) and reads a
-  `ConformanceReport`; no check raises (a failing tool is described, not
-  thrown), the suite treats the tool as untrusted
+  `ConformanceReport`; nothing the tool throws escapes a check, whatever
+  its base class (a failing tool is described, not thrown), the suite
+  treats the tool as untrusted
   (every attribute read under a guard, every rendered text measured as an
   exact str), is pytest-free, and ships in the wheel. Every tool fairlib
   ships passes it (`tests/modules/action/tools/test_shipped_tools_conform.py`),
@@ -37,25 +38,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   loop stays free for everything else on it (the event bus, streaming,
   sibling agents, and the parallel read group) while the work runs:
   `CodeExecutionTool` (the test runner), `ShellTool` (the command),
-  `GradeEssayFromRubricTool` and `GradeCodeFromRubricTool` (the model
-  call), `GraphingTool` (the sandbox and plotting), `WebDataExtractor`
-  (fetching and parsing); the graders await the chat model's `ainvoke`;
-  `RAGQueryTool` awaits the retriever's `aretrieve`. The loop check of the
-  conformance suite holds every shipped tool with a behavioral case to
-  this.
+  `GraphingTool` (the sandbox and plotting), `WebDataExtractor` (fetching
+  and parsing); `GradeEssayFromRubricTool` and `GradeCodeFromRubricTool`
+  await the chat model's `ainvoke`; `RAGQueryTool` awaits the retriever's
+  `aretrieve`. A body handed to a thread owns every piece of state it
+  touches (the `SideEffect` docstring states the rule): `GraphingTool`
+  serializes its plot execution process-wide because pyplot keeps one
+  figure stack per process, and `WebDataExtractor` serializes fetches on
+  its shared HTTP session because a `requests.Session` is not safe to use
+  from two threads at once. The loop check of the conformance suite holds
+  every shipped tool with a behavioral case to this.
 - `CodeExecutionTool` runs each submission in its own temporary working
   directory: the submission is the module `student_code` and the tests run
   from `test_submission.py` with that directory as the working directory,
   so concurrent calls never see each other's files and nothing is written
-  where the process runs. Migration: a test module that imports
-  `temp_student_code` is pointed at `student_code` automatically; write new
-  tests against `student_code`. A test that read files relative to the
-  process working directory now resolves them against the temporary
-  directory.
+  where the process runs. Migration: the older module name
+  `temp_student_code` is an alias module for the submission, so a test
+  written against either name resolves to it and the test text is never
+  edited; write new tests against `student_code`. A test that read files
+  relative to the process working directory now resolves them against the
+  temporary directory.
 - `GraphingTool` names each plot file uniquely per call (a timestamp plus a
   random suffix), so two renders in the same second never share a file or
-  report each other's image. `WebDataExtractor` opens a fresh HTTP session
-  per fetch.
+  report each other's image.
 
 ## [0.6.2] - 2026-08-28
 
