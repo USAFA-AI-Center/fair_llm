@@ -71,8 +71,10 @@ pip install -e ".[all,test]"
 ```
 
 The same extras apply (`-e .`, `-e ".[local]"`, `-e ".[rag]"`, `-e ".[documents]"`)
-if you want a lighter development install. A `requirements.txt` in the
-repository root pins the full dependency set for development.
+if you want a lighter development install. Prefer `pyproject.toml` + `uv.lock`
+as the resolved source of truth. A root `requirements.txt` is a published
+mirror of the full stack and may drift; refresh it after pin changes if you
+still publish it.
 
 **Network egress allowlist:** `BasicSecurityManager(allowed_egress=...)` and tool
 `network_egress` declarations validate declared targets only. This is NOT a network

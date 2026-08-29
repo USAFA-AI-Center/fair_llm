@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Local/CI QA entrypoints (`make qa-fast`, `make qa`, `make qa-security`,
+  `make qa-integrity`, `make package-smoke`, `make qa-deep`) with an 85%
+  coverage floor, Dependabot (`uv` + `github-actions`), dependency-review
+  honesty path, and a locked-export `pip-audit` gate.
+- `test` extra gains `pytest-cov`, `pip-audit`, and `uv` so one
+  `pip install -e ".[all,test]"` provides the QA toolchain.
+
 ## [0.6.2] - 2026-08-28
 
 ### Breaking
