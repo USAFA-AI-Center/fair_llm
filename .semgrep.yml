@@ -1,0 +1,60 @@
+# Focused Semgrep rules for fair_llm (blocking ERROR only).
+# Prefer high-signal security patterns over noisy style packs.
+# Exclusions: see .semgrepignore
+#
+# Intentional product surfaces are path-excluded per rule (sandbox exec,
+# shell tool, SafeLoader yaml) — not silenced with blanket noqa.
+
+rules:
+  - id: fairlib.avoid-eval
+    languages: [python]
+    severity: ERROR
+    message: Avoid eval() on untrusted or dynamic input.
+    patterns:
+      - pattern: eval(...)
+    paths:
+      exclude:
+        - fairlib/modules/action/tools/builtin_tools/safe_calculator.py
+
+  - id: fairlib.avoid-exec
+    languages: [python]
+    severity: ERROR
+    message: Avoid exec() on untrusted or dynamic input.
+    patterns:
+      - pattern: exec(...)
+    paths:
+      exclude:
+        # Controlled code-exec path behind the security manager.
+        - fairlib/modules/security/basic_security_manager.py
+        # Import-star probe; not executing untrusted input.
+        - tests/core/test_prompts_package_imports.py
+
+  - id: fairlib.pickle-loads
+    languages: [python]
+    severity: ERROR
+    message: pickle.loads on untrusted data is arbitrary code execution.
+    patterns:
+      - pattern: pickle.loads(...)
+
+  - id: fairlib.subprocess-shell-true
+    languages: [python]
+    severity: ERROR
+    message: subprocess with shell=True is injection-prone; pass a argv list instead.
+    pattern-either:
+      - pattern: subprocess.run(..., shell=True, ...)
+      - pattern: subprocess.Popen(..., shell=True, ...)
+      - pattern: subprocess.call(..., shell=True, ...)
+      - pattern: subprocess.check_output(..., shell=True, ...)
+      - pattern: subprocess.check_call(..., shell=True, ...)
+    paths:
+      exclude:
+        # Built-in shell tool; egress/allowlist enforced elsewhere.
+        - fairlib/modules/action/tools/builtin_tools/shell_tool.py
+
+  - id: fairlib.yaml-unsafe-load
+    languages: [python]
+    severity: ERROR
+    message: Use yaml.safe_load or pass an explicit SafeLoader; bare yaml.load is unsafe.
+    patterns:
+      - pattern: yaml.load(...)
+      - pattern-not: yaml.load(..., Loader=...)

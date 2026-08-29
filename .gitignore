@@ -11,6 +11,9 @@ __pycache__/
 CLAUDE.md
 FUTURE_IDEAS.txt
 
+# Local pinned gitleaks/actionlint from make install-security-cli
+.tools/
+
 # Chart generation artifacts (written by fairlib/utils/chart_utils.py)
 /chart_script.py
 /chart.png

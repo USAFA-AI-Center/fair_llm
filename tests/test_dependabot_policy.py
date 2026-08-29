@@ -118,10 +118,41 @@ def test_tests_workflow_uses_make_not_curl_pipe() -> None:
     security = (ROOT / ".github" / "workflows" / "security.yml").read_text(
         encoding="utf-8"
     )
-    assert "make qa-security" in security
-    assert "BASE_SHA" not in security
+    assert "make qa-gitleaks" in security or "qa-gitleaks" in security
+    assert "install-security-cli" in security
+    assert "pip_audit_baseline.py" in security
+    assert 'BASE_SHA="$BASE_SHA"' in security
+    assert "$$BASE_SHA" not in security
     for path in (ROOT / ".github" / "workflows").glob("*.yml"):
         body = path.read_text(encoding="utf-8")
         assert "curl -LsSf https://astral.sh/uv/install.sh" not in body
         assert "curl | sh" not in body
         assert "curl|sh" not in body
+
+
+def test_semgrep_workflow_least_privilege_and_blocking() -> None:
+    """Semgrep workflow exists, read-only, no pull_request_target / continue-on-error."""
+    path = ROOT / ".github" / "workflows" / "semgrep.yml"
+    assert path.is_file()
+    text = path.read_text(encoding="utf-8")
+    data = yaml.safe_load(text)
+    assert data["permissions"]["contents"] == "read"
+    assert "pull_request_target" not in text
+    assert "continue-on-error" not in text
+    assert "make qa-semgrep" in text
+    assert (ROOT / ".semgrep.yml").is_file()
+
+
+def test_security_workflows_no_continue_on_error() -> None:
+    """Correctness/security workflows must not swallow failures."""
+    for name in ("tests.yml", "security.yml", "semgrep.yml", "dependency-review.yml"):
+        body = (ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8")
+        assert "continue-on-error" not in body
+        assert "pull_request_target" not in body
+
+
+def test_codeowners_covers_control_plane() -> None:
+    text = (ROOT / ".github" / "CODEOWNERS").read_text(encoding="utf-8")
+    assert ".github/workflows/" in text
+    assert "scripts/pip-audit-ignore.txt" in text
+    assert ".semgrep.yml" in text
