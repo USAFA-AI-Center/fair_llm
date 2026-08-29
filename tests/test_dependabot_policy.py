@@ -110,6 +110,11 @@ def test_ci_install_uses_pyproject_not_requirements_txt() -> None:
 def test_tests_workflow_uses_make_not_curl_pipe() -> None:
     """CI calls make recipes; uv must not come from curl|sh."""
     text = (ROOT / ".github" / "workflows" / "tests.yml").read_text(encoding="utf-8")
-    assert "make qa" in text
-    assert "curl -LsSf https://astral.sh/uv/install.sh" not in text
+    assert "make qa PYTHON=" in text
     assert "make package-smoke" in text
+    assert "make qa-integrity" in text
+    for path in (ROOT / ".github" / "workflows").glob("*.yml"):
+        body = path.read_text(encoding="utf-8")
+        assert "curl -LsSf https://astral.sh/uv/install.sh" not in body
+        assert "curl | sh" not in body
+        assert "curl|sh" not in body

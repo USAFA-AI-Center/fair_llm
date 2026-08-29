@@ -60,6 +60,7 @@ def export_locked_requirements() -> tuple[str | None, str | None]:
         "-m",
         "uv",
         "export",
+        "--locked",
         "--extra",
         "all",
         "--extra",
@@ -158,8 +159,8 @@ def main(argv: list[str] | None = None) -> int:
         *ignore_args,
     ]
     sys.stderr.write(
-        "+ uv export --extra all --extra test --no-emit-project --no-hashes | "
-        f"{args.pip_audit} -r <locked> --no-deps "
+        "+ uv export --locked --extra all --extra test --no-emit-project "
+        f"--no-hashes | {args.pip_audit} -r <locked> --no-deps "
         f"({len(ids)} ignore ids)\n"
     )
     try:

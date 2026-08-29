@@ -61,10 +61,11 @@ There is **no** Dependabot auto-merge.
 
 [`security/pip-audit-ignore.txt`](security/pip-audit-ignore.txt) lists vulnerability
 IDs in the **uv.lock-resolved** `[all,test]` export (not the ambient venv).
-`make qa-security` runs `uv export --extra all --extra test` then
-`pip-audit -r <export> --no-deps` with the ignore file. New IDs not on that
-list fail CI. Clearing debt means upgrading the package and removing the ID
-from the ignore file - not expanding the ignore list casually.
+`make qa-security` runs `uv export --locked --extra all --extra test` then
+`pip-audit -r <export> --no-deps` with the ignore file. `--locked` fails if
+`uv.lock` is stale relative to `pyproject.toml`. New IDs not on that list fail
+CI. Clearing debt means upgrading the package and removing the ID from the
+ignore file - not expanding the ignore list casually.
 Next review date: **2026-11-28**.
 
 Ignore lines are validated by [`security/run_pip_audit.py`](security/run_pip_audit.py)

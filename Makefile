@@ -9,11 +9,18 @@ RUFF ?= $(shell if test -x .venv/bin/ruff; then echo .venv/bin/ruff; else echo r
 PYTEST ?= $(shell if test -x .venv/bin/pytest; then echo .venv/bin/pytest; else echo pytest; fi)
 PIP_AUDIT ?= $(shell if test -x .venv/bin/pip-audit; then echo .venv/bin/pip-audit; else echo pip-audit; fi)
 COV_FAIL_UNDER ?= 85
+# Range whitespace/conflict check. CI passes BASE_SHA (PR base). Locally default
+# to merge-base with origin/main when that ref exists.
+BASE_SHA ?= $(shell git merge-base HEAD origin/main 2>/dev/null)
 
 .PHONY: qa-fast qa qa-security qa-deep qa-integrity package-smoke
 
 qa-fast:
-	git diff --check
+	@if [ -n "$(BASE_SHA)" ]; then \
+		git diff --check $(BASE_SHA)...HEAD; \
+	else \
+		git diff --check HEAD; \
+	fi
 	$(RUFF) check fairlib/ tests/ demos/
 	$(RUFF) format --check fairlib/ tests/ demos/
 

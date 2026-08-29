@@ -36,7 +36,9 @@ jobs:
         run: pip install -e ".[all,test]"
 
       - name: make qa (lint, format, pip check, coverage floor)
-        run: make qa PYTHON=python RUFF=ruff PYTEST=pytest
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.sha }}
+        run: make qa PYTHON=python RUFF=ruff PYTEST=pytest BASE_SHA="$$BASE_SHA"
 
       - name: make qa-integrity (pip check + uv lock --check)
         run: make qa-integrity PYTHON=python
@@ -56,7 +58,9 @@ jobs:
         run: pip install -e ".[test]"
 
       - name: make qa-fast
-        run: make qa-fast PYTHON=python RUFF=ruff
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.sha }}
+        run: make qa-fast PYTHON=python RUFF=ruff BASE_SHA="$$BASE_SHA"
 
       - name: pip check
         run: python -m pip check

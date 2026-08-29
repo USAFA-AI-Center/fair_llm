@@ -8,7 +8,7 @@ Local commands and CI share the same recipes ([`Makefile`](../Makefile)).
 |--------|--------------|----------------|
 | `make qa-fast` | `git diff --check`, `ruff check`, `ruff format --check` | Tests / unit-tests + slim-install |
 | `make qa` | `qa-fast` + `pip check` + pytest with `--cov-fail-under=85` | Tests / unit-tests |
-| `make qa-security` | locked `uv export` + `pip-audit --no-deps` with ignore baseline | Security / pip-audit |
+| `make qa-security` | `uv export --locked` + `pip-audit --no-deps` with ignore baseline | Security / pip-audit |
 | `make qa-integrity` | `pip check` + `python -m uv lock --check` (required) | Tests / qa-integrity |
 | `make package-smoke` | `python -m build --outdir <temp>` + wheel import | Tests / package-smoke |
 | `make qa-deep` | `qa` + `qa-security` + `qa-integrity` + `package-smoke` | all of the above |
