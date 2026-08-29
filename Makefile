@@ -26,13 +26,9 @@ qa: qa-fast
 
 # Compensating dependency gate (GHAS Dependency Review may be UNAVAILABLE).
 # Ignores are the documented pre-existing baseline in security/pip-audit-ignore.txt.
+# argv is built in Python (no shell metachar injection from ignore lines).
 qa-security:
-	@ignores=""; \
-	while IFS= read -r id || [ -n "$$id" ]; do \
-		case "$$id" in ''|\#*) continue ;; esac; \
-		ignores="$$ignores --ignore-vuln $$id"; \
-	done < security/pip-audit-ignore.txt; \
-	$(PIP_AUDIT) $$ignores
+	$(PYTHON) security/run_pip_audit.py --pip-audit $(PIP_AUDIT)
 
 qa-integrity:
 	$(PYTHON) -m pip check

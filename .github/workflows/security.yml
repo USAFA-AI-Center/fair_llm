@@ -22,6 +22,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
@@ -37,5 +39,10 @@ jobs:
       - name: pip check
         run: python -m pip check
 
-      - name: pip-audit (fail on vulns not in baseline ignore list)
-        run: make qa-security PIP_AUDIT=pip-audit
+      - name: pip-audit (fail on vulns not in baseline; block ignore growth vs base)
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.sha }}
+        run: >
+          python security/run_pip_audit.py
+          --pip-audit pip-audit
+          --baseline-ref "$BASE_SHA"

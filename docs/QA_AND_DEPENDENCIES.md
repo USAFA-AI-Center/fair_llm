@@ -35,9 +35,15 @@ coverage omit rules to obtain green.
 4. For majors of torch / transformers / provider SDKs / numpy stack: run
    `make qa-deep` and read the upstream migration notes before merge.
 
+CI installs from **pyproject extras**, not by reading `requirements.txt`. Keep
+the lockfile and the mirror consistent after pin changes.
+
 Dependabot opens weekly PRs for `pip` and `github-actions`. See
 [`SECURITY.md`](../SECURITY.md) for grouping, major policy, and the
 UNAVAILABLE Dependency Review path.
+
+If GitHub Actions jobs fail to start (billing/spending limit), treat CI as
+**UNAVAILABLE** and rely on local `make qa-deep` until runners work again.
 
 ## Research / fairness metrics
 

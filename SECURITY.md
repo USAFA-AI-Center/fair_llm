@@ -60,6 +60,12 @@ New IDs not on that list fail CI. Clearing debt means upgrading the package and
 removing the ID from the ignore file — not expanding the ignore list casually.
 Next review date: **2026-11-28**.
 
+Ignore lines are validated by [`security/run_pip_audit.py`](security/run_pip_audit.py)
+(strict ID regex; argv list — no shell metachar injection). On PRs, CI also fails
+if the ignore file **gains** IDs relative to the PR base SHA (growth requires a
+deliberate follow-up after upgrading, not a same-PR suppress). Local
+`make qa-security` skips the growth check for convenience.
+
 ## Action pinning
 
 Third-party Actions currently use major tags (`@v4`, `@v5`). Dependabot owns
@@ -69,6 +75,21 @@ third-party Actions when practical.
 ## Residual risks
 
 - `sync-folder.yml` pushes to `fair_llm_demos` with `PAT_TOKEN` — treat that
-  secret as high value; workflow is path-filtered to `demos/**` on `main` only
+  secret as high value; workflow is path-filtered to `demos/**` on `main` only;
+  workflow `permissions: contents: read` for `GITHUB_TOKEN` (PAT still required
+  for the cross-repo push)
 - Branch protection / required-check attachment is maintainer UI work and may be
   **UNVERIFIED** via API for this private repo
+- GitHub Actions job start can fail org-wide when billing/spending limits block
+  runners. In that case CI checks are **UNAVAILABLE** evidence — use local
+  `make qa-deep` until Actions billing is restored. Do not weaken gates to
+  obtain a false green.
+
+## Install path vs lock mirrors
+
+CI and `make qa*` install from `pyproject.toml` extras (`pip install -e ".[all,test]"`
+or `".[test]"`). `uv.lock` is checked with `uv lock --check`. `requirements.txt`
+is a published mirror and can drift; Dependabot `pip` updates target
+the root manifests Dependabot understands (`pyproject.toml`). After manual pin
+changes: refresh `uv.lock` (`uv lock`), keep `requirements.txt` in sync if you
+still publish it, then `make qa`.
