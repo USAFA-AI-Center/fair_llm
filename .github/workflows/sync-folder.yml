@@ -8,7 +8,7 @@ on:
       - 'demos/**'
 
 # Least privilege for GITHUB_TOKEN. Cross-repo push still uses PAT_TOKEN
-# (secrets.PAT_TOKEN) on the target checkout — that residual remains.
+# (secrets.PAT_TOKEN) on the target checkout - that residual remains.
 permissions:
   contents: read
 

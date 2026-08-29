@@ -922,6 +922,7 @@ rag = [
     { name = "sentence-transformers" },
 ]
 test = [
+    { name = "build" },
     { name = "pip-audit" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
@@ -944,6 +945,7 @@ requires-dist = [
     { name = "bcrypt", specifier = "==4.3.0" },
     { name = "bs4", specifier = ">=0.0.2" },
     { name = "build", specifier = "==1.2.2.post1" },
+    { name = "build", marker = "extra == 'test'", specifier = ">=1.2" },
     { name = "cachetools", specifier = "==5.5.2" },
     { name = "certifi", specifier = "==2025.6.15" },
     { name = "charset-normalizer", specifier = "==3.4.2" },

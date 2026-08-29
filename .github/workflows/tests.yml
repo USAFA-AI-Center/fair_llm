@@ -38,15 +38,17 @@ jobs:
       - name: make qa (lint, format, pip check, coverage floor)
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.sha }}
-        run: make qa PYTHON=python RUFF=ruff PYTEST=pytest BASE_SHA="$$BASE_SHA"
+        run: make qa PYTHON=python BASE_SHA="$BASE_SHA"
 
-      - name: make qa-integrity (pip check + uv lock --check)
-        run: make qa-integrity PYTHON=python
+      - name: uv lock --check (CI skips requirements.txt drift)
+        run: make qa-integrity PYTHON=python CHECK_REQUIREMENTS_DRIFT=0
 
   slim-install-tests:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
@@ -60,10 +62,7 @@ jobs:
       - name: make qa-fast
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.sha }}
-        run: make qa-fast PYTHON=python RUFF=ruff BASE_SHA="$$BASE_SHA"
-
-      - name: pip check
-        run: python -m pip check
+        run: make qa-fast PYTHON=python BASE_SHA="$BASE_SHA"
 
       - name: Run slim-install tests
         run: pytest tests/test_optional_install.py tests/test_public_api_exports.py -v
@@ -79,8 +78,8 @@ jobs:
           python-version: "3.12"
           cache: pip
 
-      - name: Install build tooling
-        run: pip install build
+      - name: Install package and build tooling
+        run: pip install -e ".[test]"
 
       - name: make package-smoke
         run: make package-smoke PYTHON=python

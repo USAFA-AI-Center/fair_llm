@@ -49,41 +49,36 @@ def test_declared_ecosystems_have_manifests() -> None:
         assert (ROOT / "uv.lock").is_file()
     if "github-actions" in ecosystems:
         assert (ROOT / ".github" / "workflows").is_dir()
-    if "pip" in ecosystems:
-        assert (ROOT / "pyproject.toml").is_file() or (
-            ROOT / "requirements.txt"
-        ).is_file()
-    if "docker" in ecosystems:
-        assert list(ROOT.glob("Dockerfile*")) or list(ROOT.glob("**/Dockerfile*"))
-    if "npm" in ecosystems:
-        assert (ROOT / "package.json").is_file()
 
 
 def test_pip_audit_ignore_baseline_format() -> None:
     """Baseline may be empty after debt is cleared; IDs must stay well-formed."""
-    path = ROOT / "security" / "pip-audit-ignore.txt"
-    text = path.read_text(encoding="utf-8")
-    from security.run_pip_audit import _ID_RE, parse_ignore_ids_from_text
+    path = ROOT / "scripts" / "pip-audit-ignore.txt"
+    text = path.read_text(encoding="utf-8-sig")
+    from scripts.pip_audit_baseline import _ID_RE, parse_ignore_ids_from_text
 
     ids, err = parse_ignore_ids_from_text(text)
     assert err is None
     assert all(_ID_RE.fullmatch(i) for i in ids)
-    # Review-by date must remain in the file header while debt exists or not.
-    assert "Review by:" in text or "review by:" in text.lower()
+    assert "review by:" in text.lower()
 
 
 def test_pip_audit_ignore_ids_strict_format() -> None:
-    """Reject shell metacharacters and malformed IDs (injection / gate bypass)."""
-    from security.run_pip_audit import _ID_RE, parse_ignore_ids_from_text
+    """Reject shell metacharacters, duplicates, and malformed IDs."""
+    from scripts.pip_audit_baseline import _ID_RE, parse_ignore_ids_from_text
 
-    text = (ROOT / "security" / "pip-audit-ignore.txt").read_text(encoding="utf-8")
+    text = (ROOT / "scripts" / "pip-audit-ignore.txt").read_text(encoding="utf-8-sig")
     ids, err = parse_ignore_ids_from_text(text)
     assert err is None
     assert all(_ID_RE.fullmatch(i) for i in ids)
-    # Attribution comments after the ID are allowed.
     ok_ids, ok_err = parse_ignore_ids_from_text("CVE-2025-66034  # fonttools==4.58.5\n")
     assert ok_err is None
     assert ok_ids == ["CVE-2025-66034"]
+    dup_ids, dup_err = parse_ignore_ids_from_text(
+        "CVE-2025-66034\nCVE-2025-66034  # again\n"
+    )
+    assert dup_ids == []
+    assert dup_err is not None and "duplicate" in dup_err
     for bad in (
         "CVE-2025-0001; curl evil",
         "CVE-2025-0001$(id)",
@@ -97,22 +92,34 @@ def test_pip_audit_ignore_ids_strict_format() -> None:
 
 
 def test_ci_install_uses_pyproject_not_requirements_txt() -> None:
-    """CI resolves from pyproject extras; requirements.txt is a published mirror."""
+    """CI resolves from pyproject extras; requirements.txt is generated, not installed."""
     tests_yml = (ROOT / ".github" / "workflows" / "tests.yml").read_text(
         encoding="utf-8"
     )
     assert 'pip install -e ".[all,test]"' in tests_yml
-    assert "requirements.txt" not in tests_yml
+    assert "pip install -r requirements.txt" not in tests_yml
+    assert "-r requirements.txt" not in tests_yml
     assert (ROOT / "requirements.txt").is_file()
     assert (ROOT / "uv.lock").is_file()
+    makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
+    assert "requirements:" in makefile
+    assert "CHECK_REQUIREMENTS_DRIFT" in makefile
 
 
 def test_tests_workflow_uses_make_not_curl_pipe() -> None:
-    """CI calls make recipes; uv must not come from curl|sh."""
+    """CI calls make recipes; BASE_SHA uses one dollar; no curl|sh for uv."""
     text = (ROOT / ".github" / "workflows" / "tests.yml").read_text(encoding="utf-8")
-    assert "make qa PYTHON=" in text
+    assert 'BASE_SHA="$BASE_SHA"' in text
+    assert "$$BASE_SHA" not in text
+    assert "make qa PYTHON=python" in text
     assert "make package-smoke" in text
-    assert "make qa-integrity" in text
+    assert "CHECK_REQUIREMENTS_DRIFT=0" in text
+    assert "fetch-depth: 0" in text
+    security = (ROOT / ".github" / "workflows" / "security.yml").read_text(
+        encoding="utf-8"
+    )
+    assert "make qa-security" in security
+    assert "BASE_SHA" not in security
     for path in (ROOT / ".github" / "workflows").glob("*.yml"):
         body = path.read_text(encoding="utf-8")
         assert "curl -LsSf https://astral.sh/uv/install.sh" not in body

@@ -1,28 +1,26 @@
 # Local QA entrypoints - keep recipes identical to .github/workflows.
 # Usage: make qa-fast | make qa | make qa-security | make qa-deep
 #
-# Defaults to .venv binaries when present. Override on the CLI, e.g.:
-#   make qa PYTHON=python RUFF=ruff PYTEST=pytest
+# Defaults to .venv when present. Override on the CLI, e.g.:
+#   make qa PYTHON=python
 
-PYTHON ?= $(shell if test -x .venv/bin/python; then echo .venv/bin/python; else echo python3; fi)
-RUFF ?= $(shell if test -x .venv/bin/ruff; then echo .venv/bin/ruff; else echo ruff; fi)
-PYTEST ?= $(shell if test -x .venv/bin/pytest; then echo .venv/bin/pytest; else echo pytest; fi)
-PIP_AUDIT ?= $(shell if test -x .venv/bin/pip-audit; then echo .venv/bin/pip-audit; else echo pip-audit; fi)
+PYTHON := $(shell if test -x .venv/bin/python; then echo .venv/bin/python; else echo python3; fi)
+RUFF = $(PYTHON) -m ruff
+PYTEST = $(PYTHON) -m pytest
+UV = $(PYTHON) -m uv
 COV_FAIL_UNDER ?= 85
-# Range whitespace/conflict check. CI passes BASE_SHA (PR base). Locally default
-# to merge-base with origin/main when that ref exists.
+# Whitespace/conflict check against this commit (CI: PR base). Empty = bare
+# working-tree check. Override: make qa-fast BASE_SHA=<sha>
 BASE_SHA ?= $(shell git merge-base HEAD origin/main 2>/dev/null)
+# Local/qa-deep: 1. CI Dependabot PRs: 0 (lock updates without requirements.txt).
+CHECK_REQUIREMENTS_DRIFT ?= 1
 
-.PHONY: qa-fast qa qa-security qa-deep qa-integrity package-smoke
+.PHONY: qa-fast qa qa-security qa-deep qa-integrity package-smoke requirements
 
 qa-fast:
-	@if [ -n "$(BASE_SHA)" ]; then \
-		git diff --check $(BASE_SHA)...HEAD; \
-	else \
-		git diff --check HEAD; \
-	fi
-	$(RUFF) check fairlib/ tests/ demos/
-	$(RUFF) format --check fairlib/ tests/ demos/
+	git diff --check $(BASE_SHA)
+	$(RUFF) check fairlib/ tests/ demos/ scripts/
+	$(RUFF) format --check fairlib/ tests/ demos/ scripts/
 
 qa: qa-fast
 	$(PYTHON) -m pip check
@@ -33,14 +31,24 @@ qa: qa-fast
 
 # Compensating dependency gate (GHAS Dependency Review may be UNAVAILABLE).
 # Audits the uv.lock-resolved [all,test] set (not the ambient environment).
-# Ignores: security/pip-audit-ignore.txt. Optional BASE_SHA blocks ignore growth.
+# Ignores: scripts/pip-audit-ignore.txt (growth reviewed on the PR diff).
 qa-security:
-	$(PYTHON) security/run_pip_audit.py --pip-audit $(PIP_AUDIT) \
-		$(if $(BASE_SHA),--baseline-ref $(BASE_SHA),)
+	$(PYTHON) scripts/pip_audit_baseline.py
+
+requirements:
+	$(UV) export --locked --extra all --extra test --no-emit-project \
+		--no-hashes --no-annotate -o requirements.txt
 
 qa-integrity:
 	$(PYTHON) -m pip check
-	$(PYTHON) -m uv lock --check
+	$(UV) lock --check
+	@if [ "$(CHECK_REQUIREMENTS_DRIFT)" = "1" ]; then \
+		tmpdir=$$(mktemp -d); \
+		trap 'rm -rf "$$tmpdir"' EXIT; \
+		$(UV) export --locked --extra all --extra test --no-emit-project \
+			--no-hashes --no-annotate -o "$$tmpdir/requirements.txt"; \
+		diff -u -I '^#' requirements.txt "$$tmpdir/requirements.txt"; \
+	fi
 
 package-smoke:
 	@set -e; \

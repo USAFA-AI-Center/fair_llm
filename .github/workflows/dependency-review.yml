@@ -66,7 +66,8 @@ jobs:
       # comment-summary-in-pr needs pull-requests: write; keep contents:read only.
       - name: Run dependency review
         if: steps.graph.outputs.available == 'true'
-        uses: actions/dependency-review-action@v4
+        # Pin to v4.3.1 commit SHA (N-4); Dependabot still bumps Actions.
+        uses: actions/dependency-review-action@e58c696e52cac8e62d61cc21fda89565d71505d7
         with:
           fail-on-severity: high
           comment-summary-in-pr: never

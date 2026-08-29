@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Run pip-audit against the uv.lock-resolved [all,test] set.
 
-IDs in security/pip-audit-ignore.txt must match a strict allowlist. Optional
+IDs in scripts/pip-audit-ignore.txt must match a strict allowlist. Optional
 trailing comments (ID  # package==version) are allowed. The argv is built as
 a Python list so ignore lines cannot inject shell commands via Make.
 
 The audited set is the locked uv export for extras all and test, not whatever
-happens to be installed in the current environment.
+happens to be installed in the current environment. Ignore-list growth is a
+CODEOWNERS diff-review decision, not a CI gate.
 """
 
 from __future__ import annotations
@@ -38,6 +39,7 @@ def parse_ignore_ids_from_text(text: str) -> tuple[list[str], str | None]:
       CVE-2025-66034  # fonttools==4.58.5
     """
     ids: list[str] = []
+    seen: set[str] = set()
     for raw in text.splitlines():
         line = raw.strip()
         if not line or line.startswith("#"):
@@ -45,12 +47,21 @@ def parse_ignore_ids_from_text(text: str) -> tuple[list[str], str | None]:
         id_part = line.split("#", 1)[0].strip()
         if not _ID_RE.fullmatch(id_part):
             return [], f"invalid pip-audit ignore id: {line!r}"
+        if id_part in seen:
+            return [], f"duplicate pip-audit ignore id: {id_part!r}"
+        seen.add(id_part)
         ids.append(id_part)
     return ids, None
 
 
 def load_ignore_ids(path: Path = IGNORE_FILE) -> tuple[list[str], str | None]:
-    return parse_ignore_ids_from_text(path.read_text(encoding="utf-8"))
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except FileNotFoundError:
+        return [], f"pip-audit ignore file not found: {path}"
+    except OSError as exc:
+        return [], f"pip-audit ignore file unreadable: {path}: {exc}"
+    return parse_ignore_ids_from_text(text)
 
 
 def export_locked_requirements() -> tuple[str | None, str | None]:
@@ -85,8 +96,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--pip-audit",
-        default="pip-audit",
-        help="pip-audit executable (default: pip-audit on PATH)",
+        default=None,
+        help=(
+            "pip-audit executable override. Default: run "
+            f"{Path(sys.executable).name} -m pip_audit in this interpreter."
+        ),
     )
     parser.add_argument(
         "--ignore-file",
@@ -94,46 +108,12 @@ def main(argv: list[str] | None = None) -> int:
         default=IGNORE_FILE,
         help="path to ignore baseline",
     )
-    parser.add_argument(
-        "--baseline-ref",
-        default=None,
-        help=(
-            "If set (e.g. PR base SHA), fail when this branch adds new ignore IDs "
-            "relative to that git ref. First introduction of the file is allowed."
-        ),
-    )
     args = parser.parse_args(argv)
 
     ids, err = load_ignore_ids(args.ignore_file)
     if err is not None:
         sys.stderr.write(err + "\n")
         return 1
-
-    if args.baseline_ref:
-        proc = subprocess.run(
-            ["git", "show", f"{args.baseline_ref}:security/pip-audit-ignore.txt"],
-            cwd=ROOT,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if proc.returncode == 0:
-            base_ids, base_err = parse_ignore_ids_from_text(proc.stdout)
-            if base_err is not None:
-                sys.stderr.write(
-                    f"baseline ignore file invalid ({args.baseline_ref}): {base_err}\n"
-                )
-                return 1
-            added = sorted(set(ids) - set(base_ids))
-            if added:
-                sys.stderr.write(
-                    "pip-audit ignore list grew vs "
-                    f"{args.baseline_ref}; new IDs require explicit review:\n"
-                )
-                for item in added:
-                    sys.stderr.write(f"  + {item}\n")
-                return 2
-        # Missing file on baseline (first introduction) -> allow current set.
 
     req_text, export_err = export_locked_requirements()
     if export_err is not None:
@@ -151,20 +131,33 @@ def main(argv: list[str] | None = None) -> int:
         tmp.write(req_text)
         tmp_path = tmp.name
 
-    cmd = [
-        args.pip_audit,
-        "-r",
-        tmp_path,
-        "--no-deps",
-        *ignore_args,
-    ]
+    if args.pip_audit:
+        cmd = [args.pip_audit, "-r", tmp_path, "--no-deps", *ignore_args]
+        label = args.pip_audit
+    else:
+        cmd = [
+            sys.executable,
+            "-m",
+            "pip_audit",
+            "-r",
+            tmp_path,
+            "--no-deps",
+            *ignore_args,
+        ]
+        label = f"{sys.executable} -m pip_audit"
     sys.stderr.write(
         "+ uv export --locked --extra all --extra test --no-emit-project "
-        f"--no-hashes | {args.pip_audit} -r <locked> --no-deps "
+        f"--no-hashes | {label} -r <locked> --no-deps "
         f"({len(ids)} ignore ids)\n"
     )
     try:
         return int(subprocess.call(cmd))
+    except FileNotFoundError:
+        sys.stderr.write(f"pip-audit executable not found: {label}\n")
+        return 1
+    except OSError as exc:
+        sys.stderr.write(f"pip-audit failed to start ({label}): {exc}\n")
+        return 1
     finally:
         Path(tmp_path).unlink(missing_ok=True)
 

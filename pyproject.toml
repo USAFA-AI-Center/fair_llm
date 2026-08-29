@@ -185,6 +185,7 @@ test = [
     "ruff==0.15.20",
     "pip-audit>=2.9",
     "uv>=0.8",
+    "build>=1.2",
 ]
 
 [tool.coverage.run]
