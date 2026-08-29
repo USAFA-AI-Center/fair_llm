@@ -29,7 +29,7 @@ jobs:
           python-version: "3.12"
           cache: pip
 
-      # Pin Semgrep on PyPI; Dependabot does not own this pin — bump deliberately.
+      # Pin Semgrep on PyPI; Dependabot does not own this pin - bump deliberately.
       # setuptools<81 keeps pkg_resources for Semgrep's OTEL instrumentation.
       - name: Install Semgrep
         run: pip install "setuptools<81" "semgrep==1.110.0"
