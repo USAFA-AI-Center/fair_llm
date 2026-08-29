@@ -1,13 +1,13 @@
-# Local QA entrypoints — keep recipes identical to .github/workflows.
+# Local QA entrypoints - keep recipes identical to .github/workflows.
 # Usage: make qa-fast | make qa | make qa-security | make qa-deep
 #
-# Prefer the project venv when present:
-#   make qa PYTHON=.venv/bin/python RUFF=.venv/bin/ruff PYTEST=.venv/bin/pytest
+# Defaults to .venv binaries when present. Override on the CLI, e.g.:
+#   make qa PYTHON=python RUFF=ruff PYTEST=pytest
 
-PYTHON ?= python3
-RUFF ?= ruff
-PYTEST ?= pytest
-PIP_AUDIT ?= pip-audit
+PYTHON ?= $(shell if test -x .venv/bin/python; then echo .venv/bin/python; else echo python3; fi)
+RUFF ?= $(shell if test -x .venv/bin/ruff; then echo .venv/bin/ruff; else echo ruff; fi)
+PYTEST ?= $(shell if test -x .venv/bin/pytest; then echo .venv/bin/pytest; else echo pytest; fi)
+PIP_AUDIT ?= $(shell if test -x .venv/bin/pip-audit; then echo .venv/bin/pip-audit; else echo pip-audit; fi)
 COV_FAIL_UNDER ?= 85
 
 .PHONY: qa-fast qa qa-security qa-deep qa-integrity package-smoke
@@ -25,25 +25,23 @@ qa: qa-fast
 		--cov-fail-under=$(COV_FAIL_UNDER)
 
 # Compensating dependency gate (GHAS Dependency Review may be UNAVAILABLE).
-# Ignores are the documented pre-existing baseline in security/pip-audit-ignore.txt.
-# argv is built in Python (no shell metachar injection from ignore lines).
+# Audits the uv.lock-resolved [all,test] set (not the ambient environment).
+# Ignores: security/pip-audit-ignore.txt. Optional BASE_SHA blocks ignore growth.
 qa-security:
-	$(PYTHON) security/run_pip_audit.py --pip-audit $(PIP_AUDIT)
+	$(PYTHON) security/run_pip_audit.py --pip-audit $(PIP_AUDIT) \
+		$(if $(BASE_SHA),--baseline-ref $(BASE_SHA),)
 
 qa-integrity:
 	$(PYTHON) -m pip check
-	@if command -v uv >/dev/null 2>&1; then \
-		uv lock --check; \
-	else \
-		echo "uv lock --check: SKIPPED (uv not installed)"; \
-	fi
+	$(PYTHON) -m uv lock --check
 
 package-smoke:
-	$(PYTHON) -m build
-	@tmpdir=$$(mktemp -d); \
+	@set -e; \
+	tmpdir=$$(mktemp -d); \
+	trap 'rm -rf "$$tmpdir"' EXIT; \
+	$(PYTHON) -m build --outdir "$$tmpdir/dist"; \
 	$(PYTHON) -m venv "$$tmpdir/venv"; \
-	"$$tmpdir/venv/bin/pip" install -q dist/*.whl; \
-	"$$tmpdir/venv/bin/python" -c "import fairlib; print('fairlib import ok', getattr(fairlib, '__version__', 'unknown'))"; \
-	rm -rf "$$tmpdir"
+	"$$tmpdir/venv/bin/pip" install -q "$$tmpdir/dist"/*.whl; \
+	"$$tmpdir/venv/bin/python" -c "import fairlib; print('fairlib import ok', getattr(fairlib, '__version__', 'unknown'))"
 
 qa-deep: qa qa-security qa-integrity package-smoke

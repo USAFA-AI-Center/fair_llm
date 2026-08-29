@@ -1,7 +1,8 @@
 name: Security
 
 # Hard dependency vulnerability gate. Complements (and often replaces) GitHub
-# Dependency Review on this private repository.
+# Dependency Review on this private repository. Audits the uv.lock-resolved
+# [all,test] set via security/run_pip_audit.py (same as `make qa-security`).
 
 on:
   pull_request:
@@ -32,17 +33,9 @@ jobs:
           cache: pip
 
       - name: Install package and audit tooling
-        run: |
-          pip install -e ".[all,test]"
-          pip install pip-audit
+        run: pip install -e ".[all,test]"
 
-      - name: pip check
-        run: python -m pip check
-
-      - name: pip-audit (fail on vulns not in baseline; block ignore growth vs base)
+      - name: make qa-security (locked export; block ignore growth vs base)
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.sha }}
-        run: >
-          python security/run_pip_audit.py
-          --pip-audit pip-audit
-          --baseline-ref "$BASE_SHA"
+        run: make qa-security PYTHON=python PIP_AUDIT=pip-audit BASE_SHA="$BASE_SHA"

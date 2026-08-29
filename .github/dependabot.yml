@@ -1,10 +1,13 @@
 # Dependabot version updates for fair_llm.
-# Security updates are a separate GitHub setting — do not assume they are
+# Security updates are a separate GitHub setting - do not assume they are
 # enabled just because this file exists (see SECURITY.md).
+#
+# Python uses package-ecosystem "uv" so version bumps rewrite pyproject.toml
+# and uv.lock together (required by `uv lock --check` in CI).
 version: 2
 
 updates:
-  - package-ecosystem: "pip"
+  - package-ecosystem: "uv"
     directory: "/"
     schedule:
       interval: "weekly"
@@ -26,13 +29,14 @@ updates:
           - "coverage*"
           - "pytest-cov"
           - "pip-audit"
+          - "uv"
         update-types:
           - "minor"
           - "patch"
     # Deliberately ungrouped (open their own PRs):
     #   torch, transformers, accelerate, datasets, tokenizers, safetensors,
     #   openai, anthropic, numpy, pandas, scipy, scikit-learn, bcrypt,
-    #   kubernetes, and other production runtime packages.
+    #   cryptography, and other production runtime packages.
 
   - package-ecosystem: "github-actions"
     directory: "/"

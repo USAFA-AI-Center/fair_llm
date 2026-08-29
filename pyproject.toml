@@ -183,6 +183,8 @@ test = [
     "pytest-asyncio>=0.23",
     "pytest-cov>=5.0",
     "ruff==0.15.20",
+    "pip-audit>=2.9",
+    "uv>=0.8",
 ]
 
 [tool.coverage.run]

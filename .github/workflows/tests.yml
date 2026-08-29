@@ -35,33 +35,11 @@ jobs:
       - name: Install dependencies
         run: pip install -e ".[all,test]"
 
-      - name: pip check
-        run: python -m pip check
+      - name: make qa (lint, format, pip check, coverage floor)
+        run: make qa PYTHON=python RUFF=ruff PYTEST=pytest
 
-      - name: Ruff lint (full tree)
-        run: ruff check fairlib/ tests/ demos/
-      - name: Ruff format check (full tree)
-        run: ruff format --check fairlib/ tests/ demos/
-
-      - name: Run test suite with coverage floor
-        # Floor measured 2026-08-28 on main @ 3f8bfcd: ~88% line coverage.
-        # Do not lower this to obtain green; raise it when coverage improves.
-        run: >
-          pytest tests/ -v
-          --cov=fairlib
-          --cov-report=term-missing
-          --cov-fail-under=85
-
-      # Prefer setup-uv over curl|sh so Dependabot (github-actions) owns bumps.
-      # Full version tag required: setup-uv no longer publishes moving @vN majors.
-      - name: Set up uv
-        uses: astral-sh/setup-uv@v10.0.1
-        with:
-          version: "latest-known"
-          enable-cache: false
-
-      - name: uv lock --check
-        run: uv lock --check
+      - name: make qa-integrity (pip check + uv lock --check)
+        run: make qa-integrity PYTHON=python
 
   slim-install-tests:
     runs-on: ubuntu-latest
@@ -77,13 +55,11 @@ jobs:
       - name: Install slim core + test extras
         run: pip install -e ".[test]"
 
+      - name: make qa-fast
+        run: make qa-fast PYTHON=python RUFF=ruff
+
       - name: pip check
         run: python -m pip check
-
-      - name: Ruff lint (full tree)
-        run: ruff check fairlib/ tests/ demos/
-      - name: Ruff format check (full tree)
-        run: ruff format --check fairlib/ tests/ demos/
 
       - name: Run slim-install tests
         run: pytest tests/test_optional_install.py tests/test_public_api_exports.py -v
@@ -99,11 +75,8 @@ jobs:
           python-version: "3.12"
           cache: pip
 
-      - name: Build and install wheel
-        run: |
-          pip install build
-          python -m build
-          tmpdir=$(mktemp -d)
-          python -m venv "$tmpdir/venv"
-          "$tmpdir/venv/bin/pip" install -q dist/*.whl
-          "$tmpdir/venv/bin/python" -c "import fairlib; print('fairlib import ok')"
+      - name: Install build tooling
+        run: pip install build
+
+      - name: make package-smoke
+        run: make package-smoke PYTHON=python

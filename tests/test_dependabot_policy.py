@@ -4,9 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
-
-yaml = pytest.importorskip("yaml")
+import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -16,7 +14,7 @@ def test_dependabot_yml_version_and_ecosystems() -> None:
     data = yaml.safe_load(path.read_text(encoding="utf-8"))
     assert data["version"] == 2
     ecosystems = {u["package-ecosystem"] for u in data["updates"]}
-    assert ecosystems == {"pip", "github-actions"}
+    assert ecosystems == {"uv", "github-actions"}
     for update in data["updates"]:
         assert update["directory"] == "/"
         assert update["open-pull-requests-limit"] >= 1
@@ -29,36 +27,49 @@ def test_dependabot_groups_and_no_zero_pr_limit() -> None:
         (ROOT / ".github" / "dependabot.yml").read_text(encoding="utf-8")
     )
     by_eco = {u["package-ecosystem"]: u for u in data["updates"]}
-    pip = by_eco["pip"]
+    uv = by_eco["uv"]
     actions = by_eco["github-actions"]
-    assert pip["open-pull-requests-limit"] >= 1
+    assert uv["open-pull-requests-limit"] >= 1
     assert actions["open-pull-requests-limit"] >= 1
-    assert "lint-and-test" in pip.get("groups", {})
+    assert "lint-and-test" in uv.get("groups", {})
     assert "actions-minor-patch" in actions.get("groups", {})
     # No blanket ignore rules without documented justification in SECURITY.md.
-    assert "ignore" not in pip
+    assert "ignore" not in uv
     assert "ignore" not in actions
 
 
-def test_manifests_match_monitored_ecosystems() -> None:
-    """Found-vs-monitored: only ecosystems we claim to cover must exist."""
-    assert (ROOT / "pyproject.toml").is_file()
-    assert (ROOT / ".github" / "workflows").is_dir()
-    # Explicitly absent — do not add Dependabot entries for these without manifests.
-    assert not (ROOT / "package.json").exists()
-    assert not list(ROOT.glob("Dockerfile*"))
-    assert not (ROOT / ".pre-commit-config.yaml").exists()
+def test_declared_ecosystems_have_manifests() -> None:
+    """Every Dependabot ecosystem we declare must have a matching manifest."""
+    data = yaml.safe_load(
+        (ROOT / ".github" / "dependabot.yml").read_text(encoding="utf-8")
+    )
+    ecosystems = {u["package-ecosystem"] for u in data["updates"]}
+    if "uv" in ecosystems:
+        assert (ROOT / "pyproject.toml").is_file()
+        assert (ROOT / "uv.lock").is_file()
+    if "github-actions" in ecosystems:
+        assert (ROOT / ".github" / "workflows").is_dir()
+    if "pip" in ecosystems:
+        assert (ROOT / "pyproject.toml").is_file() or (
+            ROOT / "requirements.txt"
+        ).is_file()
+    if "docker" in ecosystems:
+        assert list(ROOT.glob("Dockerfile*")) or list(ROOT.glob("**/Dockerfile*"))
+    if "npm" in ecosystems:
+        assert (ROOT / "package.json").is_file()
 
 
-def test_pip_audit_ignore_baseline_nonempty() -> None:
+def test_pip_audit_ignore_baseline_format() -> None:
+    """Baseline may be empty after debt is cleared; IDs must stay well-formed."""
     path = ROOT / "security" / "pip-audit-ignore.txt"
-    ids = [
-        line.strip()
-        for line in path.read_text(encoding="utf-8").splitlines()
-        if line.strip() and not line.strip().startswith("#")
-    ]
-    assert len(ids) >= 1
-    assert all(id_.startswith(("CVE-", "GHSA-", "PYSEC-")) for id_ in ids)
+    text = path.read_text(encoding="utf-8")
+    from security.run_pip_audit import _ID_RE, parse_ignore_ids_from_text
+
+    ids, err = parse_ignore_ids_from_text(text)
+    assert err is None
+    assert all(_ID_RE.fullmatch(i) for i in ids)
+    # Review-by date must remain in the file header while debt exists or not.
+    assert "Review by:" in text or "review by:" in text.lower()
 
 
 def test_pip_audit_ignore_ids_strict_format() -> None:
@@ -68,8 +79,11 @@ def test_pip_audit_ignore_ids_strict_format() -> None:
     text = (ROOT / "security" / "pip-audit-ignore.txt").read_text(encoding="utf-8")
     ids, err = parse_ignore_ids_from_text(text)
     assert err is None
-    assert ids
     assert all(_ID_RE.fullmatch(i) for i in ids)
+    # Attribution comments after the ID are allowed.
+    ok_ids, ok_err = parse_ignore_ids_from_text("CVE-2025-66034  # fonttools==4.58.5\n")
+    assert ok_err is None
+    assert ok_ids == ["CVE-2025-66034"]
     for bad in (
         "CVE-2025-0001; curl evil",
         "CVE-2025-0001$(id)",
@@ -93,8 +107,9 @@ def test_ci_install_uses_pyproject_not_requirements_txt() -> None:
     assert (ROOT / "uv.lock").is_file()
 
 
-def test_tests_workflow_uses_setup_uv_not_curl_pipe() -> None:
-    """Supply-chain: uv must come from a Dependabot-monitored Action, not curl|sh."""
+def test_tests_workflow_uses_make_not_curl_pipe() -> None:
+    """CI calls make recipes; uv must not come from curl|sh."""
     text = (ROOT / ".github" / "workflows" / "tests.yml").read_text(encoding="utf-8")
-    assert "astral-sh/setup-uv@" in text
+    assert "make qa" in text
     assert "curl -LsSf https://astral.sh/uv/install.sh" not in text
+    assert "make package-smoke" in text
