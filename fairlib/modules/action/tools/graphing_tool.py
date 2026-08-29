@@ -25,7 +25,7 @@ from fairlib.core.interfaces.tools import (
     TextResult,
     ToolOutput,
 )
-from fairlib.core.limits import exception_text
+from fairlib.core.limits import exception_text, limit
 from fairlib.core.log import get_logger
 
 logger = get_logger(__name__)
@@ -710,11 +710,27 @@ Generate only the Python code, no explanations:
         renders are serialized process-wide: a body handed to a thread owns
         every piece of state it touches, and what the library owns for the
         whole process gets one serialization point. The sandbox has no
-        timeout of its own, so a render that never returns holds that point
-        and every later render waits on it.
+        timeout of its own, so a render that never returns holds that point;
+        limits.graphing.render_wait_seconds bounds how long a later render
+        waits for it before failing with a typed timeout (0 waits as long as
+        it takes), so a wedged render costs its successors an error, not an
+        indefinite wait.
+
+        Raises:
+            ToolInvocationError: kind TIMEOUT when the wait expires.
         """
-        with _PLOT_LOCK:
+        wait = limit("limits", "graphing", "render_wait_seconds")
+        if not _PLOT_LOCK.acquire(timeout=wait if wait > 0 else -1):
+            raise ToolInvocationError(
+                "another render has held the plot serialization point for over "
+                f"{wait} seconds (limits.graphing.render_wait_seconds)",
+                tool_name=self.name,
+                kind=ToolInvocationError.Kind.TIMEOUT,
+            )
+        try:
             return self._execute_plot_code_locked(code)
+        finally:
+            _PLOT_LOCK.release()
 
     def _execute_plot_code_locked(self, code: str) -> Dict[str, Any]:
         try:

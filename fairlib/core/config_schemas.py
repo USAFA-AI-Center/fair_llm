@@ -440,6 +440,14 @@ class ShellLimits(BaseModel):
     """Largest timeout a call may request."""
 
 
+class GraphingLimits(BaseModel):
+    """Bounds on the built-in graphing tool. 0 = unbounded."""
+
+    render_wait_seconds: int = Field(default=0, ge=0)
+    """Seconds a render waits for the process-wide plot serialization point
+    before it fails with a typed timeout; 0 waits as long as it takes."""
+
+
 class EventLimits(BaseModel):
     """Thresholds on the event bus. 0 = off."""
 
@@ -465,6 +473,7 @@ class LimitsSettings(BaseModel):
     autograder: AutograderLimits = Field(default_factory=AutograderLimits)
     files: FileLimits = Field(default_factory=FileLimits)
     shell: ShellLimits = Field(default_factory=ShellLimits)
+    graphing: GraphingLimits = Field(default_factory=GraphingLimits)
     events: EventLimits = Field(default_factory=EventLimits)
 
 

@@ -406,3 +406,55 @@ async def test_concurrent_renders_never_overlap_in_the_sandbox(tmp_path):
     )
     assert all(json.loads(r.render())["status"] == "success" for r in results)
     assert OverlapCountingSecurityManager.peak == 1
+
+
+@pytest.mark.asyncio
+async def test_a_wedged_render_costs_later_renders_a_typed_timeout_not_a_wait(
+    tmp_path, restore_settings_singleton
+):
+    import time as _time
+
+    import fairlib.core.config as config_mod
+
+    config_mod.settings.limits.graphing.render_wait_seconds = 1
+    tool = gt_mod.GraphingTool(
+        security_manager=FakeSecurityManager(), output_dir=str(tmp_path)
+    )
+    payload = json.dumps({"data": {"columns": ["x", "y"], "rows": [[1, 2], [2, 3]]}})
+    # The test stands in for a render that never returns: it holds the point.
+    assert gt_mod._PLOT_LOCK.acquire(timeout=1)
+    try:
+        started = _time.perf_counter()
+        # Bounded by the test as well, so a wait that stopped being bounded
+        # fails here instead of hanging the run.
+        with pytest.raises(ToolInvocationError) as info:
+            await asyncio.wait_for(tool.acall(StringInput(input=payload)), 5)
+        assert info.value.kind is ToolInvocationError.Kind.TIMEOUT
+        assert info.value.tool_name == tool.name
+        assert "render_wait_seconds" in str(info.value)
+        assert 0.9 < _time.perf_counter() - started < 5
+        assert gt_mod._PLOT_LOCK.locked()
+    finally:
+        gt_mod._PLOT_LOCK.release()
+    # Once the point is free again a render goes through: nothing was damaged.
+    result = await tool.acall(StringInput(input=payload))
+    assert json.loads(result.render())["status"] == "success"
+    assert not gt_mod._PLOT_LOCK.locked()
+
+
+@pytest.mark.asyncio
+async def test_the_default_render_wait_is_as_long_as_it_takes(tmp_path):
+    import threading
+
+    tool = gt_mod.GraphingTool(
+        security_manager=FakeSecurityManager(), output_dir=str(tmp_path)
+    )
+    payload = json.dumps({"data": {"columns": ["x", "y"], "rows": [[1, 2], [2, 3]]}})
+    assert gt_mod._PLOT_LOCK.acquire(timeout=1)
+    threading.Timer(0.3, gt_mod._PLOT_LOCK.release).start()
+    try:
+        result = await tool.acall(StringInput(input=payload))
+    finally:
+        if gt_mod._PLOT_LOCK.locked():
+            gt_mod._PLOT_LOCK.release()
+    assert json.loads(result.render())["status"] == "success"

@@ -210,6 +210,8 @@ limits:
   shell:
     default_timeout_seconds: 0   # applied when a call passes no timeout; 0 = none
     max_timeout_seconds: 0       # largest timeout a call may request
+  graphing:
+    render_wait_seconds: 0       # wait for the plot serialization point; 0 = as long as it takes
   events:
     subscriber_warn_threshold: 0 # subscribers on one event type before a warning
 

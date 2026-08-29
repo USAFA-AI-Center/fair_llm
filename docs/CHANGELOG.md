@@ -47,7 +47,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   figure stack per process, and `WebDataExtractor` serializes fetches on
   its shared HTTP session because a `requests.Session` is not safe to use
   from two threads at once. The loop check of the conformance suite holds
-  every shipped tool with a behavioral case to this.
+  every shipped tool with a behavioral case to this. The sandbox has no
+  timeout of its own, so a plot that never returns holds the serialization
+  point; `limits.graphing.render_wait_seconds` bounds how long a later
+  render waits for it before failing with a `ToolInvocationError` of kind
+  `TIMEOUT` (0, the default, waits as long as it takes).
 - `CodeExecutionTool` runs each submission in its own temporary working
   directory: the submission is the module `student_code` and the tests run
   from `test_submission.py` with that directory as the working directory,
