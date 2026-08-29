@@ -18,10 +18,11 @@ evidence.
 The tool under test is untrusted: every attribute is read under a guard,
 every rendered text is measured as an exact str, and a case may set
 timeout_seconds so an acall that never returns is a finding instead of a
-hang. A body that blocks the thread without ever yielding (time.sleep,
-a synchronous socket) cannot be preempted from inside the loop; that hang
-is a property of running the tool at all, and the loop check reports the
-shape when it can see it.
+hang. The bound covers what is awaited: a body, or a declared attribute
+read by a static check, that blocks the thread without ever yielding
+(time.sleep, a synchronous socket, a property that spins) cannot be
+preempted from inside the loop; that hang is a property of running the
+tool at all, and the loop check reports the shape when it can see it.
 
 The executor the backstop check builds carries no security manager, so
 network egress is checked as a declaration only; enforcement is the

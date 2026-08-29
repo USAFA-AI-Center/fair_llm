@@ -55,8 +55,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   where the process runs. Migration: the older module name
   `temp_student_code` is an alias module for the submission, so a test
   written against either name resolves to it and the test text is never
-  edited; write new tests against `student_code`. A test that read files
-  relative to the process working directory now resolves them against the
+  edited; write new tests against `student_code`. A test that reads files
+  relative to the process working directory resolves them against the
   temporary directory.
 - `GraphingTool` names each plot file uniquely per call (a timestamp plus a
   random suffix), so two renders in the same second never share a file or

@@ -700,6 +700,21 @@ def test_a_stray_cancellation_from_the_tool_is_described_not_thrown():
     assert any("cancellation escape" in f.detail for f in report.failures)
 
 
+def test_cancelling_the_suites_own_task_propagates_out_of_it():
+    async def scenario():
+        # The case bound keeps a suite that swallowed the cancel finite, so
+        # the test fails on a report instead of hanging.
+        task = asyncio.create_task(
+            acheck_tool_conformance(_case(_HangingTool(), timeout_seconds=0.2))
+        )
+        await asyncio.sleep(0.05)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(asyncio.wait_for(scenario(), 10))
+
+
 class _BaseExceptionTool(EchoTool):
     async def acall(self, tool_input: StringInput) -> ToolOutput:
         raise BaseException("not an Exception")
