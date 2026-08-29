@@ -709,7 +709,9 @@ Generate only the Python code, no explanations:
         The plotting code drives pyplot's process-global figure state, so
         renders are serialized process-wide: a body handed to a thread owns
         every piece of state it touches, and what the library owns for the
-        whole process gets one serialization point.
+        whole process gets one serialization point. The sandbox has no
+        timeout of its own, so a render that never returns holds that point
+        and every later render waits on it.
         """
         with _PLOT_LOCK:
             return self._execute_plot_code_locked(code)
