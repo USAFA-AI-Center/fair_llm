@@ -9,12 +9,9 @@ RUFF = $(PYTHON) -m ruff
 PYTEST = $(PYTHON) -m pytest
 UV = $(PYTHON) -m uv
 # Prefer .tools/bin from scripts/install_security_cli.sh, else PATH.
+# Resolve inside recipes (not $(shell) at parse time) so
+# `make install-security-cli qa-gitleaks` works in one invocation.
 TOOLS_BIN := $(abspath .tools/bin)
-GITLEAKS ?= $(shell if test -x $(TOOLS_BIN)/gitleaks; then echo $(TOOLS_BIN)/gitleaks; else echo gitleaks; fi)
-ACTIONLINT ?= $(shell if test -x $(TOOLS_BIN)/actionlint; then echo $(TOOLS_BIN)/actionlint; else echo actionlint; fi)
-# Prefer .tools/semgrep-venv (isolated) or PATH — never install into project .venv.
-SEMGREP ?= $(shell if test -x .tools/semgrep-venv/bin/semgrep; then echo .tools/semgrep-venv/bin/semgrep; \
-	elif command -v semgrep >/dev/null 2>&1; then command -v semgrep; else echo ""; fi)
 COV_FAIL_UNDER ?= 85
 # Whitespace/conflict check against this commit (CI: PR base). Empty = bare
 # working-tree check. Override: make qa-fast BASE_SHA=<sha>
@@ -41,36 +38,42 @@ install-security-cli:
 	bash scripts/install_security_cli.sh "$(TOOLS_BIN)"
 
 qa-gitleaks:
-	@if ! command -v $(GITLEAKS) >/dev/null 2>&1 && ! test -x "$(GITLEAKS)"; then \
+	@GITLEAKS="$(TOOLS_BIN)/gitleaks"; \
+	if ! test -x "$$GITLEAKS"; then GITLEAKS=$$(command -v gitleaks || true); fi; \
+	if [ -z "$$GITLEAKS" ]; then \
 		echo "gitleaks not found; run: make install-security-cli"; exit 1; \
-	fi
-	@if [ -n "$(BASE_SHA)" ]; then \
-		$(GITLEAKS) detect --no-banner --redact --config .gitleaks.toml \
+	fi; \
+	if [ -n "$(BASE_SHA)" ]; then \
+		"$$GITLEAKS" detect --no-banner --redact --config .gitleaks.toml \
 			--log-opts="$(BASE_SHA)..HEAD"; \
 	else \
-		# Working-tree scan of source only (avoids .venv/.tools and force-add bypass). \
 		ec=0; \
 		for src in fairlib tests demos scripts docs .github \
 			Makefile pyproject.toml .gitleaks.toml .semgrep.yml SECURITY.md; do \
 			test -e "$$src" || continue; \
-			$(GITLEAKS) detect --no-banner --redact --no-git --source "$$src" \
+			"$$GITLEAKS" detect --no-banner --redact --no-git --source "$$src" \
 				--config .gitleaks.toml || ec=$$?; \
 		done; \
 		exit $$ec; \
 	fi
 
 qa-actionlint:
-	@if ! command -v $(ACTIONLINT) >/dev/null 2>&1 && ! test -x "$(ACTIONLINT)"; then \
+	@ACTIONLINT="$(TOOLS_BIN)/actionlint"; \
+	if ! test -x "$$ACTIONLINT"; then ACTIONLINT=$$(command -v actionlint || true); fi; \
+	if [ -z "$$ACTIONLINT" ]; then \
 		echo "actionlint not found; run: make install-security-cli"; exit 1; \
-	fi
-	$(ACTIONLINT) .github/workflows/*.yml
+	fi; \
+	"$$ACTIONLINT" .github/workflows/*.yml
 
 qa-semgrep:
-	@if [ -z "$(SEMGREP)" ]; then \
+	@SEMGREP=""; \
+	if test -x .tools/semgrep-venv/bin/semgrep; then SEMGREP=.tools/semgrep-venv/bin/semgrep; \
+	elif command -v semgrep >/dev/null 2>&1; then SEMGREP=$$(command -v semgrep); fi; \
+	if [ -z "$$SEMGREP" ]; then \
 		echo "semgrep not found; CI: pip install 'setuptools<81' semgrep==1.110.0; local: python -m venv .tools/semgrep-venv && .tools/semgrep-venv/bin/pip install 'setuptools<81' semgrep==1.110.0"; \
 		exit 1; \
-	fi
-	$(SEMGREP) scan --config .semgrep.yml --error --metrics=off
+	fi; \
+	"$$SEMGREP" scan --config .semgrep.yml --error --metrics=off
 
 # Compensating dependency gate (GHAS Dependency Review may be UNAVAILABLE).
 # Audits the uv.lock-resolved [all,test] set (not the ambient environment).
