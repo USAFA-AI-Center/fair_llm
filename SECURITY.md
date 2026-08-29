@@ -19,8 +19,10 @@ Configured in [`.github/dependabot.yml`](.github/dependabot.yml):
 
 The Python ecosystem is **`uv`** (not `pip`) so Dependabot rewrites
 `pyproject.toml` and `uv.lock` together. That matches the hard
-`uv lock --check` gate. `requirements.txt` is a published mirror only;
-Dependabot does not update it - refresh it manually when you still publish it.
+`uv lock --check` gate. `requirements.txt` is generated from `uv.lock` by
+`make requirements` and is never hand-edited; refresh it at each release.
+`make qa-integrity` checks it for drift locally. CI does not fail Dependabot
+PRs on requirements drift (Dependabot updates the lock, not the export).
 
 **Grouping:** `lint-and-test` (ruff, pytest*, coverage*, pip-audit, uv) and
 `actions-minor-patch` reduce noise. The ML stack (`torch`, `transformers`,
@@ -59,7 +61,7 @@ There is **no** Dependabot auto-merge.
 
 ### pip-audit ignore baseline
 
-[`security/pip-audit-ignore.txt`](security/pip-audit-ignore.txt) lists vulnerability
+[`scripts/pip-audit-ignore.txt`](scripts/pip-audit-ignore.txt) lists vulnerability
 IDs in the **uv.lock-resolved** `[all,test]` export (not the ambient venv).
 `make qa-security` runs `uv export --locked --extra all --extra test` then
 `pip-audit -r <export> --no-deps` with the ignore file. `--locked` fails if
@@ -68,18 +70,17 @@ CI. Clearing debt means upgrading the package and removing the ID from the
 ignore file - not expanding the ignore list casually.
 Next review date: **2026-11-28**.
 
-Ignore lines are validated by [`security/run_pip_audit.py`](security/run_pip_audit.py)
+Ignore lines are validated by [`scripts/pip_audit_baseline.py`](scripts/pip_audit_baseline.py)
 (strict ID regex; optional `ID  # package==version` attribution; argv list -
-no shell metachar injection). On PRs, CI also fails if the ignore file
-**gains** IDs relative to the PR base SHA (growth requires a deliberate
-follow-up after upgrading, not a same-PR suppress). Local `make qa-security`
-skips the growth check for convenience.
+no shell metachar injection; duplicate IDs rejected). Ignore-list growth is a
+CODEOWNERS diff-review decision (not a CI growth gate).
 
 ## Action pinning
 
-Third-party Actions currently use major tags (`@v4`, `@v5`). Dependabot owns
-bumps via the `github-actions` ecosystem. Prefer full commit SHAs for new
-third-party Actions when practical.
+Third-party Actions currently use major tags (`@v4`, `@v5`) except where a
+full commit SHA is pinned (dependency-review-action). Dependabot owns bumps via
+the `github-actions` ecosystem. Prefer full commit SHAs for new third-party
+Actions when practical.
 
 ## Residual risks
 
@@ -94,10 +95,10 @@ third-party Actions when practical.
   `make qa-deep` until Actions billing is restored. Do not weaken gates to
   obtain a false green.
 
-## Install path vs lock mirrors
+## Install path vs lock and requirements
 
 CI and `make qa*` install from `pyproject.toml` extras (`pip install -e ".[all,test]"`
 or `".[test]"`). `uv.lock` is the resolved source of truth and is checked with
 `uv lock --check`. A version bump or pin change must refresh `uv.lock`
-(`uv lock`). `requirements.txt` is a published mirror and can drift; keep it
-in sync manually if you still publish it, then `make qa`.
+(`uv lock`). `requirements.txt` is generated from `uv.lock` by
+`make requirements` and refreshed at each release; never hand-edit it.
