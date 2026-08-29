@@ -8,19 +8,56 @@ Local commands and CI share the same recipes ([`Makefile`](../Makefile)).
 |--------|--------------|----------------|
 | `make qa-fast` | `git diff --check $(BASE_SHA)`, `ruff check`, `ruff format --check` | Tests / unit-tests + slim-install |
 | `make qa` | `qa-fast` + `pip check` + pytest with `--cov-fail-under=85` | Tests / unit-tests |
-| `make qa-security` | `uv export --locked` + `pip-audit --no-deps` with ignore baseline | Security / pip-audit |
+| `make install-security-cli` | Pinned checksummed gitleaks + actionlint into `.tools/bin` | Security / gitleaks-and-actionlint |
+| `make qa-gitleaks` | `gitleaks detect --redact` | Security / gitleaks-and-actionlint |
+| `make qa-actionlint` | `actionlint` on `.github/workflows` | Security / gitleaks-and-actionlint |
+| `make qa-semgrep` | `semgrep scan --config .semgrep.yml --error` | Semgrep / semgrep |
+| `make qa-security` | gitleaks + actionlint + locked `pip-audit` | Security workflows |
 | `make requirements` | `uv export --locked ... -o requirements.txt` | release refresh (not a CI gate) |
 | `make qa-integrity` | `pip check` + `uv lock --check` + optional requirements drift | Tests: lock check only (`CHECK_REQUIREMENTS_DRIFT=0`) |
 | `make package-smoke` | `python -m build --outdir <temp>` + wheel import | Tests / package-smoke |
-| `make qa-deep` | `qa` + `qa-security` + `qa-integrity` + `package-smoke` | all of the above |
+| `make qa-deep` | `qa` + `qa-security` + `qa-semgrep` + `qa-integrity` + `package-smoke` | all of the above |
 
 Defaults use `.venv` via a single `PYTHON` (then `$(PYTHON) -m ruff` etc.). On CI:
 
 ```bash
 make qa PYTHON=python BASE_SHA="$BASE_SHA"
-make qa-security PYTHON=python
+make install-security-cli && make qa-security PYTHON=python
+make qa-semgrep PYTHON=python   # after pip install semgrep==1.110.0
 make qa-integrity PYTHON=python CHECK_REQUIREMENTS_DRIFT=0
 ```
+
+## Review channels (blocking vs advisory)
+
+| Channel | Blocking? | Notes |
+|---------|-----------|-------|
+| Tests (`make qa`, package-smoke, slim-install) | Yes | Correctness |
+| Security / pip-audit | Yes | Locked export; ignore baseline CODEOWNERS-reviewed |
+| Security / gitleaks-and-actionlint | Yes | Secrets + workflow lint |
+| Semgrep | Yes | Focused `.semgrep.yml` ERROR rules |
+| Dependency Review | When GHAS graph works; else UNAVAILABLE | Compensated by pip-audit |
+| Local pull-request-review skill | Advisory only | Never a required CI check; no LLM API secret in this repo |
+| CodeQL | UNAVAILABLE | Needs GitHub Advanced Security on this private repo |
+
+### Triage vocabulary
+
+Use exactly: **FIXED** (with commit SHA), **DEFERRED** (with issue ref), **DISPUTED** (with evidence), **FALSE POSITIVE** (with reason / rule tune), **DUPLICATE** (of finding).
+
+Severity: **BLOCKER** / **MAJOR** / **MINOR** / **INFO**.
+
+### Branch protection checklist (maintainer UI — often UNVERIFIED via API)
+
+Require these check names (exactly), approvals >= 1 with CODEOWNERS, dismiss stale reviews, require up-to-date branch:
+
+- `unit-tests`
+- `slim-install-tests`
+- `package-smoke`
+- `pip-audit`
+- `gitleaks-and-actionlint`
+- `semgrep`
+- `Dependency Review (GHAS or UNAVAILABLE)` (honesty path; still require Security)
+
+Do **not** require any LLM / advisory-only job.
 
 ## Coverage floor
 

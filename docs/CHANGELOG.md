@@ -18,6 +18,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `pip install -e ".[all,test]"` provides the QA toolchain.
 - `requirements.txt` is generated from `uv.lock` via `make requirements`
   (never hand-edited); local `qa-integrity` checks drift.
+- Blocking Semgrep (`.semgrep.yml`), gitleaks, and actionlint gates; review
+  triage docs. CodeQL and CI LLM review remain UNAVAILABLE without GHAS /
+  API secrets.
 
 ## [0.6.2] - 2026-08-28
 

@@ -57,13 +57,13 @@ There is **no** Dependabot auto-merge.
 - When the dependency graph is empty/unreadable (common on private repos without
   GHAS): the job records **UNAVAILABLE** and is **not** a clean bill of health
 - **Hard gate:** `pip-audit` in [`.github/workflows/security.yml`](.github/workflows/security.yml)
-  via `make qa-security`
 
 ### pip-audit ignore baseline
 
 [`scripts/pip-audit-ignore.txt`](scripts/pip-audit-ignore.txt) lists vulnerability
 IDs in the **uv.lock-resolved** `[all,test]` export (not the ambient venv).
-`make qa-security` runs `uv export --locked --extra all --extra test` then
+`make qa-security` runs gitleaks + actionlint, then
+`uv export --locked --extra all --extra test` and
 `pip-audit -r <export> --no-deps` with the ignore file. `--locked` fails if
 `uv.lock` is stale relative to `pyproject.toml`. New IDs not on that list fail
 CI. Clearing debt means upgrading the package and removing the ID from the
@@ -75,12 +75,27 @@ Ignore lines are validated by [`scripts/pip_audit_baseline.py`](scripts/pip_audi
 no shell metachar injection; duplicate IDs rejected). Ignore-list growth is a
 CODEOWNERS diff-review decision (not a CI growth gate).
 
+## Automated review and SAST
+
+| Channel | Status |
+|---------|--------|
+| Semgrep (`.semgrep.yml`, ERROR) | Blocking CI job `semgrep` |
+| gitleaks | Blocking CI job `gitleaks-and-actionlint` |
+| actionlint | Blocking (same job) |
+| CodeQL / GitHub code scanning | **UNAVAILABLE** (GHAS not enabled; API 403) |
+| LLM advisory reviewer in CI | **UNAVAILABLE** (no model API secret; only `PAT_TOKEN` exists) |
+| Local pull-request-review skill | Advisory; never a required check |
+
+Triage vocabulary and severity: see [`docs/QA_AND_DEPENDENCIES.md`](docs/QA_AND_DEPENDENCIES.md).
+
+Install local CLIs: `make install-security-cli` (pinned release tarballs + SHA256).
+
 ## Action pinning
 
 Third-party Actions currently use major tags (`@v4`, `@v5`) except where a
 full commit SHA is pinned (dependency-review-action). Dependabot owns bumps via
 the `github-actions` ecosystem. Prefer full commit SHAs for new third-party
-Actions when practical.
+Actions when practical. Semgrep is installed from a pinned PyPI version in CI.
 
 ## Residual risks
 
@@ -94,6 +109,13 @@ Actions when practical.
   runners. In that case CI checks are **UNAVAILABLE** evidence - use local
   `make qa-deep` until Actions billing is restored. Do not weaken gates to
   obtain a false green.
+- CI still installs via `pip install -e ".[all,test]"` while pip-audit audits the
+  locked export; `uv lock --check` limits skew, but ambient `>=` resolution can
+  differ until installs use `uv sync --frozen`
+- Semgrep / gitleaks configs live in the PR tree (CI checks out head). Weakening
+  them in the same PR that introduces a finding is mitigated by CODEOWNERS on
+  `.semgrep.yml`, `.gitleaks.toml`, workflows, and `scripts/install_security_cli.sh`
+  — not by fetching base-branch configs (DEFERRED)
 
 ## Install path vs lock and requirements
 
