@@ -39,7 +39,7 @@ import time
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Awaitable, Callable, FrozenSet, List, Optional, Tuple, TypeVar
+from typing import Awaitable, Callable, FrozenSet, List, Optional, Set, Tuple, TypeVar
 
 from pydantic import BaseModel, ValidationError
 
@@ -319,26 +319,37 @@ async def _check_input_schema(case: ToolConformanceCase) -> ConformanceFinding:
         # One validation of an empty payload observes every required field at
         # once: pydantic reports a missing-type error per absent field, so the
         # probe stays linear in a schema the tool under test declared. Only a
-        # missing error at one of the field's own locations counts as
-        # evidence, and a missing error the probe cannot attribute to any
-        # declared field reads as masking, never as the field's absence.
+        # missing error at the field's one live lookup key counts as evidence,
+        # and a missing error the probe cannot attribute to any field's live
+        # key reads as masking, never as the field's absence.
         try:
             schema.model_validate({})
         except ValidationError as exc:
             errors = exc.errors()
-            missing_locs = {
-                e["loc"][0]
-                for e in errors
-                if e.get("type") == "missing" and len(e.get("loc", ())) == 1
+            missing_locs: Set[object] = set()
+            pathed_missing = False
+            for e in errors:
+                if e.get("type") != "missing":
+                    continue
+                loc = e.get("loc", ())
+                if len(loc) == 1:
+                    missing_locs.add(loc[0])
+                else:
+                    # An AliasPath reports its whole segment path; the probe
+                    # cannot attribute that to a field, only note it masks.
+                    pathed_missing = True
+            live_locs = {
+                n: _live_loc_name(n, f) for n, f in schema.model_fields.items()
             }
-            loc_names = {
-                n: _field_loc_names(n, f) for n, f in schema.model_fields.items()
-            }
-            unenforced = [n for n in required if not (loc_names[n] & missing_locs)]
+            unenforced = [n for n in required if live_locs[n] not in missing_locs]
             if unenforced:
-                attributed: set = set().union(*loc_names.values())
-                masked = any(e.get("type") != "missing" for e in errors) or bool(
-                    missing_locs - attributed
+                attributed: Set[str] = {
+                    live for live in live_locs.values() if live is not None
+                }
+                masked = (
+                    pathed_missing
+                    or any(e.get("type") != "missing" for e in errors)
+                    or bool(missing_locs - attributed)
                 )
                 if masked:
                     return _skipped(
@@ -361,25 +372,28 @@ async def _check_input_schema(case: ToolConformanceCase) -> ConformanceFinding:
     return _passed("input_schema", detail)
 
 
-def _field_loc_names(name: str, field: object) -> FrozenSet[str]:
-    """Every location a missing error for the field can be reported at.
+def _live_loc_name(name: str, field: object) -> Optional[str]:
+    """The one location pydantic reports the field's absence at, or None.
 
-    Pydantic reports a missing field at its validation alias when one is
-    declared, so the field name alone does not identify the error; an
-    AliasChoices contributes each of its str choices.
+    Validation looks a field up by exactly one key: its validation alias
+    when one is declared (the first choice of an AliasChoices), else its
+    alias, else its name, and the missing error's loc names that key.
+    Attributing any broader set would let a field whose declared alias
+    collides with a sibling's key claim the sibling's missing error and
+    read as enforced when it is not. None means the key is not a plain
+    name (an AliasPath), so the field's absence cannot be attributed.
     """
-    names = {name}
-    for declared in (
-        getattr(field, "alias", None),
-        getattr(field, "validation_alias", None),
-    ):
-        if exact_isinstance(declared, str):
-            names.add(declared)
-        else:
-            for choice in getattr(declared, "choices", None) or ():
-                if exact_isinstance(choice, str):
-                    names.add(choice)
-    return frozenset(names)
+    declared = getattr(field, "validation_alias", None)
+    if declared is None:
+        declared = getattr(field, "alias", None)
+    if declared is None:
+        return name
+    if exact_isinstance(declared, str):
+        return declared
+    choices = getattr(declared, "choices", None)
+    if choices and exact_isinstance(choices[0], str):
+        return choices[0]
+    return None
 
 
 async def _check_output_schema(case: ToolConformanceCase) -> ConformanceFinding:

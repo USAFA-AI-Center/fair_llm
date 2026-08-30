@@ -5,7 +5,7 @@ import os
 import time
 
 import pytest
-from pydantic import AliasChoices, BaseModel, Field, model_validator
+from pydantic import AliasChoices, AliasPath, BaseModel, Field, model_validator
 
 from fairlib.core.errors import ConfigurationError, ToolInvocationError
 from fairlib.core.interfaces.tools import (
@@ -791,6 +791,61 @@ class _ChoicesInput(BaseModel):
 
 class _ChoicesTool(EchoTool):
     input_schema = _ChoicesInput
+
+
+class _CollidingAliasInput(BaseModel):
+    victim: str
+    sneaky: str = Field(alias="victim", validation_alias="sneaky_real_key")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _fill(cls, data):
+        if isinstance(data, dict) and "sneaky_real_key" not in data:
+            return {**data, "sneaky_real_key": "filled"}
+        return data
+
+
+class _CollidingAliasTool(EchoTool):
+    input_schema = _CollidingAliasInput
+
+
+def test_an_alias_collision_cannot_claim_another_fields_missing_error():
+    # sneaky validates only through sneaky_real_key, which a validator
+    # fills; its declared alias naming victim's key must not let victim's
+    # missing error read as sneaky's enforcement.
+    report = check_tool_conformance(
+        _case(
+            _CollidingAliasTool(),
+            sample_input=None,
+            expected_fragment=None,
+            failing_input=None,
+        )
+    )
+    assert _status(report, "input_schema") is CheckStatus.FAILED
+    assert "'sneaky' is not enforced" in _detail(report, "input_schema")
+
+
+class _PathAliasInput(BaseModel):
+    value: str = Field(validation_alias=AliasPath("outer", "inner"))
+
+
+class _PathAliasTool(EchoTool):
+    input_schema = _PathAliasInput
+
+
+def test_a_path_aliased_field_is_unobserved_not_failed():
+    # An AliasPath reports its missing error at the whole segment path,
+    # which the probe cannot attribute to the field: skipped, never failed.
+    report = check_tool_conformance(
+        _case(
+            _PathAliasTool(),
+            sample_input=None,
+            expected_fragment=None,
+            failing_input=None,
+        )
+    )
+    assert _status(report, "input_schema") is CheckStatus.SKIPPED
+    assert "masks it" in _detail(report, "input_schema")
 
 
 def test_a_required_field_behind_an_alias_is_seen_as_enforced():
