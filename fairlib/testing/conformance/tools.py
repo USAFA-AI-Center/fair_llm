@@ -317,39 +317,32 @@ async def _check_input_schema(case: ToolConformanceCase) -> ConformanceFinding:
     required = [n for n, f in schema.model_fields.items() if f.is_required()]
     if required:
         # One validation of an empty payload observes every required field at
-        # once: pydantic reports a missing-type error per absent field, so the
-        # probe stays linear in a schema the tool under test declared. Only a
-        # missing error at the field's one live lookup key counts as evidence,
-        # and a missing error the probe cannot attribute to any field's live
-        # key reads as masking, never as the field's absence.
+        # once, keeping the probe linear in a schema the tool under test
+        # declared. Enforcement is evidenced only for plainly named fields:
+        # a field with no alias of any kind is populated by its name alone,
+        # whatever the model config, so its missing error appears at that
+        # name exactly when nothing filled it. A field that validates
+        # through an alias has population routes the probe cannot enumerate
+        # (aliases, choices, by-name configs), so it is reported unobserved,
+        # never passed on inferred evidence.
+        observable = [n for n in required if _plainly_named(schema.model_fields[n])]
+        unobserved = [n for n in required if n not in set(observable)]
         try:
             schema.model_validate({})
         except ValidationError as exc:
             errors = exc.errors()
-            missing_locs: Set[object] = set()
-            pathed_missing = False
-            for e in errors:
-                if e.get("type") != "missing":
-                    continue
-                loc = e.get("loc", ())
-                if len(loc) == 1:
-                    missing_locs.add(loc[0])
-                else:
-                    # An AliasPath reports its whole segment path; the probe
-                    # cannot attribute that to a field, only note it masks.
-                    pathed_missing = True
-            live_locs = {
-                n: _live_loc_name(n, f) for n, f in schema.model_fields.items()
+            # A plainly named field's missing error is always a single
+            # segment naming the field; a multi-segment loc belongs to an
+            # AliasPath field, which is already unobserved.
+            missing_locs: Set[object] = {
+                e["loc"][0]
+                for e in errors
+                if e.get("type") == "missing" and len(e.get("loc", ())) == 1
             }
-            unenforced = [n for n in required if live_locs[n] not in missing_locs]
+            unenforced = [n for n in observable if n not in missing_locs]
             if unenforced:
-                attributed: Set[str] = {
-                    live for live in live_locs.values() if live is not None
-                }
-                masked = (
-                    pathed_missing
-                    or any(e.get("type") != "missing" for e in errors)
-                    or bool(missing_locs - attributed)
+                masked = any(e.get("type") != "missing" for e in errors) or bool(
+                    missing_locs - set(observable)
                 )
                 if masked:
                     return _skipped(
@@ -362,6 +355,12 @@ async def _check_input_schema(case: ToolConformanceCase) -> ConformanceFinding:
                     f"required field {unenforced[0]!r} is not enforced: "
                     "a payload without it raises no missing error for it",
                 )
+            if unobserved:
+                return _skipped(
+                    "input_schema",
+                    f"required field {unobserved[0]!r} is unobserved: "
+                    "it validates through an alias",
+                )
         else:
             return _failed(
                 "input_schema",
@@ -372,28 +371,18 @@ async def _check_input_schema(case: ToolConformanceCase) -> ConformanceFinding:
     return _passed("input_schema", detail)
 
 
-def _live_loc_name(name: str, field: object) -> Optional[str]:
-    """The one location pydantic reports the field's absence at, or None.
+def _plainly_named(field: object) -> bool:
+    """True when the field's only population route is its own name.
 
-    Validation looks a field up by exactly one key: its validation alias
-    when one is declared (the first choice of an AliasChoices), else its
-    alias, else its name, and the missing error's loc names that key.
-    Attributing any broader set would let a field whose declared alias
-    collides with a sibling's key claim the sibling's missing error and
-    read as enforced when it is not. None means the key is not a plain
-    name (an AliasPath), so the field's absence cannot be attributed.
+    A field that declares no alias and no validation alias is looked up by
+    its name under every model config, so a missing error at that name is
+    direct evidence about the field. Any declared alias opens population
+    routes the probe does not model, and the field reads as unobservable.
     """
-    declared = getattr(field, "validation_alias", None)
-    if declared is None:
-        declared = getattr(field, "alias", None)
-    if declared is None:
-        return name
-    if exact_isinstance(declared, str):
-        return declared
-    choices = getattr(declared, "choices", None)
-    if choices and exact_isinstance(choices[0], str):
-        return choices[0]
-    return None
+    return (
+        getattr(field, "alias", None) is None
+        and getattr(field, "validation_alias", None) is None
+    )
 
 
 async def _check_output_schema(case: ToolConformanceCase) -> ConformanceFinding:

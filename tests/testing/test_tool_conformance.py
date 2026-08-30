@@ -5,7 +5,14 @@ import os
 import time
 
 import pytest
-from pydantic import AliasChoices, AliasPath, BaseModel, Field, model_validator
+from pydantic import (
+    AliasChoices,
+    AliasPath,
+    BaseModel,
+    ConfigDict,
+    Field,
+    model_validator,
+)
 
 from fairlib.core.errors import ConfigurationError, ToolInvocationError
 from fairlib.core.interfaces.tools import (
@@ -812,7 +819,8 @@ class _CollidingAliasTool(EchoTool):
 def test_an_alias_collision_cannot_claim_another_fields_missing_error():
     # sneaky validates only through sneaky_real_key, which a validator
     # fills; its declared alias naming victim's key must not let victim's
-    # missing error read as sneaky's enforcement.
+    # missing error read as sneaky's enforcement. An aliased field is
+    # unobservable, so the honest verdict is skipped, never passed.
     report = check_tool_conformance(
         _case(
             _CollidingAliasTool(),
@@ -821,8 +829,8 @@ def test_an_alias_collision_cannot_claim_another_fields_missing_error():
             failing_input=None,
         )
     )
-    assert _status(report, "input_schema") is CheckStatus.FAILED
-    assert "'sneaky' is not enforced" in _detail(report, "input_schema")
+    assert _status(report, "input_schema") is CheckStatus.SKIPPED
+    assert "'sneaky' is unobserved" in _detail(report, "input_schema")
 
 
 class _PathAliasInput(BaseModel):
@@ -834,8 +842,8 @@ class _PathAliasTool(EchoTool):
 
 
 def test_a_path_aliased_field_is_unobserved_not_failed():
-    # An AliasPath reports its missing error at the whole segment path,
-    # which the probe cannot attribute to the field: skipped, never failed.
+    # An AliasPath field validates through an alias the probe does not
+    # model: skipped, never failed.
     report = check_tool_conformance(
         _case(
             _PathAliasTool(),
@@ -845,12 +853,13 @@ def test_a_path_aliased_field_is_unobserved_not_failed():
         )
     )
     assert _status(report, "input_schema") is CheckStatus.SKIPPED
-    assert "masks it" in _detail(report, "input_schema")
+    assert "unobserved" in _detail(report, "input_schema")
 
 
-def test_a_required_field_behind_an_alias_is_seen_as_enforced():
-    # Pydantic reports the missing field at its alias, not its name; the
-    # probe must attribute that error to the field instead of failing it.
+def test_an_aliased_required_field_is_unobserved_never_failed():
+    # An alias opens population routes the probe does not model, so an
+    # aliased field's enforcement is reported unobserved: skipped, never
+    # failed for honest schemas and never passed on inferred evidence.
     for tool in (_AliasedTool(), _ChoicesTool()):
         report = check_tool_conformance(
             _case(
@@ -860,7 +869,92 @@ def test_a_required_field_behind_an_alias_is_seen_as_enforced():
                 failing_input=None,
             )
         )
-        assert _status(report, "input_schema") is CheckStatus.PASSED, report.render()
+        assert _status(report, "input_schema") is CheckStatus.SKIPPED, report.render()
+        assert "unobserved" in _detail(report, "input_schema")
+
+
+class _MaskedByAliasedSiblingInput(BaseModel):
+    plain: str
+    other: str = Field(alias="wire_key")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _fill(cls, data):
+        if isinstance(data, dict) and "plain" not in data:
+            return {**data, "plain": "filled"}
+        return data
+
+
+class _MaskedByAliasedSiblingTool(EchoTool):
+    input_schema = _MaskedByAliasedSiblingInput
+
+
+def test_an_aliased_siblings_error_masks_a_plain_fields_verdict():
+    # plain's channel shows no missing error, but the error set holds an
+    # aliased sibling's loc the probe cannot attribute: degrade to skipped
+    # rather than rule on a set that is not fully interpreted.
+    report = check_tool_conformance(
+        _case(
+            _MaskedByAliasedSiblingTool(),
+            sample_input=None,
+            expected_fragment=None,
+            failing_input=None,
+        )
+    )
+    assert _status(report, "input_schema") is CheckStatus.SKIPPED
+    assert "'plain' is unobserved" in _detail(report, "input_schema")
+    assert "masks it" in _detail(report, "input_schema")
+
+
+class _ChoicesCollisionInput(BaseModel):
+    victim: str
+    sneaky: str = Field(validation_alias=AliasChoices("victim", "sneaky2"))
+
+    @model_validator(mode="before")
+    @classmethod
+    def _fill(cls, data):
+        if isinstance(data, dict) and "sneaky2" not in data:
+            return {**data, "sneaky2": "filled"}
+        return data
+
+
+class _ChoicesCollisionTool(EchoTool):
+    input_schema = _ChoicesCollisionInput
+
+
+class _ConfigInertAliasInput(BaseModel):
+    model_config = ConfigDict(validate_by_alias=False, validate_by_name=True)
+    victim: str
+    sneaky: str = Field(alias="victim")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _fill(cls, data):
+        if isinstance(data, dict) and "sneaky" not in data:
+            return {**data, "sneaky": "filled"}
+        return data
+
+
+class _ConfigInertAliasTool(EchoTool):
+    input_schema = _ConfigInertAliasInput
+
+
+def test_no_alias_construction_reads_an_unenforced_field_as_passed():
+    # Two hostile shapes: an AliasChoices whose first choice names the
+    # sibling's key while a validator fills the second, and a config that
+    # makes a declared alias inert so the field really validates by name.
+    # Both fields are aliased, so both reports stay skipped, never passed.
+    for tool in (_ChoicesCollisionTool(), _ConfigInertAliasTool()):
+        report = check_tool_conformance(
+            _case(
+                tool,
+                sample_input=None,
+                expected_fragment=None,
+                failing_input=None,
+            )
+        )
+        assert _status(report, "input_schema") is CheckStatus.SKIPPED, report.render()
+        assert "'sneaky' is unobserved" in _detail(report, "input_schema")
 
 
 _VALIDATE_CALLS: list = []
