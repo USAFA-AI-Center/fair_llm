@@ -32,7 +32,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   linear in the declared schema, with enforcement evidenced only for
   plainly named fields - a field that validates through an alias is
   reported unobserved, never passed on inferred evidence), is pytest-free,
-  and ships in the wheel.
+  ships in the wheel, and its public names are importable from the fairlib
+  top level alongside the rest of the public API.
   Every tool fairlib ships passes it
   (`tests/modules/action/tools/test_shipped_tools_conform.py`),
   MCP-backed tools included, and a guard test that walks the package on

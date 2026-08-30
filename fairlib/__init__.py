@@ -257,6 +257,16 @@ _LAZY_LOAD_MAP = {
     # Document ingestion and MCP registry assembly
     "DocumentProcessor": "fairlib.utils.document_processor",
     "create_mcp_enhanced_registry": "fairlib.modules.mcp",
+    # Tool conformance suite
+    "ToolConformanceCase": "fairlib.testing.conformance",
+    "ConformanceFinding": "fairlib.testing.conformance",
+    "ConformanceReport": "fairlib.testing.conformance",
+    "CheckStatus": "fairlib.testing.conformance",
+    "TOOL_CHECKS": "fairlib.testing.conformance",
+    "CallDeadlineError": "fairlib.testing.conformance",
+    "ResetHookError": "fairlib.testing.conformance",
+    "check_tool_conformance": "fairlib.testing.conformance",
+    "acheck_tool_conformance": "fairlib.testing.conformance",
 }
 
 # A literal list rather than one computed from _LAZY_LOAD_MAP, because static
@@ -496,6 +506,16 @@ __all__ = [
     # Document ingestion and MCP registry assembly
     "DocumentProcessor",
     "create_mcp_enhanced_registry",
+    # Tool conformance suite
+    "ToolConformanceCase",
+    "ConformanceFinding",
+    "ConformanceReport",
+    "CheckStatus",
+    "TOOL_CHECKS",
+    "CallDeadlineError",
+    "ResetHookError",
+    "check_tool_conformance",
+    "acheck_tool_conformance",
 ]
 
 
@@ -704,6 +724,19 @@ if TYPE_CHECKING:
     # Document ingestion and MCP registry assembly
     from fairlib.utils.document_processor import DocumentProcessor
     from fairlib.modules.mcp import create_mcp_enhanced_registry
+
+    # Tool conformance suite
+    from fairlib.testing.conformance import (
+        ToolConformanceCase,
+        ConformanceFinding,
+        ConformanceReport,
+        CheckStatus,
+        TOOL_CHECKS,
+        CallDeadlineError,
+        ResetHookError,
+        check_tool_conformance,
+        acheck_tool_conformance,
+    )
 
     # isort: on
 
