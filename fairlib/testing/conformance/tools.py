@@ -64,6 +64,7 @@ from fairlib.core.limits import (
 )
 from fairlib.core.message import FINAL_ANSWER_TOOL
 from fairlib.core.prompts.builders import PromptBuilder
+from fairlib.core.text_hygiene import log_safe
 from fairlib.modules.action.executor import (
     OBSERVATION_TRUNCATION_MARKER,
     ToolExecutor,
@@ -97,8 +98,11 @@ class ConformanceFinding:
     detail: str = ""
 
     def render(self) -> str:
+        # The detail can carry tool-authored text (a name, a capability, an
+        # exception message); log_safe keeps it one visible line so a control
+        # byte or newline cannot forge a report line on the reader's terminal.
         line = f"{self.status.value:7} {self.check}"
-        return f"{line}: {self.detail}" if self.detail else line
+        return f"{line}: {log_safe(self.detail, 0)}" if self.detail else line
 
 
 @dataclass(frozen=True)
@@ -124,7 +128,7 @@ class ConformanceReport:
     def render(self) -> str:
         """One header line and one line per finding."""
         verdict = "conforms" if self.ok else f"{len(self.failures)} failure(s)"
-        lines = [f"{self.tool_name}: {verdict}"]
+        lines = [f"{log_safe(self.tool_name, 0)}: {verdict}"]
         lines.extend("  " + f.render() for f in self.findings)
         return "\n".join(lines)
 
@@ -261,7 +265,7 @@ def _rendered(result: ToolOutput) -> Tuple[Optional[str], str]:
     subclass is normalized so one that lies about itself cannot pass.
     """
     raw = result.render()
-    if not isinstance(raw, str):
+    if not exact_isinstance(raw, str):
         return None, f"render() returned {type(raw).__name__}, not a str"
     return exact_str(raw), ""
 
@@ -272,7 +276,7 @@ def _case_input_error(
     """Detail text when a case hands the tool the wrong model; empty when the input fits."""
     schema = getattr(case.tool, "input_schema", None)
     if inspect.isclass(schema) and issubclass(schema, BaseModel):
-        if not isinstance(tool_input, schema):
+        if not exact_isinstance(tool_input, schema):
             return (
                 f"case error: {field} is {type(tool_input).__name__}, "
                 f"not the tool's input_schema {schema.__name__}"
@@ -311,41 +315,41 @@ async def _check_input_schema(case: ToolConformanceCase) -> ConformanceFinding:
             "input_schema", "input_schema must be a pydantic BaseModel subclass"
         )
     required = [n for n, f in schema.model_fields.items() if f.is_required()]
-    for field_name in required:
-        payload = {
-            n: _placeholder_for(f)
-            for n, f in schema.model_fields.items()
-            if n != field_name and f.is_required()
-        }
+    if required:
+        # One validation of an empty payload observes every required field at
+        # once: pydantic reports a missing-type error per absent field, so the
+        # probe stays linear in a schema the tool under test declared. Only a
+        # missing error at the field's own location counts as evidence.
         try:
-            schema.model_validate(payload)
+            schema.model_validate({})
         except ValidationError as exc:
-            missing = [
-                e
-                for e in exc.errors()
-                if e.get("type") == "missing" and e.get("loc") == (field_name,)
-            ]
-            if missing:
-                continue
-            return _skipped(
+            errors = exc.errors()
+            missing_locs = {
+                e["loc"][0]
+                for e in errors
+                if e.get("type") == "missing" and len(e.get("loc", ())) == 1
+            }
+            unenforced = [n for n in required if n not in missing_locs]
+            if unenforced:
+                if any(e.get("type") != "missing" for e in errors):
+                    return _skipped(
+                        "input_schema",
+                        f"required field {unenforced[0]!r} is unobserved: "
+                        "another validation error masks it",
+                    )
+                return _failed(
+                    "input_schema",
+                    f"required field {unenforced[0]!r} is not enforced: "
+                    "a payload without it raises no missing error for it",
+                )
+        else:
+            return _failed(
                 "input_schema",
-                f"could not build a payload that isolates required field {field_name!r}",
+                f"required field {required[0]!r} is not enforced: "
+                "a payload without it validated",
             )
-        return _failed(
-            "input_schema",
-            f"required field {field_name!r} is not enforced: a payload without it validated",
-        )
     detail = f"{schema.__name__}, {len(required)} required field(s)"
     return _passed("input_schema", detail)
-
-
-def _placeholder_for(field: object) -> object:
-    """A value of a required field's declared type, for a payload that must still fail elsewhere."""
-    annotation = getattr(field, "annotation", None)
-    for candidate in ("", 0, 0.0, False, [], {}):
-        if annotation is type(candidate):
-            return candidate
-    return ""
 
 
 async def _check_output_schema(case: ToolConformanceCase) -> ConformanceFinding:

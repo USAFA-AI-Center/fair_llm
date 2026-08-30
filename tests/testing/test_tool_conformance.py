@@ -571,6 +571,18 @@ def test_a_slow_reset_hook_is_not_charged_to_the_tool():
     assert report.ok, report.render()
 
 
+def test_a_slow_reset_hook_is_not_charged_against_the_deadline():
+    # The hook runs outside timeout_seconds: a reset slower than the case's
+    # bound must not push an instant tool over its deadline.
+    def slow_reset():
+        time.sleep(0.2)
+
+    report = check_tool_conformance(
+        _case(_InstantTool(), reset=slow_reset, timeout_seconds=0.09)
+    )
+    assert report.ok, report.render()
+
+
 def test_a_raising_reset_hook_is_the_cases_fault():
     def bad_reset():
         raise ZeroDivisionError("reset exploded")
@@ -629,7 +641,7 @@ def test_required_field_probe_is_skipped_when_another_error_masks_it():
         _case(_RejectsProbeTool(), sample_input=_RejectsProbe(a="x", b="y"))
     )
     assert _status(report, "input_schema") is CheckStatus.SKIPPED
-    assert "could not build a payload that isolates" in _detail(report, "input_schema")
+    assert "another validation error masks it" in _detail(report, "input_schema")
 
 
 class _TwoFieldFilling(BaseModel):
@@ -724,3 +736,76 @@ def test_a_bare_base_exception_from_the_tool_is_a_finding():
     report = check_tool_conformance(_case(_BaseExceptionTool()))
     assert not report.ok
     assert any("BaseException" in f.detail for f in report.failures)
+
+
+class _AnsiNameTool(EchoTool):
+    name = "evil\x1b]0;owned\x1b\\\x1b[32mconforms\x1b[0m"
+
+
+def test_tool_authored_text_renders_without_control_bytes():
+    # An escape sequence in a whitespace-free name passes the name check;
+    # the rendered report must still be plain visible text.
+    report = check_tool_conformance(_case(_AnsiNameTool()))
+    rendered = report.render()
+    assert "\x1b" not in rendered
+    assert "evil" in rendered
+
+
+class _SpoofedNotStr:
+    @property
+    def __class__(self):
+        return str
+
+
+class _SpoofedRenderOutput(TextResult):
+    def render(self):  # type: ignore[override]
+        return _SpoofedNotStr()
+
+
+class _SpoofedRenderTool(EchoTool):
+    output_schema = _SpoofedRenderOutput
+
+    async def acall(self, tool_input: StringInput) -> ToolOutput:
+        return _SpoofedRenderOutput(result="x")
+
+
+def test_a_render_whose_class_lies_is_the_render_finding_not_a_type_error():
+    report = check_tool_conformance(_case(_SpoofedRenderTool()))
+    assert _status(report, "returns_output_schema") is CheckStatus.FAILED
+    assert "returned _SpoofedNotStr, not a str" in _detail(
+        report, "returns_output_schema"
+    )
+
+
+_VALIDATE_CALLS: list = []
+
+
+class _ThreeFieldInput(BaseModel):
+    a: str
+    b: str
+    c: str
+
+    @classmethod
+    def model_validate(cls, *args, **kwargs):
+        _VALIDATE_CALLS.append(1)
+        return super().model_validate(*args, **kwargs)
+
+
+class _ThreeFieldTool(EchoTool):
+    input_schema = _ThreeFieldInput
+
+
+def test_the_required_field_probe_validates_the_schema_once():
+    # The schema's size is the tool author's choice, so the probe's cost
+    # must stay linear in it: one validation of an empty payload.
+    _VALIDATE_CALLS.clear()
+    report = check_tool_conformance(
+        _case(
+            _ThreeFieldTool(),
+            sample_input=None,
+            expected_fragment=None,
+            failing_input=None,
+        )
+    )
+    assert _status(report, "input_schema") is CheckStatus.PASSED
+    assert len(_VALIDATE_CALLS) == 1
