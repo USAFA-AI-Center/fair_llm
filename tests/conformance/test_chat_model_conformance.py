@@ -300,3 +300,35 @@ def test_the_sync_wrapper_refuses_a_running_loop():
             check_chat_model_conformance(_case(ConformingFakeModel()))
 
     asyncio.run(scenario())
+
+
+def test_an_empty_system_turn_is_skipped_not_passed():
+    # An empty needle is a substring of every payload, so a search for it
+    # can only ever report delivery; the honest verdict is a skip.
+    for content in ("", "  \n"):
+        case = _case(
+            ConformingFakeModel(),
+            sample_messages=[
+                Message(role="system", content=content),
+                Message(role="user", content="hello"),
+            ],
+        )
+        report = check_chat_model_conformance(case)
+        assert _status(report, "system_message_delivery") is CheckStatus.SKIPPED
+        assert "no content to trace" in _detail(report, "system_message_delivery")
+
+
+class _BlockingDescribeModel(ConformingFakeModel):
+    def describe_config(self) -> ModelDescription:  # type: ignore[override]
+        time.sleep(0.4)
+        return super().describe_config()
+
+
+def test_a_blocking_declared_surface_read_is_bounded_by_the_case():
+    # describe_config never yields to the loop; the worker-thread bound
+    # still turns it into a timed-out finding, and the report's subject
+    # falls back to the class name rather than waiting on the same read.
+    report = _report_within(_case(_BlockingDescribeModel(), timeout_seconds=0.05), 10)
+    assert _status(report, "describe_config") is CheckStatus.FAILED
+    assert "exceeded timeout_seconds" in _detail(report, "describe_config")
+    assert report.subject == "_BlockingDescribeModel"

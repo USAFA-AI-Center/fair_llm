@@ -15,6 +15,7 @@ except ImportError:
 from fairlib.core.errors import AdapterError, DegradedResponse
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
+from fairlib.core.limits import exception_text, exception_type_name
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message
 from fairlib.modules.mal.resilience import Resilience
@@ -231,8 +232,14 @@ class AnthropicAdapter(AbstractChatModel):
         finally:
             try:
                 loop.run_until_complete(gen.aclose())
-            except Exception:
-                pass
+            except Exception as exc:
+                # Teardown still closes the loop; the failure leaves a trace
+                # instead of vanishing.
+                logger.warning(
+                    "closing the stream's async generator failed: %s: %s",
+                    exception_type_name(exc),
+                    exception_text(exc),
+                )
             loop.close()
 
     def bind_event_bus(self, bus: AbstractEventBus) -> None:

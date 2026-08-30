@@ -18,9 +18,10 @@ skipped, never passed, so a green line is always evidence.
 The adapter under test is untrusted: every attribute is read under a
 guard, every rendered text is measured as an exact str, and a case may set
 timeout_seconds so a call that never returns is a finding instead of a
-hang. The bound covers what is awaited; a synchronous body that never
-yields cannot be preempted from inside the loop, and the loop check
-reports the shape when it can see it.
+hang. Synchronous surface reads run on a worker thread so the bound fires
+even when the body never yields, at the cost of the abandoned thread; an
+async body that never yields to the loop cannot be preempted from inside
+it, and the loop check reports the shape when it can see it.
 
 Evidence for the wire-level checks (system-message delivery, statelessness)
 comes from the case's recorded_request hook: whatever object the case's
@@ -41,6 +42,7 @@ from typing import (
     List,
     Optional,
     Tuple,
+    TypeVar,
 )
 
 from fairlib.conformance.tools import (
@@ -50,7 +52,7 @@ from fairlib.conformance.tools import (
     ConformanceReport,
     bounded_await,
 )
-from fairlib.core.errors import AdapterError, DegradedResponse
+from fairlib.core.errors import AdapterError
 from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
 from fairlib.core.limits import (
     bounded,
@@ -66,6 +68,8 @@ from fairlib.core.message import Message
 _BLOCKING_BUDGET_SECONDS = 0.05
 _TICK_SECONDS = 0.005
 _SNIPPET_CHARS = 80
+
+_T = TypeVar("_T")
 
 
 def default_sample_messages() -> List[Message]:
@@ -89,7 +93,8 @@ class ChatModelConformanceCase:
         sample_messages: The conversation every behavioral check sends.
             None uses default_sample_messages(). The system-message
             delivery check traces the first system turn's content, and
-            skips when the sample has no system turn.
+            skips when the sample has no system turn or that turn's
+            content is empty.
         recorded_request: Returns the transport-level payload of the most
             recent call, however the case's transport records it. None
             skips the wire-level checks (delivery, statelessness).
@@ -134,7 +139,7 @@ class ChatModelConformanceCase:
             else default_sample_messages()
         )
 
-    async def call(self, awaitable: Awaitable[Message]) -> Message:
+    async def call(self, awaitable: Awaitable[_T]) -> _T:
         """Await one call of the model within the timeout."""
         return await bounded_await(awaitable, self.timeout_seconds)
 
@@ -188,19 +193,24 @@ def _reply_error(reply: object) -> str:
 
 async def _check_declared_surface(case: ChatModelConformanceCase) -> ConformanceFinding:
     check = "declared_surface"
-    missing = []
-    for name in (
-        "invoke",
-        "ainvoke",
-        "stream",
-        "astream",
-        "get_model_capabilities",
-        "describe_config",
-        "estimate_token_count",
-    ):
-        member = getattr(case.model, name, None)
-        if not callable(member):
-            missing.append(name)
+
+    def _scan() -> List[str]:
+        missing = []
+        for name in (
+            "invoke",
+            "ainvoke",
+            "stream",
+            "astream",
+            "get_model_capabilities",
+            "describe_config",
+            "estimate_token_count",
+        ):
+            member = getattr(case.model, name, None)
+            if not callable(member):
+                missing.append(name)
+        return missing
+
+    missing = await case.call(asyncio.to_thread(_scan))
     if missing:
         return _failed(check, f"missing or not callable: {', '.join(missing)}")
     return _passed(check, "all seven contract methods present")
@@ -208,7 +218,7 @@ async def _check_declared_surface(case: ChatModelConformanceCase) -> Conformance
 
 async def _check_describe_config(case: ChatModelConformanceCase) -> ConformanceFinding:
     check = "describe_config"
-    described = case.model.describe_config()
+    described = await case.call(asyncio.to_thread(case.model.describe_config))
     if not exact_isinstance(described, ModelDescription):
         return _failed(
             check,
@@ -226,7 +236,7 @@ async def _check_describe_config(case: ChatModelConformanceCase) -> ConformanceF
 
 async def _check_capabilities(case: ChatModelConformanceCase) -> ConformanceFinding:
     check = "capabilities"
-    capabilities = case.model.get_model_capabilities()
+    capabilities = await case.call(asyncio.to_thread(case.model.get_model_capabilities))
     if not exact_isinstance(capabilities, dict):
         return _failed(
             check,
@@ -243,8 +253,10 @@ async def _check_capabilities(case: ChatModelConformanceCase) -> ConformanceFind
 
 async def _check_token_estimate(case: ChatModelConformanceCase) -> ConformanceFinding:
     check = "token_estimate"
-    short = case.model.estimate_token_count("word")
-    long = case.model.estimate_token_count("word " * 200)
+    short = await case.call(asyncio.to_thread(case.model.estimate_token_count, "word"))
+    long = await case.call(
+        asyncio.to_thread(case.model.estimate_token_count, "word " * 200)
+    )
     for value in (short, long):
         if not exact_isinstance(value, int) or value < 0:
             return _failed(
@@ -279,6 +291,10 @@ async def _check_system_delivery(case: ChatModelConformanceCase) -> ConformanceF
     needle = _system_needle(case)
     if needle is None:
         return _skipped(check, "the sample has no system turn to trace")
+    if not needle.strip():
+        # An empty needle is found in every payload, so searching for it
+        # would report delivery that was never observed.
+        return _skipped(check, "the sample's system turn has no content to trace")
     if case.recorded_request is None:
         return _skipped(check, "no recorded_request hook to observe the payload")
     try:
@@ -392,12 +408,8 @@ async def _check_typed_failure(case: ChatModelConformanceCase) -> ConformanceFin
         with case.failure_mode():
             await case.call(case.model.ainvoke(case.messages))
     except AdapterError as exc:
-        if type(exc) is not AdapterError and not exact_isinstance(
-            exc, DegradedResponse
-        ):
-            # A subclass of AdapterError other than DegradedResponse still
-            # travels on the typed channel the load balancer fails over on.
-            pass
+        # Any AdapterError subclass, DegradedResponse included, travels on
+        # the typed channel the load balancer fails over on.
         kind = getattr(exc, "kind", None)
         detail = f"{exception_type_name(exc)}"
         if kind is not None:
@@ -501,7 +513,22 @@ async def acheck_chat_model_conformance(
             )
         except BaseException as exc:
             findings.append(_failed(name, f"check raised {_failure_text(exc)}"))
-    return ConformanceReport(case.report_name, tuple(findings))
+    try:
+        # The name read touches describe_config on an untrusted model, so it
+        # runs off the loop thread under the same bound as every other read.
+        subject = await bounded_await(
+            asyncio.to_thread(lambda: case.report_name), case.timeout_seconds
+        )
+    except (KeyboardInterrupt, SystemExit):
+        raise
+    except asyncio.CancelledError:
+        task = asyncio.current_task()
+        if task is not None and task.cancelling():
+            raise
+        subject = type(case.model).__name__
+    except BaseException:
+        subject = type(case.model).__name__
+    return ConformanceReport(subject, tuple(findings))
 
 
 def check_chat_model_conformance(case: ChatModelConformanceCase) -> ConformanceReport:

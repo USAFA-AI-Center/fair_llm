@@ -22,7 +22,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sample messages, a recorded-request hook for the wire-level checks, a
   failure-mode hook, a determinism declaration, an optional timeout) and
   reads a `ConformanceReport`; a check that could not observe the
-  property it names reports skipped, never passed. Every adapter fairlib
+  property it names reports skipped, never passed (a system turn with no
+  content skips the delivery check, since an empty needle would match
+  every payload). Every synchronous read of the model, the report-name
+  read included, runs on a worker thread under the case's timeout, so a
+  surface read that never returns is a timed-out finding rather than a
+  hang. Every adapter fairlib
   ships passes it over a recording fake transport
   (`tests/modules/mal/conformance/`). Both suites share the verdict
   types, and a report names its `subject`. Demo:
@@ -68,8 +73,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   conformance suite has only ever shipped as `fairlib.conformance`.
 - `AnthropicAdapter.stream` and `OllamaAdapter.stream` drive their
   async generators on a private event loop, so a caller thread that
-  has no event loop of its own can iterate them; the chat-model
-  conformance suite holds every shipped adapter to this.
+  has no event loop of its own can iterate them; a failure while
+  closing the underlying generator is logged, never discarded. The
+  chat-model conformance suite holds every shipped adapter to this.
 - Shipped tools whose bodies block hand that work to a thread, so the event
   loop stays free for everything else on it (the event bus, streaming,
   sibling agents, and the parallel read group) while the work runs:
