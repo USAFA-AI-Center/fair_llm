@@ -49,7 +49,10 @@ class SideEffect(str, Enum):
     (time.sleep, subprocess calls, synchronous HTTP or file I/O) holds the
     loop and the group degrades to sequential cost with no error and no
     event to say so. A tool whose body blocks must hand the blocking work to
-    a thread (asyncio.to_thread) to run in parallel with its siblings.
+    a thread (asyncio.to_thread) to run in parallel with its siblings, and a
+    body handed to a thread owns every piece of state it touches: state a
+    library keeps for the whole process (a global figure stack, a shared
+    HTTP session) gets one serialization point in the tool.
     """
 
     READ_ONLY = "read_only"

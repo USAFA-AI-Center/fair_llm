@@ -1,5 +1,7 @@
+import asyncio
 import json
 import re
+import threading
 from datetime import datetime
 from io import BytesIO, StringIO
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -155,8 +157,15 @@ class ContentFetcher:
                 "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
             }
         )
+        self._session_lock = threading.Lock()
 
     def fetch(self, url: str) -> Tuple[Optional[bytes], Optional[str], Dict[str, Any]]:
+        """Fetch url; one fetch at a time per fetcher, since the shared
+        requests.Session is not safe to use from two threads at once."""
+        with self._session_lock:
+            return self._fetch(url)
+
+    def _fetch(self, url: str) -> Tuple[Optional[bytes], Optional[str], Dict[str, Any]]:
         """Fetch a URL.
 
         Returns (content_bytes, content_type, metadata). On a fetch failure the
@@ -752,8 +761,14 @@ class WebDataExtractor(AbstractTool):
         self.date_context = DateContextMixin()
 
     async def acall(self, tool_input: StringInput) -> ToolOutput:
-        """Extract data for the input and return the JSON results as a TextResult."""
-        return TextResult(result=self._extract(tool_input.input))
+        """Extract data for the input and return the JSON results as a TextResult.
+
+        Fetching and parsing are synchronous, so they go to a thread and the
+        event loop stays free meanwhile.
+        """
+        return TextResult(
+            result=await asyncio.to_thread(self._extract, tool_input.input)
+        )
 
     def _extract(self, tool_input: str) -> str:
         """Run the extraction for every URL in the input and format the results as JSON."""

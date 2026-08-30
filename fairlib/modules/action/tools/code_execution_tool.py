@@ -8,14 +8,17 @@ code from the host; production use needs a real sandbox (a container or
 microVM) behind the same function. Do not deploy this tool as-is.
 """
 
+import asyncio
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 from pydantic import BaseModel, Field
 
 from fairlib import AbstractTool
 from fairlib.core.interfaces.tools import SideEffect, TextResult, ToolOutput
+from fairlib.core.limits import exception_text
 from fairlib.core.log import get_logger
 
 logger = get_logger(__name__)
@@ -31,27 +34,34 @@ class CodeExecutionInput(BaseModel):
 
 
 def sandbox_code_execution(code: str, tests: str) -> str:
-    """Run student code against tests in a subprocess. Not a secure sandbox."""
+    """Run student code against tests with pytest in a subprocess. Not a secure sandbox.
+
+    Each call gets its own temporary directory as the working directory, so
+    concurrent calls never see each other's modules and nothing is written
+    where the process runs. The submission is the module student_code, and
+    the older name temp_student_code is an alias module for it, so a test
+    written against either name resolves to the submission.
+    """
     logger.warning(
         "Executing code in a NON-SECURE sandbox. For demonstration purposes only."
     )
-    temp_student_code_file = Path("temp_student_code.py")
-    temp_tests_file = Path("temp_tests.py")
     try:
-        temp_student_code_file.write_text(code, encoding="utf-8")
-
-        # The tests are expected to import from student_code; point that at the temp module.
-        modified_test_code = tests.replace(
-            "from student_code", "from temp_student_code"
-        )
-        temp_tests_file.write_text(modified_test_code, encoding="utf-8")
-
-        command = [sys.executable, "-m", "pytest", str(temp_tests_file)]
-
-        result = subprocess.run(command, capture_output=True, text=True, timeout=30)
-
+        with tempfile.TemporaryDirectory(prefix="fairlib_code_execution_") as workdir:
+            root = Path(workdir)
+            (root / "student_code.py").write_text(code, encoding="utf-8")
+            (root / "test_submission.py").write_text(tests, encoding="utf-8")
+            # The older module name resolves to the same submission; the
+            # test text itself is never edited.
+            (root / "temp_student_code.py").write_text(
+                "import sys\n\nimport student_code\n\n"
+                "sys.modules[__name__] = student_code\n",
+                encoding="utf-8",
+            )
+            command = [sys.executable, "-m", "pytest", "test_submission.py"]
+            result = subprocess.run(
+                command, capture_output=True, text=True, timeout=30, cwd=workdir
+            )
         return f"Pytest Output:\nSTDOUT:\n{result.stdout}\n\nSTDERR:\n{result.stderr}"
-
     except subprocess.TimeoutExpired:
         logger.error("Code execution timed out after 30 seconds.")
         return "Error: Code execution timed out after 30 seconds. The code may contain an infinite loop."
@@ -64,14 +74,13 @@ def sandbox_code_execution(code: str, tests: str) -> str:
         )
     except Exception as e:
         logger.error(
-            f"Sandbox execution failed with an unexpected error: {e}", exc_info=True
+            f"Sandbox execution failed with an unexpected error: {exception_text(e)}",
+            exc_info=True,
         )
-        return f"Error: An unexpected error occurred during code execution: {e}"
-    finally:
-        if temp_student_code_file.exists():
-            temp_student_code_file.unlink()
-        if temp_tests_file.exists():
-            temp_tests_file.unlink()
+        return (
+            "Error: An unexpected error occurred during code execution: "
+            f"{exception_text(e)}"
+        )
 
 
 class CodeExecutionTool(AbstractTool):
@@ -87,5 +96,9 @@ class CodeExecutionTool(AbstractTool):
 
     async def acall(self, tool_input: CodeExecutionInput) -> ToolOutput:
         """Run the student code against the tests and return the runner output as a TextResult."""
-        result = sandbox_code_execution(tool_input.student_code, tool_input.test_code)
+        # The runner is a blocking subprocess; a thread keeps the event loop
+        # free for everything else on it while the tests run.
+        result = await asyncio.to_thread(
+            sandbox_code_execution, tool_input.student_code, tool_input.test_code
+        )
         return TextResult(result=result)

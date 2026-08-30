@@ -1,5 +1,8 @@
+import asyncio
 import base64
 import json
+import threading
+import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -22,10 +25,13 @@ from fairlib.core.interfaces.tools import (
     TextResult,
     ToolOutput,
 )
-from fairlib.core.limits import exception_text
+from fairlib.core.limits import exception_text, limit
 from fairlib.core.log import get_logger
 
 logger = get_logger(__name__)
+
+# pyplot keeps one current-figure stack per process; every render takes this.
+_PLOT_LOCK = threading.Lock()
 
 
 class GraphingTool(AbstractTool):
@@ -98,8 +104,14 @@ class GraphingTool(AbstractTool):
         )
 
     async def acall(self, tool_input: StringInput) -> ToolOutput:
-        """Render the plot for the input and return the JSON metadata as a TextResult."""
-        return TextResult(result=self._render(tool_input.input))
+        """Render the plot for the input and return the JSON metadata as a TextResult.
+
+        Rendering runs the sandbox and the plotting libraries synchronously,
+        so it goes to a thread and the event loop stays free meanwhile.
+        """
+        return TextResult(
+            result=await asyncio.to_thread(self._render, tool_input.input)
+        )
 
     def _render(self, tool_input: str) -> str:
         """
@@ -692,10 +704,39 @@ Generate only the Python code, no explanations:
         return code
 
     def _execute_plot_code(self, code: str) -> Dict[str, Any]:
-        """Run the code in the security manager's sandbox and report whether the plot file appeared."""
+        """Run the code in the security manager's sandbox and report whether the plot file appeared.
+
+        The plotting code drives pyplot's process-global figure state, so
+        renders are serialized process-wide: a body handed to a thread owns
+        every piece of state it touches, and what the library owns for the
+        whole process gets one serialization point. The sandbox has no
+        timeout of its own, so a render that never returns holds that point;
+        limits.graphing.render_wait_seconds bounds how long a later render
+        waits for it before failing with a typed timeout (0 waits as long as
+        it takes), so a wedged render costs its successors an error, not an
+        indefinite wait.
+
+        Raises:
+            ToolInvocationError: kind TIMEOUT when the wait expires.
+        """
+        wait = limit("limits", "graphing", "render_wait_seconds")
+        if not _PLOT_LOCK.acquire(timeout=wait if wait > 0 else -1):
+            raise ToolInvocationError(
+                "another render has held the plot serialization point for over "
+                f"{wait} seconds (limits.graphing.render_wait_seconds)",
+                tool_name=self.name,
+                kind=ToolInvocationError.Kind.TIMEOUT,
+            )
         try:
+            return self._execute_plot_code_locked(code)
+        finally:
+            _PLOT_LOCK.release()
+
+    def _execute_plot_code_locked(self, code: str) -> Dict[str, Any]:
+        try:
+            # Unique per call: two renders in one second must not share a file.
             timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-            plot_filename = f"plot_{timestamp}.png"
+            plot_filename = f"plot_{timestamp}_{uuid.uuid4().hex[:8]}.png"
             plot_path = self.output_dir / plot_filename
 
             code = code.replace("__PLOT_PATH__", str(plot_path))

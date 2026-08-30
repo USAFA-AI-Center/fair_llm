@@ -490,7 +490,7 @@ if __name__ == "__main__":
 
     if run_tests_flag and args.tests and not Path(args.tests).exists():
         (Path(args.tests)).write_text(
-            "from temp_student_code import add\n\ndef test_add():\n    assert add(2, 3) == 5\n\ndef test_add_negative():\n    assert add(-1, -1) == -2\n"
+            "from student_code import add\n\ndef test_add():\n    assert add(2, 3) == 5\n\ndef test_add_negative():\n    assert add(-1, -1) == -2\n"
         )
 
     if not Path(args.rubric).exists():

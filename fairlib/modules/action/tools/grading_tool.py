@@ -148,7 +148,10 @@ Your JSON Output:
                     schema=json.dumps(FinalGrade.model_json_schema(), indent=2),
                     **input_data,
                 )
-                response_text = self.llm.chat([Message(role="system", content=prompt)])
+                response = await self.llm.ainvoke(
+                    [Message(role="system", content=prompt)], temperature=0.7
+                )
+                response_text = response.content
 
                 # Strip the markdown fence an LLM sometimes wraps JSON in.
                 if response_text.strip().startswith("```json"):
@@ -243,7 +246,10 @@ Your JSON Output:
                     schema=json.dumps(FinalGrade.model_json_schema(), indent=2),
                     **input_data,
                 )
-                response_text = self.llm.chat([Message(role="system", content=prompt)])
+                response = await self.llm.ainvoke(
+                    [Message(role="system", content=prompt)], temperature=0.7
+                )
+                response_text = response.content
                 if response_text.strip().startswith("```json"):
                     response_text = response_text.strip()[7:-3]
                 validated_grade = FinalGrade.model_validate_json(response_text)
