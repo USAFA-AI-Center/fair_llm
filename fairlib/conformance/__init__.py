@@ -1,0 +1,46 @@
+"""Conformance suites shipped with fairlib.
+
+A conformance suite is a fixed set of named checks written against a
+fairlib contract, run over a concrete implementation, and reported as data.
+The tool suite in fairlib.conformance.tools proves that a tool honors the
+AbstractTool contract; the chat-model suite in
+fairlib.conformance.chat_models proves that an adapter honors the
+AbstractChatModel contract. fairlib runs both over everything it ships,
+and an author runs one over their own implementation by declaring a case.
+"""
+
+from fairlib.conformance.chat_models import (
+    CHAT_MODEL_CHECKS,
+    ChatModelConformanceCase,
+    acheck_chat_model_conformance,
+    check_chat_model_conformance,
+    default_sample_messages,
+)
+from fairlib.conformance.tools import (
+    TOOL_CHECKS,
+    CallDeadlineError,
+    CheckStatus,
+    ConformanceFinding,
+    ConformanceReport,
+    ResetHookError,
+    ToolConformanceCase,
+    acheck_tool_conformance,
+    check_tool_conformance,
+)
+
+__all__ = [
+    "CHAT_MODEL_CHECKS",
+    "TOOL_CHECKS",
+    "CallDeadlineError",
+    "ChatModelConformanceCase",
+    "CheckStatus",
+    "ConformanceFinding",
+    "ConformanceReport",
+    "ResetHookError",
+    "ToolConformanceCase",
+    "acheck_chat_model_conformance",
+    "acheck_tool_conformance",
+    "check_chat_model_conformance",
+    "check_tool_conformance",
+    "default_sample_messages",
+]

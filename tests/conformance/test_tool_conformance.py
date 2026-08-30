@@ -14,6 +14,13 @@ from pydantic import (
     model_validator,
 )
 
+from fairlib.conformance import (
+    TOOL_CHECKS,
+    CheckStatus,
+    ToolConformanceCase,
+    acheck_tool_conformance,
+    check_tool_conformance,
+)
 from fairlib.core.errors import ConfigurationError, ToolInvocationError
 from fairlib.core.interfaces.tools import (
     VERIFIED_NO_AGENT_SIDE_EGRESS,
@@ -24,13 +31,6 @@ from fairlib.core.interfaces.tools import (
     ToolOutput,
 )
 from fairlib.modules.action import executor as executor_module
-from fairlib.testing.conformance import (
-    TOOL_CHECKS,
-    CheckStatus,
-    ToolConformanceCase,
-    acheck_tool_conformance,
-    check_tool_conformance,
-)
 
 
 class EchoTool(AbstractTool):
@@ -378,7 +378,7 @@ class _HostileNameTool(EchoTool):
 
 def test_a_raising_name_property_is_a_finding_not_a_raise():
     report = check_tool_conformance(ToolConformanceCase(tool=_HostileNameTool()))
-    assert report.tool_name == "_HostileNameTool"
+    assert report.subject == "_HostileNameTool"
     assert _status(report, "name") is CheckStatus.FAILED
     assert not report.ok
 
@@ -439,7 +439,7 @@ def test_timeout_seconds_turns_an_async_hang_into_a_finding():
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
 def test_watched_root_fingerprint_sees_a_permission_change(tmp_path):
-    from fairlib.testing.conformance.tools import _fingerprint
+    from fairlib.conformance.tools import _fingerprint
 
     hidden = tmp_path / "hidden"
     hidden.mkdir()

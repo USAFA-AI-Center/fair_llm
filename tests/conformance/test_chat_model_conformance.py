@@ -1,0 +1,302 @@
+# test_chat_model_conformance.py
+
+"""Tests for the chat-model conformance suite, on pure-python fake adapters."""
+
+import asyncio
+import contextlib
+import time
+from typing import Any, AsyncIterator, Dict, Iterator, List
+
+import pytest
+
+from fairlib.conformance import (
+    CHAT_MODEL_CHECKS,
+    ChatModelConformanceCase,
+    CheckStatus,
+    acheck_chat_model_conformance,
+    check_chat_model_conformance,
+)
+from fairlib.core.errors import ConfigurationError, DegradedResponse
+from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
+from fairlib.core.message import Message
+
+
+class ConformingFakeModel(AbstractChatModel):
+    """A recording fake that honors every rule: the baseline the broken twins derive from.
+
+    The async body yields to the loop for longer than the loop check's
+    budget, so cooperation is observed rather than assumed.
+    """
+
+    reply_text = "ready."
+
+    def __init__(self) -> None:
+        self.requests: List[Dict[str, Any]] = []
+        self.failing = False
+
+    def last_request(self) -> object:
+        return self.requests[-1] if self.requests else None
+
+    @contextlib.contextmanager
+    def failure(self):
+        self.failing = True
+        try:
+            yield
+        finally:
+            self.failing = False
+
+    def _record(self, messages: List[Message]) -> None:
+        if self.failing:
+            raise DegradedResponse.classify(
+                ConnectionError("transport down"), provider="fake"
+            )
+        self.requests.append({"payload": [(m.role, m.content) for m in messages]})
+
+    def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
+        self._record(messages)
+        return Message(role="assistant", content=self.reply_text)
+
+    async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
+        await asyncio.sleep(0.06)
+        self._record(messages)
+        return Message(role="assistant", content=self.reply_text)
+
+    def stream(self, messages: List[Message], **kwargs: Any) -> Iterator[Message]:
+        self._record(messages)
+        for piece in (self.reply_text[:3], self.reply_text[3:]):
+            yield Message(role="assistant", content=piece)
+
+    async def astream(
+        self, messages: List[Message], **kwargs: Any
+    ) -> AsyncIterator[Message]:
+        self._record(messages)
+        for piece in (self.reply_text[:3], self.reply_text[3:]):
+            await asyncio.sleep(0)
+            yield Message(role="assistant", content=piece)
+
+    def get_model_capabilities(self) -> Dict[str, Any]:
+        return {"function_calling": False}
+
+    def describe_config(self) -> ModelDescription:
+        return ModelDescription(
+            adapter=type(self).__name__,
+            model_name="fake-conforming-1",
+            provider="fake",
+            adapter_kwargs={},
+        )
+
+
+def _case(model: ConformingFakeModel, **overrides) -> ChatModelConformanceCase:
+    fields = dict(
+        model=model,
+        recorded_request=model.last_request,
+        failure_mode=model.failure,
+    )
+    fields.update(overrides)
+    return ChatModelConformanceCase(**fields)
+
+
+def _report_within(case: ChatModelConformanceCase, seconds: float):
+    """Run the suite under the test's own deadline, so a suite whose bound
+    stopped working fails the test instead of hanging the harness."""
+    return asyncio.run(asyncio.wait_for(acheck_chat_model_conformance(case), seconds))
+
+
+def _status(report, check: str) -> CheckStatus:
+    return next(f.status for f in report.findings if f.check == check)
+
+
+def _detail(report, check: str) -> str:
+    return next(f.detail for f in report.findings if f.check == check)
+
+
+def test_conforming_model_passes_every_check():
+    report = check_chat_model_conformance(_case(ConformingFakeModel()))
+    assert report.ok, report.render()
+    assert [f.check for f in report.findings] == list(CHAT_MODEL_CHECKS)
+    assert all(f.status is CheckStatus.PASSED for f in report.findings), report.render()
+
+
+def test_report_subject_prefers_the_label_then_the_described_name():
+    labeled = check_chat_model_conformance(
+        _case(ConformingFakeModel(), label="the twin under test")
+    )
+    assert labeled.subject == "the twin under test"
+    named = check_chat_model_conformance(_case(ConformingFakeModel()))
+    assert named.subject == "fake-conforming-1"
+
+
+def test_wire_checks_skip_without_a_recording_hook():
+    report = check_chat_model_conformance(
+        _case(ConformingFakeModel(), recorded_request=None, failure_mode=None)
+    )
+    assert _status(report, "system_message_delivery") is CheckStatus.SKIPPED
+    assert _status(report, "stateless_calls") is CheckStatus.SKIPPED
+    assert _status(report, "typed_failure") is CheckStatus.SKIPPED
+    assert report.ok
+
+
+def test_delivery_skips_when_the_sample_has_no_system_turn():
+    report = check_chat_model_conformance(
+        _case(
+            ConformingFakeModel(),
+            sample_messages=[Message(role="user", content="hi")],
+        )
+    )
+    assert _status(report, "system_message_delivery") is CheckStatus.SKIPPED
+    assert "no system turn" in _detail(report, "system_message_delivery")
+
+
+class _DropsSystemModel(ConformingFakeModel):
+    def _record(self, messages: List[Message]) -> None:
+        super()._record([m for m in messages if m.role != "system"])
+
+
+def test_a_dropped_system_message_is_a_finding():
+    report = check_chat_model_conformance(_case(_DropsSystemModel()))
+    assert _status(report, "system_message_delivery") is CheckStatus.FAILED
+    assert "does not reach the provider payload" in _detail(
+        report, "system_message_delivery"
+    )
+
+
+class _StatefulModel(ConformingFakeModel):
+    def __init__(self) -> None:
+        super().__init__()
+        self._history: List[Message] = []
+
+    def _record(self, messages: List[Message]) -> None:
+        self._history.extend(messages)
+        super()._record(list(self._history))
+
+
+def test_an_adapter_that_accumulates_history_is_a_finding():
+    report = check_chat_model_conformance(_case(_StatefulModel()))
+    assert _status(report, "stateless_calls") is CheckStatus.FAILED
+    assert "carrying state between calls" in _detail(report, "stateless_calls")
+
+
+class _StrReplyModel(ConformingFakeModel):
+    async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
+        await asyncio.sleep(0)
+        self._record(messages)
+        return self.reply_text  # type: ignore[return-value]
+
+
+def test_a_reply_that_is_not_a_message_is_a_finding():
+    report = check_chat_model_conformance(_case(_StrReplyModel()))
+    assert _status(report, "ainvoke_returns_assistant_message") is CheckStatus.FAILED
+    assert "not a Message" in _detail(report, "ainvoke_returns_assistant_message")
+
+
+class _RawErrorModel(ConformingFakeModel):
+    def _record(self, messages: List[Message]) -> None:
+        if self.failing:
+            raise ConnectionError("raw escape")
+        super()._record(messages)
+
+
+def test_a_raw_transport_error_is_a_finding():
+    report = check_chat_model_conformance(_case(_RawErrorModel()))
+    assert _status(report, "typed_failure") is CheckStatus.FAILED
+    assert "ConnectionError" in _detail(report, "typed_failure")
+
+
+def test_a_degraded_response_is_the_passing_error_channel():
+    report = check_chat_model_conformance(_case(ConformingFakeModel()))
+    assert _status(report, "typed_failure") is CheckStatus.PASSED
+    assert "DegradedResponse" in _detail(report, "typed_failure")
+    assert "kind=" in _detail(report, "typed_failure")
+
+
+class _DivergentStreamModel(ConformingFakeModel):
+    async def astream(
+        self, messages: List[Message], **kwargs: Any
+    ) -> AsyncIterator[Message]:
+        self._record(messages)
+        await asyncio.sleep(0)
+        yield Message(role="assistant", content="something else entirely")
+
+
+def test_a_stream_that_diverges_from_ainvoke_is_a_finding():
+    report = check_chat_model_conformance(_case(_DivergentStreamModel()))
+    assert _status(report, "streaming_consistency") is CheckStatus.FAILED
+    assert "do not concatenate" in _detail(report, "streaming_consistency")
+
+
+class _MismatchedSyncModel(ConformingFakeModel):
+    def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
+        self._record(messages)
+        return Message(role="assistant", content="a different answer")
+
+
+def test_sync_and_async_disagreement_is_a_finding():
+    report = check_chat_model_conformance(_case(_MismatchedSyncModel()))
+    assert _status(report, "sync_async_parity") is CheckStatus.FAILED
+    assert "different content" in _detail(report, "sync_async_parity")
+
+
+def test_a_live_transport_skips_the_content_comparisons():
+    report = check_chat_model_conformance(
+        _case(_MismatchedSyncModel(), deterministic=False)
+    )
+    assert _status(report, "sync_async_parity") is CheckStatus.SKIPPED
+    assert _status(report, "streaming_consistency") is CheckStatus.SKIPPED
+
+
+class _BlockingModel(ConformingFakeModel):
+    async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
+        time.sleep(0.12)
+        self._record(messages)
+        return Message(role="assistant", content=self.reply_text)
+
+
+def test_an_ainvoke_that_blocks_the_loop_is_a_finding():
+    report = check_chat_model_conformance(_case(_BlockingModel()))
+    assert _status(report, "ainvoke_cooperates_with_the_loop") is CheckStatus.FAILED
+    assert "held the event loop" in _detail(report, "ainvoke_cooperates_with_the_loop")
+
+
+class _ShrinkingEstimateModel(ConformingFakeModel):
+    def estimate_token_count(self, text: str) -> int:
+        return max(0, 50 - len(text))
+
+
+def test_an_estimate_that_shrinks_with_length_is_a_finding():
+    report = check_chat_model_conformance(_case(_ShrinkingEstimateModel()))
+    assert _status(report, "token_estimate") is CheckStatus.FAILED
+    assert "shrank" in _detail(report, "token_estimate")
+
+
+class _DictDescriptionModel(ConformingFakeModel):
+    def describe_config(self):  # type: ignore[override]
+        return {"model": "fake"}
+
+
+def test_a_description_that_is_not_a_model_description_is_a_finding():
+    report = check_chat_model_conformance(_case(_DictDescriptionModel()))
+    assert _status(report, "describe_config") is CheckStatus.FAILED
+    assert "not a ModelDescription" in _detail(report, "describe_config")
+    assert report.subject == "_DictDescriptionModel"
+
+
+class _HangingModel(ConformingFakeModel):
+    async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
+        await asyncio.sleep(3600)
+        raise AssertionError("unreachable")
+
+
+def test_a_call_that_never_returns_is_bounded_by_the_case():
+    report = _report_within(_case(_HangingModel(), timeout_seconds=0.2), 10)
+    assert not report.ok
+    assert any("exceeded timeout_seconds" in f.detail for f in report.failures), (
+        report.render()
+    )
+
+
+def test_the_sync_wrapper_refuses_a_running_loop():
+    async def scenario():
+        with pytest.raises(ConfigurationError, match="running event loop"):
+            check_chat_model_conformance(_case(ConformingFakeModel()))
+
+    asyncio.run(scenario())

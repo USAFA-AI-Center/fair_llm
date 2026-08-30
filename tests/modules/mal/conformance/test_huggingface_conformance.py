@@ -1,0 +1,84 @@
+# test_huggingface_conformance.py
+
+"""The HuggingFaceAdapter through the shared chat-model conformance suite.
+
+All heavy dependencies are mocked at the transformers boundary, the same
+way the adapter's own unit tests construct it. The case runs with the v4
+streaming fallback (astream yields one complete Message via ainvoke), the
+adapter's documented behavior when no async streamer exists; the v5 async
+streamer path stays covered by the adapter's own test file.
+"""
+
+import asyncio
+import contextlib
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+pytest.importorskip("transformers", reason="transformers not installed")
+
+from fairlib.conformance import (
+    ChatModelConformanceCase,
+    acheck_chat_model_conformance,
+)
+
+_MODULE = "fairlib.modules.mal.huggingface_adapter"
+_REPLY = "Hello from the model"
+
+
+def test_huggingface_adapter_conforms():
+    with contextlib.ExitStack() as stack:
+        mock_tok_cls = stack.enter_context(patch(f"{_MODULE}.AutoTokenizer"))
+        stack.enter_context(patch(f"{_MODULE}.AutoModelForCausalLM"))
+        mock_pipeline = stack.enter_context(patch(f"{_MODULE}.pipeline"))
+        mock_torch = stack.enter_context(patch(f"{_MODULE}.torch"))
+        stack.enter_context(patch(f"{_MODULE}.TORCH_INSTALLED", True))
+        stack.enter_context(patch(f"{_MODULE}.TRANSFORMERS_INSTALLED", True))
+        stack.enter_context(patch(f"{_MODULE}.BitsAndBytesConfig"))
+        stack.enter_context(patch(f"{_MODULE}.TRANSFORMERS_V5", False))
+        mock_streamer_cls = stack.enter_context(
+            patch(f"{_MODULE}.TextIteratorStreamer")
+        )
+        mock_thread_cls = stack.enter_context(patch(f"{_MODULE}.Thread"))
+
+        mock_torch.float16 = "float16"
+        tokenizer = MagicMock()
+        tokenizer.apply_chat_template.return_value = "<formatted_prompt>"
+        mock_inputs = MagicMock()
+        mock_inputs.to.return_value = {"input_ids": MagicMock()}
+        tokenizer.return_value = mock_inputs
+        mock_tok_cls.from_pretrained.return_value = tokenizer
+
+        generator = MagicMock()
+        generator.return_value = [{"generated_text": _REPLY}]
+        mock_pipeline.return_value = generator
+
+        streamer = MagicMock()
+        streamer.__iter__ = MagicMock(return_value=iter([_REPLY[:5], _REPLY[5:], ""]))
+        mock_streamer_cls.return_value = streamer
+        mock_thread_cls.return_value = MagicMock()
+
+        from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
+
+        adapter = HuggingFaceAdapter(verbose=False, stream=True)
+
+        def recorded_request() -> object:
+            call = tokenizer.apply_chat_template.call_args
+            return call.args[0] if call and call.args else call.kwargs if call else None
+
+        @contextlib.contextmanager
+        def failure_mode():
+            generator.side_effect = RuntimeError("CUDA out of memory")
+            try:
+                yield
+            finally:
+                generator.side_effect = None
+
+        case = ChatModelConformanceCase(
+            model=adapter,
+            recorded_request=recorded_request,
+            failure_mode=failure_mode,
+            timeout_seconds=10,
+        )
+        report = asyncio.run(asyncio.wait_for(acheck_chat_model_conformance(case), 60))
+        assert report.ok, report.render()

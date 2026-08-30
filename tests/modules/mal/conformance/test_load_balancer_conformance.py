@@ -1,0 +1,75 @@
+# test_load_balancer_conformance.py
+
+"""The LoadBalancerAdapter through the shared chat-model conformance suite.
+
+The load manager does not stream, so the adapter yields one full-reply
+chunk; that shape satisfies the streaming check because the single chunk
+concatenates to the complete ainvoke content.
+"""
+
+import asyncio
+import contextlib
+from unittest.mock import MagicMock, patch
+
+import requests as _real_requests
+
+from fairlib.conformance import (
+    ChatModelConformanceCase,
+    acheck_chat_model_conformance,
+)
+
+_MODULE = "fairlib.modules.mal.load_balancer_adapter"
+_REPLY = "ready."
+
+
+def _json_response(payload) -> MagicMock:
+    response = MagicMock()
+    response.json.return_value = payload
+    response.raise_for_status = MagicMock()
+    response.status_code = 200
+    return response
+
+
+def test_load_balancer_adapter_conforms():
+    with patch(f"{_MODULE}.requests") as mock_requests:
+        mock_requests.exceptions = _real_requests.exceptions
+        mock_requests.get.return_value = _json_response(
+            {"supported_models": ["conformance-model"]}
+        )
+        mock_requests.post.return_value = _json_response(
+            {"choices": [{"message": {"content": _REPLY}}]}
+        )
+
+        from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
+
+        adapter = LoadBalancerAdapter(
+            manager_ip="10.0.0.1",
+            model="conformance-model",
+            port=8123,
+            preload_model=False,
+            verbose=False,
+        )
+
+        def recorded_request() -> object:
+            call = mock_requests.post.call_args
+            return call.kwargs.get("json") if call else None
+
+        @contextlib.contextmanager
+        def failure_mode():
+            healthy = mock_requests.post
+            mock_requests.post = MagicMock(
+                side_effect=_real_requests.exceptions.ConnectionError("transport down")
+            )
+            try:
+                yield
+            finally:
+                mock_requests.post = healthy
+
+        case = ChatModelConformanceCase(
+            model=adapter,
+            recorded_request=recorded_request,
+            failure_mode=failure_mode,
+            timeout_seconds=10,
+        )
+        report = asyncio.run(asyncio.wait_for(acheck_chat_model_conformance(case), 60))
+        assert report.ok, report.render()

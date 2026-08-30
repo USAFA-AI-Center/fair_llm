@@ -9,7 +9,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `fairlib.testing.conformance`: the tool (effector) conformance suite. Thirteen
+- `fairlib.conformance.chat_models`: the chat-model (adapter) conformance
+  suite. Eleven named checks written against the `AbstractChatModel`
+  contract: the declared surface, a `ModelDescription` from
+  `describe_config`, the capability dict, a sane token estimate, an
+  assistant `Message` from every call, the system turn reaching the
+  provider payload, statelessness across identical calls, sync/async
+  parity, streaming that concatenates to the one-shot content, failures
+  on the typed channel (`AdapterError`, with `DegradedResponse` carrying
+  the recovery policy), and cooperation with the event loop. An adapter
+  author declares one `ChatModelConformanceCase` (the model, optional
+  sample messages, a recorded-request hook for the wire-level checks, a
+  failure-mode hook, a determinism declaration, an optional timeout) and
+  reads a `ConformanceReport`; a check that could not observe the
+  property it names reports skipped, never passed. Every adapter fairlib
+  ships passes it over a recording fake transport
+  (`tests/modules/mal/conformance/`). Both suites share the verdict
+  types, and a report names its `subject`. Demo:
+  `demos/demo_chat_model_conformance.py`.
+- `fairlib.conformance`: the tool (effector) conformance suite. Thirteen
   named checks written against the `AbstractTool` contract and the executor:
   the declared attributes, the catalog entry rendered from the input schema,
   the typed output on a sample input, failure on the typed channel (the tool
@@ -42,6 +60,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The conformance and chaos suites are top-level packages:
+  `fairlib.conformance` and `fairlib.chaos`. A shipped proving
+  instrument is concrete implementation, not test code, so nothing in
+  fairlib lives under a testing umbrella. Migration: imports of
+  `fairlib.testing.chaos` (0.6.2) become `fairlib.chaos`; the
+  conformance suite has only ever shipped as `fairlib.conformance`.
+- `AnthropicAdapter.stream` and `OllamaAdapter.stream` drive their
+  async generators on a private event loop, so a caller thread that
+  has no event loop of its own can iterate them; the chat-model
+  conformance suite holds every shipped adapter to this.
 - Shipped tools whose bodies block hand that work to a thread, so the event
   loop stays free for everything else on it (the event bus, streaming,
   sibling agents, and the parallel read group) while the work runs:

@@ -1,0 +1,75 @@
+# test_ollama_conformance.py
+
+"""The OllamaAdapter through the shared chat-model conformance suite."""
+
+import asyncio
+import contextlib
+import json
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+httpx = pytest.importorskip("httpx", reason="httpx not installed")
+
+from fairlib.conformance import (
+    ChatModelConformanceCase,
+    acheck_chat_model_conformance,
+)
+from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
+
+_REPLY = "ready."
+_CHUNK_TEXTS = (_REPLY[:3], _REPLY[3:])
+
+
+class _FakeStreamResponse:
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc_info):
+        return False
+
+    def raise_for_status(self) -> None:
+        return None
+
+    async def aiter_lines(self):
+        for text in _CHUNK_TEXTS:
+            yield json.dumps({"message": {"content": text}})
+
+
+def _conforming_case() -> ChatModelConformanceCase:
+    adapter = OllamaAdapter(model_name="conformance-llama")
+
+    response = MagicMock()
+    response.raise_for_status = MagicMock()
+    response.json.return_value = {"message": {"role": "assistant", "content": _REPLY}}
+    client = MagicMock()
+    client.post = AsyncMock(return_value=response)
+    client.stream = MagicMock(side_effect=lambda *args, **kwargs: _FakeStreamResponse())
+    adapter.client = client
+
+    def recorded_request() -> object:
+        call = client.post.call_args
+        return call.kwargs.get("json") if call else None
+
+    @contextlib.contextmanager
+    def failure_mode():
+        healthy = client.post
+        client.post = AsyncMock(side_effect=httpx.ConnectError("transport down"))
+        try:
+            yield
+        finally:
+            client.post = healthy
+
+    return ChatModelConformanceCase(
+        model=adapter,
+        recorded_request=recorded_request,
+        failure_mode=failure_mode,
+        timeout_seconds=10,
+    )
+
+
+def test_ollama_adapter_conforms():
+    report = asyncio.run(
+        asyncio.wait_for(acheck_chat_model_conformance(_conforming_case()), 60)
+    )
+    assert report.ok, report.render()

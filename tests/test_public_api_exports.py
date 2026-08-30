@@ -95,21 +95,29 @@ def test_lazy_map_keys_have_type_checking_imports() -> None:
 
 def test_conformance_suite_importable_from_fairlib() -> None:
     from fairlib import (
+        CHAT_MODEL_CHECKS,
         TOOL_CHECKS,
         CallDeadlineError,
+        ChatModelConformanceCase,
         CheckStatus,
         ConformanceFinding,
         ConformanceReport,
         ResetHookError,
         ToolConformanceCase,
+        acheck_chat_model_conformance,
         acheck_tool_conformance,
+        check_chat_model_conformance,
         check_tool_conformance,
     )
 
     assert CheckStatus.SKIPPED.value == "skipped"
     assert callable(check_tool_conformance)
     assert callable(acheck_tool_conformance)
+    assert callable(check_chat_model_conformance)
+    assert callable(acheck_chat_model_conformance)
+    assert ChatModelConformanceCase is not None
     assert len(TOOL_CHECKS) == 13
+    assert len(CHAT_MODEL_CHECKS) == 11
     assert ToolConformanceCase is not None
     assert ConformanceFinding is not None
     assert ConformanceReport is not None

@@ -1,0 +1,523 @@
+"""The chat-model (adapter) conformance suite.
+
+Every check is written against the AbstractChatModel contract in
+fairlib.core.interfaces.llm, never against a particular provider. A check
+never raises: its verdict is a ConformanceFinding, and the findings for one
+adapter form a ConformanceReport, so a failing adapter is described rather
+than thrown. The suite is pytest-free so it can be imported from any test
+runner, a notebook, or a demo.
+
+Static checks read the declared surface: the call methods, the capability
+dict, the config description, and the token estimator. Behavioral checks
+call the adapter on the sample messages a ChatModelConformanceCase supplies
+and are reported as skipped when the case supplies no way to observe them,
+so an adapter without a recording transport still gets its declaration
+checked. A check that could not observe the property it names reports
+skipped, never passed, so a green line is always evidence.
+
+The adapter under test is untrusted: every attribute is read under a
+guard, every rendered text is measured as an exact str, and a case may set
+timeout_seconds so a call that never returns is a finding instead of a
+hang. The bound covers what is awaited; a synchronous body that never
+yields cannot be preempted from inside the loop, and the loop check
+reports the shape when it can see it.
+
+Evidence for the wire-level checks (system-message delivery, statelessness)
+comes from the case's recorded_request hook: whatever object the case's
+transport recorded for the most recent call, rendered with repr and
+searched as text, so the checks stay provider-agnostic.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import time
+from dataclasses import dataclass
+from typing import (
+    Awaitable,
+    Callable,
+    ContextManager,
+    List,
+    Optional,
+    Tuple,
+)
+
+from fairlib.conformance.tools import (
+    CallDeadlineError,
+    CheckStatus,
+    ConformanceFinding,
+    ConformanceReport,
+    bounded_await,
+)
+from fairlib.core.errors import AdapterError, DegradedResponse
+from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
+from fairlib.core.limits import (
+    bounded,
+    exact_isinstance,
+    exact_str,
+    exception_text,
+    exception_type_name,
+)
+from fairlib.core.message import Message
+
+# Wall-clock budget past which a call that never yields to the event loop is
+# a blocking body; shorter calls cannot be told apart from a cooperative one.
+_BLOCKING_BUDGET_SECONDS = 0.05
+_TICK_SECONDS = 0.005
+_SNIPPET_CHARS = 80
+
+
+def default_sample_messages() -> List[Message]:
+    """A two-message sample with a system turn the delivery check can trace."""
+    return [
+        Message(role="system", content="You are a conformance fixture."),
+        Message(role="user", content="Reply with one short word."),
+    ]
+
+
+@dataclass(frozen=True)
+class ChatModelConformanceCase:
+    """What the suite needs to know about one chat model.
+
+    The behavioral checks call the model up to seven times per report, so
+    the sample must be safe to repeat; a case pointed at a paid live
+    endpoint spends real money per report.
+
+    Attributes:
+        model: The chat model under test, fully constructed.
+        sample_messages: The conversation every behavioral check sends.
+            None uses default_sample_messages(). The system-message
+            delivery check traces the first system turn's content, and
+            skips when the sample has no system turn.
+        recorded_request: Returns the transport-level payload of the most
+            recent call, however the case's transport records it. None
+            skips the wire-level checks (delivery, statelessness).
+        failure_mode: A context manager under which every transport call
+            fails with the provider's native error, so the typed-failure
+            check can observe the error channel. None skips that check.
+        deterministic: Whether identical calls produce identical response
+            text on this transport. A recording fake is; a live model is
+            not, and the parity and streaming-content comparisons skip.
+        timeout_seconds: Wall-clock bound on each call of the model; a
+            call that overruns it is a failed finding. 0 means unbounded.
+        label: A name for the report; the described model_name when None.
+    """
+
+    model: AbstractChatModel
+    sample_messages: Optional[List[Message]] = None
+    recorded_request: Optional[Callable[[], object]] = None
+    failure_mode: Optional[Callable[[], ContextManager[None]]] = None
+    deterministic: bool = True
+    timeout_seconds: float = 0
+    label: Optional[str] = None
+
+    @property
+    def report_name(self) -> str:
+        """The report's header: the label, the described model name, or the class."""
+        if self.label:
+            return self.label
+        try:
+            described = self.model.describe_config()
+            name = described.model_name
+        except Exception:
+            return type(self.model).__name__
+        if exact_isinstance(name, str) and name:
+            return exact_str(name)
+        return type(self.model).__name__
+
+    @property
+    def messages(self) -> List[Message]:
+        return (
+            list(self.sample_messages)
+            if self.sample_messages is not None
+            else default_sample_messages()
+        )
+
+    async def call(self, awaitable: Awaitable[Message]) -> Message:
+        """Await one call of the model within the timeout."""
+        return await bounded_await(awaitable, self.timeout_seconds)
+
+
+_Check = Callable[[ChatModelConformanceCase], Awaitable[ConformanceFinding]]
+
+
+def _passed(check: str, detail: str = "") -> ConformanceFinding:
+    return ConformanceFinding(check, CheckStatus.PASSED, detail)
+
+
+def _failed(check: str, detail: str) -> ConformanceFinding:
+    return ConformanceFinding(check, CheckStatus.FAILED, detail)
+
+
+def _skipped(check: str, detail: str) -> ConformanceFinding:
+    return ConformanceFinding(check, CheckStatus.SKIPPED, detail)
+
+
+def _failure_text(exc: BaseException) -> str:
+    if exact_isinstance(exc, asyncio.TimeoutError) or exact_isinstance(
+        exc, CallDeadlineError
+    ):
+        return "the call exceeded timeout_seconds"
+    return f"{exception_type_name(exc)}: {exception_text(exc)}"
+
+
+def _system_needle(case: ChatModelConformanceCase) -> Optional[str]:
+    """The first system turn's content, the delivery check's evidence text."""
+    for message in case.messages:
+        if exact_str(message.role) == "system" and exact_isinstance(
+            message.content, str
+        ):
+            return exact_str(message.content)
+    return None
+
+
+def _reply_error(reply: object) -> str:
+    """Why an object is not the assistant Message the contract requires; empty when it is."""
+    if not exact_isinstance(reply, Message):
+        return f"returned {type(reply).__name__}, not a Message"
+    if not exact_isinstance(reply.content, str):
+        return f"reply content is {type(reply.content).__name__}, not a str"
+    if exact_str(reply.role) != "assistant":
+        return f"reply role is {exact_str(str(reply.role))!r}, not 'assistant'"
+    return ""
+
+
+# The declared contract.
+
+
+async def _check_declared_surface(case: ChatModelConformanceCase) -> ConformanceFinding:
+    check = "declared_surface"
+    missing = []
+    for name in (
+        "invoke",
+        "ainvoke",
+        "stream",
+        "astream",
+        "get_model_capabilities",
+        "describe_config",
+        "estimate_token_count",
+    ):
+        member = getattr(case.model, name, None)
+        if not callable(member):
+            missing.append(name)
+    if missing:
+        return _failed(check, f"missing or not callable: {', '.join(missing)}")
+    return _passed(check, "all seven contract methods present")
+
+
+async def _check_describe_config(case: ChatModelConformanceCase) -> ConformanceFinding:
+    check = "describe_config"
+    described = case.model.describe_config()
+    if not exact_isinstance(described, ModelDescription):
+        return _failed(
+            check,
+            f"describe_config() returned {type(described).__name__}, "
+            "not a ModelDescription",
+        )
+    for field in ("adapter", "model_name", "provider"):
+        value = getattr(described, field, None)
+        if not exact_isinstance(value, str) or not exact_str(value).strip():
+            return _failed(check, f"{field} must be a non-empty str")
+    return _passed(
+        check, f"{exact_str(described.adapter)} / {exact_str(described.model_name)}"
+    )
+
+
+async def _check_capabilities(case: ChatModelConformanceCase) -> ConformanceFinding:
+    check = "capabilities"
+    capabilities = case.model.get_model_capabilities()
+    if not exact_isinstance(capabilities, dict):
+        return _failed(
+            check,
+            f"get_model_capabilities() returned {type(capabilities).__name__}, "
+            "not a dict",
+        )
+    for key in capabilities:
+        if not exact_isinstance(key, str):
+            return _failed(
+                check, f"capability key {key!r} is {type(key).__name__}, not a str"
+            )
+    return _passed(check, f"{len(capabilities)} capability key(s)")
+
+
+async def _check_token_estimate(case: ChatModelConformanceCase) -> ConformanceFinding:
+    check = "token_estimate"
+    short = case.model.estimate_token_count("word")
+    long = case.model.estimate_token_count("word " * 200)
+    for value in (short, long):
+        if not exact_isinstance(value, int) or value < 0:
+            return _failed(
+                check,
+                f"estimate_token_count returned {value!r}, not a non-negative int",
+            )
+    if long < short:
+        return _failed(
+            check,
+            f"estimate shrank as text grew: {short} for one word, {long} for 200",
+        )
+    return _passed(check, f"{short} for one word, {long} for 200")
+
+
+# The behavioral contract.
+
+
+async def _check_ainvoke_reply(case: ChatModelConformanceCase) -> ConformanceFinding:
+    check = "ainvoke_returns_assistant_message"
+    try:
+        reply = await case.call(case.model.ainvoke(case.messages))
+    except Exception as exc:
+        return _failed(check, f"ainvoke raised {_failure_text(exc)}")
+    error = _reply_error(reply)
+    if error:
+        return _failed(check, error)
+    return _passed(check, f"{len(exact_str(reply.content))} chars of content")
+
+
+async def _check_system_delivery(case: ChatModelConformanceCase) -> ConformanceFinding:
+    check = "system_message_delivery"
+    needle = _system_needle(case)
+    if needle is None:
+        return _skipped(check, "the sample has no system turn to trace")
+    if case.recorded_request is None:
+        return _skipped(check, "no recorded_request hook to observe the payload")
+    try:
+        await case.call(case.model.ainvoke(case.messages))
+    except Exception as exc:
+        return _failed(check, f"ainvoke raised {_failure_text(exc)}")
+    payload = repr(case.recorded_request())
+    if needle not in payload:
+        return _failed(
+            check,
+            "the system turn's content does not reach the provider payload; "
+            f"looked for {bounded(needle, _SNIPPET_CHARS)!r}",
+        )
+    return _passed(check, "the system turn's content reaches the provider payload")
+
+
+async def _check_stateless_calls(case: ChatModelConformanceCase) -> ConformanceFinding:
+    check = "stateless_calls"
+    if case.recorded_request is None:
+        return _skipped(check, "no recorded_request hook to observe the payload")
+    try:
+        await case.call(case.model.ainvoke(case.messages))
+        first = repr(case.recorded_request())
+        await case.call(case.model.ainvoke(case.messages))
+        second = repr(case.recorded_request())
+    except Exception as exc:
+        return _failed(check, f"ainvoke raised {_failure_text(exc)}")
+    if first != second:
+        return _failed(
+            check,
+            "two identical calls sent different payloads; the adapter is "
+            "carrying state between calls",
+        )
+    return _passed(check, "identical calls send identical payloads")
+
+
+async def _check_sync_async_parity(
+    case: ChatModelConformanceCase,
+) -> ConformanceFinding:
+    check = "sync_async_parity"
+    try:
+        sync_reply = await case.call(
+            asyncio.to_thread(case.model.invoke, case.messages)
+        )
+        async_reply = await case.call(case.model.ainvoke(case.messages))
+    except Exception as exc:
+        return _failed(check, f"a call raised {_failure_text(exc)}")
+    for reply, name in ((sync_reply, "invoke"), (async_reply, "ainvoke")):
+        error = _reply_error(reply)
+        if error:
+            return _failed(check, f"{name} {error}")
+    if not case.deterministic:
+        return _skipped(check, "responses are not deterministic on this transport")
+    if exact_str(sync_reply.content) != exact_str(async_reply.content):
+        return _failed(check, "invoke and ainvoke return different content")
+    return _passed(check, "invoke and ainvoke agree")
+
+
+async def _check_streaming(case: ChatModelConformanceCase) -> ConformanceFinding:
+    check = "streaming_consistency"
+
+    def _drain_sync() -> List[Message]:
+        return list(case.model.stream(case.messages))
+
+    async def _drain_async() -> List[Message]:
+        chunks: List[Message] = []
+        async for chunk in case.model.astream(case.messages):
+            chunks.append(chunk)
+        return chunks
+
+    try:
+        sync_chunks = await case.call(asyncio.to_thread(_drain_sync))
+        async_chunks = await case.call(_drain_async())
+    except Exception as exc:
+        return _failed(check, f"streaming raised {_failure_text(exc)}")
+    for chunks, name in ((sync_chunks, "stream"), (async_chunks, "astream")):
+        if not chunks:
+            return _failed(check, f"{name} yielded no chunks")
+        for chunk in chunks:
+            if not exact_isinstance(chunk, Message):
+                return _failed(
+                    check,
+                    f"{name} yielded {type(chunk).__name__}, not a Message",
+                )
+    if not case.deterministic:
+        return _skipped(check, "responses are not deterministic on this transport")
+    joined = "".join(exact_str(chunk.content) for chunk in async_chunks)
+    try:
+        reply = await case.call(case.model.ainvoke(case.messages))
+    except Exception as exc:
+        return _failed(check, f"ainvoke raised {_failure_text(exc)}")
+    if joined != exact_str(reply.content):
+        return _failed(
+            check,
+            "astream chunks do not concatenate to ainvoke's content: "
+            f"{bounded(joined, _SNIPPET_CHARS)!r} vs "
+            f"{bounded(exact_str(reply.content), _SNIPPET_CHARS)!r}",
+        )
+    return _passed(
+        check,
+        f"{len(sync_chunks)} sync / {len(async_chunks)} async chunk(s), "
+        "concatenating to ainvoke's content",
+    )
+
+
+async def _check_typed_failure(case: ChatModelConformanceCase) -> ConformanceFinding:
+    check = "typed_failure"
+    if case.failure_mode is None:
+        return _skipped(check, "no failure_mode hook to observe the error channel")
+    try:
+        with case.failure_mode():
+            await case.call(case.model.ainvoke(case.messages))
+    except AdapterError as exc:
+        if type(exc) is not AdapterError and not exact_isinstance(
+            exc, DegradedResponse
+        ):
+            # A subclass of AdapterError other than DegradedResponse still
+            # travels on the typed channel the load balancer fails over on.
+            pass
+        kind = getattr(exc, "kind", None)
+        detail = f"{exception_type_name(exc)}"
+        if kind is not None:
+            detail = f"{detail} kind={exact_str(str(kind))}"
+        return _passed(check, detail)
+    except Exception as exc:
+        return _failed(
+            check,
+            "a transport failure escaped as "
+            f"{_failure_text(exc)}; the contract is a provider-tagged "
+            "AdapterError (DegradedResponse carries the recovery policy)",
+        )
+    return _failed(
+        check, "the failing transport produced a reply instead of a typed error"
+    )
+
+
+async def _check_cooperates_with_loop(
+    case: ChatModelConformanceCase,
+) -> ConformanceFinding:
+    check = "ainvoke_cooperates_with_the_loop"
+    ticks = 0
+
+    async def ticker() -> None:
+        nonlocal ticks
+        while True:
+            await asyncio.sleep(_TICK_SECONDS)
+            ticks += 1
+
+    task = asyncio.create_task(ticker())
+    started = time.perf_counter()
+    try:
+        await case.call(case.model.ainvoke(case.messages))
+    except Exception as exc:
+        return _failed(check, f"ainvoke raised {_failure_text(exc)}")
+    finally:
+        elapsed = time.perf_counter() - started
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+    if ticks == 0 and elapsed >= _BLOCKING_BUDGET_SECONDS:
+        return _failed(
+            check,
+            f"ainvoke held the event loop for {elapsed * 1000:.0f} ms; "
+            "hand blocking work to a thread",
+        )
+    if ticks == 0:
+        return _skipped(
+            check,
+            f"{elapsed * 1000:.0f} ms is too fast to tell a blocking body "
+            "from a cooperative one",
+        )
+    return _passed(
+        check, f"{elapsed * 1000:.0f} ms, {ticks} loop tick(s) during the call"
+    )
+
+
+_CHECKS: Tuple[Tuple[str, _Check], ...] = (
+    ("declared_surface", _check_declared_surface),
+    ("describe_config", _check_describe_config),
+    ("capabilities", _check_capabilities),
+    ("token_estimate", _check_token_estimate),
+    ("ainvoke_returns_assistant_message", _check_ainvoke_reply),
+    ("system_message_delivery", _check_system_delivery),
+    ("stateless_calls", _check_stateless_calls),
+    ("sync_async_parity", _check_sync_async_parity),
+    ("streaming_consistency", _check_streaming),
+    ("typed_failure", _check_typed_failure),
+    ("ainvoke_cooperates_with_the_loop", _check_cooperates_with_loop),
+)
+
+CHAT_MODEL_CHECKS: Tuple[str, ...] = tuple(name for name, _ in _CHECKS)
+"""The check names, in the order a report lists them."""
+
+
+async def acheck_chat_model_conformance(
+    case: ChatModelConformanceCase,
+) -> ConformanceReport:
+    """Run every check over the case and return the report.
+
+    Nothing the adapter throws escapes, whatever its base class; only the
+    caller's own interrupts (KeyboardInterrupt, SystemExit, a cancellation
+    of the suite's task) propagate.
+    """
+    findings: List[ConformanceFinding] = []
+    for name, check in _CHECKS:
+        try:
+            findings.append(await check(case))
+        except (KeyboardInterrupt, SystemExit):
+            raise
+        except asyncio.CancelledError:
+            task = asyncio.current_task()
+            if task is not None and task.cancelling():
+                # The suite's own task is being cancelled; that is the caller's.
+                raise
+            findings.append(
+                _failed(
+                    name,
+                    "the adapter let a cancellation escape that was not the suite's",
+                )
+            )
+        except BaseException as exc:
+            findings.append(_failed(name, f"check raised {_failure_text(exc)}"))
+    return ConformanceReport(case.report_name, tuple(findings))
+
+
+def check_chat_model_conformance(case: ChatModelConformanceCase) -> ConformanceReport:
+    """Synchronous form of acheck_chat_model_conformance for a caller with no event loop.
+
+    Raises:
+        ConfigurationError: when called from inside a running event loop;
+            await acheck_chat_model_conformance there instead.
+    """
+    from fairlib.core.errors import ConfigurationError
+
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(acheck_chat_model_conformance(case))
+    raise ConfigurationError(
+        "check_chat_model_conformance was called inside a running event loop; "
+        "await acheck_chat_model_conformance instead."
+    )

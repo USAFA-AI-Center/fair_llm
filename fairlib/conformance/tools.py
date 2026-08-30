@@ -107,9 +107,13 @@ class ConformanceFinding:
 
 @dataclass(frozen=True)
 class ConformanceReport:
-    """Every finding for one tool, in check order."""
+    """Every finding for one subject, in check order.
 
-    tool_name: str
+    The subject is the name of what was checked: a tool for the tool
+    suite, a chat model for the adapter suite.
+    """
+
+    subject: str
     findings: Tuple[ConformanceFinding, ...]
 
     @property
@@ -128,7 +132,7 @@ class ConformanceReport:
     def render(self) -> str:
         """One header line and one line per finding."""
         verdict = "conforms" if self.ok else f"{len(self.failures)} failure(s)"
-        lines = [f"{log_safe(self.tool_name, 0)}: {verdict}"]
+        lines = [f"{log_safe(self.subject, 0)}: {verdict}"]
         lines.extend("  " + f.render() for f in self.findings)
         return "\n".join(lines)
 
@@ -201,22 +205,8 @@ class ToolConformanceCase:
             ) from exc
 
     async def bounded(self, awaitable: Awaitable[_R]) -> _R:
-        """Await a call of the tool within timeout_seconds (0 = unbounded).
-
-        A body that swallows its cancellation and returns late is still
-        over the deadline: the elapsed time is checked on return as well.
-        """
-        if self.timeout_seconds <= 0:
-            return await awaitable
-        started = time.perf_counter()
-        result = await asyncio.wait_for(awaitable, timeout=self.timeout_seconds)
-        elapsed = time.perf_counter() - started
-        if elapsed > self.timeout_seconds:
-            raise CallDeadlineError(
-                f"the call returned after {elapsed:.3f}s, "
-                f"over timeout_seconds={self.timeout_seconds}"
-            )
-        return result
+        """Await a call of the tool within timeout_seconds (0 = unbounded)."""
+        return await bounded_await(awaitable, self.timeout_seconds)
 
     async def call(self, tool_input: BaseModel) -> ToolOutput:
         """Run the reset hook, then the tool on tool_input within the timeout."""
@@ -229,7 +219,27 @@ class ResetHookError(ConfigurationError):
 
 
 class CallDeadlineError(FairlibError):
-    """A call of the tool ran past the case's timeout_seconds and returned late."""
+    """A call of the subject ran past the case's timeout_seconds and returned late."""
+
+
+async def bounded_await(awaitable: Awaitable[_R], timeout_seconds: float) -> _R:
+    """Await a call of the subject under test within timeout_seconds (0 = unbounded).
+
+    A body that swallows its cancellation and returns late is still over
+    the deadline: the elapsed time is checked on return as well. Both
+    conformance suites bound their calls through here.
+    """
+    if timeout_seconds <= 0:
+        return await awaitable
+    started = time.perf_counter()
+    result = await asyncio.wait_for(awaitable, timeout=timeout_seconds)
+    elapsed = time.perf_counter() - started
+    if elapsed > timeout_seconds:
+        raise CallDeadlineError(
+            f"the call returned after {elapsed:.3f}s, "
+            f"over timeout_seconds={timeout_seconds}"
+        )
+    return result
 
 
 _Check = Callable[[ToolConformanceCase], Awaitable[ConformanceFinding]]

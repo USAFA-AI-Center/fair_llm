@@ -257,16 +257,20 @@ _LAZY_LOAD_MAP = {
     # Document ingestion and MCP registry assembly
     "DocumentProcessor": "fairlib.utils.document_processor",
     "create_mcp_enhanced_registry": "fairlib.modules.mcp",
-    # Tool conformance suite
-    "ToolConformanceCase": "fairlib.testing.conformance",
-    "ConformanceFinding": "fairlib.testing.conformance",
-    "ConformanceReport": "fairlib.testing.conformance",
-    "CheckStatus": "fairlib.testing.conformance",
-    "TOOL_CHECKS": "fairlib.testing.conformance",
-    "CallDeadlineError": "fairlib.testing.conformance",
-    "ResetHookError": "fairlib.testing.conformance",
-    "check_tool_conformance": "fairlib.testing.conformance",
-    "acheck_tool_conformance": "fairlib.testing.conformance",
+    # Conformance suites
+    "ChatModelConformanceCase": "fairlib.conformance",
+    "CHAT_MODEL_CHECKS": "fairlib.conformance",
+    "check_chat_model_conformance": "fairlib.conformance",
+    "acheck_chat_model_conformance": "fairlib.conformance",
+    "ToolConformanceCase": "fairlib.conformance",
+    "ConformanceFinding": "fairlib.conformance",
+    "ConformanceReport": "fairlib.conformance",
+    "CheckStatus": "fairlib.conformance",
+    "TOOL_CHECKS": "fairlib.conformance",
+    "CallDeadlineError": "fairlib.conformance",
+    "ResetHookError": "fairlib.conformance",
+    "check_tool_conformance": "fairlib.conformance",
+    "acheck_tool_conformance": "fairlib.conformance",
 }
 
 # A literal list rather than one computed from _LAZY_LOAD_MAP, because static
@@ -506,7 +510,11 @@ __all__ = [
     # Document ingestion and MCP registry assembly
     "DocumentProcessor",
     "create_mcp_enhanced_registry",
-    # Tool conformance suite
+    # Conformance suites
+    "ChatModelConformanceCase",
+    "CHAT_MODEL_CHECKS",
+    "check_chat_model_conformance",
+    "acheck_chat_model_conformance",
     "ToolConformanceCase",
     "ConformanceFinding",
     "ConformanceReport",
@@ -725,8 +733,12 @@ if TYPE_CHECKING:
     from fairlib.utils.document_processor import DocumentProcessor
     from fairlib.modules.mcp import create_mcp_enhanced_registry
 
-    # Tool conformance suite
-    from fairlib.testing.conformance import (
+    # Conformance suites
+    from fairlib.conformance import (
+        ChatModelConformanceCase,
+        CHAT_MODEL_CHECKS,
+        check_chat_model_conformance,
+        acheck_chat_model_conformance,
         ToolConformanceCase,
         ConformanceFinding,
         ConformanceReport,
