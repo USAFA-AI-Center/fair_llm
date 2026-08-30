@@ -29,8 +29,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   exact str, report lines kept to plain visible text so a control byte in
   a tool-authored name or message cannot forge one, and the required-field
   probe done as a single validation of an empty payload so its cost stays
-  linear in the declared schema), is pytest-free, and ships in the wheel. Every tool fairlib
-  ships passes it (`tests/modules/action/tools/test_shipped_tools_conform.py`),
+  linear in the declared schema), is pytest-free, and ships in the wheel.
+  Every tool fairlib ships passes it
+  (`tests/modules/action/tools/test_shipped_tools_conform.py`),
   MCP-backed tools included, and a guard test that walks the package on
   disk fails when a tool appears without a case. Demo:
   `demos/demo_tool_conformance.py`.

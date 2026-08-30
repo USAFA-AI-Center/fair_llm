@@ -5,7 +5,7 @@ import os
 import time
 
 import pytest
-from pydantic import BaseModel, model_validator
+from pydantic import AliasChoices, BaseModel, Field, model_validator
 
 from fairlib.core.errors import ConfigurationError, ToolInvocationError
 from fairlib.core.interfaces.tools import (
@@ -775,6 +775,37 @@ def test_a_render_whose_class_lies_is_the_render_finding_not_a_type_error():
     assert "returned _SpoofedNotStr, not a str" in _detail(
         report, "returns_output_schema"
     )
+
+
+class _AliasedInput(BaseModel):
+    value: str = Field(alias="Value")
+
+
+class _AliasedTool(EchoTool):
+    input_schema = _AliasedInput
+
+
+class _ChoicesInput(BaseModel):
+    value: str = Field(validation_alias=AliasChoices("Value", "val"))
+
+
+class _ChoicesTool(EchoTool):
+    input_schema = _ChoicesInput
+
+
+def test_a_required_field_behind_an_alias_is_seen_as_enforced():
+    # Pydantic reports the missing field at its alias, not its name; the
+    # probe must attribute that error to the field instead of failing it.
+    for tool in (_AliasedTool(), _ChoicesTool()):
+        report = check_tool_conformance(
+            _case(
+                tool,
+                sample_input=None,
+                expected_fragment=None,
+                failing_input=None,
+            )
+        )
+        assert _status(report, "input_schema") is CheckStatus.PASSED, report.render()
 
 
 _VALIDATE_CALLS: list = []

@@ -319,7 +319,9 @@ async def _check_input_schema(case: ToolConformanceCase) -> ConformanceFinding:
         # One validation of an empty payload observes every required field at
         # once: pydantic reports a missing-type error per absent field, so the
         # probe stays linear in a schema the tool under test declared. Only a
-        # missing error at the field's own location counts as evidence.
+        # missing error at one of the field's own locations counts as
+        # evidence, and a missing error the probe cannot attribute to any
+        # declared field reads as masking, never as the field's absence.
         try:
             schema.model_validate({})
         except ValidationError as exc:
@@ -329,9 +331,16 @@ async def _check_input_schema(case: ToolConformanceCase) -> ConformanceFinding:
                 for e in errors
                 if e.get("type") == "missing" and len(e.get("loc", ())) == 1
             }
-            unenforced = [n for n in required if n not in missing_locs]
+            loc_names = {
+                n: _field_loc_names(n, f) for n, f in schema.model_fields.items()
+            }
+            unenforced = [n for n in required if not (loc_names[n] & missing_locs)]
             if unenforced:
-                if any(e.get("type") != "missing" for e in errors):
+                attributed: set = set().union(*loc_names.values())
+                masked = any(e.get("type") != "missing" for e in errors) or bool(
+                    missing_locs - attributed
+                )
+                if masked:
                     return _skipped(
                         "input_schema",
                         f"required field {unenforced[0]!r} is unobserved: "
@@ -350,6 +359,27 @@ async def _check_input_schema(case: ToolConformanceCase) -> ConformanceFinding:
             )
     detail = f"{schema.__name__}, {len(required)} required field(s)"
     return _passed("input_schema", detail)
+
+
+def _field_loc_names(name: str, field: object) -> FrozenSet[str]:
+    """Every location a missing error for the field can be reported at.
+
+    Pydantic reports a missing field at its validation alias when one is
+    declared, so the field name alone does not identify the error; an
+    AliasChoices contributes each of its str choices.
+    """
+    names = {name}
+    for declared in (
+        getattr(field, "alias", None),
+        getattr(field, "validation_alias", None),
+    ):
+        if exact_isinstance(declared, str):
+            names.add(declared)
+        else:
+            for choice in getattr(declared, "choices", None) or ():
+                if exact_isinstance(choice, str):
+                    names.add(choice)
+    return frozenset(names)
 
 
 async def _check_output_schema(case: ToolConformanceCase) -> ConformanceFinding:
