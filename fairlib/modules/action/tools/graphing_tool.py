@@ -34,7 +34,7 @@ logger = get_logger(__name__)
 _PLOT_LOCK = threading.Lock()
 
 
-class GraphingTool(AbstractTool):
+class GraphingTool(AbstractTool[StringInput]):
     """
     Generates plotting code for structured data, runs it through the security
     manager's sandbox, and returns metadata for the saved plot.

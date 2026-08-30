@@ -79,7 +79,7 @@ class ShellResult(ToolOutput):
         return "\n".join(parts)
 
 
-class ShellTool(_RootedTool):
+class ShellTool(_RootedTool[ShellInput]):
     """Run a shell command confined to the tool's root, screened by security."""
 
     name = "shell"

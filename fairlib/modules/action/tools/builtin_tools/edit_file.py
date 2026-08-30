@@ -38,7 +38,7 @@ class EditResult(ToolOutput):
         return f"Edited {self.path} ({self.bytes_written} bytes)."
 
 
-class EditFileTool(RootedWriteTool):
+class EditFileTool(RootedWriteTool[EditFileInput]):
     """Replace one unique substring in an existing text file within the root."""
 
     name = "edit_file"

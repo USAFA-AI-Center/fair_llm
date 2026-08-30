@@ -189,7 +189,7 @@ class SearchType(Enum):
     FINANCIAL = "financial"
 
 
-class WebSearcherTool(AbstractTool):
+class WebSearcherTool(AbstractTool[WebSearchInput]):
     """
     Web search over synchronous HTTP, run in a worker thread, with connection
     pooling and a result cache.

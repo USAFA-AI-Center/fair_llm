@@ -78,7 +78,7 @@ class WorkerSubtaskInput(BaseModel):
     )
 
 
-class WorkerAgentTool(AbstractTool):
+class WorkerAgentTool(AbstractTool[BaseModel]):
     """Adapts any BaseAgent into a typed tool a manager can call.
 
     The adapter is the whole workers-as-tools trick: once a worker is a

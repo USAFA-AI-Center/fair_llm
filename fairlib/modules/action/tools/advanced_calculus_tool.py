@@ -124,7 +124,7 @@ def _exponent_over_limit(exponent: sympy.Expr, limit: int) -> bool:
     return False
 
 
-class AdvancedCalculusTool(AbstractTool):
+class AdvancedCalculusTool(AbstractTool[CalculusInput]):
     """
     Symbolic differentiation and integration of single-variable expressions
     using SymPy.

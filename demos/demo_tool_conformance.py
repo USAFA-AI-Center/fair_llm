@@ -80,7 +80,7 @@ class ConvertInput(BaseModel):
     to_unit: str = Field(description="The unit to convert into: m, km, mi, ft, or nmi.")
 
 
-class UnitConverterTool(AbstractTool):
+class UnitConverterTool(AbstractTool[ConvertInput]):
     """Convert a length between metric, imperial, and nautical units."""
 
     name = "convert_length"

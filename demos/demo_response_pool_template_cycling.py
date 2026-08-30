@@ -47,7 +47,7 @@ class HintInput(BaseModel):
     hint: str = Field(description="The core idea to redirect the student toward.")
 
 
-class TutorRedirectTool(AbstractTool):
+class TutorRedirectTool(AbstractTool[HintInput]):
     """Returns the next deterministic tutor redirect from a ResponsePool."""
 
     name = "tutor_redirect"

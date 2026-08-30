@@ -84,7 +84,7 @@ class GrepResult(ToolOutput):
         return f"{header}:\n{summary}\n\n{bodies}"
 
 
-class GrepTool(RootedFileTool):
+class GrepTool(RootedFileTool[GrepInput]):
     """Search file contents by regex within the tool's root, pure Python."""
 
     name = "grep"

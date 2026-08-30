@@ -32,7 +32,7 @@ class WriteResult(ToolOutput):
         return f"Wrote {self.bytes_written} bytes to {self.path}."
 
 
-class WriteFileTool(RootedWriteTool):
+class WriteFileTool(RootedWriteTool[WriteFileInput]):
     """Create a new text file within the tool's root; never overwrites."""
 
     name = "write_file"

@@ -12,7 +12,7 @@ including by way of a symlink.
 from pathlib import Path
 
 from fairlib.core.errors import ConfigurationError, ToolInvocationError
-from fairlib.core.interfaces.tools import AbstractTool, SideEffect
+from fairlib.core.interfaces.tools import AbstractTool, InputT, SideEffect
 
 # Bytes sampled from the head of a file to decide whether it is binary. A NUL in
 # the sample is the conventional binary signal; a binary file is refused rather
@@ -65,7 +65,7 @@ def is_binary_file(path: Path) -> bool:
         return looks_binary(handle.read(_BINARY_SNIFF_BYTES))
 
 
-class _RootedTool(AbstractTool):
+class _RootedTool(AbstractTool[InputT]):
     """Confinement base for a tool granted a single root directory.
 
     Holds the per-instance root and the resolve and relativize helpers. It
@@ -96,7 +96,7 @@ class _RootedTool(AbstractTool):
         return rel if rel != "." else ""
 
 
-class RootedFileTool(_RootedTool):
+class RootedFileTool(_RootedTool[InputT]):
     """Base for the read-only standard file tools.
 
     Declares a read-only side effect and the filesystem.read capability.
@@ -106,7 +106,7 @@ class RootedFileTool(_RootedTool):
     required_capability = "filesystem.read"
 
 
-class RootedWriteTool(_RootedTool):
+class RootedWriteTool(_RootedTool[InputT]):
     """Base for the mutating standard file tools (write, edit).
 
     Declares a mutating side effect and the filesystem.write capability, and

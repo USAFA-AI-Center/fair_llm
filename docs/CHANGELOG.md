@@ -42,6 +42,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `AbstractTool` is generic in its input model: a tool with a fixed schema
+  subclasses `AbstractTool[MyInput]` (a tool whose schema is built per
+  instance, `AbstractTool[BaseModel]`), so its `acall` override typed
+  against its own input model matches the base signature exactly and a
+  type checker accepts it. Every shipped tool and demo tool is
+  parameterized; a bare `AbstractTool` subclass keeps working unchanged.
+  The type variable `InputT` is importable from
+  `fairlib.core.interfaces.tools` for confinement bases that stay generic
+  (the rooted file tools).
+
 - Shipped tools whose bodies block hand that work to a thread, so the event
   loop stays free for everything else on it (the event bus, streaming,
   sibling agents, and the parallel read group) while the work runs:

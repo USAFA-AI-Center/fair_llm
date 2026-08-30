@@ -55,7 +55,7 @@ class DirListing(ToolOutput):
         return f"{label} ({len(self.entries)} entries)\n" + "\n".join(rows)
 
 
-class ListDirTool(RootedFileTool):
+class ListDirTool(RootedFileTool[ListDirInput]):
     """List a directory within the tool's root with size and timestamp signals."""
 
     name = "list_dir"

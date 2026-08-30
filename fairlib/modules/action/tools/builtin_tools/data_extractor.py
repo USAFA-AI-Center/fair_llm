@@ -715,7 +715,7 @@ Output JSON:
             return "general_data"
 
 
-class WebDataExtractor(AbstractTool):
+class WebDataExtractor(AbstractTool[StringInput]):
     """
     Extracts structured data from a web source, trying a chain of strategies
     (direct parse, LLM-constructed URL, linked files, LLM extraction) until

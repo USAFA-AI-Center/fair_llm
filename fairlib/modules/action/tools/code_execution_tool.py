@@ -83,7 +83,7 @@ def sandbox_code_execution(code: str, tests: str) -> str:
         )
 
 
-class CodeExecutionTool(AbstractTool):
+class CodeExecutionTool(AbstractTool[CodeExecutionInput]):
     """A tool that allows an agent to execute student code against unit tests."""
 
     name = "run_code_with_tests"

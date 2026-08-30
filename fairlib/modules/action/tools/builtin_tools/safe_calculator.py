@@ -22,7 +22,7 @@ class CalculatorInput(BaseModel):
     )
 
 
-class SafeCalculatorTool(AbstractTool):
+class SafeCalculatorTool(AbstractTool[CalculatorInput]):
     """
     Evaluates arithmetic expressions by walking their AST, so no code is
     executed. Supports +, -, *, /, and parentheses.

@@ -69,7 +69,7 @@ class FileContent(ToolOutput):
         return f"{header}\n{self.content}"
 
 
-class ReadFileTool(RootedFileTool):
+class ReadFileTool(RootedFileTool[ReadFileInput]):
     """Read a text file confined to the tool's root, windowed by line."""
 
     name = "read_file"

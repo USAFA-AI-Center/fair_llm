@@ -181,7 +181,7 @@ def _mcp_static_egress(mcp_client: "MCPClient") -> object:
     return None
 
 
-class MCPToolAdapter(AbstractTool):
+class MCPToolAdapter(AbstractTool[BaseModel]):
     """
     Wraps an MCP tool as an AbstractTool so ToolExecutor can run it like any
     native tool.

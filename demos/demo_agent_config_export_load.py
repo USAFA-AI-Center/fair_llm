@@ -294,7 +294,7 @@ async def demonstrate_agent_factory_injectable(llm):
         ToolOutput,
     )
 
-    class DemoEchoTool(AbstractTool):
+    class DemoEchoTool(AbstractTool[StringInput]):
         name = "DemoEchoTool"
         description = "Echoes input for injectable-registry demo."
         input_schema = StringInput

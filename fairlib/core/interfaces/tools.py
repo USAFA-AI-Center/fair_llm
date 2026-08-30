@@ -11,7 +11,18 @@ strings themselves and never hand-format error strings.
 
 from abc import ABC, abstractmethod
 from enum import Enum
-from typing import Dict, List, Optional, Sequence, Tuple, Type, TypeVar, Union, cast
+from typing import (
+    Dict,
+    Generic,
+    List,
+    Optional,
+    Sequence,
+    Tuple,
+    Type,
+    TypeVar,
+    Union,
+    cast,
+)
 
 from pydantic import BaseModel
 
@@ -142,7 +153,10 @@ def validate_network_egress_declaration(
             )
 
 
-class AbstractTool(ABC):
+InputT = TypeVar("InputT", bound=BaseModel)
+
+
+class AbstractTool(ABC, Generic[InputT]):
     """The abstract base class for all tools.
 
     A concrete tool declares the contract attributes below as class
@@ -152,11 +166,18 @@ class AbstractTool(ABC):
     production; it passes a validated instance of input_schema and renders
     the returned output, so a tool never sees a raw string and never returns
     one.
+
+    The class is generic in its input model: a tool with a fixed schema
+    subclasses AbstractTool[MyInput] so its acall override, typed against
+    MyInput, matches the base signature exactly; a tool whose schema is
+    built per instance subclasses AbstractTool[BaseModel]. A bare
+    AbstractTool subclass keeps working; it just gives a type checker
+    nothing to check the override against.
     """
 
     name: str
     description: str
-    input_schema: Type[BaseModel]
+    input_schema: Type[InputT]
     output_schema: Type[ToolOutput]
     side_effect: SideEffect
     required_capability: Optional[str] = None
@@ -171,7 +192,7 @@ class AbstractTool(ABC):
     network_egress: Optional[Union[Sequence[Tuple[str, int]], object]] = None
 
     @abstractmethod
-    async def acall(self, tool_input: BaseModel) -> ToolOutput:
+    async def acall(self, tool_input: InputT) -> ToolOutput:
         """Run the tool's logic over a validated input model.
 
         Args:
@@ -196,7 +217,7 @@ class AbstractTool(ABC):
         """
         ...
 
-    async def invoke(self, tool_input: BaseModel) -> ToolOutput:
+    async def invoke(self, tool_input: InputT) -> ToolOutput:
         """Run acall with typed ToolInvocationError wrapping and the
         ToolOutput isinstance guard, and nothing else.
 

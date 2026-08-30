@@ -80,3 +80,24 @@ def test_invoke_rejects_non_tool_output() -> None:
     tool = _BadReturnTool()
     with pytest.raises(ToolInvocationError, match="non-ToolOutput"):
         asyncio.run(tool.invoke(_OkInput(msg="x")))
+
+
+class _ParamTool(AbstractTool[_OkInput]):
+    name = "param_ok"
+    description = "A tool parameterized with its input model."
+    input_schema = _OkInput
+    output_schema = TextResult
+    side_effect = SideEffect.READ_ONLY
+
+    async def acall(self, tool_input: _OkInput) -> ToolOutput:
+        return TextResult(result=tool_input.msg)
+
+
+def test_a_parameterized_subclass_runs_and_subscripts() -> None:
+    # AbstractTool is generic in its input model; a parameterized subclass
+    # behaves identically at runtime and the subscription itself is usable.
+    result = asyncio.run(_ParamTool().invoke(_OkInput(msg="typed")))
+    assert isinstance(result, TextResult)
+    assert result.result == "typed"
+    assert issubclass(_ParamTool, AbstractTool)
+    assert AbstractTool[_OkInput] is not None

@@ -60,7 +60,7 @@ _POPULATIONS = {"france": "68 million", "japan": "125 million", "brazil": "203 m
 _in_flight = {"now": 0, "max": 0}
 
 
-class _SlowLookupTool(AbstractTool):
+class _SlowLookupTool(AbstractTool[StringInput]):
     """A read-only lookup that sleeps to simulate I/O, so parallelism is visible."""
 
     input_schema = StringInput
@@ -83,7 +83,7 @@ class _SlowLookupTool(AbstractTool):
             _in_flight["now"] -= 1
 
 
-class _ReportWriterTool(AbstractTool):
+class _ReportWriterTool(AbstractTool[StringInput]):
     """A mutating write that appends to a shared log, so barrier ordering is
     provable: every read that entered before the write must have finished
     before the write starts."""

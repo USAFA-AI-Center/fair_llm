@@ -37,7 +37,7 @@ class RAGQueryInput(BaseModel):
     )
 
 
-class RAGQueryTool(AbstractTool):
+class RAGQueryTool(AbstractTool[RAGQueryInput]):
     """Query a RAG knowledge base for relevant passages or to verify a claim."""
 
     # The name the agent will use to call this tool.

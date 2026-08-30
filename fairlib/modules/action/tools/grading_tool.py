@@ -82,7 +82,7 @@ def _wire_grading_network_egress(
         tool.network_egress = VERIFIED_NO_AGENT_SIDE_EGRESS
 
 
-class GradeEssayFromRubricTool(AbstractTool):
+class GradeEssayFromRubricTool(AbstractTool[GradeEssayInput]):
     """
     A tool to generate a structured JSON grade for a written essay by synthesizing
     content, style, and fact-checking analyses.
@@ -182,7 +182,7 @@ Your JSON Output:
         )
 
 
-class GradeCodeFromRubricTool(AbstractTool):
+class GradeCodeFromRubricTool(AbstractTool[GradeCodeInput]):
     """
     A tool to generate a structured JSON grade for a programming assignment by
     synthesizing test results, static analysis, and logic reviews.

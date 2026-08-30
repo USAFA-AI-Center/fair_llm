@@ -23,7 +23,7 @@ class WeatherInput(BaseModel):
     )
 
 
-class WeatherTool(AbstractTool):
+class WeatherTool(AbstractTool[WeatherInput]):
     """
     A simulated tool that returns a fixed weather forecast for the city named
     in a natural-language query. It makes no real API call.

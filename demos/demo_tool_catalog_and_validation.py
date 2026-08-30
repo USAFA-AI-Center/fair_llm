@@ -89,7 +89,7 @@ class ScheduleEventInput(BaseModel):
     )
 
 
-class ScheduleEventTool(AbstractTool):
+class ScheduleEventTool(AbstractTool[ScheduleEventInput]):
     name = "schedule_event"
     description = "Schedule a calendar event at a location with a priority and tags."
     input_schema = ScheduleEventInput

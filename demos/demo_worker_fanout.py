@@ -97,7 +97,7 @@ _durations: List[float] = []
 _in_flight = {"now": 0, "max": 0}
 
 
-class _CountryFactsTool(AbstractTool):
+class _CountryFactsTool(AbstractTool[StringInput]):
     """A read-only lookup over the canned facts table."""
 
     name = "country_facts"

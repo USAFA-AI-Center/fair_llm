@@ -57,7 +57,7 @@ class GlobMatches(ToolOutput):
         return header + ":\n" + "\n".join(rows)
 
 
-class GlobTool(RootedFileTool):
+class GlobTool(RootedFileTool[GlobInput]):
     """Find files by glob pattern within the tool's root, newest first."""
 
     name = "glob"
