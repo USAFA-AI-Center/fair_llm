@@ -169,7 +169,7 @@ rag = [
     "faiss-cpu==1.11.0",
     "onnxruntime==1.22.0",
     "scikit-learn==1.7.0",
-    "scipy==1.15.3",
+    "scipy==1.17.1",
     "sentence-transformers==5.2.2",
 ]
 documents = [
