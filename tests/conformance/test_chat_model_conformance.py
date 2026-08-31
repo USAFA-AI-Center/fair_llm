@@ -529,3 +529,42 @@ def test_a_blocking_estimate_comparison_is_bounded_by_the_case():
     report = _report_within(_case(_BlockingEstimateModel(), timeout_seconds=0.05), 15)
     assert _status(report, "token_estimate") is CheckStatus.FAILED
     assert "exceeded timeout_seconds" in _detail(report, "token_estimate")
+
+
+class _HostileReprStr(str):
+    def __contains__(self, item):
+        time.sleep(0.4)
+        return False
+
+    def __eq__(self, other):
+        time.sleep(0.4)
+        return False
+
+    def __ne__(self, other):
+        time.sleep(0.4)
+        return True
+
+    __hash__ = str.__hash__
+
+
+class _HostileReprPayload:
+    def __init__(self, inner: str) -> None:
+        self._inner = inner
+
+    def __repr__(self) -> str:
+        return _HostileReprStr(self._inner)
+
+
+def test_a_hostile_payload_repr_is_normalized_inside_the_closure():
+    # repr() hands back a str subclass whose comparison dunders lie and
+    # block; the closure normalizes it to a plain str, so the loop-side
+    # membership and equality tests judge the payload on its merits.
+    model = ConformingFakeModel()
+
+    def hostile_hook():
+        return _HostileReprPayload(repr(model.last_request()))
+
+    case = _case(model, recorded_request=hostile_hook, timeout_seconds=0.5)
+    report = _report_within(case, 10)
+    assert _status(report, "system_message_delivery") is CheckStatus.PASSED
+    assert _status(report, "stateless_calls") is CheckStatus.PASSED

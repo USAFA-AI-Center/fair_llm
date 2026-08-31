@@ -429,8 +429,11 @@ async def _check_system_delivery(case: ChatModelConformanceCase) -> ConformanceF
     except Exception as exc:
         return _failed(check, f"ainvoke raised {_failure_text(exc)}")
     # The hook and the payload's repr are wired to the transport under
-    # test, so both run off the loop like any other touch.
-    payload = await _off_loop(case, lambda: repr(hook()))
+    # test, so both run off the loop like any other touch; exact_str
+    # normalizes the result to a plain str inside the closure, so a
+    # hostile repr() returning a str subclass cannot carry a blocking
+    # __contains__ back onto the loop for the membership test below.
+    payload = await _off_loop(case, lambda: exact_str(repr(hook())))
     if needle not in payload:
         return _failed(
             check,
@@ -445,11 +448,14 @@ async def _check_stateless_calls(case: ChatModelConformanceCase) -> ConformanceF
     hook = case.recorded_request
     if hook is None:
         return _skipped(check, "no recorded_request hook to observe the payload")
+    # exact_str normalizes each payload's repr to a plain str inside the
+    # closure, so a hostile str subclass cannot carry a blocking __eq__ or
+    # __ne__ back onto the loop for the comparison below.
     try:
         await _acall(case, lambda: case.model.ainvoke(case.messages))
-        first = await _off_loop(case, lambda: repr(hook()))
+        first = await _off_loop(case, lambda: exact_str(repr(hook())))
         await _acall(case, lambda: case.model.ainvoke(case.messages))
-        second = await _off_loop(case, lambda: repr(hook()))
+        second = await _off_loop(case, lambda: exact_str(repr(hook())))
     except Exception as exc:
         return _failed(check, f"a call raised {_failure_text(exc)}")
     if first != second:
