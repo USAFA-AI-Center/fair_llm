@@ -236,6 +236,30 @@ class TestAStream:
         assert results[2].content == " Claude"
         assert all(m.role == "assistant" for m in results)
 
+    def test_astream_routes_temperature_via_extra_body(self):
+        """astream must use the same SDK 1.x extra_body sampling path as ainvoke."""
+        adapter, mocks = _make_adapter()
+
+        async def mock_text_stream():
+            yield "ok"
+
+        mock_stream_cm = MagicMock()
+        mock_stream_obj = MagicMock()
+        mock_stream_obj.text_stream = mock_text_stream()
+        mock_stream_cm.__aenter__ = AsyncMock(return_value=mock_stream_obj)
+        mock_stream_cm.__aexit__ = AsyncMock(return_value=False)
+        mocks["async_client"].messages.stream.return_value = mock_stream_cm
+
+        results = asyncio.run(
+            _collect_astream(
+                adapter, [Message(role="user", content="hi")], temperature=0.3
+            )
+        )
+        assert [m.content for m in results] == ["ok"]
+        call_kwargs = mocks["async_client"].messages.stream.call_args.kwargs
+        assert "temperature" not in call_kwargs
+        assert call_kwargs["extra_body"]["temperature"] == 0.3
+
 
 async def _collect_astream(adapter, messages, **kwargs):
     results = []
