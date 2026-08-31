@@ -402,3 +402,38 @@ def test_a_lookup_that_never_returns_cannot_wedge_the_report():
     assert _status(report, "describe_config") is CheckStatus.FAILED
     assert "exceeded timeout_seconds" in _detail(report, "describe_config")
     assert report.subject == "_WedgedLookupModel"
+
+
+def test_a_blocking_recorded_request_hook_is_bounded_by_the_case():
+    # The hook is wired to the transport under test; a hook that blocks is
+    # a timed-out finding, never a stalled loop.
+    model = ConformingFakeModel()
+
+    def blocking_hook():
+        time.sleep(0.4)
+        return model.last_request()
+
+    report = _report_within(
+        _case(model, recorded_request=blocking_hook, timeout_seconds=0.05), 15
+    )
+    check = "system_message_delivery"
+    assert _status(report, check) is CheckStatus.FAILED
+    assert "exceeded timeout_seconds" in _detail(report, check)
+
+
+def test_a_blocking_failure_mode_hook_is_bounded_by_the_case():
+    # Entering the failure context blocks; the context-manager protocol
+    # runs off the loop, so the bound fires.
+    model = ConformingFakeModel()
+
+    @contextlib.contextmanager
+    def blocking_failure():
+        time.sleep(0.4)
+        with model.failure():
+            yield
+
+    report = _report_within(
+        _case(model, failure_mode=blocking_failure, timeout_seconds=0.05), 15
+    )
+    assert _status(report, "typed_failure") is CheckStatus.FAILED
+    assert "exceeded timeout_seconds" in _detail(report, "typed_failure")

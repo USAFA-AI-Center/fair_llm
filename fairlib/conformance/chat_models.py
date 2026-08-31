@@ -22,9 +22,10 @@ hang. Every synchronous touch of the model - a surface read, the
 attribute lookup that produces a call, the construction of a coroutine or
 iterator - runs on its own daemon thread so the bound fires even when the
 touch blocks, and an abandoned touch never holds the loop, the report, or
-interpreter exit; an async body that never yields to the loop cannot be
-preempted from inside it, and the loop check reports the shape when it
-can see it.
+interpreter exit. The case's hooks and the recorded payload's repr are
+wired to the transport under test, so they run off the loop the same way;
+an async body that never yields to the loop cannot be preempted from
+inside it, and the loop check reports the shape when it can see it.
 
 Evidence for the wire-level checks (system-message delivery, statelessness)
 comes from the case's recorded_request hook: whatever object the case's
@@ -47,6 +48,7 @@ from typing import (
     Optional,
     Tuple,
     TypeVar,
+    cast,
 )
 
 from fairlib.conformance.tools import (
@@ -174,7 +176,17 @@ def _failure_text(exc: BaseException) -> str:
 def _suite_cancelled() -> bool:
     """Whether the running task itself is being cancelled by its caller."""
     task = asyncio.current_task()
-    return task is not None and task.cancelling()
+    return task is not None and bool(task.cancelling())
+
+
+def _close_stray(value: object) -> None:
+    """Close a coroutine nobody will await; other values need no teardown.
+
+    An unstarted async generator is collected quietly, so only a coroutine
+    needs the explicit close.
+    """
+    if asyncio.iscoroutine(value):
+        value.close()
 
 
 async def _off_loop(case: ChatModelConformanceCase, read: Callable[[], _T]) -> _T:
@@ -197,31 +209,37 @@ async def _off_loop(case: ChatModelConformanceCase, read: Callable[[], _T]) -> _
         except BaseException as exc:
             error = exc
 
-        def _close_late_result() -> None:
-            # The bound already fired; a coroutine constructed too late is
-            # closed so it does not warn at collection.
-            if asyncio.iscoroutine(result):
-                result.close()
-
         def _deliver() -> None:
             if future.cancelled():
-                _close_late_result()
+                # The bound already fired; a result delivered too late is
+                # closed so it does not warn at collection.
+                _close_stray(result)
             elif error is not None:
                 future.set_exception(error)
             else:
-                future.set_result(result)
+                # The closure's real return type is pinned by the caller's
+                # own annotation on read.
+                future.set_result(cast(_T, result))
 
         try:
             loop.call_soon_threadsafe(_deliver)
         except RuntimeError:
             # The loop is already closed; a touch that outlived the report
             # has nobody left to deliver to.
-            _close_late_result()
+            _close_stray(result)
 
     threading.Thread(
         target=_worker, name="fairlib-conformance-touch", daemon=True
     ).start()
-    return await case.call(future)
+    try:
+        return await case.call(future)
+    except BaseException:
+        # The deadline can fire in the same loop iteration that delivered
+        # the result, in which case the future holds a value nobody will
+        # read; it is closed here so it cannot leak.
+        if future.done() and not future.cancelled() and future.exception() is None:
+            _close_stray(future.result())
+        raise
 
 
 async def _acall(
@@ -362,13 +380,16 @@ async def _check_system_delivery(case: ChatModelConformanceCase) -> ConformanceF
         # An empty needle is found in every payload, so searching for it
         # would report delivery that was never observed.
         return _skipped(check, "the sample's system turn has no content to trace")
-    if case.recorded_request is None:
+    hook = case.recorded_request
+    if hook is None:
         return _skipped(check, "no recorded_request hook to observe the payload")
     try:
         await _acall(case, lambda: case.model.ainvoke(case.messages))
     except Exception as exc:
         return _failed(check, f"ainvoke raised {_failure_text(exc)}")
-    payload = repr(case.recorded_request())
+    # The hook and the payload's repr are wired to the transport under
+    # test, so both run off the loop like any other touch.
+    payload = await _off_loop(case, lambda: repr(hook()))
     if needle not in payload:
         return _failed(
             check,
@@ -380,15 +401,16 @@ async def _check_system_delivery(case: ChatModelConformanceCase) -> ConformanceF
 
 async def _check_stateless_calls(case: ChatModelConformanceCase) -> ConformanceFinding:
     check = "stateless_calls"
-    if case.recorded_request is None:
+    hook = case.recorded_request
+    if hook is None:
         return _skipped(check, "no recorded_request hook to observe the payload")
     try:
         await _acall(case, lambda: case.model.ainvoke(case.messages))
-        first = repr(case.recorded_request())
+        first = await _off_loop(case, lambda: repr(hook()))
         await _acall(case, lambda: case.model.ainvoke(case.messages))
-        second = repr(case.recorded_request())
+        second = await _off_loop(case, lambda: repr(hook()))
     except Exception as exc:
-        return _failed(check, f"ainvoke raised {_failure_text(exc)}")
+        return _failed(check, f"a call raised {_failure_text(exc)}")
     if first != second:
         return _failed(
             check,
@@ -468,29 +490,48 @@ async def _check_streaming(case: ChatModelConformanceCase) -> ConformanceFinding
 
 async def _check_typed_failure(case: ChatModelConformanceCase) -> ConformanceFinding:
     check = "typed_failure"
-    if case.failure_mode is None:
+    hook = case.failure_mode
+    if hook is None:
         return _skipped(check, "no failure_mode hook to observe the error channel")
+    # The hook is wired to the transport under test, so each stage of its
+    # context-manager protocol is a touch and runs off the loop like one.
+    cm = await _off_loop(case, hook)
+    await _off_loop(case, lambda: cm.__enter__())
+    caught: Optional[BaseException] = None
     try:
-        with case.failure_mode():
-            await _acall(case, lambda: case.model.ainvoke(case.messages))
-    except AdapterError as exc:
+        await _acall(case, lambda: case.model.ainvoke(case.messages))
+    except BaseException as exc:
+        caught = exc
+    handled = await _off_loop(
+        case,
+        lambda: bool(
+            cm.__exit__(
+                type(caught) if caught is not None else None,
+                caught,
+                caught.__traceback__ if caught is not None else None,
+            )
+        ),
+    )
+    if caught is None or handled:
+        return _failed(
+            check, "the failing transport produced a reply instead of a typed error"
+        )
+    if exact_isinstance(caught, AdapterError):
         # Any AdapterError subclass, DegradedResponse included, travels on
         # the typed channel the load balancer fails over on.
-        kind = getattr(exc, "kind", None)
-        detail = f"{exception_type_name(exc)}"
+        kind = getattr(caught, "kind", None)
+        detail = f"{exception_type_name(caught)}"
         if kind is not None:
             detail = f"{detail} kind={exact_str(str(kind))}"
         return _passed(check, detail)
-    except Exception as exc:
+    if exact_isinstance(caught, Exception):
         return _failed(
             check,
             "a transport failure escaped as "
-            f"{_failure_text(exc)}; the contract is a provider-tagged "
+            f"{_failure_text(caught)}; the contract is a provider-tagged "
             "AdapterError (DegradedResponse carries the recovery policy)",
         )
-    return _failed(
-        check, "the failing transport produced a reply instead of a typed error"
-    )
+    raise caught
 
 
 async def _check_cooperates_with_loop(
