@@ -87,11 +87,12 @@ class TextResult(ToolOutput):
 
 
 class WorkerSummaryResult(ToolOutput):
-    """Condensed, provenance-tagged result of a worker delegation.
+    """Provenance-tagged final answer from a worker delegation.
 
     The manager observes only the summary field via render(); provenance
-    fields travel on the typed object (and optionally via the communicator)
-    so the worker's internal transcript never enters the parent's context.
+    fields travel on the typed object (and optionally via the communicator).
+    The worker's internal transcript is cleared and never enters the parent's
+    context; summary is the worker's final answer string (not a transcript).
     """
 
     summary: str

@@ -16,7 +16,7 @@ that reaches the same worker tool again (a manager wired as its own worker,
 directly or through another manager) would recurse without bound, so the
 adapter tracks the active chain in a context variable and fails a cycle
 with a typed error. Isolation clears the worker's memory before each run
-and returns only a condensed provenance-tagged WorkerSummaryResult, so the
+and returns only a provenance-tagged WorkerSummaryResult, so the
 worker's internal transcript cannot pollute the parent's context.
 """
 
@@ -108,8 +108,7 @@ class WorkerAgentTool(AbstractTool):
     The adapter is the whole workers-as-tools trick: once a worker is a
     tool, the SimpleAgent batch loop is the fan-out engine and no second
     dispatch implementation exists to drift. The tool's output is a
-    condensed WorkerSummaryResult with provenance tags, not the worker's
-    transcript.
+    provenance-tagged WorkerSummaryResult, not the worker's transcript.
 
     Each worker declares its own SideEffect. The default is EXTERNAL, the
     conservative classification for an agent that reaches outward (its own
@@ -125,7 +124,7 @@ class WorkerAgentTool(AbstractTool):
 
     Isolation: each acall clears the worker's memory before arun, applies
     capability attenuation when a parent bag is set, and optionally posts
-    the condensed summary on an AbstractCommunicator.
+    the summary on an AbstractCommunicator.
 
     acall deliberately does not catch worker failures: the executor
     boundary converts any raise, typed or not, into a failed
@@ -300,9 +299,9 @@ class WorkerAgentTool(AbstractTool):
             return self.worker_bag
         if self.parent_bag is None:
             return None
-        # Default request: parent tools ∩ worker registry tool names (and
-        # required_capability tags), keeping parent's path/host/model grants
-        # so attenuation can only narrow tools unless worker_bag is explicit.
+        # Default request: parent tools intersect worker registry tool names
+        # (and required_capability tags). Path/host/model grants stay empty
+        # unless worker_bag is explicit, so spawn attenuates those axes.
         names: set[str] = set()
         executor = getattr(self.worker, "tool_executor", None)
         registry = getattr(executor, "tool_registry", None) or getattr(
@@ -320,12 +319,26 @@ class WorkerAgentTool(AbstractTool):
                     names.add(cap)
         return CapabilityBag(
             tools=frozenset(names) & self.parent_bag.tools,
-            path_prefixes=self.parent_bag.path_prefixes,
-            hosts=self.parent_bag.hosts,
-            models=self.parent_bag.models,
+            path_prefixes=frozenset(),
+            hosts=frozenset(),
+            models=frozenset(),
         )
 
-    def _install_child_bag(self):
+    def effective_child_bag(self) -> Optional[CapabilityBag]:
+        """The bag this tool would install on spawn (after attenuation).
+
+        Used when wiring nested WorkerAgentTools so grandchildren attenuate
+        under this tool's actual ceiling, not the raw parent grants.
+        """
+        parent = self.parent_bag
+        if parent is None:
+            return self.worker_bag
+        requested = self._requested_bag()
+        if requested is None:
+            requested = CapabilityBag()
+        return attenuate(parent, requested)
+
+    def _install_child_bag(self) -> object:
         """Attenuate and install a worker-local security manager with the child bag.
 
         Returns the previous security_manager (or _NO_BAG_RESTORE) so acall
@@ -343,20 +356,17 @@ class WorkerAgentTool(AbstractTool):
         if executor is None:
             return _NO_BAG_RESTORE
         previous = executor.security_manager
-        from fairlib.modules.security.basic_security_manager import (
-            BasicSecurityManager,
-        )
+        if previous is None:
+            from fairlib.modules.security.basic_security_manager import (
+                BasicSecurityManager,
+            )
 
-        allowed = getattr(previous, "_allowed_egress", None) if previous else None
-        patterns = getattr(previous, "validation_patterns", None) if previous else None
-        executor.security_manager = BasicSecurityManager(
-            patterns=list(patterns) if patterns else None,
-            allowed_egress=list(allowed) if allowed is not None else None,
-            capability_bag=child,
-        )
+            executor.security_manager = BasicSecurityManager(capability_bag=child)
+        else:
+            executor.security_manager = previous.with_capability_bag(child)
         return previous
 
-    def _restore_bag(self, previous) -> None:
+    def _restore_bag(self, previous: object) -> None:
         """Restore the worker executor's prior security manager after a run."""
         if previous is _NO_BAG_RESTORE:
             return
@@ -455,7 +465,16 @@ class WorkerAgentTool(AbstractTool):
                     worker_agent_id=_agent_id(self.worker, self.name),
                     delegation_id=delegation_id,
                 )
-                await self._post_summary(result)
+                # Summary post is observability only: never discard a completed
+                # delegation or mark the failure retryable (S-2).
+                try:
+                    await self._post_summary(result)
+                except Exception:
+                    logger.exception(
+                        "Worker tool '%s': communicator summary post failed; "
+                        "returning completed delegation result anyway.",
+                        self.name,
+                    )
                 return result
         finally:
             # Always clear so a failed or successful run cannot leave

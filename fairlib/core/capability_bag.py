@@ -25,6 +25,18 @@ def normalize_path_grant(path: str) -> str:
     return os.path.realpath(os.path.abspath(os.path.expanduser(path)))
 
 
+def _path_covered_by_prefix(resolved: str, prefix: str) -> bool:
+    """True when resolved equals prefix or is strictly under it."""
+    if resolved == prefix:
+        return True
+    if prefix == os.sep:
+        # Realpath of "/" is "/"; every absolute path is under the root grant.
+        return resolved.startswith(os.sep)
+    if prefix.endswith(os.sep):
+        return resolved.startswith(prefix)
+    return resolved.startswith(prefix + os.sep)
+
+
 def _normalize_host_grant(host: str) -> str:
     """Lowercase a host grant; keep an optional :port suffix intact."""
     host = host.strip().lower()
@@ -83,7 +95,7 @@ class CapabilityBag:
         """True when the normalized path is under a granted prefix."""
         resolved = normalize_path_grant(path)
         for prefix in self.path_prefixes:
-            if resolved == prefix or resolved.startswith(prefix + os.sep):
+            if _path_covered_by_prefix(resolved, prefix):
                 return True
         return False
 
@@ -101,28 +113,55 @@ class CapabilityBag:
         return model in self.models
 
     def is_subset_of(self, parent: "CapabilityBag") -> bool:
-        """True when every grant in this bag is also in parent."""
-        return (
-            self.tools <= parent.tools
-            and self.path_prefixes <= parent.path_prefixes
-            and self.hosts <= parent.hosts
-            and self.models <= parent.models
-        )
+        """True when every grant in this bag is within parent's authority.
+
+        Tools and models use set membership. Paths use prefix containment
+        (a child path under a parent prefix is a narrowing). Hosts use
+        allows_host coverage (parent bare host covers child host:port).
+        """
+        if not self.tools <= parent.tools:
+            return False
+        if not self.models <= parent.models:
+            return False
+        for path in self.path_prefixes:
+            if not parent.allows_path(path):
+                return False
+        for host_grant in self.hosts:
+            name, sep, port_s = host_grant.rpartition(":")
+            if sep and port_s.isdigit():
+                # Child name:port under parent bare name is a narrowing.
+                if not parent.allows_host(name, int(port_s)):
+                    return False
+            elif host_grant not in parent.hosts:
+                # Bare child requires bare parent (name:port alone does not
+                # authorize every port on that name).
+                return False
+        return True
 
 
 def attenuate(parent: CapabilityBag, requested: CapabilityBag) -> CapabilityBag:
-    """Return the child bag: requested ∩ parent, rejecting any widen.
+    """Return the child bag: requested within parent authority, rejecting any widen.
 
     If requested asks for a grant the parent lacks, raise
-    CapabilityAttenuationError. Otherwise return requested (already a
-    subset). Callers that want the intersection without a hard fail should
-    build requested as parent∩desired themselves.
+    CapabilityAttenuationError. Otherwise return requested (already within
+    parent authority). Callers that want the intersection without a hard fail
+    should build requested as the parent/desired intersection themselves.
     """
     if not requested.is_subset_of(parent):
+
+        def _host_outside(h: str) -> bool:
+            name, sep, port_s = h.rpartition(":")
+            if sep and port_s.isdigit():
+                return not parent.allows_host(name, int(port_s))
+            # Bare child host requires a bare parent grant (not name:port alone).
+            return h not in parent.hosts
+
         widen = {
             "tools": sorted(requested.tools - parent.tools),
-            "path_prefixes": sorted(requested.path_prefixes - parent.path_prefixes),
-            "hosts": sorted(requested.hosts - parent.hosts),
+            "path_prefixes": sorted(
+                p for p in requested.path_prefixes if not parent.allows_path(p)
+            ),
+            "hosts": sorted(h for h in requested.hosts if _host_outside(h)),
             "models": sorted(requested.models - parent.models),
         }
         details = {k: v for k, v in widen.items() if v}
@@ -136,7 +175,7 @@ def attenuate(parent: CapabilityBag, requested: CapabilityBag) -> CapabilityBag:
 
 
 def intersect(parent: CapabilityBag, requested: CapabilityBag) -> CapabilityBag:
-    """Return parent ∩ requested without raising (soft attenuation)."""
+    """Return parent and requested set intersection without raising (soft attenuation)."""
     return CapabilityBag(
         tools=parent.tools & requested.tools,
         path_prefixes=parent.path_prefixes & requested.path_prefixes,

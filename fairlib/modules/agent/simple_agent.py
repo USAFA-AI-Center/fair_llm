@@ -348,6 +348,36 @@ class SimpleAgent(BaseAgent):
             The agent's final answer as a string. Never returns a
             placeholder or apology copy on failure; failures raise.
         """
+        from fairlib.core.security_context import (
+            reset_security_manager,
+            set_security_manager,
+        )
+
+        _sec_token = set_security_manager(
+            getattr(self.tool_executor, "security_manager", None)
+        )
+        try:
+            return await self._arun_with_security_bound(
+                user_input,
+                validator=validator,
+                action_verifier=action_verifier,
+                lifecycle_hooks=lifecycle_hooks,
+                max_retries=max_retries,
+                similarity_threshold=similarity_threshold,
+            )
+        finally:
+            reset_security_manager(_sec_token)
+
+    async def _arun_with_security_bound(
+        self,
+        user_input: Union[str, Message],
+        *,
+        validator: Optional[Validator] = None,
+        action_verifier: Optional[Union[AbstractActionVerifier, ActionVerifier]] = None,
+        lifecycle_hooks: Optional[AbstractLifecycleHooks] = None,
+        max_retries: int = 2,
+        similarity_threshold: float = 0.95,
+    ) -> str:
         # For stateless worker agents, clear memory at the start of each task.
         if self.stateless:
             self.memory.clear()
@@ -964,6 +994,9 @@ class SimpleAgent(BaseAgent):
         )
         rewrite_messages = [system_msg, *history, rejected_turn, feedback_msg]
         try:
+            from fairlib.core.security_context import enforce_model_capability_for_llm
+
+            enforce_model_capability_for_llm(self.llm)
             if self._stream:
                 return await consume_model_stream(
                     self.llm,

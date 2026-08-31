@@ -2,13 +2,15 @@
 """
 Multi-agent isolation (#65) + capability attenuation (#47).
 
-Deterministic, no model download: a manager-shaped WorkerAgentTool wraps
-echo workers under a parent capability bag. Shows:
+Deterministic security demo (no live model download): a WorkerAgentTool
+wraps echo workers under a parent capability bag. Shows:
 
   - Fresh memory each delegation (prior history does not leak)
-  - Condensed WorkerSummaryResult with provenance (not a transcript)
+  - Provenance-tagged WorkerSummaryResult (not a transcript)
   - Communicator handoff of the summary only
   - Child bag cannot widen parent grants; ungranted tools are denied
+
+This is an isolation/capability teaching demo, not an end-to-end LLM run.
 
 Run:
     python demos/demo_multi_agent_isolation.py
@@ -17,6 +19,7 @@ Run:
 from __future__ import annotations
 
 import asyncio
+import sys
 
 from fairlib.core.base_agent import BaseAgent
 from fairlib.core.capability_bag import CapabilityBag
@@ -89,7 +92,7 @@ class _ResearchWorker(BaseAgent):
         return f"finding={calc}; shell={shell}"
 
 
-async def main() -> None:
+async def main() -> int:
     parent_bag = CapabilityBag.from_grants(
         tools=["safe_calculator", "researcher"],
         models=["demo-model"],
@@ -122,8 +125,12 @@ async def main() -> None:
     print("worker memory after return:", worker.memory.get_history())
 
     msg = comm.receive_message("manager")
-    assert msg is not None
-    assert msg.metadata.get(WORKER_SUMMARY_MARKER_KEY) is True
+    if msg is None:
+        print("communicator: FAIL (no message)")
+        return 1
+    if msg.metadata.get(WORKER_SUMMARY_MARKER_KEY) is not True:
+        print("communicator: FAIL (missing summary marker)")
+        return 1
     print("communicator content:", msg.content)
     print("communicator metadata keys:", sorted(msg.metadata))
 
@@ -139,11 +146,13 @@ async def main() -> None:
     try:
         await bad.acall(WorkerSubtaskInput(subtask="nope"))
         print("widen: UNEXPECTED SUCCESS")
+        return 1
     except CapabilityAttenuationError as exc:
         print("widen blocked:", type(exc).__name__)
 
     print("demo_multi_agent_isolation: OK")
+    return 0
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    sys.exit(asyncio.run(main()))

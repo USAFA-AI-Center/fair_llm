@@ -886,6 +886,9 @@ class SummarizingMemory(AbstractMemory):
         ]
 
         try:
+            from fairlib.core.security_context import enforce_model_capability_for_llm
+
+            enforce_model_capability_for_llm(self.llm)
             summary_message = await self.llm.ainvoke(summarization_prompt)
         except AdapterError as exc:
             # Phase D recovery: do not compress this round. Return the verbatim

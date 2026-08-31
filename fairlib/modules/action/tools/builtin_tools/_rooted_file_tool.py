@@ -11,9 +11,13 @@ including by way of a symlink.
 
 from pathlib import Path
 
-from fairlib.core.errors import ConfigurationError, ToolInvocationError
+from fairlib.core.errors import (
+    CapabilityDeniedError,
+    ConfigurationError,
+    ToolInvocationError,
+)
 from fairlib.core.interfaces.tools import AbstractTool, SideEffect
-from fairlib.modules.action.executor import current_security_manager
+from fairlib.core.security_context import current_security_manager
 
 # Bytes sampled from the head of a file to decide whether it is binary. A NUL in
 # the sample is the conventional binary signal; a binary file is refused rather
@@ -58,8 +62,6 @@ def resolve_within_root(root: Path, candidate: str, tool_name: str) -> Path:
     if security is not None:
         check_path = getattr(security, "check_path_capability", None)
         if callable(check_path):
-            from fairlib.core.errors import CapabilityDeniedError
-
             try:
                 check_path(str(target))
             except CapabilityDeniedError as exc:

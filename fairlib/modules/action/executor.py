@@ -2,7 +2,6 @@
 
 import asyncio
 import json
-from contextvars import ContextVar
 from typing import List, Optional, Sequence, Tuple
 
 from pydantic import BaseModel, ValidationError
@@ -17,6 +16,7 @@ from fairlib.core.errors import (
     ToolNotFoundError,
 )
 from fairlib.core.events import (
+    CapabilityDeniedEvent,
     NetworkEgressDeniedEvent,
     ScheduledGroup,
     ToolBatchScheduledEvent,
@@ -39,24 +39,16 @@ from fairlib.core.limits import exact_isinstance, exact_str, exception_text
 from fairlib.core.log import get_logger
 from fairlib.core.message import Action
 from fairlib.core.prompts.schema_render import render_schema_hint
+from fairlib.core.security_context import (
+    reset_security_manager,
+    set_security_manager,
+)
 from fairlib.core.tool_observations import synthetic_tool_observation
 
 logger = get_logger(__name__)
 
 # Appended to an observation cut at max_observation_chars; the cap counts it.
 OBSERVATION_TRUNCATION_MARKER = "\n... [observation truncated]"
-
-# Security manager for the in-flight tool dispatch; rooted file tools read it
-# to enforce capability path grants without threading the manager through
-# every tool constructor.
-_CURRENT_SECURITY: ContextVar[Optional[AbstractSecurityManager]] = ContextVar(
-    "fairlib_current_security", default=None
-)
-
-
-def current_security_manager() -> Optional[AbstractSecurityManager]:
-    """Return the security manager for the active tool dispatch, if any."""
-    return _CURRENT_SECURITY.get()
 
 
 class ToolExecutor(AbstractToolExecutor):
@@ -247,6 +239,12 @@ class ToolExecutor(AbstractToolExecutor):
                         getattr(tool, "required_capability", None),
                     )
                 except CapabilityDeniedError as exc:
+                    self._emit_capability_denied(
+                        tool_name=tool_name,
+                        grant_kind=exc.grant_kind,
+                        resource=exc.resource,
+                        reason=str(exc),
+                    )
                     raise ToolInvocationError(
                         str(exc),
                         tool_name=tool_name,
@@ -272,16 +270,37 @@ class ToolExecutor(AbstractToolExecutor):
 
         self._check_network_egress(tool)
 
-        security_token = _CURRENT_SECURITY.set(self.security_manager)
+        security_token = set_security_manager(self.security_manager)
         try:
             result = await tool.acall(model)
-        except ToolInvocationError:
-            # The tool typed its own failure; propagate it so tool_name and raw_output survive.
+        except CapabilityDeniedError as exc:
+            # Path (and other in-tool) capability denials bubble as typed denials.
+            self._emit_capability_denied(
+                tool_name=tool_name,
+                grant_kind=exc.grant_kind,
+                resource=exc.resource,
+                reason=str(exc),
+            )
+            raise ToolInvocationError(
+                str(exc),
+                tool_name=tool_name,
+                kind=ToolInvocationError.Kind.CAPABILITY_DENIED,
+                retryable=False,
+            ) from exc
+        except ToolInvocationError as exc:
+            # resolve_within_root may already wrap path denials.
+            if exc.kind is ToolInvocationError.Kind.CAPABILITY_DENIED:
+                self._emit_capability_denied(
+                    tool_name=tool_name,
+                    grant_kind="path",
+                    resource=str(exc),
+                    reason=str(exc),
+                )
             raise
         except Exception as exc:
             raise ToolInvocationError.wrap(tool_name, exc) from exc
         finally:
-            _CURRENT_SECURITY.reset(security_token)
+            reset_security_manager(security_token)
 
         if not isinstance(result, ToolOutput):
             # A return that is not the declared output schema breaks the contract;
@@ -482,6 +501,25 @@ class ToolExecutor(AbstractToolExecutor):
             )
         )
 
+    def _emit_capability_denied(
+        self,
+        *,
+        tool_name: str,
+        grant_kind: str,
+        resource: str,
+        reason: str = "",
+    ) -> None:
+        if self._events is None:
+            return
+        self._events.emit(
+            CapabilityDeniedEvent(
+                tool_name=tool_name,
+                grant_kind=grant_kind,
+                resource=resource,
+                reason=reason,
+            )
+        )
+
     def _check_network_egress(self, tool: AbstractTool) -> None:
         """Validate static network_egress declarations against the security manager.
 
@@ -574,7 +612,12 @@ class ToolExecutor(AbstractToolExecutor):
                     tool.name,
                     exc.resource,
                 )
-                self._emit_egress_denied(tool, host=host, port=port, reason=str(exc))
+                self._emit_capability_denied(
+                    tool_name=tool.name,
+                    grant_kind=exc.grant_kind,
+                    resource=exc.resource,
+                    reason=str(exc),
+                )
                 raise ToolInvocationError(
                     str(exc),
                     tool_name=tool.name,

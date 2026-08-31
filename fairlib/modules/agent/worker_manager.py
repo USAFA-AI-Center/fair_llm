@@ -33,7 +33,6 @@ from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.agent.worker_tool import WorkerAgentTool
-from fairlib.modules.communication.in_memory_communicator import InMemoryCommunicator
 from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.planning.multi_action_planner import MultiActionReActPlanner
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
@@ -47,21 +46,12 @@ logger = get_logger(__name__)
 
 def _clone_security_manager(
     security_manager: AbstractSecurityManager,
+    bag: Optional[CapabilityBag] = None,
 ) -> AbstractSecurityManager:
-    """Copy egress and patterns onto a fresh manager so bag mutations stay local."""
-    if isinstance(security_manager, BasicSecurityManager):
-        allowed = security_manager._allowed_egress
-        return BasicSecurityManager(
-            patterns=list(security_manager.validation_patterns),
-            allowed_egress=list(allowed) if allowed is not None else None,
-            capability_bag=security_manager.get_capability_bag(),
-        )
-    # Unknown manager type: prefer a BasicSecurityManager carrying only the bag.
-    bag = None
-    getter = getattr(security_manager, "get_capability_bag", None)
-    if callable(getter):
-        bag = getter()
-    return BasicSecurityManager(capability_bag=bag)
+    """Derive a manager carrying bag without dropping the parent's policy."""
+    if bag is None:
+        bag = security_manager.get_capability_bag()
+    return security_manager.with_capability_bag(bag)
 
 
 def _propagate_security_manager(
@@ -96,7 +86,15 @@ def _propagate_security_manager(
                     tool.name,
                 )
             else:
-                executor.security_manager = _clone_security_manager(security_manager)
+                # Clone egress/patterns but install an empty bag until
+                # WorkerAgentTool attenuates on acall. Pre-installing the
+                # manager bag would let a direct worker.arun() bypass spawn
+                # attenuation (fail-open). Empty bag is fail-closed.
+                from fairlib.core.capability_bag import CapabilityBag
+
+                executor.security_manager = security_manager.with_capability_bag(
+                    CapabilityBag()
+                )
         nested: list[AbstractTool] = []
         worker_planner = getattr(tool.worker, "planner", None)
         tool_registry = getattr(worker_planner, "tool_registry", None)
@@ -142,12 +140,19 @@ def _wire_isolation(
             tool.communicator = communicator
         if tool.parent_agent_id == "manager":
             tool.parent_agent_id = parent_agent_id
-        # Nested workers attenuate under this worker's ceiling: explicit
-        # worker_bag when set, otherwise the parent bag already stamped.
+        # Nested workers attenuate under this tool's *effective* child bag,
+        # not the raw parent grants (otherwise a grandchild can recover a
+        # tool name the intermediate worker never held).
         nested = _nested_worker_tools(tool)
         if not nested:
             continue
-        nested_ceiling = tool.worker_bag or tool.parent_bag or capability_bag
+        nested_ceiling = tool.effective_child_bag()
+        if nested_ceiling is None:
+            nested_ceiling = (
+                CapabilityBag(tools=capability_bag.tools)
+                if capability_bag is not None
+                else None
+            )
         _wire_isolation(
             nested,
             capability_bag=nested_ceiling,
@@ -214,8 +219,8 @@ def build_worker_manager(
             When set and security_manager is None, a BasicSecurityManager
             carrying the bag is constructed.
         communicator: Optional AbstractCommunicator for worker summary
-            handoff. When None and any WorkerAgentTool lacks a communicator,
-            an InMemoryCommunicator is created and shared.
+            handoff. Opt-in: when None, summaries are not posted (no
+            default in-memory queue).
         parent_agent_id: Communicator id for the manager (summary recipient).
         max_steps: The manager's step ceiling.
         max_actions_per_turn: Per-turn delegation ceiling, applied to both
@@ -245,15 +250,11 @@ def build_worker_manager(
     if capability_bag is not None and security_manager is None:
         security_manager = BasicSecurityManager(capability_bag=capability_bag)
     elif capability_bag is not None and security_manager is not None:
-        setter = getattr(security_manager, "set_capability_bag", None)
-        if callable(setter) and security_manager.get_capability_bag() is None:
-            setter(capability_bag)
+        # Derive a manager-local copy; never mutate the caller's shared manager.
+        if security_manager.get_capability_bag() is None:
+            security_manager = security_manager.with_capability_bag(capability_bag)
 
-    needs_comm = any(
-        isinstance(t, WorkerAgentTool) and t.communicator is None for t in tools
-    )
-    if communicator is None and needs_comm:
-        communicator = InMemoryCommunicator()
+    # Communicator is opt-in: only wire when the caller passes one (S-3).
     if communicator is not None:
         register = getattr(communicator, "register_agent", None)
         if callable(register):
@@ -292,6 +293,4 @@ def build_worker_manager(
         max_actions_per_turn=max_actions_per_turn,
         **agent_kwargs,
     )
-    if communicator is not None:
-        manager.communicator = communicator  # type: ignore[attr-defined]
     return manager

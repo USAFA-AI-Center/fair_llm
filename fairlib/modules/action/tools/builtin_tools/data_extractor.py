@@ -22,6 +22,7 @@ from urllib.parse import urlunparse
 
 from fairlib import Message
 from fairlib.core.errors import (
+    CapabilityDeniedError,
     DocumentProcessingError,
     EgressPolicyDeniedError,
     NetworkEgressDeniedError,
@@ -180,6 +181,16 @@ class ContentFetcher:
                     port = 443 if parsed.scheme == "https" else 80
                 try:
                     self.security_manager.validate_network_egress(host, port)
+                except CapabilityDeniedError as exc:
+                    # Bag host denial: preserve typed host/port for callers.
+                    denied_host, _, denied_port = exc.resource.partition(":")
+                    port_i = int(denied_port) if denied_port.isdigit() else port
+                    raise NetworkEgressDeniedError(
+                        str(exc),
+                        host=denied_host or host,
+                        port=port_i,
+                        tool_name=self.tool_name,
+                    ) from exc
                 except EgressPolicyDeniedError as exc:
                     raise NetworkEgressDeniedError(
                         str(exc),

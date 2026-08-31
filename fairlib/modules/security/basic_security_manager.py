@@ -105,6 +105,17 @@ class BasicSecurityManager(AbstractSecurityManager):
         """Attach or clear the capability bag for this manager."""
         self._capability_bag = bag
 
+    def with_capability_bag(
+        self, bag: Optional[CapabilityBag]
+    ) -> "BasicSecurityManager":
+        """Copy egress and patterns onto a fresh manager carrying bag."""
+        allowed = self._allowed_egress
+        return BasicSecurityManager(
+            patterns=list(self.validation_patterns),
+            allowed_egress=list(allowed) if allowed is not None else None,
+            capability_bag=bag,
+        )
+
     def check_tool_capability(
         self, tool_name: str, required_capability: Optional[str] = None
     ) -> None:
@@ -184,9 +195,11 @@ class BasicSecurityManager(AbstractSecurityManager):
         return True
 
     def validate_network_egress(self, host: str, port: int) -> None:
-        """Raise EgressPolicyDeniedError for a target not on the configured allowlist.
+        """Raise on a target not granted by the bag or egress allowlist.
 
-        When a capability bag is attached, the host must also be granted there.
+        Capability bag denials raise CapabilityDeniedError (grant_kind=host).
+        Allowlist denials raise EgressPolicyDeniedError. Callers that only
+        catch EgressPolicyDeniedError should also catch CapabilityDeniedError.
         """
         self.check_host_capability(host, port)
         if self._allowed_egress is None:

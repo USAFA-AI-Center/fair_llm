@@ -112,3 +112,19 @@ class AbstractSecurityManager(abc.ABC):
     def check_model_capability(self, model: str) -> None:
         """Raise CapabilityDeniedError when the model is not granted. Default: permit."""
         return
+
+    def with_capability_bag(
+        self, bag: Optional["CapabilityBag"]
+    ) -> "AbstractSecurityManager":
+        """Return a manager that enforces bag while preserving this manager's policy.
+
+        Concrete managers own the copy: egress allowlists, validation patterns,
+        and sandboxing must survive. The default raises ConfigurationError so
+        unknown manager types never silently degrade to permit-all.
+        """
+        from fairlib.core.errors import ConfigurationError
+
+        raise ConfigurationError(
+            f"{type(self).__name__} does not implement with_capability_bag; "
+            "cannot derive a child security manager without dropping policy."
+        )

@@ -46,6 +46,7 @@ __all__ = [
     "SummarizationReason",
     "ToolBatchScheduledEvent",
     "NetworkEgressDeniedEvent",
+    "CapabilityDeniedEvent",
     "ToolCallPostEvent",
     "ToolCallPreEvent",
     "UnverifiedCompletionEvent",
@@ -462,6 +463,16 @@ class NetworkEgressDeniedEvent(FairlibEvent):
     tool_name: str
     host: Optional[str] = None
     port: Optional[int] = None
+    reason: str = ""
+
+
+@dataclass(frozen=True)
+class CapabilityDeniedEvent(FairlibEvent):
+    """Emitted when a capability bag denies a tool, path, host, or model grant."""
+
+    grant_kind: str
+    resource: str
+    tool_name: str
     reason: str = ""
 
 
