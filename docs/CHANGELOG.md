@@ -25,10 +25,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   riding first-class on a conversation turn (excluded from repr; encoded
   to base64 text by `to_dict` so the session-storage JSON shape stays
   serializable, decoded back by `from_dict`). `from_dict` validates every
-  images entry - base64 text (strictly validated) or bytes-like values
-  only - and refuses anything else with `InvalidAgentInputError`, so a
-  malformed session record fails loudly on the typed channel instead of
-  manufacturing image bytes or escaping as a raw builtin error. `OllamaAdapter` accepts a
+  images entry - base64 text (strictly validated) or bytes-like values,
+  read through the buffer protocol so a subclass dunder cannot raise or
+  substitute content - and refuses anything else with
+  `ConfigurationError`, the same type the session and checkpoint record
+  loaders raise, so a malformed persisted record fails loudly on one
+  typed channel instead of manufacturing image bytes or escaping as a
+  raw builtin error. `OllamaAdapter` accepts a
   `vision` constructor flag, reports it in `get_model_capabilities()`
   under the `"vision"` key so callers branch on capability rather than
   adapter type, and lifts a message's images into the provider payload

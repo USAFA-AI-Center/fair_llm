@@ -8,7 +8,7 @@ import base64
 from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, List, Literal, Optional, Tuple
 
-from fairlib.core.errors import InvalidAgentInputError, PlannerParseError
+from fairlib.core.errors import ConfigurationError, PlannerParseError
 from fairlib.core.limits import exact_isinstance
 
 # Conversation roles, matching the major provider APIs.
@@ -56,12 +56,15 @@ def _image_bytes(entry: Any) -> bytes:
             # quietly discarding them and decoding whatever remains.
             return base64.b64decode(entry, validate=True)
         except ValueError as exc:
-            raise InvalidAgentInputError(
+            raise ConfigurationError(
                 "Message.from_dict: an images entry is not valid base64 text."
             ) from exc
     if exact_isinstance(entry, (bytes, bytearray, memoryview)):
-        return bytes(entry)
-    raise InvalidAgentInputError(
+        # The buffer protocol reads the underlying data at the C level, so
+        # a subclass overriding a materialization dunder cannot raise or
+        # substitute content here.
+        return bytes(memoryview(entry))
+    raise ConfigurationError(
         f"Message.from_dict: an images entry is {type(entry).__name__}; "
         "expected base64 text or bytes."
     )
@@ -125,10 +128,11 @@ class Message:
         """Rehydrate a Message from to_dict output; unknown keys are ignored and missing ones default.
 
         Raises:
-            InvalidAgentInputError: When an images entry is neither base64
-                text nor bytes, or the base64 text does not decode. Session
-                files are external input; a malformed record fails loudly
-                on the typed channel rather than manufacturing image bytes.
+            ConfigurationError: When an images entry is neither base64
+                text nor bytes, or the base64 text does not decode - the
+                same type SessionRecord.from_dict and
+                AgentCheckpoint.from_dict raise for a malformed persisted
+                record, so one catch handles an unreadable session file.
         """
         known = {
             "role",
@@ -150,7 +154,7 @@ class Message:
         if raw_images is None:
             raw_images = ()
         if not exact_isinstance(raw_images, (list, tuple)):
-            raise InvalidAgentInputError(
+            raise ConfigurationError(
                 f"Message.from_dict: images is {type(raw_images).__name__}; "
                 "expected a list of base64 text or bytes entries."
             )

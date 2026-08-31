@@ -491,3 +491,26 @@ class TestSyncBridgeClientTeardown:
         mocks["client"].post = AsyncMock(return_value=response)
         adapter.invoke([Message(role="user", content="hi")])
         assert adapter.client is mocks["client"]
+
+
+def test_invoke_error_survives_a_failing_client_close():
+    # The call's own typed error must propagate even when teardown's
+    # aclose also fails; the close failure is logged, never raised.
+    import httpx
+
+    adapter, _ = _make_adapter()
+
+    class ExplodingClient(httpx.AsyncClient):
+        async def aclose(self):
+            raise RuntimeError("aclose exploded")
+
+    adapter.client = ExplodingClient(
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(500, text="server down")
+        )
+    )
+    with pytest.raises(DegradedResponse) as ei:
+        adapter.invoke([Message(role="user", content="hi")])
+    assert ei.value.kind is DegradedResponse.Kind.SERVER_ERROR
+    assert isinstance(adapter.client, httpx.AsyncClient)
+    assert adapter._client_loop is None

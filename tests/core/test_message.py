@@ -206,40 +206,40 @@ class TestMessageImagesMalformed:
     def test_integer_entry_is_refused_without_allocating(self):
         import time
 
-        from fairlib.core.errors import InvalidAgentInputError
+        from fairlib.core.errors import ConfigurationError
 
         started = time.monotonic()
-        with pytest.raises(InvalidAgentInputError, match="images entry"):
+        with pytest.raises(ConfigurationError, match="images entry"):
             Message.from_dict({"role": "u", "content": "x", "images": [10**18]})
         assert time.monotonic() - started < 1.0
 
     @pytest.mark.parametrize("bad", [3.14, None, [300], object()])
     def test_non_bytes_non_text_entries_are_refused(self, bad):
-        from fairlib.core.errors import InvalidAgentInputError
+        from fairlib.core.errors import ConfigurationError
 
-        with pytest.raises(InvalidAgentInputError, match="images entry"):
+        with pytest.raises(ConfigurationError, match="images entry"):
             Message.from_dict({"role": "u", "content": "x", "images": [bad]})
 
     def test_invalid_base64_text_is_refused(self):
-        from fairlib.core.errors import InvalidAgentInputError
+        from fairlib.core.errors import ConfigurationError
 
-        with pytest.raises(InvalidAgentInputError, match="base64"):
+        with pytest.raises(ConfigurationError, match="base64"):
             Message.from_dict({"role": "u", "content": "x", "images": ["ab!"]})
 
     def test_hostile_index_object_is_refused_without_allocating(self):
-        from fairlib.core.errors import InvalidAgentInputError
+        from fairlib.core.errors import ConfigurationError
 
         class HostileIndex:
             def __index__(self):
                 return 3_000_000_000
 
-        with pytest.raises(InvalidAgentInputError, match="images entry"):
+        with pytest.raises(ConfigurationError, match="images entry"):
             Message.from_dict({"role": "u", "content": "x", "images": [HostileIndex()]})
 
     def test_non_list_images_value_is_refused(self):
-        from fairlib.core.errors import InvalidAgentInputError
+        from fairlib.core.errors import ConfigurationError
 
-        with pytest.raises(InvalidAgentInputError, match="expected a list"):
+        with pytest.raises(ConfigurationError, match="expected a list"):
             Message.from_dict({"role": "u", "content": "x", "images": 5})
 
     def test_none_images_value_defaults_to_empty(self):
@@ -255,3 +255,28 @@ class TestMessageImagesMalformed:
             }
         )
         assert message.images == (b"one", b"two")
+
+
+class TestMessageImagesHostileSubclass:
+    """A bytes subclass cannot smuggle behavior into decoding: the buffer
+    protocol reads the underlying data, never the subclass's dunders."""
+
+    def test_bytes_subclass_with_raising_dunder_decodes_by_buffer(self):
+        class HostileBytes(bytes):
+            def __bytes__(self):
+                raise RuntimeError("hostile bytes subclass")
+
+        message = Message.from_dict(
+            {"role": "u", "content": "x", "images": [HostileBytes(b"payload")]}
+        )
+        assert message.images == (b"payload",)
+
+    def test_bytearray_subclass_with_raising_dunder_decodes_by_buffer(self):
+        class HostileArray(bytearray):
+            def __bytes__(self):
+                raise RuntimeError("hostile bytearray subclass")
+
+        message = Message.from_dict(
+            {"role": "u", "content": "x", "images": [HostileArray(b"payload")]}
+        )
+        assert message.images == (b"payload",)

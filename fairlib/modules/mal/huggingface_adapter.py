@@ -483,6 +483,8 @@ class HuggingFaceAdapter(AbstractChatModel):
         # The refusal must fire before the template try below: its broad
         # fallback exists for models without a chat template and would
         # otherwise swallow the typed error and drop the images silently.
+        # The same guard inside _prepare_messages stays deliberately, so
+        # that seam is independently safe for any direct caller.
         self._refuse_images_without_vision(messages)
         try:
             chat_history = self._prepare_messages(messages)
