@@ -150,5 +150,6 @@ def test_limits_sections_default_when_absent(tmp_path: Path) -> None:
     loaded = load_settings(settings_file)
     assert loaded.limits.observation.max_result_chars == 0
     assert loaded.limits.shell.default_timeout_seconds == 0
+    assert loaded.limits.graphing.render_wait_seconds == 0
     assert loaded.logging.safe_logs is False
     assert loaded.text_hygiene.strip_invisible is False

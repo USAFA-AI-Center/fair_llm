@@ -43,6 +43,9 @@ class _RecordingLLM:
         self.calls = []
         self._response = response
 
+    async def ainvoke(self, messages, **kwargs):
+        return Message(role="assistant", content=self.chat(messages))
+
     def chat(self, messages):
         self.calls.append(messages)
         return self._response

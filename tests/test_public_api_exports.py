@@ -93,6 +93,30 @@ def test_lazy_map_keys_have_type_checking_imports() -> None:
     assert not missing, f"Missing TYPE_CHECKING imports: {missing}"
 
 
+def test_conformance_suite_importable_from_fairlib() -> None:
+    from fairlib import (
+        TOOL_CHECKS,
+        CallDeadlineError,
+        CheckStatus,
+        ConformanceFinding,
+        ConformanceReport,
+        ResetHookError,
+        ToolConformanceCase,
+        acheck_tool_conformance,
+        check_tool_conformance,
+    )
+
+    assert CheckStatus.SKIPPED.value == "skipped"
+    assert callable(check_tool_conformance)
+    assert callable(acheck_tool_conformance)
+    assert len(TOOL_CHECKS) == 13
+    assert ToolConformanceCase is not None
+    assert ConformanceFinding is not None
+    assert ConformanceReport is not None
+    assert issubclass(CallDeadlineError, Exception)
+    assert issubclass(ResetHookError, Exception)
+
+
 def test_agent_config_verbs_importable_from_fairlib() -> None:
     assert callable(save_agent_config)
     assert callable(load_agent)

@@ -21,6 +21,70 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Blocking Semgrep (`.semgrep.yml`), gitleaks, and actionlint gates; review
   triage docs. CodeQL and CI LLM review remain UNAVAILABLE without GHAS /
   API secrets.
+- `fairlib.testing.conformance`: the tool (effector) conformance suite. Thirteen
+  named checks written against the `AbstractTool` contract and the executor:
+  the declared attributes, the catalog entry rendered from the input schema,
+  the typed output on a sample input, failure on the typed channel (the tool
+  itself raises `ToolInvocationError`), the declared side-effect class
+  against observed behavior for the read classes (identical observations
+  for identical input, an untouched watched root), cooperation with the
+  event loop, and the observation backstop reached with the dict shape a
+  planner produces, directly and through `CompositeToolRegistry`. A check
+  that could not observe the property it names reports skipped, never
+  passed. A tool author declares one `ToolConformanceCase` (the tool, a
+  sample input, an optional failing input, an optional reset hook for a
+  single-use mutating sample, an optional timeout) and reads a
+  `ConformanceReport`; nothing the tool throws escapes a check, whatever
+  its base class (a failing tool is described, not thrown), the suite
+  treats the tool as untrusted
+  (every attribute read under a guard, every rendered text measured as an
+  exact str, report lines kept to plain visible text so a control byte in
+  a tool-authored name or message cannot forge one, and the required-field
+  probe done as a single validation of an empty payload so its cost stays
+  linear in the declared schema, with enforcement evidenced only for
+  plainly named fields - a field that validates through an alias is
+  reported unobserved, never passed on inferred evidence), is pytest-free,
+  ships in the wheel, and its public names are importable from the fairlib
+  top level alongside the rest of the public API.
+  Every tool fairlib ships passes it
+  (`tests/modules/action/tools/test_shipped_tools_conform.py`),
+  MCP-backed tools included, and a guard test that walks the package on
+  disk fails when a tool appears without a case. Demo:
+  `demos/demo_tool_conformance.py`.
+
+### Changed
+
+- Shipped tools whose bodies block hand that work to a thread, so the event
+  loop stays free for everything else on it (the event bus, streaming,
+  sibling agents, and the parallel read group) while the work runs:
+  `CodeExecutionTool` (the test runner), `ShellTool` (the command),
+  `GraphingTool` (the sandbox and plotting), `WebDataExtractor` (fetching
+  and parsing); `GradeEssayFromRubricTool` and `GradeCodeFromRubricTool`
+  await the chat model's `ainvoke`; `RAGQueryTool` awaits the retriever's
+  `aretrieve`. A body handed to a thread owns every piece of state it
+  touches (the `SideEffect` docstring states the rule): `GraphingTool`
+  serializes its plot execution process-wide because pyplot keeps one
+  figure stack per process, and `WebDataExtractor` serializes fetches on
+  its shared HTTP session because a `requests.Session` is not safe to use
+  from two threads at once. The loop check of the conformance suite holds
+  every shipped tool with a behavioral case to this. The sandbox has no
+  timeout of its own, so a plot that never returns holds the serialization
+  point; `limits.graphing.render_wait_seconds` bounds how long a later
+  render waits for it before failing with a `ToolInvocationError` of kind
+  `TIMEOUT` (0, the default, waits as long as it takes).
+- `CodeExecutionTool` runs each submission in its own temporary working
+  directory: the submission is the module `student_code` and the tests run
+  from `test_submission.py` with that directory as the working directory,
+  so concurrent calls never see each other's files and nothing is written
+  where the process runs. Migration: the older module name
+  `temp_student_code` is an alias module for the submission, so a test
+  written against either name resolves to it and the test text is never
+  edited; write new tests against `student_code`. A test that reads files
+  relative to the process working directory resolves them against the
+  temporary directory.
+- `GraphingTool` names each plot file uniquely per call (a timestamp plus a
+  random suffix), so two renders in the same second never share a file or
+  report each other's image.
 
 ## [0.6.2] - 2026-08-28
 
