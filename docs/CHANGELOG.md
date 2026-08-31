@@ -26,7 +26,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to base64 text by `to_dict` so the session-storage JSON shape stays
   serializable, decoded back by `from_dict`). `from_dict` validates every
   images entry - base64 text (strictly validated) or bytes-like values,
-  read through the buffer protocol so a subclass dunder cannot raise or
+  materialized by the `exact_bytes` primitive in `core/limits.py`, which
+  reads only the base type's buffer so a subclass hook (a `__bytes__` or
+  `__buffer__` override) can neither raise across the boundary nor
   substitute content - and refuses anything else with
   `ConfigurationError`, the same type the session and checkpoint record
   loaders raise, so a malformed persisted record fails loudly on one

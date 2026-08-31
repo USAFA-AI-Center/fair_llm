@@ -280,3 +280,47 @@ class TestMessageImagesHostileSubclass:
             {"role": "u", "content": "x", "images": [HostileArray(b"payload")]}
         )
         assert message.images == (b"payload",)
+
+
+class TestMessageImagesHostileBuffer:
+    """A subclass overriding the buffer dunder itself (Python 3.12 and
+    later) can neither raise across the boundary nor substitute content:
+    the base type's buffer is what gets read."""
+
+    needs_buffer_dunder = pytest.mark.skipif(
+        not hasattr(bytes, "__buffer__"),
+        reason="the buffer dunder override exists on Python 3.12 and later",
+    )
+
+    @needs_buffer_dunder
+    def test_raising_buffer_override_cannot_cross_the_boundary(self):
+        class RaisingBuffer(bytes):
+            def __buffer__(self, flags):
+                raise RuntimeError("hostile buffer override")
+
+        message = Message.from_dict(
+            {"role": "u", "content": "x", "images": [RaisingBuffer(b"true")]}
+        )
+        assert message.images == (b"true",)
+
+    @needs_buffer_dunder
+    def test_substituting_buffer_override_is_ignored(self):
+        class SubstitutingBuffer(bytes):
+            def __buffer__(self, flags):
+                return memoryview(b"SUBSTITUTED")
+
+        message = Message.from_dict(
+            {"role": "u", "content": "x", "images": [SubstitutingBuffer(b"true")]}
+        )
+        assert message.images == (b"true",)
+
+    @needs_buffer_dunder
+    def test_bytearray_buffer_override_is_ignored(self):
+        class HostileArray(bytearray):
+            def __buffer__(self, flags):
+                return memoryview(b"SUBSTITUTED")
+
+        message = Message.from_dict(
+            {"role": "u", "content": "x", "images": [HostileArray(b"true")]}
+        )
+        assert message.images == (b"true",)

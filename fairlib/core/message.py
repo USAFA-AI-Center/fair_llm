@@ -9,7 +9,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, List, Literal, Optional, Tuple
 
 from fairlib.core.errors import ConfigurationError, PlannerParseError
-from fairlib.core.limits import exact_isinstance
+from fairlib.core.limits import exact_bytes, exact_isinstance, exception_text
 
 # Conversation roles, matching the major provider APIs.
 Role = Literal["user", "assistant", "system", "tool"]
@@ -60,10 +60,16 @@ def _image_bytes(entry: Any) -> bytes:
                 "Message.from_dict: an images entry is not valid base64 text."
             ) from exc
     if exact_isinstance(entry, (bytes, bytearray, memoryview)):
-        # The buffer protocol reads the underlying data at the C level, so
-        # a subclass overriding a materialization dunder cannot raise or
-        # substitute content here.
-        return bytes(memoryview(entry))
+        # exact_bytes reads the base type's own buffer, so a subclass
+        # overriding a materialization hook cannot substitute content;
+        # any read failure still lands on the typed channel.
+        try:
+            return exact_bytes(entry)
+        except Exception as exc:
+            raise ConfigurationError(
+                "Message.from_dict: an images entry could not be read: "
+                f"{exception_text(exc)}"
+            ) from exc
     raise ConfigurationError(
         f"Message.from_dict: an images entry is {type(entry).__name__}; "
         "expected base64 text or bytes."

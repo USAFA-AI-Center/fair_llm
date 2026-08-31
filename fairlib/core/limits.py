@@ -20,6 +20,7 @@ from typing import Optional, TypeGuard, TypeVar, overload
 
 __all__ = [
     "bounded",
+    "exact_bytes",
     "exact_isinstance",
     "exact_str",
     "exception_text",
@@ -87,6 +88,33 @@ def exact_str(value: object) -> str:
     if not isinstance(value, str):
         value = str(value)
     return str.__str__(value)
+
+
+def exact_bytes(value: "bytes | bytearray | memoryview") -> bytes:
+    """Return the value's true buffer as plain bytes, ignoring subclass hooks.
+
+    bytes(x) on a bytes or bytearray subclass consults the object's own
+    materialization hooks - a __bytes__ override, and on Python 3.12 and
+    later a __buffer__ override (which memoryview construction also
+    dispatches to) - so a hostile subclass can raise or substitute
+    content. The base type's unbound __buffer__ is the C implementation
+    and never dispatches to the override, the same way exact_str reads
+    through str.__str__. Where the base slot is not exposed (Python
+    3.11), no Python-level override exists either, and a plain memoryview
+    reads the true buffer. The value's real type must be bytes,
+    bytearray, or memoryview, or a subclass of one; classify with
+    exact_isinstance before calling.
+    """
+    kind = type(value)
+    if issubclass(kind, bytes):
+        if hasattr(bytes, "__buffer__"):
+            return bytes(bytes.__buffer__(value, 0))
+        return bytes(memoryview(value))
+    if issubclass(kind, bytearray):
+        if hasattr(bytearray, "__buffer__"):
+            return bytes(bytearray.__buffer__(value, 0))
+        return bytes(memoryview(value))
+    return bytes(value)
 
 
 _T = TypeVar("_T")
