@@ -24,7 +24,7 @@ dependencies = [
     "bs4>=0.0.2",
     "build==1.2.2.post1",
     "cachetools==5.5.2",
-    "certifi==2025.6.15",
+    "certifi==2026.7.22",
     "charset-normalizer==3.4.2",
     "click==8.2.1",
     "coloredlogs==15.0.1",

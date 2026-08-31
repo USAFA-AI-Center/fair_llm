@@ -17,7 +17,7 @@ bs4==0.0.2
 build==1.2.2.post1
 cachecontrol==0.14.4
 cachetools==5.5.2
-certifi==2025.6.15
+certifi==2026.7.22
 cffi==2.1.1 ; platform_python_implementation != 'PyPy'
 charset-normalizer==3.4.2
 chromadb==1.0.13
