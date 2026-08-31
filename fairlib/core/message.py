@@ -4,6 +4,7 @@ Thought, Action, Observation, FinalAnswer, and ToolCallBatch are the transient
 objects the planner and agent loop exchange before a Message is committed.
 """
 
+import base64
 from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, List, Literal, Optional, Tuple
 
@@ -58,6 +59,16 @@ class Message:
     tool_call_id: Optional[str] = None
     """Links a tool result to the assistant tool call that requested it."""
 
+    images: Tuple[bytes, ...] = field(default=(), repr=False)
+    """Raw image payloads riding on this turn, such as JPEG or PNG bytes.
+
+    Images are first-class message data, never a metadata convention, so
+    adapters can lift them into whatever shape their provider expects and
+    the conformance suite can observe the carriage. Excluded from repr
+    because a frame-sized image would dump binary noise into any log line
+    that renders the message.
+    """
+
     metadata: Dict[str, Any] = field(default_factory=dict)
     """Extra data such as timestamps, sources, or framework marker keys."""
 
@@ -71,8 +82,16 @@ class Message:
     """
 
     def to_dict(self) -> Dict[str, Any]:
-        """Serialize to a plain dict; also the stable JSON shape for session storage."""
-        return asdict(self)
+        """Serialize to a plain dict; also the stable JSON shape for session storage.
+
+        Image bytes are encoded to base64 ASCII strings so the dict stays
+        JSON-serializable; from_dict decodes them back to bytes.
+        """
+        data = asdict(self)
+        data["images"] = [
+            base64.b64encode(image).decode("ascii") for image in self.images
+        ]
+        return data
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "Message":
@@ -83,12 +102,19 @@ class Message:
             "tool_calls",
             "name",
             "tool_call_id",
+            "images",
             "metadata",
             "importance",
         }
         payload = {k: v for k, v in dict(data).items() if k in known}
         payload.setdefault("metadata", {})
         payload.setdefault("importance", "normal")
+        # Images arrive as base64 text from a JSON round-trip or as raw
+        # bytes from an in-memory dict; both land as a tuple of bytes.
+        payload["images"] = tuple(
+            base64.b64decode(image) if isinstance(image, str) else bytes(image)
+            for image in payload.get("images", ())
+        )
         return cls(**payload)
 
 

@@ -3,6 +3,7 @@
 """Tests for the chat-model conformance suite, on pure-python fake adapters."""
 
 import asyncio
+import base64
 import contextlib
 import threading
 import time
@@ -51,7 +52,23 @@ class ConformingFakeModel(AbstractChatModel):
             raise DegradedResponse.classify(
                 ConnectionError("transport down"), provider="fake"
             )
-        self.requests.append({"payload": [(m.role, m.content) for m in messages]})
+        # Images are recorded the way a provider payload carries them:
+        # lifted to base64 text beside the message content.
+        self.requests.append(
+            {
+                "payload": [
+                    (
+                        m.role,
+                        m.content,
+                        tuple(
+                            base64.b64encode(image).decode("ascii")
+                            for image in m.images
+                        ),
+                    )
+                    for m in messages
+                ]
+            }
+        )
 
     def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
         self._record(messages)
@@ -76,7 +93,7 @@ class ConformingFakeModel(AbstractChatModel):
             yield Message(role="assistant", content=piece)
 
     def get_model_capabilities(self) -> Dict[str, Any]:
-        return {"function_calling": False}
+        return {"function_calling": False, "vision": True}
 
     def describe_config(self) -> ModelDescription:
         return ModelDescription(
@@ -87,11 +104,17 @@ class ConformingFakeModel(AbstractChatModel):
         )
 
 
+_SAMPLE_IMAGE = b"\xff\xd8\xffconformance-image-bytes"
+
+
 def _case(model: ConformingFakeModel, **overrides) -> ChatModelConformanceCase:
     fields = dict(
         model=model,
         recorded_request=model.last_request,
         failure_mode=model.failure,
+        vision_sample=Message(
+            role="user", content="what is in this image?", images=(_SAMPLE_IMAGE,)
+        ),
     )
     fields.update(overrides)
     return ChatModelConformanceCase(**fields)
@@ -568,3 +591,66 @@ def test_a_hostile_payload_repr_is_normalized_inside_the_closure():
     report = _report_within(case, 10)
     assert _status(report, "system_message_delivery") is CheckStatus.PASSED
     assert _status(report, "stateless_calls") is CheckStatus.PASSED
+
+
+# The vision image-carriage check.
+
+
+class _TextOnlyModel(ConformingFakeModel):
+    def get_model_capabilities(self) -> Dict[str, Any]:
+        return {"function_calling": False}
+
+
+class _DropsImagesModel(ConformingFakeModel):
+    def _record(self, messages: List[Message]) -> None:
+        super()._record([Message(role=m.role, content=m.content) for m in messages])
+
+
+def test_vision_check_skips_without_the_capability_flag():
+    report = check_chat_model_conformance(_case(_TextOnlyModel()))
+    assert _status(report, "vision_image_carriage") is CheckStatus.SKIPPED
+    assert "vision capability" in _detail(report, "vision_image_carriage")
+    assert report.ok
+
+
+def test_vision_check_skips_without_a_vision_sample():
+    report = check_chat_model_conformance(
+        _case(ConformingFakeModel(), vision_sample=None)
+    )
+    assert _status(report, "vision_image_carriage") is CheckStatus.SKIPPED
+    assert "sample" in _detail(report, "vision_image_carriage")
+
+
+def test_vision_check_skips_when_the_sample_carries_no_image_bytes():
+    report = check_chat_model_conformance(
+        _case(
+            ConformingFakeModel(),
+            vision_sample=Message(role="user", content="look", images=(b"",)),
+        )
+    )
+    assert _status(report, "vision_image_carriage") is CheckStatus.SKIPPED
+
+
+def test_vision_check_skips_without_a_recording_hook():
+    report = check_chat_model_conformance(
+        _case(ConformingFakeModel(), recorded_request=None, failure_mode=None)
+    )
+    assert _status(report, "vision_image_carriage") is CheckStatus.SKIPPED
+
+
+def test_vision_check_fails_when_the_adapter_drops_the_images():
+    report = check_chat_model_conformance(_case(_DropsImagesModel()))
+    assert _status(report, "vision_image_carriage") is CheckStatus.FAILED
+    assert "do not reach" in _detail(report, "vision_image_carriage")
+
+
+def test_vision_check_passes_when_every_image_is_carried():
+    report = check_chat_model_conformance(
+        _case(
+            ConformingFakeModel(),
+            vision_sample=Message(
+                role="user", content="both", images=(b"first-img", b"second-img")
+            ),
+        )
+    )
+    assert _status(report, "vision_image_carriage") is CheckStatus.PASSED

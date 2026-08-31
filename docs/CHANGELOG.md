@@ -21,18 +21,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Blocking Semgrep (`.semgrep.yml`), gitleaks, and actionlint gates; review
   triage docs. CodeQL and CI LLM review remain UNAVAILABLE without GHAS /
   API secrets.
+- Vision-capable messages: `Message.images`, a tuple of raw image bytes
+  riding first-class on a conversation turn (excluded from repr; encoded
+  to base64 text by `to_dict` so the session-storage JSON shape stays
+  serializable, decoded back by `from_dict`). `OllamaAdapter` accepts a
+  `vision` constructor flag, reports it in `get_model_capabilities()`
+  under the `"vision"` key so callers branch on capability rather than
+  adapter type, and lifts a message's images into the provider payload
+  as base64 strings, attaching the `images` key only when a message
+  carries them. The conformance suite's vision check holds any adapter
+  declaring the capability to that carriage.
 - `fairlib.conformance.chat_models`: the chat-model (adapter) conformance
-  suite. Eleven named checks written against the `AbstractChatModel`
+  suite. Twelve named checks written against the `AbstractChatModel`
   contract: the declared surface, a `ModelDescription` from
   `describe_config`, the capability dict, a sane token estimate, an
   assistant `Message` from every call, the system turn reaching the
-  provider payload, statelessness across identical calls, sync/async
+  provider payload, statelessness across identical calls, sample images
+  reaching the provider payload when the model declares the vision
+  capability, sync/async
   parity, streaming that concatenates to the one-shot content, failures
   on the typed channel (`AdapterError`, with `DegradedResponse` carrying
   the recovery policy), and cooperation with the event loop. An adapter
   author declares one `ChatModelConformanceCase` (the model, optional
   sample messages, a recorded-request hook for the wire-level checks, a
-  failure-mode hook, a determinism declaration, an optional timeout) and
+  failure-mode hook, an optional vision sample carrying image bytes, a
+  determinism declaration, an optional timeout) and
   reads a `ConformanceReport`; a check that could not observe the
   property it names reports skipped, never passed (a system turn with no
   content skips the delivery check, since an empty needle would match
@@ -88,6 +101,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fairlib lives under a testing umbrella. Migration: imports of
   `fairlib.testing.chaos` (0.6.2) become `fairlib.chaos`; the
   conformance suite has only ever shipped as `fairlib.conformance`.
+- `OllamaAdapter` rebuilds its httpx client when a call arrives on a
+  different event loop than the last one: the client's connection pool is
+  bound to the first loop that uses it, and the sync bridges drive each
+  call on a private loop, so an adapter used through both invoke and
+  ainvoke crosses loops routinely. A test double installed on the client
+  attribute is never replaced. Surfaced by the first live conformance run
+  of the adapter, where the parity and streaming checks crossed loops and
+  hit the raw RuntimeError from the pool.
 - `AnthropicAdapter` relays the sampling parameters `temperature`,
   `top_p`, and `top_k` to the provider through the SDK's `extra_body`
   channel on both `ainvoke` and `astream`, matching the anthropic 1.x

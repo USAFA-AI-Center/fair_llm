@@ -18,7 +18,7 @@ from fairlib.core.message import Message
 # ---------------------------------------------------------------------------
 
 
-def _make_adapter(model_name="llama3", host="http://localhost:11434"):
+def _make_adapter(model_name="llama3", host="http://localhost:11434", vision=False):
     """Construct an OllamaAdapter with a mocked httpx.AsyncClient."""
     with (
         patch("fairlib.modules.mal.local_llama_adapter.HTTPX_INSTALLED", True),
@@ -29,7 +29,7 @@ def _make_adapter(model_name="llama3", host="http://localhost:11434"):
 
         from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
 
-        adapter = OllamaAdapter(model_name=model_name, host=host)
+        adapter = OllamaAdapter(model_name=model_name, host=host, vision=vision)
 
         return adapter, {
             "httpx": mock_httpx,
@@ -217,7 +217,7 @@ def test_describe_config():
         adapter="OllamaAdapter",
         model_name="llama3",
         provider="ollama",
-        adapter_kwargs={"host": "http://ollama:11434"},
+        adapter_kwargs={"host": "http://ollama:11434", "vision": False},
     )
 
 
@@ -229,7 +229,7 @@ def test_describe_config_preserves_ipv6_host():
         adapter="OllamaAdapter",
         model_name="llama3",
         provider="ollama",
-        adapter_kwargs={"host": "http://[::1]:11434"},
+        adapter_kwargs={"host": "http://[::1]:11434", "vision": False},
     )
 
 
@@ -305,3 +305,136 @@ def test_invalid_port_rejected():
 
     with pytest.raises(ConfigurationError, match="invalid port"):
         OllamaAdapter("llama3", host="http://localhost:99999")
+
+
+# ---------------------------------------------------------------------------
+# Vision: image carriage into the provider payload
+# ---------------------------------------------------------------------------
+
+
+class TestVisionPayload:
+    """Images on a Message are lifted into the payload entry as base64."""
+
+    def test_message_images_become_base64_strings(self):
+        import base64
+
+        raw = b"\xff\xd8\xffnot-really-a-jpeg"
+        adapter, _ = _make_adapter(vision=True)
+        payload = adapter._prepare_payload(
+            [Message(role="user", content="describe", images=(raw,))],
+            stream=False,
+        )
+        entry = payload["messages"][0]
+        assert entry["images"] == [base64.b64encode(raw).decode("ascii")]
+        assert base64.b64decode(entry["images"][0]) == raw
+
+    def test_images_key_absent_when_a_message_carries_none(self):
+        adapter, _ = _make_adapter(vision=True)
+        payload = adapter._prepare_payload(
+            [Message(role="user", content="hi")], stream=False
+        )
+        assert "images" not in payload["messages"][0]
+
+    def test_text_only_payload_shape_is_unchanged(self):
+        # A conversation with no images produces exactly the pre-vision
+        # payload: role and content per entry, nothing else.
+        adapter, _ = _make_adapter()
+        payload = adapter._prepare_payload(
+            [
+                Message(role="system", content="be brief"),
+                Message(role="user", content="hi"),
+            ],
+            stream=False,
+        )
+        assert payload["messages"] == [
+            {"role": "system", "content": "be brief"},
+            {"role": "user", "content": "hi"},
+        ]
+
+    def test_only_the_carrying_message_gains_the_key(self):
+        adapter, _ = _make_adapter(vision=True)
+        payload = adapter._prepare_payload(
+            [
+                Message(role="user", content="plain"),
+                Message(role="user", content="look", images=(b"img",)),
+            ],
+            stream=False,
+        )
+        assert "images" not in payload["messages"][0]
+        assert "images" in payload["messages"][1]
+
+    def test_tool_role_flattening_is_preserved(self):
+        adapter, _ = _make_adapter(vision=True)
+        payload = adapter._prepare_payload(
+            [Message(role="tool", content="Observation: done")], stream=False
+        )
+        assert payload["messages"][0]["role"] == "system"
+
+
+class TestVisionCapability:
+    """The vision flag rides the capability dict, never the adapter type."""
+
+    def test_vision_defaults_to_false(self):
+        adapter, _ = _make_adapter()
+        assert adapter.get_model_capabilities()["vision"] is False
+
+    def test_vision_flag_reaches_capabilities(self):
+        adapter, _ = _make_adapter(vision=True)
+        assert adapter.get_model_capabilities()["vision"] is True
+
+    def test_vision_flag_reaches_describe_config(self):
+        adapter, _ = _make_adapter(host="http://ollama:11434", vision=True)
+        assert adapter.describe_config().adapter_kwargs == {
+            "host": "http://ollama:11434",
+            "vision": True,
+        }
+
+
+# ---------------------------------------------------------------------------
+# One httpx client never crosses event loops
+# ---------------------------------------------------------------------------
+
+
+class TestClientAcrossLoops:
+    """A real httpx.AsyncClient binds its pool to the first loop that uses
+    it, so the adapter rebuilds it when a call arrives on a different loop;
+    test doubles installed on adapter.client are never touched."""
+
+    def test_real_client_is_stable_within_one_loop(self):
+        import httpx
+
+        adapter, _ = _make_adapter()
+        adapter.client = httpx.AsyncClient()
+
+        async def two_lookups():
+            return adapter._live_client(), adapter._live_client()
+
+        first, second = asyncio.run(two_lookups())
+        assert first is second
+        asyncio.run(adapter.client.aclose())
+
+    def test_real_client_is_replaced_when_the_loop_changes(self):
+        import httpx
+
+        adapter, _ = _make_adapter()
+        adapter.client = httpx.AsyncClient()
+
+        async def lookup():
+            return adapter._live_client()
+
+        first = asyncio.run(lookup())
+        second = asyncio.run(lookup())
+        assert first is not second
+        assert second is adapter.client
+        asyncio.run(adapter.client.aclose())
+
+    def test_a_test_double_is_never_replaced(self):
+        adapter, mocks = _make_adapter()
+
+        async def lookup():
+            return adapter._live_client()
+
+        first = asyncio.run(lookup())
+        second = asyncio.run(lookup())
+        assert first is mocks["client"]
+        assert second is mocks["client"]

@@ -141,3 +141,58 @@ class TestToolCallBatchConstruction:
 
         with pytest.raises(PlannerParseError):
             ToolCallBatch(thought=Thought(text="t"), actions=[])
+
+
+class TestMessageImages:
+    """The images field: first-class image carriage on a conversation turn."""
+
+    def test_images_default_to_an_empty_tuple(self):
+        message = Message(role="user", content="hi")
+        assert message.images == ()
+
+    def test_images_are_excluded_from_repr(self):
+        # A frame-sized JPEG in a dataclass repr would dump binary noise
+        # into any log line that renders the message.
+        message = Message(role="user", content="hi", images=(b"\xff\xd8jpeg-bytes",))
+        assert "jpeg-bytes" not in repr(message)
+
+    def test_to_dict_encodes_images_as_base64_text(self):
+        import base64
+
+        raw = b"\xff\xd8\xffnot-really-a-jpeg"
+        message = Message(role="user", content="look", images=(raw,))
+        data = message.to_dict()
+        assert data["images"] == [base64.b64encode(raw).decode("ascii")]
+
+    def test_to_dict_without_images_stays_json_serializable(self):
+        import json
+
+        data = Message(role="user", content="hi").to_dict()
+        assert data["images"] == []
+        json.dumps(data)
+
+    def test_from_dict_decodes_base64_images(self):
+        raw = b"\x00\x01binary"
+        data = Message(role="user", content="look", images=(raw,)).to_dict()
+        restored = Message.from_dict(data)
+        assert restored.images == (raw,)
+
+    def test_from_dict_accepts_raw_bytes_images(self):
+        # An in-memory dict that never went through JSON keeps bytes as-is.
+        restored = Message.from_dict(
+            {"role": "user", "content": "look", "images": [b"raw-bytes"]}
+        )
+        assert restored.images == (b"raw-bytes",)
+
+    def test_from_dict_defaults_images_on_old_payloads(self):
+        # Serialized sessions written before the field existed rehydrate
+        # with no images rather than failing.
+        restored = Message.from_dict({"role": "user", "content": "hi"})
+        assert restored.images == ()
+
+    def test_roundtrip_preserves_multiple_images_in_order(self):
+        raws = (b"first", b"second", b"third")
+        restored = Message.from_dict(
+            Message(role="user", content="all", images=raws).to_dict()
+        )
+        assert restored.images == raws

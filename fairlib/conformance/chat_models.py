@@ -28,15 +28,19 @@ model's control, so they run off the loop the same way; an async body
 that never yields to the loop cannot be preempted from inside it, and
 the loop check reports the shape when it can see it.
 
-Evidence for the wire-level checks (system-message delivery, statelessness)
-comes from the case's recorded_request hook: whatever object the case's
-transport recorded for the most recent call, rendered with repr and
-searched as text, so the checks stay provider-agnostic.
+Evidence for the wire-level checks (system-message delivery, statelessness,
+vision image carriage) comes from the case's recorded_request hook:
+whatever object the case's transport recorded for the most recent call,
+rendered with repr and searched as text, so the checks stay
+provider-agnostic. The vision check runs only for a model whose capability
+dict declares vision, and looks for each sample image as base64 text or as
+the raw bytes literal, the two shapes provider payloads carry.
 """
 
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import threading
 import time
@@ -108,6 +112,11 @@ class ChatModelConformanceCase:
         failure_mode: A context manager under which every transport call
             fails with the provider's native error, so the typed-failure
             check can observe the error channel. None skips that check.
+        vision_sample: A user Message carrying at least one image, sent by
+            the vision image-carriage check when the model's capability
+            dict declares vision. None, an image-free sample, or a model
+            that does not declare vision skips the check. The sample is
+            case-author data, like sample_messages.
         deterministic: Whether identical calls produce identical response
             text on this transport. A recording fake is; a live model is
             not, and the parity and streaming-content comparisons skip.
@@ -120,6 +129,7 @@ class ChatModelConformanceCase:
     sample_messages: Optional[List[Message]] = None
     recorded_request: Optional[Callable[[], object]] = None
     failure_mode: Optional[Callable[[], ContextManager[None]]] = None
+    vision_sample: Optional[Message] = None
     deterministic: bool = True
     timeout_seconds: float = 0
     label: Optional[str] = None
@@ -467,6 +477,47 @@ async def _check_stateless_calls(case: ChatModelConformanceCase) -> ConformanceF
     return _passed(check, "identical calls send identical payloads")
 
 
+async def _check_vision_carriage(case: ChatModelConformanceCase) -> ConformanceFinding:
+    check = "vision_image_carriage"
+
+    def _declares_vision() -> bool:
+        capabilities = case.model.get_model_capabilities()
+        if not exact_isinstance(capabilities, dict):
+            return False
+        return bool(capabilities.get("vision"))
+
+    if not await _off_loop(case, _declares_vision):
+        return _skipped(check, "the model does not declare the vision capability")
+    sample = case.vision_sample
+    if sample is None:
+        return _skipped(check, "no vision sample to send")
+    # The sample is case-author data; its images are read on the loop the
+    # way sample_messages are. An image with no bytes would match every
+    # payload, so an image-free sample skips rather than passes.
+    images = tuple(image for image in sample.images if image)
+    if not images:
+        return _skipped(check, "the vision sample carries no image bytes")
+    hook = case.recorded_request
+    if hook is None:
+        return _skipped(check, "no recorded_request hook to observe the payload")
+    try:
+        await _acall(case, lambda: case.model.ainvoke([sample]))
+    except Exception as exc:
+        return _failed(check, f"ainvoke raised {_failure_text(exc)}")
+    payload = await _off_loop(case, lambda: exact_str(repr(hook())))
+    for image in images:
+        # Provider payloads carry an image as base64 text (an HTTP JSON
+        # body) or as the raw bytes an SDK accepts; either is evidence.
+        encoded = base64.b64encode(image).decode("ascii")
+        if encoded not in payload and repr(image) not in payload:
+            return _failed(
+                check,
+                "the sample's image bytes do not reach the provider payload; "
+                f"looked for base64 {bounded(encoded, _SNIPPET_CHARS)!r}",
+            )
+    return _passed(check, "every sample image reaches the provider payload")
+
+
 async def _check_sync_async_parity(
     case: ChatModelConformanceCase,
 ) -> ConformanceFinding:
@@ -641,6 +692,7 @@ _CHECKS: Tuple[Tuple[str, _Check], ...] = (
     ("ainvoke_returns_assistant_message", _check_ainvoke_reply),
     ("system_message_delivery", _check_system_delivery),
     ("stateless_calls", _check_stateless_calls),
+    ("vision_image_carriage", _check_vision_carriage),
     ("sync_async_parity", _check_sync_async_parity),
     ("streaming_consistency", _check_streaming),
     ("typed_failure", _check_typed_failure),

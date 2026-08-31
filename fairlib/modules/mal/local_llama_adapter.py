@@ -5,6 +5,7 @@ the httpx library.
 """
 
 import asyncio
+import base64
 import json
 from typing import Any, AsyncIterator, Dict, Iterator, List, Optional
 from urllib.parse import urlsplit, urlunsplit
@@ -95,6 +96,7 @@ class OllamaAdapter(AbstractChatModel):
         model_name: str = "llama3",
         host: str = "http://localhost:11434",
         timeout: Optional[float] = None,
+        vision: bool = False,
     ):
         """
         Args:
@@ -102,6 +104,10 @@ class OllamaAdapter(AbstractChatModel):
             host: URL of the running Ollama server.
             timeout: Wall-clock deadline in seconds per call; None means
                 no deadline.
+            vision: Whether the served model accepts images. The caller
+                declares it because Ollama serves whatever model the name
+                points at; the flag surfaces in get_model_capabilities so
+                callers branch on capability, never on adapter type.
 
         Raises:
             ImportError: If httpx is not installed.
@@ -117,24 +123,49 @@ class OllamaAdapter(AbstractChatModel):
                 package="httpx",
             )
         self.model_name = model_name
+        self.vision = bool(vision)
         self.host = _parse_ollama_host(host)
         self.api_url = f"{self.host}/api/chat"
         self._resilience = Resilience(provider="ollama", timeout=timeout)
         self.timeout = self._resilience.timeout
         # httpx interprets timeout=None as unbounded, matching the default.
         self.client = httpx.AsyncClient(timeout=self.timeout)
+        self._client_loop: Optional[asyncio.AbstractEventLoop] = None
         logger.info(
             "OllamaAdapter initialized for model '%s' at '%s'",
             self.model_name,
             self.api_url,
         )
 
+    def _live_client(self) -> Any:
+        """Return self.client, replaced when the running event loop changed.
+
+        httpx.AsyncClient binds its connection pool to the first loop that
+        uses it, and touching that pool from another loop raises a raw
+        RuntimeError. The sync bridges drive each call on a private loop,
+        so an adapter used through both invoke and ainvoke crosses loops
+        routinely; a real client that has crossed is dropped and rebuilt
+        on the running loop (the abandoned client holds only sockets to
+        the local server, and its loop may already be closed, so it is
+        not closed here). A test double installed on self.client is never
+        replaced - only a genuine httpx.AsyncClient is loop-bound.
+        """
+        loop = asyncio.get_running_loop()
+        if (
+            self._client_loop is not None
+            and self._client_loop is not loop
+            and isinstance(self.client, httpx.AsyncClient)
+        ):
+            self.client = httpx.AsyncClient(timeout=self.timeout)
+        self._client_loop = loop
+        return self.client
+
     def describe_config(self) -> ModelDescription:
         return ModelDescription(
             adapter=type(self).__name__,
             model_name=self.model_name,
             provider="ollama",
-            adapter_kwargs={"host": self.host},
+            adapter_kwargs={"host": self.host, "vision": self.vision},
         )
 
     def _prepare_payload(
@@ -144,13 +175,20 @@ class OllamaAdapter(AbstractChatModel):
         # A role="tool" observation is sent as system text: local chat
         # templates do not reliably support a tool role, and the text
         # planners that drive these models teach the system-text shape.
-        dict_messages = [
-            {
+        dict_messages: List[Dict[str, Any]] = []
+        for msg in messages:
+            entry: Dict[str, Any] = {
                 "role": "system" if msg.role == "tool" else msg.role,
                 "content": msg.content,
             }
-            for msg in messages
-        ]
+            # The raw HTTP endpoint takes images as base64 strings; the
+            # key is attached only when the message carries images, so a
+            # text-only conversation sends the pre-vision payload shape.
+            if msg.images:
+                entry["images"] = [
+                    base64.b64encode(image).decode("ascii") for image in msg.images
+                ]
+            dict_messages.append(entry)
 
         return {
             "model": self.model_name,
@@ -171,7 +209,7 @@ class OllamaAdapter(AbstractChatModel):
         async def _call() -> Message:
             payload = self._prepare_payload(messages, stream=False, **kwargs)
             try:
-                response = await self.client.post(self.api_url, json=payload)
+                response = await self._live_client().post(self.api_url, json=payload)
                 response.raise_for_status()
                 response_data = response.json()
                 assistant_message = response_data.get("message", {})
@@ -208,7 +246,7 @@ class OllamaAdapter(AbstractChatModel):
         async def _call() -> AsyncIterator[Message]:
             payload = self._prepare_payload(messages, stream=True, **kwargs)
             try:
-                async with self.client.stream(
+                async with self._live_client().stream(
                     "POST", self.api_url, json=payload
                 ) as response:
                     response.raise_for_status()
@@ -273,4 +311,5 @@ class OllamaAdapter(AbstractChatModel):
             "tool_calling": False,
             "supports_streaming": True,
             "supports_async": True,
+            "vision": self.vision,
         }
