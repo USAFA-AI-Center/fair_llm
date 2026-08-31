@@ -79,12 +79,13 @@ CODEOWNERS diff-review decision (not a CI growth gate).
 
 | Channel | Status |
 |---------|--------|
-| Semgrep (`.semgrep.yml`, ERROR) | Blocking CI job `semgrep` |
+| Semgrep (`.semgrep.yml`; `--error` fails on any finding) | Blocking CI job `semgrep` |
 | gitleaks | Blocking CI job `gitleaks-and-actionlint` |
 | actionlint | Blocking (same job) |
+| bandit | Not a gate (Semgrep owns the SAST slot; `# nosec` markers are historical) |
 | CodeQL / GitHub code scanning | **UNAVAILABLE** (GHAS not enabled; API 403) |
 | LLM advisory reviewer in CI | **UNAVAILABLE** (no model API secret; only `PAT_TOKEN` exists) |
-| Local pull-request-review skill | Advisory; never a required check |
+| LLM-assisted local review | Advisory; never a required check |
 
 Triage vocabulary and severity: see [`docs/QA_AND_DEPENDENCIES.md`](docs/QA_AND_DEPENDENCIES.md).
 
@@ -104,7 +105,7 @@ Actions when practical. Semgrep is installed from a pinned PyPI version in CI.
   workflow `permissions: contents: read` for `GITHUB_TOKEN` (PAT still required
   for the cross-repo push)
 - Branch protection / required-check attachment is maintainer UI work and may be
-  **UNVERIFIED** via API for this private repo
+  **UNVERIFIED** via API for this private repo (see [#149](https://github.com/USAFA-AI-Center/fair_llm/issues/149))
 - GitHub Actions job start can fail org-wide when billing/spending limits block
   runners. In that case CI checks are **UNAVAILABLE** evidence - use local
   `make qa-deep` until Actions billing is restored. Do not weaken gates to
@@ -113,9 +114,14 @@ Actions when practical. Semgrep is installed from a pinned PyPI version in CI.
   locked export; `uv lock --check` limits skew, but ambient `>=` resolution can
   differ until installs use `uv sync --frozen`
 - Semgrep / gitleaks configs live in the PR tree (CI checks out head). Weakening
-  them in the same PR that introduces a finding is mitigated by CODEOWNERS on
-  `.semgrep.yml`, `.gitleaks.toml`, workflows, and `scripts/install_security_cli.sh`
-  — not by fetching base-branch configs (DEFERRED)
+  them (or listing a path in `.semgrepignore`) in the same PR that introduces a
+  finding is intended to be mitigated by CODEOWNERS on `.semgrep.yml`,
+  `.semgrepignore`, `.gitleaks.toml`, workflows, and
+  `scripts/install_security_cli.sh` once branch protection enables
+  "Require review from Code Owners" ([#149](https://github.com/USAFA-AI-Center/fair_llm/issues/149)).
+  Until that checklist is on, CODEOWNERS is documentation of intended ownership,
+  not an enforced gate - **DEFERRED (#149)**. Base-branch config fetch is not
+  implemented.
 
 ## Install path vs lock and requirements
 

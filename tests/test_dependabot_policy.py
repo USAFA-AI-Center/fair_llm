@@ -156,3 +156,56 @@ def test_codeowners_covers_control_plane() -> None:
     assert ".github/workflows/" in text
     assert "scripts/pip-audit-ignore.txt" in text
     assert ".semgrep.yml" in text
+    assert ".semgrepignore" in text
+    assert ".gitleaks.toml" in text
+
+
+def test_semgrep_avoid_eval_does_not_exclude_safe_calculator() -> None:
+    """S-19: dead exclude would blind avoid-eval on the AST-walker calculator."""
+    data = yaml.safe_load((ROOT / ".semgrep.yml").read_text(encoding="utf-8"))
+    by_id = {r["id"]: r for r in data["rules"]}
+    rule = by_id["fairlib.avoid-eval"]
+    excludes = (rule.get("paths") or {}).get("exclude") or []
+    assert (
+        "fairlib/modules/action/tools/builtin_tools/safe_calculator.py" not in excludes
+    )
+    # Load-bearing excludes remain on sister rules.
+    exec_ex = by_id["fairlib.avoid-exec"]["paths"]["exclude"]
+    assert "fairlib/modules/security/basic_security_manager.py" in exec_ex
+
+
+def test_install_security_cli_dest_arg_beats_env() -> None:
+    """S-20: positional DEST wins over inherited DEST env."""
+    text = (ROOT / "scripts" / "install_security_cli.sh").read_text(encoding="utf-8")
+    assert 'DEST="${1:-${DEST:-.tools/bin}}"' in text
+    assert 'DEST="${DEST:-${1:-.tools/bin}}"' not in text
+
+
+def test_tests_workflow_jobs_have_explicit_names() -> None:
+    """N-11: pin required-check names via job name: fields."""
+    data = yaml.safe_load(
+        (ROOT / ".github" / "workflows" / "tests.yml").read_text(encoding="utf-8")
+    )
+    for job_id in ("unit-tests", "slim-install-tests", "package-smoke"):
+        assert data["jobs"][job_id]["name"] == job_id
+
+
+def test_gitleaks_no_git_sources_cover_readme_and_lock() -> None:
+    """N-13: local no-git scan must include README / requirements / uv.lock."""
+    makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
+    assert "README.md" in makefile
+    assert "requirements.txt" in makefile
+    assert "uv.lock" in makefile
+
+
+def test_qa_integrity_does_not_duplicate_pip_check() -> None:
+    """N-9: pip check lives on make qa once; integrity owns lock/drift."""
+    makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
+    # Extract qa-integrity recipe block until next target.
+    start = makefile.index("qa-integrity:")
+    rest = makefile[start:]
+    end = rest.find("\n\n")
+    block = rest if end < 0 else rest[:end]
+    assert "pip check" not in block
+    assert "lock --check" in block
+    assert "pip check" in makefile[makefile.index("qa:") : start]

@@ -49,7 +49,8 @@ qa-gitleaks:
 	else \
 		ec=0; \
 		for src in fairlib tests demos scripts docs .github \
-			Makefile pyproject.toml .gitleaks.toml .semgrep.yml SECURITY.md; do \
+			Makefile pyproject.toml requirements.txt uv.lock README.md \
+			.gitleaks.toml .semgrep.yml SECURITY.md; do \
 			test -e "$$src" || continue; \
 			"$$GITLEAKS" detect --no-banner --redact --no-git --source "$$src" \
 				--config .gitleaks.toml || ec=$$?; \
@@ -86,7 +87,6 @@ requirements:
 		--no-hashes --no-annotate -o requirements.txt
 
 qa-integrity:
-	$(PYTHON) -m pip check
 	$(UV) lock --check
 	@if [ "$(CHECK_REQUIREMENTS_DRIFT)" = "1" ]; then \
 		tmpdir=$$(mktemp -d); \

@@ -12,4 +12,5 @@
 scripts/pip-audit-ignore.txt  @auswein7
 scripts/install_security_cli.sh  @auswein7
 .semgrep.yml  @auswein7
+.semgrepignore  @auswein7
 .gitleaks.toml  @auswein7

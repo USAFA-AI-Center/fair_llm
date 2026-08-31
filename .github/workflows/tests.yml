@@ -20,6 +20,7 @@ concurrency:
 
 jobs:
   unit-tests:
+    name: unit-tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -44,6 +45,7 @@ jobs:
         run: make qa-integrity PYTHON=python CHECK_REQUIREMENTS_DRIFT=0
 
   slim-install-tests:
+    name: slim-install-tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -68,6 +70,7 @@ jobs:
         run: pytest tests/test_optional_install.py tests/test_public_api_exports.py -v
 
   package-smoke:
+    name: package-smoke
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

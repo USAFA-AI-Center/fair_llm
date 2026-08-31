@@ -6,26 +6,34 @@ Local commands and CI share the same recipes ([`Makefile`](../Makefile)).
 
 | Target | What it runs | CI counterpart |
 |--------|--------------|----------------|
-| `make qa-fast` | `git diff --check $(BASE_SHA)`, `ruff check`, `ruff format --check` | Tests / unit-tests + slim-install |
-| `make qa` | `qa-fast` + `pip check` + pytest with `--cov-fail-under=85` | Tests / unit-tests |
-| `make install-security-cli` | Pinned checksummed gitleaks + actionlint into `.tools/bin` | Security / gitleaks-and-actionlint |
-| `make qa-gitleaks` | `gitleaks detect --redact` | Security / gitleaks-and-actionlint |
-| `make qa-actionlint` | `actionlint` on `.github/workflows` | Security / gitleaks-and-actionlint |
-| `make qa-semgrep` | `semgrep scan --config .semgrep.yml --error` | Semgrep / semgrep |
-| `make qa-security` | gitleaks + actionlint + locked `pip-audit` | Security workflows |
+| `make qa-fast` | `git diff --check $(BASE_SHA)`, `ruff check`, `ruff format --check` | Tests / `unit-tests` + `slim-install-tests` |
+| `make qa` | `qa-fast` + `pip check` + pytest with `--cov-fail-under=85` | Tests / `unit-tests` |
+| `make install-security-cli` | Pinned checksummed gitleaks + actionlint into `.tools/bin` | Security / `gitleaks-and-actionlint` |
+| `make qa-gitleaks` | `gitleaks detect --redact` (history scan when `BASE_SHA` set) | Security / `gitleaks-and-actionlint` |
+| `make qa-actionlint` | `actionlint` on `.github/workflows` | Security / `gitleaks-and-actionlint` |
+| `make qa-semgrep` | `semgrep scan --config .semgrep.yml --error` | Semgrep / `semgrep` |
+| `make qa-security` | gitleaks + actionlint + locked `pip-audit` (local composite) | See Security jobs below (CI splits this) |
 | `make requirements` | `uv export --locked ... -o requirements.txt` | release refresh (not a CI gate) |
-| `make qa-integrity` | `pip check` + `uv lock --check` + optional requirements drift | Tests: lock check only (`CHECK_REQUIREMENTS_DRIFT=0`) |
-| `make package-smoke` | `python -m build --outdir <temp>` + wheel import | Tests / package-smoke |
+| `make qa-integrity` | `uv lock --check` + optional requirements drift | Tests: lock check only (`CHECK_REQUIREMENTS_DRIFT=0`) |
+| `make package-smoke` | `python -m build --outdir <temp>` + wheel import | Tests / `package-smoke` |
 | `make qa-deep` | `qa` + `qa-security` + `qa-semgrep` + `qa-integrity` + `package-smoke` | all of the above |
 
 Defaults use `.venv` via a single `PYTHON` (then `$(PYTHON) -m ruff` etc.). On CI:
 
 ```bash
 make qa PYTHON=python BASE_SHA="$BASE_SHA"
-make install-security-cli && make qa-security PYTHON=python
+make install-security-cli
+make qa-gitleaks qa-actionlint BASE_SHA="$BASE_SHA"
+python scripts/pip_audit_baseline.py
 make qa-semgrep PYTHON=python   # after pip install semgrep==1.110.0
 make qa-integrity PYTHON=python CHECK_REQUIREMENTS_DRIFT=0
 ```
+
+`security.yml` does **not** call `make qa-security` as one job: it runs
+`gitleaks-and-actionlint` (`make qa-gitleaks qa-actionlint BASE_SHA=...`) and
+`pip-audit` (`python scripts/pip_audit_baseline.py`) separately. Pass
+`BASE_SHA` so gitleaks uses the PR-base history scan; an empty `BASE_SHA`
+falls back to the local `--no-git` tree scan (a different scan).
 
 ## Review channels (blocking vs advisory)
 
@@ -36,8 +44,13 @@ make qa-integrity PYTHON=python CHECK_REQUIREMENTS_DRIFT=0
 | Security / gitleaks-and-actionlint | Yes | Secrets + workflow lint |
 | Semgrep | Yes | Focused `.semgrep.yml` ERROR rules |
 | Dependency Review | When GHAS graph works; else UNAVAILABLE | Compensated by pip-audit |
-| Local pull-request-review skill | Advisory only | Never a required CI check; no LLM API secret in this repo |
+| LLM-assisted local review | Advisory only | Never a required CI check; no LLM API secret in this repo |
 | CodeQL | UNAVAILABLE | Needs GitHub Advanced Security on this private repo |
+
+Demographic fairness / protected-attribute metric suites are **N/A** here
+(FAIR = Flexible, Agnostic, Interoperable Reasoning agent framework). Agent,
+tool, RAG, and MAL behavior are covered by the existing pytest suite under
+`tests/`.
 
 ### Triage vocabulary
 
@@ -45,7 +58,7 @@ Use exactly: **FIXED** (with commit SHA), **DEFERRED** (with issue ref), **DISPU
 
 Severity: **BLOCKER** / **MAJOR** / **MINOR** / **INFO**.
 
-### Branch protection checklist (maintainer UI — often UNVERIFIED via API)
+### Branch protection checklist (maintainer UI - often UNVERIFIED via API)
 
 Require these check names (exactly), approvals >= 1 with CODEOWNERS, dismiss stale reviews, require up-to-date branch:
 
@@ -58,6 +71,8 @@ Require these check names (exactly), approvals >= 1 with CODEOWNERS, dismiss sta
 - `Dependency Review (GHAS or UNAVAILABLE)` (honesty path; still require Security)
 
 Do **not** require any LLM / advisory-only job.
+
+Tracked: [#149](https://github.com/USAFA-AI-Center/fair_llm/issues/149).
 
 ## Coverage floor
 
@@ -88,10 +103,3 @@ UNAVAILABLE Dependency Review path.
 
 If GitHub Actions jobs fail to start (billing/spending limit), treat CI as
 **UNAVAILABLE** and rely on local `make qa-deep` until runners work again.
-
-## Research / fairness metrics
-
-This repository is the **FAIR agent framework** (Flexible, Agnostic,
-Interoperable Reasoning). It does **not** ship demographic fairness metrics.
-Those QA gates are N/A here; agent, tool, RAG, and MAL behavior are covered by
-the existing pytest suite under `tests/`.

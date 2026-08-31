@@ -3,7 +3,7 @@
 # Verifies SHA256 against known-good release checksums. No curl|sh installers.
 set -euo pipefail
 
-DEST="${DEST:-${1:-.tools/bin}}"
+DEST="${1:-${DEST:-.tools/bin}}"
 mkdir -p "$DEST"
 DEST="$(cd "$DEST" && pwd)"
 

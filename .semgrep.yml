@@ -3,7 +3,8 @@
 # Exclusions: see .semgrepignore
 #
 # Intentional product surfaces are path-excluded per rule (sandbox exec,
-# shell tool, SafeLoader yaml) — not silenced with blanket noqa.
+# shell tool) where needed. The yaml rule uses pattern-not for SafeLoader
+# call sites (it has no paths: block). Not silenced with blanket noqa.
 
 rules:
   - id: fairlib.avoid-eval
@@ -12,9 +13,6 @@ rules:
     message: Avoid eval() on untrusted or dynamic input.
     patterns:
       - pattern: eval(...)
-    paths:
-      exclude:
-        - fairlib/modules/action/tools/builtin_tools/safe_calculator.py
 
   - id: fairlib.avoid-exec
     languages: [python]
@@ -39,7 +37,7 @@ rules:
   - id: fairlib.subprocess-shell-true
     languages: [python]
     severity: ERROR
-    message: subprocess with shell=True is injection-prone; pass a argv list instead.
+    message: subprocess with shell=True is injection-prone; pass an argv list instead.
     pattern-either:
       - pattern: subprocess.run(..., shell=True, ...)
       - pattern: subprocess.Popen(..., shell=True, ...)
