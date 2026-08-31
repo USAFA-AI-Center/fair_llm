@@ -22,6 +22,23 @@ from fairlib.modules.mal.resilience import Resilience
 
 logger = get_logger(__name__)
 
+# anthropic SDK >=1.x dropped temperature/top_p/top_k as typed kwargs on
+# messages.create/stream; the Messages API still accepts them in the JSON
+# body. Route through extra_body so chat()/grading callers keep working.
+_SAMPLING_KWARGS = frozenset({"temperature", "top_p", "top_k"})
+
+
+def _sdk_request_kwargs(kwargs: Dict[str, Any]) -> Dict[str, Any]:
+    """Move sampling params into extra_body for anthropic SDK 1.x+."""
+    out = dict(kwargs)
+    extra = dict(out.pop("extra_body", None) or {})
+    for key in _SAMPLING_KWARGS:
+        if key in out:
+            extra[key] = out.pop(key)
+    if extra:
+        out["extra_body"] = extra
+    return out
+
 
 class AnthropicAdapter(AbstractChatModel):
     """Adapter for Anthropic Claude models via the official anthropic library.
@@ -149,6 +166,7 @@ class AnthropicAdapter(AbstractChatModel):
         system_prompt, anthropic_messages = self._prepare_messages(messages)
         # pop so a caller-supplied max_tokens is not passed twice.
         max_tokens = kwargs.pop("max_tokens", 2048)
+        sdk_kwargs = _sdk_request_kwargs(kwargs)
 
         async def _call() -> Message:
             try:
@@ -157,7 +175,7 @@ class AnthropicAdapter(AbstractChatModel):
                     system=system_prompt,
                     messages=anthropic_messages,
                     max_tokens=max_tokens,
-                    **kwargs,
+                    **sdk_kwargs,
                 )
             except anthropic.APIError as e:
                 raise DegradedResponse.classify(e, provider="anthropic") from e
@@ -192,6 +210,7 @@ class AnthropicAdapter(AbstractChatModel):
         system_prompt, anthropic_messages = self._prepare_messages(messages)
         # pop so a caller-supplied max_tokens is not passed twice.
         max_tokens = kwargs.pop("max_tokens", 2048)
+        sdk_kwargs = _sdk_request_kwargs(kwargs)
 
         async def _call() -> AsyncIterator[Message]:
             try:
@@ -200,7 +219,7 @@ class AnthropicAdapter(AbstractChatModel):
                     system=system_prompt,
                     messages=anthropic_messages,
                     max_tokens=max_tokens,
-                    **kwargs,
+                    **sdk_kwargs,
                 ) as stream:
                     async for text in stream.text_stream:
                         yield Message(role="assistant", content=text)

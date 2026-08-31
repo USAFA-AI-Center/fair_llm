@@ -23,8 +23,6 @@ PYSEC-2026-1106  # aiohttp==3.12.13
 PYSEC-2026-1107  # aiohttp==3.12.13
 PYSEC-2026-1109  # aiohttp==3.12.13
 PYSEC-2026-113  # pyarrow==20.0.0
-PYSEC-2026-1374  # filelock==3.18.0
-PYSEC-2026-1375  # filelock==3.18.0
 PYSEC-2026-139  # torch==2.7.1
 PYSEC-2026-141  # urllib3==2.5.0
 PYSEC-2026-1805  # protobuf==5.29.5
