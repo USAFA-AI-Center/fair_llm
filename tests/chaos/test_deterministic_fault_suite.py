@@ -11,6 +11,19 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from fairlib import Verdict
+from fairlib.chaos import (
+    ChaosEventBus,
+    ChaosRunAbortError,
+    ChaosScenario,
+    ChaosSeed,
+    FaultInjector,
+    FaultKind,
+    get_scenario,
+)
+from fairlib.chaos.harness import (
+    _DEFAULT_TIMEOUT_SECONDS,
+    _DEGRADED_PROVIDER_OUTCOMES,
+)
 from fairlib.core.errors import (
     ConfigurationError,
     DegradedResponse,
@@ -37,19 +50,6 @@ from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.mal.circuit_breaker import CircuitBreakerRegistry
 from fairlib.modules.mal.resilience import Resilience
 from fairlib.modules.memory.base import WorkingMemory
-from fairlib.testing.chaos import (
-    ChaosEventBus,
-    ChaosRunAbortError,
-    ChaosScenario,
-    ChaosSeed,
-    FaultInjector,
-    FaultKind,
-    get_scenario,
-)
-from fairlib.testing.chaos.harness import (
-    _DEFAULT_TIMEOUT_SECONDS,
-    _DEGRADED_PROVIDER_OUTCOMES,
-)
 
 
 def _format_turn_for_memory(step):

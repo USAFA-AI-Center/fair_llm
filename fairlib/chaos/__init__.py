@@ -1,7 +1,7 @@
 """Deterministic fault-injection helpers for resilience testing."""
 
-from fairlib.testing.chaos.event_bus import ChaosEventBus
-from fairlib.testing.chaos.harness import (
+from fairlib.chaos.event_bus import ChaosEventBus
+from fairlib.chaos.harness import (
     ChaosRunAbortError,
     ChaosScenario,
     ChaosSeed,

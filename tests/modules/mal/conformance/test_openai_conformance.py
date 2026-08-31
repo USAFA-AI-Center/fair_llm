@@ -1,0 +1,102 @@
+# test_openai_conformance.py
+
+"""The OpenAIAdapter through the shared chat-model conformance suite."""
+
+import asyncio
+import contextlib
+from unittest.mock import MagicMock
+
+import pytest
+
+openai = pytest.importorskip("openai", reason="openai SDK not installed")
+import httpx
+
+from fairlib.conformance import (
+    ChatModelConformanceCase,
+    acheck_chat_model_conformance,
+)
+from fairlib.modules.mal.openai_adapter import OpenAIAdapter
+
+_REPLY = "ready."
+_CHUNK_TEXTS = (_REPLY[:3], _REPLY[3:])
+
+
+def _completion_response() -> MagicMock:
+    message = MagicMock()
+    message.content = _REPLY
+    message.tool_calls = None
+    response = MagicMock()
+    response.choices = [MagicMock(message=message)]
+    return response
+
+
+def _chunks() -> list:
+    chunks = []
+    for text in _CHUNK_TEXTS:
+        delta = MagicMock()
+        delta.content = text
+        chunks.append(MagicMock(choices=[MagicMock(delta=delta)]))
+    return chunks
+
+
+class _AsyncChunks:
+    def __aiter__(self):
+        self._iter = iter(_chunks())
+        return self
+
+    async def __anext__(self):
+        try:
+            return next(self._iter)
+        except StopIteration:
+            raise StopAsyncIteration
+
+
+def _conforming_case() -> ChatModelConformanceCase:
+    adapter = OpenAIAdapter(api_key="conformance-key", model_name="gpt-4o")
+
+    def sync_create(**kwargs):
+        if kwargs.get("stream"):
+            return iter(_chunks())
+        return _completion_response()
+
+    async def async_create(**kwargs):
+        adapter.async_client.last_kwargs = kwargs
+        if kwargs.get("stream"):
+            return _AsyncChunks()
+        return _completion_response()
+
+    adapter.sync_client = MagicMock()
+    adapter.sync_client.chat.completions.create = MagicMock(side_effect=sync_create)
+    adapter.async_client = MagicMock()
+    adapter.async_client.chat.completions.create = MagicMock(side_effect=async_create)
+    adapter.async_client.last_kwargs = None
+
+    def recorded_request() -> object:
+        return adapter.async_client.last_kwargs
+
+    @contextlib.contextmanager
+    def failure_mode():
+        error = openai.APIConnectionError(
+            request=httpx.Request("POST", "http://conformance.invalid")
+        )
+        adapter.async_client.chat.completions.create = MagicMock(side_effect=error)
+        try:
+            yield
+        finally:
+            adapter.async_client.chat.completions.create = MagicMock(
+                side_effect=async_create
+            )
+
+    return ChatModelConformanceCase(
+        model=adapter,
+        recorded_request=recorded_request,
+        failure_mode=failure_mode,
+        timeout_seconds=10,
+    )
+
+
+def test_openai_adapter_conforms():
+    report = asyncio.run(
+        asyncio.wait_for(acheck_chat_model_conformance(_conforming_case()), 60)
+    )
+    assert report.ok, report.render()

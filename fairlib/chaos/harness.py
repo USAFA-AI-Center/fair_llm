@@ -13,13 +13,13 @@ from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import Iterator, Mapping, Sequence
 
+from fairlib.chaos.event_bus import ChaosEventBus
 from fairlib.core.errors import ConfigurationError, DegradedResponse, FairlibError
 from fairlib.core.events import BreakerStateChangeEvent, ToolCallPostEvent
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.message import Message
 from fairlib.modules.mal.circuit_breaker import CircuitBreakerRegistry
 from fairlib.modules.mal.resilience import Resilience
-from fairlib.testing.chaos.event_bus import ChaosEventBus
 
 _DEFAULT_BREAKER_COOLDOWN_SECONDS = 2.0
 _DEFAULT_TIMEOUT_SECONDS = 0.15

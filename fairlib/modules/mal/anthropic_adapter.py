@@ -15,6 +15,7 @@ except ImportError:
 from fairlib.core.errors import AdapterError, DegradedResponse
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
+from fairlib.core.limits import exception_text, exception_type_name
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message
 from fairlib.modules.mal.resilience import Resilience
@@ -229,19 +230,36 @@ class AnthropicAdapter(AbstractChatModel):
             yield msg
 
     def stream(self, messages: List[Message], **kwargs: Any) -> Iterator[Message]:
-        """Synchronous generator wrapping astream."""
+        """Synchronous generator wrapping astream.
+
+        Drives the async generator on a private event loop, so a caller
+        thread that has no event loop of its own can iterate it.
+        """
 
         async def get_chunks():
             async for chunk in self.astream(messages, **kwargs):
                 yield chunk
 
-        loop = asyncio.get_event_loop()
+        loop = asyncio.new_event_loop()
         gen = get_chunks()
-        while True:
+        try:
+            while True:
+                try:
+                    yield loop.run_until_complete(gen.__anext__())
+                except StopAsyncIteration:
+                    break
+        finally:
             try:
-                yield loop.run_until_complete(gen.__anext__())
-            except StopAsyncIteration:
-                break
+                loop.run_until_complete(gen.aclose())
+            except Exception as exc:
+                # Teardown still closes the loop; the failure leaves a trace
+                # instead of vanishing.
+                logger.warning(
+                    "closing the stream's async generator failed: %s: %s",
+                    exception_type_name(exc),
+                    exception_text(exc),
+                )
+            loop.close()
 
     def bind_event_bus(self, bus: AbstractEventBus) -> None:
         self._resilience.bind_event_bus(bus)

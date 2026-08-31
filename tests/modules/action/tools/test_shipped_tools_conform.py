@@ -18,6 +18,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from fairlib.conformance import ToolConformanceCase, check_tool_conformance
 from fairlib.core.base_agent import BaseAgent
 from fairlib.core.interfaces.tools import AbstractTool, StringInput
 from fairlib.core.message import Message
@@ -75,7 +76,6 @@ from fairlib.modules.action.tools.rag_tool import RAGQueryInput, RAGQueryTool
 from fairlib.modules.agent.worker_tool import WorkerAgentTool
 from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
-from fairlib.testing.conformance import ToolConformanceCase, check_tool_conformance
 
 _GRADE_JSON = json.dumps(
     {
