@@ -4,6 +4,7 @@
 
 import asyncio
 import contextlib
+import threading
 import time
 from typing import Any, AsyncIterator, Dict, Iterator, List
 
@@ -332,3 +333,72 @@ def test_a_blocking_declared_surface_read_is_bounded_by_the_case():
     assert _status(report, "describe_config") is CheckStatus.FAILED
     assert "exceeded timeout_seconds" in _detail(report, "describe_config")
     assert report.subject == "_BlockingDescribeModel"
+
+
+class _BlockingDescribePropertyModel(ConformingFakeModel):
+    # The attribute lookup itself blocks, before any call could be made.
+    @property  # type: ignore[override]
+    def describe_config(self):
+        time.sleep(0.4)
+        return lambda: ConformingFakeModel.describe_config(self)
+
+
+def test_a_blocking_attribute_lookup_is_bounded_by_the_case():
+    # Reading the member blocks before any call happens; the lookup runs
+    # inside the worker-thread closure, so the bound still fires and the
+    # report completes.
+    report = _report_within(
+        _case(_BlockingDescribePropertyModel(), timeout_seconds=0.05), 10
+    )
+    assert _status(report, "describe_config") is CheckStatus.FAILED
+    assert "exceeded timeout_seconds" in _detail(report, "describe_config")
+    assert report.subject == "_BlockingDescribePropertyModel"
+
+
+class _BlockingAinvokePropertyModel(ConformingFakeModel):
+    @property  # type: ignore[override]
+    def ainvoke(self):
+        time.sleep(0.4)
+
+        def _bound(messages, **kwargs):
+            return ConformingFakeModel.ainvoke(self, messages, **kwargs)
+
+        return _bound
+
+
+def test_a_blocking_call_lookup_is_bounded_by_the_case():
+    # A behavioral check's attribute lookup blocks; the coroutine is
+    # constructed inside the worker-thread closure, so the bound fires
+    # instead of the loop stalling.
+    report = _report_within(
+        _case(_BlockingAinvokePropertyModel(), timeout_seconds=0.05), 15
+    )
+    check = "ainvoke_returns_assistant_message"
+    assert _status(report, check) is CheckStatus.FAILED
+    assert "exceeded timeout_seconds" in _detail(report, check)
+
+
+class _WedgedLookupModel(ConformingFakeModel):
+    def __init__(self) -> None:
+        super().__init__()
+        self.release = threading.Event()
+
+    @property  # type: ignore[override]
+    def describe_config(self):
+        while not self.release.is_set():
+            time.sleep(0.01)
+        return lambda: ConformingFakeModel.describe_config(self)
+
+
+def test_a_lookup_that_never_returns_cannot_wedge_the_report():
+    # The lookup holds forever until released after the fact; the report
+    # still completes and asyncio.run tears down without waiting on the
+    # abandoned daemon threads.
+    model = _WedgedLookupModel()
+    try:
+        report = _report_within(_case(model, timeout_seconds=0.05), 10)
+    finally:
+        model.release.set()
+    assert _status(report, "describe_config") is CheckStatus.FAILED
+    assert "exceeded timeout_seconds" in _detail(report, "describe_config")
+    assert report.subject == "_WedgedLookupModel"

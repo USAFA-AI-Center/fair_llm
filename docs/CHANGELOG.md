@@ -24,10 +24,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reads a `ConformanceReport`; a check that could not observe the
   property it names reports skipped, never passed (a system turn with no
   content skips the delivery check, since an empty needle would match
-  every payload). Every synchronous read of the model, the report-name
-  read included, runs on a worker thread under the case's timeout, so a
-  surface read that never returns is a timed-out finding rather than a
-  hang. Every adapter fairlib
+  every payload). Every synchronous touch of the model - the surface
+  reads, and the attribute lookups and coroutine construction behind
+  each call - runs on its own daemon thread under the case's timeout, so
+  a touch that never returns is a timed-out finding rather than a hang
+  and never holds up loop shutdown or interpreter exit; a
+  report-name read that never returns falls the subject back to the
+  model's class name. Every adapter fairlib
   ships passes it over a recording fake transport
   (`tests/modules/mal/conformance/`). Both suites share the verdict
   types, and a report names its `subject`. Demo:

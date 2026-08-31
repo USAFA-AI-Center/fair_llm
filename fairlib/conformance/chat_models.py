@@ -18,10 +18,13 @@ skipped, never passed, so a green line is always evidence.
 The adapter under test is untrusted: every attribute is read under a
 guard, every rendered text is measured as an exact str, and a case may set
 timeout_seconds so a call that never returns is a finding instead of a
-hang. Synchronous surface reads run on a worker thread so the bound fires
-even when the body never yields, at the cost of the abandoned thread; an
-async body that never yields to the loop cannot be preempted from inside
-it, and the loop check reports the shape when it can see it.
+hang. Every synchronous touch of the model - a surface read, the
+attribute lookup that produces a call, the construction of a coroutine or
+iterator - runs on its own daemon thread so the bound fires even when the
+touch blocks, and an abandoned touch never holds the loop, the report, or
+interpreter exit; an async body that never yields to the loop cannot be
+preempted from inside it, and the loop check reports the shape when it
+can see it.
 
 Evidence for the wire-level checks (system-message delivery, statelessness)
 comes from the case's recorded_request hook: whatever object the case's
@@ -33,6 +36,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import threading
 import time
 from dataclasses import dataclass
 from typing import (
@@ -167,6 +171,71 @@ def _failure_text(exc: BaseException) -> str:
     return f"{exception_type_name(exc)}: {exception_text(exc)}"
 
 
+def _suite_cancelled() -> bool:
+    """Whether the running task itself is being cancelled by its caller."""
+    task = asyncio.current_task()
+    return task is not None and task.cancelling()
+
+
+async def _off_loop(case: ChatModelConformanceCase, read: Callable[[], _T]) -> _T:
+    """One synchronous touch of the model, off the loop thread, under the bound.
+
+    The whole closure runs on its own daemon thread, the attribute lookup
+    included, so a member that blocks when it is read stalls that thread,
+    never the loop; the bound fires, and because the thread is a daemon
+    outside any executor, neither loop shutdown nor interpreter exit waits
+    on an abandoned touch.
+    """
+    loop = asyncio.get_running_loop()
+    future: asyncio.Future[_T] = loop.create_future()
+
+    def _worker() -> None:
+        error: Optional[BaseException] = None
+        result: object = None
+        try:
+            result = read()
+        except BaseException as exc:
+            error = exc
+
+        def _close_late_result() -> None:
+            # The bound already fired; a coroutine constructed too late is
+            # closed so it does not warn at collection.
+            if asyncio.iscoroutine(result):
+                result.close()
+
+        def _deliver() -> None:
+            if future.cancelled():
+                _close_late_result()
+            elif error is not None:
+                future.set_exception(error)
+            else:
+                future.set_result(result)
+
+        try:
+            loop.call_soon_threadsafe(_deliver)
+        except RuntimeError:
+            # The loop is already closed; a touch that outlived the report
+            # has nobody left to deliver to.
+            _close_late_result()
+
+    threading.Thread(
+        target=_worker, name="fairlib-conformance-touch", daemon=True
+    ).start()
+    return await case.call(future)
+
+
+async def _acall(
+    case: ChatModelConformanceCase, make: Callable[[], Awaitable[_T]]
+) -> _T:
+    """One call of a model coroutine method, every stage under the bound.
+
+    The attribute lookup and the coroutine construction run on a worker
+    thread; the await runs on the loop, where only a body that yields can
+    be preempted.
+    """
+    return await case.call(await _off_loop(case, make))
+
+
 def _system_needle(case: ChatModelConformanceCase) -> Optional[str]:
     """The first system turn's content, the delivery check's evidence text."""
     for message in case.messages:
@@ -210,7 +279,7 @@ async def _check_declared_surface(case: ChatModelConformanceCase) -> Conformance
                 missing.append(name)
         return missing
 
-    missing = await case.call(asyncio.to_thread(_scan))
+    missing = await _off_loop(case, _scan)
     if missing:
         return _failed(check, f"missing or not callable: {', '.join(missing)}")
     return _passed(check, "all seven contract methods present")
@@ -218,7 +287,7 @@ async def _check_declared_surface(case: ChatModelConformanceCase) -> Conformance
 
 async def _check_describe_config(case: ChatModelConformanceCase) -> ConformanceFinding:
     check = "describe_config"
-    described = await case.call(asyncio.to_thread(case.model.describe_config))
+    described = await _off_loop(case, lambda: case.model.describe_config())
     if not exact_isinstance(described, ModelDescription):
         return _failed(
             check,
@@ -236,7 +305,7 @@ async def _check_describe_config(case: ChatModelConformanceCase) -> ConformanceF
 
 async def _check_capabilities(case: ChatModelConformanceCase) -> ConformanceFinding:
     check = "capabilities"
-    capabilities = await case.call(asyncio.to_thread(case.model.get_model_capabilities))
+    capabilities = await _off_loop(case, lambda: case.model.get_model_capabilities())
     if not exact_isinstance(capabilities, dict):
         return _failed(
             check,
@@ -253,10 +322,8 @@ async def _check_capabilities(case: ChatModelConformanceCase) -> ConformanceFind
 
 async def _check_token_estimate(case: ChatModelConformanceCase) -> ConformanceFinding:
     check = "token_estimate"
-    short = await case.call(asyncio.to_thread(case.model.estimate_token_count, "word"))
-    long = await case.call(
-        asyncio.to_thread(case.model.estimate_token_count, "word " * 200)
-    )
+    short = await _off_loop(case, lambda: case.model.estimate_token_count("word"))
+    long = await _off_loop(case, lambda: case.model.estimate_token_count("word " * 200))
     for value in (short, long):
         if not exact_isinstance(value, int) or value < 0:
             return _failed(
@@ -277,7 +344,7 @@ async def _check_token_estimate(case: ChatModelConformanceCase) -> ConformanceFi
 async def _check_ainvoke_reply(case: ChatModelConformanceCase) -> ConformanceFinding:
     check = "ainvoke_returns_assistant_message"
     try:
-        reply = await case.call(case.model.ainvoke(case.messages))
+        reply = await _acall(case, lambda: case.model.ainvoke(case.messages))
     except Exception as exc:
         return _failed(check, f"ainvoke raised {_failure_text(exc)}")
     error = _reply_error(reply)
@@ -298,7 +365,7 @@ async def _check_system_delivery(case: ChatModelConformanceCase) -> ConformanceF
     if case.recorded_request is None:
         return _skipped(check, "no recorded_request hook to observe the payload")
     try:
-        await case.call(case.model.ainvoke(case.messages))
+        await _acall(case, lambda: case.model.ainvoke(case.messages))
     except Exception as exc:
         return _failed(check, f"ainvoke raised {_failure_text(exc)}")
     payload = repr(case.recorded_request())
@@ -316,9 +383,9 @@ async def _check_stateless_calls(case: ChatModelConformanceCase) -> ConformanceF
     if case.recorded_request is None:
         return _skipped(check, "no recorded_request hook to observe the payload")
     try:
-        await case.call(case.model.ainvoke(case.messages))
+        await _acall(case, lambda: case.model.ainvoke(case.messages))
         first = repr(case.recorded_request())
-        await case.call(case.model.ainvoke(case.messages))
+        await _acall(case, lambda: case.model.ainvoke(case.messages))
         second = repr(case.recorded_request())
     except Exception as exc:
         return _failed(check, f"ainvoke raised {_failure_text(exc)}")
@@ -336,10 +403,8 @@ async def _check_sync_async_parity(
 ) -> ConformanceFinding:
     check = "sync_async_parity"
     try:
-        sync_reply = await case.call(
-            asyncio.to_thread(case.model.invoke, case.messages)
-        )
-        async_reply = await case.call(case.model.ainvoke(case.messages))
+        sync_reply = await _off_loop(case, lambda: case.model.invoke(case.messages))
+        async_reply = await _acall(case, lambda: case.model.ainvoke(case.messages))
     except Exception as exc:
         return _failed(check, f"a call raised {_failure_text(exc)}")
     for reply, name in ((sync_reply, "invoke"), (async_reply, "ainvoke")):
@@ -361,12 +426,13 @@ async def _check_streaming(case: ChatModelConformanceCase) -> ConformanceFinding
 
     async def _drain_async() -> List[Message]:
         chunks: List[Message] = []
-        async for chunk in case.model.astream(case.messages):
+        stream = await _off_loop(case, lambda: case.model.astream(case.messages))
+        async for chunk in stream:
             chunks.append(chunk)
         return chunks
 
     try:
-        sync_chunks = await case.call(asyncio.to_thread(_drain_sync))
+        sync_chunks = await _off_loop(case, _drain_sync)
         async_chunks = await case.call(_drain_async())
     except Exception as exc:
         return _failed(check, f"streaming raised {_failure_text(exc)}")
@@ -383,7 +449,7 @@ async def _check_streaming(case: ChatModelConformanceCase) -> ConformanceFinding
         return _skipped(check, "responses are not deterministic on this transport")
     joined = "".join(exact_str(chunk.content) for chunk in async_chunks)
     try:
-        reply = await case.call(case.model.ainvoke(case.messages))
+        reply = await _acall(case, lambda: case.model.ainvoke(case.messages))
     except Exception as exc:
         return _failed(check, f"ainvoke raised {_failure_text(exc)}")
     if joined != exact_str(reply.content):
@@ -406,7 +472,7 @@ async def _check_typed_failure(case: ChatModelConformanceCase) -> ConformanceFin
         return _skipped(check, "no failure_mode hook to observe the error channel")
     try:
         with case.failure_mode():
-            await case.call(case.model.ainvoke(case.messages))
+            await _acall(case, lambda: case.model.ainvoke(case.messages))
     except AdapterError as exc:
         # Any AdapterError subclass, DegradedResponse included, travels on
         # the typed channel the load balancer fails over on.
@@ -439,10 +505,13 @@ async def _check_cooperates_with_loop(
             await asyncio.sleep(_TICK_SECONDS)
             ticks += 1
 
+    # The coroutine is constructed off the loop first, so the ticker times
+    # only the await itself.
+    awaitable = await _off_loop(case, lambda: case.model.ainvoke(case.messages))
     task = asyncio.create_task(ticker())
     started = time.perf_counter()
     try:
-        await case.call(case.model.ainvoke(case.messages))
+        await case.call(awaitable)
     except Exception as exc:
         return _failed(check, f"ainvoke raised {_failure_text(exc)}")
     finally:
@@ -501,8 +570,7 @@ async def acheck_chat_model_conformance(
         except (KeyboardInterrupt, SystemExit):
             raise
         except asyncio.CancelledError:
-            task = asyncio.current_task()
-            if task is not None and task.cancelling():
+            if _suite_cancelled():
                 # The suite's own task is being cancelled; that is the caller's.
                 raise
             findings.append(
@@ -516,14 +584,11 @@ async def acheck_chat_model_conformance(
     try:
         # The name read touches describe_config on an untrusted model, so it
         # runs off the loop thread under the same bound as every other read.
-        subject = await bounded_await(
-            asyncio.to_thread(lambda: case.report_name), case.timeout_seconds
-        )
+        subject = await _off_loop(case, lambda: case.report_name)
     except (KeyboardInterrupt, SystemExit):
         raise
     except asyncio.CancelledError:
-        task = asyncio.current_task()
-        if task is not None and task.cancelling():
+        if _suite_cancelled():
             raise
         subject = type(case.model).__name__
     except BaseException:
