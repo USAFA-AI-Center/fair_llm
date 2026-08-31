@@ -27,13 +27,14 @@ import contextlib
 import os
 from typing import Any, AsyncIterator, Dict, Iterator, List
 
-from fairlib import Message, ModelDescription
-from fairlib.conformance import (
+from fairlib import (
+    AbstractChatModel,
     ChatModelConformanceCase,
+    HuggingFaceAdapter,
+    Message,
+    ModelDescription,
     check_chat_model_conformance,
 )
-from fairlib.core.interfaces.llm import AbstractChatModel
-from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
 
 MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "dolphin3-qwen25-3b")
 
