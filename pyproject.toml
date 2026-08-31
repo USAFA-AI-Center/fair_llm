@@ -178,7 +178,15 @@ documents = [
     "pytesseract==0.3.13",
 ]
 all = ["fair-llm[local,rag,documents]"]
-test = ["pytest>=8.0", "pytest-asyncio>=0.23", "ruff==0.15.20"]
+test = [
+    "pytest>=8.0",
+    "pytest-asyncio>=0.23",
+    "pytest-cov>=5.0",
+    "ruff==0.15.20",
+    "pip-audit>=2.9",
+    "uv>=0.8",
+    "build>=1.2",
+]
 
 [tool.coverage.run]
 source = ["fairlib"]

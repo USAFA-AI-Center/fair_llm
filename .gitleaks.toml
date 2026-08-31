@@ -1,0 +1,20 @@
+# gitleaks config for fair_llm
+# Default ruleset + allowlists for synthetic test fixtures / bytecode.
+# Do not allowlist .tools/ or .venv/: those are gitignored but can be
+# force-added; CI uses BASE_SHA..HEAD (git history) so those dirs are not
+# scanned unless committed. Local --no-git scans only source trees (Makefile).
+
+title = "fair_llm"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Synthetic secrets in tests; ignore bytecode caches"
+paths = [
+  '''(?i)__pycache__''',
+  '''.*\.pyc$''',
+]
+regexes = [
+  '''sk-live-abcd1234''',
+]

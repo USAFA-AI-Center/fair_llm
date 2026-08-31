@@ -1,0 +1,105 @@
+# QA and dependency workflow
+
+Local commands and CI share the same recipes ([`Makefile`](../Makefile)).
+
+## Commands
+
+| Target | What it runs | CI counterpart |
+|--------|--------------|----------------|
+| `make qa-fast` | `git diff --check $(BASE_SHA)`, `ruff check`, `ruff format --check` | Tests / `unit-tests` + `slim-install-tests` |
+| `make qa` | `qa-fast` + `pip check` + pytest with `--cov-fail-under=85` | Tests / `unit-tests` |
+| `make install-security-cli` | Pinned checksummed gitleaks + actionlint into `.tools/bin` | Security / `gitleaks-and-actionlint` |
+| `make qa-gitleaks` | `gitleaks detect --redact` (history scan when `BASE_SHA` set) | Security / `gitleaks-and-actionlint` |
+| `make qa-actionlint` | `actionlint` on `.github/workflows` | Security / `gitleaks-and-actionlint` |
+| `make qa-semgrep` | `semgrep scan --config .semgrep.yml --error` | Semgrep / `semgrep` |
+| `make qa-security` | gitleaks + actionlint + locked `pip-audit` (local composite) | See Security jobs below (CI splits this) |
+| `make requirements` | `uv export --locked ... -o requirements.txt` | release refresh (not a CI gate) |
+| `make qa-integrity` | `uv lock --check` + optional requirements drift | Tests: lock check only (`CHECK_REQUIREMENTS_DRIFT=0`) |
+| `make package-smoke` | `python -m build --outdir <temp>` + wheel import | Tests / `package-smoke` |
+| `make qa-deep` | `qa` + `qa-security` + `qa-semgrep` + `qa-integrity` + `package-smoke` | all of the above |
+
+Defaults use `.venv` via a single `PYTHON` (then `$(PYTHON) -m ruff` etc.). On CI:
+
+```bash
+make qa PYTHON=python BASE_SHA="$BASE_SHA"
+make install-security-cli
+make qa-gitleaks qa-actionlint BASE_SHA="$BASE_SHA"
+python scripts/pip_audit_baseline.py
+make qa-semgrep PYTHON=python   # after pip install semgrep==1.110.0
+make qa-integrity PYTHON=python CHECK_REQUIREMENTS_DRIFT=0
+```
+
+`security.yml` does **not** call `make qa-security` as one job: it runs
+`gitleaks-and-actionlint` (`make qa-gitleaks qa-actionlint BASE_SHA=...`) and
+`pip-audit` (`python scripts/pip_audit_baseline.py`) separately. Pass
+`BASE_SHA` so gitleaks uses the PR-base history scan; an empty `BASE_SHA`
+falls back to the local `--no-git` tree scan (a different scan).
+
+## Review channels (blocking vs advisory)
+
+| Channel | Blocking? | Notes |
+|---------|-----------|-------|
+| Tests (`make qa`, package-smoke, slim-install) | Yes | Correctness |
+| Security / pip-audit | Yes | Locked export; ignore baseline CODEOWNERS-reviewed |
+| Security / gitleaks-and-actionlint | Yes | Secrets + workflow lint |
+| Semgrep | Yes | Focused `.semgrep.yml` ERROR rules |
+| Dependency Review | When GHAS graph works; else UNAVAILABLE | Compensated by pip-audit |
+| LLM-assisted local review | Advisory only | Never a required CI check; no LLM API secret in this repo |
+| CodeQL | UNAVAILABLE | Needs GitHub Advanced Security on this private repo |
+
+Demographic fairness / protected-attribute metric suites are **N/A** here
+(FAIR = Flexible, Agnostic, Interoperable Reasoning agent framework). Agent,
+tool, RAG, and MAL behavior are covered by the existing pytest suite under
+`tests/`.
+
+### Triage vocabulary
+
+Use exactly: **FIXED** (with commit SHA), **DEFERRED** (with issue ref), **DISPUTED** (with evidence), **FALSE POSITIVE** (with reason / rule tune), **DUPLICATE** (of finding).
+
+Severity: **BLOCKER** / **MAJOR** / **MINOR** / **INFO**.
+
+### Branch protection checklist (maintainer UI - often UNVERIFIED via API)
+
+Require these check names (exactly), approvals >= 1 with CODEOWNERS, dismiss stale reviews, require up-to-date branch:
+
+- `unit-tests`
+- `slim-install-tests`
+- `package-smoke`
+- `pip-audit`
+- `gitleaks-and-actionlint`
+- `semgrep`
+- `Dependency Review (GHAS or UNAVAILABLE)` (honesty path; still require Security)
+
+Do **not** require any LLM / advisory-only job.
+
+Tracked: [#149](https://github.com/USAFA-AI-Center/fair_llm/issues/149).
+
+## Coverage floor
+
+Measured on `main` @ `3f8bfcd` (2026-08-28): ~**88%** line coverage of `fairlib`
+with the full unit suite. CI fails under **85%**. Do not lower the floor or add
+coverage omit rules to obtain green.
+
+## Updating dependencies
+
+1. Edit pins in `pyproject.toml`.
+2. Refresh `uv.lock` (`uv lock`) whenever you change the resolved set or bump
+   the package version - a version bump without a lock refresh fails
+   `uv lock --check`.
+3. At release (or when publishing the export): `make requirements` so
+   `requirements.txt` matches the locked `[all,test]` set. Never hand-edit it.
+4. Run `make qa` (and `make qa-security` for security-sensitive bumps).
+5. For majors of torch / transformers / provider SDKs / numpy stack: run
+   `make qa-deep` and read the upstream migration notes before merge.
+
+CI installs from **pyproject extras**, not by reading `requirements.txt`.
+`uv.lock` is authoritative between releases; `make qa-integrity` locally
+fails if the committed export has drifted.
+
+Dependabot opens weekly PRs for the **`uv`** and **`github-actions`** ecosystems
+(so `pyproject.toml` and `uv.lock` stay in sync). See
+[`SECURITY.md`](../SECURITY.md) for grouping, major policy, and the
+UNAVAILABLE Dependency Review path.
+
+If GitHub Actions jobs fail to start (billing/spending limit), treat CI as
+**UNAVAILABLE** and rely on local `make qa-deep` until runners work again.
