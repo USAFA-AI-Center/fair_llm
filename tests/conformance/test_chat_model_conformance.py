@@ -437,3 +437,30 @@ def test_a_blocking_failure_mode_hook_is_bounded_by_the_case():
     )
     assert _status(report, "typed_failure") is CheckStatus.FAILED
     assert "exceeded timeout_seconds" in _detail(report, "typed_failure")
+
+
+class _BlockingContentMessage(Message):
+    def __init__(self, role: str) -> None:
+        object.__setattr__(self, "role", role)
+
+    @property  # type: ignore[override]
+    def content(self):
+        time.sleep(0.4)
+        return "late"
+
+
+class _BlockingReplyModel(ConformingFakeModel):
+    async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
+        await asyncio.sleep(0)
+        self._record(messages)
+        return _BlockingContentMessage(role="assistant")
+
+
+def test_a_blocking_reply_property_is_bounded_by_the_case():
+    # The reply is a genuine Message subclass whose content read blocks;
+    # reply reads run off the loop, so the bound fires and the report
+    # completes.
+    report = _report_within(_case(_BlockingReplyModel(), timeout_seconds=0.05), 15)
+    check = "ainvoke_returns_assistant_message"
+    assert _status(report, check) is CheckStatus.FAILED
+    assert "exceeded timeout_seconds" in _detail(report, check)

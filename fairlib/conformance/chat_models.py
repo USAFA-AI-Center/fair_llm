@@ -22,10 +22,11 @@ hang. Every synchronous touch of the model - a surface read, the
 attribute lookup that produces a call, the construction of a coroutine or
 iterator - runs on its own daemon thread so the bound fires even when the
 touch blocks, and an abandoned touch never holds the loop, the report, or
-interpreter exit. The case's hooks and the recorded payload's repr are
-wired to the transport under test, so they run off the loop the same way;
-an async body that never yields to the loop cannot be preempted from
-inside it, and the loop check reports the shape when it can see it.
+interpreter exit. The case's hooks, the recorded payload's repr, and the
+reads of the replies and chunks the model returns are equally under the
+model's control, so they run off the loop the same way; an async body
+that never yields to the loop cannot be preempted from inside it, and
+the loop check reports the shape when it can see it.
 
 Evidence for the wire-level checks (system-message delivery, statelessness)
 comes from the case's recorded_request hook: whatever object the case's
@@ -265,7 +266,11 @@ def _system_needle(case: ChatModelConformanceCase) -> Optional[str]:
 
 
 def _reply_error(reply: object) -> str:
-    """Why an object is not the assistant Message the contract requires; empty when it is."""
+    """Why an object is not the assistant Message the contract requires; empty when it is.
+
+    Reads the reply's attributes, which a Message subclass controls, so
+    callers run it inside an _off_loop closure like any other touch.
+    """
     if not exact_isinstance(reply, Message):
         return f"returned {type(reply).__name__}, not a Message"
     if not exact_isinstance(reply.content, str):
@@ -273,6 +278,14 @@ def _reply_error(reply: object) -> str:
     if exact_str(reply.role) != "assistant":
         return f"reply role is {exact_str(str(reply.role))!r}, not 'assistant'"
     return ""
+
+
+def _reply_summary(reply: object) -> Tuple[str, str]:
+    """The reply's contract error and its content text, as one touch."""
+    error = _reply_error(reply)
+    if error:
+        return error, ""
+    return "", exact_str(reply.content)
 
 
 # The declared contract.
@@ -365,10 +378,10 @@ async def _check_ainvoke_reply(case: ChatModelConformanceCase) -> ConformanceFin
         reply = await _acall(case, lambda: case.model.ainvoke(case.messages))
     except Exception as exc:
         return _failed(check, f"ainvoke raised {_failure_text(exc)}")
-    error = _reply_error(reply)
+    error, content = await _off_loop(case, lambda: _reply_summary(reply))
     if error:
         return _failed(check, error)
-    return _passed(check, f"{len(exact_str(reply.content))} chars of content")
+    return _passed(check, f"{len(content)} chars of content")
 
 
 async def _check_system_delivery(case: ChatModelConformanceCase) -> ConformanceFinding:
@@ -429,13 +442,17 @@ async def _check_sync_async_parity(
         async_reply = await _acall(case, lambda: case.model.ainvoke(case.messages))
     except Exception as exc:
         return _failed(check, f"a call raised {_failure_text(exc)}")
-    for reply, name in ((sync_reply, "invoke"), (async_reply, "ainvoke")):
-        error = _reply_error(reply)
-        if error:
-            return _failed(check, f"{name} {error}")
+    sync_error, sync_content = await _off_loop(case, lambda: _reply_summary(sync_reply))
+    if sync_error:
+        return _failed(check, f"invoke {sync_error}")
+    async_error, async_content = await _off_loop(
+        case, lambda: _reply_summary(async_reply)
+    )
+    if async_error:
+        return _failed(check, f"ainvoke {async_error}")
     if not case.deterministic:
         return _skipped(check, "responses are not deterministic on this transport")
-    if exact_str(sync_reply.content) != exact_str(async_reply.content):
+    if sync_content != async_content:
         return _failed(check, "invoke and ainvoke return different content")
     return _passed(check, "invoke and ainvoke agree")
 
@@ -469,17 +486,22 @@ async def _check_streaming(case: ChatModelConformanceCase) -> ConformanceFinding
                 )
     if not case.deterministic:
         return _skipped(check, "responses are not deterministic on this transport")
-    joined = "".join(exact_str(chunk.content) for chunk in async_chunks)
+    joined = await _off_loop(
+        case, lambda: "".join(exact_str(chunk.content) for chunk in async_chunks)
+    )
     try:
         reply = await _acall(case, lambda: case.model.ainvoke(case.messages))
     except Exception as exc:
         return _failed(check, f"ainvoke raised {_failure_text(exc)}")
-    if joined != exact_str(reply.content):
+    error, content = await _off_loop(case, lambda: _reply_summary(reply))
+    if error:
+        return _failed(check, f"ainvoke {error}")
+    if joined != content:
         return _failed(
             check,
             "astream chunks do not concatenate to ainvoke's content: "
             f"{bounded(joined, _SNIPPET_CHARS)!r} vs "
-            f"{bounded(exact_str(reply.content), _SNIPPET_CHARS)!r}",
+            f"{bounded(content, _SNIPPET_CHARS)!r}",
         )
     return _passed(
         check,
