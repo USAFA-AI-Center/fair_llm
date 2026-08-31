@@ -29,16 +29,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   under the `"vision"` key so callers branch on capability rather than
   adapter type, and lifts a message's images into the provider payload
   as base64 strings, attaching the `images` key only when a message
-  carries them. The conformance suite's vision check holds any adapter
-  declaring the capability to that carriage.
+  carries them. Images are never silently dropped: an adapter whose
+  capability dict does not declare vision refuses a message carrying
+  images with a `ConfigurationError` (the shared guard lives on
+  `AbstractChatModel`, and every shipped adapter's payload path calls
+  it), and the conformance suite's vision check holds adapters to both
+  halves - carriage when declared, typed refusal when not.
 - `fairlib.conformance.chat_models`: the chat-model (adapter) conformance
   suite. Twelve named checks written against the `AbstractChatModel`
   contract: the declared surface, a `ModelDescription` from
   `describe_config`, the capability dict, a sane token estimate, an
   assistant `Message` from every call, the system turn reaching the
-  provider payload, statelessness across identical calls, sample images
-  reaching the provider payload when the model declares the vision
-  capability, sync/async
+  provider payload, statelessness across identical calls, honest image
+  handling (sample images reach the provider payload when the model
+  declares the vision capability, and are refused on the typed channel
+  when it does not), sync/async
   parity, streaming that concatenates to the one-shot content, failures
   on the typed channel (`AdapterError`, with `DegradedResponse` carrying
   the recovery policy), and cooperation with the event loop. An adapter

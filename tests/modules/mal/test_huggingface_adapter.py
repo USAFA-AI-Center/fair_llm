@@ -1482,3 +1482,16 @@ def test_hostile_class_generation_exception_becomes_degraded_response():
     mocks["generator"].side_effect = _HostileClassGenerationException("simulated")
     with pytest.raises(DegradedResponse):
         adapter.invoke([Message(role="user", content="hi")])
+
+
+def test_images_are_refused_on_the_typed_channel():
+    # The adapter drives a text tokenizer chat template with no image
+    # processor path, so a message carrying images is refused rather
+    # than silently flattened to text.
+    from fairlib.core.errors import ConfigurationError
+
+    adapter, _ = _make_adapter()
+    with pytest.raises(ConfigurationError, match="vision"):
+        adapter._prepare_messages(
+            [Message(role="user", content="look", images=(b"img",))]
+        )

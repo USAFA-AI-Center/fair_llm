@@ -10,13 +10,19 @@ images on the message and reads the reply's content, and the vision flag
 in get_model_capabilities is how code branches on what a model can do,
 never on which adapter class it holds.
 
+Images are never silently dropped. An adapter that does not declare the
+vision capability refuses a message carrying images with a typed
+ConfigurationError, so a pipeline misrouted onto a text-only model fails
+loudly instead of captioning thin air.
+
 The demo captions a small embedded JPEG (a red square with a blue circle
-on white) with a real local VL model. It then records the live transport
-payload and runs the full conformance suite: the vision check passes on
-the wire evidence, and the non-deterministic content comparisons report
-skipped, which is honest. The same adapter constructed without the vision
-flag shows the other side - the check skips rather than passes, because a
-declaration the suite cannot observe is never a green line.
+on white) with a real local VL model, then shows the typed refusal from
+the same adapter constructed without the vision flag. It then records
+the live transport payload and runs the full conformance suite twice:
+with vision declared the image-handling check passes on the wire
+evidence, and with vision undeclared it passes by observing the typed
+refusal; the non-deterministic content comparisons report skipped,
+which is honest.
 
 Set FAIR_LLM_DEMO_VLM to pick the local vision model served by Ollama.
 """
@@ -26,6 +32,7 @@ import os
 
 from fairlib import (
     ChatModelConformanceCase,
+    ConfigurationError,
     Message,
     OllamaAdapter,
     check_chat_model_conformance,
@@ -106,16 +113,26 @@ def main() -> None:
     )
     print(f"caption: {reply.content}")
 
+    print("\n--- The same adapter without the vision flag refuses images ---")
+    text_only = OllamaAdapter(model_name=MODEL_NAME, vision=False)
+    try:
+        text_only.invoke(
+            [Message(role="user", content="Describe this.", images=(SAMPLE_JPEG,))]
+        )
+        print("no refusal (this line should never print)")
+    except ConfigurationError as exc:
+        print(f"typed refusal: {exc}")
+
     print("\n--- The conformance suite on the live wire, vision declared ---")
     report = check_chat_model_conformance(build_recording_adapter(vision=True))
     print(report.render())
 
-    print("\n--- The same model with vision undeclared: the check skips ---")
+    print("\n--- Vision undeclared: the suite expects the typed refusal ---")
     report = check_chat_model_conformance(build_recording_adapter(vision=False))
     print(report.render())
     print(
-        "\n(skipped is honest: a capability the suite cannot observe is "
-        "never reported passed)"
+        "\n(images are carried or refused, never dropped; a capability the "
+        "suite cannot observe is never reported passed)"
     )
 
 

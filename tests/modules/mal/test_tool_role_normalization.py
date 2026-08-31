@@ -11,7 +11,19 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import Message
+
+
+class _GuardOnlySelf:
+    """Self for unbound converter calls. The converters' only self
+    dependency is the image-refusal guard and the capability dict it
+    reads; this supplies both without loading a model."""
+
+    def get_model_capabilities(self):
+        return {}
+
+    _refuse_images_without_vision = AbstractChatModel._refuse_images_without_vision
 
 
 def _history_with_tool(keyed: bool):
@@ -120,10 +132,10 @@ def test_ollama_tool_message_degrades_to_system():
 def test_huggingface_tool_message_degrades_to_system_without_stray_id():
     from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
 
-    # _prepare_messages does not touch self; call it unbound to avoid loading
-    # a model in a unit test.
+    # Call it unbound to avoid loading a model in a unit test; the only
+    # self touch is the image-refusal guard the stub supplies.
     prepared = HuggingFaceAdapter._prepare_messages(
-        None, _history_with_tool(keyed=True)
+        _GuardOnlySelf(), _history_with_tool(keyed=True)
     )
     tool_msg = prepared[-1]
     assert tool_msg["role"] == "system"
@@ -174,16 +186,16 @@ def test_openai_does_not_emit_tool_call_id_on_non_tool_roles():
 def test_load_balancer_normalizes_tool_role():
     from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
 
-    # _messages_to_api_format does not touch self for message conversion; call
-    # it unbound to avoid constructing a live balancer.
+    # Call it unbound to avoid constructing a live balancer; the only
+    # self touch is the image-refusal guard the stub supplies.
     keyed = LoadBalancerAdapter._messages_to_api_format(
-        None, _history_with_tool(keyed=True)
+        _GuardOnlySelf(), _history_with_tool(keyed=True)
     )
     assert keyed[-1]["role"] == "tool"
     assert keyed[-1]["tool_call_id"] == "call_1"
 
     unkeyed = LoadBalancerAdapter._messages_to_api_format(
-        None, _history_with_tool(keyed=False)
+        _GuardOnlySelf(), _history_with_tool(keyed=False)
     )
     assert unkeyed[-1]["role"] == "system"
     assert "tool_call_id" not in unkeyed[-1]

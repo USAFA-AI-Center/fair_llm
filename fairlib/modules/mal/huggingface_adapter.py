@@ -453,6 +453,7 @@ class HuggingFaceAdapter(AbstractChatModel):
         metadata, or None-valued fields, break rendering or leak into the
         prompt.
         """
+        self._refuse_images_without_vision(messages)
         prepared = []
         for msg in messages:
             # Most chat templates reject a tool role, and local models are

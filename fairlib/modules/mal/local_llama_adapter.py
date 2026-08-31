@@ -172,6 +172,7 @@ class OllamaAdapter(AbstractChatModel):
         self, messages: List[Message], stream: bool, **kwargs: Any
     ) -> Dict[str, Any]:
         """Build the JSON payload for the Ollama chat endpoint."""
+        self._refuse_images_without_vision(messages)
         # A role="tool" observation is sent as system text: local chat
         # templates do not reliably support a tool role, and the text
         # planners that drive these models teach the system-text shape.

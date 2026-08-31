@@ -110,6 +110,7 @@ class AnthropicAdapter(AbstractChatModel):
         Returns:
             A tuple of the system prompt string and the message dicts.
         """
+        self._refuse_images_without_vision(messages)
         system_parts = []
         non_system = []
         for msg in messages:

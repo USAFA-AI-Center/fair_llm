@@ -438,3 +438,24 @@ class TestClientAcrossLoops:
         second = asyncio.run(lookup())
         assert first is mocks["client"]
         assert second is mocks["client"]
+
+
+class TestImageRefusal:
+    """A non-vision adapter refuses images on the typed channel."""
+
+    def test_images_without_vision_raise_configuration_error(self):
+        from fairlib.core.errors import ConfigurationError
+
+        adapter, _ = _make_adapter(vision=False)
+        with pytest.raises(ConfigurationError, match="vision"):
+            adapter._prepare_payload(
+                [Message(role="user", content="look", images=(b"img",))],
+                stream=False,
+            )
+
+    def test_vision_adapter_accepts_images(self):
+        adapter, _ = _make_adapter(vision=True)
+        payload = adapter._prepare_payload(
+            [Message(role="user", content="look", images=(b"img",))], stream=False
+        )
+        assert "images" in payload["messages"][0]

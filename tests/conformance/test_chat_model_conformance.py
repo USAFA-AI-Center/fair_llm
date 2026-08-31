@@ -593,12 +593,32 @@ def test_a_hostile_payload_repr_is_normalized_inside_the_closure():
     assert _status(report, "stateless_calls") is CheckStatus.PASSED
 
 
-# The vision image-carriage check.
+# The vision image-handling check: carriage when vision is declared, a
+# typed refusal when it is not, and never a silent drop.
 
 
 class _TextOnlyModel(ConformingFakeModel):
+    """Accepts every message but declares no vision: the silent-drop shape."""
+
     def get_model_capabilities(self) -> Dict[str, Any]:
         return {"function_calling": False}
+
+
+class _RefusingTextModel(_TextOnlyModel):
+    """No vision declared, and images are refused on the typed channel,
+    the way every shipped adapter refuses via the interface helper."""
+
+    def _record(self, messages: List[Message]) -> None:
+        if any(m.images for m in messages):
+            raise ConfigurationError("no vision capability on this model")
+        super()._record(messages)
+
+
+class _UntypedRefusingModel(_TextOnlyModel):
+    def _record(self, messages: List[Message]) -> None:
+        if any(m.images for m in messages):
+            raise ValueError("images not supported")
+        super()._record(messages)
 
 
 class _DropsImagesModel(ConformingFakeModel):
@@ -606,19 +626,30 @@ class _DropsImagesModel(ConformingFakeModel):
         super()._record([Message(role=m.role, content=m.content) for m in messages])
 
 
-def test_vision_check_skips_without_the_capability_flag():
+def test_vision_check_fails_when_an_undeclared_model_accepts_images():
     report = check_chat_model_conformance(_case(_TextOnlyModel()))
-    assert _status(report, "vision_image_carriage") is CheckStatus.SKIPPED
-    assert "vision capability" in _detail(report, "vision_image_carriage")
-    assert report.ok
+    assert _status(report, "vision_image_handling") is CheckStatus.FAILED
+    assert "never dropped" in _detail(report, "vision_image_handling")
+
+
+def test_vision_check_passes_when_an_undeclared_model_refuses_typed():
+    report = check_chat_model_conformance(_case(_RefusingTextModel()))
+    assert _status(report, "vision_image_handling") is CheckStatus.PASSED
+    assert "refused on the typed channel" in _detail(report, "vision_image_handling")
+
+
+def test_vision_check_fails_when_the_refusal_is_untyped():
+    report = check_chat_model_conformance(_case(_UntypedRefusingModel()))
+    assert _status(report, "vision_image_handling") is CheckStatus.FAILED
+    assert "FairlibError" in _detail(report, "vision_image_handling")
 
 
 def test_vision_check_skips_without_a_vision_sample():
     report = check_chat_model_conformance(
         _case(ConformingFakeModel(), vision_sample=None)
     )
-    assert _status(report, "vision_image_carriage") is CheckStatus.SKIPPED
-    assert "sample" in _detail(report, "vision_image_carriage")
+    assert _status(report, "vision_image_handling") is CheckStatus.SKIPPED
+    assert "sample" in _detail(report, "vision_image_handling")
 
 
 def test_vision_check_skips_when_the_sample_carries_no_image_bytes():
@@ -628,20 +659,20 @@ def test_vision_check_skips_when_the_sample_carries_no_image_bytes():
             vision_sample=Message(role="user", content="look", images=(b"",)),
         )
     )
-    assert _status(report, "vision_image_carriage") is CheckStatus.SKIPPED
+    assert _status(report, "vision_image_handling") is CheckStatus.SKIPPED
 
 
 def test_vision_check_skips_without_a_recording_hook():
     report = check_chat_model_conformance(
         _case(ConformingFakeModel(), recorded_request=None, failure_mode=None)
     )
-    assert _status(report, "vision_image_carriage") is CheckStatus.SKIPPED
+    assert _status(report, "vision_image_handling") is CheckStatus.SKIPPED
 
 
 def test_vision_check_fails_when_the_adapter_drops_the_images():
     report = check_chat_model_conformance(_case(_DropsImagesModel()))
-    assert _status(report, "vision_image_carriage") is CheckStatus.FAILED
-    assert "do not reach" in _detail(report, "vision_image_carriage")
+    assert _status(report, "vision_image_handling") is CheckStatus.FAILED
+    assert "do not reach" in _detail(report, "vision_image_handling")
 
 
 def test_vision_check_passes_when_every_image_is_carried():
@@ -653,4 +684,4 @@ def test_vision_check_passes_when_every_image_is_carried():
             ),
         )
     )
-    assert _status(report, "vision_image_carriage") is CheckStatus.PASSED
+    assert _status(report, "vision_image_handling") is CheckStatus.PASSED
