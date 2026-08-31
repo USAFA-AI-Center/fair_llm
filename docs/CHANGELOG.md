@@ -88,6 +88,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fairlib lives under a testing umbrella. Migration: imports of
   `fairlib.testing.chaos` (0.6.2) become `fairlib.chaos`; the
   conformance suite has only ever shipped as `fairlib.conformance`.
+- `AnthropicAdapter` relays the sampling parameters `temperature`,
+  `top_p`, and `top_k` to the provider through the SDK's `extra_body`
+  channel on both `ainvoke` and `astream`, matching the anthropic 1.x
+  client signature, which accepts no typed sampling keywords.
 - `AnthropicAdapter.stream` and `OllamaAdapter.stream` drive their
   async generators on a private event loop, so a caller thread that
   has no event loop of its own can iterate them; a failure while
