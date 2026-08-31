@@ -26,8 +26,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   content skips the delivery check, since an empty needle would match
   every payload). Every synchronous touch of the model - the surface
   reads, and the attribute lookups and coroutine construction behind
-  each call, the case's transport-wired hooks, and the reads of returned
-  replies and chunks - runs on its own
+  each call, the case's transport-wired hooks, and the reads, validation,
+  and rendering of everything the model returns - runs on its own
   daemon thread under the case's timeout, so a touch that never returns
   is a timed-out finding rather than a hang
   and never holds up loop shutdown or interpreter exit; a

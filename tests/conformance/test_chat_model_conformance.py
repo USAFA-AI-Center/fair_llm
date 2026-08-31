@@ -464,3 +464,68 @@ def test_a_blocking_reply_property_is_bounded_by_the_case():
     check = "ainvoke_returns_assistant_message"
     assert _status(report, check) is CheckStatus.FAILED
     assert "exceeded timeout_seconds" in _detail(report, check)
+
+
+class _BlockingFieldDescription(ModelDescription):
+    @property  # type: ignore[override]
+    def adapter(self):
+        time.sleep(0.4)
+        return "late"
+
+    @adapter.setter
+    def adapter(self, value) -> None:
+        pass
+
+
+class _BlockingDescriptionFieldModel(ConformingFakeModel):
+    def describe_config(self) -> ModelDescription:
+        return _BlockingFieldDescription(
+            adapter="x", model_name="m", provider="fake", adapter_kwargs={}
+        )
+
+
+def test_a_blocking_description_field_is_bounded_by_the_case():
+    # The description is a genuine ModelDescription subclass whose field
+    # read blocks; the whole validation runs inside the closure, so the
+    # bound fires instead of the field read passing unbounded.
+    report = _report_within(
+        _case(_BlockingDescriptionFieldModel(), timeout_seconds=0.05), 15
+    )
+    assert _status(report, "describe_config") is CheckStatus.FAILED
+    assert "exceeded timeout_seconds" in _detail(report, "describe_config")
+
+
+class _BlockingIterCapabilities(dict):
+    def __iter__(self):
+        time.sleep(0.4)
+        return iter(())
+
+
+class _BlockingCapabilitiesModel(ConformingFakeModel):
+    def get_model_capabilities(self) -> Dict[str, Any]:
+        return _BlockingIterCapabilities()
+
+
+def test_a_blocking_capability_iteration_is_bounded_by_the_case():
+    report = _report_within(
+        _case(_BlockingCapabilitiesModel(), timeout_seconds=0.05), 15
+    )
+    assert _status(report, "capabilities") is CheckStatus.FAILED
+    assert "exceeded timeout_seconds" in _detail(report, "capabilities")
+
+
+class _BlockingCompareInt(int):
+    def __lt__(self, other):
+        time.sleep(0.4)
+        return False
+
+
+class _BlockingEstimateModel(ConformingFakeModel):
+    def estimate_token_count(self, text: str) -> int:
+        return _BlockingCompareInt(3)
+
+
+def test_a_blocking_estimate_comparison_is_bounded_by_the_case():
+    report = _report_within(_case(_BlockingEstimateModel(), timeout_seconds=0.05), 15)
+    assert _status(report, "token_estimate") is CheckStatus.FAILED
+    assert "exceeded timeout_seconds" in _detail(report, "token_estimate")

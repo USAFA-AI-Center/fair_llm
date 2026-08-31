@@ -285,7 +285,7 @@ def _reply_summary(reply: object) -> Tuple[str, str]:
     error = _reply_error(reply)
     if error:
         return error, ""
-    return "", exact_str(reply.content)
+    return "", exact_str(cast(Message, reply).content)
 
 
 # The declared contract.
@@ -318,55 +318,83 @@ async def _check_declared_surface(case: ChatModelConformanceCase) -> Conformance
 
 async def _check_describe_config(case: ChatModelConformanceCase) -> ConformanceFinding:
     check = "describe_config"
-    described = await _off_loop(case, lambda: case.model.describe_config())
-    if not exact_isinstance(described, ModelDescription):
-        return _failed(
-            check,
-            f"describe_config() returned {type(described).__name__}, "
-            "not a ModelDescription",
+
+    # A subclass of the expected type passes exact_isinstance and controls
+    # its own attributes and dunders, so validation and the detail's
+    # formatting are part of the touch and stay inside the closure.
+    def _read() -> Tuple[str, str]:
+        described = case.model.describe_config()
+        if not exact_isinstance(described, ModelDescription):
+            return (
+                f"describe_config() returned {type(described).__name__}, "
+                "not a ModelDescription",
+                "",
+            )
+        for field in ("adapter", "model_name", "provider"):
+            value = getattr(described, field, None)
+            if not exact_isinstance(value, str) or not exact_str(value).strip():
+                return f"{field} must be a non-empty str", ""
+        return (
+            "",
+            f"{exact_str(described.adapter)} / {exact_str(described.model_name)}",
         )
-    for field in ("adapter", "model_name", "provider"):
-        value = getattr(described, field, None)
-        if not exact_isinstance(value, str) or not exact_str(value).strip():
-            return _failed(check, f"{field} must be a non-empty str")
-    return _passed(
-        check, f"{exact_str(described.adapter)} / {exact_str(described.model_name)}"
-    )
+
+    error, detail = await _off_loop(case, _read)
+    if error:
+        return _failed(check, error)
+    return _passed(check, detail)
 
 
 async def _check_capabilities(case: ChatModelConformanceCase) -> ConformanceFinding:
     check = "capabilities"
-    capabilities = await _off_loop(case, lambda: case.model.get_model_capabilities())
-    if not exact_isinstance(capabilities, dict):
-        return _failed(
-            check,
-            f"get_model_capabilities() returned {type(capabilities).__name__}, "
-            "not a dict",
-        )
-    for key in capabilities:
-        if not exact_isinstance(key, str):
-            return _failed(
-                check, f"capability key {key!r} is {type(key).__name__}, not a str"
+
+    def _read() -> Tuple[str, str]:
+        capabilities = case.model.get_model_capabilities()
+        if not exact_isinstance(capabilities, dict):
+            return (
+                f"get_model_capabilities() returned {type(capabilities).__name__}, "
+                "not a dict",
+                "",
             )
-    return _passed(check, f"{len(capabilities)} capability key(s)")
+        count = 0
+        for key in capabilities:
+            if not exact_isinstance(key, str):
+                return (
+                    f"capability key {key!r} is {type(key).__name__}, not a str",
+                    "",
+                )
+            count += 1
+        return "", f"{count} capability key(s)"
+
+    error, detail = await _off_loop(case, _read)
+    if error:
+        return _failed(check, error)
+    return _passed(check, detail)
 
 
 async def _check_token_estimate(case: ChatModelConformanceCase) -> ConformanceFinding:
     check = "token_estimate"
-    short = await _off_loop(case, lambda: case.model.estimate_token_count("word"))
-    long = await _off_loop(case, lambda: case.model.estimate_token_count("word " * 200))
-    for value in (short, long):
-        if not exact_isinstance(value, int) or value < 0:
-            return _failed(
-                check,
-                f"estimate_token_count returned {value!r}, not a non-negative int",
+
+    def _read() -> Tuple[str, str]:
+        short = case.model.estimate_token_count("word")
+        long = case.model.estimate_token_count("word " * 200)
+        for value in (short, long):
+            if not exact_isinstance(value, int) or value < 0:
+                return (
+                    f"estimate_token_count returned {value!r}, not a non-negative int",
+                    "",
+                )
+        if long < short:
+            return (
+                f"estimate shrank as text grew: {short} for one word, {long} for 200",
+                "",
             )
-    if long < short:
-        return _failed(
-            check,
-            f"estimate shrank as text grew: {short} for one word, {long} for 200",
-        )
-    return _passed(check, f"{short} for one word, {long} for 200")
+        return "", f"{short} for one word, {long} for 200"
+
+    error, detail = await _off_loop(case, _read)
+    if error:
+        return _failed(check, error)
+    return _passed(check, detail)
 
 
 # The behavioral contract.
