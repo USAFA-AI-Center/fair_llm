@@ -33,7 +33,7 @@ jobs:
       - name: Install package and audit tooling
         run: pip install -e ".[all,test]"
 
-      - name: make pip-audit only
+      - name: pip-audit baseline
         run: python scripts/pip_audit_baseline.py
 
   gitleaks-and-actionlint:

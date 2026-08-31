@@ -9,6 +9,14 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def _makefile_recipe(makefile: str, target: str) -> str:
+    """Return one Make recipe block (target line through next blank line)."""
+    start = makefile.index(f"{target}:")
+    rest = makefile[start:]
+    end = rest.find("\n\n")
+    return rest if end < 0 else rest[:end]
+
+
 def test_dependabot_yml_version_and_ecosystems() -> None:
     path = ROOT / ".github" / "dependabot.yml"
     data = yaml.safe_load(path.read_text(encoding="utf-8"))
@@ -161,7 +169,7 @@ def test_codeowners_covers_control_plane() -> None:
 
 
 def test_semgrep_avoid_eval_does_not_exclude_safe_calculator() -> None:
-    """S-19: dead exclude would blind avoid-eval on the AST-walker calculator."""
+    """Dead exclude would blind avoid-eval on the AST-walker calculator."""
     data = yaml.safe_load((ROOT / ".semgrep.yml").read_text(encoding="utf-8"))
     by_id = {r["id"]: r for r in data["rules"]}
     rule = by_id["fairlib.avoid-eval"]
@@ -175,14 +183,14 @@ def test_semgrep_avoid_eval_does_not_exclude_safe_calculator() -> None:
 
 
 def test_install_security_cli_dest_arg_beats_env() -> None:
-    """S-20: positional DEST wins over inherited DEST env."""
+    """Positional DEST wins over inherited DEST env."""
     text = (ROOT / "scripts" / "install_security_cli.sh").read_text(encoding="utf-8")
     assert 'DEST="${1:-${DEST:-.tools/bin}}"' in text
     assert 'DEST="${DEST:-${1:-.tools/bin}}"' not in text
 
 
 def test_tests_workflow_jobs_have_explicit_names() -> None:
-    """N-11: pin required-check names via job name: fields."""
+    """Pin required-check names via job name: fields."""
     data = yaml.safe_load(
         (ROOT / ".github" / "workflows" / "tests.yml").read_text(encoding="utf-8")
     )
@@ -191,21 +199,20 @@ def test_tests_workflow_jobs_have_explicit_names() -> None:
 
 
 def test_gitleaks_no_git_sources_cover_readme_and_lock() -> None:
-    """N-13: local no-git scan must include README / requirements / uv.lock."""
+    """Local no-git scan must include README / requirements / uv.lock."""
     makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
-    assert "README.md" in makefile
-    assert "requirements.txt" in makefile
-    assert "uv.lock" in makefile
+    block = _makefile_recipe(makefile, "qa-gitleaks")
+    assert "README.md" in block
+    assert "requirements.txt" in block
+    assert "uv.lock" in block
 
 
 def test_qa_integrity_does_not_duplicate_pip_check() -> None:
-    """N-9: pip check lives on make qa once; integrity owns lock/drift."""
+    """pip check lives on make qa once; integrity owns lock/drift."""
     makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
-    # Extract qa-integrity recipe block until next target.
-    start = makefile.index("qa-integrity:")
-    rest = makefile[start:]
-    end = rest.find("\n\n")
-    block = rest if end < 0 else rest[:end]
-    assert "pip check" not in block
-    assert "lock --check" in block
-    assert "pip check" in makefile[makefile.index("qa:") : start]
+    qa_block = _makefile_recipe(makefile, "qa")
+    integrity = _makefile_recipe(makefile, "qa-integrity")
+    assert "pip check" in qa_block
+    assert "pip check" not in integrity
+    assert "lock --check" in integrity
+    assert makefile.count("pip check") == 1
