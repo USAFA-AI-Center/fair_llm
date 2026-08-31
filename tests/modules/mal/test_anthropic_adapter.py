@@ -236,6 +236,30 @@ class TestAStream:
         assert results[2].content == " Claude"
         assert all(m.role == "assistant" for m in results)
 
+    def test_astream_routes_temperature_via_extra_body(self):
+        """astream must use the same SDK 1.x extra_body sampling path as ainvoke."""
+        adapter, mocks = _make_adapter()
+
+        async def mock_text_stream():
+            yield "ok"
+
+        mock_stream_cm = MagicMock()
+        mock_stream_obj = MagicMock()
+        mock_stream_obj.text_stream = mock_text_stream()
+        mock_stream_cm.__aenter__ = AsyncMock(return_value=mock_stream_obj)
+        mock_stream_cm.__aexit__ = AsyncMock(return_value=False)
+        mocks["async_client"].messages.stream.return_value = mock_stream_cm
+
+        results = asyncio.run(
+            _collect_astream(
+                adapter, [Message(role="user", content="hi")], temperature=0.3
+            )
+        )
+        assert [m.content for m in results] == ["ok"]
+        call_kwargs = mocks["async_client"].messages.stream.call_args.kwargs
+        assert "temperature" not in call_kwargs
+        assert call_kwargs["extra_body"]["temperature"] == 0.3
+
 
 async def _collect_astream(adapter, messages, **kwargs):
     results = []
@@ -276,6 +300,70 @@ class TestChat:
             mock_invoke.assert_called_once()
             call_kwargs = mock_invoke.call_args
             assert call_kwargs.kwargs["temperature"] == 0.3
+
+
+def test_sdk_request_kwargs_routes_temperature_to_extra_body():
+    """anthropic SDK 1.x rejects temperature= as a typed kwarg."""
+    from fairlib.modules.mal.anthropic_adapter import _sdk_request_kwargs
+
+    out = _sdk_request_kwargs({"temperature": 0.3, "top_p": 0.9})
+    assert "temperature" not in out
+    assert "top_p" not in out
+    assert out["extra_body"] == {"temperature": 0.3, "top_p": 0.9}
+
+
+def test_ainvoke_temperature_reaches_api_via_extra_body():
+    """Regression: anthropic 1.2 Messages.create rejects temperature= kwarg."""
+    import json
+
+    import httpx2
+    from anthropic import Anthropic, AsyncAnthropic
+
+    from fairlib.modules.mal.anthropic_adapter import AnthropicAdapter
+
+    seen: dict = {}
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        seen["body"] = json.loads(request.content.decode())
+        return httpx2.Response(
+            200,
+            json={
+                "id": "msg_test",
+                "type": "message",
+                "role": "assistant",
+                "model": "claude-3-opus-20240229",
+                "content": [{"type": "text", "text": "ok"}],
+                "stop_reason": "end_turn",
+                "usage": {"input_tokens": 1, "output_tokens": 1},
+            },
+        )
+
+    transport = httpx2.MockTransport(handler)
+    sync_client = Anthropic(
+        api_key="sk-test", http_client=httpx2.Client(transport=transport)
+    )
+    async_client = AsyncAnthropic(
+        api_key="sk-test", http_client=httpx2.AsyncClient(transport=transport)
+    )
+
+    with (
+        patch("fairlib.modules.mal.anthropic_adapter.ANTHROPIC_INSTALLED", True),
+        patch(
+            "fairlib.modules.mal.anthropic_adapter.Anthropic", return_value=sync_client
+        ),
+        patch(
+            "fairlib.modules.mal.anthropic_adapter.AsyncAnthropic",
+            return_value=async_client,
+        ),
+    ):
+        adapter = AnthropicAdapter(api_key="sk-test")
+        # Replace clients with MockTransport-backed ones (ctors already ran).
+        adapter.sync_client = sync_client
+        adapter.async_client = async_client
+        reply = adapter.chat([Message(role="user", content="hi")], temperature=0.3)
+
+    assert reply == "ok"
+    assert seen["body"]["temperature"] == 0.3
 
 
 def test_describe_config():
