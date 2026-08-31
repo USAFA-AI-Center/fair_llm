@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Local/CI QA entrypoints (`make qa-fast`, `make qa`, `make qa-security`,
+  `make qa-integrity`, `make package-smoke`, `make qa-deep`,
+  `make requirements`) with an 85% coverage floor, Dependabot
+  (`uv` + `github-actions`), dependency-review honesty path, and a
+  locked-export `pip-audit` gate under `scripts/`.
+- `test` extra gains `pytest-cov`, `pip-audit`, `uv`, and `build` so one
+  `pip install -e ".[all,test]"` provides the QA toolchain.
+- `requirements.txt` is generated from `uv.lock` via `make requirements`
+  (never hand-edited); local `qa-integrity` checks drift.
+- Blocking Semgrep (`.semgrep.yml`), gitleaks, and actionlint gates; review
+  triage docs. CodeQL and CI LLM review remain UNAVAILABLE without GHAS /
+  API secrets.
 - `fairlib.conformance.chat_models`: the chat-model (adapter) conformance
   suite. Eleven named checks written against the `AbstractChatModel`
   contract: the declared surface, a `ModelDescription` from

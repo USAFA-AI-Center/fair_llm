@@ -1,0 +1,38 @@
+name: Semgrep
+
+# Blocking SAST using a focused .semgrep.yml (ERROR severity).
+# CodeQL remains UNAVAILABLE on this private repo without GitHub Advanced Security.
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: semgrep-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  semgrep:
+    name: semgrep
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      # Pin Semgrep on PyPI; Dependabot does not own this pin - bump deliberately.
+      # setuptools<81 keeps pkg_resources for Semgrep's OTEL instrumentation.
+      - name: Install Semgrep
+        run: pip install "setuptools<81" "semgrep==1.110.0"
+
+      - name: make qa-semgrep
+        run: make qa-semgrep PYTHON=python

@@ -1,0 +1,218 @@
+"""Regression: Dependabot config stays parseable and covers real ecosystems."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _makefile_recipe(makefile: str, target: str) -> str:
+    """Return one Make recipe block (target line through next blank line)."""
+    start = makefile.index(f"{target}:")
+    rest = makefile[start:]
+    end = rest.find("\n\n")
+    return rest if end < 0 else rest[:end]
+
+
+def test_dependabot_yml_version_and_ecosystems() -> None:
+    path = ROOT / ".github" / "dependabot.yml"
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert data["version"] == 2
+    ecosystems = {u["package-ecosystem"] for u in data["updates"]}
+    assert ecosystems == {"uv", "github-actions"}
+    for update in data["updates"]:
+        assert update["directory"] == "/"
+        assert update["open-pull-requests-limit"] >= 1
+        assert "dependencies" in update.get("labels", [])
+
+
+def test_dependabot_groups_and_no_zero_pr_limit() -> None:
+    """Durable invariants: tooling groups exist; never flood-stop with limit 0."""
+    data = yaml.safe_load(
+        (ROOT / ".github" / "dependabot.yml").read_text(encoding="utf-8")
+    )
+    by_eco = {u["package-ecosystem"]: u for u in data["updates"]}
+    uv = by_eco["uv"]
+    actions = by_eco["github-actions"]
+    assert uv["open-pull-requests-limit"] >= 1
+    assert actions["open-pull-requests-limit"] >= 1
+    assert "lint-and-test" in uv.get("groups", {})
+    assert "actions-minor-patch" in actions.get("groups", {})
+    # No blanket ignore rules without documented justification in SECURITY.md.
+    assert "ignore" not in uv
+    assert "ignore" not in actions
+
+
+def test_declared_ecosystems_have_manifests() -> None:
+    """Every Dependabot ecosystem we declare must have a matching manifest."""
+    data = yaml.safe_load(
+        (ROOT / ".github" / "dependabot.yml").read_text(encoding="utf-8")
+    )
+    ecosystems = {u["package-ecosystem"] for u in data["updates"]}
+    if "uv" in ecosystems:
+        assert (ROOT / "pyproject.toml").is_file()
+        assert (ROOT / "uv.lock").is_file()
+    if "github-actions" in ecosystems:
+        assert (ROOT / ".github" / "workflows").is_dir()
+
+
+def test_pip_audit_ignore_baseline_format() -> None:
+    """Baseline may be empty after debt is cleared; IDs must stay well-formed."""
+    path = ROOT / "scripts" / "pip-audit-ignore.txt"
+    text = path.read_text(encoding="utf-8-sig")
+    from scripts.pip_audit_baseline import _ID_RE, parse_ignore_ids_from_text
+
+    ids, err = parse_ignore_ids_from_text(text)
+    assert err is None
+    assert all(_ID_RE.fullmatch(i) for i in ids)
+    assert "review by:" in text.lower()
+
+
+def test_pip_audit_ignore_ids_strict_format() -> None:
+    """Reject shell metacharacters, duplicates, and malformed IDs."""
+    from scripts.pip_audit_baseline import _ID_RE, parse_ignore_ids_from_text
+
+    text = (ROOT / "scripts" / "pip-audit-ignore.txt").read_text(encoding="utf-8-sig")
+    ids, err = parse_ignore_ids_from_text(text)
+    assert err is None
+    assert all(_ID_RE.fullmatch(i) for i in ids)
+    ok_ids, ok_err = parse_ignore_ids_from_text("CVE-2025-66034  # fonttools==4.58.5\n")
+    assert ok_err is None
+    assert ok_ids == ["CVE-2025-66034"]
+    dup_ids, dup_err = parse_ignore_ids_from_text(
+        "CVE-2025-66034\nCVE-2025-66034  # again\n"
+    )
+    assert dup_ids == []
+    assert dup_err is not None and "duplicate" in dup_err
+    for bad in (
+        "CVE-2025-0001; curl evil",
+        "CVE-2025-0001$(id)",
+        "GHSA-JM82-FX9C-MX94",  # must be lowercase
+        "not-a-vuln",
+    ):
+        assert _ID_RE.fullmatch(bad) is None
+        bad_ids, bad_err = parse_ignore_ids_from_text(bad + "\n")
+        assert bad_ids == []
+        assert bad_err is not None
+
+
+def test_ci_install_uses_pyproject_not_requirements_txt() -> None:
+    """CI resolves from pyproject extras; requirements.txt is generated, not installed."""
+    tests_yml = (ROOT / ".github" / "workflows" / "tests.yml").read_text(
+        encoding="utf-8"
+    )
+    assert 'pip install -e ".[all,test]"' in tests_yml
+    assert "pip install -r requirements.txt" not in tests_yml
+    assert "-r requirements.txt" not in tests_yml
+    assert (ROOT / "requirements.txt").is_file()
+    assert (ROOT / "uv.lock").is_file()
+    makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
+    assert "requirements:" in makefile
+    assert "CHECK_REQUIREMENTS_DRIFT" in makefile
+
+
+def test_tests_workflow_uses_make_not_curl_pipe() -> None:
+    """CI calls make recipes; BASE_SHA uses one dollar; no curl|sh for uv."""
+    text = (ROOT / ".github" / "workflows" / "tests.yml").read_text(encoding="utf-8")
+    assert 'BASE_SHA="$BASE_SHA"' in text
+    assert "$$BASE_SHA" not in text
+    assert "make qa PYTHON=python" in text
+    assert "make package-smoke" in text
+    assert "CHECK_REQUIREMENTS_DRIFT=0" in text
+    assert "fetch-depth: 0" in text
+    security = (ROOT / ".github" / "workflows" / "security.yml").read_text(
+        encoding="utf-8"
+    )
+    assert "make qa-gitleaks" in security or "qa-gitleaks" in security
+    assert "install-security-cli" in security
+    assert "pip_audit_baseline.py" in security
+    assert 'BASE_SHA="$BASE_SHA"' in security
+    assert "$$BASE_SHA" not in security
+    for path in (ROOT / ".github" / "workflows").glob("*.yml"):
+        body = path.read_text(encoding="utf-8")
+        assert "curl -LsSf https://astral.sh/uv/install.sh" not in body
+        assert "curl | sh" not in body
+        assert "curl|sh" not in body
+
+
+def test_semgrep_workflow_least_privilege_and_blocking() -> None:
+    """Semgrep workflow exists, read-only, no pull_request_target / continue-on-error."""
+    path = ROOT / ".github" / "workflows" / "semgrep.yml"
+    assert path.is_file()
+    text = path.read_text(encoding="utf-8")
+    data = yaml.safe_load(text)
+    assert data["permissions"]["contents"] == "read"
+    assert "pull_request_target" not in text
+    assert "continue-on-error" not in text
+    assert "make qa-semgrep" in text
+    assert (ROOT / ".semgrep.yml").is_file()
+
+
+def test_security_workflows_no_continue_on_error() -> None:
+    """Correctness/security workflows must not swallow failures."""
+    for name in ("tests.yml", "security.yml", "semgrep.yml", "dependency-review.yml"):
+        body = (ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8")
+        assert "continue-on-error" not in body
+        assert "pull_request_target" not in body
+
+
+def test_codeowners_covers_control_plane() -> None:
+    text = (ROOT / ".github" / "CODEOWNERS").read_text(encoding="utf-8")
+    assert ".github/workflows/" in text
+    assert "scripts/pip-audit-ignore.txt" in text
+    assert ".semgrep.yml" in text
+    assert ".semgrepignore" in text
+    assert ".gitleaks.toml" in text
+
+
+def test_semgrep_avoid_eval_does_not_exclude_safe_calculator() -> None:
+    """Dead exclude would blind avoid-eval on the AST-walker calculator."""
+    data = yaml.safe_load((ROOT / ".semgrep.yml").read_text(encoding="utf-8"))
+    by_id = {r["id"]: r for r in data["rules"]}
+    rule = by_id["fairlib.avoid-eval"]
+    excludes = (rule.get("paths") or {}).get("exclude") or []
+    assert (
+        "fairlib/modules/action/tools/builtin_tools/safe_calculator.py" not in excludes
+    )
+    # Load-bearing excludes remain on sister rules.
+    exec_ex = by_id["fairlib.avoid-exec"]["paths"]["exclude"]
+    assert "fairlib/modules/security/basic_security_manager.py" in exec_ex
+
+
+def test_install_security_cli_dest_arg_beats_env() -> None:
+    """Positional DEST wins over inherited DEST env."""
+    text = (ROOT / "scripts" / "install_security_cli.sh").read_text(encoding="utf-8")
+    assert 'DEST="${1:-${DEST:-.tools/bin}}"' in text
+    assert 'DEST="${DEST:-${1:-.tools/bin}}"' not in text
+
+
+def test_tests_workflow_jobs_have_explicit_names() -> None:
+    """Pin required-check names via job name: fields."""
+    data = yaml.safe_load(
+        (ROOT / ".github" / "workflows" / "tests.yml").read_text(encoding="utf-8")
+    )
+    for job_id in ("unit-tests", "slim-install-tests", "package-smoke"):
+        assert data["jobs"][job_id]["name"] == job_id
+
+
+def test_gitleaks_no_git_sources_cover_readme_and_lock() -> None:
+    """Local no-git scan must include README / requirements / uv.lock."""
+    makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
+    block = _makefile_recipe(makefile, "qa-gitleaks")
+    assert "README.md" in block
+    assert "requirements.txt" in block
+    assert "uv.lock" in block
+
+
+def test_qa_integrity_does_not_duplicate_pip_check() -> None:
+    """pip check lives on make qa once; integrity owns lock/drift."""
+    makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
+    qa_block = _makefile_recipe(makefile, "qa")
+    integrity = _makefile_recipe(makefile, "qa-integrity")
+    assert "pip check" in qa_block
+    assert "pip check" not in integrity
+    assert "lock --check" in integrity
+    assert makefile.count("pip check") == 1

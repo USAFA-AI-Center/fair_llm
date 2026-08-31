@@ -1,0 +1,12 @@
+# Paths Semgrep should skip (generated / local env noise).
+.venv/
+**/__pycache__/
+**/*.egg-info/
+demos/**/outputs/
+demos/**/coding_autograder_files/
+demos/**/essay_autograder_files/
+build/
+dist/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/

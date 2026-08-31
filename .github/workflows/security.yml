@@ -1,0 +1,53 @@
+name: Security
+
+# Hard dependency vulnerability gate + secret/workflow lint.
+# Complements (and often replaces) GitHub Dependency Review on this private
+# repository. Local parity: `make install-security-cli` then `make qa-security`.
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pip-audit:
+    name: pip-audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install package and audit tooling
+        run: pip install -e ".[all,test]"
+
+      - name: pip-audit baseline
+        run: python scripts/pip_audit_baseline.py
+
+  gitleaks-and-actionlint:
+    name: gitleaks-and-actionlint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install gitleaks and actionlint (pinned + checksummed)
+        run: make install-security-cli
+
+      - name: make qa-gitleaks + qa-actionlint
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.sha }}
+        run: make qa-gitleaks qa-actionlint BASE_SHA="$BASE_SHA"

@@ -4,11 +4,15 @@ name: Tests
 # is main, re-run on each push to the PR head, on reopen, and when a draft is
 # marked ready. Pushes to feature branches do not run it. A newer run on the
 # same PR cancels the one it supersedes. workflow_dispatch allows a manual run.
+# Local parity: `make qa-fast`, `make qa`, `make package-smoke` (see Makefile).
 on:
   pull_request:
     branches: [main]
     types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -16,6 +20,7 @@ concurrency:
 
 jobs:
   unit-tests:
+    name: unit-tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -31,18 +36,21 @@ jobs:
       - name: Install dependencies
         run: pip install -e ".[all,test]"
 
-      - name: Ruff lint (full tree)
-        run: ruff check fairlib/ tests/ demos/
-      - name: Ruff format check (full tree)
-        run: ruff format --check fairlib/ tests/ demos/
+      - name: make qa (lint, format, pip check, coverage floor)
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.sha }}
+        run: make qa PYTHON=python BASE_SHA="$BASE_SHA"
 
-      - name: Run test suite
-        run: pytest tests/ -v
+      - name: uv lock --check (CI skips requirements.txt drift)
+        run: make qa-integrity PYTHON=python CHECK_REQUIREMENTS_DRIFT=0
 
   slim-install-tests:
+    name: slim-install-tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
@@ -53,10 +61,28 @@ jobs:
       - name: Install slim core + test extras
         run: pip install -e ".[test]"
 
-      - name: Ruff lint (full tree)
-        run: ruff check fairlib/ tests/ demos/
-      - name: Ruff format check (full tree)
-        run: ruff format --check fairlib/ tests/ demos/
+      - name: make qa-fast
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.sha }}
+        run: make qa-fast PYTHON=python BASE_SHA="$BASE_SHA"
 
       - name: Run slim-install tests
         run: pytest tests/test_optional_install.py tests/test_public_api_exports.py -v
+
+  package-smoke:
+    name: package-smoke
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install package and build tooling
+        run: pip install -e ".[test]"
+
+      - name: make package-smoke
+        run: make package-smoke PYTHON=python

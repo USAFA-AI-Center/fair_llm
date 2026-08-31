@@ -2,4 +2,15 @@
 #
 # The maintainer reviews every change. Combined with a branch ruleset on `main`
 # ("Require a pull request before merging" + "Require review from Code Owners"),
+# this is the human gate automation is meant to serve.
+
 *  @auswein7
+
+# Explicit reviewability for supply-chain / CI control plane
+.github/workflows/  @auswein7
+.github/dependabot.yml  @auswein7
+scripts/pip-audit-ignore.txt  @auswein7
+scripts/install_security_cli.sh  @auswein7
+.semgrep.yml  @auswein7
+.semgrepignore  @auswein7
+.gitleaks.toml  @auswein7

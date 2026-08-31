@@ -71,8 +71,10 @@ pip install -e ".[all,test]"
 ```
 
 The same extras apply (`-e .`, `-e ".[local]"`, `-e ".[rag]"`, `-e ".[documents]"`)
-if you want a lighter development install. A `requirements.txt` in the
-repository root pins the full dependency set for development.
+if you want a lighter development install. Prefer `pyproject.toml` + `uv.lock`
+as the resolved source of truth. `requirements.txt` is generated from
+`uv.lock` by `make requirements` and is never hand-edited; refresh it at
+each release.
 
 **Network egress allowlist:** `BasicSecurityManager(allowed_egress=...)` and tool
 `network_egress` declarations validate declared targets only. This is NOT a network
@@ -398,3 +400,14 @@ Developed by the USAFA AI Center team:
 ## Contributing
 
 Contributions are welcome! Please open an issue or submit a pull request with any enhancements, bug fixes, or new features.
+
+Before opening a PR, run the local QA entrypoints (same recipes as CI):
+
+```bash
+make qa-fast
+make qa
+```
+
+See [docs/QA_AND_DEPENDENCIES.md](docs/QA_AND_DEPENDENCIES.md) and
+[SECURITY.md](SECURITY.md) for coverage floors, Dependabot policy, and
+dependency-update expectations.
