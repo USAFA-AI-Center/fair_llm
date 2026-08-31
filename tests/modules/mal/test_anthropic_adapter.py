@@ -324,7 +324,9 @@ def test_ainvoke_temperature_reaches_api_via_extra_body():
 
     with (
         patch("fairlib.modules.mal.anthropic_adapter.ANTHROPIC_INSTALLED", True),
-        patch("fairlib.modules.mal.anthropic_adapter.Anthropic", return_value=sync_client),
+        patch(
+            "fairlib.modules.mal.anthropic_adapter.Anthropic", return_value=sync_client
+        ),
         patch(
             "fairlib.modules.mal.anthropic_adapter.AsyncAnthropic",
             return_value=async_client,
