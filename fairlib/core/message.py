@@ -8,7 +8,8 @@ import base64
 from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, List, Literal, Optional, Tuple
 
-from fairlib.core.errors import PlannerParseError
+from fairlib.core.errors import InvalidAgentInputError, PlannerParseError
+from fairlib.core.limits import exact_isinstance
 
 # Conversation roles, matching the major provider APIs.
 Role = Literal["user", "assistant", "system", "tool"]
@@ -38,6 +39,32 @@ SUMMARY_BODY_KEY = "fairlib.summary_body"
 # The sentinel tool name a planner emits to declare the task complete. Code
 # compares against this constant (case-insensitive, via the planner base).
 FINAL_ANSWER_TOOL = "final_answer"
+
+
+def _image_bytes(entry: Any) -> bytes:
+    """Decode one images entry from a serialized or in-memory dict.
+
+    Base64 text from a JSON round-trip decodes to bytes, and bytes-like
+    values pass through. Anything else is malformed input refused on the
+    typed channel; the bytes constructor is never called on an arbitrary
+    value, because bytes(n) for an integer n silently manufactures an
+    n-byte buffer instead of failing.
+    """
+    if exact_isinstance(entry, str):
+        try:
+            # validate=True refuses non-alphabet characters instead of
+            # quietly discarding them and decoding whatever remains.
+            return base64.b64decode(entry, validate=True)
+        except ValueError as exc:
+            raise InvalidAgentInputError(
+                "Message.from_dict: an images entry is not valid base64 text."
+            ) from exc
+    if exact_isinstance(entry, (bytes, bytearray, memoryview)):
+        return bytes(entry)
+    raise InvalidAgentInputError(
+        f"Message.from_dict: an images entry is {type(entry).__name__}; "
+        "expected base64 text or bytes."
+    )
 
 
 @dataclass
@@ -95,7 +122,14 @@ class Message:
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "Message":
-        """Rehydrate a Message from to_dict output; unknown keys are ignored and missing ones default."""
+        """Rehydrate a Message from to_dict output; unknown keys are ignored and missing ones default.
+
+        Raises:
+            InvalidAgentInputError: When an images entry is neither base64
+                text nor bytes, or the base64 text does not decode. Session
+                files are external input; a malformed record fails loudly
+                on the typed channel rather than manufacturing image bytes.
+        """
         known = {
             "role",
             "content",
@@ -110,11 +144,17 @@ class Message:
         payload.setdefault("metadata", {})
         payload.setdefault("importance", "normal")
         # Images arrive as base64 text from a JSON round-trip or as raw
-        # bytes from an in-memory dict; both land as a tuple of bytes.
-        payload["images"] = tuple(
-            base64.b64decode(image) if isinstance(image, str) else bytes(image)
-            for image in payload.get("images", ())
-        )
+        # bytes from an in-memory dict; both land as a tuple of bytes,
+        # and anything else is refused as malformed input.
+        raw_images = payload.get("images", ())
+        if raw_images is None:
+            raw_images = ()
+        if not exact_isinstance(raw_images, (list, tuple)):
+            raise InvalidAgentInputError(
+                f"Message.from_dict: images is {type(raw_images).__name__}; "
+                "expected a list of base64 text or bytes entries."
+            )
+        payload["images"] = tuple(_image_bytes(entry) for entry in raw_images)
         return cls(**payload)
 
 

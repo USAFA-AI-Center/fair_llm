@@ -196,3 +196,62 @@ class TestMessageImages:
             Message(role="user", content="all", images=raws).to_dict()
         )
         assert restored.images == raws
+
+
+class TestMessageImagesMalformed:
+    """Malformed images entries are refused on the typed channel; the
+    bytes constructor is never handed an arbitrary value, so an integer
+    entry cannot silently manufacture an allocation."""
+
+    def test_integer_entry_is_refused_without_allocating(self):
+        import time
+
+        from fairlib.core.errors import InvalidAgentInputError
+
+        started = time.monotonic()
+        with pytest.raises(InvalidAgentInputError, match="images entry"):
+            Message.from_dict({"role": "u", "content": "x", "images": [10**18]})
+        assert time.monotonic() - started < 1.0
+
+    @pytest.mark.parametrize("bad", [3.14, None, [300], object()])
+    def test_non_bytes_non_text_entries_are_refused(self, bad):
+        from fairlib.core.errors import InvalidAgentInputError
+
+        with pytest.raises(InvalidAgentInputError, match="images entry"):
+            Message.from_dict({"role": "u", "content": "x", "images": [bad]})
+
+    def test_invalid_base64_text_is_refused(self):
+        from fairlib.core.errors import InvalidAgentInputError
+
+        with pytest.raises(InvalidAgentInputError, match="base64"):
+            Message.from_dict({"role": "u", "content": "x", "images": ["ab!"]})
+
+    def test_hostile_index_object_is_refused_without_allocating(self):
+        from fairlib.core.errors import InvalidAgentInputError
+
+        class HostileIndex:
+            def __index__(self):
+                return 3_000_000_000
+
+        with pytest.raises(InvalidAgentInputError, match="images entry"):
+            Message.from_dict({"role": "u", "content": "x", "images": [HostileIndex()]})
+
+    def test_non_list_images_value_is_refused(self):
+        from fairlib.core.errors import InvalidAgentInputError
+
+        with pytest.raises(InvalidAgentInputError, match="expected a list"):
+            Message.from_dict({"role": "u", "content": "x", "images": 5})
+
+    def test_none_images_value_defaults_to_empty(self):
+        message = Message.from_dict({"role": "u", "content": "x", "images": None})
+        assert message.images == ()
+
+    def test_bytearray_and_memoryview_entries_pass_through(self):
+        message = Message.from_dict(
+            {
+                "role": "u",
+                "content": "x",
+                "images": [bytearray(b"one"), memoryview(b"two")],
+            }
+        )
+        assert message.images == (b"one", b"two")

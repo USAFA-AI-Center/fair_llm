@@ -160,6 +160,31 @@ class OllamaAdapter(AbstractChatModel):
         self._client_loop = loop
         return self.client
 
+    async def _close_private_client(self) -> None:
+        """Close a real client bound to the running private loop.
+
+        The sync bridges run each call on a loop they are about to close;
+        a real httpx client left bound to it would be reaped by garbage
+        collection with an unclosed-socket warning. Closing it here and
+        leaving a fresh unbound client keeps teardown quiet. A test
+        double installed on self.client is left alone. A close failure is
+        logged, never raised: teardown must not mask the call's outcome.
+        """
+        if self._client_loop is not asyncio.get_running_loop():
+            return
+        if not isinstance(self.client, httpx.AsyncClient):
+            return
+        try:
+            await self.client.aclose()
+        except Exception as exc:
+            logger.warning(
+                "closing the private-loop client failed: %s: %s",
+                exception_type_name(exc),
+                exception_text(exc),
+            )
+        self.client = httpx.AsyncClient(timeout=self.timeout)
+        self._client_loop = None
+
     def describe_config(self) -> ModelDescription:
         return ModelDescription(
             adapter=type(self).__name__,
@@ -231,7 +256,14 @@ class OllamaAdapter(AbstractChatModel):
 
     def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
         """Synchronous wrapper around ainvoke."""
-        return asyncio.run(self.ainvoke(messages, **kwargs))
+
+        async def _bridged() -> Message:
+            try:
+                return await self.ainvoke(messages, **kwargs)
+            finally:
+                await self._close_private_client()
+
+        return asyncio.run(_bridged())
 
     async def astream(
         self, messages: List[Message], **kwargs: Any
@@ -296,6 +328,14 @@ class OllamaAdapter(AbstractChatModel):
                 # instead of vanishing.
                 logger.warning(
                     "closing the stream's async generator failed: %s: %s",
+                    exception_type_name(exc),
+                    exception_text(exc),
+                )
+            try:
+                loop.run_until_complete(self._close_private_client())
+            except Exception as exc:
+                logger.warning(
+                    "closing the stream's private-loop client failed: %s: %s",
                     exception_type_name(exc),
                     exception_text(exc),
                 )

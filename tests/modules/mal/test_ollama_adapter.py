@@ -459,3 +459,35 @@ class TestImageRefusal:
             [Message(role="user", content="look", images=(b"img",))], stream=False
         )
         assert "images" in payload["messages"][0]
+
+
+class TestSyncBridgeClientTeardown:
+    """The sync bridges close a real client bound to their private loop,
+    so teardown is orderly rather than a garbage-collector warning."""
+
+    def test_invoke_closes_and_replaces_its_private_client(self):
+        import httpx
+
+        adapter, _ = _make_adapter()
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200, json={"message": {"role": "assistant", "content": "ok"}}
+            )
+
+        first = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        adapter.client = first
+        reply = adapter.invoke([Message(role="user", content="hi")])
+        assert reply.content == "ok"
+        assert first.is_closed
+        assert adapter.client is not first
+        assert adapter._client_loop is None
+
+    def test_invoke_leaves_a_test_double_untouched(self):
+        adapter, mocks = _make_adapter()
+        response = MagicMock()
+        response.raise_for_status = MagicMock()
+        response.json.return_value = {"message": {"role": "assistant", "content": "ok"}}
+        mocks["client"].post = AsyncMock(return_value=response)
+        adapter.invoke([Message(role="user", content="hi")])
+        assert adapter.client is mocks["client"]

@@ -480,6 +480,10 @@ class HuggingFaceAdapter(AbstractChatModel):
         str; that case is decoded back to text. Models without a chat
         template fall back to a plain role: content transcript.
         """
+        # The refusal must fire before the template try below: its broad
+        # fallback exists for models without a chat template and would
+        # otherwise swallow the typed error and drop the images silently.
+        self._refuse_images_without_vision(messages)
         try:
             chat_history = self._prepare_messages(messages)
             templated = self.tokenizer.apply_chat_template(

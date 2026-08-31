@@ -24,7 +24,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Vision-capable messages: `Message.images`, a tuple of raw image bytes
   riding first-class on a conversation turn (excluded from repr; encoded
   to base64 text by `to_dict` so the session-storage JSON shape stays
-  serializable, decoded back by `from_dict`). `OllamaAdapter` accepts a
+  serializable, decoded back by `from_dict`). `from_dict` validates every
+  images entry - base64 text (strictly validated) or bytes-like values
+  only - and refuses anything else with `InvalidAgentInputError`, so a
+  malformed session record fails loudly on the typed channel instead of
+  manufacturing image bytes or escaping as a raw builtin error. `OllamaAdapter` accepts a
   `vision` constructor flag, reports it in `get_model_capabilities()`
   under the `"vision"` key so callers branch on capability rather than
   adapter type, and lifts a message's images into the provider payload
@@ -33,8 +37,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   capability dict does not declare vision refuses a message carrying
   images with a `ConfigurationError` (the shared guard lives on
   `AbstractChatModel`, and every shipped adapter's payload path calls
-  it), and the conformance suite's vision check holds adapters to both
-  halves - carriage when declared, typed refusal when not.
+  it - in the HuggingFace adapter the guard fires before the
+  no-chat-template prompt fallback, so the refusal reaches the caller
+  on every path), and the conformance suite's vision check holds
+  adapters to both halves - carriage when declared, typed refusal when
+  not.
 - `fairlib.conformance.chat_models`: the chat-model (adapter) conformance
   suite. Twelve named checks written against the `AbstractChatModel`
   contract: the declared surface, a `ModelDescription` from
@@ -111,9 +118,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   bound to the first loop that uses it, and the sync bridges drive each
   call on a private loop, so an adapter used through both invoke and
   ainvoke crosses loops routinely. A test double installed on the client
-  attribute is never replaced. Surfaced by the first live conformance run
-  of the adapter, where the parity and streaming checks crossed loops and
-  hit the raw RuntimeError from the pool.
+  attribute is never replaced. The sync bridges close a real client bound
+  to their private loop before that loop closes, so teardown is orderly
+  rather than a collector-time unclosed-socket warning. Surfaced by the
+  first live conformance run of the adapter, where the parity and
+  streaming checks crossed loops and hit the raw RuntimeError from the
+  pool.
 - `AnthropicAdapter` relays the sampling parameters `temperature`,
   `top_p`, and `top_k` to the provider through the SDK's `extra_body`
   channel on both `ainvoke` and `astream`, matching the anthropic 1.x

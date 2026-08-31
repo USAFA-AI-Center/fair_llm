@@ -1495,3 +1495,14 @@ def test_images_are_refused_on_the_typed_channel():
         adapter._prepare_messages(
             [Message(role="user", content="look", images=(b"img",))]
         )
+
+
+def test_image_refusal_survives_the_template_fallback():
+    # _format_prompt's broad fallback (for models without a chat template)
+    # must not swallow the typed refusal; the guard fires before the try.
+    from fairlib.core.errors import ConfigurationError
+
+    adapter, _ = _make_adapter()
+    message = Message(role="user", content="look", images=(b"img",))
+    with pytest.raises(ConfigurationError, match="vision"):
+        adapter._format_prompt([message])
