@@ -10,13 +10,14 @@ configure_settings() at any time. Components with a constructor
 override keep using resolve_setting instead.
 
 It also holds the small helpers a boundary depends on, kept here because
-they import nothing: exact_str, bounded, exception_text, and
-exception_type_name render text from objects a tool, a plugin, or a
-provider handed in, and exact_isinstance classifies such an object, without
-trusting the object to describe itself.
+they import nothing: exact_str and exact_bytes materialize text and
+buffers from objects a tool, a plugin, or a provider handed in, bounded,
+exception_text, and exception_type_name render such objects for display,
+and exact_isinstance classifies them, all without trusting the object to
+describe itself.
 """
 
-from typing import Optional, TypeGuard, TypeVar, overload
+from typing import Optional, TypeGuard, TypeVar, cast, overload
 
 __all__ = [
     "bounded",
@@ -105,14 +106,17 @@ def exact_bytes(value: "bytes | bytearray | memoryview") -> bytes:
     bytearray, or memoryview, or a subclass of one; classify with
     exact_isinstance before calling.
     """
+    # Dispatch on the real type, so a lying __class__ property cannot
+    # pick the branch; the casts only carry that judgment to the type
+    # checker, which cannot narrow through type().
     kind = type(value)
     if issubclass(kind, bytes):
         if hasattr(bytes, "__buffer__"):
-            return bytes(bytes.__buffer__(value, 0))
+            return bytes(bytes.__buffer__(cast(bytes, value), 0))
         return bytes(memoryview(value))
     if issubclass(kind, bytearray):
         if hasattr(bytearray, "__buffer__"):
-            return bytes(bytearray.__buffer__(value, 0))
+            return bytes(bytearray.__buffer__(cast(bytearray, value), 0))
         return bytes(memoryview(value))
     return bytes(value)
 
