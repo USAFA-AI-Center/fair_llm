@@ -18,8 +18,10 @@ class.
 
 from typing import Any, Optional, Sequence
 
+from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.event_bus import AgentEventBus
+from fairlib.core.interfaces.communicator import AbstractCommunicator
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractMemory
@@ -31,8 +33,10 @@ from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.agent.worker_tool import WorkerAgentTool
+from fairlib.modules.communication.in_memory_communicator import InMemoryCommunicator
 from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.planning.multi_action_planner import MultiActionReActPlanner
+from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 # Components the helper constructs itself; forwarding one via agent_kwargs
 # would otherwise surface as a raw TypeError from an internal frame.
@@ -41,13 +45,36 @@ _HELPER_OWNED_KWARGS = ("llm", "planner", "tool_executor", "memory")
 logger = get_logger(__name__)
 
 
+def _clone_security_manager(
+    security_manager: AbstractSecurityManager,
+) -> AbstractSecurityManager:
+    """Copy egress and patterns onto a fresh manager so bag mutations stay local."""
+    if isinstance(security_manager, BasicSecurityManager):
+        allowed = security_manager._allowed_egress
+        return BasicSecurityManager(
+            patterns=list(security_manager.validation_patterns),
+            allowed_egress=list(allowed) if allowed is not None else None,
+            capability_bag=security_manager.get_capability_bag(),
+        )
+    # Unknown manager type: prefer a BasicSecurityManager carrying only the bag.
+    bag = None
+    getter = getattr(security_manager, "get_capability_bag", None)
+    if callable(getter):
+        bag = getter()
+    return BasicSecurityManager(capability_bag=bag)
+
+
 def _propagate_security_manager(
     worker_tools: Sequence[AbstractTool],
     security_manager: Optional[AbstractSecurityManager],
     *,
     visited: Optional[set[int]] = None,
 ) -> None:
-    """Forward egress policy to nested worker agents' executors (recursive)."""
+    """Forward egress policy to nested worker agents' executors (recursive).
+
+    Each worker receives a cloned security manager so capability-bag
+    attenuation on one worker cannot mutate the parent's bag mid fan-out.
+    """
     if security_manager is None:
         return
     if visited is None:
@@ -69,7 +96,7 @@ def _propagate_security_manager(
                     tool.name,
                 )
             else:
-                executor.security_manager = security_manager
+                executor.security_manager = _clone_security_manager(security_manager)
         nested: list[AbstractTool] = []
         worker_planner = getattr(tool.worker, "planner", None)
         tool_registry = getattr(worker_planner, "tool_registry", None)
@@ -81,6 +108,54 @@ def _propagate_security_manager(
             _propagate_security_manager(nested, security_manager, visited=visited)
 
 
+def _nested_worker_tools(tool: WorkerAgentTool) -> list[AbstractTool]:
+    """WorkerAgentTools registered under a worker's planner registry."""
+    nested: list[AbstractTool] = []
+    worker_planner = getattr(tool.worker, "planner", None)
+    tool_registry = getattr(worker_planner, "tool_registry", None)
+    if tool_registry is None:
+        return nested
+    for nested_tool in tool_registry.get_all_tools().values():
+        if isinstance(nested_tool, WorkerAgentTool):
+            nested.append(nested_tool)
+    return nested
+
+
+def _wire_isolation(
+    worker_tools: Sequence[AbstractTool],
+    *,
+    capability_bag: Optional[CapabilityBag],
+    communicator: Optional[AbstractCommunicator],
+    parent_agent_id: str,
+) -> None:
+    """Stamp parent bag, communicator, and parent id onto WorkerAgentTools.
+
+    Recurses into nested worker tools so attenuation applies at every
+    delegation level, not only the top-level roster.
+    """
+    for tool in worker_tools:
+        if not isinstance(tool, WorkerAgentTool):
+            continue
+        if capability_bag is not None and tool.parent_bag is None:
+            tool.parent_bag = capability_bag
+        if communicator is not None and tool.communicator is None:
+            tool.communicator = communicator
+        if tool.parent_agent_id == "manager":
+            tool.parent_agent_id = parent_agent_id
+        # Nested workers attenuate under this worker's ceiling: explicit
+        # worker_bag when set, otherwise the parent bag already stamped.
+        nested = _nested_worker_tools(tool)
+        if not nested:
+            continue
+        nested_ceiling = tool.worker_bag or tool.parent_bag or capability_bag
+        _wire_isolation(
+            nested,
+            capability_bag=nested_ceiling,
+            communicator=communicator,
+            parent_agent_id=tool.name,
+        )
+
+
 def build_worker_manager(
     llm: AbstractChatModel,
     worker_tools: Sequence[AbstractTool],
@@ -89,6 +164,9 @@ def build_worker_manager(
     prompt_builder: Optional[PromptBuilder] = None,
     events: Optional[AbstractEventBus] = None,
     security_manager: Optional[AbstractSecurityManager] = None,
+    capability_bag: Optional[CapabilityBag] = None,
+    communicator: Optional[AbstractCommunicator] = None,
+    parent_agent_id: str = "manager",
     max_steps: int = 10,
     max_actions_per_turn: Optional[int] = None,
     **agent_kwargs: Any,
@@ -131,6 +209,14 @@ def build_worker_manager(
             nested worker agent's ToolExecutor so egress policy is enforced at
             every delegation level (set security_manager on each agent if you
             build workers outside this helper).
+        capability_bag: Optional default-deny grant bag for the manager and
+            attenuated onto worker tools that do not already set parent_bag.
+            When set and security_manager is None, a BasicSecurityManager
+            carrying the bag is constructed.
+        communicator: Optional AbstractCommunicator for worker summary
+            handoff. When None and any WorkerAgentTool lacks a communicator,
+            an InMemoryCommunicator is created and shared.
+        parent_agent_id: Communicator id for the manager (summary recipient).
         max_steps: The manager's step ceiling.
         max_actions_per_turn: Per-turn delegation ceiling, applied to both
             the planner's parser and the agent's dispatch boundary. None
@@ -155,6 +241,34 @@ def build_worker_manager(
             "build_worker_manager requires at least one worker tool; a "
             "manager with no workers cannot delegate."
         )
+
+    if capability_bag is not None and security_manager is None:
+        security_manager = BasicSecurityManager(capability_bag=capability_bag)
+    elif capability_bag is not None and security_manager is not None:
+        setter = getattr(security_manager, "set_capability_bag", None)
+        if callable(setter) and security_manager.get_capability_bag() is None:
+            setter(capability_bag)
+
+    needs_comm = any(
+        isinstance(t, WorkerAgentTool) and t.communicator is None for t in tools
+    )
+    if communicator is None and needs_comm:
+        communicator = InMemoryCommunicator()
+    if communicator is not None:
+        register = getattr(communicator, "register_agent", None)
+        if callable(register):
+            register(parent_agent_id)
+            for tool in tools:
+                if isinstance(tool, WorkerAgentTool):
+                    register(tool.name)
+
+    _wire_isolation(
+        tools,
+        capability_bag=capability_bag,
+        communicator=communicator,
+        parent_agent_id=parent_agent_id,
+    )
+
     registry = ToolRegistry()
     for tool in tools:
         registry.register_tool(tool)
@@ -168,7 +282,7 @@ def build_worker_manager(
     executor = ToolExecutor(registry, security_manager, events=bus)
     _propagate_security_manager(tools, security_manager)
     manager_memory = memory if memory is not None else WorkingMemory()
-    return SimpleAgent(
+    manager = SimpleAgent(
         llm=llm,
         planner=planner,
         tool_executor=executor,
@@ -178,3 +292,6 @@ def build_worker_manager(
         max_actions_per_turn=max_actions_per_turn,
         **agent_kwargs,
     )
+    if communicator is not None:
+        manager.communicator = communicator  # type: ignore[attr-defined]
+    return manager

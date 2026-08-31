@@ -9,16 +9,19 @@ build_worker_manager and a turn delegating to several independent workers
 is an ordinary ToolCallBatch, with the batch loop's scheduling,
 observations, events, and guards applying to delegation unchanged.
 
-The adapter handles two hazards of agents as tools. A worker agent is not
+The adapter handles three hazards of agents as tools. A worker agent is not
 reentrant (its memory is shared state), so delegations to one worker
 serialize on a lock shared by every adapter wrapping it. A delegation chain
 that reaches the same worker tool again (a manager wired as its own worker,
 directly or through another manager) would recurse without bound, so the
 adapter tracks the active chain in a context variable and fails a cycle
-with a typed error.
+with a typed error. Isolation clears the worker's memory before each run
+and returns only a condensed provenance-tagged WorkerSummaryResult, so the
+worker's internal transcript cannot pollute the parent's context.
 """
 
 import asyncio
+import uuid
 from contextvars import ContextVar
 from typing import FrozenSet, Optional, Sequence, Tuple, Type
 from weakref import WeakKeyDictionary
@@ -26,17 +29,26 @@ from weakref import WeakKeyDictionary
 from pydantic import BaseModel, Field
 
 from fairlib.core.base_agent import BaseAgent
-from fairlib.core.errors import ConfigurationError, ToolInvocationError
+from fairlib.core.capability_bag import CapabilityBag, attenuate
+from fairlib.core.errors import (
+    ConfigurationError,
+    ToolInvocationError,
+)
+from fairlib.core.interfaces.communicator import AbstractCommunicator
 from fairlib.core.interfaces.tools import (
     AbstractTool,
     SideEffect,
-    TextResult,
     ToolOutput,
+    WorkerSummaryResult,
 )
 from fairlib.core.limits import bounded, limit
 from fairlib.core.log import get_logger
+from fairlib.core.message import Message
 
 logger = get_logger(__name__)
+
+# Metadata key stamped on communicator messages that carry a worker summary.
+WORKER_SUMMARY_MARKER_KEY = "fairlib.worker_summary"
 
 # WorkerAgentTool ids on the running task's delegation chain. A context
 # variable, so the chain follows nested managers into their dispatch tasks
@@ -51,6 +63,10 @@ _DELEGATION_CHAIN: ContextVar[FrozenSet[int]] = ContextVar(
 _WORKER_LOCKS: "WeakKeyDictionary[BaseAgent, asyncio.Lock]" = WeakKeyDictionary()
 
 
+# Sentinel: parent_bag was unset, so acall must not restore security_manager.
+_NO_BAG_RESTORE = object()
+
+
 def _worker_lock(worker: BaseAgent) -> asyncio.Lock:
     """The delegation lock for a worker agent, created on first wrap."""
     lock = _WORKER_LOCKS.get(worker)
@@ -58,6 +74,14 @@ def _worker_lock(worker: BaseAgent) -> asyncio.Lock:
         lock = asyncio.Lock()
         _WORKER_LOCKS[worker] = lock
     return lock
+
+
+def _agent_id(agent: object, fallback: str) -> str:
+    """Stable string id for provenance: explicit agent_id, else fallback."""
+    explicit = getattr(agent, "agent_id", None)
+    if isinstance(explicit, str) and explicit:
+        return explicit
+    return fallback
 
 
 class WorkerSubtaskInput(BaseModel):
@@ -83,8 +107,9 @@ class WorkerAgentTool(AbstractTool):
 
     The adapter is the whole workers-as-tools trick: once a worker is a
     tool, the SimpleAgent batch loop is the fan-out engine and no second
-    dispatch implementation exists to drift. The tool's output is the
-    worker's final answer, rendered verbatim via TextResult.
+    dispatch implementation exists to drift. The tool's output is a
+    condensed WorkerSummaryResult with provenance tags, not the worker's
+    transcript.
 
     Each worker declares its own SideEffect. The default is EXTERNAL, the
     conservative classification for an agent that reaches outward (its own
@@ -98,9 +123,9 @@ class WorkerAgentTool(AbstractTool):
     adapter wrapping that agent - even when the turn's other delegations
     overlap.
 
-    Workers should be stateless: a stateful worker plans every delegation
-    against the accumulated history of the previous ones. Construction
-    logs a warning when the wrapped agent exposes stateless=False.
+    Isolation: each acall clears the worker's memory before arun, applies
+    capability attenuation when a parent bag is set, and optionally posts
+    the condensed summary on an AbstractCommunicator.
 
     acall deliberately does not catch worker failures: the executor
     boundary converts any raise, typed or not, into a failed
@@ -110,7 +135,7 @@ class WorkerAgentTool(AbstractTool):
     whose arun violates the str return contract.
     """
 
-    output_schema = TextResult
+    output_schema = WorkerSummaryResult
     # Sub-agent delegation is in-process; the worker's own executor handles
     # its LLM egress when the worker runs tools.
     reaches_network = False
@@ -124,14 +149,18 @@ class WorkerAgentTool(AbstractTool):
         side_effect: SideEffect = SideEffect.EXTERNAL,
         input_schema: Type[BaseModel] = WorkerSubtaskInput,
         network_egress: Optional[Sequence[Tuple[str, int]]] = None,
+        parent_bag: Optional[CapabilityBag] = None,
+        worker_bag: Optional[CapabilityBag] = None,
+        communicator: Optional[AbstractCommunicator] = None,
+        parent_agent_id: str = "manager",
     ) -> None:
         """Wrap a worker agent as a tool.
 
         Args:
             worker: The agent to delegate to. Any BaseAgent works; a
-                stateless SimpleAgent is the usual worker, and a manager
+                SimpleAgent is the usual worker, and a manager
                 built by build_worker_manager works too (recursion is
-                composition; wire it stateless).
+                composition; wire it with isolation).
             name: The tool name the manager's planner dispatches on. Must
                 be unique within the manager's registry.
             description: What this worker is for, presented to the manager
@@ -149,6 +178,15 @@ class WorkerAgentTool(AbstractTool):
                 Delegation is in-process by default (reaches_network=False);
                 pass this only when the wrapped worker's network targets must
                 be declared at the manager boundary.
+            parent_bag: Parent capability bag. When set, each spawn
+                attenuates worker_bag (or the worker registry names) under
+                this bag and installs the child bag on the worker executor.
+            worker_bag: Requested child grants. Must be a subset of
+                parent_bag when both are set; defaults to intersecting the
+                parent with the worker's registered tool names.
+            communicator: Optional message bus for posting the condensed
+                summary to the parent without the worker transcript.
+            parent_agent_id: Communicator recipient id for the summary.
         """
         if not isinstance(worker, BaseAgent):
             raise ConfigurationError(
@@ -162,15 +200,14 @@ class WorkerAgentTool(AbstractTool):
             )
         self._validate_input_schema(input_schema)
         # A stateful worker plans delegation N against the history of the
-        # previous N-1 delegations. An adapter must not mutate a
-        # caller-owned agent, so the guard here is a loud warning, not a
-        # forced stateless flip.
+        # previous N-1 delegations. Isolation clears memory on every acall
+        # regardless; the warning flags intentional accumulation that will
+        # not survive the isolation clear.
         if getattr(worker, "stateless", None) is False:
             logger.warning(
-                "Worker tool '%s' wraps an agent with stateless=False: each "
-                "delegation will see the history of the previous ones. "
-                "Construct the worker with stateless=True unless the "
-                "accumulation is deliberate.",
+                "Worker tool '%s' wraps an agent with stateless=False: "
+                "isolation still clears memory before each delegation, so "
+                "cross-delegation history will not accumulate.",
                 name,
             )
         self.worker = worker
@@ -178,6 +215,10 @@ class WorkerAgentTool(AbstractTool):
         self.description = description
         self.side_effect = side_effect
         self.input_schema = input_schema
+        self.parent_bag = parent_bag
+        self.worker_bag = worker_bag
+        self.communicator = communicator
+        self.parent_agent_id = parent_agent_id
         if network_egress is not None:
             self.network_egress = network_egress
             self.reaches_network = True
@@ -215,7 +256,7 @@ class WorkerAgentTool(AbstractTool):
             raise ConfigurationError(
                 f"WorkerAgentTool input_schema {input_schema.__name__} must "
                 f"keep 'subtask' required; a defaulted subtask breaks the "
-                f"executor's bare-string input normalization."
+                f"bare-string delegation path."
             )
         extra_required = [
             field_name
@@ -253,12 +294,108 @@ class WorkerAgentTool(AbstractTool):
         """
         return tool_input.subtask
 
+    def _requested_bag(self) -> Optional[CapabilityBag]:
+        """Child grants requested for this spawn."""
+        if self.worker_bag is not None:
+            return self.worker_bag
+        if self.parent_bag is None:
+            return None
+        # Default request: parent tools ∩ worker registry tool names (and
+        # required_capability tags), keeping parent's path/host/model grants
+        # so attenuation can only narrow tools unless worker_bag is explicit.
+        names: set[str] = set()
+        executor = getattr(self.worker, "tool_executor", None)
+        registry = getattr(executor, "tool_registry", None) or getattr(
+            executor, "_tool_registry", None
+        )
+        if registry is not None:
+            get_all = getattr(registry, "get_all_tools", None)
+            tools = get_all().values() if callable(get_all) else ()
+            for tool in tools:
+                tname = getattr(tool, "name", None)
+                if isinstance(tname, str) and tname:
+                    names.add(tname)
+                cap = getattr(tool, "required_capability", None)
+                if isinstance(cap, str) and cap:
+                    names.add(cap)
+        return CapabilityBag(
+            tools=frozenset(names) & self.parent_bag.tools,
+            path_prefixes=self.parent_bag.path_prefixes,
+            hosts=self.parent_bag.hosts,
+            models=self.parent_bag.models,
+        )
+
+    def _install_child_bag(self):
+        """Attenuate and install a worker-local security manager with the child bag.
+
+        Returns the previous security_manager (or _NO_BAG_RESTORE) so acall
+        can restore it. Replaces the whole manager rather than mutating a
+        shared parent bag, so concurrent fan-out cannot race on grants.
+        """
+        parent = self.parent_bag
+        if parent is None:
+            return _NO_BAG_RESTORE
+        requested = self._requested_bag()
+        if requested is None:
+            requested = CapabilityBag()
+        child = attenuate(parent, requested)
+        executor = getattr(self.worker, "tool_executor", None)
+        if executor is None:
+            return _NO_BAG_RESTORE
+        previous = executor.security_manager
+        from fairlib.modules.security.basic_security_manager import (
+            BasicSecurityManager,
+        )
+
+        allowed = getattr(previous, "_allowed_egress", None) if previous else None
+        patterns = getattr(previous, "validation_patterns", None) if previous else None
+        executor.security_manager = BasicSecurityManager(
+            patterns=list(patterns) if patterns else None,
+            allowed_egress=list(allowed) if allowed is not None else None,
+            capability_bag=child,
+        )
+        return previous
+
+    def _restore_bag(self, previous) -> None:
+        """Restore the worker executor's prior security manager after a run."""
+        if previous is _NO_BAG_RESTORE:
+            return
+        executor = getattr(self.worker, "tool_executor", None)
+        if executor is None:
+            return
+        executor.security_manager = previous
+
+    def _clear_worker_memory(self) -> None:
+        """Fresh memory for this delegation (isolation primitive)."""
+        memory = getattr(self.worker, "memory", None)
+        if memory is not None and hasattr(memory, "clear"):
+            memory.clear()
+
+    async def _post_summary(self, result: WorkerSummaryResult) -> None:
+        """Deliver the condensed summary on the communicator, if wired."""
+        if self.communicator is None:
+            return
+        message = Message(
+            role="tool",
+            content=result.summary,
+            name=result.worker_name,
+            metadata={
+                WORKER_SUMMARY_MARKER_KEY: True,
+                "sender_id": result.worker_agent_id,
+                "worker_name": result.worker_name,
+                "delegation_id": result.delegation_id,
+                "parent_agent_id": result.parent_agent_id,
+                "ok": result.ok,
+            },
+        )
+        await self.communicator.asend_message(self.parent_agent_id, message)
+
     async def acall(self, tool_input: BaseModel) -> ToolOutput:
         """Run the wrapped worker on the delegated subtask.
 
-        The executor hands in a validated instance of input_schema; the
-        worker's final answer string becomes the manager's observation. The
-        answer must be a non-empty str: a non-str or an empty/whitespace-only
+        Clears worker memory, applies capability attenuation when a parent
+        bag is set, and returns a condensed WorkerSummaryResult. The answer
+        must be a non-empty str: a non-str or an empty/whitespace-only
         answer violates the BaseAgent str return contract and raises
         ToolInvocationError so the delegation surfaces as a named failure
         rather than a blank observation the manager would reason against.
@@ -273,8 +410,11 @@ class WorkerAgentTool(AbstractTool):
                 tool_name=self.name,
             )
         token = _DELEGATION_CHAIN.set(chain | {id(self)})
+        previous_sm = _NO_BAG_RESTORE
         try:
             async with self._delegation_lock:
+                previous_sm = self._install_child_bag()
+                self._clear_worker_memory()
                 subtask = self._compose_task(tool_input)
                 # The full subtask travels on the audited event channel
                 # (ToolCallPreEvent); the log line is a trace.
@@ -306,6 +446,20 @@ class WorkerAgentTool(AbstractTool):
                             limit("limits", "agent", "max_worker_raw_output_chars"),
                         ),
                     )
-                return TextResult(result=answer)
+                delegation_id = uuid.uuid4().hex
+                result = WorkerSummaryResult(
+                    summary=answer,
+                    worker_name=self.name,
+                    ok=True,
+                    parent_agent_id=self.parent_agent_id,
+                    worker_agent_id=_agent_id(self.worker, self.name),
+                    delegation_id=delegation_id,
+                )
+                await self._post_summary(result)
+                return result
         finally:
+            # Always clear so a failed or successful run cannot leave
+            # transcript residue on a shared worker instance.
+            self._clear_worker_memory()
+            self._restore_bag(previous_sm)
             _DELEGATION_CHAIN.reset(token)

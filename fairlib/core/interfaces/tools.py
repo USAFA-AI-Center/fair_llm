@@ -86,6 +86,25 @@ class TextResult(ToolOutput):
         return self.result
 
 
+class WorkerSummaryResult(ToolOutput):
+    """Condensed, provenance-tagged result of a worker delegation.
+
+    The manager observes only the summary field via render(); provenance
+    fields travel on the typed object (and optionally via the communicator)
+    so the worker's internal transcript never enters the parent's context.
+    """
+
+    summary: str
+    worker_name: str
+    ok: bool = True
+    parent_agent_id: str = ""
+    worker_agent_id: str = ""
+    delegation_id: str = ""
+
+    def render(self) -> str:
+        return self.summary
+
+
 class StringInput(BaseModel):
     """The shared input schema for a tool that takes a single string."""
 

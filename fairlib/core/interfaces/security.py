@@ -5,7 +5,10 @@ an agent.
 """
 
 import abc
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
+
+if TYPE_CHECKING:
+    from fairlib.core.capability_bag import CapabilityBag
 
 
 class AbstractSecurityManager(abc.ABC):
@@ -83,3 +86,29 @@ class AbstractSecurityManager(abc.ABC):
     def requires_declared_egress(self) -> bool:
         """True when EXTERNAL tools must declare network_egress before dispatch."""
         return False
+
+    def get_capability_bag(self) -> Optional["CapabilityBag"]:
+        """Return the attached capability bag, or None when grants are not enforced."""
+        return None
+
+    def set_capability_bag(self, bag: Optional["CapabilityBag"]) -> None:
+        """Attach or clear the capability bag. Default: ignore (no bag support)."""
+        return
+
+    def check_tool_capability(
+        self, tool_name: str, required_capability: Optional[str] = None
+    ) -> None:
+        """Raise CapabilityDeniedError when the tool is not granted. Default: permit."""
+        return
+
+    def check_path_capability(self, path: str) -> None:
+        """Raise CapabilityDeniedError when the path is not granted. Default: permit."""
+        return
+
+    def check_host_capability(self, host: str, port: int) -> None:
+        """Raise CapabilityDeniedError when the host is not granted. Default: permit."""
+        return
+
+    def check_model_capability(self, model: str) -> None:
+        """Raise CapabilityDeniedError when the model is not granted. Default: permit."""
+        return

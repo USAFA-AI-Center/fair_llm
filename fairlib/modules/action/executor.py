@@ -2,11 +2,13 @@
 
 import asyncio
 import json
+from contextvars import ContextVar
 from typing import List, Optional, Sequence, Tuple
 
 from pydantic import BaseModel, ValidationError
 
 from fairlib.core.errors import (
+    CapabilityDeniedError,
     ConfigurationError,
     EgressPolicyDeniedError,
     NetworkEgressDeniedError,
@@ -43,6 +45,18 @@ logger = get_logger(__name__)
 
 # Appended to an observation cut at max_observation_chars; the cap counts it.
 OBSERVATION_TRUNCATION_MARKER = "\n... [observation truncated]"
+
+# Security manager for the in-flight tool dispatch; rooted file tools read it
+# to enforce capability path grants without threading the manager through
+# every tool constructor.
+_CURRENT_SECURITY: ContextVar[Optional[AbstractSecurityManager]] = ContextVar(
+    "fairlib_current_security", default=None
+)
+
+
+def current_security_manager() -> Optional[AbstractSecurityManager]:
+    """Return the security manager for the active tool dispatch, if any."""
+    return _CURRENT_SECURITY.get()
 
 
 class ToolExecutor(AbstractToolExecutor):
@@ -222,6 +236,24 @@ class ToolExecutor(AbstractToolExecutor):
 
         model = self._normalize_input(tool, tool_input)
 
+        # Default-deny capability bag: deny tools not granted before any
+        # input scan or network check runs.
+        if self.security_manager is not None:
+            check_cap = getattr(self.security_manager, "check_tool_capability", None)
+            if callable(check_cap):
+                try:
+                    check_cap(
+                        tool_name,
+                        getattr(tool, "required_capability", None),
+                    )
+                except CapabilityDeniedError as exc:
+                    raise ToolInvocationError(
+                        str(exc),
+                        tool_name=tool_name,
+                        kind=ToolInvocationError.Kind.CAPABILITY_DENIED,
+                        retryable=False,
+                    ) from exc
+
         # The security scanner inspects strings, so scan the normalized model's
         # serialized form, which carries every field's text.
         if self.security_manager:
@@ -240,6 +272,7 @@ class ToolExecutor(AbstractToolExecutor):
 
         self._check_network_egress(tool)
 
+        security_token = _CURRENT_SECURITY.set(self.security_manager)
         try:
             result = await tool.acall(model)
         except ToolInvocationError:
@@ -247,6 +280,8 @@ class ToolExecutor(AbstractToolExecutor):
             raise
         except Exception as exc:
             raise ToolInvocationError.wrap(tool_name, exc) from exc
+        finally:
+            _CURRENT_SECURITY.reset(security_token)
 
         if not isinstance(result, ToolOutput):
             # A return that is not the declared output schema breaks the contract;
@@ -533,6 +568,19 @@ class ToolExecutor(AbstractToolExecutor):
         for host, port in egress:
             try:
                 validate_egress(host, port)
+            except CapabilityDeniedError as exc:
+                logger.warning(
+                    "Capability denied network host for tool '%s': %s",
+                    tool.name,
+                    exc.resource,
+                )
+                self._emit_egress_denied(tool, host=host, port=port, reason=str(exc))
+                raise ToolInvocationError(
+                    str(exc),
+                    tool_name=tool.name,
+                    kind=ToolInvocationError.Kind.CAPABILITY_DENIED,
+                    retryable=False,
+                ) from exc
             except (EgressPolicyDeniedError, NetworkEgressDeniedError) as exc:
                 if exact_isinstance(exc, NetworkEgressDeniedError):
                     host = exc.host

@@ -13,6 +13,7 @@ from pathlib import Path
 
 from fairlib.core.errors import ConfigurationError, ToolInvocationError
 from fairlib.core.interfaces.tools import AbstractTool, SideEffect
+from fairlib.modules.action.executor import current_security_manager
 
 # Bytes sampled from the head of a file to decide whether it is binary. A NUL in
 # the sample is the conventional binary signal; a binary file is refused rather
@@ -43,7 +44,9 @@ def resolve_within_root(root: Path, candidate: str, tool_name: str) -> Path:
 
     An absolute candidate, a parent traversal above the root, and a symlink
     pointing outside the root are each rejected as a ToolInvocationError. The
-    returned path is the absolute, symlink-resolved location.
+    returned path is the absolute, symlink-resolved location. When a capability
+    bag is active on the dispatching security manager, the resolved path must
+    also be granted.
     """
     target = (root / (candidate or "")).resolve()
     if target != root and not target.is_relative_to(root):
@@ -51,6 +54,21 @@ def resolve_within_root(root: Path, candidate: str, tool_name: str) -> Path:
             f"Path '{candidate}' resolves outside the tool's permitted root.",
             tool_name=tool_name,
         )
+    security = current_security_manager()
+    if security is not None:
+        check_path = getattr(security, "check_path_capability", None)
+        if callable(check_path):
+            from fairlib.core.errors import CapabilityDeniedError
+
+            try:
+                check_path(str(target))
+            except CapabilityDeniedError as exc:
+                raise ToolInvocationError(
+                    str(exc),
+                    tool_name=tool_name,
+                    kind=ToolInvocationError.Kind.CAPABILITY_DENIED,
+                    retryable=False,
+                ) from exc
     return target
 
 
