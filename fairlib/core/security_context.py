@@ -5,6 +5,11 @@ AbstractSecurityManager here so rooted tools and model gates can enforce
 capability bags without importing a concrete executor module. When unset,
 checks degrade to permit (no bag / no manager), matching the historical
 back-compat posture.
+
+This seam does not defend against the confined tool code itself: a tool is
+already arbitrary Python, and the allowlist is the boundary. A tool that
+clears the binding affects only its own context; the executor resets after
+dispatch.
 """
 
 from __future__ import annotations
@@ -39,11 +44,6 @@ def reset_security_manager(token: Token) -> None:
     _CURRENT_SECURITY.reset(token)
 
 
-# Aliases kept for call sites that used the longer names briefly.
-set_current_security_manager = set_security_manager
-reset_current_security_manager = reset_security_manager
-
-
 @contextmanager
 def security_manager_scope(
     manager: Optional["AbstractSecurityManager"],
@@ -65,19 +65,23 @@ def enforce_model_capability_for_llm(llm: "AbstractChatModel") -> None:
     manager = current_security_manager()
     if manager is None:
         return
-    bag = (
-        manager.get_capability_bag() if hasattr(manager, "get_capability_bag") else None
-    )
+    bag = manager.get_capability_bag()
     if bag is None:
         return
     model = getattr(llm, "model_name", None)
     if not isinstance(model, str) or not model:
-        describe = getattr(llm, "describe_config", None)
-        if callable(describe):
-            try:
-                model = describe().model_name
-            except Exception:
-                model = None
+        try:
+            model = llm.describe_config().model_name
+        except Exception as exc:
+            from fairlib.core.errors import CapabilityDeniedError
+            from fairlib.core.limits import exception_text
+
+            raise CapabilityDeniedError(
+                "Model capability bag is active but the LLM model id could "
+                f"not be resolved ({exception_text(exc)}); denying the call.",
+                grant_kind="model",
+                resource="<unknown>",
+            ) from exc
     if not isinstance(model, str) or not model:
         from fairlib.core.errors import CapabilityDeniedError
 
@@ -87,17 +91,13 @@ def enforce_model_capability_for_llm(llm: "AbstractChatModel") -> None:
             grant_kind="model",
             resource="<unknown>",
         )
-    check = getattr(manager, "check_model_capability", None)
-    if callable(check):
-        check(model)
+    manager.check_model_capability(model)
 
 
 __all__ = [
     "current_security_manager",
     "enforce_model_capability_for_llm",
-    "reset_current_security_manager",
     "reset_security_manager",
     "security_manager_scope",
-    "set_current_security_manager",
     "set_security_manager",
 ]

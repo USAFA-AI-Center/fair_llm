@@ -186,6 +186,17 @@ class AbstractChatModel(abc.ABC):
         """
         return len(text) // 4
 
+    def _enforce_model_capability(self) -> None:
+        """Deny the call when the bound capability bag does not grant this model.
+
+        Concrete adapters call this at the start of invoke / ainvoke / stream /
+        astream so every LLM entry point (planner, agent rewrite, summarizer,
+        grading tools, direct acall) shares one seam.
+        """
+        from fairlib.core.security_context import enforce_model_capability_for_llm
+
+        enforce_model_capability_for_llm(self)
+
     def _check_context_window_usage(
         self, messages: List[Message], threshold: float = 0.5
     ) -> None:

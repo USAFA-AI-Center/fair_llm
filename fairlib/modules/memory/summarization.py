@@ -28,7 +28,7 @@ messages even when over-pinning would defeat compression.
 from dataclasses import replace
 from typing import List, Optional, Sequence, Tuple
 
-from fairlib.core.errors import AdapterError, ConfigurationError
+from fairlib.core.errors import AdapterError, CapabilityDeniedError, ConfigurationError
 from fairlib.core.events import MemorySummarizedEvent, SummarizationReason
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel
@@ -886,10 +886,29 @@ class SummarizingMemory(AbstractMemory):
         ]
 
         try:
-            from fairlib.core.security_context import enforce_model_capability_for_llm
-
-            enforce_model_capability_for_llm(self.llm)
             summary_message = await self.llm.ainvoke(summarization_prompt)
+        except CapabilityDeniedError as exc:
+            # Bag denied the summarizer model: do not compress this round.
+            # The denial is deterministic and will recur on each compression
+            # attempt until the bag or the summarizer model changes.
+            _logger.warning(
+                "Summarization LLM denied by capability bag: %s. "
+                "Returning verbatim history.",
+                exc,
+            )
+            placeholder = Message(
+                role="assistant",
+                content="<summarization unavailable: model capability denied>",
+            )
+            self._emit_summarized_event(
+                dropped=(),
+                kept=tuple(replace(m) for m in self.history),
+                summary=placeholder,
+                reason=SummarizationReason.CAPABILITY_DENIED,
+            )
+            if stripped_re_grounds:
+                await self._apply_refresh_if_budget_allows()
+            return self._return_sanitized()
         except AdapterError as exc:
             # Phase D recovery: do not compress this round. Return the verbatim
             # history. Fire the event with a typed placeholder so consumers can

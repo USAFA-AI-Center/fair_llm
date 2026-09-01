@@ -167,6 +167,7 @@ class OllamaAdapter(AbstractChatModel):
             DegradedResponse: on connection failure, transport timeout, or
                 a non-2xx response; the original exception is chained.
         """
+        self._enforce_model_capability()
 
         async def _call() -> Message:
             payload = self._prepare_payload(messages, stream=False, **kwargs)
@@ -204,6 +205,7 @@ class OllamaAdapter(AbstractChatModel):
             DegradedResponse: on connection failure, transport timeout, or
                 a non-2xx response, rather than yielding an error chunk.
         """
+        self._enforce_model_capability()
 
         async def _call() -> AsyncIterator[Message]:
             payload = self._prepare_payload(messages, stream=True, **kwargs)

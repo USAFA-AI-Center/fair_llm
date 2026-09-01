@@ -117,6 +117,7 @@ class OpenAIAdapter(AbstractChatModel):
                 exception is chained.
         """
         self._check_context_window_usage(messages)
+        self._enforce_model_capability()
         openai_messages = self._prepare_messages(messages)
         try:
             response = self.sync_client.chat.completions.create(
@@ -140,6 +141,7 @@ class OpenAIAdapter(AbstractChatModel):
                 exception is chained.
         """
         self._check_context_window_usage(messages)
+        self._enforce_model_capability()
 
         async def _call() -> Message:
             openai_messages = self._prepare_messages(messages)
@@ -167,6 +169,7 @@ class OpenAIAdapter(AbstractChatModel):
             DegradedResponse: when the OpenAI client raises, rather than
                 yielding an error chunk.
         """
+        self._enforce_model_capability()
         openai_messages = self._prepare_messages(messages)
         try:
             stream = self.sync_client.chat.completions.create(
@@ -189,6 +192,7 @@ class OpenAIAdapter(AbstractChatModel):
             DegradedResponse: when the OpenAI client raises, rather than
                 yielding an error chunk.
         """
+        self._enforce_model_capability()
 
         async def _call() -> AsyncIterator[Message]:
             openai_messages = self._prepare_messages(messages)

@@ -588,9 +588,12 @@ def test_failed_delegation_still_clears_worker_memory():
     assert worker.memory.get_history() == []
 
 
-def test_default_requested_bag_has_empty_paths_hosts_models():
+def test_default_requested_bag_empty_paths_hosts_and_worker_model():
     from fairlib.core.capability_bag import CapabilityBag
+    from fairlib.core.errors import CapabilityAttenuationError
+    from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
     from fairlib.core.interfaces.tools import AbstractTool, StringInput, TextResult
+    from fairlib.core.message import Message
     from fairlib.modules.action.executor import ToolExecutor
     from fairlib.modules.action.tools.registry import ToolRegistry
     from fairlib.modules.security.basic_security_manager import BasicSecurityManager
@@ -605,13 +608,43 @@ def test_default_requested_bag_has_empty_paths_hosts_models():
         async def acall(self, tool_input):
             return TextResult(result=tool_input.input)
 
+    class _StubLLM(AbstractChatModel):
+        model_name = "worker-model"
+
+        def invoke(self, messages, **kwargs):
+            return Message(role="assistant", content="ok")
+
+        async def ainvoke(self, messages, **kwargs):
+            self._enforce_model_capability()
+            return Message(role="assistant", content="ok")
+
+        def stream(self, messages, **kwargs):
+            yield Message(role="assistant", content="ok")
+
+        async def astream(self, messages, **kwargs):
+            if False:  # pragma: no cover
+                yield Message(role="assistant", content="ok")
+            return
+
+        def get_model_capabilities(self):
+            return {}
+
+        def describe_config(self):
+            return ModelDescription(
+                adapter="stub",
+                model_name="worker-model",
+                provider="test",
+                adapter_kwargs={},
+            )
+
     class _Worker(BaseAgent):
-        def __init__(self):
+        def __init__(self, llm=None):
             registry = ToolRegistry()
             registry.register_tool(_Echo())
             self.tool_executor = ToolExecutor(
                 registry, BasicSecurityManager(capability_bag=None)
             )
+            self.llm = llm
             self.child = None
 
         async def arun(self, user_input):
@@ -622,8 +655,9 @@ def test_default_requested_bag_has_empty_paths_hosts_models():
         tools=["echo", "shell"],
         path_prefixes=["/tmp"],
         hosts=["example.com"],
-        models=["m1"],
+        models=["worker-model"],
     )
+    # No LLM: paths/hosts/models stay empty.
     worker = _Worker()
     tool = WorkerAgentTool(
         worker,
@@ -637,6 +671,32 @@ def test_default_requested_bag_has_empty_paths_hosts_models():
     assert worker.child.hosts == frozenset()
     assert worker.child.models == frozenset()
     assert worker.child.tools == frozenset({"echo"})
+
+    # With LLM: default request includes the worker model id.
+    worker2 = _Worker(llm=_StubLLM())
+    tool2 = WorkerAgentTool(
+        worker2,
+        name="w2",
+        description="d",
+        parent_bag=parent,
+    )
+    asyncio.run(tool2.acall(WorkerSubtaskInput(subtask="x")))
+    assert worker2.child is not None
+    assert worker2.child.models == frozenset({"worker-model"})
+    assert worker2.child.path_prefixes == frozenset()
+    assert worker2.child.hosts == frozenset()
+
+    # Parent missing the worker model: attenuation raises at spawn.
+    parent_no_model = CapabilityBag.from_grants(tools=["echo"], models=["other"])
+    worker3 = _Worker(llm=_StubLLM())
+    tool3 = WorkerAgentTool(
+        worker3,
+        name="w3",
+        description="d",
+        parent_bag=parent_no_model,
+    )
+    with pytest.raises(CapabilityAttenuationError):
+        asyncio.run(tool3.acall(WorkerSubtaskInput(subtask="x")))
 
 
 def test_summary_post_failure_still_returns_result(caplog):

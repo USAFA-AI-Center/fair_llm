@@ -309,15 +309,19 @@ def test_model_capability_enforced_on_planner():
         model_name = "denied-model"
 
         def invoke(self, messages, **kwargs):
+            self._enforce_model_capability()
             raise AssertionError("should not reach provider")
 
         async def ainvoke(self, messages, **kwargs):
+            self._enforce_model_capability()
             raise AssertionError("should not reach provider")
 
         def stream(self, messages, **kwargs):
+            self._enforce_model_capability()
             yield Message(role="assistant", content="")
 
         async def astream(self, messages, **kwargs):
+            self._enforce_model_capability()
             if False:  # pragma: no cover
                 yield Message(role="assistant", content="")
             return
@@ -370,3 +374,87 @@ def test_deny_all_manager_does_not_downgrade_on_with_capability_bag():
     deny = DenyAll()
     with pytest.raises(ConfigurationError, match="with_capability_bag"):
         deny.with_capability_bag(CapabilityBag.from_grants(tools=["echo"]))
+
+
+def test_bracketed_ipv6_host_grant_matches_runtime_host():
+    bag = CapabilityBag.from_grants(hosts=["[::1]:443"], tools=["t"])
+    assert "::1:443" in bag.hosts
+    assert bag.allows_host("::1", 443)
+    assert bag.allows_host("[::1]", 443)
+    assert not bag.allows_host("::1", 80)
+
+
+def test_model_capability_blocks_grading_tool_ainvoke():
+    """Direct adapter calls (grading tools) must hit the shared model seam."""
+    import json
+
+    from fairlib.core.errors import CapabilityDeniedError
+    from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
+    from fairlib.core.message import Message
+    from fairlib.core.security_context import security_manager_scope
+    from fairlib.modules.action.tools.grading_tool import (
+        GradeEssayFromRubricTool,
+        GradeEssayInput,
+    )
+
+    grade_json = json.dumps(
+        {
+            "graded_criteria": [
+                {
+                    "criterion": "Correctness",
+                    "score": 9,
+                    "max_score": 10,
+                    "justification": "ok",
+                }
+            ],
+            "overall_feedback": "ok",
+            "final_score": 9,
+        }
+    )
+
+    class _StubLLM(AbstractChatModel):
+        model_name = "denied-model"
+
+        def invoke(self, messages, **kwargs):
+            self._enforce_model_capability()
+            return Message(role="assistant", content=grade_json)
+
+        async def ainvoke(self, messages, **kwargs):
+            self._enforce_model_capability()
+            return Message(role="assistant", content=grade_json)
+
+        def stream(self, messages, **kwargs):
+            yield Message(role="assistant", content=grade_json)
+
+        async def astream(self, messages, **kwargs):
+            if False:  # pragma: no cover
+                yield Message(role="assistant", content=grade_json)
+            return
+
+        def get_model_capabilities(self):
+            return {}
+
+        def describe_config(self):
+            return ModelDescription(
+                adapter="stub",
+                model_name="denied-model",
+                provider="test",
+                adapter_kwargs={},
+            )
+
+    tool = GradeEssayFromRubricTool(_StubLLM(), network_egress=[("localhost", 1)])
+    bag = CapabilityBag.from_grants(
+        models=["other-model"], tools=["grade_essay_from_rubric"]
+    )
+    security = BasicSecurityManager(capability_bag=bag)
+    payload = GradeEssayInput(
+        rubric="r",
+        content_feedback="c",
+        style_feedback="s",
+        fact_check_results="f",
+        essay="e",
+    )
+    with security_manager_scope(security):
+        with pytest.raises(ToolInvocationError) as exc_info:
+            asyncio.run(tool.acall(payload))
+    assert isinstance(exc_info.value.__cause__, CapabilityDeniedError)

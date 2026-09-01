@@ -70,6 +70,10 @@ from fairlib.core.limits import (
 )
 from fairlib.core.log import get_logger
 from fairlib.core.message import Action, FinalAnswer, Message
+from fairlib.core.security_context import (
+    reset_security_manager,
+    set_security_manager,
+)
 from fairlib.core.streaming import consume_model_stream
 from fairlib.core.tool_observations import synthetic_tool_observation
 from fairlib.modules.agent.hooks import (
@@ -348,11 +352,8 @@ class SimpleAgent(BaseAgent):
             The agent's final answer as a string. Never returns a
             placeholder or apology copy on failure; failures raise.
         """
-        from fairlib.core.security_context import (
-            reset_security_manager,
-            set_security_manager,
-        )
-
+        # AbstractToolExecutor declares security_manager; getattr tolerates
+        # legacy duck-typed executors that predate the attribute.
         _sec_token = set_security_manager(
             getattr(self.tool_executor, "security_manager", None)
         )
@@ -994,9 +995,6 @@ class SimpleAgent(BaseAgent):
         )
         rewrite_messages = [system_msg, *history, rejected_turn, feedback_msg]
         try:
-            from fairlib.core.security_context import enforce_model_capability_for_llm
-
-            enforce_model_capability_for_llm(self.llm)
             if self._stream:
                 return await consume_model_stream(
                     self.llm,

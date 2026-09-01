@@ -288,14 +288,40 @@ class ToolExecutor(AbstractToolExecutor):
                 retryable=False,
             ) from exc
         except ToolInvocationError as exc:
-            # resolve_within_root may already wrap path denials.
+            # resolve_within_root may already wrap path denials; recover typed
+            # fields from the original CapabilityDeniedError cause when present.
             if exc.kind is ToolInvocationError.Kind.CAPABILITY_DENIED:
+                cause = exc.__cause__
+                if exact_isinstance(cause, CapabilityDeniedError):
+                    grant_kind = cause.grant_kind
+                    resource = cause.resource
+                else:
+                    grant_kind = "path"
+                    resource = str(exc)
                 self._emit_capability_denied(
                     tool_name=tool_name,
-                    grant_kind="path",
-                    resource=str(exc),
+                    grant_kind=grant_kind,
+                    resource=resource,
                     reason=str(exc),
                 )
+            elif exact_isinstance(exc, NetworkEgressDeniedError):
+                # Runtime host denial from a tool (e.g. data_extractor): emit
+                # CapabilityDeniedEvent when the cause is a bag denial.
+                cause = exc.__cause__
+                if exact_isinstance(cause, CapabilityDeniedError):
+                    self._emit_capability_denied(
+                        tool_name=tool_name,
+                        grant_kind=cause.grant_kind,
+                        resource=cause.resource,
+                        reason=str(cause),
+                    )
+                else:
+                    self._emit_egress_denied(
+                        tool,
+                        host=exc.host,
+                        port=exc.port,
+                        reason=str(exc),
+                    )
             raise
         except Exception as exc:
             raise ToolInvocationError.wrap(tool_name, exc) from exc

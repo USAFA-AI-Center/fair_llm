@@ -19,7 +19,7 @@ class.
 from typing import Any, Optional, Sequence
 
 from fairlib.core.capability_bag import CapabilityBag
-from fairlib.core.errors import ConfigurationError
+from fairlib.core.errors import CapabilityAttenuationError, ConfigurationError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.interfaces.communicator import AbstractCommunicator
 from fairlib.core.interfaces.event_bus import AbstractEventBus
@@ -140,19 +140,21 @@ def _wire_isolation(
             tool.communicator = communicator
         if tool.parent_agent_id == "manager":
             tool.parent_agent_id = parent_agent_id
-        # Nested workers attenuate under this tool's *effective* child bag,
+        # Nested workers attenuate under this tool's effective child bag,
         # not the raw parent grants (otherwise a grandchild can recover a
         # tool name the intermediate worker never held).
         nested = _nested_worker_tools(tool)
         if not nested:
             continue
-        nested_ceiling = tool.effective_child_bag()
-        if nested_ceiling is None:
-            nested_ceiling = (
-                CapabilityBag(tools=capability_bag.tools)
-                if capability_bag is not None
-                else None
-            )
+        try:
+            nested_ceiling = tool.effective_child_bag()
+        except CapabilityAttenuationError as exc:
+            raise CapabilityAttenuationError(
+                f"Worker tool '{tool.name}' widens parent grants during "
+                f"build-time isolation wiring: {exc}",
+                parent=exc.parent,
+                requested=exc.requested,
+            ) from exc
         _wire_isolation(
             nested,
             capability_bag=nested_ceiling,
@@ -217,7 +219,10 @@ def build_worker_manager(
         capability_bag: Optional default-deny grant bag for the manager and
             attenuated onto worker tools that do not already set parent_bag.
             When set and security_manager is None, a BasicSecurityManager
-            carrying the bag is constructed.
+            carrying the bag is constructed. Intermediate nested workers
+            whose worker_bag widens the parent raise CapabilityAttenuationError
+            at build time (named by tool); leaf tools still raise on first
+            acall.
         communicator: Optional AbstractCommunicator for worker summary
             handoff. Opt-in: when None, summaries are not posted (no
             default in-memory queue).
@@ -254,7 +259,7 @@ def build_worker_manager(
         if security_manager.get_capability_bag() is None:
             security_manager = security_manager.with_capability_bag(capability_bag)
 
-    # Communicator is opt-in: only wire when the caller passes one (S-3).
+    # Communicator is opt-in: only wire when the caller passes one.
     if communicator is not None:
         register = getattr(communicator, "register_agent", None)
         if callable(register):

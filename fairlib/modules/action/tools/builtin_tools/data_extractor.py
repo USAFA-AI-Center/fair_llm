@@ -182,13 +182,12 @@ class ContentFetcher:
                 try:
                     self.security_manager.validate_network_egress(host, port)
                 except CapabilityDeniedError as exc:
-                    # Bag host denial: preserve typed host/port for callers.
-                    denied_host, _, denied_port = exc.resource.partition(":")
-                    port_i = int(denied_port) if denied_port.isdigit() else port
+                    # Bag host denial: keep local host/port (IPv6-safe); do not
+                    # re-parse exc.resource.
                     raise NetworkEgressDeniedError(
                         str(exc),
-                        host=denied_host or host,
-                        port=port_i,
+                        host=host,
+                        port=port,
                         tool_name=self.tool_name,
                     ) from exc
                 except EgressPolicyDeniedError as exc:

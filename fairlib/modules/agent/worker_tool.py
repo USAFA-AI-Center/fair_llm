@@ -293,6 +293,24 @@ class WorkerAgentTool(AbstractTool):
         """
         return tool_input.subtask
 
+    def _worker_model_id(self) -> Optional[str]:
+        """Resolve the worker LLM model id for default spawn grants."""
+        llm = getattr(self.worker, "llm", None)
+        if llm is None:
+            return None
+        model = getattr(llm, "model_name", None)
+        if isinstance(model, str) and model:
+            return model
+        describe = getattr(llm, "describe_config", None)
+        if callable(describe):
+            try:
+                name = describe().model_name
+            except Exception:
+                return None
+            if isinstance(name, str) and name:
+                return name
+        return None
+
     def _requested_bag(self) -> Optional[CapabilityBag]:
         """Child grants requested for this spawn."""
         if self.worker_bag is not None:
@@ -300,8 +318,8 @@ class WorkerAgentTool(AbstractTool):
         if self.parent_bag is None:
             return None
         # Default request: parent tools intersect worker registry tool names
-        # (and required_capability tags). Path/host/model grants stay empty
-        # unless worker_bag is explicit, so spawn attenuates those axes.
+        # (and required_capability tags), plus the worker's own LLM model id.
+        # Paths and hosts stay empty (least privilege) unless worker_bag is set.
         names: set[str] = set()
         executor = getattr(self.worker, "tool_executor", None)
         registry = getattr(executor, "tool_registry", None) or getattr(
@@ -317,11 +335,13 @@ class WorkerAgentTool(AbstractTool):
                 cap = getattr(tool, "required_capability", None)
                 if isinstance(cap, str) and cap:
                     names.add(cap)
+        model_id = self._worker_model_id()
+        models = frozenset({model_id}) if model_id else frozenset()
         return CapabilityBag(
             tools=frozenset(names) & self.parent_bag.tools,
             path_prefixes=frozenset(),
             hosts=frozenset(),
-            models=frozenset(),
+            models=models,
         )
 
     def effective_child_bag(self) -> Optional[CapabilityBag]:
@@ -345,6 +365,8 @@ class WorkerAgentTool(AbstractTool):
         can restore it. Replaces the whole manager rather than mutating a
         shared parent bag, so concurrent fan-out cannot race on grants.
         """
+        from fairlib.core.interfaces.security import AbstractSecurityManager
+
         parent = self.parent_bag
         if parent is None:
             return _NO_BAG_RESTORE
@@ -355,7 +377,7 @@ class WorkerAgentTool(AbstractTool):
         executor = getattr(self.worker, "tool_executor", None)
         if executor is None:
             return _NO_BAG_RESTORE
-        previous = executor.security_manager
+        previous: Optional[AbstractSecurityManager] = executor.security_manager
         if previous is None:
             from fairlib.modules.security.basic_security_manager import (
                 BasicSecurityManager,
@@ -466,7 +488,7 @@ class WorkerAgentTool(AbstractTool):
                     delegation_id=delegation_id,
                 )
                 # Summary post is observability only: never discard a completed
-                # delegation or mark the failure retryable (S-2).
+                # delegation or mark the failure retryable.
                 try:
                     await self._post_summary(result)
                 except Exception:

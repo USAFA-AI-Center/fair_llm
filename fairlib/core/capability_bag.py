@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from typing import Iterable, Optional
+from typing import Iterable, Optional, Tuple
 
 from fairlib.core.errors import CapabilityAttenuationError
 
@@ -37,14 +37,46 @@ def _path_covered_by_prefix(resolved: str, prefix: str) -> bool:
     return resolved.startswith(prefix + os.sep)
 
 
-def _normalize_host_grant(host: str) -> str:
-    """Lowercase a host grant; keep an optional :port suffix intact."""
+def _split_host_port(host: str) -> Tuple[str, Optional[int]]:
+    """Split a host grant into (name, port).
+
+    Accepts bare names, name:port, bracketed IPv6 ([::1]), and [ipv6]:port.
+    Returns the bare address (brackets stripped) and an optional port.
+    """
     host = host.strip().lower()
-    if ":" in host:
-        name, _, port = host.rpartition(":")
-        if port.isdigit():
-            return f"{name}:{int(port)}"
-    return host
+    if host.startswith("["):
+        end = host.find("]")
+        if end == -1:
+            return host, None
+        name = host[1:end]
+        rest = host[end + 1 :]
+        if rest.startswith(":") and rest[1:].isdigit():
+            return name, int(rest[1:])
+        return name, None
+    # Bare IPv6 has multiple colons; only treat a single :digits suffix as port.
+    if host.count(":") == 1:
+        name, _, port_s = host.rpartition(":")
+        if port_s.isdigit():
+            return name, int(port_s)
+    return host, None
+
+
+def _normalize_host_grant(host: str) -> str:
+    """Lowercase a host grant; keep an optional :port suffix; strip IPv6 brackets."""
+    name, port = _split_host_port(host)
+    if port is not None:
+        return f"{name}:{port}"
+    return name
+
+
+def _host_outside_parent(parent: "CapabilityBag", host_grant: str) -> bool:
+    """True when host_grant is not within parent's host authority."""
+    name, port = _split_host_port(host_grant)
+    if port is not None:
+        return not parent.allows_host(name, port)
+    # Bare child requires bare parent (name:port alone does not authorize
+    # every port on that name).
+    return name not in parent.hosts
 
 
 @dataclass(frozen=True)
@@ -101,7 +133,7 @@ class CapabilityBag:
 
     def allows_host(self, host: str, port: Optional[int] = None) -> bool:
         """True when host or host:port is granted."""
-        name = host.strip().lower()
+        name, _ = _split_host_port(host)
         if name in self.hosts:
             return True
         if port is not None and f"{name}:{int(port)}" in self.hosts:
@@ -127,14 +159,7 @@ class CapabilityBag:
             if not parent.allows_path(path):
                 return False
         for host_grant in self.hosts:
-            name, sep, port_s = host_grant.rpartition(":")
-            if sep and port_s.isdigit():
-                # Child name:port under parent bare name is a narrowing.
-                if not parent.allows_host(name, int(port_s)):
-                    return False
-            elif host_grant not in parent.hosts:
-                # Bare child requires bare parent (name:port alone does not
-                # authorize every port on that name).
+            if _host_outside_parent(parent, host_grant):
                 return False
         return True
 
@@ -148,20 +173,14 @@ def attenuate(parent: CapabilityBag, requested: CapabilityBag) -> CapabilityBag:
     should build requested as the parent/desired intersection themselves.
     """
     if not requested.is_subset_of(parent):
-
-        def _host_outside(h: str) -> bool:
-            name, sep, port_s = h.rpartition(":")
-            if sep and port_s.isdigit():
-                return not parent.allows_host(name, int(port_s))
-            # Bare child host requires a bare parent grant (not name:port alone).
-            return h not in parent.hosts
-
         widen = {
             "tools": sorted(requested.tools - parent.tools),
             "path_prefixes": sorted(
                 p for p in requested.path_prefixes if not parent.allows_path(p)
             ),
-            "hosts": sorted(h for h in requested.hosts if _host_outside(h)),
+            "hosts": sorted(
+                h for h in requested.hosts if _host_outside_parent(parent, h)
+            ),
             "models": sorted(requested.models - parent.models),
         }
         details = {k: v for k, v in widen.items() if v}

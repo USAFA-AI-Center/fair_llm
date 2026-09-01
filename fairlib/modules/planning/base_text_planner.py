@@ -393,12 +393,6 @@ class BaseTextPlanner(AbstractPlanner):
         enabled.
         """
         prepared = self._prepare_and_build_messages(messages, user_input)
-        from fairlib.core.security_context import current_security_manager
-
-        sm = current_security_manager()
-        if sm is not None:
-            model_name = self.llm.describe_config().model_name
-            sm.check_model_capability(model_name)
         if self._stream:
             # Deltas are emitted as ModelStream events on the bound bus; the
             # accumulated text takes the same parse path below.

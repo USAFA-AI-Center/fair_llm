@@ -2,15 +2,16 @@
 """
 Multi-agent isolation (#65) + capability attenuation (#47).
 
-Deterministic security demo (no live model download): a WorkerAgentTool
-wraps echo workers under a parent capability bag. Shows:
+A real local model (HuggingFaceAdapter) drives a manager and an isolated
+worker under a parent CapabilityBag. Shows:
 
   - Fresh memory each delegation (prior history does not leak)
   - Provenance-tagged WorkerSummaryResult (not a transcript)
-  - Communicator handoff of the summary only
-  - Child bag cannot widen parent grants; ungranted tools are denied
+  - Child bag attenuates tools; ungranted tools are denied
+  - Model axis: parent must grant the worker model id for spawn to succeed
 
-This is an isolation/capability teaching demo, not an end-to-end LLM run.
+Requirements: a local HuggingFace model (transformers; GPU recommended).
+The first run downloads the weights. Set FAIR_LLM_DEMO_MODEL to override.
 
 Run:
     python demos/demo_multi_agent_isolation.py
@@ -19,11 +20,23 @@ Run:
 from __future__ import annotations
 
 import asyncio
+import os
 import sys
 
-from fairlib.core.base_agent import BaseAgent
-from fairlib.core.capability_bag import CapabilityBag
+from fairlib import (
+    CapabilityBag,
+    HuggingFaceAdapter,
+    ReActPlanner,
+    SafeCalculatorTool,
+    SimpleAgent,
+    ToolExecutor,
+    ToolRegistry,
+    WorkerAgentTool,
+    WorkingMemory,
+    build_worker_manager,
+)
 from fairlib.core.errors import CapabilityAttenuationError, ToolInvocationError
+from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.tools import (
     AbstractTool,
     SideEffect,
@@ -31,113 +44,113 @@ from fairlib.core.interfaces.tools import (
     TextResult,
 )
 from fairlib.core.message import Message
-from fairlib.modules.action.executor import ToolExecutor
-from fairlib.modules.action.tools.registry import ToolRegistry
-from fairlib.modules.agent.worker_tool import (
-    WORKER_SUMMARY_MARKER_KEY,
-    WorkerAgentTool,
-    WorkerSubtaskInput,
-)
-from fairlib.modules.communication.in_memory_communicator import InMemoryCommunicator
-from fairlib.modules.memory.base import WorkingMemory
+from fairlib.modules.agent.worker_tool import WorkerSubtaskInput
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
-
-class _AllowedTool(AbstractTool):
-    name = "safe_calculator"
-    description = "Add numbers."
-    input_schema = StringInput
-    output_schema = TextResult
-    side_effect = SideEffect.READ_ONLY
-
-    async def acall(self, tool_input):
-        return TextResult(result=f"sum:{tool_input.input}")
+MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "dolphin3-qwen25-3b")
 
 
-class _DeniedTool(AbstractTool):
+class _ShellTool(AbstractTool):
+    """Ungranted tool used to demonstrate capability denial."""
+
     name = "shell"
-    description = "Shell."
+    description = "Run a shell command (should be denied under the bag)."
     input_schema = StringInput
     output_schema = TextResult
     side_effect = SideEffect.EXTERNAL
     required_capability = "shell.exec"
 
-    async def acall(self, tool_input):
+    async def acall(self, tool_input: StringInput) -> TextResult:
         return TextResult(result="should-not-run")
 
 
-class _ResearchWorker(BaseAgent):
-    """Worker with its own memory and a two-tool registry."""
-
-    def __init__(self):
-        self.memory = WorkingMemory()
-        self.stateless = True
-        registry = ToolRegistry()
-        registry.register_tool(_AllowedTool())
-        registry.register_tool(_DeniedTool())
-        self.tool_executor = ToolExecutor(
-            registry, BasicSecurityManager(capability_bag=None)
-        )
-
-    async def arun(self, user_input: str) -> str:
-        self.memory.add_message(Message(role="user", content=user_input))
-        # Exercise the attenuated bag: calculator allowed, shell denied.
-        calc = await self.tool_executor.aexecute("safe_calculator", "2+2")
-        try:
-            await self.tool_executor.aexecute("shell", "echo pwn")
-            shell = "shell-leaked"
-        except ToolInvocationError as exc:
-            shell = f"denied:{exc.kind.value}"
-        self.memory.add_message(Message(role="assistant", content=f"{calc}|{shell}"))
-        return f"finding={calc}; shell={shell}"
+def create_worker(llm: AbstractChatModel) -> SimpleAgent:
+    registry = ToolRegistry()
+    registry.register_tool(SafeCalculatorTool())
+    registry.register_tool(_ShellTool())
+    return SimpleAgent(
+        llm,
+        ReActPlanner(llm, registry),
+        ToolExecutor(registry, BasicSecurityManager(capability_bag=None)),
+        WorkingMemory(),
+        stateless=True,
+    )
 
 
 async def main() -> int:
+    print(f"Loading model {MODEL_NAME!r} ...")
+    llm = HuggingFaceAdapter(model_name=MODEL_NAME)
+    model_id = llm.describe_config().model_name
+
     parent_bag = CapabilityBag.from_grants(
         tools=["safe_calculator", "researcher"],
-        models=["demo-model"],
+        models=[model_id],
     )
-    # Explicit child request: subset of parent (no shell).
-    child_bag = CapabilityBag.from_grants(tools=["safe_calculator"])
 
-    comm = InMemoryCommunicator()
-    comm.register_agent("manager")
-    comm.register_agent("researcher")
-
-    worker = _ResearchWorker()
-    # Plant prior history that isolation must erase.
+    worker = create_worker(llm)
+    # Plant prior history that isolation must erase on the first delegation.
     worker.memory.add_message(Message(role="user", content="SECRET_PRIOR"))
 
-    tool = WorkerAgentTool(
+    researcher = WorkerAgentTool(
         worker,
         name="researcher",
-        description="Isolated research worker.",
+        description=(
+            "Isolated research worker with a calculator. "
+            "Use for arithmetic subtasks only."
+        ),
         side_effect=SideEffect.READ_ONLY,
-        parent_bag=parent_bag,
-        worker_bag=child_bag,
-        communicator=comm,
-        parent_agent_id="manager",
     )
 
-    result = await tool.acall(WorkerSubtaskInput(subtask="What is 2+2?"))
-    print("summary:", result.render())
-    print("provenance:", result.worker_name, result.delegation_id, result.ok)
-    print("worker memory after return:", worker.memory.get_history())
+    manager = build_worker_manager(
+        llm,
+        [researcher],
+        capability_bag=parent_bag,
+        max_steps=6,
+    )
 
-    msg = comm.receive_message("manager")
-    if msg is None:
-        print("communicator: FAIL (no message)")
+    print("\n--- Delegation under capability bag ---")
+    answer = await manager.arun(
+        "Use the researcher worker to compute 17+25. Reply with only the number."
+    )
+    print("manager answer:", answer)
+    history = worker.memory.get_history()
+    leaked = any("SECRET_PRIOR" in (m.content or "") for m in history)
+    print("prior history leaked into worker:", leaked)
+    if leaked:
+        print("isolation: FAIL")
         return 1
-    if msg.metadata.get(WORKER_SUMMARY_MARKER_KEY) is not True:
-        print("communicator: FAIL (missing summary marker)")
-        return 1
-    print("communicator content:", msg.content)
-    print("communicator metadata keys:", sorted(msg.metadata))
+    print("isolation: prior history cleared on delegation")
 
-    # Widen attempt must fail at spawn.
-    widen = CapabilityBag.from_grants(tools=["safe_calculator", "shell"])
+    print("\n--- Shell denial under attenuated bag ---")
+
+    async def arun_shell_probe(user_input: str) -> str:
+        try:
+            await probe_worker.tool_executor.aexecute("shell", "echo pwn")
+            return "shell-leaked"
+        except ToolInvocationError as exc:
+            return f"denied:{exc.kind.value}"
+
+    probe_worker = create_worker(llm)
+    probe_worker.arun = arun_shell_probe  # type: ignore[method-assign]
+    probe = WorkerAgentTool(
+        probe_worker,
+        name="probe",
+        description="Probe worker.",
+        parent_bag=parent_bag,
+    )
+    result = await probe.acall(WorkerSubtaskInput(subtask="probe"))
+    print("shell probe:", result.summary)
+    if "denied" not in result.summary:
+        print("shell denial: FAIL")
+        return 1
+
+    print("\n--- Widen attempt must fail at spawn ---")
+    widen = CapabilityBag.from_grants(
+        tools=["safe_calculator", "shell"],
+        models=[model_id],
+    )
     bad = WorkerAgentTool(
-        _ResearchWorker(),
+        create_worker(llm),
         name="bad_worker",
         description="Tries to widen.",
         parent_bag=parent_bag,
@@ -150,7 +163,7 @@ async def main() -> int:
     except CapabilityAttenuationError as exc:
         print("widen blocked:", type(exc).__name__)
 
-    print("demo_multi_agent_isolation: OK")
+    print("\ndemo_multi_agent_isolation: OK")
     return 0
 
 

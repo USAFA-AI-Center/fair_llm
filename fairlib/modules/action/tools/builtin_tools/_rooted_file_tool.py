@@ -60,17 +60,15 @@ def resolve_within_root(root: Path, candidate: str, tool_name: str) -> Path:
         )
     security = current_security_manager()
     if security is not None:
-        check_path = getattr(security, "check_path_capability", None)
-        if callable(check_path):
-            try:
-                check_path(str(target))
-            except CapabilityDeniedError as exc:
-                raise ToolInvocationError(
-                    str(exc),
-                    tool_name=tool_name,
-                    kind=ToolInvocationError.Kind.CAPABILITY_DENIED,
-                    retryable=False,
-                ) from exc
+        try:
+            security.check_path_capability(str(target))
+        except CapabilityDeniedError as exc:
+            raise ToolInvocationError(
+                str(exc),
+                tool_name=tool_name,
+                kind=ToolInvocationError.Kind.CAPABILITY_DENIED,
+                retryable=False,
+            ) from exc
     return target
 
 
