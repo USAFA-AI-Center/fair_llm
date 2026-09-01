@@ -15,7 +15,7 @@ from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
 from fairlib.core.limits import exception_text, exception_type_name
 from fairlib.core.log import get_logger
-from fairlib.core.message import Message
+from fairlib.core.message import DoneReason, Message, Usage
 from fairlib.modules.mal.resilience import Resilience
 
 logger = get_logger(__name__)
@@ -26,6 +26,56 @@ try:
     HTTPX_INSTALLED = True
 except ImportError:
     HTTPX_INSTALLED = False
+
+
+# Ollama's done_reason strings, mapped to the normalized fairlib sentinel.
+# "length" is the context/output truncation signal a caller branches on
+# without matching provider text; anything unmapped rides through as OTHER
+# with the raw string preserved on the Usage record.
+_OLLAMA_DONE_REASONS = {
+    "stop": DoneReason.STOP,
+    "length": DoneReason.LENGTH,
+}
+
+
+def _usage_from_response(response_data: Dict[str, Any]) -> Optional[Usage]:
+    """Map an Ollama chat response's usage fields to a Usage, or None.
+
+    Ollama reports prompt_eval_count / eval_count / total_duration
+    (nanoseconds) / done_reason / model at the top level of the JSON
+    body. A response that carries none of them yields None rather than a
+    record of all-None fields, so an absent usage block reads as absent.
+    """
+    if not isinstance(response_data, dict):
+        return None
+    prompt_tokens = response_data.get("prompt_eval_count")
+    completion_tokens = response_data.get("eval_count")
+    total_duration = response_data.get("total_duration")
+    model = response_data.get("model")
+    raw_done = response_data.get("done_reason")
+    if all(
+        value is None
+        for value in (
+            prompt_tokens,
+            completion_tokens,
+            total_duration,
+            model,
+            raw_done,
+        )
+    ):
+        return None
+    done_reason: Optional[DoneReason] = None
+    if raw_done is not None:
+        done_reason = _OLLAMA_DONE_REASONS.get(raw_done, DoneReason.OTHER)
+    return Usage(
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+        # Ollama reports nanoseconds; the record carries milliseconds.
+        total_duration_ms=total_duration / 1e6 if total_duration is not None else None,
+        model=model,
+        done_reason=done_reason,
+        raw_done_reason=raw_done,
+    )
 
 
 def _redact_host_userinfo(host: str) -> str:
@@ -215,6 +265,7 @@ class OllamaAdapter(AbstractChatModel):
                 return Message(
                     role=assistant_message.get("role", "assistant"),
                     content=assistant_message.get("content", "").strip(),
+                    usage=_usage_from_response(response_data),
                 )
             # httpx's own timeout must surface as the same typed TIMEOUT
             # as the outer wait_for deadline.

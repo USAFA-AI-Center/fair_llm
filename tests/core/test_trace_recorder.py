@@ -25,3 +25,19 @@ def test_tool_call_retry_event_is_traced():
     trace = recorder.finish(input_text="go")
 
     assert any(record.event_type == "ToolCallRetryEvent" for record in trace.events)
+
+
+def test_trace_payload_includes_message_usage():
+    from fairlib.core.message import DoneReason, Message, Usage
+    from fairlib.core.trace import _to_trace_payload
+
+    message = Message(
+        role="assistant",
+        content="ok",
+        usage=Usage(
+            prompt_tokens=8, completion_tokens=3, done_reason=DoneReason.LENGTH
+        ),
+    )
+    payload = _to_trace_payload(message)
+    assert payload["usage"]["prompt_tokens"] == 8
+    assert payload["usage"]["done_reason"] == "length"

@@ -9,6 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Per-call usage telemetry on adapter replies: `Message.usage`, an
+  optional `Usage` record (prompt and completion token counts,
+  total_duration_ms, model, and a normalized `DoneReason` plus the raw
+  provider string), attached to the message an adapter returns when the
+  provider reports a usage block and `None` otherwise. `DoneReason` is a
+  closed enum whose `LENGTH` value is the context/output truncation
+  signal a caller branches on without matching provider text - the
+  success-path stop reason, distinct from `StreamFinishReason` (stream
+  lifecycle) and `DegradedResponse.Kind.CONTEXT_LENGTH` (the error path).
+  `Message.to_dict`/`from_dict` round-trip the record, and it surfaces in
+  `core/trace.py` structured traces. The `OllamaAdapter` maps Ollama's
+  `prompt_eval_count` / `eval_count` / `total_duration` / `done_reason` /
+  `model`; the shared conformance suite gains an opt-in `usage_reporting`
+  check (skip-never-pass). Existing code that ignores the new field is
+  unaffected. Mapping the OpenAI, Anthropic, load-balancer, and
+  HuggingFace adapters follows in a later change.
 - Local/CI QA entrypoints (`make qa-fast`, `make qa`, `make qa-security`,
   `make qa-integrity`, `make package-smoke`, `make qa-deep`,
   `make requirements`) with an 85% coverage floor, Dependabot

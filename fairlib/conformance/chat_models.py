@@ -126,6 +126,11 @@ class ChatModelConformanceCase:
             not, and the parity and streaming-content comparisons skip.
         timeout_seconds: Wall-clock bound on each call of the model; a
             call that overruns it is a failed finding. 0 means unbounded.
+        expects_usage: Whether this transport reports a provider usage
+            block, so the returned message must carry a Usage record. A
+            case whose recorded response includes token counts or a stop
+            reason sets this; the usage-reporting check skips otherwise,
+            never passing for a capability it did not observe.
         label: A name for the report; the described model_name when None.
     """
 
@@ -136,6 +141,7 @@ class ChatModelConformanceCase:
     vision_sample: Optional[Message] = None
     deterministic: bool = True
     timeout_seconds: float = 0
+    expects_usage: bool = False
     label: Optional[str] = None
 
     @property
@@ -717,6 +723,46 @@ async def _check_cooperates_with_loop(
     )
 
 
+async def _check_usage_reporting(case: ChatModelConformanceCase) -> ConformanceFinding:
+    check = "usage_reporting"
+    if not case.expects_usage:
+        return _skipped(check, "this transport reports no provider usage block")
+    try:
+        reply = await _acall(case, lambda: case.model.ainvoke(case.messages))
+    except Exception as exc:
+        return _failed(check, f"ainvoke raised {_failure_text(exc)}")
+
+    def _probe() -> Tuple[bool, bool, str]:
+        # Reading the reply's attributes runs a Message subclass's code,
+        # so it happens off the loop like every other reply touch.
+        if not exact_isinstance(reply, Message):
+            return (False, False, "")
+        usage = reply.usage
+        if usage is None:
+            return (True, True, "")
+        parts = []
+        if usage.prompt_tokens is not None:
+            parts.append(f"prompt_tokens={usage.prompt_tokens}")
+        if usage.completion_tokens is not None:
+            parts.append(f"completion_tokens={usage.completion_tokens}")
+        if usage.done_reason is not None:
+            parts.append(f"done_reason={exact_str(usage.done_reason.value)}")
+        return (True, False, ", ".join(parts))
+
+    is_message, usage_absent, described = await _off_loop(case, _probe)
+    if not is_message:
+        return _failed(check, "ainvoke did not return a Message")
+    if usage_absent:
+        return _failed(
+            check,
+            "the transport reports usage but the returned message carries "
+            "none; usage must be surfaced, never dropped",
+        )
+    if not described:
+        return _failed(check, "the returned Usage carries no provider-reported field")
+    return _passed(check, f"usage surfaced on the reply ({described})")
+
+
 _CHECKS: Tuple[Tuple[str, _Check], ...] = (
     ("declared_surface", _check_declared_surface),
     ("describe_config", _check_describe_config),
@@ -726,6 +772,7 @@ _CHECKS: Tuple[Tuple[str, _Check], ...] = (
     ("system_message_delivery", _check_system_delivery),
     ("stateless_calls", _check_stateless_calls),
     ("vision_image_handling", _check_vision_handling),
+    ("usage_reporting", _check_usage_reporting),
     ("sync_async_parity", _check_sync_async_parity),
     ("streaming_consistency", _check_streaming),
     ("typed_failure", _check_typed_failure),

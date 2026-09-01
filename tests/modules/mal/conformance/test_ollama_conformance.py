@@ -42,7 +42,14 @@ def _conforming_case() -> ChatModelConformanceCase:
 
     response = MagicMock()
     response.raise_for_status = MagicMock()
-    response.json.return_value = {"message": {"role": "assistant", "content": _REPLY}}
+    response.json.return_value = {
+        "model": "conformance-llama",
+        "message": {"role": "assistant", "content": _REPLY},
+        "prompt_eval_count": 9,
+        "eval_count": 1,
+        "total_duration": 3_000_000,
+        "done_reason": "stop",
+    }
     client = MagicMock()
     client.post = AsyncMock(return_value=response)
     client.stream = MagicMock(side_effect=lambda *args, **kwargs: _FakeStreamResponse())
@@ -70,6 +77,7 @@ def _conforming_case() -> ChatModelConformanceCase:
             content="what is in this image?",
             images=(b"\xff\xd8\xffconformance-frame",),
         ),
+        expects_usage=True,
         timeout_seconds=10,
     )
 

@@ -634,3 +634,75 @@ def test_invoke_error_survives_a_failing_per_call_client_close():
     assert adapter.client is installed
     assert not installed.is_closed
     asyncio.run(installed.aclose())
+
+
+class TestUsageMapping:
+    """The adapter maps Ollama's usage fields onto the returned Message,
+    normalizing done_reason while preserving the raw provider string."""
+
+    @staticmethod
+    def _adapter_with_response(body):
+        adapter, mocks = _make_adapter()
+        response = MagicMock()
+        response.raise_for_status = MagicMock()
+        response.json.return_value = body
+        mocks["client"].post = AsyncMock(return_value=response)
+        return adapter
+
+    def test_usage_is_mapped_from_the_response_body(self):
+        from fairlib.core.message import DoneReason
+
+        adapter = self._adapter_with_response(
+            {
+                "model": "conformance-llama",
+                "message": {"role": "assistant", "content": "ok"},
+                "prompt_eval_count": 11,
+                "eval_count": 7,
+                "total_duration": 2_000_000,
+                "done_reason": "stop",
+            }
+        )
+        reply = adapter.invoke([Message(role="user", content="hi")])
+        assert reply.usage is not None
+        assert reply.usage.prompt_tokens == 11
+        assert reply.usage.completion_tokens == 7
+        # total_duration is nanoseconds; the record carries milliseconds.
+        assert reply.usage.total_duration_ms == 2.0
+        assert reply.usage.model == "conformance-llama"
+        assert reply.usage.done_reason is DoneReason.STOP
+        assert reply.usage.raw_done_reason == "stop"
+
+    def test_length_done_reason_normalizes_to_the_length_sentinel(self):
+        from fairlib.core.message import DoneReason
+
+        adapter = self._adapter_with_response(
+            {
+                "message": {"role": "assistant", "content": ""},
+                "done_reason": "length",
+                "prompt_eval_count": 4096,
+                "eval_count": 0,
+            }
+        )
+        reply = adapter.invoke([Message(role="user", content="hi")])
+        assert reply.usage.done_reason is DoneReason.LENGTH
+        assert reply.usage.raw_done_reason == "length"
+
+    def test_unmapped_done_reason_becomes_other_with_raw_preserved(self):
+        from fairlib.core.message import DoneReason
+
+        adapter = self._adapter_with_response(
+            {
+                "message": {"role": "assistant", "content": "ok"},
+                "done_reason": "load",
+            }
+        )
+        reply = adapter.invoke([Message(role="user", content="hi")])
+        assert reply.usage.done_reason is DoneReason.OTHER
+        assert reply.usage.raw_done_reason == "load"
+
+    def test_response_without_usage_fields_yields_no_usage(self):
+        adapter = self._adapter_with_response(
+            {"message": {"role": "assistant", "content": "ok"}}
+        )
+        reply = adapter.invoke([Message(role="user", content="hi")])
+        assert reply.usage is None
