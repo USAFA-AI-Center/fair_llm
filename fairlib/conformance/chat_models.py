@@ -147,6 +147,8 @@ class ChatModelConformanceCase:
             described = self.model.describe_config()
             name = described.model_name
         except Exception:
+            # describe_config runs arbitrary adapter code; naming the report
+            # must never fail, so any error falls back to the class name.
             return type(self.model).__name__
         if exact_isinstance(name, str) and name:
             return exact_str(name)
