@@ -4,19 +4,10 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Iterable, Protocol
+from typing import Iterable
 
 from fairlib.core.errors import ConfigurationError
-
-
-class ChunkingStrategy(Protocol):
-    """Protocol implemented by document chunkers."""
-
-    name: str
-
-    def split_text(self, text: str, *, max_chars: int) -> list[str]:
-        """Split text into chunks whose size is bounded where possible."""
-        ...
+from fairlib.core.interfaces.chunking import ChunkingStrategy
 
 
 def _clean_chunks(chunks: Iterable[str]) -> list[str]:
@@ -130,7 +121,6 @@ def _pack_units(units: Iterable[str], *, max_chars: int) -> list[str]:
 
 
 __all__ = [
-    "ChunkingStrategy",
     "FixedSizeChunker",
     "SemanticChunker",
     "SentenceChunker",

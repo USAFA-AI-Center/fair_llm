@@ -1,4 +1,4 @@
-"""Live web search results → vector-store ingestion for RAG."""
+"""Live web search results -> vector-store ingestion for RAG."""
 
 from __future__ import annotations
 
@@ -6,19 +6,17 @@ import asyncio
 import hashlib
 import re
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any
+from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 from pydantic import BaseModel, Field
 
 from fairlib.core.errors import ToolInvocationError
+from fairlib.core.interfaces.chunking import ChunkingStrategy
 from fairlib.core.interfaces.memory import AbstractVectorStore
+from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.log import get_logger
 from fairlib.core.types import Document
-from fairlib.utils.chunking import ChunkingStrategy, resolve_chunking_strategy
-
-if TYPE_CHECKING:
-    from fairlib.modules.action.tools.builtin_tools.web_searcher import WebSearcherTool
 
 logger = get_logger(__name__)
 
@@ -84,16 +82,16 @@ class WebRAGIngestor:
 
     def __init__(
         self,
-        searcher: WebSearcherTool,
+        searcher: AbstractTool,
         vector_store: AbstractVectorStore,
         *,
-        chunker: ChunkingStrategy | None = None,
+        chunker: ChunkingStrategy,
         max_chunk_chars: int = 2400,
         allow_snippet_fallback: bool = False,
     ) -> None:
         self.searcher = searcher
         self.vector_store = vector_store
-        self.chunker = chunker or resolve_chunking_strategy("semantic")
+        self.chunker = chunker
         self.max_chunk_chars = max_chunk_chars
         self.allow_snippet_fallback = allow_snippet_fallback
 
@@ -175,7 +173,10 @@ class WebRAGIngestor:
             report.indexed_sources += 1
 
         if documents:
-            self.vector_store.add_documents(documents)
-            report.indexed_chunks = len(documents)
+            try:
+                self.vector_store.add_documents(documents)
+                report.indexed_chunks = len(documents)
+            except Exception as exc:
+                report.failures.append(str(exc))
 
         return report

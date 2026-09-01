@@ -134,6 +134,23 @@ class AbstractVectorStore(abc.ABC):
             **kwargs,
         )
 
+    def hybrid_search(
+        self,
+        query: str,
+        *,
+        dense_k: int = 50,
+        sparse_k: int = 50,
+        fused_k: int = 40,
+        dense_weight: float = 1.0,
+        sparse_weight: float = 1.0,
+        metadata_filter: Optional[Mapping[str, Any]] = None,
+        **kwargs: Any,
+    ) -> List[Document]:
+        """Dense+sparse fusion search; optional per backend."""
+        raise NotImplementedError(
+            f"{type(self).__name__} does not implement hybrid_search"
+        )
+
 
 class AbstractRetriever(abc.ABC):
     """

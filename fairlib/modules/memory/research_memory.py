@@ -5,13 +5,13 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 
+from fairlib.core.interfaces.chunking import ChunkingStrategy
 from fairlib.core.interfaces.memory import AbstractVectorStore
 from fairlib.core.types import Document
 from fairlib.modules.memory.web_ingest import (
     canonicalize_url,
     content_digest,
 )
-from fairlib.utils.chunking import ChunkingStrategy, resolve_chunking_strategy
 
 
 def documents_from_acquired_source(
@@ -20,7 +20,7 @@ def documents_from_acquired_source(
     text: str,
     query: str,
     acquisition_provider: str,
-    chunker: ChunkingStrategy | None = None,
+    chunker: ChunkingStrategy,
     max_chunk_chars: int = 2400,
     title: str = "",
     author: str | None = None,
@@ -30,7 +30,6 @@ def documents_from_acquired_source(
     content_kind: str = "full_page",
 ) -> list[Document]:
     """Build provenance-aware Document chunks from acquired web text."""
-    chunker = chunker or resolve_chunking_strategy("semantic")
     digest = content_digest(text)
     retrieved_at = datetime.now(timezone.utc).isoformat()
     chunks = chunker.split_text(text, max_chars=max_chunk_chars)
@@ -65,10 +64,10 @@ class ResearchMemoryStore:
 
     def should_index(self, url: str, text: str) -> bool:
         key = (canonicalize_url(url), content_digest(text))
-        if key in self._seen:
-            return False
-        self._seen.add(key)
-        return True
+        return key not in self._seen
+
+    def mark_indexed(self, url: str, text: str) -> None:
+        self._seen.add((canonicalize_url(url), content_digest(text)))
 
     def add_documents(self, documents: list[Document]) -> None:
         if documents:

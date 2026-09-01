@@ -10,6 +10,7 @@ from fairlib.modules.action.tools.web_rag_ingest_tool import (
 )
 from fairlib.modules.memory.vector_inmemory import InMemoryVectorStore
 from fairlib.modules.memory.web_ingest import WebRAGIngestor
+from fairlib.utils.chunking import SemanticChunker
 
 
 class _FakeSearcher:
@@ -35,7 +36,9 @@ class _FakeRetriever:
 
 def test_web_rag_ingest_tool_side_effect_and_egress():
     searcher = _FakeSearcher([])
-    ingestor = WebRAGIngestor(searcher, InMemoryVectorStore())
+    ingestor = WebRAGIngestor(
+        searcher, InMemoryVectorStore(), chunker=SemanticChunker()
+    )
     tool = WebRAGIngestTool(ingestor)
 
     from fairlib.core.interfaces.tools import SideEffect
@@ -56,7 +59,7 @@ def test_web_rag_ingest_tool_returns_report():
         ]
     )
     store = InMemoryVectorStore()
-    ingestor = WebRAGIngestor(searcher, store)
+    ingestor = WebRAGIngestor(searcher, store, chunker=SemanticChunker())
     tool = WebRAGIngestTool(ingestor)
 
     output = asyncio.run(tool.acall(WebRAGIngestInput(query="agentic rag")))
@@ -80,7 +83,7 @@ def test_ingest_then_rag_query_grounds_web_url():
         ]
     )
     store = InMemoryVectorStore()
-    ingestor = WebRAGIngestor(searcher, store)
+    ingestor = WebRAGIngestor(searcher, store, chunker=SemanticChunker())
     asyncio.run(
         WebRAGIngestTool(ingestor).acall(WebRAGIngestInput(query="agentic rag"))
     )

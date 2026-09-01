@@ -13,6 +13,9 @@ from fairlib.modules.memory.web_ingest import (
     canonicalize_url,
     content_digest,
 )
+from fairlib.utils.chunking import SemanticChunker
+
+_CHUNKER = SemanticChunker()
 
 
 class _FakeSearcher:
@@ -67,7 +70,9 @@ def test_ingest_indexes_full_pages_with_metadata():
         ]
     )
     store = InMemoryVectorStore()
-    ingestor = WebRAGIngestor(searcher, store, max_chunk_chars=2000)
+    ingestor = WebRAGIngestor(
+        searcher, store, chunker=SemanticChunker(), max_chunk_chars=2000
+    )
 
     report = asyncio.run(ingestor.aingest("agentic rag"))
 
@@ -97,7 +102,7 @@ def test_ingest_skips_snippets_by_default():
         ]
     )
     store = InMemoryVectorStore()
-    ingestor = WebRAGIngestor(searcher, store)
+    ingestor = WebRAGIngestor(searcher, store, chunker=_CHUNKER)
 
     report = asyncio.run(ingestor.aingest("q"))
 
@@ -118,7 +123,9 @@ def test_ingest_snippet_fallback_when_enabled():
         ]
     )
     store = InMemoryVectorStore()
-    ingestor = WebRAGIngestor(searcher, store, allow_snippet_fallback=True)
+    ingestor = WebRAGIngestor(
+        searcher, store, chunker=_CHUNKER, allow_snippet_fallback=True
+    )
 
     report = asyncio.run(ingestor.aingest("q"))
 
@@ -146,7 +153,7 @@ def test_ingest_deduplicates_url_and_content():
         ]
     )
     store = InMemoryVectorStore()
-    ingestor = WebRAGIngestor(searcher, store)
+    ingestor = WebRAGIngestor(searcher, store, chunker=_CHUNKER)
 
     report = asyncio.run(ingestor.aingest("q"))
 
@@ -166,7 +173,7 @@ def test_ingest_skips_empty_content():
         ]
     )
     store = InMemoryVectorStore()
-    ingestor = WebRAGIngestor(searcher, store)
+    ingestor = WebRAGIngestor(searcher, store, chunker=_CHUNKER)
 
     report = asyncio.run(ingestor.aingest("q"))
 
@@ -179,7 +186,7 @@ def test_ingest_search_failure_returns_report():
         exc=ToolInvocationError("all failed", tool_name="web_searcher")
     )
     store = InMemoryVectorStore()
-    ingestor = WebRAGIngestor(searcher, store)
+    ingestor = WebRAGIngestor(searcher, store, chunker=_CHUNKER)
 
     report = asyncio.run(ingestor.aingest("q"))
 
@@ -200,7 +207,7 @@ def test_ingest_calls_vector_store_add_documents():
     )
     store = MagicMock(spec=InMemoryVectorStore)
     store.add_documents = MagicMock()
-    ingestor = WebRAGIngestor(searcher, store, max_chunk_chars=50)
+    ingestor = WebRAGIngestor(searcher, store, chunker=_CHUNKER, max_chunk_chars=50)
 
     report = asyncio.run(ingestor.aingest("q"))
 

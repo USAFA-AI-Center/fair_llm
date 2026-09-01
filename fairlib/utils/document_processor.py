@@ -26,12 +26,13 @@ from pptx import Presentation
 from pptx.enum.shapes import MSO_SHAPE_TYPE
 
 from fairlib.core.errors import DocumentProcessingError
+from fairlib.core.interfaces.chunking import ChunkingStrategy
 from fairlib.core.limits import limit, limit_float
 from fairlib.core.log import get_logger
 from fairlib.core.optional_deps import MissingExtraError, missing_extra_error
 from fairlib.core.text_hygiene import collapse_untrusted_text
 from fairlib.core.types import Document
-from fairlib.utils.chunking import ChunkingStrategy, resolve_chunking_strategy
+from fairlib.utils.chunking import resolve_chunking_strategy
 
 _T = TypeVar("_T")
 
