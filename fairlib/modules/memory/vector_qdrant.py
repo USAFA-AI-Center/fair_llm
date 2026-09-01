@@ -1,0 +1,184 @@
+"""Qdrant-backed vector store with dense and sparse named vectors."""
+
+from __future__ import annotations
+
+import uuid
+from typing import Any, Mapping, Optional
+
+from fairlib.core.interfaces.memory import AbstractVectorStore
+from fairlib.core.log import get_logger
+from fairlib.core.types import Document
+from fairlib.modules.memory.filters import metadata_matches
+from fairlib.modules.memory.sparse_encoder import SparseLexicalEncoder
+
+logger = get_logger(__name__)
+
+
+def _sparse_to_qdrant(sparse: dict[int, float]) -> dict[str, list]:
+    if not sparse:
+        return {"indices": [], "values": []}
+    indices = sorted(sparse.keys())
+    return {
+        "indices": indices,
+        "values": [sparse[i] for i in indices],
+    }
+
+
+class QdrantVectorStore(AbstractVectorStore):
+    """Vector store using Qdrant dense+sparse named vectors."""
+
+    def __init__(
+        self,
+        embedder,
+        *,
+        url: str = "http://localhost:6333",
+        api_key: str | None = None,
+        collection_name: str = "fair_llm_web_rag",
+        sparse_encoder: SparseLexicalEncoder | None = None,
+        client=None,
+    ) -> None:
+        self.embedder = embedder
+        self.collection_name = collection_name
+        self.sparse_encoder = sparse_encoder or SparseLexicalEncoder()
+        self._id_to_doc: dict[str, Document] = {}
+        if client is not None:
+            self.client = client
+        else:
+            try:
+                from qdrant_client import QdrantClient
+                from qdrant_client.models import (
+                    Distance,
+                    SparseVectorParams,
+                    VectorParams,
+                )
+            except ImportError as exc:
+                raise ImportError(
+                    "qdrant-client required; pip install 'fair-llm[rag-qdrant]'"
+                ) from exc
+            self.client = QdrantClient(url=url, api_key=api_key or None)
+            dim = len(embedder.embed_query("dimension probe"))
+            if not self.client.collection_exists(self.collection_name):
+                self.client.create_collection(
+                    collection_name=self.collection_name,
+                    vectors_config={
+                        "dense": VectorParams(size=dim, distance=Distance.COSINE)
+                    },
+                    sparse_vectors_config={"sparse": SparseVectorParams()},
+                )
+
+    def add_documents(self, documents: list[Document]) -> None:
+        if not documents:
+            return
+        texts = [doc.page_content for doc in documents]
+        self.sparse_encoder.fit(texts)
+        dense_vectors = self.embedder.embed_documents(texts)
+        points = []
+        for doc, dense in zip(documents, dense_vectors):
+            point_id = str(uuid.uuid4())
+            self._id_to_doc[point_id] = doc
+            sparse = self.sparse_encoder.encode_document(doc.page_content)
+            payload = dict(doc.metadata or {})
+            payload["page_content"] = doc.page_content
+            points.append(
+                {
+                    "id": point_id,
+                    "vector": {
+                        "dense": dense,
+                        "sparse": _sparse_to_qdrant(sparse),
+                    },
+                    "payload": payload,
+                }
+            )
+        self.client.upsert(collection_name=self.collection_name, points=points)
+        logger.info(
+            "Added %d documents to Qdrant collection %s",
+            len(documents),
+            self.collection_name,
+        )
+
+    def similarity_search(
+        self,
+        query: str,
+        k: int = 5,
+        *,
+        metadata_filter: Optional[Mapping[str, Any]] = None,
+        **kwargs: Any,
+    ) -> list[Document]:
+        dense = self.embedder.embed_query(query)
+        response = self.client.query_points(
+            collection_name=self.collection_name,
+            query=dense,
+            using="dense",
+            limit=max(k * 5, k),
+            with_payload=True,
+        )
+        docs = [
+            _payload_to_document(point.payload, point.id, self._id_to_doc)
+            for point in response.points
+        ]
+        if metadata_filter:
+            docs = [d for d in docs if metadata_matches(d.metadata, metadata_filter)]
+        return docs[:k]
+
+    def hybrid_search(
+        self,
+        query: str,
+        *,
+        dense_k: int = 50,
+        sparse_k: int = 50,
+        fused_k: int = 40,
+        dense_weight: float = 1.0,
+        sparse_weight: float = 1.0,
+        metadata_filter: Optional[Mapping[str, Any]] = None,
+    ) -> list[Document]:
+        from fairlib.modules.memory.retrieval_fusion import reciprocal_rank_fusion
+
+        dense = self.embedder.embed_query(query)
+        sparse = self.sparse_encoder.encode_query(query)
+        dense_resp = self.client.query_points(
+            collection_name=self.collection_name,
+            query=dense,
+            using="dense",
+            limit=dense_k,
+            with_payload=True,
+        )
+        sparse_resp = self.client.query_points(
+            collection_name=self.collection_name,
+            query=_sparse_to_qdrant(sparse),
+            using="sparse",
+            limit=sparse_k,
+            with_payload=True,
+        )
+        dense_ids = [str(p.id) for p in dense_resp.points]
+        sparse_ids = [str(p.id) for p in sparse_resp.points]
+        fused_ids = reciprocal_rank_fusion(
+            [dense_ids, sparse_ids],
+            weights=[dense_weight, sparse_weight],
+        )[:fused_k]
+        id_set = set(dense_ids + sparse_ids)
+        by_id = {
+            str(p.id): p
+            for p in dense_resp.points + sparse_resp.points
+            if str(p.id) in id_set
+        }
+        docs: list[Document] = []
+        for point_id in fused_ids:
+            point = by_id.get(point_id)
+            if point is None:
+                continue
+            docs.append(_payload_to_document(point.payload, point_id, self._id_to_doc))
+        if metadata_filter:
+            docs = [d for d in docs if metadata_matches(d.metadata, metadata_filter)]
+        return docs
+
+
+def _payload_to_document(
+    payload: dict, point_id: str, cache: dict[str, Document]
+) -> Document:
+    if point_id in cache:
+        return cache[point_id]
+    content = payload.get("page_content") or ""
+    metadata = {k: v for k, v in payload.items() if k != "page_content"}
+    doc = Document(page_content=content, metadata=metadata)
+    cache[point_id] = doc
+    return doc
