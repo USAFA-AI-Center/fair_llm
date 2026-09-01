@@ -1,28 +1,23 @@
 # demo_vision_message.py
 """
-Send an image to a local vision model through fairlib, then hold the
-adapter to the conformance suite's vision check on the live wire.
+Ask a local vision model what it sees in an image, through fairlib.
 
 A Message carries images first-class: a tuple of raw bytes riding beside
 the content, which the Ollama adapter lifts into the provider payload as
 base64. The caller never touches a provider payload shape - it sets
-images on the message and reads the reply's content, and the vision flag
-in get_model_capabilities is how code branches on what a model can do,
-never on which adapter class it holds.
+images on the message, asks a question, and reads the reply. The vision
+flag in get_model_capabilities is how code branches on what a model can
+do, never on which adapter class it holds.
 
-Images are never silently dropped. An adapter that does not declare the
-vision capability refuses a message carrying images with a typed
-ConfigurationError, so a pipeline misrouted onto a text-only model fails
-loudly instead of captioning thin air.
-
-The demo captions a small embedded JPEG (a red square with a blue circle
-on white) with a real local VL model, then shows the typed refusal from
-the same adapter constructed without the vision flag. It then records
-the live transport payload and runs the full conformance suite twice:
-with vision declared the image-handling check passes on the wire
-evidence, and with vision undeclared it passes by observing the typed
-refusal; the non-deterministic content comparisons report skipped,
-which is honest.
+The demo hands a small embedded JPEG (a red square with a blue circle on
+white) to a real local VL model and asks it two questions about the
+picture, so the model's own answers carry the result. It then routes the
+same image to an adapter built without the vision flag and shows the
+typed ConfigurationError - images are never silently dropped, so a
+pipeline misrouted onto a text-only model fails loudly instead of
+captioning thin air. Finally it runs the conformance suite on the live
+wire, with vision declared and undeclared, so the carry-or-refuse
+behavior reads as a tested contract every adapter meets, not a one-off.
 
 Set FAIR_LLM_DEMO_VLM to pick the local vision model served by Ollama.
 """
@@ -96,44 +91,52 @@ def build_recording_adapter(vision: bool) -> ChatModelConformanceCase:
     )
 
 
-def main() -> None:
-    print(f"Model: {MODEL_NAME} via Ollama")
-
-    print("\n--- A message that carries an image ---")
-    adapter = OllamaAdapter(model_name=MODEL_NAME, vision=True)
-    print(f"capabilities['vision'] = {adapter.get_model_capabilities()['vision']}")
+def ask(adapter: OllamaAdapter, question: str) -> str:
+    """Send the sample image with a question and return the reply text."""
     reply = adapter.invoke(
-        [
-            Message(
-                role="user",
-                content="Describe this image in one short sentence.",
-                images=(SAMPLE_JPEG,),
-            )
-        ]
+        [Message(role="user", content=question, images=(SAMPLE_JPEG,))]
     )
-    print(f"caption: {reply.content}")
+    return reply.content
 
-    print("\n--- The same adapter without the vision flag refuses images ---")
+
+def main() -> None:
+    print(f"Model: {MODEL_NAME} via Ollama\n")
+
+    vision = OllamaAdapter(model_name=MODEL_NAME, vision=True)
+    print("We hand the model a small image as raw bytes on the Message and")
+    print("just ask about it. The calling code never builds a provider")
+    print("payload, and get_model_capabilities() reports vision =", end=" ")
+    print(f"{vision.get_model_capabilities()['vision']}.\n")
+
+    first = "Describe this image in one short sentence."
+    print(f"  you   > {first}")
+    print(f"  model > {ask(vision, first)}\n")
+
+    second = (
+        "Answer in one short phrase: what single shape is in the center, "
+        "and what color is it?"
+    )
+    print(f"  you   > {second}")
+    print(f"  model > {ask(vision, second)}\n")
+
+    print("Those answers came from the pixels we sent, not from the prompt text.\n")
+
+    print("Route the same image to a text-only model and fairlib stops you.")
+    print("The vision flag, not the adapter class, is what code branches on:\n")
     text_only = OllamaAdapter(model_name=MODEL_NAME, vision=False)
     try:
-        text_only.invoke(
-            [Message(role="user", content="Describe this.", images=(SAMPLE_JPEG,))]
-        )
-        print("no refusal (this line should never print)")
+        ask(text_only, "Describe this image.")
+        print("  no refusal (this line should never print)")
     except ConfigurationError as exc:
-        print(f"typed refusal: {exc}")
+        print(f"  typed refusal: {exc}")
+    print("  (a misrouted pipeline fails loudly instead of captioning thin air)\n")
 
-    print("\n--- The conformance suite on the live wire, vision declared ---")
-    report = check_chat_model_conformance(build_recording_adapter(vision=True))
-    print(report.render())
-
-    print("\n--- Vision undeclared: the suite expects the typed refusal ---")
-    report = check_chat_model_conformance(build_recording_adapter(vision=False))
-    print(report.render())
-    print(
-        "\n(images are carried or refused, never dropped; a capability the "
-        "suite cannot observe is never reported passed)"
-    )
+    print("And carry-or-refuse is a tested contract every adapter meets,")
+    print("checked here on the live wire by the conformance suite:\n")
+    for declared in (True, False):
+        report = check_chat_model_conformance(build_recording_adapter(declared))
+        print(report.render())
+        print()
 
 
 if __name__ == "__main__":
