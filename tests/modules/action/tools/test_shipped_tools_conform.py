@@ -73,8 +73,13 @@ from fairlib.modules.action.tools.grading_tool import (
 )
 from fairlib.modules.action.tools.graphing_tool import GraphingTool
 from fairlib.modules.action.tools.rag_tool import RAGQueryInput, RAGQueryTool
+from fairlib.modules.action.tools.web_rag_ingest_tool import (
+    WebRAGIngestInput,
+    WebRAGIngestTool,
+)
 from fairlib.modules.agent.worker_tool import WorkerAgentTool
 from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter
+from fairlib.modules.memory.web_ingest import WebRAGIngestor
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 _GRADE_JSON = json.dumps(
@@ -220,6 +225,70 @@ def _rag_case(tmp) -> ToolConformanceCase:
     )
 
 
+class _FakeWebSearcher:
+    network_egress = (("api.tavily.com", 443),)
+
+    def search_results(self, query, *, search_type="general", extract_content=False):
+        if query == "explode":
+            from fairlib.core.errors import ToolInvocationError
+
+            raise ToolInvocationError("boom", tool_name="web_searcher")
+        return [
+            {
+                "title": "Doc",
+                "url": "https://example.com/doc",
+                "raw_content": "Conformance content for web ingestion.",
+                "source_provider": "fake",
+            }
+        ]
+
+
+def _web_rag_ingest_case(tmp) -> ToolConformanceCase:
+    from fairlib.modules.memory.vector_inmemory import InMemoryVectorStore
+
+    ingestor = WebRAGIngestor(_FakeWebSearcher(), InMemoryVectorStore())
+    tool = WebRAGIngestTool(ingestor)
+    return ToolConformanceCase(
+        tool,
+        WebRAGIngestInput(query="conformance topic"),
+        "indexed_sources",
+        failing_input=WebRAGIngestInput(query="explode"),
+    )
+
+
+class _FakeDeepResearchOrchestrator:
+    async def run(self, query, **kwargs):
+        from fairlib.modules.research.orchestrator import DeepResearchReport
+
+        if query == "explode":
+            return DeepResearchReport(query=query, stop_reason="PROVIDER_FAILURE")
+        return DeepResearchReport(
+            query=query,
+            stop_reason="COMPLETED",
+            answer="Conformance research summary.",
+            sources_acquired=1,
+            evidence_items=1,
+        )
+
+
+def _deep_research_case(tmp) -> ToolConformanceCase:
+    from fairlib.modules.action.tools.deep_research_tool import (
+        DeepResearchInput,
+        DeepResearchTool,
+    )
+
+    tool = DeepResearchTool(
+        _FakeDeepResearchOrchestrator(),
+        network_egress=(("api.exa.ai", 443), ("api.tavily.com", 443)),
+    )
+    return ToolConformanceCase(
+        tool,
+        DeepResearchInput(query="conformance topic"),
+        "COMPLETED",
+        failing_input=DeepResearchInput(query="explode"),
+    )
+
+
 CASES: Dict[str, Callable] = {
     "read_file": lambda tmp: ToolConformanceCase(
         ReadFileTool(_file_root(tmp)),
@@ -343,6 +412,8 @@ CASES: Dict[str, Callable] = {
         failing_input=StringInput(input=json.dumps({"instructions": "plot nothing"})),
     ),
     "rag_query": _rag_case,
+    "web_rag_ingest": _web_rag_ingest_case,
+    "deep_research": _deep_research_case,
     "worker_agent": lambda tmp: ToolConformanceCase(
         WorkerAgentTool(
             EchoWorker(), name="helper", description="Delegate a subtask to a helper."

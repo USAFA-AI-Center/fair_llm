@@ -53,6 +53,9 @@ def test_grounding_types_importable_from_fairlib() -> None:
         CitationVerificationError,
         CitationVerifier,
         GroundedContextBuilder,
+        WebIngestionReport,
+        WebRAGIngestor,
+        WebRAGIngestTool,
         extract_citations,
     )
 
@@ -61,6 +64,17 @@ def test_grounding_types_importable_from_fairlib() -> None:
     assert GroundedContextBuilder is not None
     assert CitationVerifier is not None
     assert issubclass(CitationVerificationError, Exception)
+    assert WebRAGIngestor is not None
+    assert WebIngestionReport is not None
+    assert WebRAGIngestTool is not None
+
+
+def test_deep_research_exports_importable_from_fairlib() -> None:
+    from fairlib import DeepResearchOrchestrator, DeepResearchReport, DeepResearchTool
+
+    assert DeepResearchTool is not None
+    assert DeepResearchOrchestrator is not None
+    assert DeepResearchReport is not None
 
 
 def test_all_public_names_resolve_via_getattr() -> None:

@@ -205,6 +205,8 @@ _LAZY_LOAD_MAP = {
     "DummyEmbedder": "fairlib.modules.memory.embedder",
     "SimpleRetriever": "fairlib.modules.memory.retriever",
     "HybridRetrievalResult": "fairlib.modules.memory.retriever",
+    "WebRAGIngestor": "fairlib.modules.memory.web_ingest",
+    "WebIngestionReport": "fairlib.modules.memory.web_ingest",
     "FixedSizeChunker": "fairlib.utils.chunking",
     "SemanticChunker": "fairlib.utils.chunking",
     "SentenceChunker": "fairlib.utils.chunking",
@@ -244,6 +246,10 @@ _LAZY_LOAD_MAP = {
     "ShellTool": "fairlib.modules.action.tools.builtin_tools.shell_tool",
     # Autograder Tools
     "RAGQueryTool": "fairlib.modules.action.tools.rag_tool",
+    "WebRAGIngestTool": "fairlib.modules.action.tools.web_rag_ingest_tool",
+    "DeepResearchTool": "fairlib.modules.action.tools.deep_research_tool",
+    "DeepResearchOrchestrator": "fairlib.modules.research.orchestrator",
+    "DeepResearchReport": "fairlib.modules.research.orchestrator",
     "GradeEssayFromRubricTool": "fairlib.modules.action.tools.grading_tool",
     "GradeCodeFromRubricTool": "fairlib.modules.action.tools.grading_tool",
     "CodeExecutionTool": "fairlib.modules.action.tools.code_execution_tool",
@@ -470,6 +476,8 @@ __all__ = [
     "DummyEmbedder",
     "SimpleRetriever",
     "HybridRetrievalResult",
+    "WebRAGIngestor",
+    "WebIngestionReport",
     "FixedSizeChunker",
     "SemanticChunker",
     "SentenceChunker",
@@ -503,6 +511,10 @@ __all__ = [
     "ShellTool",
     # Autograder Tools
     "RAGQueryTool",
+    "WebRAGIngestTool",
+    "DeepResearchTool",
+    "DeepResearchOrchestrator",
+    "DeepResearchReport",
     "GradeEssayFromRubricTool",
     "GradeCodeFromRubricTool",
     "CodeExecutionTool",
@@ -683,6 +695,7 @@ if TYPE_CHECKING:
         SentenceTransformerEmbedder,
     )
     from fairlib.modules.memory.retriever import HybridRetrievalResult, SimpleRetriever
+    from fairlib.modules.memory.web_ingest import WebIngestionReport, WebRAGIngestor
     from fairlib.modules.memory.grounding import GroundedContextBuilder
     from fairlib.modules.memory.citation_verifier import CitationVerifier
     from fairlib.utils.chunking import (
@@ -720,6 +733,12 @@ if TYPE_CHECKING:
         GradeEssayFromRubricTool,
     )
     from fairlib.modules.action.tools.rag_tool import RAGQueryTool
+    from fairlib.modules.action.tools.web_rag_ingest_tool import WebRAGIngestTool
+    from fairlib.modules.action.tools.deep_research_tool import DeepResearchTool
+    from fairlib.modules.research.orchestrator import (
+        DeepResearchOrchestrator,
+        DeepResearchReport,
+    )
     from fairlib.modules.action.tools.graphing_tool import GraphingTool
     from fairlib.modules.action.tools.builtin_tools.data_extractor import (
         WebDataExtractor,
