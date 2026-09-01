@@ -2,7 +2,7 @@
 
 """
 Unit tests for the Ollama (local_llama) adapter.
-All tests mock httpx — no real Ollama server needed.
+All tests mock httpx - no real Ollama server needed.
 """
 
 import asyncio
@@ -748,6 +748,19 @@ class TestUsageMappingHostileBody:
         assert reply.usage.done_reason is None
         assert reply.usage.raw_done_reason is None
         assert reply.usage.completion_tokens == 3
+
+    @pytest.mark.parametrize("bad_duration", [10**400, float("inf")])
+    def test_non_finite_total_duration_is_dropped_not_raised(self, bad_duration):
+        adapter = self._adapter_with_response(
+            {
+                "message": {"role": "assistant", "content": "ok"},
+                "total_duration": bad_duration,
+                "eval_count": 4,
+            }
+        )
+        reply = adapter.invoke([Message(role="user", content="hi")])
+        assert reply.usage.total_duration_ms is None
+        assert reply.usage.completion_tokens == 4
 
     def test_body_with_only_malformed_usage_yields_no_usage(self):
         adapter = self._adapter_with_response(

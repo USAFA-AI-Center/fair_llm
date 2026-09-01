@@ -19,6 +19,7 @@ dropping it to None otherwise, all without trusting the object to
 describe itself.
 """
 
+import math
 from typing import Optional, TypeGuard, TypeVar, cast, overload
 
 __all__ = [
@@ -111,15 +112,24 @@ def optional_int(value: object) -> Optional[int]:
 
 
 def optional_float(value: object) -> Optional[float]:
-    """Return value as a float when its real type is int or float, else None.
+    """Return value as a finite float when its real type is int or float, else None.
 
     The same drop-not-coerce rule as optional_int for a field typed as an
-    optional real number; bool is excluded.
+    optional real number; bool is excluded. A value that is not a finite
+    number is dropped too: an int too large for a C double (float() would
+    raise OverflowError) and NaN or an infinity (which break equality and
+    serialize as non-standard JSON tokens) are not usable measurements.
     """
     if exact_isinstance(value, bool):
         return None
-    if exact_isinstance(value, (int, float)):
-        return float(value)
+    if exact_isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if exact_isinstance(value, int):
+        try:
+            number = float(value)
+        except OverflowError:
+            return None
+        return number if math.isfinite(number) else None
     return None
 
 

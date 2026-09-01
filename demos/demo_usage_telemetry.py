@@ -2,7 +2,7 @@
 """
 Read the per-call telemetry a fairlib adapter attaches to every reply.
 
-An adapter no longer throws away the provider's usage block. The Message
+An adapter surfaces the provider's usage block on every reply. The Message
 it returns carries a Usage record: prompt and completion token counts,
 the call's duration, the model, and why generation stopped - a normalized
 DoneReason plus the raw provider string. The caller reads it off the

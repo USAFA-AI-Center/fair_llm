@@ -261,6 +261,20 @@ class TestOptionalScalars:
         assert optional_float("2.5") is None
         assert optional_float({"ns": 1}) is None
 
+    def test_optional_float_drops_overflowing_int(self):
+        from fairlib.core.limits import optional_float
+
+        # An int too large for a C double is not a usable measurement.
+        assert optional_float(10**400) is None
+        assert optional_float(-(10**400)) is None
+
+    def test_optional_float_drops_non_finite(self):
+        from fairlib.core.limits import optional_float
+
+        assert optional_float(float("nan")) is None
+        assert optional_float(float("inf")) is None
+        assert optional_float(float("-inf")) is None
+
     def test_optional_str_keeps_str_drops_others(self):
         from fairlib.core.limits import optional_str
 

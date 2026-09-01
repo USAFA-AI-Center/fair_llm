@@ -1,4 +1,4 @@
-"""Tests for fairlib.core.message.Message — focused on the importance field.
+"""Tests for fairlib.core.message.Message - focused on the importance field.
 
 Existing Message construction patterns must continue to work unchanged; the
 importance field is purely additive with a sensible default.
@@ -81,7 +81,7 @@ class TestMessageToDictRoundTrip:
 
 class TestMessageBackwardsCompatibility:
     """Existing Message construction patterns from across the codebase must
-    keep working. These are not new tests of new behavior — they pin the
+    keep working. These are not new tests of new behavior - they pin the
     contract so the importance addition cannot quietly break callers.
     """
 
@@ -490,6 +490,14 @@ class TestUsageFromDictScalarCoercion:
     def test_non_numeric_duration_drops_to_none(self, bad):
         from fairlib.core.message import Usage
 
+        assert Usage.from_dict({"total_duration_ms": bad}).total_duration_ms is None
+
+    @pytest.mark.parametrize("bad", [10**400, float("nan"), float("inf")])
+    def test_non_finite_duration_drops_without_crashing(self, bad):
+        from fairlib.core.message import Usage
+
+        # A tampered record cannot crash the whole session load, and a
+        # non-finite duration is dropped rather than stored.
         assert Usage.from_dict({"total_duration_ms": bad}).total_duration_ms is None
 
     @pytest.mark.parametrize("bad", [[1, 2, 3], {"m": "x"}, 7])
