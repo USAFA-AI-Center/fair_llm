@@ -1,0 +1,230 @@
+"""Default-deny capability bags and privilege attenuation on spawn.
+
+A CapabilityBag is the security grant set for an agent: which tools (by
+name or required_capability tag), filesystem path prefixes, network hosts,
+and models it may use. When a bag is attached, anything not granted is
+denied. Child bags must be a subset of the parent (attenuation only
+narrows). Path grants are checked only after realpath normalization.
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from typing import Iterable, Optional, Tuple
+
+from fairlib.core.errors import CapabilityAttenuationError, ConfigurationError
+
+
+def normalize_path_grant(path: str) -> str:
+    """Resolve a path grant to an absolute, symlink-resolved prefix.
+
+    Relative grants are resolved against the process cwd. Empty or
+    whitespace-only paths are rejected by the bag constructor, not here.
+    """
+    return os.path.realpath(os.path.abspath(os.path.expanduser(path)))
+
+
+def _path_covered_by_prefix(resolved: str, prefix: str) -> bool:
+    """True when resolved equals prefix or is strictly under it."""
+    if resolved == prefix:
+        return True
+    if prefix == os.sep:
+        # Realpath of "/" is "/"; every absolute path is under the root grant.
+        return resolved.startswith(os.sep)
+    if prefix.endswith(os.sep):
+        return resolved.startswith(prefix)
+    return resolved.startswith(prefix + os.sep)
+
+
+def _split_host_port(host: str) -> Tuple[str, Optional[int]]:
+    """Split a host grant into (name, port).
+
+    Accepts bare names, name:port, bracketed IPv6 ([::1]), and [ipv6]:port.
+    Returns the bare address (brackets stripped) and an optional port.
+    A bracketed name with a non-numeric :suffix raises ConfigurationError
+    (fail-closed).
+    """
+    host = host.strip().lower()
+    if host.startswith("["):
+        end = host.find("]")
+        if end == -1:
+            raise ConfigurationError(f"unclosed bracket in host grant: {host!r}")
+        name = host[1:end]
+        rest = host[end + 1 :]
+        if not rest:
+            return name, None
+        if rest.startswith(":"):
+            port_s = rest[1:]
+            if port_s.isdigit():
+                return name, int(port_s)
+            raise ConfigurationError(
+                f"host grant has non-numeric port suffix: {host!r}"
+            )
+        raise ConfigurationError(f"malformed bracketed host grant: {host!r}")
+    # Bare IPv6 has multiple colons; only treat a single :digits suffix as port.
+    if host.count(":") == 1:
+        name, _, port_s = host.rpartition(":")
+        if port_s.isdigit():
+            return name, int(port_s)
+    return host, None
+
+
+def _format_host_grant(name: str, port: Optional[int]) -> str:
+    """Canonical stored form: [addr]:port when addr contains ':', else name:port."""
+    if ":" in name:
+        base = f"[{name}]"
+        if port is not None:
+            return f"{base}:{int(port)}"
+        return name
+    if port is not None:
+        return f"{name}:{int(port)}"
+    return name
+
+
+def _normalize_host_grant(host: str) -> str:
+    """Lowercase and canonicalize a host grant into a round-trippable stored form.
+
+    Rejects forms whose stored string would parse as a different (name, port)
+    than the author wrote (for example "[a:1]" must not become host "a" port 1).
+    """
+    name, port = _split_host_port(host)
+    if not name:
+        raise ConfigurationError(f"empty host grant: {host!r}")
+    stored = _format_host_grant(name, port)
+    if _split_host_port(stored) != (name, port):
+        raise ConfigurationError(
+            f"host grant {host!r} is not round-trippable (would store as {stored!r})"
+        )
+    return stored
+
+
+def _host_outside_parent(parent: "CapabilityBag", host_grant: str) -> bool:
+    """True when host_grant is not within parent's host authority."""
+    name, port = _split_host_port(host_grant)
+    if port is not None:
+        return not parent.allows_host(name, port)
+    # Bare child requires a bare parent grant (name:port alone does not
+    # authorize every port on that name).
+    return name not in parent.hosts
+
+
+@dataclass(frozen=True)
+class CapabilityBag:
+    """Explicit grants for tools, paths, hosts, and models. Default deny."""
+
+    tools: frozenset[str] = frozenset()
+    path_prefixes: frozenset[str] = frozenset()
+    hosts: frozenset[str] = frozenset()
+    models: frozenset[str] = frozenset()
+
+    @classmethod
+    def from_grants(
+        cls,
+        *,
+        tools: Optional[Iterable[str]] = None,
+        path_prefixes: Optional[Iterable[str]] = None,
+        hosts: Optional[Iterable[str]] = None,
+        models: Optional[Iterable[str]] = None,
+    ) -> "CapabilityBag":
+        """Build a bag, normalizing path and host grants."""
+        tool_set = frozenset(t for t in (tools or ()) if t)
+        path_set = frozenset(
+            normalize_path_grant(p) for p in (path_prefixes or ()) if p and p.strip()
+        )
+        host_set = frozenset(
+            _normalize_host_grant(h) for h in (hosts or ()) if h and h.strip()
+        )
+        model_set = frozenset(m for m in (models or ()) if m)
+        return cls(
+            tools=tool_set,
+            path_prefixes=path_set,
+            hosts=host_set,
+            models=model_set,
+        )
+
+    def allows_tool(
+        self, tool_name: str, required_capability: Optional[str] = None
+    ) -> bool:
+        """True when the tool name or its required_capability tag is granted."""
+        if tool_name in self.tools:
+            return True
+        if required_capability and required_capability in self.tools:
+            return True
+        return False
+
+    def allows_path(self, path: str) -> bool:
+        """True when the normalized path is under a granted prefix."""
+        resolved = normalize_path_grant(path)
+        for prefix in self.path_prefixes:
+            if _path_covered_by_prefix(resolved, prefix):
+                return True
+        return False
+
+    def allows_host(self, host: str, port: Optional[int] = None) -> bool:
+        """True when host or host:port is granted."""
+        name, _ = _split_host_port(host)
+        if name in self.hosts:
+            return True
+        if port is not None and _format_host_grant(name, int(port)) in self.hosts:
+            return True
+        return False
+
+    def allows_model(self, model: str) -> bool:
+        """True when the model identifier is granted."""
+        return model in self.models
+
+    def is_subset_of(self, parent: "CapabilityBag") -> bool:
+        """True when every grant in this bag is within parent's authority.
+
+        Tools and models use set membership. Paths use prefix containment
+        (a child path under a parent prefix is a narrowing). Hosts use
+        allows_host coverage (parent bare host covers child host:port).
+        """
+        if not self.tools <= parent.tools:
+            return False
+        if not self.models <= parent.models:
+            return False
+        for path in self.path_prefixes:
+            if not parent.allows_path(path):
+                return False
+        for host_grant in self.hosts:
+            if _host_outside_parent(parent, host_grant):
+                return False
+        return True
+
+
+def attenuate(parent: CapabilityBag, requested: CapabilityBag) -> CapabilityBag:
+    """Return the child bag: requested within parent authority, rejecting any widen.
+
+    If requested asks for a grant the parent lacks, raise
+    CapabilityAttenuationError. Otherwise return requested (already within
+    parent authority). Callers that want the intersection without a hard fail
+    should build requested as the parent/desired intersection themselves.
+    """
+    if not requested.is_subset_of(parent):
+        widen = {
+            "tools": sorted(requested.tools - parent.tools),
+            "path_prefixes": sorted(
+                p for p in requested.path_prefixes if not parent.allows_path(p)
+            ),
+            "hosts": sorted(
+                h for h in requested.hosts if _host_outside_parent(parent, h)
+            ),
+            "models": sorted(requested.models - parent.models),
+        }
+        details = {k: v for k, v in widen.items() if v}
+        raise CapabilityAttenuationError(
+            "Child capability bag widens parent grants; attenuation only "
+            f"narrows. Extra grants: {details}",
+            parent=parent,
+            requested=requested,
+        )
+    return requested
+
+
+__all__ = [
+    "CapabilityBag",
+    "attenuate",
+    "normalize_path_grant",
+]

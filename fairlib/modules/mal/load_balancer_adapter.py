@@ -326,6 +326,7 @@ class LoadBalancerAdapter(AbstractChatModel):
             DegradedResponse: on transport failure, retry exhaustion, or a
                 response with no choices; any request exception is chained.
         """
+        self._enforce_model_capability()
         api_messages = self._messages_to_api_format(messages)
 
         # The per-attempt requests timeout is the wall-clock bound, so one

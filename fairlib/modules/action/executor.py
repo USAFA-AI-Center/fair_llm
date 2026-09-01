@@ -7,6 +7,7 @@ from typing import List, Optional, Sequence, Tuple
 from pydantic import BaseModel, ValidationError
 
 from fairlib.core.errors import (
+    CapabilityDeniedError,
     ConfigurationError,
     EgressPolicyDeniedError,
     NetworkEgressDeniedError,
@@ -15,6 +16,7 @@ from fairlib.core.errors import (
     ToolNotFoundError,
 )
 from fairlib.core.events import (
+    CapabilityDeniedEvent,
     NetworkEgressDeniedEvent,
     ScheduledGroup,
     ToolBatchScheduledEvent,
@@ -37,6 +39,10 @@ from fairlib.core.limits import exact_isinstance, exact_str, exception_text
 from fairlib.core.log import get_logger
 from fairlib.core.message import Action
 from fairlib.core.prompts.schema_render import render_schema_hint
+from fairlib.core.security_context import (
+    reset_security_manager,
+    set_security_manager,
+)
 from fairlib.core.tool_observations import synthetic_tool_observation
 
 logger = get_logger(__name__)
@@ -222,6 +228,30 @@ class ToolExecutor(AbstractToolExecutor):
 
         model = self._normalize_input(tool, tool_input)
 
+        # Default-deny capability bag: deny tools not granted before any
+        # input scan or network check runs.
+        if self.security_manager is not None:
+            check_cap = getattr(self.security_manager, "check_tool_capability", None)
+            if callable(check_cap):
+                try:
+                    check_cap(
+                        tool_name,
+                        getattr(tool, "required_capability", None),
+                    )
+                except CapabilityDeniedError as exc:
+                    self._emit_capability_denied(
+                        tool_name=tool_name,
+                        grant_kind=exc.grant_kind,
+                        resource=exc.resource,
+                        reason=str(exc),
+                    )
+                    raise ToolInvocationError(
+                        str(exc),
+                        tool_name=tool_name,
+                        kind=ToolInvocationError.Kind.CAPABILITY_DENIED,
+                        retryable=False,
+                    ) from exc
+
         # The security scanner inspects strings, so scan the normalized model's
         # serialized form, which carries every field's text.
         if self.security_manager:
@@ -240,13 +270,63 @@ class ToolExecutor(AbstractToolExecutor):
 
         self._check_network_egress(tool)
 
+        security_token = set_security_manager(self.security_manager)
         try:
             result = await tool.acall(model)
-        except ToolInvocationError:
-            # The tool typed its own failure; propagate it so tool_name and raw_output survive.
+        except CapabilityDeniedError as exc:
+            # Path (and other in-tool) capability denials bubble as typed denials.
+            self._emit_capability_denied(
+                tool_name=tool_name,
+                grant_kind=exc.grant_kind,
+                resource=exc.resource,
+                reason=str(exc),
+            )
+            raise ToolInvocationError(
+                str(exc),
+                tool_name=tool_name,
+                kind=ToolInvocationError.Kind.CAPABILITY_DENIED,
+                retryable=False,
+            ) from exc
+        except ToolInvocationError as exc:
+            # resolve_within_root may already wrap path denials; recover typed
+            # fields from the original CapabilityDeniedError cause when present.
+            if exc.kind is ToolInvocationError.Kind.CAPABILITY_DENIED:
+                cause = exc.__cause__
+                if exact_isinstance(cause, CapabilityDeniedError):
+                    grant_kind = cause.grant_kind
+                    resource = cause.resource
+                else:
+                    grant_kind = "path"
+                    resource = str(exc)
+                self._emit_capability_denied(
+                    tool_name=tool_name,
+                    grant_kind=grant_kind,
+                    resource=resource,
+                    reason=str(exc),
+                )
+            elif exact_isinstance(exc, NetworkEgressDeniedError):
+                # Runtime host denial from a tool (e.g. data_extractor): emit
+                # CapabilityDeniedEvent when the cause is a bag denial.
+                cause = exc.__cause__
+                if exact_isinstance(cause, CapabilityDeniedError):
+                    self._emit_capability_denied(
+                        tool_name=tool_name,
+                        grant_kind=cause.grant_kind,
+                        resource=cause.resource,
+                        reason=str(cause),
+                    )
+                else:
+                    self._emit_egress_denied(
+                        tool,
+                        host=exc.host,
+                        port=exc.port,
+                        reason=str(exc),
+                    )
             raise
         except Exception as exc:
             raise ToolInvocationError.wrap(tool_name, exc) from exc
+        finally:
+            reset_security_manager(security_token)
 
         if not isinstance(result, ToolOutput):
             # A return that is not the declared output schema breaks the contract;
@@ -447,6 +527,25 @@ class ToolExecutor(AbstractToolExecutor):
             )
         )
 
+    def _emit_capability_denied(
+        self,
+        *,
+        tool_name: str,
+        grant_kind: str,
+        resource: str,
+        reason: str = "",
+    ) -> None:
+        if self._events is None:
+            return
+        self._events.emit(
+            CapabilityDeniedEvent(
+                tool_name=tool_name,
+                grant_kind=grant_kind,
+                resource=resource,
+                reason=reason,
+            )
+        )
+
     def _check_network_egress(self, tool: AbstractTool) -> None:
         """Validate static network_egress declarations against the security manager.
 
@@ -533,6 +632,43 @@ class ToolExecutor(AbstractToolExecutor):
         for host, port in egress:
             try:
                 validate_egress(host, port)
+            except CapabilityDeniedError as exc:
+                logger.warning(
+                    "Capability denied network host for tool '%s': %s",
+                    tool.name,
+                    exc.resource,
+                )
+                self._emit_capability_denied(
+                    tool_name=tool.name,
+                    grant_kind=exc.grant_kind,
+                    resource=exc.resource,
+                    reason=str(exc),
+                )
+                raise ToolInvocationError(
+                    str(exc),
+                    tool_name=tool.name,
+                    kind=ToolInvocationError.Kind.CAPABILITY_DENIED,
+                    retryable=False,
+                ) from exc
+            except ConfigurationError as exc:
+                # Malformed declared host (e.g. unclosed brackets) must not
+                # escape as kind=UNKNOWN; match the declaration-shape wrap.
+                logger.warning(
+                    "Malformed network_egress host for tool '%s': %s",
+                    tool.name,
+                    exc,
+                )
+                self._emit_egress_denied(
+                    tool,
+                    host=host if isinstance(host, str) else None,
+                    port=port if isinstance(port, int) else None,
+                    reason=str(exc),
+                )
+                raise ToolInvocationError(
+                    str(exc),
+                    tool_name=tool.name,
+                    kind=ToolInvocationError.Kind.EGRESS_DENIED,
+                ) from exc
             except (EgressPolicyDeniedError, NetworkEgressDeniedError) as exc:
                 if exact_isinstance(exc, NetworkEgressDeniedError):
                     host = exc.host

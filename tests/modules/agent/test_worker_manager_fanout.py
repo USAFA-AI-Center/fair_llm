@@ -307,8 +307,10 @@ def test_security_manager_forwarded_to_executor():
 
 
 def test_security_manager_forwarded_to_worker_executors():
+    from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+
     llm = _mock_llm()
-    security = MagicMock()
+    security = BasicSecurityManager(allowed_egress=[("mgr.local", 443)])
     planner = MagicMock()
     worker = SimpleAgent(
         llm=llm,
@@ -324,8 +326,13 @@ def test_security_manager_forwarded_to_worker_executors():
         side_effect=SideEffect.READ_ONLY,
     )
     manager = build_worker_manager(llm, [worker_tool], security_manager=security)
-    assert worker.tool_executor.security_manager is security
+    # Manager keeps the caller's manager; workers get a clone so bag
+    # attenuation cannot mutate the parent mid fan-out.
     assert manager.tool_executor.security_manager is security
+    worker_sm = worker.tool_executor.security_manager
+    assert worker_sm is not security
+    assert isinstance(worker_sm, BasicSecurityManager)
+    assert worker_sm._allowed_egress == security._allowed_egress
 
 
 def test_helper_owned_kwargs_rejected_with_typed_error():

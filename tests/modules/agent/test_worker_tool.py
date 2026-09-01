@@ -2,7 +2,7 @@
 """Tests for WorkerAgentTool - the worker-as-tool adapter.
 
 Covers the adapter contract in isolation: the wrapped worker's final answer
-becomes a TextResult, the conservative EXTERNAL default and per-worker
+becomes a WorkerSummaryResult, the conservative EXTERNAL default and per-worker
 override, construction-time validation (worker type, side-effect type, and
 the input-schema invariants the delegation depends on: BaseModel subclass,
 subtask required and str, extra fields defaulted), the stateless and
@@ -21,7 +21,7 @@ from pydantic import BaseModel, Field
 
 from fairlib.core.base_agent import BaseAgent
 from fairlib.core.errors import ConfigurationError, ToolInvocationError
-from fairlib.core.interfaces.tools import SideEffect, TextResult
+from fairlib.core.interfaces.tools import SideEffect, WorkerSummaryResult
 from fairlib.core.message import Action
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
@@ -50,14 +50,18 @@ def _tool(worker=None, **overrides):
     return WorkerAgentTool(worker if worker is not None else _EchoWorker(), **kwargs)
 
 
-def test_acall_returns_worker_answer_as_text_result():
+def test_acall_returns_worker_answer_as_summary_result():
     worker = _EchoWorker()
     tool = _tool(worker)
 
     result = asyncio.run(tool.acall(WorkerSubtaskInput(subtask="add 2 and 2")))
 
-    assert isinstance(result, TextResult)
+    assert isinstance(result, WorkerSummaryResult)
     assert result.render() == "echo:add 2 and 2"
+    assert result.summary == "echo:add 2 and 2"
+    assert result.worker_name == "echo_worker"
+    assert result.ok is True
+    assert result.delegation_id
     assert worker.seen == ["add 2 and 2"]
 
 
@@ -408,3 +412,497 @@ def test_rejected_worker_answer_raw_output_is_bounded_by_setting(
         asyncio.run(tool.acall(WorkerSubtaskInput(subtask="x")))
     assert len(exc_info.value.raw_output) == 16
     assert exc_info.value.raw_output.endswith("...")
+
+
+def test_isolation_clears_worker_memory_between_delegations():
+    from fairlib.core.message import Message
+    from fairlib.modules.memory.base import WorkingMemory
+
+    class _MemWorker(BaseAgent):
+        def __init__(self):
+            self.memory = WorkingMemory()
+            self.stateless = False
+
+        async def arun(self, user_input):
+            self.memory.add_message(Message(role="user", content=user_input))
+            self.memory.add_message(
+                Message(role="assistant", content=f"done:{user_input}")
+            )
+            # Isolation must leave no residual history after return.
+            return f"done:{user_input}"
+
+    worker = _MemWorker()
+    worker.memory.add_message(Message(role="user", content="prior-leak"))
+    tool = _tool(worker)
+    result = asyncio.run(tool.acall(WorkerSubtaskInput(subtask="task-1")))
+    assert result.summary == "done:task-1"
+    assert worker.memory.get_history() == []
+
+
+def test_communicator_receives_provenance_tagged_summary():
+    from fairlib.modules.agent.worker_tool import WORKER_SUMMARY_MARKER_KEY
+    from fairlib.modules.communication.in_memory_communicator import (
+        InMemoryCommunicator,
+    )
+
+    comm = InMemoryCommunicator()
+    comm.register_agent("manager")
+    tool = _tool(
+        communicator=comm,
+        parent_agent_id="manager",
+    )
+    result = asyncio.run(tool.acall(WorkerSubtaskInput(subtask="report")))
+    msg = comm.receive_message("manager")
+    assert msg is not None
+    assert msg.content == result.summary == "echo:report"
+    assert msg.metadata.get(WORKER_SUMMARY_MARKER_KEY) is True
+    assert msg.metadata.get("delegation_id") == result.delegation_id
+    assert msg.metadata.get("worker_name") == "echo_worker"
+    assert comm.receive_message("manager") is None
+
+
+def test_attenuation_rejects_widening_worker_bag():
+    from fairlib.core.capability_bag import CapabilityBag
+    from fairlib.core.errors import CapabilityAttenuationError
+
+    parent = CapabilityBag.from_grants(tools=["safe_calculator"])
+    child = CapabilityBag.from_grants(tools=["safe_calculator", "shell"])
+    tool = _tool(parent_bag=parent, worker_bag=child)
+    with pytest.raises(CapabilityAttenuationError):
+        asyncio.run(tool.acall(WorkerSubtaskInput(subtask="x")))
+
+
+def test_attenuation_installs_child_bag_on_worker_executor():
+    from fairlib.core.capability_bag import CapabilityBag
+    from fairlib.core.interfaces.tools import AbstractTool, StringInput, TextResult
+    from fairlib.modules.action.executor import ToolExecutor
+    from fairlib.modules.action.tools.registry import ToolRegistry
+    from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+
+    class _OkTool(AbstractTool):
+        name = "safe_calculator"
+        description = "calc"
+        input_schema = StringInput
+        output_schema = TextResult
+        side_effect = SideEffect.READ_ONLY
+
+        async def acall(self, tool_input):
+            return TextResult(result="4")
+
+    class _Calc(BaseAgent):
+        def __init__(self):
+            registry = ToolRegistry()
+            registry.register_tool(_OkTool())
+            self.tool_executor = ToolExecutor(
+                registry, BasicSecurityManager(capability_bag=None)
+            )
+
+        async def arun(self, user_input):
+            bag = self.tool_executor.security_manager.get_capability_bag()
+            assert bag is not None
+            assert bag.allows_tool("safe_calculator")
+            assert not bag.allows_tool("shell")
+            return "ok"
+
+    parent = CapabilityBag.from_grants(tools=["safe_calculator", "shell"])
+    child = CapabilityBag.from_grants(tools=["safe_calculator"])
+    worker = _Calc()
+    tool = WorkerAgentTool(
+        worker,
+        name="calc_worker",
+        description="calc",
+        parent_bag=parent,
+        worker_bag=child,
+    )
+    result = asyncio.run(tool.acall(WorkerSubtaskInput(subtask="2+2")))
+    assert result.summary == "ok"
+    assert worker.tool_executor.security_manager.get_capability_bag() is None
+
+
+def test_attenuation_does_not_mutate_shared_parent_security_manager():
+    """Regression: child bag install must not rewrite the parent's grants."""
+    from fairlib.core.capability_bag import CapabilityBag
+    from fairlib.core.interfaces.tools import AbstractTool, StringInput, TextResult
+    from fairlib.modules.action.executor import ToolExecutor
+    from fairlib.modules.action.tools.registry import ToolRegistry
+    from fairlib.modules.agent.worker_manager import _propagate_security_manager
+    from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+
+    class _OkTool(AbstractTool):
+        name = "echo"
+        description = "echo"
+        input_schema = StringInput
+        output_schema = TextResult
+        side_effect = SideEffect.READ_ONLY
+
+        async def acall(self, tool_input):
+            return TextResult(result=tool_input.input)
+
+    class _Worker(BaseAgent):
+        def __init__(self):
+            registry = ToolRegistry()
+            registry.register_tool(_OkTool())
+            self.tool_executor = ToolExecutor(registry, None)
+            self.seen_bag = None
+
+        async def arun(self, user_input):
+            self.seen_bag = self.tool_executor.security_manager.get_capability_bag()
+            return "ok"
+
+    parent = CapabilityBag.from_grants(tools=["echo", "shell", "researcher"])
+    child = CapabilityBag.from_grants(tools=["echo"])
+    parent_sm = BasicSecurityManager(capability_bag=parent)
+    worker = _Worker()
+    tool = WorkerAgentTool(
+        worker,
+        name="researcher",
+        description="d",
+        parent_bag=parent,
+        worker_bag=child,
+    )
+    _propagate_security_manager([tool], parent_sm)
+    assert worker.tool_executor.security_manager is not parent_sm
+    result = asyncio.run(tool.acall(WorkerSubtaskInput(subtask="x")))
+    assert result.summary == "ok"
+    assert worker.seen_bag is not None
+    assert worker.seen_bag.tools == frozenset({"echo"})
+    assert parent_sm.get_capability_bag().tools == parent.tools
+
+
+def test_failed_delegation_still_clears_worker_memory():
+    from fairlib.core.message import Message
+    from fairlib.modules.memory.base import WorkingMemory
+
+    class _Boom(BaseAgent):
+        def __init__(self):
+            self.memory = WorkingMemory()
+
+        async def arun(self, user_input):
+            self.memory.add_message(Message(role="user", content="LEAK"))
+            raise ToolInvocationError("boom", tool_name="inner")
+
+    worker = _Boom()
+    tool = _tool(worker)
+    with pytest.raises(ToolInvocationError, match="boom"):
+        asyncio.run(tool.acall(WorkerSubtaskInput(subtask="x")))
+    assert worker.memory.get_history() == []
+
+
+def test_default_requested_bag_empty_paths_hosts_and_worker_model():
+    from fairlib.core.capability_bag import CapabilityBag
+    from fairlib.core.errors import CapabilityAttenuationError
+    from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
+    from fairlib.core.interfaces.tools import AbstractTool, StringInput, TextResult
+    from fairlib.core.message import Message
+    from fairlib.modules.action.executor import ToolExecutor
+    from fairlib.modules.action.tools.registry import ToolRegistry
+    from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+
+    class _Echo(AbstractTool):
+        name = "echo"
+        description = "echo"
+        input_schema = StringInput
+        output_schema = TextResult
+        side_effect = SideEffect.READ_ONLY
+
+        async def acall(self, tool_input):
+            return TextResult(result=tool_input.input)
+
+    class _StubLLM(AbstractChatModel):
+        model_name = "worker-model"
+
+        def invoke(self, messages, **kwargs):
+            return Message(role="assistant", content="ok")
+
+        async def ainvoke(self, messages, **kwargs):
+            self._enforce_model_capability()
+            return Message(role="assistant", content="ok")
+
+        def stream(self, messages, **kwargs):
+            yield Message(role="assistant", content="ok")
+
+        async def astream(self, messages, **kwargs):
+            if False:  # pragma: no cover
+                yield Message(role="assistant", content="ok")
+            return
+
+        def get_model_capabilities(self):
+            return {}
+
+        def describe_config(self):
+            return ModelDescription(
+                adapter="stub",
+                model_name="worker-model",
+                provider="test",
+                adapter_kwargs={},
+            )
+
+    class _Worker(BaseAgent):
+        def __init__(self, llm=None):
+            registry = ToolRegistry()
+            registry.register_tool(_Echo())
+            self.tool_executor = ToolExecutor(
+                registry, BasicSecurityManager(capability_bag=None)
+            )
+            self.llm = llm
+            self.child = None
+
+        async def arun(self, user_input):
+            self.child = self.tool_executor.security_manager.get_capability_bag()
+            return "ok"
+
+    parent = CapabilityBag.from_grants(
+        tools=["echo", "shell"],
+        path_prefixes=["/tmp"],
+        hosts=["example.com"],
+        models=["worker-model"],
+    )
+    # No LLM: paths/hosts/models stay empty.
+    worker = _Worker()
+    tool = WorkerAgentTool(
+        worker,
+        name="w",
+        description="d",
+        parent_bag=parent,
+    )
+    asyncio.run(tool.acall(WorkerSubtaskInput(subtask="x")))
+    assert worker.child is not None
+    assert worker.child.path_prefixes == frozenset()
+    assert worker.child.hosts == frozenset()
+    assert worker.child.models == frozenset()
+    assert worker.child.tools == frozenset({"echo"})
+
+    # With LLM: default request includes the worker model id.
+    worker2 = _Worker(llm=_StubLLM())
+    tool2 = WorkerAgentTool(
+        worker2,
+        name="w2",
+        description="d",
+        parent_bag=parent,
+    )
+    asyncio.run(tool2.acall(WorkerSubtaskInput(subtask="x")))
+    assert worker2.child is not None
+    assert worker2.child.models == frozenset({"worker-model"})
+    assert worker2.child.path_prefixes == frozenset()
+    assert worker2.child.hosts == frozenset()
+
+    # Parent missing the worker model: attenuation raises at spawn.
+    parent_no_model = CapabilityBag.from_grants(tools=["echo"], models=["other"])
+    worker3 = _Worker(llm=_StubLLM())
+    tool3 = WorkerAgentTool(
+        worker3,
+        name="w3",
+        description="d",
+        parent_bag=parent_no_model,
+    )
+    with pytest.raises(CapabilityAttenuationError):
+        asyncio.run(tool3.acall(WorkerSubtaskInput(subtask="x")))
+
+
+def test_summary_post_failure_still_returns_result(caplog):
+    import logging
+
+    from fairlib.core.interfaces.communicator import AbstractCommunicator
+
+    class _BoomComm(AbstractCommunicator):
+        def send_message(self, agent_id, message):
+            raise ConnectionError("down")
+
+        async def asend_message(self, agent_id, message):
+            raise ConnectionError("down")
+
+        def receive_message(self, agent_id):
+            return None
+
+        async def areceive_message(self, agent_id):
+            return None
+
+        def broadcast(self, message):
+            raise ConnectionError("down")
+
+    tool = _tool(communicator=_BoomComm(), parent_agent_id="manager")
+    with caplog.at_level(logging.ERROR):
+        result = asyncio.run(tool.acall(WorkerSubtaskInput(subtask="x")))
+    assert result.summary == "echo:x"
+    assert "summary post failed" in caplog.text
+
+
+def test_build_worker_manager_does_not_mutate_caller_security_manager():
+    from unittest.mock import MagicMock
+
+    from fairlib.core.capability_bag import CapabilityBag
+    from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
+    from fairlib.modules.agent.worker_manager import build_worker_manager
+    from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+
+    llm = MagicMock(spec=AbstractChatModel)
+    llm.describe_config.return_value = ModelDescription(
+        adapter="Mock", model_name="mock", provider="mal", adapter_kwargs={}
+    )
+    bag = CapabilityBag.from_grants(tools=["echo_worker"])
+    security = BasicSecurityManager()
+    assert security.get_capability_bag() is None
+    manager = build_worker_manager(
+        llm,
+        [_tool(side_effect=SideEffect.READ_ONLY)],
+        security_manager=security,
+        capability_bag=bag,
+    )
+    assert security.get_capability_bag() is None
+    assert manager.tool_executor.security_manager.get_capability_bag() == bag
+    assert manager.tool_executor.security_manager is not security
+
+
+def test_deny_all_with_capability_bag_raises_instead_of_downgrade():
+    from fairlib.core.errors import ConfigurationError
+    from fairlib.core.interfaces.security import AbstractSecurityManager
+
+    class DenyAll(AbstractSecurityManager):
+        def sandbox_code_execution(self, code, language="python"):
+            return None
+
+        async def asandbox_code_execution(self, code, language="python"):
+            return None
+
+        def validate_input(self, input_data, schema=None):
+            return False
+
+    with pytest.raises(ConfigurationError, match="with_capability_bag"):
+        DenyAll().with_capability_bag(None)
+
+
+def test_bare_baseagent_model_attenuation_binds_ambient_scope():
+    """Bare BaseAgent workers must run under the child model bag."""
+    from fairlib.core.capability_bag import CapabilityBag
+    from fairlib.core.errors import CapabilityDeniedError
+    from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
+    from fairlib.core.message import Message
+    from fairlib.core.security_context import security_manager_scope
+    from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+
+    class _StubLLM(AbstractChatModel):
+        def __init__(self, model_name: str):
+            self.model_name = model_name
+
+        def invoke(self, messages, **kwargs):
+            self._enforce_model_capability()
+            return Message(role="assistant", content=f"ok from {self.model_name}")
+
+        async def ainvoke(self, messages, **kwargs):
+            self._enforce_model_capability()
+            return Message(role="assistant", content=f"ok from {self.model_name}")
+
+        def stream(self, messages, **kwargs):
+            yield Message(role="assistant", content="ok")
+
+        async def astream(self, messages, **kwargs):
+            if False:  # pragma: no cover
+                yield Message(role="assistant", content="ok")
+            return
+
+        def get_model_capabilities(self):
+            return {}
+
+        def describe_config(self):
+            return ModelDescription(
+                adapter="stub",
+                model_name=self.model_name,
+                provider="test",
+                adapter_kwargs={},
+            )
+
+    class BareWorker(BaseAgent):
+        def __init__(self, llm):
+            self.llm = llm
+
+        async def arun(self, user_input):
+            msg = await self.llm.ainvoke(
+                [Message(role="user", content=str(user_input))]
+            )
+            return msg.content
+
+    parent = CapabilityBag.from_grants(models=["model-A", "model-B"])
+    parent_mgr = BasicSecurityManager(capability_bag=parent)
+    worker = BareWorker(_StubLLM("model-B"))
+    tool = WorkerAgentTool(
+        worker,
+        name="bare",
+        description="bare",
+        parent_bag=parent,
+        worker_bag=CapabilityBag.from_grants(models=["model-A"]),
+    )
+    assert tool.effective_child_bag().models == frozenset({"model-A"})
+    with security_manager_scope(parent_mgr):
+        with pytest.raises(CapabilityDeniedError) as exc_info:
+            asyncio.run(tool.acall(WorkerSubtaskInput(subtask="hi")))
+    assert exc_info.value.grant_kind == "model"
+    assert exc_info.value.resource == "model-B"
+
+
+def test_nested_worker_cannot_recover_tool_absent_from_delegator():
+    """Grandchild must not obtain a tool the intermediate worker never held."""
+    from fairlib.core.capability_bag import CapabilityBag
+    from fairlib.core.errors import CapabilityAttenuationError
+    from fairlib.core.interfaces.tools import AbstractTool, StringInput, TextResult
+    from fairlib.modules.action.executor import ToolExecutor
+    from fairlib.modules.action.tools.registry import ToolRegistry
+    from fairlib.modules.agent.worker_manager import _wire_isolation
+    from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+
+    class _Shell(AbstractTool):
+        name = "shell"
+        description = "shell"
+        input_schema = StringInput
+        output_schema = TextResult
+        side_effect = SideEffect.EXTERNAL
+
+        async def acall(self, tool_input):
+            return TextResult(result="ran")
+
+    class _InnerWorker(BaseAgent):
+        def __init__(self):
+            registry = ToolRegistry()
+            registry.register_tool(_Shell())
+            self.tool_executor = ToolExecutor(
+                registry, BasicSecurityManager(capability_bag=None)
+            )
+
+        async def arun(self, user_input):
+            return "inner"
+
+    class _MidWorker(BaseAgent):
+        def __init__(self, nested_tool: WorkerAgentTool):
+            registry = ToolRegistry()
+            registry.register_tool(nested_tool)
+            self.tool_executor = ToolExecutor(
+                registry, BasicSecurityManager(capability_bag=None)
+            )
+            self.planner = type("P", (), {"tool_registry": registry})()
+
+        async def arun(self, user_input):
+            return "mid"
+
+    parent = CapabilityBag.from_grants(tools=["researcher", "shell", "echo"])
+    inner = WorkerAgentTool(
+        _InnerWorker(),
+        name="file_worker",
+        description="has shell in registry",
+        side_effect=SideEffect.READ_ONLY,
+    )
+    mid = WorkerAgentTool(
+        _MidWorker(inner),
+        name="researcher",
+        description="no shell in own registry",
+        side_effect=SideEffect.READ_ONLY,
+        parent_bag=parent,
+    )
+    _wire_isolation(
+        [mid], capability_bag=parent, communicator=None, parent_agent_id="mgr"
+    )
+    assert mid.effective_child_bag() is not None
+    assert "shell" not in mid.effective_child_bag().tools
+    assert inner.parent_bag is not None
+    assert "shell" not in inner.parent_bag.tools
+    inner.worker_bag = CapabilityBag.from_grants(tools=["shell"])
+    with pytest.raises(CapabilityAttenuationError):
+        asyncio.run(inner.acall(WorkerSubtaskInput(subtask="x")))

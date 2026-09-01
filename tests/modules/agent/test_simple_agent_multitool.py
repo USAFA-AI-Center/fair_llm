@@ -236,6 +236,8 @@ def test_batch_path_defers_events_to_executor_when_bus_shared(
     class _SharedBusExecutor:
         # Quacks like an executor whose event_bus IS the agent's bus; emits
         # nothing itself so any Pre event seen here is the loop double-emitting.
+        security_manager = None
+
         def __init__(self, bus):
             self.event_bus = bus
 
@@ -262,6 +264,8 @@ def test_batch_path_defers_events_to_executor_when_bus_shared(
 
 def test_constructor_raises_on_mismatched_event_buses(mock_components, build_agent):
     class _OtherBusExecutor:
+        security_manager = None
+
         def __init__(self):
             self.event_bus = AgentEventBus()
 

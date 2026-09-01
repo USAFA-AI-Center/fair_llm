@@ -97,6 +97,11 @@ class GlobTool(RootedFileTool):
             # anything that does not stay confined.
             if resolved != self._root and not resolved.is_relative_to(self._root):
                 continue
+            # Capability path grants apply to every match, same as list/read.
+            try:
+                self._resolve(self._relative(resolved))
+            except ToolInvocationError:
+                continue
             try:
                 stat = path.stat()
             except OSError:

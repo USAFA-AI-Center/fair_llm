@@ -21,6 +21,7 @@ from typing import List, Optional, Tuple, Union
 from fairlib.core.base_agent import BaseAgent
 from fairlib.core.capabilities import AgentCapability
 from fairlib.core.errors import (
+    CapabilityDeniedError,
     ConfigurationError,
     DegradedResponse,
     FairlibError,
@@ -34,6 +35,7 @@ from fairlib.core.errors import (
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
     AgentStepEvent,
+    CapabilityDeniedEvent,
     DegradedResponseEvent,
     GuardType,
     LifecycleHookPoint,
@@ -70,6 +72,10 @@ from fairlib.core.limits import (
 )
 from fairlib.core.log import get_logger
 from fairlib.core.message import Action, FinalAnswer, Message
+from fairlib.core.security_context import (
+    reset_security_manager,
+    set_security_manager,
+)
 from fairlib.core.streaming import consume_model_stream
 from fairlib.core.tool_observations import synthetic_tool_observation
 from fairlib.modules.agent.hooks import (
@@ -348,6 +354,29 @@ class SimpleAgent(BaseAgent):
             The agent's final answer as a string. Never returns a
             placeholder or apology copy on failure; failures raise.
         """
+        _sec_token = set_security_manager(self.tool_executor.security_manager)
+        try:
+            return await self._arun_with_security_bound(
+                user_input,
+                validator=validator,
+                action_verifier=action_verifier,
+                lifecycle_hooks=lifecycle_hooks,
+                max_retries=max_retries,
+                similarity_threshold=similarity_threshold,
+            )
+        finally:
+            reset_security_manager(_sec_token)
+
+    async def _arun_with_security_bound(
+        self,
+        user_input: Union[str, Message],
+        *,
+        validator: Optional[Validator] = None,
+        action_verifier: Optional[Union[AbstractActionVerifier, ActionVerifier]] = None,
+        lifecycle_hooks: Optional[AbstractLifecycleHooks] = None,
+        max_retries: int = 2,
+        similarity_threshold: float = 0.95,
+    ) -> str:
         # For stateless worker agents, clear memory at the start of each task.
         if self.stateless:
             self.memory.clear()
@@ -543,6 +572,9 @@ class SimpleAgent(BaseAgent):
                         plan_result, max_actions_per_turn=self._max_actions_per_turn
                     )
                 _consecutive_parse_failures = 0
+            except CapabilityDeniedError as exc:
+                self._emit_capability_denied(exc)
+                raise
             except DegradedResponse as exc:
                 self._emit_degraded_response(exc)
                 raise
@@ -972,6 +1004,9 @@ class SimpleAgent(BaseAgent):
                     source=StreamSource.VALIDATOR_REWRITE,
                 )
             response_msg = await self.llm.ainvoke(rewrite_messages)
+        except CapabilityDeniedError as exc:
+            self._emit_capability_denied(exc)
+            raise
         except DegradedResponse as exc:
             self._emit_degraded_response(exc)
             raise
@@ -980,6 +1015,20 @@ class SimpleAgent(BaseAgent):
         return content if isinstance(content, str) else ""
 
     # Event emission helpers
+
+    def _emit_capability_denied(self, exc: CapabilityDeniedError) -> None:
+        """Emit a CapabilityDeniedEvent for a model-axis denial outside dispatch.
+
+        Observability only, not control flow: the caller re-raises right after.
+        """
+        self.events.emit(
+            CapabilityDeniedEvent(
+                grant_kind=exc.grant_kind,
+                resource=exc.resource,
+                tool_name="",
+                reason=str(exc),
+            )
+        )
 
     def _emit_degraded_response(self, exc: DegradedResponse) -> None:
         """Emit a DegradedResponseEvent for a degraded LLM call.

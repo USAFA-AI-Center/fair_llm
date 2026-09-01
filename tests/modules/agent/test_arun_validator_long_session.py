@@ -99,6 +99,8 @@ class _NoopExecutor:
     FinalAnswer immediately), so the executor needs no behavior.
     """
 
+    security_manager = None
+
     def execute(self, tool_name, tool_input):  # pragma: no cover
         return ""
 

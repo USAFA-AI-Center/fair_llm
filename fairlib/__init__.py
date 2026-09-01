@@ -38,6 +38,8 @@ from fairlib.core.errors import (
     ToolInputValidationError,
     NetworkEgressDeniedError,
     EgressPolicyDeniedError,
+    CapabilityDeniedError,
+    CapabilityAttenuationError,
     MaxStepsExceeded,
     InvalidAgentInputError,
     ValidatorRejectedError,
@@ -78,6 +80,7 @@ from fairlib.core.events import (
     SummarizationReason,
     ToolBatchScheduledEvent,
     NetworkEgressDeniedEvent,
+    CapabilityDeniedEvent,
     ToolCallPostEvent,
     ToolCallPreEvent,
     ToolCallRetryEvent,
@@ -219,7 +222,10 @@ _LAZY_LOAD_MAP = {
     "ToolCallResult": "fairlib.core.interfaces.executor",
     "ToolOutput": "fairlib.core.interfaces.tools",
     "TextResult": "fairlib.core.interfaces.tools",
+    "WorkerSummaryResult": "fairlib.core.interfaces.tools",
     "StringInput": "fairlib.core.interfaces.tools",
+    "CapabilityBag": "fairlib.core.capability_bag",
+    "attenuate": "fairlib.core.capability_bag",
     # Built-in Tools
     "SafeCalculatorTool": "fairlib.modules.action.tools.builtin_tools.safe_calculator",
     "AdvancedCalculusTool": "fairlib.modules.action.tools.advanced_calculus_tool",
@@ -293,7 +299,10 @@ __all__ = [
     "SideEffect",
     "ToolOutput",
     "TextResult",
+    "WorkerSummaryResult",
     "StringInput",
+    "CapabilityBag",
+    "attenuate",
     "FairlibError",
     "PlannerParseError",
     "AdapterError",
@@ -303,6 +312,8 @@ __all__ = [
     "ToolInputValidationError",
     "NetworkEgressDeniedError",
     "EgressPolicyDeniedError",
+    "CapabilityDeniedError",
+    "CapabilityAttenuationError",
     "MaxStepsExceeded",
     "InvalidAgentInputError",
     "ValidatorRejectedError",
@@ -342,6 +353,7 @@ __all__ = [
     "ToolBatchScheduledEvent",
     "ToolCallPostEvent",
     "NetworkEgressDeniedEvent",
+    "CapabilityDeniedEvent",
     "ToolCallPreEvent",
     "ToolCallRetryEvent",
     "UnverifiedCompletionEvent",
@@ -566,7 +578,17 @@ if TYPE_CHECKING:
     from fairlib.core.interfaces.planner import AbstractPlanner
     from fairlib.core.interfaces.streaming import AbstractStreamFilter
     from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry
-    from fairlib.core.interfaces.tools import StringInput, TextResult, ToolOutput
+    from fairlib.core.interfaces.tools import (
+        StringInput,
+        TextResult,
+        ToolOutput,
+        WorkerSummaryResult,
+    )
+    from fairlib.core.capability_bag import CapabilityBag, attenuate
+    from fairlib.core.errors import (
+        CapabilityAttenuationError,
+        CapabilityDeniedError,
+    )
     from fairlib.core.interfaces.memory import (
         AbstractMemory,
         AbstractArtifactReGrounder,

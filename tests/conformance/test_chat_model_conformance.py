@@ -71,15 +71,18 @@ class ConformingFakeModel(AbstractChatModel):
         )
 
     def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
+        self._enforce_model_capability()
         self._record(messages)
         return Message(role="assistant", content=self.reply_text)
 
     async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
+        self._enforce_model_capability()
         await asyncio.sleep(0.06)
         self._record(messages)
         return Message(role="assistant", content=self.reply_text)
 
     def stream(self, messages: List[Message], **kwargs: Any) -> Iterator[Message]:
+        self._enforce_model_capability()
         self._record(messages)
         for piece in (self.reply_text[:3], self.reply_text[3:]):
             yield Message(role="assistant", content=piece)
@@ -87,6 +90,7 @@ class ConformingFakeModel(AbstractChatModel):
     async def astream(
         self, messages: List[Message], **kwargs: Any
     ) -> AsyncIterator[Message]:
+        self._enforce_model_capability()
         self._record(messages)
         for piece in (self.reply_text[:3], self.reply_text[3:]):
             await asyncio.sleep(0)

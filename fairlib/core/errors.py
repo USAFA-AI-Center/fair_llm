@@ -15,6 +15,7 @@ Hierarchy:
             ToolInputValidationError
             NetworkEgressDeniedError
         EgressPolicyDeniedError
+        CapabilityDeniedError
         MaxStepsExceeded
         InvalidAgentInputError
         ValidatorRejectedError
@@ -23,6 +24,7 @@ Hierarchy:
         LifecycleHookError
         EventBusError
         ConfigurationError
+            CapabilityAttenuationError
         DocumentProcessingError
         CitationVerificationError
         ToolLookupError
@@ -32,7 +34,7 @@ Hierarchy:
 """
 
 from enum import Enum
-from typing import Any, List, Optional
+from typing import Any, List, Optional, Union
 
 from pydantic import ValidationError
 
@@ -55,6 +57,9 @@ __all__ = [
     "ToolInputValidationError",
     "EgressPolicyDeniedError",
     "NetworkEgressDeniedError",
+    "CapabilityDeniedError",
+    "GrantKind",
+    "CapabilityAttenuationError",
     "MaxStepsExceeded",
     "InvalidAgentInputError",
     "ValidatorRejectedError",
@@ -379,6 +384,7 @@ class ToolInvocationError(FairlibError):
         CONNECTION = "connection"
         VALIDATION = "validation"
         EGRESS_DENIED = "egress_denied"
+        CAPABILITY_DENIED = "capability_denied"
         RATE_LIMIT = "rate_limit"
         TOOL_NOT_FOUND = "tool_not_found"
         UNKNOWN = "unknown"
@@ -418,6 +424,14 @@ class ToolInvocationError(FairlibError):
                 host=exc.host,
                 port=exc.port,
                 tool_name=tool_name,
+            )
+
+        if exact_isinstance(exc, CapabilityDeniedError):
+            return ToolInvocationError(
+                str(exc),
+                tool_name=tool_name,
+                kind=cls.Kind.CAPABILITY_DENIED,
+                retryable=False,
             )
 
         kind = cls.Kind.UNKNOWN
@@ -520,6 +534,36 @@ class EgressPolicyDeniedError(FairlibError):
         super().__init__(message)
         self.host = host
         self.port = port
+
+
+class GrantKind(str, Enum):
+    """Closed taxonomy for capability-bag denial axes."""
+
+    TOOL = "tool"
+    PATH = "path"
+    HOST = "host"
+    MODEL = "model"
+
+
+class CapabilityDeniedError(FairlibError):
+    """Raised when a capability bag denies a tool, path, host, or model.
+
+    The executor wraps this into ToolInvocationError(kind=CAPABILITY_DENIED)
+    once the dispatching tool name is known.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        grant_kind: Union[str, GrantKind],
+        resource: str,
+    ) -> None:
+        super().__init__(message)
+        self.grant_kind = (
+            grant_kind.value if isinstance(grant_kind, GrantKind) else grant_kind
+        )
+        self.resource = resource
 
 
 class NetworkEgressDeniedError(ToolInvocationError):
@@ -745,6 +789,21 @@ class ConfigurationError(FairlibError):
     A setup problem the caller must fix before a call can succeed, as
     opposed to AdapterError, which is a runtime provider failure.
     """
+
+
+class CapabilityAttenuationError(ConfigurationError):
+    """Raised when a child capability bag would widen the parent's grants."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        parent: Any = None,
+        requested: Any = None,
+    ) -> None:
+        super().__init__(message)
+        self.parent = parent
+        self.requested = requested
 
 
 class DocumentProcessingError(FairlibError):

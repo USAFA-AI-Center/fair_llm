@@ -12,8 +12,11 @@ import fairlib
 
 PROMOTED_NAMES = [
     "TextResult",
+    "WorkerSummaryResult",
     "ToolOutput",
     "StringInput",
+    "CapabilityBag",
+    "attenuate",
     "BreakerState",
     "CircuitBreakerRegistry",
     "load_agent",

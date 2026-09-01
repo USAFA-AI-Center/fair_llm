@@ -22,6 +22,7 @@ from urllib.parse import urlunparse
 
 from fairlib import Message
 from fairlib.core.errors import (
+    CapabilityDeniedError,
     DocumentProcessingError,
     EgressPolicyDeniedError,
     NetworkEgressDeniedError,
@@ -171,7 +172,12 @@ class ContentFetcher:
         Returns (content_bytes, content_type, metadata). On a fetch failure the
         first two are None and metadata carries the error.
         """
-        if self.security_manager is not None:
+        # Prefer ambient manager (worker attenuation) over the construction-time
+        # injection so spawn-scoped child bags reach input-derived hosts.
+        from fairlib.core.security_context import current_security_manager
+
+        security = current_security_manager() or self.security_manager
+        if security is not None:
             parsed = urlparse(url)
             host = parsed.hostname
             if host:
@@ -179,7 +185,16 @@ class ContentFetcher:
                 if port is None:
                     port = 443 if parsed.scheme == "https" else 80
                 try:
-                    self.security_manager.validate_network_egress(host, port)
+                    security.validate_network_egress(host, port)
+                except CapabilityDeniedError as exc:
+                    # Bag host denial: keep local host/port (IPv6-safe); do not
+                    # re-parse exc.resource.
+                    raise NetworkEgressDeniedError(
+                        str(exc),
+                        host=host,
+                        port=port,
+                        tool_name=self.tool_name,
+                    ) from exc
                 except EgressPolicyDeniedError as exc:
                     raise NetworkEgressDeniedError(
                         str(exc),
