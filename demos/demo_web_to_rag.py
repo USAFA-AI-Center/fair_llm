@@ -28,6 +28,7 @@ from fairlib.modules.action.tools.builtin_tools.web_searcher import WebSearcherT
 from fairlib.modules.action.tools.rag_tool import RAGQueryInput
 from fairlib.modules.memory.retriever_rerank import CrossEncoderRerankingRetriever
 from fairlib.modules.memory.vector_faiss import FaissVectorStore
+from fairlib.utils.chunking import resolve_chunking_strategy
 
 
 async def main() -> None:
@@ -67,7 +68,11 @@ async def main() -> None:
 
     embedder = SentenceTransformerEmbedder(model_name=embed_model)
     store = FaissVectorStore(embedder=embedder, index_dir=str(index_dir))
-    ingestor = WebRAGIngestor(searcher, store)
+    ingestor = WebRAGIngestor(
+        searcher,
+        store,
+        chunker=resolve_chunking_strategy("semantic"),
+    )
 
     print("Web ingestion")
     print("---------------")

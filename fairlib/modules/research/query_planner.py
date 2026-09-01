@@ -70,7 +70,10 @@ class ResearchQueryPlanner:
         match = re.search(r"\{.*\}", content, re.DOTALL)
         if not match:
             return self._plan_heuristic(query, freshness_required=freshness_required)
-        data: dict[str, Any] = json.loads(match.group(0))
+        try:
+            data: dict[str, Any] = json.loads(match.group(0))
+        except (json.JSONDecodeError, AttributeError):
+            return self._plan_heuristic(query, freshness_required=freshness_required)
         return ResearchPlan(
             original_query=query,
             sub_questions=list(data.get("sub_questions") or []),

@@ -1,4 +1,4 @@
-"""Deep web research demo: federated search → acquire → hybrid retrieve → grounded answer.
+"""Deep web research demo: federated search -> acquire -> hybrid retrieve -> grounded answer.
 
 Requires at least one search API key (TAVILY_API_KEY and/or EXA_API_KEY).
 Optional: QDRANT_URL for hybrid retrieval (falls back to in-memory FAISS if unset).
@@ -28,6 +28,7 @@ from fairlib.modules.research.content_acquisition import (
 )
 from fairlib.modules.research.federated_search import FederatedSearch
 from fairlib.modules.research.orchestrator import DeepResearchOrchestrator
+from fairlib.utils.chunking import resolve_chunking_strategy
 
 
 async def main() -> None:
@@ -114,6 +115,7 @@ async def main() -> None:
         acquisition,
         memory,
         retriever,
+        chunker=resolve_chunking_strategy("semantic"),
         max_iterations=getattr(loop_cfg, "max_iterations", 4),
         max_search_queries=getattr(loop_cfg, "max_search_queries", 12),
         max_sources=getattr(loop_cfg, "max_sources", 40),

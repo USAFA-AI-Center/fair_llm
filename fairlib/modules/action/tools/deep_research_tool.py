@@ -4,17 +4,15 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field
 
-from fairlib.core.errors import ToolInvocationError
+from fairlib.core.errors import DegradedResponse, ToolInvocationError
 from fairlib.core.interfaces.tools import (
     AbstractTool,
     SideEffect,
     TextResult,
     ToolOutput,
 )
-from fairlib.modules.research.orchestrator import (
-    DeepResearchOrchestrator,
-    DeepResearchReport,
-)
+from fairlib.modules.research.models import DeepResearchReport
+from fairlib.modules.research.orchestrator import DeepResearchOrchestrator
 
 
 class DeepResearchInput(BaseModel):
@@ -42,7 +40,10 @@ class DeepResearchTool(AbstractTool):
     required_capability = "network"
 
     def __init__(
-        self, orchestrator: DeepResearchOrchestrator, *, network_egress
+        self,
+        orchestrator: DeepResearchOrchestrator,
+        *,
+        network_egress: tuple[tuple[str, int], ...],
     ) -> None:
         self.orchestrator = orchestrator
         self.network_egress = network_egress
@@ -57,5 +58,17 @@ class DeepResearchTool(AbstractTool):
             raise ToolInvocationError(
                 f"Deep research failed: {report.stop_reason}",
                 tool_name=self.name,
+            )
+        if report.stop_reason == "BUDGET_EXHAUSTED" and not report.answer.strip():
+            raise DegradedResponse.for_kind(
+                DegradedResponse.Kind.RESOURCE_EXHAUSTED,
+                "Deep research stopped: budget exhausted before synthesis.",
+                provider="deep_research",
+            )
+        if report.stop_reason == "NO_NEW_EVIDENCE" and report.evidence_items == 0:
+            raise DegradedResponse.for_kind(
+                DegradedResponse.Kind.MALFORMED_RESPONSE,
+                "Deep research found no evidence for the query.",
+                provider="deep_research",
             )
         return TextResult(result=report.model_dump_json(indent=2))

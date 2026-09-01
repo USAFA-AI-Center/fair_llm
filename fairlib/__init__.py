@@ -249,7 +249,8 @@ _LAZY_LOAD_MAP = {
     "WebRAGIngestTool": "fairlib.modules.action.tools.web_rag_ingest_tool",
     "DeepResearchTool": "fairlib.modules.action.tools.deep_research_tool",
     "DeepResearchOrchestrator": "fairlib.modules.research.orchestrator",
-    "DeepResearchReport": "fairlib.modules.research.orchestrator",
+    "build_deep_research_agent": "fairlib.modules.research.agent_factory",
+    "DeepResearchReport": "fairlib.modules.research.models",
     "GradeEssayFromRubricTool": "fairlib.modules.action.tools.grading_tool",
     "GradeCodeFromRubricTool": "fairlib.modules.action.tools.grading_tool",
     "CodeExecutionTool": "fairlib.modules.action.tools.code_execution_tool",
@@ -514,6 +515,7 @@ __all__ = [
     "WebRAGIngestTool",
     "DeepResearchTool",
     "DeepResearchOrchestrator",
+    "build_deep_research_agent",
     "DeepResearchReport",
     "GradeEssayFromRubricTool",
     "GradeCodeFromRubricTool",
@@ -735,10 +737,9 @@ if TYPE_CHECKING:
     from fairlib.modules.action.tools.rag_tool import RAGQueryTool
     from fairlib.modules.action.tools.web_rag_ingest_tool import WebRAGIngestTool
     from fairlib.modules.action.tools.deep_research_tool import DeepResearchTool
-    from fairlib.modules.research.orchestrator import (
-        DeepResearchOrchestrator,
-        DeepResearchReport,
-    )
+    from fairlib.modules.research.models import DeepResearchReport
+    from fairlib.modules.research.orchestrator import DeepResearchOrchestrator
+    from fairlib.modules.research.agent_factory import build_deep_research_agent
     from fairlib.modules.action.tools.graphing_tool import GraphingTool
     from fairlib.modules.action.tools.builtin_tools.data_extractor import (
         WebDataExtractor,
