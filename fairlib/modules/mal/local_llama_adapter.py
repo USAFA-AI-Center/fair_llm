@@ -368,6 +368,9 @@ class OllamaAdapter(AbstractChatModel):
         """
         Stream chunks of the model's response asynchronously.
 
+        Streamed chunks carry no usage record; the provider's usage block
+        is surfaced on the one-shot reply from ainvoke and invoke.
+
         Raises:
             DegradedResponse: on connection failure, transport timeout, or
                 a non-2xx response, rather than yielding an error chunk.
@@ -385,7 +388,7 @@ class OllamaAdapter(AbstractChatModel):
         double installed on the client attribute is passed through and
         left open), so the bridge never mutates adapter client state and
         one adapter instance is safe for concurrent sync calls across
-        threads.
+        threads. As in astream, the streamed chunks carry no usage record.
         """
         self._enforce_model_capability()
         ephemeral = isinstance(self.client, httpx.AsyncClient)
