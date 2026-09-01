@@ -16,6 +16,8 @@ The FAIR framework is built on four core principles that guide its architecture 
   * **Advanced Agent Patterns**: Built-in support for the powerful **ReAct (Reason+Act)** cognitive cycle. Two planner variants are provided: `ReActPlanner` (JSON-based, for powerful models like GPT-4 and Claude) and `SimpleReActPlanner` (key-value format, for smaller or local models that may struggle with strict JSON).
   * **Multi-Agent Collaboration**: Orchestrate teams of specialized agents with workers-as-tools fan-out. `WorkerAgentTool` wraps any agent as a typed tool and `build_worker_manager` wires a manager that delegates independent sub-tasks concurrently in a single turn, enabling the system to tackle complex, multi-faceted problems.
   * **Retrieval-Augmented Generation (RAG)**: Easily ground agents in your own documents and data. The framework includes all necessary components for a robust RAG pipeline, including document loaders, text splitters, embedders (`SentenceTransformerEmbedder`), and two queryable vector store backends (`FaissVectorStore` and `ChromaDBVectorStore`) made available to the agent through the `RAGQueryTool`. Retrieved hits are numbered `[S1]..[Sn]` with a cite-only instruction; the tool accumulates a session-scoped `grounded_context` so answers can be verified after multiple retrieves. `CitationVerifier` then checks generated citations and reports a fabrication rate that distinguishes `not_found` from `could_not_check` and `source_unreachable`. External locator lookup is an optional `AbstractSourceLookup` extension point. See `demos/demo_two_sided_grounding.py`. FAISS is the recommended default backend.
+  * **Live Web-to-RAG**: Populate the grounded knowledge base from live web results. Web search → cleaned page content → semantic chunking → vector storage → retrieval → cross-encoder reranking → grounded citations. Use `WebSearcherTool` (Tavily or Google PSE), `WebRAGIngestor`, and the existing `RAGQueryTool`. See `demos/demo_web_to_rag.py`.
+  * **Deep Web Research**: Bounded iterative research over the live web — plan → federated search (Tavily + Exa) → content acquisition → hybrid dense+sparse retrieval (Qdrant when configured) → evidence grading → gap-driven follow-up → grounded synthesis with `CitationVerifier`. See `demos/demo_deep_web_research.py`.
   * **Pluggable Model Support**: The **Model Abstraction Layer (MAL)** features concrete adapters for **OpenAI**, **Anthropic**, **HuggingFace Transformers**, **Ollama** (local models), and **LoadBalancerAdapter** (distributed vLLM inference clusters), allowing for unparalleled flexibility in model selection and deployment topology.
   * **Modular & Extensible by Design**: Every core component (LLM, Memory, Tools, Planner) is defined by an `Abstract` base class in the `core/interfaces/` directory. This interface-driven design makes the framework easy to extend and customize.
   * **Prompt Engineering System**: A first-class prompt engineering system lives in `core/prompts/`, providing composable building blocks: `PromptBuilder`, `RoleDefinition`, `FormatInstruction`, `Example`, `ToolInstruction`, `WorkerInstruction`, and more. Planners merge their own mandatory format instructions with the application content these blocks provide, so prompt content and parse format cannot drift apart.
@@ -238,6 +240,75 @@ export FAIR_LLM_SETTINGS=/path/to/your/settings.yml
 
 Or construct adapters with explicit kwargs and skip the `fairlib.settings` singleton.
 
+### Live Web-to-RAG (minimal example)
+
+```python
+import asyncio
+import os
+from fairlib import (
+    RAGQueryTool,
+    SentenceTransformerEmbedder,
+    SimpleRetriever,
+    WebRAGIngestor,
+)
+from fairlib.modules.action.tools.builtin_tools.web_searcher import WebSearcherTool
+from fairlib.modules.memory.vector_faiss import FaissVectorStore
+
+searcher = WebSearcherTool({"tavily_api_key": os.environ["TAVILY_API_KEY"]})
+store = FaissVectorStore(
+    embedder=SentenceTransformerEmbedder(),
+    index_dir="out/web_rag_store",
+)
+ingestor = WebRAGIngestor(searcher=searcher, vector_store=store)
+
+async def run():
+    await ingestor.aingest("latest research on agentic RAG", search_type="academic")
+    rag = RAGQueryTool(SimpleRetriever(store), top_k=6)
+    return await rag.acall(rag.input_schema(query="What is agentic RAG?"))
+
+asyncio.run(run())
+```
+
+Web search returns cleaned page content; chunks preserve source URLs for grounded `[S#]` citations via the existing `RAGQueryTool` and `CitationVerifier`.
+
+### Deep Web Research (minimal example)
+
+Ordinary Web-to-RAG runs a single search → ingest → retrieve pass. Deep Web Research adds federated discovery, optional Firecrawl/Crawl4AI acquisition, hybrid dense+sparse retrieval (Qdrant via `fair-llm[rag-qdrant]`), and a bounded plan/search/grade/gap loop via `DeepResearchTool`.
+
+```python
+import asyncio
+import os
+from fairlib import DeepResearchTool, SentenceTransformerEmbedder
+from fairlib.modules.action.tools.builtin_tools.web_searcher import WebSearcherTool
+from fairlib.modules.memory.research_memory import ResearchMemoryStore
+from fairlib.modules.memory.vector_faiss import FaissVectorStore
+from fairlib.modules.research.content_acquisition import build_default_acquisition_router
+from fairlib.modules.research.federated_search import FederatedSearch
+from fairlib.modules.research.orchestrator import DeepResearchOrchestrator
+from fairlib import SimpleRetriever
+
+searcher = WebSearcherTool({
+    "tavily_api_key": os.environ["TAVILY_API_KEY"],
+    "exa_api_key": os.environ.get("EXA_API_KEY"),
+})
+store = FaissVectorStore(SentenceTransformerEmbedder(), index_dir="out/deep_research")
+orchestrator = DeepResearchOrchestrator(
+    FederatedSearch(searcher.providers),
+    build_default_acquisition_router(),
+    ResearchMemoryStore(store),
+    SimpleRetriever(store),
+)
+tool = DeepResearchTool(orchestrator, network_egress=searcher.network_egress)
+
+async def run():
+    out = await tool.acall(tool.input_schema(query="latest hybrid RAG retrieval benchmarks"))
+    print(out.render())
+
+asyncio.run(run())
+```
+
+See `demos/demo_deep_web_research.py` for structured console output (plan stats, acquisition, retrieval metrics, grounded answer).
+
 ## Learn with Demos
 
 The `demos/` directory contains executable scripts that are the best way to learn the framework's capabilities.
@@ -247,6 +318,8 @@ The `demos/` directory contains executable scripts that are the best way to lear
   * `demo_rag_from_documents.py`: A deep dive into Retrieval-Augmented Generation using ChromaDB.
   * `demo_two_sided_grounding.py`: Cite-only source injection plus post-generation citation verification with a local HuggingFace model (`FAIR_LLM_DEMO_MODEL`).
   * `demo_faiss_rag_from_readme.py`: RAG using the FAISS vector store backend with cross-encoder re-ranking (recommended for most use cases).
+  * `demo_web_to_rag.py`: Live web search (Tavily) → ingestion → FAISS retrieval with reranking and citation verification.
+  * `demo_deep_web_research.py`: Federated deep-web research (Tavily/Exa) with bounded iteration, acquisition, and grounded synthesis.
   * `demo_structured_output.py`: Learn how to reliably extract structured JSON data from unstructured text, complete with Pydantic validation and a self-correction loop.
   * `demo_model_comparison.py`: See the Model Abstraction Layer in action by comparing responses from different LLMs side-by-side.
   * `demo_multi_agent.py`: The most advanced agent demo. Learn how to orchestrate a team of specialized agents to solve a complex problem that's impossible for a single agent.
