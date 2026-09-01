@@ -376,3 +376,15 @@ def test_hostile_sdk_exception_becomes_degraded_response():
     with pytest.raises(DegradedResponse) as info:
         adapter.invoke([Message(role="user", content="hi")])
     assert "<unrenderable _HostileSdkException>" in str(info.value)
+
+
+def test_images_are_refused_on_the_typed_channel():
+    # The adapter has no content-parts vision mapping, so a message
+    # carrying images is refused rather than silently flattened to text.
+    from fairlib.core.errors import ConfigurationError
+
+    adapter, _ = _make_adapter()
+    with pytest.raises(ConfigurationError, match="vision"):
+        adapter._prepare_messages(
+            [Message(role="user", content="look", images=(b"img",))]
+        )

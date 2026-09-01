@@ -453,6 +453,7 @@ class HuggingFaceAdapter(AbstractChatModel):
         metadata, or None-valued fields, break rendering or leak into the
         prompt.
         """
+        self._refuse_images_without_vision(messages)
         prepared = []
         for msg in messages:
             # Most chat templates reject a tool role, and local models are
@@ -479,6 +480,12 @@ class HuggingFaceAdapter(AbstractChatModel):
         str; that case is decoded back to text. Models without a chat
         template fall back to a plain role: content transcript.
         """
+        # The refusal must fire before the template try below: its broad
+        # fallback exists for models without a chat template and would
+        # otherwise swallow the typed error and drop the images silently.
+        # The same guard inside _prepare_messages stays deliberately, so
+        # that seam is independently safe for any direct caller.
+        self._refuse_images_without_vision(messages)
         try:
             chat_history = self._prepare_messages(messages)
             templated = self.tokenizer.apply_chat_template(

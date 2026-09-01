@@ -4,10 +4,17 @@ Thought, Action, Observation, FinalAnswer, and ToolCallBatch are the transient
 objects the planner and agent loop exchange before a Message is committed.
 """
 
+import base64
 from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, List, Literal, Optional, Tuple
 
-from fairlib.core.errors import PlannerParseError
+from fairlib.core.errors import ConfigurationError, PlannerParseError
+from fairlib.core.limits import (
+    exact_bytes,
+    exact_isinstance,
+    exact_str,
+    exception_text,
+)
 
 # Conversation roles, matching the major provider APIs.
 Role = Literal["user", "assistant", "system", "tool"]
@@ -39,6 +46,48 @@ SUMMARY_BODY_KEY = "fairlib.summary_body"
 FINAL_ANSWER_TOOL = "final_answer"
 
 
+def _image_bytes(entry: Any) -> bytes:
+    """Decode one images entry from a serialized or in-memory dict.
+
+    Base64 text from a JSON round-trip decodes to bytes, and bytes-like
+    values pass through. Anything else is malformed input refused on the
+    typed channel; the bytes constructor is never called on an arbitrary
+    value, because bytes(n) for an integer n silently manufactures an
+    n-byte buffer instead of failing. Both accepted shapes materialize
+    through the exact primitives in limits, so no subclass hook - a
+    buffer or bytes dunder, or an ordinary encode override - is ever
+    consulted on an untrusted value.
+    """
+    if exact_isinstance(entry, str):
+        try:
+            # b64decode reads its str argument through the value's own
+            # encode method, an ordinary method lookup a subclass can
+            # override to substitute content; exact_str materializes the
+            # true character data first. validate=True refuses
+            # non-alphabet characters instead of quietly discarding them
+            # and decoding whatever remains.
+            return base64.b64decode(exact_str(entry), validate=True)
+        except ValueError as exc:
+            raise ConfigurationError(
+                "Message.from_dict: an images entry is not valid base64 text."
+            ) from exc
+    if exact_isinstance(entry, (bytes, bytearray, memoryview)):
+        # exact_bytes reads the base type's own buffer, so a subclass
+        # overriding a materialization hook cannot substitute content;
+        # any read failure still lands on the typed channel.
+        try:
+            return exact_bytes(entry)
+        except Exception as exc:
+            raise ConfigurationError(
+                "Message.from_dict: an images entry could not be read: "
+                f"{exception_text(exc)}"
+            ) from exc
+    raise ConfigurationError(
+        f"Message.from_dict: an images entry is {type(entry).__name__}; "
+        "expected base64 text or bytes."
+    )
+
+
 @dataclass
 class Message:
     """One conversation turn; the unit stored in an agent's memory."""
@@ -58,6 +107,16 @@ class Message:
     tool_call_id: Optional[str] = None
     """Links a tool result to the assistant tool call that requested it."""
 
+    images: Tuple[bytes, ...] = field(default=(), repr=False)
+    """Raw image payloads riding on this turn, such as JPEG or PNG bytes.
+
+    Images are first-class message data, never a metadata convention, so
+    adapters can lift them into whatever shape their provider expects and
+    the conformance suite can observe the carriage. Excluded from repr
+    because a frame-sized image would dump binary noise into any log line
+    that renders the message.
+    """
+
     metadata: Dict[str, Any] = field(default_factory=dict)
     """Extra data such as timestamps, sources, or framework marker keys."""
 
@@ -71,24 +130,53 @@ class Message:
     """
 
     def to_dict(self) -> Dict[str, Any]:
-        """Serialize to a plain dict; also the stable JSON shape for session storage."""
-        return asdict(self)
+        """Serialize to a plain dict; also the stable JSON shape for session storage.
+
+        Image bytes are encoded to base64 ASCII strings so the dict stays
+        JSON-serializable; from_dict decodes them back to bytes.
+        """
+        data = asdict(self)
+        data["images"] = [
+            base64.b64encode(image).decode("ascii") for image in self.images
+        ]
+        return data
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "Message":
-        """Rehydrate a Message from to_dict output; unknown keys are ignored and missing ones default."""
+        """Rehydrate a Message from to_dict output; unknown keys are ignored and missing ones default.
+
+        Raises:
+            ConfigurationError: When an images entry is neither base64
+                text nor bytes, or the base64 text does not decode - the
+                same type SessionRecord.from_dict and
+                AgentCheckpoint.from_dict raise for a malformed persisted
+                record, so one catch handles an unreadable session file.
+        """
         known = {
             "role",
             "content",
             "tool_calls",
             "name",
             "tool_call_id",
+            "images",
             "metadata",
             "importance",
         }
         payload = {k: v for k, v in dict(data).items() if k in known}
         payload.setdefault("metadata", {})
         payload.setdefault("importance", "normal")
+        # Images arrive as base64 text from a JSON round-trip or as raw
+        # bytes from an in-memory dict; both land as a tuple of bytes,
+        # and anything else is refused as malformed input.
+        raw_images = payload.get("images", ())
+        if raw_images is None:
+            raw_images = ()
+        if not exact_isinstance(raw_images, (list, tuple)):
+            raise ConfigurationError(
+                f"Message.from_dict: images is {type(raw_images).__name__}; "
+                "expected a list of base64 text or bytes entries."
+            )
+        payload["images"] = tuple(_image_bytes(entry) for entry in raw_images)
         return cls(**payload)
 
 

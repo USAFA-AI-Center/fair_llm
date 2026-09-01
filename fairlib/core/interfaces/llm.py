@@ -19,6 +19,7 @@ from typing import (
     List,
 )
 
+from fairlib.core.errors import ConfigurationError
 from fairlib.core.log import get_logger
 
 if TYPE_CHECKING:
@@ -185,6 +186,30 @@ class AbstractChatModel(abc.ABC):
         tokenizer override it for accuracy.
         """
         return len(text) // 4
+
+    def _refuse_images_without_vision(self, messages: List[Message]) -> None:
+        """Raise when a message carries images this model cannot deliver.
+
+        An adapter whose payload path cannot place images calls this where
+        it builds provider messages, so image bytes are refused on the
+        typed channel instead of silently dropped. A model whose
+        capability dict declares vision never refuses here; its payload
+        path carries the images instead.
+
+        Raises:
+            ConfigurationError: When a message carries images and the
+                capability dict does not declare vision. The caller fixes
+                the setup: a vision-capable model, or messages without
+                images.
+        """
+        if self.get_model_capabilities().get("vision"):
+            return
+        if any(message.images for message in messages):
+            raise ConfigurationError(
+                f"{type(self).__name__} received a message carrying images "
+                "but does not declare the vision capability; use a "
+                "vision-capable model or send messages without images."
+            )
 
     def _check_context_window_usage(
         self, messages: List[Message], threshold: float = 0.5

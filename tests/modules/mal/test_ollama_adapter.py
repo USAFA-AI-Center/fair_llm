@@ -18,7 +18,7 @@ from fairlib.core.message import Message
 # ---------------------------------------------------------------------------
 
 
-def _make_adapter(model_name="llama3", host="http://localhost:11434"):
+def _make_adapter(model_name="llama3", host="http://localhost:11434", vision=False):
     """Construct an OllamaAdapter with a mocked httpx.AsyncClient."""
     with (
         patch("fairlib.modules.mal.local_llama_adapter.HTTPX_INSTALLED", True),
@@ -29,7 +29,7 @@ def _make_adapter(model_name="llama3", host="http://localhost:11434"):
 
         from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
 
-        adapter = OllamaAdapter(model_name=model_name, host=host)
+        adapter = OllamaAdapter(model_name=model_name, host=host, vision=vision)
 
         return adapter, {
             "httpx": mock_httpx,
@@ -188,12 +188,15 @@ class TestAInvoke:
 
 
 class TestInvoke:
-    def test_invoke_delegates_to_ainvoke(self):
+    def test_invoke_delegates_to_the_async_impl(self):
         adapter, _ = _make_adapter()
-        with patch.object(adapter, "ainvoke", new_callable=AsyncMock) as mock_ainvoke:
-            mock_ainvoke.return_value = Message(role="assistant", content="sync reply")
+        with patch.object(adapter, "_ainvoke_impl", new_callable=AsyncMock) as impl:
+            impl.return_value = Message(role="assistant", content="sync reply")
             result = adapter.invoke([Message(role="user", content="hi")])
             assert result.content == "sync reply"
+            # The test double installed by _make_adapter is passed through
+            # to the impl rather than replaced by a per-call client.
+            assert impl.call_args[0][1] is adapter.client
 
 
 # TestGetModelCapabilities
@@ -217,7 +220,7 @@ def test_describe_config():
         adapter="OllamaAdapter",
         model_name="llama3",
         provider="ollama",
-        adapter_kwargs={"host": "http://ollama:11434"},
+        adapter_kwargs={"host": "http://ollama:11434", "vision": False},
     )
 
 
@@ -229,7 +232,7 @@ def test_describe_config_preserves_ipv6_host():
         adapter="OllamaAdapter",
         model_name="llama3",
         provider="ollama",
-        adapter_kwargs={"host": "http://[::1]:11434"},
+        adapter_kwargs={"host": "http://[::1]:11434", "vision": False},
     )
 
 
@@ -305,3 +308,329 @@ def test_invalid_port_rejected():
 
     with pytest.raises(ConfigurationError, match="invalid port"):
         OllamaAdapter("llama3", host="http://localhost:99999")
+
+
+# ---------------------------------------------------------------------------
+# Vision: image carriage into the provider payload
+# ---------------------------------------------------------------------------
+
+
+class TestVisionPayload:
+    """Images on a Message are lifted into the payload entry as base64."""
+
+    def test_message_images_become_base64_strings(self):
+        import base64
+
+        raw = b"\xff\xd8\xffnot-really-a-jpeg"
+        adapter, _ = _make_adapter(vision=True)
+        payload = adapter._prepare_payload(
+            [Message(role="user", content="describe", images=(raw,))],
+            stream=False,
+        )
+        entry = payload["messages"][0]
+        assert entry["images"] == [base64.b64encode(raw).decode("ascii")]
+        assert base64.b64decode(entry["images"][0]) == raw
+
+    def test_images_key_absent_when_a_message_carries_none(self):
+        adapter, _ = _make_adapter(vision=True)
+        payload = adapter._prepare_payload(
+            [Message(role="user", content="hi")], stream=False
+        )
+        assert "images" not in payload["messages"][0]
+
+    def test_text_only_payload_shape_is_unchanged(self):
+        # A conversation with no images produces exactly the pre-vision
+        # payload: role and content per entry, nothing else.
+        adapter, _ = _make_adapter()
+        payload = adapter._prepare_payload(
+            [
+                Message(role="system", content="be brief"),
+                Message(role="user", content="hi"),
+            ],
+            stream=False,
+        )
+        assert payload["messages"] == [
+            {"role": "system", "content": "be brief"},
+            {"role": "user", "content": "hi"},
+        ]
+
+    def test_only_the_carrying_message_gains_the_key(self):
+        adapter, _ = _make_adapter(vision=True)
+        payload = adapter._prepare_payload(
+            [
+                Message(role="user", content="plain"),
+                Message(role="user", content="look", images=(b"img",)),
+            ],
+            stream=False,
+        )
+        assert "images" not in payload["messages"][0]
+        assert "images" in payload["messages"][1]
+
+    def test_tool_role_flattening_is_preserved(self):
+        adapter, _ = _make_adapter(vision=True)
+        payload = adapter._prepare_payload(
+            [Message(role="tool", content="Observation: done")], stream=False
+        )
+        assert payload["messages"][0]["role"] == "system"
+
+
+class TestVisionCapability:
+    """The vision flag rides the capability dict, never the adapter type."""
+
+    def test_vision_defaults_to_false(self):
+        adapter, _ = _make_adapter()
+        assert adapter.get_model_capabilities()["vision"] is False
+
+    def test_vision_flag_reaches_capabilities(self):
+        adapter, _ = _make_adapter(vision=True)
+        assert adapter.get_model_capabilities()["vision"] is True
+
+    def test_vision_flag_reaches_describe_config(self):
+        adapter, _ = _make_adapter(host="http://ollama:11434", vision=True)
+        assert adapter.describe_config().adapter_kwargs == {
+            "host": "http://ollama:11434",
+            "vision": True,
+        }
+
+
+# ---------------------------------------------------------------------------
+# One httpx client never crosses event loops
+# ---------------------------------------------------------------------------
+
+
+class TestClientAcrossLoops:
+    """A real httpx.AsyncClient binds its pool to the first loop that uses
+    it, so the adapter rebuilds it when a call arrives on a different loop;
+    test doubles installed on adapter.client are never touched."""
+
+    def test_real_client_is_stable_within_one_loop(self):
+        import httpx
+
+        adapter, _ = _make_adapter()
+        adapter.client = httpx.AsyncClient()
+
+        async def two_lookups():
+            return adapter._live_client(), adapter._live_client()
+
+        first, second = asyncio.run(two_lookups())
+        assert first is second
+        asyncio.run(adapter.client.aclose())
+
+    def test_real_client_is_replaced_when_the_loop_changes(self):
+        import httpx
+
+        adapter, _ = _make_adapter()
+        adapter.client = httpx.AsyncClient()
+
+        async def lookup():
+            return adapter._live_client()
+
+        first = asyncio.run(lookup())
+        second = asyncio.run(lookup())
+        assert first is not second
+        assert second is adapter.client
+        asyncio.run(adapter.client.aclose())
+
+    def test_a_test_double_is_never_replaced(self):
+        adapter, mocks = _make_adapter()
+
+        async def lookup():
+            return adapter._live_client()
+
+        first = asyncio.run(lookup())
+        second = asyncio.run(lookup())
+        assert first is mocks["client"]
+        assert second is mocks["client"]
+
+
+class TestImageRefusal:
+    """A non-vision adapter refuses images on the typed channel."""
+
+    def test_images_without_vision_raise_configuration_error(self):
+        from fairlib.core.errors import ConfigurationError
+
+        adapter, _ = _make_adapter(vision=False)
+        with pytest.raises(ConfigurationError, match="vision"):
+            adapter._prepare_payload(
+                [Message(role="user", content="look", images=(b"img",))],
+                stream=False,
+            )
+
+    def test_vision_adapter_accepts_images(self):
+        adapter, _ = _make_adapter(vision=True)
+        payload = adapter._prepare_payload(
+            [Message(role="user", content="look", images=(b"img",))], stream=False
+        )
+        assert "images" in payload["messages"][0]
+
+
+class TestSyncBridgePerCallClient:
+    """The sync bridges drive each call on a per-call ephemeral client
+    and never mutate or close adapter client state, so one adapter
+    instance is safe for concurrent sync calls across threads and an
+    installed test double or custom client is never replaced."""
+
+    @staticmethod
+    def _instrumented(created):
+        # A genuine httpx.AsyncClient subclass whose every instance uses
+        # a mock transport and records itself, so a test can assert on
+        # exactly which clients a bridge created and closed.
+        import httpx
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200, json={"message": {"role": "assistant", "content": "ok"}}
+            )
+
+        class Instrumented(httpx.AsyncClient):
+            def __init__(self, *args, **kwargs):
+                kwargs.setdefault("transport", httpx.MockTransport(handler))
+                super().__init__(*args, **kwargs)
+                created.append(self)
+
+        return Instrumented
+
+    def test_concurrent_invokes_on_a_test_double_leave_it_installed(self):
+        import threading
+
+        adapter, mocks = _make_adapter()
+        response = MagicMock()
+        response.raise_for_status = MagicMock()
+        response.json.return_value = {"message": {"role": "assistant", "content": "ok"}}
+        mocks["client"].post = AsyncMock(return_value=response)
+
+        barrier = threading.Barrier(8)
+        results = []
+
+        def call():
+            barrier.wait()
+            results.append(adapter.invoke([Message(role="user", content="hi")]))
+
+        threads = [threading.Thread(target=call) for _ in range(8)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+        assert len(results) == 8
+        assert all(reply.content == "ok" for reply in results)
+        assert adapter.client is mocks["client"]
+
+    def test_concurrent_invokes_close_every_per_call_client(self):
+        import threading
+
+        import httpx
+
+        adapter, _ = _make_adapter()
+        created = []
+        instrumented = self._instrumented(created)
+        installed = instrumented()
+        adapter.client = installed
+
+        barrier = threading.Barrier(8)
+        results = []
+        with patch.object(httpx, "AsyncClient", instrumented):
+
+            def call():
+                barrier.wait()
+                results.append(adapter.invoke([Message(role="user", content="hi")]))
+
+            threads = [threading.Thread(target=call) for _ in range(8)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+
+        assert len(results) == 8
+        assert all(reply.content == "ok" for reply in results)
+        assert adapter.client is installed
+        assert not installed.is_closed
+        per_call = [client for client in created if client is not installed]
+        assert len(per_call) == 8
+        assert all(client.is_closed for client in per_call)
+        asyncio.run(installed.aclose())
+
+    def test_sequential_invoke_never_consumes_an_installed_httpx_client(self):
+        import httpx
+
+        adapter, _ = _make_adapter()
+        created = []
+        instrumented = self._instrumented(created)
+        seen = []
+
+        def counting_handler(request: httpx.Request) -> httpx.Response:
+            seen.append(request)
+            return httpx.Response(
+                200, json={"message": {"role": "assistant", "content": "installed"}}
+            )
+
+        installed = instrumented(transport=httpx.MockTransport(counting_handler))
+        adapter.client = installed
+
+        with patch.object(httpx, "AsyncClient", instrumented):
+            reply = adapter.invoke([Message(role="user", content="hi")])
+
+        assert reply.content == "ok"
+        assert seen == []
+        assert not installed.is_closed
+        assert adapter.client is installed
+        asyncio.run(installed.aclose())
+
+    def test_stream_closes_its_per_call_client(self):
+        import httpx
+
+        adapter, _ = _make_adapter()
+        created = []
+        instrumented = self._instrumented(created)
+        installed = instrumented()
+        adapter.client = installed
+
+        with patch.object(httpx, "AsyncClient", instrumented):
+            chunks = list(adapter.stream([Message(role="user", content="hi")]))
+
+        assert [chunk.content for chunk in chunks] == ["ok"]
+        assert adapter.client is installed
+        assert not installed.is_closed
+        per_call = [client for client in created if client is not installed]
+        assert len(per_call) == 1
+        assert per_call[0].is_closed
+        asyncio.run(installed.aclose())
+
+
+def test_invoke_error_survives_a_failing_per_call_client_close():
+    # The call's own typed error must propagate even when the per-call
+    # client's aclose also fails; the close failure is logged, never
+    # raised, and the installed client is untouched throughout.
+    import httpx
+
+    adapter, _ = _make_adapter()
+
+    class ExplodingClient(httpx.AsyncClient):
+        explode = True
+
+        def __init__(self, *args, **kwargs):
+            kwargs.setdefault(
+                "transport",
+                httpx.MockTransport(
+                    lambda request: httpx.Response(500, text="server down")
+                ),
+            )
+            super().__init__(*args, **kwargs)
+
+        async def aclose(self):
+            if self.explode:
+                raise RuntimeError("aclose exploded")
+            await super().aclose()
+
+    installed = ExplodingClient()
+    installed.explode = False
+    adapter.client = installed
+
+    with patch.object(httpx, "AsyncClient", ExplodingClient):
+        with pytest.raises(DegradedResponse) as ei:
+            adapter.invoke([Message(role="user", content="hi")])
+
+    assert ei.value.kind is DegradedResponse.Kind.SERVER_ERROR
+    assert adapter.client is installed
+    assert not installed.is_closed
+    asyncio.run(installed.aclose())

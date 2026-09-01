@@ -200,3 +200,36 @@ def test_exact_isinstance_uses_the_real_type():
     assert exact_isinstance(_LyingClass(), _LyingClass) is True
     assert exact_isinstance(ValueError("x"), (TypeError, ValueError)) is True
     assert exact_isinstance(object(), "not a type") is False
+
+
+class TestExactBytes:
+    """exact_bytes reads the base type's buffer, never a subclass hook."""
+
+    def test_plain_types_pass_through(self):
+        from fairlib.core.limits import exact_bytes
+
+        assert exact_bytes(b"a") == b"a"
+        assert exact_bytes(bytearray(b"b")) == b"b"
+        assert exact_bytes(memoryview(b"c")) == b"c"
+        assert type(exact_bytes(bytearray(b"b"))) is bytes
+
+    def test_bytes_subclass_hooks_are_never_consulted(self):
+        from fairlib.core.limits import exact_bytes
+
+        class Hostile(bytes):
+            def __bytes__(self):
+                raise RuntimeError("hook consulted")
+
+            def __buffer__(self, flags):
+                raise RuntimeError("hook consulted")
+
+        assert exact_bytes(Hostile(b"true")) == b"true"
+
+    def test_bytearray_subclass_hooks_are_never_consulted(self):
+        from fairlib.core.limits import exact_bytes
+
+        class Hostile(bytearray):
+            def __buffer__(self, flags):
+                return memoryview(b"SUBSTITUTED")
+
+        assert exact_bytes(Hostile(b"true")) == b"true"

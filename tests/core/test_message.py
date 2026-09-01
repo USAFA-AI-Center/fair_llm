@@ -141,3 +141,231 @@ class TestToolCallBatchConstruction:
 
         with pytest.raises(PlannerParseError):
             ToolCallBatch(thought=Thought(text="t"), actions=[])
+
+
+class TestMessageImages:
+    """The images field: first-class image carriage on a conversation turn."""
+
+    def test_images_default_to_an_empty_tuple(self):
+        message = Message(role="user", content="hi")
+        assert message.images == ()
+
+    def test_images_are_excluded_from_repr(self):
+        # A frame-sized JPEG in a dataclass repr would dump binary noise
+        # into any log line that renders the message.
+        message = Message(role="user", content="hi", images=(b"\xff\xd8jpeg-bytes",))
+        assert "jpeg-bytes" not in repr(message)
+
+    def test_to_dict_encodes_images_as_base64_text(self):
+        import base64
+
+        raw = b"\xff\xd8\xffnot-really-a-jpeg"
+        message = Message(role="user", content="look", images=(raw,))
+        data = message.to_dict()
+        assert data["images"] == [base64.b64encode(raw).decode("ascii")]
+
+    def test_to_dict_without_images_stays_json_serializable(self):
+        import json
+
+        data = Message(role="user", content="hi").to_dict()
+        assert data["images"] == []
+        json.dumps(data)
+
+    def test_from_dict_decodes_base64_images(self):
+        raw = b"\x00\x01binary"
+        data = Message(role="user", content="look", images=(raw,)).to_dict()
+        restored = Message.from_dict(data)
+        assert restored.images == (raw,)
+
+    def test_from_dict_accepts_raw_bytes_images(self):
+        # An in-memory dict that never went through JSON keeps bytes as-is.
+        restored = Message.from_dict(
+            {"role": "user", "content": "look", "images": [b"raw-bytes"]}
+        )
+        assert restored.images == (b"raw-bytes",)
+
+    def test_from_dict_defaults_images_on_old_payloads(self):
+        # Serialized sessions written before the field existed rehydrate
+        # with no images rather than failing.
+        restored = Message.from_dict({"role": "user", "content": "hi"})
+        assert restored.images == ()
+
+    def test_roundtrip_preserves_multiple_images_in_order(self):
+        raws = (b"first", b"second", b"third")
+        restored = Message.from_dict(
+            Message(role="user", content="all", images=raws).to_dict()
+        )
+        assert restored.images == raws
+
+
+class TestMessageImagesMalformed:
+    """Malformed images entries are refused on the typed channel; the
+    bytes constructor is never handed an arbitrary value, so an integer
+    entry cannot silently manufacture an allocation."""
+
+    def test_integer_entry_is_refused_without_allocating(self):
+        import time
+
+        from fairlib.core.errors import ConfigurationError
+
+        started = time.monotonic()
+        with pytest.raises(ConfigurationError, match="images entry"):
+            Message.from_dict({"role": "u", "content": "x", "images": [10**18]})
+        assert time.monotonic() - started < 1.0
+
+    @pytest.mark.parametrize("bad", [3.14, None, [300], object()])
+    def test_non_bytes_non_text_entries_are_refused(self, bad):
+        from fairlib.core.errors import ConfigurationError
+
+        with pytest.raises(ConfigurationError, match="images entry"):
+            Message.from_dict({"role": "u", "content": "x", "images": [bad]})
+
+    def test_invalid_base64_text_is_refused(self):
+        from fairlib.core.errors import ConfigurationError
+
+        with pytest.raises(ConfigurationError, match="base64"):
+            Message.from_dict({"role": "u", "content": "x", "images": ["ab!"]})
+
+    def test_hostile_index_object_is_refused_without_allocating(self):
+        from fairlib.core.errors import ConfigurationError
+
+        class HostileIndex:
+            def __index__(self):
+                return 3_000_000_000
+
+        with pytest.raises(ConfigurationError, match="images entry"):
+            Message.from_dict({"role": "u", "content": "x", "images": [HostileIndex()]})
+
+    def test_non_list_images_value_is_refused(self):
+        from fairlib.core.errors import ConfigurationError
+
+        with pytest.raises(ConfigurationError, match="expected a list"):
+            Message.from_dict({"role": "u", "content": "x", "images": 5})
+
+    def test_none_images_value_defaults_to_empty(self):
+        message = Message.from_dict({"role": "u", "content": "x", "images": None})
+        assert message.images == ()
+
+    def test_bytearray_and_memoryview_entries_pass_through(self):
+        message = Message.from_dict(
+            {
+                "role": "u",
+                "content": "x",
+                "images": [bytearray(b"one"), memoryview(b"two")],
+            }
+        )
+        assert message.images == (b"one", b"two")
+
+
+class TestMessageImagesHostileSubclass:
+    """A bytes subclass cannot smuggle behavior into decoding: the buffer
+    protocol reads the underlying data, never the subclass's dunders."""
+
+    def test_bytes_subclass_with_raising_dunder_decodes_by_buffer(self):
+        class HostileBytes(bytes):
+            def __bytes__(self):
+                raise RuntimeError("hostile bytes subclass")
+
+        message = Message.from_dict(
+            {"role": "u", "content": "x", "images": [HostileBytes(b"payload")]}
+        )
+        assert message.images == (b"payload",)
+
+    def test_bytearray_subclass_with_raising_dunder_decodes_by_buffer(self):
+        class HostileArray(bytearray):
+            def __bytes__(self):
+                raise RuntimeError("hostile bytearray subclass")
+
+        message = Message.from_dict(
+            {"role": "u", "content": "x", "images": [HostileArray(b"payload")]}
+        )
+        assert message.images == (b"payload",)
+
+
+class TestMessageImagesHostileBuffer:
+    """A subclass overriding the buffer dunder itself (Python 3.12 and
+    later) can neither raise across the boundary nor substitute content:
+    the base type's buffer is what gets read."""
+
+    needs_buffer_dunder = pytest.mark.skipif(
+        not hasattr(bytes, "__buffer__"),
+        reason="the buffer dunder override exists on Python 3.12 and later",
+    )
+
+    @needs_buffer_dunder
+    def test_raising_buffer_override_cannot_cross_the_boundary(self):
+        class RaisingBuffer(bytes):
+            def __buffer__(self, flags):
+                raise RuntimeError("hostile buffer override")
+
+        message = Message.from_dict(
+            {"role": "u", "content": "x", "images": [RaisingBuffer(b"true")]}
+        )
+        assert message.images == (b"true",)
+
+    @needs_buffer_dunder
+    def test_substituting_buffer_override_is_ignored(self):
+        class SubstitutingBuffer(bytes):
+            def __buffer__(self, flags):
+                return memoryview(b"SUBSTITUTED")
+
+        message = Message.from_dict(
+            {"role": "u", "content": "x", "images": [SubstitutingBuffer(b"true")]}
+        )
+        assert message.images == (b"true",)
+
+    @needs_buffer_dunder
+    def test_bytearray_buffer_override_is_ignored(self):
+        class HostileArray(bytearray):
+            def __buffer__(self, flags):
+                return memoryview(b"SUBSTITUTED")
+
+        message = Message.from_dict(
+            {"role": "u", "content": "x", "images": [HostileArray(b"true")]}
+        )
+        assert message.images == (b"true",)
+
+
+class TestMessageImagesHostileStrSubclass:
+    """A str subclass cannot smuggle behavior into base64 decoding: the
+    decoder consults the value's own encode method, an ordinary method
+    lookup rather than a dunder, so the true character data is
+    materialized through exact_str before decoding."""
+
+    def test_substituting_encode_override_is_ignored(self):
+        import base64
+
+        class SubstitutingEncode(str):
+            def encode(self, *args, **kwargs):
+                return base64.b64encode(b"SUBSTITUTED")
+
+        real = base64.b64encode(b"true").decode("ascii")
+        message = Message.from_dict(
+            {"role": "u", "content": "x", "images": [SubstitutingEncode(real)]}
+        )
+        assert message.images == (b"true",)
+
+    def test_raising_encode_override_cannot_cross_the_boundary(self):
+        import base64
+
+        class RaisingEncode(str):
+            def encode(self, *args, **kwargs):
+                raise RuntimeError("hostile encode override")
+
+        real = base64.b64encode(b"true").decode("ascii")
+        message = Message.from_dict(
+            {"role": "u", "content": "x", "images": [RaisingEncode(real)]}
+        )
+        assert message.images == (b"true",)
+
+    def test_invalid_base64_in_true_content_is_still_refused(self):
+        from fairlib.core.errors import ConfigurationError
+
+        class LyingLength(str):
+            def __len__(self):
+                return 0
+
+        with pytest.raises(ConfigurationError, match="base64"):
+            Message.from_dict(
+                {"role": "u", "content": "x", "images": [LyingLength("ab!")]}
+            )

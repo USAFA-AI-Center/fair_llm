@@ -15,6 +15,7 @@ from fairlib.conformance import (
     ChatModelConformanceCase,
     acheck_chat_model_conformance,
 )
+from fairlib.core.message import Message
 from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
 
 _REPLY = "ready."
@@ -37,7 +38,7 @@ class _FakeStreamResponse:
 
 
 def _conforming_case() -> ChatModelConformanceCase:
-    adapter = OllamaAdapter(model_name="conformance-llama")
+    adapter = OllamaAdapter(model_name="conformance-llama", vision=True)
 
     response = MagicMock()
     response.raise_for_status = MagicMock()
@@ -64,6 +65,11 @@ def _conforming_case() -> ChatModelConformanceCase:
         model=adapter,
         recorded_request=recorded_request,
         failure_mode=failure_mode,
+        vision_sample=Message(
+            role="user",
+            content="what is in this image?",
+            images=(b"\xff\xd8\xffconformance-frame",),
+        ),
         timeout_seconds=10,
     )
 

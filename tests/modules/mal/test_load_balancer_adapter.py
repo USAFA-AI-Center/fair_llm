@@ -447,3 +447,15 @@ class TestMalformedManagerBodies:
         with pytest.raises(DegradedResponse) as info:
             adapter.get_supported_models()
         assert info.value.kind is DegradedResponse.Kind.MALFORMED_RESPONSE
+
+
+def test_images_are_refused_on_the_typed_channel(adapter_and_mocks):
+    # The balancer's vLLM payload has no image path, so a message
+    # carrying images is refused rather than silently flattened to text.
+    from fairlib.core.errors import ConfigurationError
+
+    adapter, _ = adapter_and_mocks
+    with pytest.raises(ConfigurationError, match="vision"):
+        adapter._messages_to_api_format(
+            [Message(role="user", content="look", images=(b"img",))]
+        )
