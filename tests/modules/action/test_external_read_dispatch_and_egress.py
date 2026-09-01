@@ -8,6 +8,7 @@ from typing import List, Optional
 import pytest
 from pydantic import BaseModel
 
+from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.errors import (
     ConfigurationError,
     EgressPolicyDeniedError,
@@ -299,7 +300,43 @@ def test_malformed_network_egress_raises_at_registration() -> None:
         registry.register_tool(_MalformedEgressTool())
 
 
-def test_malformed_network_egress_raises_typed_error_on_dispatch() -> None:
+def test_malformed_declared_egress_host_is_egress_denied_with_event() -> None:
+    """N-21: ConfigurationError from allows_host must not surface as UNKNOWN."""
+    from fairlib.core.event_bus import AgentEventBus
+    from fairlib.core.events import NetworkEgressDeniedEvent
+
+    class _OkEgressTool(AbstractTool):
+        name = "ok_then_malformed_host"
+        description = "valid at registration"
+        input_schema = _HostInput
+        output_schema = TextResult
+        side_effect = SideEffect.EXTERNAL
+        network_egress = (("plc.local", 502),)
+
+        async def acall(self, tool_input: _HostInput) -> ToolOutput:
+            return TextResult(result="ok")
+
+    registry = ToolRegistry()
+    tool = _OkEgressTool()
+    registry.register_tool(tool)
+    object.__setattr__(tool, "network_egress", (("[unclosed", 80),))
+    bus = AgentEventBus()
+    seen: list = []
+    bus.subscribe(NetworkEgressDeniedEvent, lambda e: seen.append(e))
+    mgr = BasicSecurityManager(
+        allowed_egress=[("plc.local", 502)],
+        capability_bag=CapabilityBag.from_grants(
+            tools=["ok_then_malformed_host"],
+            hosts=["plc.local:502"],
+        ),
+    )
+    ex = ToolExecutor(registry, security_manager=mgr, events=bus)
+    with pytest.raises(ToolInvocationError) as ei:
+        asyncio.run(ex.aexecute("ok_then_malformed_host", {"host": "x"}))
+    assert ei.value.kind is ToolInvocationError.Kind.EGRESS_DENIED
+    assert seen, "expected NetworkEgressDeniedEvent"
+    assert seen[0].tool_name == "ok_then_malformed_host"
+
     class _OkEgressTool(AbstractTool):
         name = "ok_egress"
         description = "valid at registration"

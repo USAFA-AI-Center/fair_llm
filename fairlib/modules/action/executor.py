@@ -650,6 +650,25 @@ class ToolExecutor(AbstractToolExecutor):
                     kind=ToolInvocationError.Kind.CAPABILITY_DENIED,
                     retryable=False,
                 ) from exc
+            except ConfigurationError as exc:
+                # Malformed declared host (e.g. unclosed brackets) must not
+                # escape as kind=UNKNOWN; match the declaration-shape wrap.
+                logger.warning(
+                    "Malformed network_egress host for tool '%s': %s",
+                    tool.name,
+                    exc,
+                )
+                self._emit_egress_denied(
+                    tool,
+                    host=host if isinstance(host, str) else None,
+                    port=port if isinstance(port, int) else None,
+                    reason=str(exc),
+                )
+                raise ToolInvocationError(
+                    str(exc),
+                    tool_name=tool.name,
+                    kind=ToolInvocationError.Kind.EGRESS_DENIED,
+                ) from exc
             except (EgressPolicyDeniedError, NetworkEgressDeniedError) as exc:
                 if exact_isinstance(exc, NetworkEgressDeniedError):
                     host = exc.host

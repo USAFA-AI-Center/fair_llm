@@ -83,11 +83,20 @@ def _format_host_grant(name: str, port: Optional[int]) -> str:
 
 
 def _normalize_host_grant(host: str) -> str:
-    """Lowercase and canonicalize a host grant into a round-trippable stored form."""
+    """Lowercase and canonicalize a host grant into a round-trippable stored form.
+
+    Rejects forms whose stored string would parse as a different (name, port)
+    than the author wrote (for example "[a:1]" must not become host "a" port 1).
+    """
     name, port = _split_host_port(host)
     if not name:
         raise ConfigurationError(f"empty host grant: {host!r}")
-    return _format_host_grant(name, port)
+    stored = _format_host_grant(name, port)
+    if _split_host_port(stored) != (name, port):
+        raise ConfigurationError(
+            f"host grant {host!r} is not round-trippable (would store as {stored!r})"
+        )
+    return stored
 
 
 def _host_outside_parent(parent: "CapabilityBag", host_grant: str) -> bool:

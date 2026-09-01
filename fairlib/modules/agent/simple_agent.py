@@ -573,14 +573,7 @@ class SimpleAgent(BaseAgent):
                     )
                 _consecutive_parse_failures = 0
             except CapabilityDeniedError as exc:
-                self.events.emit(
-                    CapabilityDeniedEvent(
-                        grant_kind=exc.grant_kind,
-                        resource=exc.resource,
-                        tool_name="",
-                        reason=str(exc),
-                    )
-                )
+                self._emit_capability_denied(exc)
                 raise
             except DegradedResponse as exc:
                 self._emit_degraded_response(exc)
@@ -1012,14 +1005,7 @@ class SimpleAgent(BaseAgent):
                 )
             response_msg = await self.llm.ainvoke(rewrite_messages)
         except CapabilityDeniedError as exc:
-            self.events.emit(
-                CapabilityDeniedEvent(
-                    grant_kind=exc.grant_kind,
-                    resource=exc.resource,
-                    tool_name="",
-                    reason=str(exc),
-                )
-            )
+            self._emit_capability_denied(exc)
             raise
         except DegradedResponse as exc:
             self._emit_degraded_response(exc)
@@ -1029,6 +1015,20 @@ class SimpleAgent(BaseAgent):
         return content if isinstance(content, str) else ""
 
     # Event emission helpers
+
+    def _emit_capability_denied(self, exc: CapabilityDeniedError) -> None:
+        """Emit a CapabilityDeniedEvent for a model-axis denial outside dispatch.
+
+        Observability only, not control flow: the caller re-raises right after.
+        """
+        self.events.emit(
+            CapabilityDeniedEvent(
+                grant_kind=exc.grant_kind,
+                resource=exc.resource,
+                tool_name="",
+                reason=str(exc),
+            )
+        )
 
     def _emit_degraded_response(self, exc: DegradedResponse) -> None:
         """Emit a DegradedResponseEvent for a degraded LLM call.

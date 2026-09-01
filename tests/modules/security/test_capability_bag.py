@@ -398,6 +398,27 @@ def test_bracketed_ipv6_host_grant_matches_runtime_host():
         CapabilityBag.from_grants(hosts=["[::1]:abc"], tools=["t"])
 
 
+def test_bracketed_non_literal_host_grant_fails_closed():
+    """S-21: bracketed junk must not silently alias to a different host:port."""
+    from fairlib.core.errors import ConfigurationError
+
+    with pytest.raises(ConfigurationError, match="round-trippable"):
+        CapabilityBag.from_grants(hosts=["[a:1]"], tools=["t"])
+
+    with pytest.raises(ConfigurationError, match="round-trippable"):
+        CapabilityBag.from_grants(hosts=["[ ::1 ]"], tools=["t"])
+
+    # Legitimate forms still round-trip.
+    v4mapped = CapabilityBag.from_grants(hosts=["[::ffff:127.0.0.1]:8080"], tools=["t"])
+    assert "[::ffff:127.0.0.1]:8080" in v4mapped.hosts
+    assert v4mapped.allows_host("::ffff:127.0.0.1", 8080)
+
+    bare = CapabilityBag.from_grants(hosts=["example.com"], tools=["t"])
+    assert bare.allows_host("example.com", 443)
+    narrowed = CapabilityBag.from_grants(hosts=["example.com:443"], tools=["t"])
+    assert narrowed.is_subset_of(bare)
+
+
 def test_ipv6_one_port_child_does_not_widen_via_bare_collision():
     parent = CapabilityBag.from_grants(hosts=["[::1]:443"], tools=["t"])
     # A bare grant that collides with the old ambiguous storage form must not
