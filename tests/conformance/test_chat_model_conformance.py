@@ -709,7 +709,8 @@ def test_vision_check_passes_when_every_image_is_carried():
 class _NoUsageModel(ConformingFakeModel):
     """Conforming in every way except that it drops the provider usage block."""
 
-    async def ainvoke(self, messages, **kwargs):
+    async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
+        self._enforce_model_capability()
         await asyncio.sleep(0.06)
         self._record(messages)
         return Message(role="assistant", content=self.reply_text)
@@ -732,3 +733,8 @@ def test_usage_check_fails_when_a_declaring_model_drops_usage():
     report = check_chat_model_conformance(_case(_NoUsageModel(), expects_usage=True))
     assert _status(report, "usage_reporting") is CheckStatus.FAILED
     assert not report.ok
+    # The fixture differs from the conforming model in usage alone, so
+    # the one failure is the usage check; the capability gate it keeps
+    # still passes.
+    assert _status(report, "model_capability_gating") is CheckStatus.PASSED
+    assert [f.check for f in report.failures] == ["usage_reporting"]

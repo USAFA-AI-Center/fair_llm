@@ -80,14 +80,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   adapters to both halves - carriage when declared, typed refusal when
   not.
 - `fairlib.conformance.chat_models`: the chat-model (adapter) conformance
-  suite. Thirteen named checks written against the `AbstractChatModel`
+  suite. Fourteen named checks written against the `AbstractChatModel`
   contract: the declared surface, a `ModelDescription` from
   `describe_config`, the capability dict, a sane token estimate, an
   assistant `Message` from every call, the system turn reaching the
   provider payload, statelessness across identical calls, honest image
   handling (sample images reach the provider payload when the model
   declares the vision capability, and are refused on the typed channel
-  when it does not), sync/async
+  when it does not), the provider's usage block surfaced as
+  `Message.usage` when the case declares the transport reports one,
+  sync/async
   parity, streaming that concatenates to the one-shot content, failures
   on the typed channel (`AdapterError`, with `DegradedResponse` carrying
   the recovery policy), model capability gating against the ambient
@@ -95,7 +97,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   author declares one `ChatModelConformanceCase` (the model, optional
   sample messages, a recorded-request hook for the wire-level checks, a
   failure-mode hook, an optional vision sample carrying image bytes, a
-  determinism declaration, an optional timeout) and
+  determinism declaration, an optional timeout, an opt-in usage
+  expectation) and
   reads a `ConformanceReport`; a check that could not observe the
   property it names reports skipped, never passed (a system turn with no
   content skips the delivery check, since an empty needle would match
