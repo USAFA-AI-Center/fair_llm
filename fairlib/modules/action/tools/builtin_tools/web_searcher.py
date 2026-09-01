@@ -1,11 +1,12 @@
 import asyncio
 import hashlib
 import json
+import os
 import threading
 from abc import ABC, abstractmethod
 from datetime import datetime, timedelta
 from enum import Enum
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import requests
 from pydantic import BaseModel, Field
@@ -33,20 +34,53 @@ class WebSearchInput(BaseModel):
     )
 
 
-# Configure logging
 logger = get_logger(__name__)
+
+
+def _normalize_result(
+    result: Dict[str, Any], *, provider: str, query: str
+) -> Dict[str, Any]:
+    """Ensure every provider returns the same downstream schema."""
+    normalized = {
+        "title": result.get("title", ""),
+        "url": result.get("url", ""),
+        "snippet": result.get("snippet", ""),
+        "raw_content": result.get("raw_content"),
+        "date_published": result.get("date_published"),
+        "author": result.get("author"),
+        "source_provider": provider,
+        "original_query": query,
+    }
+    # Preserve legacy/extra fields for backwards compatibility.
+    for key, value in result.items():
+        if key not in normalized and key != "relevance_score":
+            normalized[key] = value
+    return normalized
 
 
 class SearchProvider(ABC):
     """Interface for a search backend."""
 
+    @property
     @abstractmethod
-    def search(self, query: str, **kwargs) -> List[Dict[str, Any]]:
+    def name(self) -> str:
         pass
 
     @property
     @abstractmethod
-    def name(self) -> str:
+    def network_egress(self) -> Tuple[Tuple[str, int], ...]:
+        pass
+
+    @abstractmethod
+    def search(
+        self,
+        query: str,
+        *,
+        count: int = 10,
+        search_type: str = "general",
+        extract_content: bool = False,
+        **kwargs: Any,
+    ) -> List[Dict[str, Any]]:
         pass
 
 
@@ -65,7 +99,20 @@ class GooglePSEProvider(SearchProvider):
     def name(self) -> str:
         return "Google PSE"
 
-    def search(self, query: str, count: int = 10, **kwargs) -> List[Dict[str, Any]]:
+    @property
+    def network_egress(self) -> Tuple[Tuple[str, int], ...]:
+        return (("www.googleapis.com", 443),)
+
+    def search(
+        self,
+        query: str,
+        *,
+        count: int = 10,
+        search_type: str = "general",
+        extract_content: bool = False,
+        **kwargs: Any,
+    ) -> List[Dict[str, Any]]:
+        del search_type, extract_content  # Google PSE returns snippets only.
         params = {
             "key": self.api_key,
             "cx": self.search_engine_id,
@@ -90,16 +137,15 @@ class GooglePSEProvider(SearchProvider):
 
             if response.status_code == 200:
                 return self._parse_results(response.json(), query)
-            elif response.status_code == 429:
+            if response.status_code == 429:
                 raise ToolInvocationError(
                     "Google PSE rate limit exceeded", tool_name="web_searcher"
                 )
-            else:
-                error_data = response.json()
-                error_msg = error_data.get("error", {}).get("message", "Unknown error")
-                raise ToolInvocationError(
-                    f"Google PSE search failed: {error_msg}", tool_name="web_searcher"
-                )
+            error_data = response.json()
+            error_msg = error_data.get("error", {}).get("message", "Unknown error")
+            raise ToolInvocationError(
+                f"Google PSE search failed: {error_msg}", tool_name="web_searcher"
+            )
 
         except requests.Timeout:
             raise ToolInvocationError(
@@ -122,12 +168,12 @@ class GooglePSEProvider(SearchProvider):
                 "url": item.get("link", ""),
                 "display_url": item.get("displayLink", ""),
                 "snippet": item.get("snippet", ""),
+                "raw_content": None,
                 "source": "Google",
                 "total_results": total_results,
                 "original_query": query,
             }
 
-            # Publication metadata lives in the pagemap when the page exposes it.
             if "pagemap" in item:
                 pagemap = item["pagemap"]
                 if "metatags" in pagemap and pagemap["metatags"]:
@@ -140,8 +186,228 @@ class GooglePSEProvider(SearchProvider):
                     result["author"] = metatags.get("author")
                     result["description"] = metatags.get("og:description")
 
-            results.append(result)
+            results.append(_normalize_result(result, provider="google", query=query))
 
+        return results
+
+
+class TavilySearchProvider(SearchProvider):
+    """Tavily-backed live web search with optional cleaned page content."""
+
+    base_url = "https://api.tavily.com/search"
+
+    def __init__(self, api_key: str, *, search_depth: str = "advanced"):
+        self.api_key = api_key
+        self.search_depth = search_depth
+        self.session = requests.Session()
+        self._session_lock = threading.Lock()
+        self.session.headers.update(
+            {
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+                "User-Agent": "fair-llm/WebSearcherTool",
+            }
+        )
+
+    @property
+    def name(self) -> str:
+        return "Tavily"
+
+    @property
+    def network_egress(self) -> Tuple[Tuple[str, int], ...]:
+        return (("api.tavily.com", 443),)
+
+    def search(
+        self,
+        query: str,
+        *,
+        count: int = 10,
+        search_type: str = "general",
+        extract_content: bool = False,
+        **kwargs: Any,
+    ) -> List[Dict[str, Any]]:
+        topic = {"news": "news", "financial": "finance"}.get(search_type, "general")
+        payload = {
+            "query": query,
+            "search_depth": kwargs.get("search_depth", self.search_depth),
+            "max_results": min(count, 20),
+            "topic": topic,
+            "include_answer": False,
+            "include_raw_content": "markdown" if extract_content else False,
+            "safe_search": True,
+        }
+
+        try:
+            with self._session_lock:
+                response = self.session.post(
+                    self.base_url,
+                    json=payload,
+                    timeout=20,
+                )
+
+            if response.status_code == 200:
+                return self._parse_results(response.json(), query)
+            if response.status_code == 401:
+                raise ToolInvocationError(
+                    "Tavily authentication failed", tool_name="web_searcher"
+                )
+            if response.status_code == 429:
+                raise ToolInvocationError(
+                    "Tavily rate limit exceeded", tool_name="web_searcher"
+                )
+            try:
+                error_data = response.json()
+                error_msg = error_data.get("detail") or error_data.get(
+                    "error", "Unknown error"
+                )
+            except ValueError:
+                error_msg = response.text or "Unknown error"
+            raise ToolInvocationError(
+                f"Tavily search failed: {error_msg}", tool_name="web_searcher"
+            )
+
+        except requests.Timeout:
+            raise ToolInvocationError(
+                "Tavily search timed out", tool_name="web_searcher"
+            )
+        except requests.RequestException as e:
+            raise ToolInvocationError(
+                f"Network error during Tavily search: {str(e)}",
+                tool_name="web_searcher",
+            )
+
+    def _parse_results(self, data: Dict, query: str) -> List[Dict[str, Any]]:
+        results = []
+        for item in data.get("results", []):
+            result = {
+                "title": item.get("title", ""),
+                "url": item.get("url", ""),
+                "snippet": item.get("content", ""),
+                "raw_content": item.get("raw_content"),
+                "date_published": item.get("published_date"),
+                "author": item.get("author"),
+                "relevance_score": item.get("score"),
+            }
+            results.append(_normalize_result(result, provider="tavily", query=query))
+        return results
+
+
+class ExaSearchProvider(SearchProvider):
+    """Exa-backed web search with optional full text or highlights."""
+
+    base_url = "https://api.exa.ai/search"
+
+    def __init__(
+        self,
+        api_key: str,
+        *,
+        search_type: str = "auto",
+        content_mode: str = "text",
+    ):
+        self.api_key = api_key
+        self.search_type = search_type
+        self.content_mode = content_mode
+        self.session = requests.Session()
+        self._session_lock = threading.Lock()
+        self.session.headers.update(
+            {
+                "x-api-key": api_key,
+                "Content-Type": "application/json",
+                "User-Agent": "fair-llm/WebSearcherTool",
+            }
+        )
+
+    @property
+    def name(self) -> str:
+        return "Exa"
+
+    @property
+    def network_egress(self) -> Tuple[Tuple[str, int], ...]:
+        return (("api.exa.ai", 443),)
+
+    def search(
+        self,
+        query: str,
+        *,
+        count: int = 10,
+        search_type: str = "general",
+        extract_content: bool = False,
+        **kwargs: Any,
+    ) -> List[Dict[str, Any]]:
+        del search_type
+        mode = kwargs.get("content_mode", self.content_mode)
+        if extract_content:
+            mode = "text"
+        payload: Dict[str, Any] = {
+            "query": query,
+            "type": kwargs.get("exa_search_type", self.search_type),
+            "numResults": min(count, 20),
+        }
+        if mode == "highlights":
+            payload["contents"] = {
+                "highlights": {"query": query, "maxCharacters": 4000},
+            }
+        else:
+            payload["contents"] = {"text": {"maxCharacters": 12000}}
+
+        try:
+            with self._session_lock:
+                response = self.session.post(
+                    self.base_url,
+                    json=payload,
+                    timeout=20,
+                )
+
+            if response.status_code == 200:
+                return self._parse_results(response.json(), query, mode=mode)
+            if response.status_code == 401:
+                raise ToolInvocationError(
+                    "Exa authentication failed", tool_name="web_searcher"
+                )
+            if response.status_code == 429:
+                raise ToolInvocationError(
+                    "Exa rate limit exceeded", tool_name="web_searcher"
+                )
+            try:
+                error_data = response.json()
+                error_msg = error_data.get("error") or error_data.get(
+                    "message", "Unknown error"
+                )
+            except ValueError:
+                error_msg = response.text or "Unknown error"
+            raise ToolInvocationError(
+                f"Exa search failed: {error_msg}", tool_name="web_searcher"
+            )
+
+        except requests.Timeout:
+            raise ToolInvocationError("Exa search timed out", tool_name="web_searcher")
+        except requests.RequestException as e:
+            raise ToolInvocationError(
+                f"Network error during Exa search: {str(e)}",
+                tool_name="web_searcher",
+            )
+
+    def _parse_results(
+        self, data: Dict, query: str, *, mode: str = "text"
+    ) -> List[Dict[str, Any]]:
+        results = []
+        for item in data.get("results", []):
+            text = item.get("text") or ""
+            highlights = item.get("highlights") or []
+            if mode == "highlights" and highlights:
+                raw_content = "\n\n".join(highlights)
+            else:
+                raw_content = text or None
+            result = {
+                "title": item.get("title", ""),
+                "url": item.get("url", ""),
+                "snippet": text[:500] if text else "",
+                "raw_content": raw_content,
+                "date_published": item.get("publishedDate"),
+                "author": item.get("author"),
+                "relevance_score": item.get("score"),
+            }
+            results.append(_normalize_result(result, provider="exa", query=query))
         return results
 
 
@@ -149,36 +415,50 @@ class SearchCache:
     """Thread-safe in-memory cache of search results with a TTL."""
 
     def __init__(self, ttl_seconds: int = 3600, max_size: int = 1000):
-        self.cache = {}
+        self.cache: Dict[str, tuple[List[Dict], datetime]] = {}
         self.ttl = timedelta(seconds=ttl_seconds)
         self.max_size = max_size
         self._lock = threading.RLock()
 
-    def get(self, query: str) -> Optional[List[Dict]]:
+    def get(
+        self,
+        query: str,
+        *,
+        search_type: str = "general",
+        extract_content: bool = False,
+    ) -> Optional[List[Dict]]:
         with self._lock:
-            key = self._get_cache_key(query)
+            key = self._get_cache_key(query, search_type, extract_content)
             if key in self.cache:
                 entry, timestamp = self.cache[key]
                 if datetime.now() - timestamp < self.ttl:
                     logger.debug("Cache hit for query: %s", query)
                     return entry
-                else:
-                    del self.cache[key]
+                del self.cache[key]
             return None
 
-    def set(self, query: str, results: List[Dict]):
+    def set(
+        self,
+        query: str,
+        results: List[Dict],
+        *,
+        search_type: str = "general",
+        extract_content: bool = False,
+    ) -> None:
         with self._lock:
-            key = self._get_cache_key(query)
+            key = self._get_cache_key(query, search_type, extract_content)
             self.cache[key] = (results, datetime.now())
 
-            # Evict the oldest entries once the cache outgrows max_size.
             if len(self.cache) > self.max_size:
                 sorted_items = sorted(self.cache.items(), key=lambda x: x[1][1])
                 for old_key, _ in sorted_items[:100]:
                     del self.cache[old_key]
 
-    def _get_cache_key(self, query: str) -> str:
-        return hashlib.md5(query.encode()).hexdigest()
+    def _get_cache_key(
+        self, query: str, search_type: str, extract_content: bool
+    ) -> str:
+        raw = f"{query}|{search_type}|{extract_content}"
+        return hashlib.md5(raw.encode()).hexdigest()
 
 
 class SearchType(Enum):
@@ -199,7 +479,6 @@ class WebSearcherTool(AbstractTool):
     description = "Searches the web for up-to-date information on a given topic."
     input_schema = WebSearchInput
     output_schema = TextResult
-    # Idempotent read against a search provider over the network.
     side_effect = SideEffect.EXTERNAL_READ
     reaches_network = True
     network_egress = (("www.googleapis.com", 443),)
@@ -214,10 +493,14 @@ class WebSearcherTool(AbstractTool):
         self.max_results = config.get("max_results", 10)
         self.providers = self._initialize_providers()
         self.date_context_mix = DateContextMixin()
+        targets = {
+            target for provider in self.providers for target in provider.network_egress
+        }
+        self.network_egress = tuple(sorted(targets))
 
     def _initialize_providers(self) -> List[SearchProvider]:
         """Build the configured providers; at least one is required."""
-        providers = []
+        providers: List[SearchProvider] = []
 
         if "google_api_key" in self.config and "google_search_engine_id" in self.config:
             try:
@@ -228,7 +511,32 @@ class WebSearcherTool(AbstractTool):
                 providers.append(provider)
                 logger.info("Initialized Google PSE provider")
             except Exception as e:
-                logger.error(f"Failed to initialize Google PSE: {e}")
+                logger.error("Failed to initialize Google PSE: %s", e)
+
+        tavily_key = self.config.get("tavily_api_key") or os.getenv("TAVILY_API_KEY")
+        if tavily_key:
+            try:
+                provider = TavilySearchProvider(
+                    tavily_key,
+                    search_depth=self.config.get("search_depth", "advanced"),
+                )
+                providers.append(provider)
+                logger.info("Initialized Tavily provider")
+            except Exception as e:
+                logger.error("Failed to initialize Tavily: %s", e)
+
+        exa_key = self.config.get("exa_api_key") or os.getenv("EXA_API_KEY")
+        if exa_key:
+            try:
+                provider = ExaSearchProvider(
+                    exa_key,
+                    search_type=self.config.get("exa_search_type", "auto"),
+                    content_mode=self.config.get("exa_content_mode", "text"),
+                )
+                providers.append(provider)
+                logger.info("Initialized Exa provider")
+            except Exception as e:
+                logger.error("Failed to initialize Exa: %s", e)
 
         if not providers:
             raise ConfigurationError("No search providers could be initialized")
@@ -245,27 +553,75 @@ class WebSearcherTool(AbstractTool):
         )
         return TextResult(result=result)
 
+    def search_results(
+        self,
+        query: str,
+        *,
+        search_type: str = "general",
+        extract_content: bool = False,
+    ) -> List[Dict[str, Any]]:
+        """
+        Programmatic search API returning ranked, normalized result dicts.
+
+        Raises:
+            ToolInvocationError: When all providers fail.
+        """
+        enhanced_query = self.date_context_mix.enhance_with_date(query)
+        cached = self.cache.get(
+            enhanced_query,
+            search_type=search_type,
+            extract_content=extract_content,
+        )
+        if cached is not None:
+            return cached
+
+        search_query = self._enhance_query(enhanced_query, search_type)
+        errors: List[str] = []
+        results: Optional[List[Dict[str, Any]]] = None
+
+        for provider in self.providers:
+            try:
+                results = provider.search(
+                    search_query,
+                    count=self.max_results,
+                    search_type=search_type,
+                    extract_content=extract_content,
+                )
+                if results:
+                    break
+            except Exception as e:
+                errors.append(f"{provider.name}: {e}")
+
+        if not results:
+            raise ToolInvocationError(
+                f"All search providers failed: {'; '.join(errors)}",
+                tool_name="web_searcher",
+            )
+
+        ranked = self._rank_results(results, query)
+        self.cache.set(
+            enhanced_query,
+            ranked,
+            search_type=search_type,
+            extract_content=extract_content,
+        )
+        return ranked
+
     def _search(
         self,
         tool_input: str,
         search_type: str = "general",
         extract_content: bool = False,
     ) -> str:
-        """
-        Perform a web search for the query.
-
-        Args:
-            tool_input: The search query.
-            search_type: Type of search (general, news, academic, etc.).
-            extract_content: Accepted for the schema; page content is not fetched.
-
-        Returns:
-            JSON string with search results, or with an error.
-        """
+        """Perform a web search for the query and return a JSON string."""
         try:
             tool_input = self.date_context_mix.enhance_with_date(tool_input)
 
-            cached = self.cache.get(tool_input)
+            cached = self.cache.get(
+                tool_input,
+                search_type=search_type,
+                extract_content=extract_content,
+            )
             if cached:
                 return json.dumps(
                     {
@@ -279,17 +635,23 @@ class WebSearcherTool(AbstractTool):
             enhanced_query = self._enhance_query(tool_input, search_type)
             logger.info("Searching for: %s", enhanced_query)
 
-            # Try each provider until one succeeds
             results = None
             errors = []
 
             for provider in self.providers:
                 try:
-                    logger.info(f"Trying provider: {provider.name}")
-                    results = provider.search(enhanced_query, count=self.max_results)
+                    logger.info("Trying provider: %s", provider.name)
+                    results = provider.search(
+                        enhanced_query,
+                        count=self.max_results,
+                        search_type=search_type,
+                        extract_content=extract_content,
+                    )
 
                     if results:
-                        logger.info(f"Got {len(results)} results from {provider.name}")
+                        logger.info(
+                            "Got %d results from %s", len(results), provider.name
+                        )
                         break
 
                 except Exception as e:
@@ -311,13 +673,13 @@ class WebSearcherTool(AbstractTool):
 
             ranked_results = self._rank_results(results, tool_input)
 
-            self.cache.set(tool_input, ranked_results)
+            self.cache.set(
+                tool_input,
+                ranked_results,
+                search_type=search_type,
+                extract_content=extract_content,
+            )
 
-            # ensure_ascii is load-bearing here, not cosmetic: the results
-            # carry untrusted third-party text, and escaping every control
-            # and non-ASCII character to inert \\uXXXX is what keeps an
-            # invisible or newline character in a snippet from smuggling a
-            # hidden payload or a forged line into the observation.
             return json.dumps(
                 {
                     "query": tool_input,
@@ -339,7 +701,6 @@ class WebSearcherTool(AbstractTool):
 
     def _enhance_query(self, query: str, search_type: str) -> str:
         """Add search-type keywords and, for "past N years" queries, a year range."""
-
         enhancements = {
             SearchType.NEWS.value: f"{query} news {datetime.now().year}",
             SearchType.ACADEMIC.value: f"{query} research paper scholarly",
@@ -370,15 +731,12 @@ class WebSearcherTool(AbstractTool):
 
             text = (result.get("title", "") + " " + result.get("snippet", "")).lower()
 
-            # Term frequency
             for term in query_terms:
                 score += text.count(term) * 2
 
-            # Exact phrase match bonus
             if original_query.lower() in text:
                 score += 20
 
-            # URL/domain quality scoring
             url = result.get("url", "").lower()
             trusted_domains = {
                 "nasa.gov": 20,
@@ -397,11 +755,14 @@ class WebSearcherTool(AbstractTool):
                     score += bonus
                     break
 
-            # Data source indicators
             if any(
                 indicator in text for indicator in ["download", "csv", "api", "dataset"]
             ):
                 score += 10
+
+            provider_score = result.get("relevance_score")
+            if isinstance(provider_score, (int, float)):
+                score += int(provider_score * 10)
 
             result["relevance_score"] = score
 

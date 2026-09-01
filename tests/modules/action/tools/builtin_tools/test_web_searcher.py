@@ -35,6 +35,10 @@ class _FakeProvider(ws.SearchProvider):
     def name(self) -> str:
         return self._name
 
+    @property
+    def network_egress(self):
+        return (("fake.example.com", 443),)
+
     def search(self, query: str, **kwargs):
         self.calls.append({"query": query, "kwargs": kwargs})
         if self._exc:
@@ -121,6 +125,8 @@ def test_google_pse_search_success(monkeypatch):
     assert r0["date_published"] == "2025-01-01"
     assert r0["author"] == "Jane"
     assert r0["description"] == "desc1"
+    assert r0["source_provider"] == "google"
+    assert r0["raw_content"] is None
 
 
 def test_google_pse_rate_limit(monkeypatch):
@@ -196,22 +202,34 @@ def test_cache_get_set_and_ttl_expiry(monkeypatch):
     t2 = real_dt(2025, 1, 1, 12, 2, 0)  # beyond ttl (120s later)
 
     _FakeDT.current = t0
-    cache.set("alpha", [{"x": 1}])
+    cache.set("alpha", [{"x": 1}], search_type="general", extract_content=False)
 
     _FakeDT.current = t1
-    assert cache.get("alpha") == [{"x": 1}]  # cache hit
+    assert cache.get("alpha", search_type="general", extract_content=False) == [
+        {"x": 1}
+    ]
 
     _FakeDT.current = t2
-    assert cache.get("alpha") is None  # expired
+    assert cache.get("alpha", search_type="general", extract_content=False) is None
 
 
 def test_cache_size_eviction():
     cache = ws.SearchCache(ttl_seconds=3600, max_size=2)
-    cache.set("k1", [1])
-    cache.set("k2", [2])
-    cache.set("k3", [3])
+    cache.set("k1", [1], search_type="general", extract_content=False)
+    cache.set("k2", [2], search_type="general", extract_content=False)
+    cache.set("k3", [3], search_type="general", extract_content=False)
 
     assert len(cache.cache) <= 2
+
+
+def test_cache_key_includes_search_type_and_extract_content():
+    cache = ws.SearchCache(ttl_seconds=3600, max_size=100)
+    cache.set("q", [{"a": 1}], search_type="general", extract_content=False)
+    cache.set("q", [{"b": 2}], search_type="news", extract_content=False)
+    cache.set("q", [{"c": 3}], search_type="general", extract_content=True)
+    assert cache.get("q", search_type="general", extract_content=False) == [{"a": 1}]
+    assert cache.get("q", search_type="news", extract_content=False) == [{"b": 2}]
+    assert cache.get("q", search_type="general", extract_content=True) == [{"c": 3}]
 
 
 def test_initialize_providers_ok_and_missing(monkeypatch):
@@ -343,3 +361,308 @@ def test_query_log_line_is_newline_safe(monkeypatch, caplog, safe_logs_on):
     for r in caplog.records:
         assert "\n" not in r.getMessage()
         assert "\r" not in r.getMessage()
+
+
+def test_tavily_provider_initializes_with_api_key():
+    prov = ws.TavilySearchProvider("test-key")
+    assert prov.name == "Tavily"
+    assert prov.network_egress == (("api.tavily.com", 443),)
+
+
+def test_web_searcher_tavily_only_egress(monkeypatch):
+    monkeypatch.delenv("TAVILY_API_KEY", raising=False)
+    tool = ws.WebSearcherTool({"tavily_api_key": "k"})
+    assert tool.network_egress == (("api.tavily.com", 443),)
+
+
+def test_web_searcher_multi_provider_egress(monkeypatch):
+    monkeypatch.delenv("TAVILY_API_KEY", raising=False)
+    tool = ws.WebSearcherTool(
+        {
+            "google_api_key": "K",
+            "google_search_engine_id": "CX",
+            "tavily_api_key": "tv",
+        }
+    )
+    assert tool.network_egress == (
+        ("api.tavily.com", 443),
+        ("www.googleapis.com", 443),
+    )
+
+
+def test_tavily_search_success(monkeypatch):
+    prov = ws.TavilySearchProvider("KEY")
+    captured = {}
+
+    def fake_post(url, json=None, timeout=None):
+        captured["url"] = url
+        captured["json"] = json
+        captured["timeout"] = timeout
+        payload = {
+            "results": [
+                {
+                    "title": "Agentic RAG",
+                    "url": "https://example.com/rag",
+                    "content": "snippet text",
+                    "raw_content": "# Full page\n\nContent here.",
+                    "published_date": "2025-06-01",
+                    "score": 0.91,
+                }
+            ]
+        }
+        return _FakeResponse(200, payload)
+
+    monkeypatch.setattr(prov.session, "post", fake_post)
+    results = prov.search(
+        "agentic rag", count=25, search_type="news", extract_content=True
+    )
+
+    assert captured["url"] == "https://api.tavily.com/search"
+    assert captured["json"]["topic"] == "news"
+    assert captured["json"]["max_results"] == 20
+    assert captured["json"]["include_raw_content"] == "markdown"
+    assert captured["timeout"] == 20
+    assert len(results) == 1
+    assert results[0]["source_provider"] == "tavily"
+    assert results[0]["raw_content"].startswith("# Full page")
+    assert results[0]["url"] == "https://example.com/rag"
+
+
+def test_tavily_financial_topic_and_no_extract(monkeypatch):
+    prov = ws.TavilySearchProvider("KEY")
+    captured = {}
+
+    def fake_post(url, json=None, timeout=None):
+        captured["json"] = json
+        return _FakeResponse(200, {"results": []})
+
+    monkeypatch.setattr(prov.session, "post", fake_post)
+    prov.search("btc", search_type="financial", extract_content=False)
+    assert captured["json"]["topic"] == "finance"
+    assert captured["json"]["include_raw_content"] is False
+
+
+def test_tavily_auth_rate_limit_and_error(monkeypatch):
+    prov = ws.TavilySearchProvider("KEY")
+    monkeypatch.setattr(
+        prov.session,
+        "post",
+        lambda *a, **k: _FakeResponse(401, {"detail": "unauthorized"}),
+    )
+    with pytest.raises(ToolInvocationError, match="authentication"):
+        prov.search("q")
+
+    monkeypatch.setattr(
+        prov.session,
+        "post",
+        lambda *a, **k: _FakeResponse(429, {"detail": "rate limit"}),
+    )
+    with pytest.raises(ToolInvocationError, match="rate limit"):
+        prov.search("q")
+
+    monkeypatch.setattr(
+        prov.session,
+        "post",
+        lambda *a, **k: _FakeResponse(500, {"error": "server error"}),
+    )
+    with pytest.raises(ToolInvocationError, match="server error"):
+        prov.search("q")
+
+
+def test_tavily_timeout_and_network(monkeypatch):
+    prov = ws.TavilySearchProvider("KEY")
+
+    class _Timeout(Exception):
+        pass
+
+    monkeypatch.setattr(ws.requests, "Timeout", _Timeout)
+    monkeypatch.setattr(ws.requests, "RequestException", Exception)
+
+    monkeypatch.setattr(
+        prov.session,
+        "post",
+        lambda *a, **k: (_ for _ in ()).throw(_Timeout()),
+    )
+    with pytest.raises(ToolInvocationError, match="timed out"):
+        prov.search("q")
+
+    monkeypatch.setattr(
+        prov.session,
+        "post",
+        lambda *a, **k: (_ for _ in ()).throw(Exception("boom")),
+    )
+    with pytest.raises(ToolInvocationError, match="Network error"):
+        prov.search("q")
+
+
+def test_tavily_malformed_json(monkeypatch):
+    prov = ws.TavilySearchProvider("KEY")
+
+    class _BadJsonResponse:
+        status_code = 500
+        text = "not json"
+
+        def json(self):
+            raise ValueError("bad json")
+
+    monkeypatch.setattr(prov.session, "post", lambda *a, **k: _BadJsonResponse())
+    with pytest.raises(ToolInvocationError):
+        prov.search("q")
+
+
+def test_search_results_passes_extract_content(monkeypatch):
+    tool = ws.WebSearcherTool({"google_api_key": "K", "google_search_engine_id": "CX"})
+    monkeypatch.setattr(tool, "date_context_mix", _FakeDateContext(""))
+    provider = _FakeProvider(
+        name="p",
+        results=[
+            {
+                "title": "A",
+                "url": "https://x/a",
+                "snippet": "s",
+                "raw_content": "full",
+                "source_provider": "fake",
+            }
+        ],
+    )
+    monkeypatch.setattr(tool, "providers", [provider])
+    results = tool.search_results("climate", search_type="news", extract_content=True)
+    assert results
+    assert provider.calls[0]["kwargs"]["extract_content"] is True
+    assert provider.calls[0]["kwargs"]["search_type"] == "news"
+
+
+def test_search_results_raises_when_all_providers_fail(monkeypatch):
+    tool = ws.WebSearcherTool({"google_api_key": "K", "google_search_engine_id": "CX"})
+    monkeypatch.setattr(tool, "date_context_mix", _FakeDateContext(""))
+    monkeypatch.setattr(
+        tool,
+        "providers",
+        [_FakeProvider(exc=Exception("down"))],
+    )
+    with pytest.raises(ToolInvocationError, match="All search providers failed"):
+        tool.search_results("fail")
+
+
+def test_exa_provider_initializes_with_api_key():
+    prov = ws.ExaSearchProvider("test-key")
+    assert prov.name == "Exa"
+    assert prov.network_egress == (("api.exa.ai", 443),)
+
+
+def test_exa_search_success_text_mode(monkeypatch):
+    prov = ws.ExaSearchProvider("KEY", content_mode="text")
+
+    def fake_post(url, json=None, timeout=None):
+        assert json["contents"]["text"]["maxCharacters"] == 12000
+        return _FakeResponse(
+            200,
+            {
+                "results": [
+                    {
+                        "title": "Agentic RAG",
+                        "url": "https://example.com/rag",
+                        "text": "Full page text about agentic RAG systems.",
+                        "score": 0.91,
+                        "publishedDate": "2025-01-01",
+                        "author": "Author",
+                    }
+                ]
+            },
+        )
+
+    monkeypatch.setattr(prov.session, "post", fake_post)
+    results = prov.search("agentic rag", count=5, extract_content=True)
+    assert len(results) == 1
+    assert results[0]["source_provider"] == "exa"
+    assert results[0]["url"] == "https://example.com/rag"
+    assert "agentic RAG" in results[0]["raw_content"]
+
+
+def test_exa_search_highlights_mode(monkeypatch):
+    prov = ws.ExaSearchProvider("KEY", content_mode="highlights")
+
+    def fake_post(url, json=None, timeout=None):
+        assert "highlights" in json["contents"]
+        return _FakeResponse(
+            200,
+            {
+                "results": [
+                    {
+                        "title": "Highlights doc",
+                        "url": "https://example.com/hl",
+                        "highlights": ["First highlight.", "Second highlight."],
+                        "score": 0.5,
+                    }
+                ]
+            },
+        )
+
+    monkeypatch.setattr(prov.session, "post", fake_post)
+    results = prov.search("topic", count=3, extract_content=False)
+    assert "First highlight" in results[0]["raw_content"]
+    assert "Second highlight" in results[0]["raw_content"]
+
+
+def test_exa_extract_content_forces_text_mode(monkeypatch):
+    prov = ws.ExaSearchProvider("KEY", content_mode="highlights")
+    captured = {}
+
+    def fake_post(url, json=None, timeout=None):
+        captured["json"] = json
+        return _FakeResponse(200, {"results": []})
+
+    monkeypatch.setattr(prov.session, "post", fake_post)
+    prov.search("topic", extract_content=True)
+    assert "text" in captured["json"]["contents"]
+
+
+def test_exa_auth_rate_limit_and_error(monkeypatch):
+    prov = ws.ExaSearchProvider("KEY")
+
+    def fake_post(url, json=None, timeout=None):
+        return _FakeResponse(401, {})
+
+    monkeypatch.setattr(prov.session, "post", fake_post)
+    with pytest.raises(ToolInvocationError, match="authentication failed"):
+        prov.search("q")
+
+    def fake_post429(url, json=None, timeout=None):
+        return _FakeResponse(429, {})
+
+    monkeypatch.setattr(prov.session, "post", fake_post429)
+    with pytest.raises(ToolInvocationError, match="rate limit"):
+        prov.search("q")
+
+    def fake_post500(url, json=None, timeout=None):
+        return _FakeResponse(500, {"error": "server down"})
+
+    monkeypatch.setattr(prov.session, "post", fake_post500)
+    with pytest.raises(ToolInvocationError, match="Exa search failed"):
+        prov.search("q")
+
+
+def test_exa_timeout_and_network(monkeypatch):
+    import requests
+
+    prov = ws.ExaSearchProvider("KEY")
+
+    def fake_post(url, json=None, timeout=None):
+        raise requests.Timeout("slow")
+
+    monkeypatch.setattr(prov.session, "post", fake_post)
+    with pytest.raises(ToolInvocationError, match="timed out"):
+        prov.search("q")
+
+    def fake_post_net(url, json=None, timeout=None):
+        raise requests.ConnectionError("offline")
+
+    monkeypatch.setattr(prov.session, "post", fake_post_net)
+    with pytest.raises(ToolInvocationError, match="Network error"):
+        prov.search("q")
+
+
+def test_web_searcher_exa_egress(monkeypatch):
+    monkeypatch.setenv("EXA_API_KEY", "exa-key")
+    tool = ws.WebSearcherTool({"exa_api_key": "exa-key"})
+    assert ("api.exa.ai", 443) in tool.network_egress

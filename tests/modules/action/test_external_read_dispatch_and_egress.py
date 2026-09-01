@@ -402,6 +402,43 @@ def test_web_searcher_declared_egress_passes_allowlist() -> None:
     ex._check_network_egress(tool)  # does not raise
 
 
+def test_tavily_declared_egress_passes_allowlist(monkeypatch) -> None:
+    monkeypatch.delenv("TAVILY_API_KEY", raising=False)
+    tool = WebSearcherTool({"tavily_api_key": "test"})
+    registry = ToolRegistry()
+    registry.register_tool(tool)
+    mgr = BasicSecurityManager(allowed_egress=[("api.tavily.com", 443)])
+    ex = ToolExecutor(registry, security_manager=mgr)
+    assert tool.network_egress == (("api.tavily.com", 443),)
+    ex._check_network_egress(tool)
+
+
+def test_tavily_declared_egress_denied_off_allowlist(monkeypatch) -> None:
+    monkeypatch.delenv("TAVILY_API_KEY", raising=False)
+    tool = WebSearcherTool({"tavily_api_key": "test"})
+    registry = ToolRegistry()
+    registry.register_tool(tool)
+    mgr = BasicSecurityManager(allowed_egress=[("www.googleapis.com", 443)])
+    ex = ToolExecutor(registry, security_manager=mgr)
+    with pytest.raises(ToolInvocationError):
+        ex._check_network_egress(tool)
+
+
+def test_multi_provider_web_searcher_egress(monkeypatch) -> None:
+    monkeypatch.delenv("TAVILY_API_KEY", raising=False)
+    tool = WebSearcherTool(
+        {
+            "google_api_key": "test",
+            "google_search_engine_id": "test",
+            "tavily_api_key": "test",
+        }
+    )
+    assert tool.network_egress == (
+        ("api.tavily.com", 443),
+        ("www.googleapis.com", 443),
+    )
+
+
 def test_empty_network_egress_rejected_at_registration() -> None:
     registry = ToolRegistry()
 
