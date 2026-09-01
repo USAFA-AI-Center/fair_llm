@@ -27,19 +27,53 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Blocking Semgrep (`.semgrep.yml`), gitleaks, and actionlint gates; review
   triage docs. CodeQL and CI LLM review remain UNAVAILABLE without GHAS /
   API secrets.
+- Vision-capable messages: `Message.images`, a tuple of raw image bytes
+  riding first-class on a conversation turn (excluded from repr; encoded
+  to base64 text by `to_dict` so the session-storage JSON shape stays
+  serializable, decoded back by `from_dict`). `from_dict` validates every
+  images entry - base64 text (strictly validated, with the true character
+  data materialized by the `exact_str` primitive before decoding, since
+  the decoder consults the value's own `encode` method and a `str`
+  subclass overriding it could otherwise raise or substitute content) or
+  bytes-like values,
+  materialized by the `exact_bytes` primitive in `core/limits.py`, which
+  reads only the base type's buffer so a subclass hook (a `__bytes__` or
+  `__buffer__` override) can neither raise across the boundary nor
+  substitute content - and refuses anything else with
+  `ConfigurationError`, the same type the session and checkpoint record
+  loaders raise, so a malformed persisted record fails loudly on one
+  typed channel instead of manufacturing image bytes or escaping as a
+  raw builtin error. `OllamaAdapter` accepts a
+  `vision` constructor flag, reports it in `get_model_capabilities()`
+  under the `"vision"` key so callers branch on capability rather than
+  adapter type, and lifts a message's images into the provider payload
+  as base64 strings, attaching the `images` key only when a message
+  carries them. Images are never silently dropped: an adapter whose
+  capability dict does not declare vision refuses a message carrying
+  images with a `ConfigurationError` (the shared guard lives on
+  `AbstractChatModel`, and every shipped adapter's payload path calls
+  it - in the HuggingFace adapter the guard fires before the
+  no-chat-template prompt fallback, so the refusal reaches the caller
+  on every path), and the conformance suite's vision check holds
+  adapters to both halves - carriage when declared, typed refusal when
+  not.
 - `fairlib.conformance.chat_models`: the chat-model (adapter) conformance
   suite. Twelve named checks written against the `AbstractChatModel`
   contract: the declared surface, a `ModelDescription` from
   `describe_config`, the capability dict, a sane token estimate, an
   assistant `Message` from every call, the system turn reaching the
-  provider payload, statelessness across identical calls, sync/async
+  provider payload, statelessness across identical calls, honest image
+  handling (sample images reach the provider payload when the model
+  declares the vision capability, and are refused on the typed channel
+  when it does not), sync/async
   parity, streaming that concatenates to the one-shot content, failures
   on the typed channel (`AdapterError`, with `DegradedResponse` carrying
   the recovery policy), model capability gating against the ambient
   security bag, and cooperation with the event loop. An adapter
   author declares one `ChatModelConformanceCase` (the model, optional
   sample messages, a recorded-request hook for the wire-level checks, a
-  failure-mode hook, a determinism declaration, an optional timeout) and
+  failure-mode hook, an optional vision sample carrying image bytes, a
+  determinism declaration, an optional timeout) and
   reads a `ConformanceReport`; a check that could not observe the
   property it names reports skipped, never passed (a system turn with no
   content skips the delivery check, since an empty needle would match
@@ -95,6 +129,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fairlib lives under a testing umbrella. Migration: imports of
   `fairlib.testing.chaos` (0.6.2) become `fairlib.chaos`; the
   conformance suite has only ever shipped as `fairlib.conformance`.
+- `OllamaAdapter` rebuilds its httpx client when a direct async call
+  arrives on a different event loop than the last one: the client's
+  connection pool is bound to the first loop that uses it, and a caller
+  hopping loops would otherwise hit the raw RuntimeError from the pool.
+  A test double installed on the client attribute is never replaced.
+  The synchronous invoke and stream drive each call on a per-call
+  ephemeral client, closed on the private loop before that loop closes,
+  so the bridges never mutate or close adapter client state, one
+  adapter instance is safe for concurrent sync calls across threads,
+  and an installed test double is passed through untouched (a genuine
+  httpx client installed on the attribute serves the async path only).
+  Surfaced by the first live conformance run of the adapter, where the
+  parity and streaming checks crossed loops and hit the raw
+  RuntimeError from the pool.
 - `AnthropicAdapter` relays the sampling parameters `temperature`,
   `top_p`, and `top_k` to the provider through the SDK's `extra_body`
   channel on both `ainvoke` and `astream`, matching the anthropic 1.x

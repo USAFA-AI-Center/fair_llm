@@ -294,6 +294,7 @@ class LoadBalancerAdapter(AbstractChatModel):
 
     def _messages_to_api_format(self, messages: List[Message]) -> List[Dict[str, Any]]:
         """Convert Message objects to OpenAI-compatible message dicts."""
+        self._refuse_images_without_vision(messages)
         api_messages = []
         for msg in messages:
             # Same tool-result rule as the OpenAI adapter: a keyed role="tool"

@@ -5,6 +5,7 @@ the httpx library.
 """
 
 import asyncio
+import base64
 import json
 from typing import Any, AsyncIterator, Dict, Iterator, List, Optional
 from urllib.parse import urlsplit, urlunsplit
@@ -95,6 +96,7 @@ class OllamaAdapter(AbstractChatModel):
         model_name: str = "llama3",
         host: str = "http://localhost:11434",
         timeout: Optional[float] = None,
+        vision: bool = False,
     ):
         """
         Args:
@@ -102,6 +104,10 @@ class OllamaAdapter(AbstractChatModel):
             host: URL of the running Ollama server.
             timeout: Wall-clock deadline in seconds per call; None means
                 no deadline.
+            vision: Whether the served model accepts images. The caller
+                declares it because Ollama serves whatever model the name
+                points at; the flag surfaces in get_model_capabilities so
+                callers branch on capability, never on adapter type.
 
         Raises:
             ImportError: If httpx is not installed.
@@ -117,40 +123,75 @@ class OllamaAdapter(AbstractChatModel):
                 package="httpx",
             )
         self.model_name = model_name
+        self.vision = bool(vision)
         self.host = _parse_ollama_host(host)
         self.api_url = f"{self.host}/api/chat"
         self._resilience = Resilience(provider="ollama", timeout=timeout)
         self.timeout = self._resilience.timeout
         # httpx interprets timeout=None as unbounded, matching the default.
         self.client = httpx.AsyncClient(timeout=self.timeout)
+        self._client_loop: Optional[asyncio.AbstractEventLoop] = None
         logger.info(
             "OllamaAdapter initialized for model '%s' at '%s'",
             self.model_name,
             self.api_url,
         )
 
+    def _live_client(self) -> Any:
+        """Return self.client, replaced when the running event loop changed.
+
+        httpx.AsyncClient binds its connection pool to the first loop that
+        uses it, and touching that pool from another loop raises a raw
+        RuntimeError. A direct async caller that hops loops (one
+        asyncio.run per call, say) would otherwise hit that; a real
+        client that has crossed is dropped and rebuilt on the running
+        loop (the abandoned client holds only sockets to the local
+        server, and its loop may already be closed, so it is not closed
+        here). A test double installed on self.client is never replaced -
+        only a genuine httpx.AsyncClient is loop-bound. The sync bridges
+        do not use this path: each call there runs on a per-call
+        ephemeral client, so the bridges never mutate this state.
+        """
+        loop = asyncio.get_running_loop()
+        if (
+            self._client_loop is not None
+            and self._client_loop is not loop
+            and isinstance(self.client, httpx.AsyncClient)
+        ):
+            self.client = httpx.AsyncClient(timeout=self.timeout)
+        self._client_loop = loop
+        return self.client
+
     def describe_config(self) -> ModelDescription:
         return ModelDescription(
             adapter=type(self).__name__,
             model_name=self.model_name,
             provider="ollama",
-            adapter_kwargs={"host": self.host},
+            adapter_kwargs={"host": self.host, "vision": self.vision},
         )
 
     def _prepare_payload(
         self, messages: List[Message], stream: bool, **kwargs: Any
     ) -> Dict[str, Any]:
         """Build the JSON payload for the Ollama chat endpoint."""
+        self._refuse_images_without_vision(messages)
         # A role="tool" observation is sent as system text: local chat
         # templates do not reliably support a tool role, and the text
         # planners that drive these models teach the system-text shape.
-        dict_messages = [
-            {
+        dict_messages: List[Dict[str, Any]] = []
+        for msg in messages:
+            entry: Dict[str, Any] = {
                 "role": "system" if msg.role == "tool" else msg.role,
                 "content": msg.content,
             }
-            for msg in messages
-        ]
+            # The raw HTTP endpoint takes images as base64 strings; the
+            # key is attached only when the message carries images, so a
+            # text-only conversation sends the pre-vision payload shape.
+            if msg.images:
+                entry["images"] = [
+                    base64.b64encode(image).decode("ascii") for image in msg.images
+                ]
+            dict_messages.append(entry)
 
         return {
             "model": self.model_name,
@@ -159,20 +200,15 @@ class OllamaAdapter(AbstractChatModel):
             "options": kwargs,
         }
 
-    async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        """
-        Make one asynchronous call to the Ollama chat endpoint.
-
-        Raises:
-            DegradedResponse: on connection failure, transport timeout, or
-                a non-2xx response; the original exception is chained.
-        """
-        self._enforce_model_capability()
+    async def _ainvoke_impl(
+        self, messages: List[Message], client: Any, **kwargs: Any
+    ) -> Message:
+        """Run one chat call on the given client, resilience included."""
 
         async def _call() -> Message:
             payload = self._prepare_payload(messages, stream=False, **kwargs)
             try:
-                response = await self.client.post(self.api_url, json=payload)
+                response = await client.post(self.api_url, json=payload)
                 response.raise_for_status()
                 response_data = response.json()
                 assistant_message = response_data.get("message", {})
@@ -191,26 +227,59 @@ class OllamaAdapter(AbstractChatModel):
 
         return await self._resilience.invoke_async(_call)
 
-    def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        """Synchronous wrapper around ainvoke."""
-        return asyncio.run(self.ainvoke(messages, **kwargs))
-
-    async def astream(
-        self, messages: List[Message], **kwargs: Any
-    ) -> AsyncIterator[Message]:
+    async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
         """
-        Stream chunks of the model's response asynchronously.
+        Make one asynchronous call to the Ollama chat endpoint.
 
         Raises:
             DegradedResponse: on connection failure, transport timeout, or
-                a non-2xx response, rather than yielding an error chunk.
+                a non-2xx response; the original exception is chained.
         """
         self._enforce_model_capability()
+        return await self._ainvoke_impl(messages, self._live_client(), **kwargs)
+
+    def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
+        """Synchronous wrapper around the async call, on a private loop.
+
+        The call runs on a per-call ephemeral client closed on the same
+        loop before that loop is torn down, so the bridge never mutates
+        or closes adapter client state and one adapter instance is safe
+        for concurrent sync calls across threads. A test double installed
+        on the client attribute is passed through instead, and never
+        closed; a genuine httpx client installed there belongs to the
+        async path and is not consulted here.
+        """
+        self._enforce_model_capability()
+
+        async def _bridged() -> Message:
+            if not isinstance(self.client, httpx.AsyncClient):
+                return await self._ainvoke_impl(messages, self.client, **kwargs)
+            client = httpx.AsyncClient(timeout=self.timeout)
+            try:
+                return await self._ainvoke_impl(messages, client, **kwargs)
+            finally:
+                # A close failure is logged, never raised: teardown must
+                # not mask the call's outcome.
+                try:
+                    await client.aclose()
+                except Exception as exc:
+                    logger.warning(
+                        "closing the per-call client failed: %s: %s",
+                        exception_type_name(exc),
+                        exception_text(exc),
+                    )
+
+        return asyncio.run(_bridged())
+
+    async def _astream_impl(
+        self, messages: List[Message], client: Any, **kwargs: Any
+    ) -> AsyncIterator[Message]:
+        """Stream one chat call on the given client, resilience included."""
 
         async def _call() -> AsyncIterator[Message]:
             payload = self._prepare_payload(messages, stream=True, **kwargs)
             try:
-                async with self.client.stream(
+                async with client.stream(
                     "POST", self.api_url, json=payload
                 ) as response:
                     response.raise_for_status()
@@ -232,15 +301,37 @@ class OllamaAdapter(AbstractChatModel):
         async for msg in self._resilience.stream_async(_call):
             yield msg
 
+    async def astream(
+        self, messages: List[Message], **kwargs: Any
+    ) -> AsyncIterator[Message]:
+        """
+        Stream chunks of the model's response asynchronously.
+
+        Raises:
+            DegradedResponse: on connection failure, transport timeout, or
+                a non-2xx response, rather than yielding an error chunk.
+        """
+        self._enforce_model_capability()
+        async for msg in self._astream_impl(messages, self._live_client(), **kwargs):
+            yield msg
+
     def stream(self, messages: List[Message], **kwargs: Any) -> Iterator[Message]:
-        """Synchronous generator wrapping astream.
+        """Synchronous generator wrapping the async stream.
 
         Drives the async generator on a private event loop, so a caller
-        thread that has no event loop of its own can iterate it.
+        thread that has no event loop of its own can iterate it. As in
+        invoke, the call runs on a per-call ephemeral client (a test
+        double installed on the client attribute is passed through and
+        left open), so the bridge never mutates adapter client state and
+        one adapter instance is safe for concurrent sync calls across
+        threads.
         """
+        self._enforce_model_capability()
+        ephemeral = isinstance(self.client, httpx.AsyncClient)
+        client = httpx.AsyncClient(timeout=self.timeout) if ephemeral else self.client
 
         async def get_chunks():
-            async for chunk in self.astream(messages, **kwargs):
+            async for chunk in self._astream_impl(messages, client, **kwargs):
                 yield chunk
 
         loop = asyncio.new_event_loop()
@@ -262,6 +353,17 @@ class OllamaAdapter(AbstractChatModel):
                     exception_type_name(exc),
                     exception_text(exc),
                 )
+            if ephemeral:
+                # A close failure is logged, never raised: teardown must
+                # not mask the call's outcome.
+                try:
+                    loop.run_until_complete(client.aclose())
+                except Exception as exc:
+                    logger.warning(
+                        "closing the stream's per-call client failed: %s: %s",
+                        exception_type_name(exc),
+                        exception_text(exc),
+                    )
             loop.close()
 
     def bind_event_bus(self, bus: AbstractEventBus) -> None:
@@ -275,4 +377,5 @@ class OllamaAdapter(AbstractChatModel):
             "tool_calling": False,
             "supports_streaming": True,
             "supports_async": True,
+            "vision": self.vision,
         }

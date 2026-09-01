@@ -84,6 +84,7 @@ class OpenAIAdapter(AbstractChatModel):
 
     def _prepare_messages(self, messages: List[Message]) -> List[Dict[str, Any]]:
         """Convert Message objects to the dict shape the OpenAI API expects."""
+        self._refuse_images_without_vision(messages)
         prepared_messages = []
         for msg in messages:
             # OpenAI accepts role="tool" only when tool_call_id pairs it with
