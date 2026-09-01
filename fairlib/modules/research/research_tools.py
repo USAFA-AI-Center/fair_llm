@@ -146,26 +146,15 @@ class ResearchAcquireIngestTool(AbstractTool):
     async def acall(self, tool_input: ResearchAcquireInput) -> ToolOutput:
         ctx = tool_input
         try:
-            if ctx.raw_content and str(ctx.raw_content).strip():
-                from fairlib.modules.research.content_acquisition import (
-                    AcquiredDocument,
-                )
-
-                acquired = AcquiredDocument(
-                    url=ctx.url,
-                    markdown=str(ctx.raw_content).strip(),
-                    acquisition_provider="provider_content",
-                    title=ctx.title,
-                )
-            else:
+            if not (ctx.raw_content and str(ctx.raw_content).strip()):
                 self.context.network_requests += 1
-                acquired = await self.acquisition.acquire(
-                    ctx.url,
-                    raw_content=ctx.raw_content,
-                    title=ctx.title,
-                    source_provider=ctx.source_provider,
-                    seed_url=ctx.url,
-                )
+            acquired = await self.acquisition.acquire(
+                ctx.url,
+                raw_content=ctx.raw_content,
+                title=ctx.title,
+                source_provider=ctx.source_provider,
+                seed_url=ctx.url,
+            )
             if not self.memory.should_index(ctx.url, acquired.markdown):
                 return TextResult(result="skipped duplicate")
             docs = documents_from_acquired_source(

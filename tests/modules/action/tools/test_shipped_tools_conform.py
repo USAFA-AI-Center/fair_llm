@@ -281,13 +281,25 @@ class _FakeFederatedSearch:
         return []
 
 
-class _FailAcquisitionRouter:
-    network_egress = ()
+class _ConformanceAcquisitionRouter:
+    network_egress = (("api.example.com", 443),)
 
     async def acquire(self, url, **context):
         from fairlib.core.errors import ToolInvocationError
+        from fairlib.modules.research.content_acquisition import AcquiredDocument
 
-        raise ToolInvocationError("acquire failed", tool_name="research_acquire_ingest")
+        if url.endswith("/missing"):
+            raise ToolInvocationError(
+                "acquire failed", tool_name="research_acquire_ingest"
+            )
+        raw = context.get("raw_content")
+        return AcquiredDocument(
+            url=url,
+            markdown=str(raw).strip() if raw else "fallback",
+            acquisition_provider="provider_content",
+            title=context.get("title") or "",
+        )
+
 
 
 class _FakeResearchRetriever:
@@ -326,7 +338,7 @@ def _research_acquire_ingest_case(tmp) -> ToolConformanceCase:
     from fairlib.utils.chunking import SemanticChunker
 
     tool = ResearchAcquireIngestTool(
-        _FailAcquisitionRouter(),
+        _ConformanceAcquisitionRouter(),
         ResearchMemoryStore(InMemoryVectorStore()),
         ResearchContext(),
         chunker=SemanticChunker(),
