@@ -11,7 +11,6 @@ import pytest
 from fairlib.core.capability_bag import (
     CapabilityBag,
     attenuate,
-    intersect,
     normalize_path_grant,
 )
 from fairlib.core.errors import (
@@ -85,14 +84,6 @@ def test_attenuate_accepts_subset():
     child = attenuate(parent, requested)
     assert child.tools == frozenset({"echo"})
     assert child.models == frozenset({"m1"})
-
-
-def test_intersect_soft():
-    parent = CapabilityBag.from_grants(tools=["a", "b"], hosts=["h1", "h2"])
-    requested = CapabilityBag.from_grants(tools=["b", "c"], hosts=["h2"])
-    got = intersect(parent, requested)
-    assert got.tools == frozenset({"b"})
-    assert got.hosts == frozenset({"h2"})
 
 
 def test_empty_bag_denies_all_tools():
@@ -374,6 +365,42 @@ def test_deny_all_manager_does_not_downgrade_on_with_capability_bag():
     deny = DenyAll()
     with pytest.raises(ConfigurationError, match="with_capability_bag"):
         deny.with_capability_bag(CapabilityBag.from_grants(tools=["echo"]))
+
+
+def test_basic_security_manager_subclass_preserved_on_with_capability_bag():
+    """S-26: spawn must not downgrade a BasicSecurityManager subclass."""
+
+    class Hardened(BasicSecurityManager):
+        def sandbox_code_execution(self, code, language="python"):
+            return "hardened-sandbox"
+
+    parent = Hardened(capability_bag=CapabilityBag.from_grants(tools=["echo"]))
+    child_bag = CapabilityBag.from_grants(tools=["echo"])
+    derived = parent.with_capability_bag(child_bag)
+    assert type(derived) is Hardened
+    assert derived is not parent
+    assert derived.get_capability_bag() == child_bag
+    assert derived.sandbox_code_execution("x") == "hardened-sandbox"
+    assert derived.validation_patterns is not parent.validation_patterns
+    assert parent.get_capability_bag().tools == frozenset({"echo"})
+
+
+def test_content_fetcher_prefers_ambient_security_manager():
+    """S-25: input-derived hosts must see the ambient (child) bag."""
+    from fairlib.core.errors import NetworkEgressDeniedError
+    from fairlib.core.security_context import security_manager_scope
+    from fairlib.modules.action.tools.builtin_tools.data_extractor import ContentFetcher
+
+    parent = CapabilityBag.from_grants(
+        hosts=["example.com:443"], tools=["data_extractor"]
+    )
+    child = CapabilityBag.from_grants(hosts=[], tools=["data_extractor"])
+    parent_mgr = BasicSecurityManager(capability_bag=parent)
+    child_mgr = BasicSecurityManager(capability_bag=child)
+    fetcher = ContentFetcher(security_manager=parent_mgr, tool_name="data_extractor")
+    with security_manager_scope(child_mgr):
+        with pytest.raises(NetworkEgressDeniedError):
+            fetcher.fetch("https://example.com/")
 
 
 def test_bracketed_ipv6_host_grant_matches_runtime_host():

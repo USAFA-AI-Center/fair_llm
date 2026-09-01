@@ -34,7 +34,7 @@ Hierarchy:
 """
 
 from enum import Enum
-from typing import Any, List, Optional
+from typing import Any, List, Optional, Union
 
 from pydantic import ValidationError
 
@@ -58,6 +58,7 @@ __all__ = [
     "EgressPolicyDeniedError",
     "NetworkEgressDeniedError",
     "CapabilityDeniedError",
+    "GrantKind",
     "CapabilityAttenuationError",
     "MaxStepsExceeded",
     "InvalidAgentInputError",
@@ -535,6 +536,15 @@ class EgressPolicyDeniedError(FairlibError):
         self.port = port
 
 
+class GrantKind(str, Enum):
+    """Closed taxonomy for capability-bag denial axes."""
+
+    TOOL = "tool"
+    PATH = "path"
+    HOST = "host"
+    MODEL = "model"
+
+
 class CapabilityDeniedError(FairlibError):
     """Raised when a capability bag denies a tool, path, host, or model.
 
@@ -546,11 +556,13 @@ class CapabilityDeniedError(FairlibError):
         self,
         message: str,
         *,
-        grant_kind: str,
+        grant_kind: Union[str, GrantKind],
         resource: str,
     ) -> None:
         super().__init__(message)
-        self.grant_kind = grant_kind
+        self.grant_kind = (
+            grant_kind.value if isinstance(grant_kind, GrantKind) else grant_kind
+        )
         self.resource = resource
 
 

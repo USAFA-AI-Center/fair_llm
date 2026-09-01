@@ -753,10 +753,9 @@ def test_build_worker_manager_does_not_mutate_caller_security_manager():
     assert manager.tool_executor.security_manager is not security
 
 
-def test_deny_all_clone_raises_instead_of_downgrade():
+def test_deny_all_with_capability_bag_raises_instead_of_downgrade():
     from fairlib.core.errors import ConfigurationError
     from fairlib.core.interfaces.security import AbstractSecurityManager
-    from fairlib.modules.agent.worker_manager import _clone_security_manager
 
     class DenyAll(AbstractSecurityManager):
         def sandbox_code_execution(self, code, language="python"):
@@ -769,7 +768,75 @@ def test_deny_all_clone_raises_instead_of_downgrade():
             return False
 
     with pytest.raises(ConfigurationError, match="with_capability_bag"):
-        _clone_security_manager(DenyAll())
+        DenyAll().with_capability_bag(None)
+
+
+def test_bare_baseagent_model_attenuation_binds_ambient_scope():
+    """B-13: bare BaseAgent workers must run under the child model bag."""
+    from fairlib.core.capability_bag import CapabilityBag
+    from fairlib.core.errors import CapabilityDeniedError
+    from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
+    from fairlib.core.message import Message
+    from fairlib.core.security_context import security_manager_scope
+    from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+
+    class _StubLLM(AbstractChatModel):
+        def __init__(self, model_name: str):
+            self.model_name = model_name
+
+        def invoke(self, messages, **kwargs):
+            self._enforce_model_capability()
+            return Message(role="assistant", content=f"ok from {self.model_name}")
+
+        async def ainvoke(self, messages, **kwargs):
+            self._enforce_model_capability()
+            return Message(role="assistant", content=f"ok from {self.model_name}")
+
+        def stream(self, messages, **kwargs):
+            yield Message(role="assistant", content="ok")
+
+        async def astream(self, messages, **kwargs):
+            if False:  # pragma: no cover
+                yield Message(role="assistant", content="ok")
+            return
+
+        def get_model_capabilities(self):
+            return {}
+
+        def describe_config(self):
+            return ModelDescription(
+                adapter="stub",
+                model_name=self.model_name,
+                provider="test",
+                adapter_kwargs={},
+            )
+
+    class BareWorker(BaseAgent):
+        def __init__(self, llm):
+            self.llm = llm
+
+        async def arun(self, user_input):
+            msg = await self.llm.ainvoke(
+                [Message(role="user", content=str(user_input))]
+            )
+            return msg.content
+
+    parent = CapabilityBag.from_grants(models=["model-A", "model-B"])
+    parent_mgr = BasicSecurityManager(capability_bag=parent)
+    worker = BareWorker(_StubLLM("model-B"))
+    tool = WorkerAgentTool(
+        worker,
+        name="bare",
+        description="bare",
+        parent_bag=parent,
+        worker_bag=CapabilityBag.from_grants(models=["model-A"]),
+    )
+    assert tool.effective_child_bag().models == frozenset({"model-A"})
+    with security_manager_scope(parent_mgr):
+        with pytest.raises(CapabilityDeniedError) as exc_info:
+            asyncio.run(tool.acall(WorkerSubtaskInput(subtask="hi")))
+    assert exc_info.value.grant_kind == "model"
+    assert exc_info.value.resource == "model-B"
 
 
 def test_nested_worker_cannot_recover_tool_absent_from_delegator():

@@ -226,7 +226,6 @@ _LAZY_LOAD_MAP = {
     "StringInput": "fairlib.core.interfaces.tools",
     "CapabilityBag": "fairlib.core.capability_bag",
     "attenuate": "fairlib.core.capability_bag",
-    "intersect": "fairlib.core.capability_bag",
     # Built-in Tools
     "SafeCalculatorTool": "fairlib.modules.action.tools.builtin_tools.safe_calculator",
     "AdvancedCalculusTool": "fairlib.modules.action.tools.advanced_calculus_tool",
@@ -304,7 +303,6 @@ __all__ = [
     "StringInput",
     "CapabilityBag",
     "attenuate",
-    "intersect",
     "FairlibError",
     "PlannerParseError",
     "AdapterError",
@@ -586,7 +584,7 @@ if TYPE_CHECKING:
         ToolOutput,
         WorkerSummaryResult,
     )
-    from fairlib.core.capability_bag import CapabilityBag, attenuate, intersect
+    from fairlib.core.capability_bag import CapabilityBag, attenuate
     from fairlib.core.errors import (
         CapabilityAttenuationError,
         CapabilityDeniedError,

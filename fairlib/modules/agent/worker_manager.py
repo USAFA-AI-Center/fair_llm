@@ -44,16 +44,6 @@ _HELPER_OWNED_KWARGS = ("llm", "planner", "tool_executor", "memory")
 logger = get_logger(__name__)
 
 
-def _clone_security_manager(
-    security_manager: AbstractSecurityManager,
-    bag: Optional[CapabilityBag] = None,
-) -> AbstractSecurityManager:
-    """Derive a manager carrying bag without dropping the parent's policy."""
-    if bag is None:
-        bag = security_manager.get_capability_bag()
-    return security_manager.with_capability_bag(bag)
-
-
 def _propagate_security_manager(
     worker_tools: Sequence[AbstractTool],
     security_manager: Optional[AbstractSecurityManager],
@@ -77,7 +67,16 @@ def _propagate_security_manager(
             continue
         visited.add(worker_id)
         executor = getattr(tool.worker, "tool_executor", None)
-        if executor is not None:
+        if executor is None:
+            # Bare BaseAgent workers have no executor to pre-install onto;
+            # WorkerAgentTool.acall binds the attenuated child via
+            # security_manager_scope (ambient contextvar) for that path.
+            logger.debug(
+                "No tool_executor on worker for tool '%s'; "
+                "attenuation relies on ambient scope at acall.",
+                tool.name,
+            )
+        else:
             existing = executor.security_manager
             if existing is not None and existing is not security_manager:
                 logger.warning(

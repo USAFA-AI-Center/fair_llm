@@ -223,19 +223,8 @@ def attenuate(parent: CapabilityBag, requested: CapabilityBag) -> CapabilityBag:
     return requested
 
 
-def intersect(parent: CapabilityBag, requested: CapabilityBag) -> CapabilityBag:
-    """Return parent and requested set intersection without raising (soft attenuation)."""
-    return CapabilityBag(
-        tools=parent.tools & requested.tools,
-        path_prefixes=parent.path_prefixes & requested.path_prefixes,
-        hosts=parent.hosts & requested.hosts,
-        models=parent.models & requested.models,
-    )
-
-
 __all__ = [
     "CapabilityBag",
     "attenuate",
-    "intersect",
     "normalize_path_grant",
 ]

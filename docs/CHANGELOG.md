@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Default-deny `CapabilityBag` (tools, path prefixes, hosts, models) with
+  spawn-time attenuation (`attenuate`), ambient security-manager scoping
+  for worker delegation, and enforcement on tool dispatch, rooted-file
+  path resolution, network egress (including input-derived hosts), and
+  chat-model calls. Worker isolation clears memory per delegation and
+  returns a provenance-tagged `WorkerSummaryResult` (issues #47, #65).
 - Local/CI QA entrypoints (`make qa-fast`, `make qa`, `make qa-security`,
   `make qa-integrity`, `make package-smoke`, `make qa-deep`,
   `make requirements`) with an 85% coverage floor, Dependabot
@@ -22,14 +28,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   triage docs. CodeQL and CI LLM review remain UNAVAILABLE without GHAS /
   API secrets.
 - `fairlib.conformance.chat_models`: the chat-model (adapter) conformance
-  suite. Eleven named checks written against the `AbstractChatModel`
+  suite. Twelve named checks written against the `AbstractChatModel`
   contract: the declared surface, a `ModelDescription` from
   `describe_config`, the capability dict, a sane token estimate, an
   assistant `Message` from every call, the system turn reaching the
   provider payload, statelessness across identical calls, sync/async
   parity, streaming that concatenates to the one-shot content, failures
   on the typed channel (`AdapterError`, with `DegradedResponse` carrying
-  the recovery policy), and cooperation with the event loop. An adapter
+  the recovery policy), model capability gating against the ambient
+  security bag, and cooperation with the event loop. An adapter
   author declares one `ChatModelConformanceCase` (the model, optional
   sample messages, a recorded-request hook for the wire-level checks, a
   failure-mode hook, a determinism declaration, an optional timeout) and

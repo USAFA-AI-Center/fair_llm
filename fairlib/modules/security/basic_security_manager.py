@@ -3,6 +3,7 @@
 This module provides a basic implementation of the AbstractSecurityManager.
 """
 
+import copy
 import re
 from typing import Any, List, Optional, Pattern, Sequence, Tuple
 
@@ -11,6 +12,7 @@ from fairlib.core.errors import (
     CapabilityDeniedError,
     ConfigurationError,
     EgressPolicyDeniedError,
+    GrantKind,
 )
 from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.limits import exception_text
@@ -108,13 +110,13 @@ class BasicSecurityManager(AbstractSecurityManager):
     def with_capability_bag(
         self, bag: Optional[CapabilityBag]
     ) -> "BasicSecurityManager":
-        """Copy egress and patterns onto a fresh manager carrying bag."""
-        allowed = self._allowed_egress
-        return BasicSecurityManager(
-            patterns=list(self.validation_patterns),
-            allowed_egress=list(allowed) if allowed is not None else None,
-            capability_bag=bag,
-        )
+        """Copy this manager (preserving subclass) carrying bag."""
+        derived = copy.copy(self)
+        # Shallow copy shares the patterns list; duplicate it so a child
+        # cannot mutate the parent's validation set (and vice versa).
+        derived.validation_patterns = list(self.validation_patterns)
+        derived.set_capability_bag(bag)
+        return derived
 
     def check_tool_capability(
         self, tool_name: str, required_capability: Optional[str] = None
@@ -127,7 +129,7 @@ class BasicSecurityManager(AbstractSecurityManager):
             return
         raise CapabilityDeniedError(
             f"Tool '{tool_name}' is not granted by the capability bag.",
-            grant_kind="tool",
+            grant_kind=GrantKind.TOOL,
             resource=tool_name,
         )
 
@@ -140,7 +142,7 @@ class BasicSecurityManager(AbstractSecurityManager):
             return
         raise CapabilityDeniedError(
             f"Path '{path}' is not granted by the capability bag.",
-            grant_kind="path",
+            grant_kind=GrantKind.PATH,
             resource=path,
         )
 
@@ -153,7 +155,7 @@ class BasicSecurityManager(AbstractSecurityManager):
             return
         raise CapabilityDeniedError(
             f"Host '{host}:{port}' is not granted by the capability bag.",
-            grant_kind="host",
+            grant_kind=GrantKind.HOST,
             resource=f"{host}:{port}",
         )
 
@@ -166,7 +168,7 @@ class BasicSecurityManager(AbstractSecurityManager):
             return
         raise CapabilityDeniedError(
             f"Model '{model}' is not granted by the capability bag.",
-            grant_kind="model",
+            grant_kind=GrantKind.MODEL,
             resource=model,
         )
 

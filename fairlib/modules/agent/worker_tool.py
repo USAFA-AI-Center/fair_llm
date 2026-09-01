@@ -45,6 +45,10 @@ from fairlib.core.interfaces.tools import (
 from fairlib.core.limits import bounded, exception_text, limit
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message
+from fairlib.core.security_context import (
+    current_security_manager,
+    security_manager_scope,
+)
 
 logger = get_logger(__name__)
 
@@ -334,9 +338,15 @@ class WorkerAgentTool(AbstractTool):
         # Paths and hosts stay empty (least privilege) unless worker_bag is set.
         names: set[str] = set()
         executor = getattr(self.worker, "tool_executor", None)
-        registry = getattr(executor, "tool_registry", None) or getattr(
-            executor, "_tool_registry", None
+        registry = (
+            getattr(executor, "tool_registry", None) if executor is not None else None
         )
+        if registry is None and executor is not None:
+            logger.warning(
+                "Worker tool '%s': executor has no tool_registry; "
+                "default child bag tools will be empty (fail-closed).",
+                self.name,
+            )
         if registry is not None:
             get_all = getattr(registry, "get_all_tools", None)
             tools = get_all().values() if callable(get_all) else ()
@@ -370,33 +380,57 @@ class WorkerAgentTool(AbstractTool):
             requested = CapabilityBag()
         return attenuate(parent, requested)
 
-    def _install_child_bag(self) -> _BagRestoreToken:
-        """Attenuate and install a worker-local security manager with the child bag.
+    def _derive_child_manager(
+        self, child: CapabilityBag
+    ) -> Tuple[_BagRestoreToken, AbstractSecurityManager]:
+        """Build the child manager and optionally install it on the executor.
 
-        Returns the previous security_manager (or _NO_BAG_RESTORE) so acall
-        can restore it. Replaces the whole manager rather than mutating a
-        shared parent bag, so concurrent fan-out cannot race on grants.
+        Always returns a child_manager for ambient scoping so bare BaseAgent
+        workers (no tool_executor) still run under the attenuated bag.
+        When an executor exists, its prior manager is returned for restore.
+        """
+        from fairlib.modules.security.basic_security_manager import (
+            BasicSecurityManager,
+        )
+
+        executor = getattr(self.worker, "tool_executor", None)
+        if executor is None:
+            ambient = current_security_manager()
+            if ambient is not None:
+                return _NO_BAG_RESTORE, ambient.with_capability_bag(child)
+            return _NO_BAG_RESTORE, BasicSecurityManager(capability_bag=child)
+        previous: Optional[AbstractSecurityManager] = executor.security_manager
+        if previous is None:
+            ambient = current_security_manager()
+            if ambient is not None:
+                child_manager = ambient.with_capability_bag(child)
+            else:
+                child_manager = BasicSecurityManager(capability_bag=child)
+            executor.security_manager = child_manager
+            return previous, child_manager
+        child_manager = previous.with_capability_bag(child)
+        executor.security_manager = child_manager
+        return previous, child_manager
+
+    def _install_child_bag(
+        self,
+    ) -> Tuple[_BagRestoreToken, Optional[AbstractSecurityManager]]:
+        """Attenuate and derive a worker-local security manager with the child bag.
+
+        Returns (previous_for_executor_restore, child_manager). child_manager
+        is None when parent_bag is unset. Replaces the whole manager on the
+        executor when present rather than mutating a shared parent bag, so
+        concurrent fan-out cannot race on grants. Ambient scope in acall
+        binds the child for every worker shape, including bare BaseAgent.
         """
         parent = self.parent_bag
         if parent is None:
-            return _NO_BAG_RESTORE
+            return _NO_BAG_RESTORE, None
         requested = self._requested_bag()
         if requested is None:
             requested = CapabilityBag()
         child = attenuate(parent, requested)
-        executor = getattr(self.worker, "tool_executor", None)
-        if executor is None:
-            return _NO_BAG_RESTORE
-        previous: Optional[AbstractSecurityManager] = executor.security_manager
-        if previous is None:
-            from fairlib.modules.security.basic_security_manager import (
-                BasicSecurityManager,
-            )
-
-            executor.security_manager = BasicSecurityManager(capability_bag=child)
-        else:
-            executor.security_manager = previous.with_capability_bag(child)
-        return previous
+        return self._derive_child_manager(child)
 
     def _restore_bag(self, previous: _BagRestoreToken) -> None:
         """Restore the worker executor's prior security manager after a run."""
@@ -452,10 +486,10 @@ class WorkerAgentTool(AbstractTool):
                 tool_name=self.name,
             )
         token = _DELEGATION_CHAIN.set(chain | {id(self)})
-        previous_sm = _NO_BAG_RESTORE
+        previous_sm: _BagRestoreToken = _NO_BAG_RESTORE
         try:
             async with self._delegation_lock:
-                previous_sm = self._install_child_bag()
+                previous_sm, child_manager = self._install_child_bag()
                 self._clear_worker_memory()
                 subtask = self._compose_task(tool_input)
                 # The full subtask travels on the audited event channel
@@ -465,7 +499,14 @@ class WorkerAgentTool(AbstractTool):
                     self.name,
                     subtask,
                 )
-                answer = await self.worker.arun(subtask)
+                # Ambient contextvar is the single source of truth for the
+                # delegation: model/path/host guards read it even when the
+                # worker has no tool_executor to install onto.
+                if child_manager is not None:
+                    with security_manager_scope(child_manager):
+                        answer = await self.worker.arun(subtask)
+                else:
+                    answer = await self.worker.arun(subtask)
                 if not isinstance(answer, str):
                     raise ToolInvocationError(
                         f"Worker '{self.name}' returned "
