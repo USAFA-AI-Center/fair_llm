@@ -67,6 +67,7 @@ PYSEC-2026-2275  # requests==2.32.4
 PYSEC-2026-2286  # torch==2.7.1
 PYSEC-2026-2289  # transformers==5.1.0
 PYSEC-2026-2290  # transformers==5.1.0
+CVE-2026-9856  # transformers==5.1.0
 PYSEC-2026-237  # aiohttp==3.12.13
 PYSEC-2026-2987  # pygments==2.19.1
 PYSEC-2026-3004  # pypdf==5.6.0
