@@ -1,4 +1,4 @@
-"""Tests for CapabilityBag, attenuation, and executor enforcement (#47)."""
+"""Tests for CapabilityBag, attenuation, and executor enforcement."""
 
 from __future__ import annotations
 

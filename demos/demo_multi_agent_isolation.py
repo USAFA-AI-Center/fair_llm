@@ -1,6 +1,6 @@
 # demo_multi_agent_isolation.py
 """
-Multi-agent isolation (#65) + capability attenuation (#47).
+Multi-agent isolation with capability attenuation.
 
 A real local model (HuggingFaceAdapter) drives a manager and an isolated
 worker under a parent CapabilityBag. Shows:
