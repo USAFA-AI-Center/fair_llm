@@ -8,6 +8,9 @@ an edit either lands on the intended spot or does not happen. A binary file
 is refused.
 """
 
+import asyncio
+from pathlib import Path
+
 from pydantic import BaseModel, Field
 
 from fairlib.core.errors import ToolInvocationError
@@ -60,6 +63,10 @@ class EditFileTool(RootedWriteTool):
             raise ToolInvocationError(
                 "old_string must not be empty.", tool_name=self.name
             )
+        # Read and write block; a thread keeps the event loop free meanwhile.
+        return await asyncio.to_thread(self._edit_file, target, tool_input)
+
+    def _edit_file(self, target: Path, tool_input: EditFileInput) -> EditResult:
         if is_binary_file(target):
             raise ToolInvocationError(
                 f"File '{tool_input.path}' appears to be binary; refusing to edit.",
