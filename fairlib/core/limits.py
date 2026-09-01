@@ -98,17 +98,26 @@ def exact_str(value: object) -> str:
 
 
 def optional_int(value: object) -> Optional[int]:
-    """Return value when its real type is int, else None.
+    """Return value when its real type is int and its magnitude is safe, else None.
 
     For a field a provider body or a persisted record types as an
     optional int. A value of any other type is dropped to None rather
     than stored, so a malformed or hostile scalar cannot ride into a
     field later code trusts to be an int. bool is an int subclass but
-    never a count, so it is dropped too.
+    never a count, so it is dropped too. An int wider than a machine word
+    is dropped as well: a thousands-of-digits int crashes every later
+    int-to-decimal render (json.dumps on save, an f-string in a report or
+    demo) with CPython's integer-string-conversion limit, so keeping only
+    a value that renders safely is part of the same promise optional_float
+    keeps by returning only finite floats. A real counter is far under 64
+    bits, so the bound never drops a legitimate value, and bit_length
+    never builds the string, so the guard cannot trip the limit it guards.
     """
     if exact_isinstance(value, bool):
         return None
-    return value if exact_isinstance(value, int) else None
+    if exact_isinstance(value, int) and value.bit_length() <= 64:
+        return value
+    return None
 
 
 def optional_float(value: object) -> Optional[float]:

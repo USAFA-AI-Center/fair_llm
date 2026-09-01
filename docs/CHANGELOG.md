@@ -24,8 +24,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `model`; the shared conformance suite gains an opt-in `usage_reporting`
   check (skip-never-pass). An untrusted usage field - from a provider
   body or a tampered persisted record - is kept only when it already is
-  its slot's type and dropped to `None` otherwise, so a malformed field
-  never crashes the call; the `optional_int`, `optional_float`, and
+  its slot's type and is safe for every later render, and dropped to
+  `None` otherwise, so a malformed field never crashes the call; the
+  `optional_int` (word-sized ints), `optional_float` (finite floats), and
   `optional_str` coercion primitives in `core/limits.py` back this.
   Existing code that ignores the new field is unaffected. Mapping the
   OpenAI, Anthropic, load-balancer, and HuggingFace adapters follows in a

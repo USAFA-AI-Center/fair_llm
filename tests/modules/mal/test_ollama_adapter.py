@@ -762,6 +762,18 @@ class TestUsageMappingHostileBody:
         assert reply.usage.total_duration_ms is None
         assert reply.usage.completion_tokens == 4
 
+    def test_dos_magnitude_token_count_is_dropped(self):
+        adapter = self._adapter_with_response(
+            {
+                "message": {"role": "assistant", "content": "ok"},
+                "prompt_eval_count": 10**4400,
+                "eval_count": 6,
+            }
+        )
+        reply = adapter.invoke([Message(role="user", content="hi")])
+        assert reply.usage.prompt_tokens is None
+        assert reply.usage.completion_tokens == 6
+
     def test_body_with_only_malformed_usage_yields_no_usage(self):
         adapter = self._adapter_with_response(
             {

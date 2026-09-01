@@ -275,6 +275,29 @@ class TestOptionalScalars:
         assert optional_float(float("inf")) is None
         assert optional_float(float("-inf")) is None
 
+    def test_optional_int_keeps_word_sized_drops_dos_magnitude(self):
+        from fairlib.core.limits import optional_int
+
+        # A real counter fits in a machine word and is kept unchanged.
+        assert optional_int(2**53) == 2**53
+        assert optional_int(2**64 - 1) == 2**64 - 1
+        # Past the 64-bit bound the value is dropped, so no later
+        # int-to-string render can hit CPython's digit-conversion limit.
+        assert optional_int(2**64) is None
+        assert optional_int(10**4400) is None
+        assert optional_int(-(10**4400)) is None
+
+    def test_optional_str_keeps_pathological_text_verbatim(self):
+        from fairlib.core.limits import optional_str
+
+        # A str is downstream-safe as-is: json.dumps escapes every code
+        # unit to ASCII before the file is written, so a lone surrogate or
+        # a null byte round-trips. Pinned so no later round re-litigates it.
+        assert optional_str("\ud800") == "\ud800"
+        assert optional_str("x\x00y") == "x\x00y"
+        big = "a" * 1_000_000
+        assert optional_str(big) == big
+
     def test_optional_str_keeps_str_drops_others(self):
         from fairlib.core.limits import optional_str
 

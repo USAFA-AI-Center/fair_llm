@@ -500,6 +500,18 @@ class TestUsageFromDictScalarCoercion:
         # non-finite duration is dropped rather than stored.
         assert Usage.from_dict({"total_duration_ms": bad}).total_duration_ms is None
 
+    def test_dos_magnitude_token_count_drops_and_stays_serializable(self):
+        import json
+
+        from fairlib.core.message import Usage
+
+        usage = Usage.from_dict({"prompt_tokens": 10**4400, "completion_tokens": 5})
+        assert usage.prompt_tokens is None
+        assert usage.completion_tokens == 5
+        # The rehydrated record must serialize without hitting CPython's
+        # integer-string-conversion limit on the session write path.
+        assert json.dumps(usage.to_dict())
+
     @pytest.mark.parametrize("bad", [[1, 2, 3], {"m": "x"}, 7])
     def test_non_string_model_and_raw_drop_to_none(self, bad):
         from fairlib.core.message import Usage
