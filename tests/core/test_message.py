@@ -472,3 +472,46 @@ class TestMessageUsageCarriage:
             {"role": "assistant", "content": "hi", "usage": None}
         )
         assert message.usage is None
+
+
+class TestUsageFromDictScalarCoercion:
+    """Usage.from_dict drops a field whose type is wrong rather than
+    storing a non-scalar a later reader would trust as a scalar."""
+
+    @pytest.mark.parametrize("bad", [{"x": 1}, [1, 2], "twelve", True])
+    def test_non_int_token_counts_drop_to_none(self, bad):
+        from fairlib.core.message import Usage
+
+        restored = Usage.from_dict({"prompt_tokens": bad, "completion_tokens": bad})
+        assert restored.prompt_tokens is None
+        assert restored.completion_tokens is None
+
+    @pytest.mark.parametrize("bad", [{"x": 1}, [1, 2], "later", True])
+    def test_non_numeric_duration_drops_to_none(self, bad):
+        from fairlib.core.message import Usage
+
+        assert Usage.from_dict({"total_duration_ms": bad}).total_duration_ms is None
+
+    @pytest.mark.parametrize("bad", [[1, 2, 3], {"m": "x"}, 7])
+    def test_non_string_model_and_raw_drop_to_none(self, bad):
+        from fairlib.core.message import Usage
+
+        restored = Usage.from_dict({"model": bad, "raw_done_reason": bad})
+        assert restored.model is None
+        assert restored.raw_done_reason is None
+
+    def test_valid_scalars_survive(self):
+        from fairlib.core.message import Usage
+
+        restored = Usage.from_dict(
+            {
+                "prompt_tokens": 11,
+                "total_duration_ms": 2.5,
+                "model": "m",
+                "raw_done_reason": "stop",
+            }
+        )
+        assert restored.prompt_tokens == 11
+        assert restored.total_duration_ms == 2.5
+        assert restored.model == "m"
+        assert restored.raw_done_reason == "stop"

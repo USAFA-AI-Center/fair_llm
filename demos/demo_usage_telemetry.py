@@ -19,13 +19,14 @@ Set FAIR_LLM_DEMO_MODEL to pick the local model served by Ollama.
 """
 
 import os
+from typing import Optional
 
-from fairlib import DoneReason, Message, OllamaAdapter
+from fairlib import DoneReason, Message, OllamaAdapter, Usage
 
 MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen3-vl-instruct-16k")
 
 
-def show(usage) -> None:
+def show(usage: Optional[Usage]) -> None:
     if usage is None:
         print("  (this backend reported no usage)")
         return

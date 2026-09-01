@@ -13,7 +13,14 @@ from urllib.parse import urlsplit, urlunsplit
 from fairlib.core.errors import ConfigurationError, DegradedResponse
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
-from fairlib.core.limits import exception_text, exception_type_name
+from fairlib.core.limits import (
+    exact_isinstance,
+    exception_text,
+    exception_type_name,
+    optional_float,
+    optional_int,
+    optional_str,
+)
 from fairlib.core.log import get_logger
 from fairlib.core.message import DoneReason, Message, Usage
 from fairlib.modules.mal.resilience import Resilience
@@ -38,21 +45,24 @@ _OLLAMA_DONE_REASONS = {
 }
 
 
-def _usage_from_response(response_data: Dict[str, Any]) -> Optional[Usage]:
+def _usage_from_response(response_data: Any) -> Optional[Usage]:
     """Map an Ollama chat response's usage fields to a Usage, or None.
 
     Ollama reports prompt_eval_count / eval_count / total_duration
     (nanoseconds) / done_reason / model at the top level of the JSON
-    body. A response that carries none of them yields None rather than a
-    record of all-None fields, so an absent usage block reads as absent.
+    body. The body is untrusted provider output, so each field is kept
+    only when it already is the type its slot expects and dropped to None
+    otherwise; a malformed field never crashes the call. A response that
+    carries no usable field yields None rather than a record of all-None
+    fields, so an absent usage block reads as absent.
     """
-    if not isinstance(response_data, dict):
+    if not exact_isinstance(response_data, dict):
         return None
-    prompt_tokens = response_data.get("prompt_eval_count")
-    completion_tokens = response_data.get("eval_count")
-    total_duration = response_data.get("total_duration")
-    model = response_data.get("model")
-    raw_done = response_data.get("done_reason")
+    prompt_tokens = optional_int(response_data.get("prompt_eval_count"))
+    completion_tokens = optional_int(response_data.get("eval_count"))
+    total_duration = optional_float(response_data.get("total_duration"))
+    model = optional_str(response_data.get("model"))
+    raw_done = optional_str(response_data.get("done_reason"))
     if all(
         value is None
         for value in (

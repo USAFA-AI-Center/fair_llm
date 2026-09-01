@@ -706,3 +706,56 @@ class TestUsageMapping:
         )
         reply = adapter.invoke([Message(role="user", content="hi")])
         assert reply.usage is None
+
+
+class TestUsageMappingHostileBody:
+    """A malformed provider usage field is dropped, never crashes the call:
+    the response body is untrusted and telemetry is best-effort."""
+
+    @staticmethod
+    def _adapter_with_response(body):
+        adapter, mocks = _make_adapter()
+        response = MagicMock()
+        response.raise_for_status = MagicMock()
+        response.json.return_value = body
+        mocks["client"].post = AsyncMock(return_value=response)
+        return adapter
+
+    @pytest.mark.parametrize("bad_duration", ["not-a-number", {"ns": 1}, [1, 2], True])
+    def test_non_numeric_total_duration_is_dropped_not_raised(self, bad_duration):
+        adapter = self._adapter_with_response(
+            {
+                "message": {"role": "assistant", "content": "ok"},
+                "total_duration": bad_duration,
+                "prompt_eval_count": 5,
+                "done_reason": "stop",
+            }
+        )
+        reply = adapter.invoke([Message(role="user", content="hi")])
+        assert reply.usage.total_duration_ms is None
+        assert reply.usage.prompt_tokens == 5
+
+    @pytest.mark.parametrize("bad_done", [["stop"], {"reason": "stop"}, 7])
+    def test_non_string_done_reason_is_dropped_not_raised(self, bad_done):
+        adapter = self._adapter_with_response(
+            {
+                "message": {"role": "assistant", "content": "ok"},
+                "done_reason": bad_done,
+                "eval_count": 3,
+            }
+        )
+        reply = adapter.invoke([Message(role="user", content="hi")])
+        assert reply.usage.done_reason is None
+        assert reply.usage.raw_done_reason is None
+        assert reply.usage.completion_tokens == 3
+
+    def test_body_with_only_malformed_usage_yields_no_usage(self):
+        adapter = self._adapter_with_response(
+            {
+                "message": {"role": "assistant", "content": "ok"},
+                "total_duration": "garbage",
+                "prompt_eval_count": "garbage",
+            }
+        )
+        reply = adapter.invoke([Message(role="user", content="hi")])
+        assert reply.usage is None

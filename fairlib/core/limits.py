@@ -13,7 +13,9 @@ It also holds the small helpers a boundary depends on, kept here because
 they import nothing: exact_str and exact_bytes materialize text and
 buffers from objects a tool, a plugin, or a provider handed in, bounded,
 exception_text, and exception_type_name render such objects for display,
-and exact_isinstance classifies them, all without trusting the object to
+exact_isinstance classifies them, and optional_int, optional_float, and
+optional_str keep an untrusted scalar only when it already is that type,
+dropping it to None otherwise, all without trusting the object to
 describe itself.
 """
 
@@ -28,6 +30,9 @@ __all__ = [
     "exception_type_name",
     "limit",
     "limit_float",
+    "optional_float",
+    "optional_int",
+    "optional_str",
     "switch",
     "unlimited",
 ]
@@ -89,6 +94,42 @@ def exact_str(value: object) -> str:
     if not isinstance(value, str):
         value = str(value)
     return str.__str__(value)
+
+
+def optional_int(value: object) -> Optional[int]:
+    """Return value when its real type is int, else None.
+
+    For a field a provider body or a persisted record types as an
+    optional int. A value of any other type is dropped to None rather
+    than stored, so a malformed or hostile scalar cannot ride into a
+    field later code trusts to be an int. bool is an int subclass but
+    never a count, so it is dropped too.
+    """
+    if exact_isinstance(value, bool):
+        return None
+    return value if exact_isinstance(value, int) else None
+
+
+def optional_float(value: object) -> Optional[float]:
+    """Return value as a float when its real type is int or float, else None.
+
+    The same drop-not-coerce rule as optional_int for a field typed as an
+    optional real number; bool is excluded.
+    """
+    if exact_isinstance(value, bool):
+        return None
+    if exact_isinstance(value, (int, float)):
+        return float(value)
+    return None
+
+
+def optional_str(value: object) -> Optional[str]:
+    """Return value when its real type is str, else None.
+
+    The same drop-not-coerce rule as optional_int for a field typed as an
+    optional str, so a non-text value cannot smuggle into it.
+    """
+    return value if exact_isinstance(value, str) else None
 
 
 def exact_bytes(value: "bytes | bytearray | memoryview") -> bytes:

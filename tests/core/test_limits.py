@@ -233,3 +233,39 @@ class TestExactBytes:
                 return memoryview(b"SUBSTITUTED")
 
         assert exact_bytes(Hostile(b"true")) == b"true"
+
+
+class TestOptionalScalars:
+    """optional_int / optional_float / optional_str keep an untrusted value
+    only when it already is that type, dropping anything else to None."""
+
+    def test_optional_int_keeps_int_drops_others(self):
+        from fairlib.core.limits import optional_int
+
+        assert optional_int(7) == 7
+        assert optional_int(None) is None
+        assert optional_int(True) is None  # bool is an int subclass, never a count
+        assert optional_int(3.0) is None
+        assert optional_int("7") is None
+        assert optional_int([7]) is None
+        assert optional_int({"n": 7}) is None
+
+    def test_optional_float_keeps_real_numbers_drops_others(self):
+        from fairlib.core.limits import optional_float
+
+        assert optional_float(2.5) == 2.5
+        assert optional_float(3) == 3.0
+        assert isinstance(optional_float(3), float)
+        assert optional_float(None) is None
+        assert optional_float(True) is None
+        assert optional_float("2.5") is None
+        assert optional_float({"ns": 1}) is None
+
+    def test_optional_str_keeps_str_drops_others(self):
+        from fairlib.core.limits import optional_str
+
+        assert optional_str("length") == "length"
+        assert optional_str(None) is None
+        assert optional_str(7) is None
+        assert optional_str(["length"]) is None
+        assert optional_str({"r": "length"}) is None

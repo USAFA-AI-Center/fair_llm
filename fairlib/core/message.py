@@ -15,6 +15,9 @@ from fairlib.core.limits import (
     exact_isinstance,
     exact_str,
     exception_text,
+    optional_float,
+    optional_int,
+    optional_str,
 )
 
 # Conversation roles, matching the major provider APIs.
@@ -162,13 +165,17 @@ class Usage:
                 # A provider string fairlib does not normalize is still a
                 # stop reason; keep it as OTHER and preserve the raw text.
                 done_reason = DoneReason.OTHER
+        # The record is untrusted persisted data; each scalar is kept only
+        # when it already is its slot's type and dropped to None otherwise,
+        # so a tampered record cannot smuggle a non-scalar into a field
+        # later code trusts, the same drop-not-coerce rule the adapters use.
         return cls(
-            prompt_tokens=data.get("prompt_tokens"),
-            completion_tokens=data.get("completion_tokens"),
-            total_duration_ms=data.get("total_duration_ms"),
-            model=data.get("model"),
+            prompt_tokens=optional_int(data.get("prompt_tokens")),
+            completion_tokens=optional_int(data.get("completion_tokens")),
+            total_duration_ms=optional_float(data.get("total_duration_ms")),
+            model=optional_str(data.get("model")),
             done_reason=done_reason,
-            raw_done_reason=data.get("raw_done_reason"),
+            raw_done_reason=optional_str(data.get("raw_done_reason")),
         )
 
 
