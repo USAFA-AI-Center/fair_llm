@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Default-deny `CapabilityBag` (tools, path prefixes, hosts, models) with
+  spawn-time attenuation (`attenuate`), ambient security-manager scoping
+  for worker delegation, and enforcement on tool dispatch, rooted-file
+  path resolution, network egress (including input-derived hosts), and
+  chat-model calls. Worker isolation clears memory per delegation and
+  returns a provenance-tagged `WorkerSummaryResult` (issues #47, #65).
 - Per-call usage telemetry on adapter replies: `Message.usage`, an
   optional `Usage` record (prompt and completion token counts,
   total_duration_ms, model, and a normalized `DoneReason` plus the raw
@@ -74,7 +80,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   adapters to both halves - carriage when declared, typed refusal when
   not.
 - `fairlib.conformance.chat_models`: the chat-model (adapter) conformance
-  suite. Twelve named checks written against the `AbstractChatModel`
+  suite. Thirteen named checks written against the `AbstractChatModel`
   contract: the declared surface, a `ModelDescription` from
   `describe_config`, the capability dict, a sane token estimate, an
   assistant `Message` from every call, the system turn reaching the
@@ -84,7 +90,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   when it does not), sync/async
   parity, streaming that concatenates to the one-shot content, failures
   on the typed channel (`AdapterError`, with `DegradedResponse` carrying
-  the recovery policy), and cooperation with the event loop. An adapter
+  the recovery policy), model capability gating against the ambient
+  security bag, and cooperation with the event loop. An adapter
   author declares one `ChatModelConformanceCase` (the model, optional
   sample messages, a recorded-request hook for the wire-level checks, a
   failure-mode hook, an optional vision sample carrying image bytes, a

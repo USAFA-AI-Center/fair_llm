@@ -3,10 +3,17 @@
 This module provides a basic implementation of the AbstractSecurityManager.
 """
 
+import copy
 import re
 from typing import Any, List, Optional, Pattern, Sequence, Tuple
 
-from fairlib.core.errors import ConfigurationError, EgressPolicyDeniedError
+from fairlib.core.capability_bag import CapabilityBag
+from fairlib.core.errors import (
+    CapabilityDeniedError,
+    ConfigurationError,
+    EgressPolicyDeniedError,
+    GrantKind,
+)
 from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.limits import exception_text
 from fairlib.core.log import get_logger
@@ -66,6 +73,7 @@ class BasicSecurityManager(AbstractSecurityManager):
         patterns: Optional[List[Pattern]] = None,
         *,
         allowed_egress: Optional[Sequence[Tuple[str, int]]] = None,
+        capability_bag: Optional[CapabilityBag] = None,
     ) -> None:
         """
         Args:
@@ -73,9 +81,13 @@ class BasicSecurityManager(AbstractSecurityManager):
                 list.
             allowed_egress: Allowlist of (host, port) tuples tools may reach.
                 None permits all egress.
+            capability_bag: Optional default-deny grant bag. None means
+                capability checks are not enforced (back-compat). An empty
+                bag denies every tool, path, host, and model.
         """
         self.validation_patterns = patterns or DEFAULT_PROMPT_INJECTION_PATTERNS
         self._allowed_egress = _normalize_allowed_egress(allowed_egress)
+        self._capability_bag = capability_bag
         logger.info("BasicSecurityManager initialized.")
 
     @classmethod
@@ -86,6 +98,79 @@ class BasicSecurityManager(AbstractSecurityManager):
             getattr(security, "allowed_egress", None) if security is not None else None
         )
         return cls(allowed_egress=allowed)
+
+    def get_capability_bag(self) -> Optional[CapabilityBag]:
+        """Return the attached capability bag, or None when grants are not enforced."""
+        return self._capability_bag
+
+    def set_capability_bag(self, bag: Optional[CapabilityBag]) -> None:
+        """Attach or clear the capability bag for this manager."""
+        self._capability_bag = bag
+
+    def with_capability_bag(
+        self, bag: Optional[CapabilityBag]
+    ) -> "BasicSecurityManager":
+        """Copy this manager (preserving subclass) carrying bag."""
+        derived = copy.copy(self)
+        # Shallow copy shares the patterns list; duplicate it so a child
+        # cannot mutate the parent's validation set (and vice versa).
+        derived.validation_patterns = list(self.validation_patterns)
+        derived.set_capability_bag(bag)
+        return derived
+
+    def check_tool_capability(
+        self, tool_name: str, required_capability: Optional[str] = None
+    ) -> None:
+        """Deny tools not granted by the attached bag."""
+        bag = self._capability_bag
+        if bag is None:
+            return
+        if bag.allows_tool(tool_name, required_capability):
+            return
+        raise CapabilityDeniedError(
+            f"Tool '{tool_name}' is not granted by the capability bag.",
+            grant_kind=GrantKind.TOOL,
+            resource=tool_name,
+        )
+
+    def check_path_capability(self, path: str) -> None:
+        """Deny paths not under a granted (normalized) prefix."""
+        bag = self._capability_bag
+        if bag is None:
+            return
+        if bag.allows_path(path):
+            return
+        raise CapabilityDeniedError(
+            f"Path '{path}' is not granted by the capability bag.",
+            grant_kind=GrantKind.PATH,
+            resource=path,
+        )
+
+    def check_host_capability(self, host: str, port: int) -> None:
+        """Deny hosts not granted by the attached bag."""
+        bag = self._capability_bag
+        if bag is None:
+            return
+        if bag.allows_host(host, port):
+            return
+        raise CapabilityDeniedError(
+            f"Host '{host}:{port}' is not granted by the capability bag.",
+            grant_kind=GrantKind.HOST,
+            resource=f"{host}:{port}",
+        )
+
+    def check_model_capability(self, model: str) -> None:
+        """Deny models not granted by the attached bag."""
+        bag = self._capability_bag
+        if bag is None:
+            return
+        if bag.allows_model(model):
+            return
+        raise CapabilityDeniedError(
+            f"Model '{model}' is not granted by the capability bag.",
+            grant_kind=GrantKind.MODEL,
+            resource=model,
+        )
 
     def validate_input(self, input_data: Any, schema: Optional[dict] = None) -> bool:
         """
@@ -112,7 +197,13 @@ class BasicSecurityManager(AbstractSecurityManager):
         return True
 
     def validate_network_egress(self, host: str, port: int) -> None:
-        """Raise EgressPolicyDeniedError for a target not on the configured allowlist."""
+        """Raise on a target not granted by the bag or egress allowlist.
+
+        Capability bag denials raise CapabilityDeniedError (grant_kind=host).
+        Allowlist denials raise EgressPolicyDeniedError. Callers that only
+        catch EgressPolicyDeniedError should also catch CapabilityDeniedError.
+        """
+        self.check_host_capability(host, port)
         if self._allowed_egress is None:
             return
         normalized = (host.lower(), port)

@@ -296,6 +296,7 @@ class OllamaAdapter(AbstractChatModel):
             DegradedResponse: on connection failure, transport timeout, or
                 a non-2xx response; the original exception is chained.
         """
+        self._enforce_model_capability()
         return await self._ainvoke_impl(messages, self._live_client(), **kwargs)
 
     def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
@@ -309,6 +310,7 @@ class OllamaAdapter(AbstractChatModel):
         closed; a genuine httpx client installed there belongs to the
         async path and is not consulted here.
         """
+        self._enforce_model_capability()
 
         async def _bridged() -> Message:
             if not isinstance(self.client, httpx.AsyncClient):
@@ -370,6 +372,7 @@ class OllamaAdapter(AbstractChatModel):
             DegradedResponse: on connection failure, transport timeout, or
                 a non-2xx response, rather than yielding an error chunk.
         """
+        self._enforce_model_capability()
         async for msg in self._astream_impl(messages, self._live_client(), **kwargs):
             yield msg
 
@@ -384,6 +387,7 @@ class OllamaAdapter(AbstractChatModel):
         one adapter instance is safe for concurrent sync calls across
         threads.
         """
+        self._enforce_model_capability()
         ephemeral = isinstance(self.client, httpx.AsyncClient)
         client = httpx.AsyncClient(timeout=self.timeout) if ephemeral else self.client
 

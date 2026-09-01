@@ -66,7 +66,8 @@ from fairlib.conformance.tools import (
     ConformanceReport,
     bounded_await,
 )
-from fairlib.core.errors import AdapterError, FairlibError
+from fairlib.core.capability_bag import CapabilityBag
+from fairlib.core.errors import AdapterError, CapabilityDeniedError, FairlibError
 from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
 from fairlib.core.limits import (
     bounded,
@@ -76,6 +77,8 @@ from fairlib.core.limits import (
     exception_type_name,
 )
 from fairlib.core.message import Message
+from fairlib.core.security_context import security_manager_scope
+from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 # Wall-clock budget past which a call that never yields to the event loop is
 # a blocking body; shorter calls cannot be told apart from a cooperative one.
@@ -98,9 +101,10 @@ def default_sample_messages() -> List[Message]:
 class ChatModelConformanceCase:
     """What the suite needs to know about one chat model.
 
-    The behavioral checks call the model up to seven times per report, so
-    the sample must be safe to repeat; a case pointed at a paid live
-    endpoint spends real money per report.
+    The behavioral checks call the model up to nine times per report (eight
+    of those reaching the wire when model_capability_gating exercises both
+    the deny and allow paths), so the sample must be safe to repeat; a case
+    pointed at a paid live endpoint spends real money per report.
 
     Attributes:
         model: The chat model under test, fully constructed.
@@ -680,6 +684,94 @@ async def _check_typed_failure(case: ChatModelConformanceCase) -> ConformanceFin
     raise caught
 
 
+async def _check_model_capability_gating(
+    case: ChatModelConformanceCase,
+) -> ConformanceFinding:
+    """Pin AbstractChatModel._enforce_model_capability on every adapter."""
+    check = "model_capability_gating"
+
+    def _describe() -> ModelDescription:
+        return case.model.describe_config()
+
+    try:
+        described = await _off_loop(case, _describe)
+    except Exception as exc:
+        return _failed(check, f"describe_config raised {_failure_text(exc)}")
+    if not exact_isinstance(described, ModelDescription):
+        return _failed(
+            check,
+            f"describe_config returned {type(described).__name__}, "
+            "not a ModelDescription",
+        )
+
+    def _model_name() -> str:
+        return exact_str(described.model_name)
+
+    try:
+        model_name = await _off_loop(case, _model_name)
+    except Exception as exc:
+        return _failed(check, f"model_name read raised {_failure_text(exc)}")
+    if not model_name:
+        return _failed(check, "describe_config().model_name is empty")
+
+    deny_sm = BasicSecurityManager(
+        capability_bag=CapabilityBag.from_grants(
+            models=["__fairlib_conformance_denied_model__"]
+        )
+    )
+    allow_sm = BasicSecurityManager(
+        capability_bag=CapabilityBag.from_grants(models=[model_name])
+    )
+
+    hook = case.recorded_request
+    before: Optional[str] = None
+    if hook is not None:
+        before = await _off_loop(case, lambda: exact_str(repr(hook())))
+
+    caught: Optional[BaseException] = None
+    with security_manager_scope(deny_sm):
+        try:
+            await _acall(case, lambda: case.model.ainvoke(case.messages))
+        except CapabilityDeniedError as exc:
+            caught = exc
+        except Exception as exc:
+            return _failed(
+                check,
+                "deny path raised "
+                f"{_failure_text(exc)}; expected CapabilityDeniedError "
+                "before transport",
+            )
+    if caught is None:
+        return _failed(
+            check,
+            "deny path returned a reply instead of CapabilityDeniedError",
+        )
+    if hook is not None:
+        after = await _off_loop(case, lambda: exact_str(repr(hook())))
+        if after != before:
+            return _failed(
+                check,
+                "deny path reached the transport before CapabilityDeniedError",
+            )
+
+    with security_manager_scope(allow_sm):
+        try:
+            reply = await _acall(case, lambda: case.model.ainvoke(case.messages))
+        except Exception as exc:
+            return _failed(
+                check,
+                f"allow path raised {_failure_text(exc)} for granted model "
+                f"{model_name!r}",
+            )
+    error, _content = await _off_loop(case, lambda: _reply_summary(reply))
+    if error:
+        return _failed(check, f"allow path {error}")
+    return _passed(
+        check,
+        f"denied foreign model; allowed {bounded(model_name, _SNIPPET_CHARS)!r}",
+    )
+
+
 async def _check_cooperates_with_loop(
     case: ChatModelConformanceCase,
 ) -> ConformanceFinding:
@@ -776,6 +868,7 @@ _CHECKS: Tuple[Tuple[str, _Check], ...] = (
     ("sync_async_parity", _check_sync_async_parity),
     ("streaming_consistency", _check_streaming),
     ("typed_failure", _check_typed_failure),
+    ("model_capability_gating", _check_model_capability_gating),
     ("ainvoke_cooperates_with_the_loop", _check_cooperates_with_loop),
 )
 

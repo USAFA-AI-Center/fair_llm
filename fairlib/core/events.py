@@ -46,6 +46,7 @@ __all__ = [
     "SummarizationReason",
     "ToolBatchScheduledEvent",
     "NetworkEgressDeniedEvent",
+    "CapabilityDeniedEvent",
     "ToolCallPostEvent",
     "ToolCallPreEvent",
     "UnverifiedCompletionEvent",
@@ -75,6 +76,7 @@ class SummarizationReason(str, Enum):
 
     MAX_HISTORY_LENGTH_EXCEEDED = "max_history_length_exceeded"
     ADAPTER_FAILURE_FALLBACK = "adapter_failure_fallback"
+    CAPABILITY_DENIED = "capability_denied"
     TOKEN_BUDGET_EXCEEDED = "token_budget_exceeded"
     CHEAP_PASS_SUFFICIENT = "cheap_pass_sufficient"
     PINNED_OBSERVATION_SNIPPED = "pinned_observation_snipped"
@@ -457,11 +459,30 @@ class ModelStreamEndEvent(FairlibEvent):
 
 @dataclass(frozen=True)
 class NetworkEgressDeniedEvent(FairlibEvent):
-    """Emitted when the executor or security manager denies network egress."""
+    """Emitted when the executor or security manager denies network egress.
+
+    A network-host denial from the capability bag surfaces as
+    CapabilityDeniedEvent instead; subscribe to both when auditing all
+    host denials.
+    """
 
     tool_name: str
     host: Optional[str] = None
     port: Optional[int] = None
+    reason: str = ""
+
+
+@dataclass(frozen=True)
+class CapabilityDeniedEvent(FairlibEvent):
+    """Emitted when a capability bag denies a tool, path, host, or model grant.
+
+    A bag denial of a network host is this event (grant_kind="host"), not
+    NetworkEgressDeniedEvent; the egress event covers allowlist denials.
+    """
+
+    grant_kind: str
+    resource: str
+    tool_name: str
     reason: str = ""
 
 

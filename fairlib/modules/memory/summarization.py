@@ -28,7 +28,7 @@ messages even when over-pinning would defeat compression.
 from dataclasses import replace
 from typing import List, Optional, Sequence, Tuple
 
-from fairlib.core.errors import AdapterError, ConfigurationError
+from fairlib.core.errors import AdapterError, CapabilityDeniedError, ConfigurationError
 from fairlib.core.events import MemorySummarizedEvent, SummarizationReason
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel
@@ -169,6 +169,10 @@ class SummarizingMemory(AbstractMemory):
     generated summary of the messages in between (reinjected as a user /
     assistant exchange). Messages with importance="pinned" survive
     summarization verbatim.
+
+    When the summarizer model is denied by the capability bag, compression
+    is skipped for that round and the denial recurs on later attempts until
+    the bag or summarizer model changes (no silent retry with a different model).
     """
 
     def __init__(
@@ -887,6 +891,28 @@ class SummarizingMemory(AbstractMemory):
 
         try:
             summary_message = await self.llm.ainvoke(summarization_prompt)
+        except CapabilityDeniedError as exc:
+            # Bag denied the summarizer model: do not compress this round.
+            # The denial is deterministic and will recur on each compression
+            # attempt until the bag or the summarizer model changes.
+            _logger.warning(
+                "Summarization LLM denied by capability bag: %s. "
+                "Returning verbatim history.",
+                exc,
+            )
+            placeholder = Message(
+                role="assistant",
+                content="<summarization unavailable: model capability denied>",
+            )
+            self._emit_summarized_event(
+                dropped=(),
+                kept=tuple(replace(m) for m in self.history),
+                summary=placeholder,
+                reason=SummarizationReason.CAPABILITY_DENIED,
+            )
+            if stripped_re_grounds:
+                await self._apply_refresh_if_budget_allows()
+            return self._return_sanitized()
         except AdapterError as exc:
             # Phase D recovery: do not compress this round. Return the verbatim
             # history. Fire the event with a typed placeholder so consumers can

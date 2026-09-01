@@ -1,11 +1,14 @@
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import List, Optional, Sequence
+from typing import TYPE_CHECKING, List, Optional, Sequence
 
 from fairlib.core.errors import ToolInvocationError
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.tools import AbstractToolRegistry, SideEffect
 from fairlib.core.message import Action
+
+if TYPE_CHECKING:
+    from fairlib.core.interfaces.security import AbstractSecurityManager
 
 """
 Abstract interface for a tool-executing component.
@@ -79,6 +82,9 @@ class AbstractToolExecutor(ABC):
     a security_manager is configured; custom executors must replicate that
     policy or document that they do not enforce declared network_egress.
     """
+
+    # Declared so agents bind capability enforcement without attribute scrape.
+    security_manager: Optional["AbstractSecurityManager"] = None
 
     @property
     def event_bus(self) -> Optional[AbstractEventBus]:

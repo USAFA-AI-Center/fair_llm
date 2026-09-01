@@ -164,6 +164,7 @@ class AnthropicAdapter(AbstractChatModel):
                 or returns no text block; the original exception is chained.
         """
         self._check_context_window_usage(messages)
+        self._enforce_model_capability()
         system_prompt, anthropic_messages = self._prepare_messages(messages)
         # pop so a caller-supplied max_tokens is not passed twice.
         max_tokens = kwargs.pop("max_tokens", 2048)
@@ -208,6 +209,7 @@ class AnthropicAdapter(AbstractChatModel):
             DegradedResponse: when the Anthropic client raises an APIError,
                 rather than yielding an error chunk.
         """
+        self._enforce_model_capability()
         system_prompt, anthropic_messages = self._prepare_messages(messages)
         # pop so a caller-supplied max_tokens is not passed twice.
         max_tokens = kwargs.pop("max_tokens", 2048)

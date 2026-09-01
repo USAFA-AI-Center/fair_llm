@@ -21,6 +21,7 @@ from typing import (
 
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.log import get_logger
+from fairlib.core.security_context import enforce_model_capability_for_llm
 
 if TYPE_CHECKING:
     from fairlib.core.interfaces.event_bus import AbstractEventBus
@@ -186,6 +187,15 @@ class AbstractChatModel(abc.ABC):
         tokenizer override it for accuracy.
         """
         return len(text) // 4
+
+    def _enforce_model_capability(self) -> None:
+        """Deny the call when the bound capability bag does not grant this model.
+
+        Concrete adapters call this at the start of invoke / ainvoke / stream /
+        astream so every LLM entry point (planner, agent rewrite, summarizer,
+        grading tools, direct acall) shares one seam.
+        """
+        enforce_model_capability_for_llm(self)
 
     def _refuse_images_without_vision(self, messages: List[Message]) -> None:
         """Raise when a message carries images this model cannot deliver.
