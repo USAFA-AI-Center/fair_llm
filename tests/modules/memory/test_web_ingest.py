@@ -1,0 +1,210 @@
+"""Tests for live web-to-RAG ingestion."""
+
+import asyncio
+from unittest.mock import MagicMock
+
+import pytest
+
+from fairlib.core.errors import ToolInvocationError
+from fairlib.core.types import Document
+from fairlib.modules.memory.vector_inmemory import InMemoryVectorStore
+from fairlib.modules.memory.web_ingest import (
+    WebRAGIngestor,
+    canonicalize_url,
+    content_digest,
+)
+
+
+class _FakeSearcher:
+    def __init__(self, results=None, exc=None):
+        self._results = results or []
+        self._exc = exc
+        self.calls = []
+
+    def search_results(self, query, *, search_type="general", extract_content=False):
+        self.calls.append(
+            {
+                "query": query,
+                "search_type": search_type,
+                "extract_content": extract_content,
+            }
+        )
+        if self._exc:
+            raise self._exc
+        return self._results
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("https://Example.com/page#section", "https://example.com/page"),
+        (
+            "https://example.com/page?utm_source=x&id=1",
+            "https://example.com/page?id=1",
+        ),
+    ],
+)
+def test_canonicalize_url(raw, expected):
+    assert canonicalize_url(raw) == expected
+
+
+def test_content_digest_stable():
+    assert content_digest("hello  world") == content_digest("hello world")
+
+
+def test_ingest_indexes_full_pages_with_metadata():
+    searcher = _FakeSearcher(
+        [
+            {
+                "title": "Paper",
+                "url": "https://arxiv.org/abs/123",
+                "snippet": "short",
+                "raw_content": "Paragraph one.\n\nParagraph two with more detail.",
+                "author": "Alice",
+                "date_published": "2025-01-01",
+                "source_provider": "tavily",
+            }
+        ]
+    )
+    store = InMemoryVectorStore()
+    ingestor = WebRAGIngestor(searcher, store, max_chunk_chars=2000)
+
+    report = asyncio.run(ingestor.aingest("agentic rag"))
+
+    assert report.discovered == 1
+    assert report.indexed_sources == 1
+    assert report.indexed_chunks >= 1
+    assert report.skipped_sources == 0
+    assert searcher.calls[0]["extract_content"] is True
+
+    doc = next(iter(store.documents.values()))
+    assert doc.metadata["url"] == "https://arxiv.org/abs/123"
+    assert doc.metadata["search_query"] == "agentic rag"
+    assert doc.metadata["search_provider"] == "tavily"
+    assert doc.metadata["chunk_index"] == 0
+    assert doc.metadata["content_kind"] == "full_page"
+
+
+def test_ingest_skips_snippets_by_default():
+    searcher = _FakeSearcher(
+        [
+            {
+                "title": "T",
+                "url": "https://x/a",
+                "snippet": "only snippet",
+                "raw_content": None,
+            }
+        ]
+    )
+    store = InMemoryVectorStore()
+    ingestor = WebRAGIngestor(searcher, store)
+
+    report = asyncio.run(ingestor.aingest("q"))
+
+    assert report.skipped_sources == 1
+    assert report.indexed_sources == 0
+    assert not store.documents
+
+
+def test_ingest_snippet_fallback_when_enabled():
+    searcher = _FakeSearcher(
+        [
+            {
+                "title": "T",
+                "url": "https://x/a",
+                "snippet": "snippet body",
+                "raw_content": None,
+            }
+        ]
+    )
+    store = InMemoryVectorStore()
+    ingestor = WebRAGIngestor(searcher, store, allow_snippet_fallback=True)
+
+    report = asyncio.run(ingestor.aingest("q"))
+
+    assert report.indexed_sources == 1
+    doc = next(iter(store.documents.values()))
+    assert doc.metadata["content_kind"] == "snippet"
+
+
+def test_ingest_deduplicates_url_and_content():
+    body = "Same content on two URLs."
+    searcher = _FakeSearcher(
+        [
+            {
+                "title": "A",
+                "url": "https://example.com/a?utm_source=1",
+                "raw_content": body,
+                "source_provider": "tavily",
+            },
+            {
+                "title": "B",
+                "url": "https://example.com/a",
+                "raw_content": body,
+                "source_provider": "tavily",
+            },
+        ]
+    )
+    store = InMemoryVectorStore()
+    ingestor = WebRAGIngestor(searcher, store)
+
+    report = asyncio.run(ingestor.aingest("q"))
+
+    assert report.indexed_sources == 1
+    assert report.duplicate_sources == 1
+
+
+def test_ingest_skips_empty_content():
+    searcher = _FakeSearcher(
+        [
+            {
+                "title": "T",
+                "url": "https://x/a",
+                "raw_content": "   ",
+                "source_provider": "tavily",
+            }
+        ]
+    )
+    store = InMemoryVectorStore()
+    ingestor = WebRAGIngestor(searcher, store)
+
+    report = asyncio.run(ingestor.aingest("q"))
+
+    assert report.skipped_sources == 1
+    assert not store.documents
+
+
+def test_ingest_search_failure_returns_report():
+    searcher = _FakeSearcher(
+        exc=ToolInvocationError("all failed", tool_name="web_searcher")
+    )
+    store = InMemoryVectorStore()
+    ingestor = WebRAGIngestor(searcher, store)
+
+    report = asyncio.run(ingestor.aingest("q"))
+
+    assert report.failures
+    assert report.indexed_sources == 0
+
+
+def test_ingest_calls_vector_store_add_documents():
+    searcher = _FakeSearcher(
+        [
+            {
+                "title": "T",
+                "url": "https://x/a",
+                "raw_content": "word " * 100,
+                "source_provider": "tavily",
+            }
+        ]
+    )
+    store = MagicMock(spec=InMemoryVectorStore)
+    store.add_documents = MagicMock()
+    ingestor = WebRAGIngestor(searcher, store, max_chunk_chars=50)
+
+    report = asyncio.run(ingestor.aingest("q"))
+
+    assert report.indexed_chunks > 1
+    store.add_documents.assert_called_once()
+    docs = store.add_documents.call_args[0][0]
+    assert all(isinstance(d, Document) for d in docs)

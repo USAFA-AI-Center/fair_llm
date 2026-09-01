@@ -1,0 +1,112 @@
+"""Live Web-to-RAG: search, ingest, retrieve, and verify citations.
+
+Requires TAVILY_API_KEY (or tavily_api_key in settings.yml).
+
+Run:
+    export TAVILY_API_KEY="..."
+    python demos/demo_web_to_rag.py "What are the latest approaches to agentic RAG?"
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import sys
+from pathlib import Path
+
+from sentence_transformers import CrossEncoder
+
+from fairlib import (
+    CitationVerifier,
+    RAGQueryTool,
+    SentenceTransformerEmbedder,
+    SimpleRetriever,
+    WebRAGIngestor,
+    settings,
+)
+from fairlib.modules.action.tools.builtin_tools.web_searcher import WebSearcherTool
+from fairlib.modules.action.tools.rag_tool import RAGQueryInput
+from fairlib.modules.memory.retriever_rerank import CrossEncoderRerankingRetriever
+from fairlib.modules.memory.vector_faiss import FaissVectorStore
+
+
+async def main() -> None:
+    query = (
+        " ".join(sys.argv[1:]).strip()
+        or "What are the latest approaches to agentic RAG?"
+    )
+
+    tavily_key = settings.search_engine.tavily_api_key or os.getenv("TAVILY_API_KEY")
+    if not tavily_key:
+        print("Set TAVILY_API_KEY or search_engine.tavily_api_key in settings.yml.")
+        sys.exit(1)
+
+    searcher = WebSearcherTool(
+        {
+            "tavily_api_key": tavily_key,
+            "search_depth": settings.search_engine.web_search_depth,
+            "max_results": settings.search_engine.web_search_max_results,
+            "cache_ttl": settings.search_engine.web_search_cache_ttl,
+            "cache_max_size": settings.search_engine.web_search_cache_max_size,
+        }
+    )
+
+    rag_cfg = getattr(settings, "rag_system", None)
+    embed_model = getattr(
+        getattr(rag_cfg, "embeddings", None),
+        "embedding_model",
+        "sentence-transformers/all-MiniLM-L6-v2",
+    )
+    cross_model = getattr(
+        getattr(rag_cfg, "embeddings", None),
+        "cross_encoder_model",
+        "cross-encoder/ms-marco-MiniLM-L-6-v2",
+    )
+    index_dir = Path("out/demo_web_rag_store").resolve()
+    index_dir.mkdir(parents=True, exist_ok=True)
+
+    embedder = SentenceTransformerEmbedder(model_name=embed_model)
+    store = FaissVectorStore(embedder=embedder, index_dir=str(index_dir))
+    ingestor = WebRAGIngestor(searcher, store)
+
+    print("Web ingestion")
+    print("---------------")
+    report = await ingestor.aingest(query)
+    print(f"Sources discovered: {report.discovered}")
+    print(f"Sources indexed:    {report.indexed_sources}")
+    print(f"Chunks indexed:     {report.indexed_chunks}")
+    print(f"Duplicates:         {report.duplicate_sources}")
+    print(f"Skipped:            {report.skipped_sources}")
+    if report.failures:
+        print(f"Failures:           {report.failures}")
+        sys.exit(1)
+
+    base = SimpleRetriever(store)
+    reranker = CrossEncoderRerankingRetriever(
+        base=base,
+        cross_encoder=CrossEncoder(cross_model),
+        rerank_k=25,
+    )
+    rag = RAGQueryTool(reranker, top_k=6)
+    rag.reset_grounding()
+
+    print("\nKnowledge-base query")
+    print("--------------------")
+    output = await rag.acall(RAGQueryInput(query=query))
+    print(output.render())
+
+    ctx = rag.grounded_context
+    if ctx:
+        for source in ctx.sources:
+            locator = source.locator or source.metadata.get("url", "unknown")
+            print(f"\n{source.marker} Source: {locator}")
+
+        sample = "[S1] According to retrieved sources, agentic RAG combines search with agents."
+        verification = CitationVerifier().verify(sample, ctx)
+        print(
+            f"\nCitation verification fabrication rate: {verification.fabrication_rate}"
+        )
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

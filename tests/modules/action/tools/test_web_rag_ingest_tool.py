@@ -1,0 +1,101 @@
+"""Integration tests for WebRAGIngestTool."""
+
+import asyncio
+import json
+
+from fairlib.modules.action.tools.rag_tool import RAGQueryInput, RAGQueryTool
+from fairlib.modules.action.tools.web_rag_ingest_tool import (
+    WebRAGIngestInput,
+    WebRAGIngestTool,
+)
+from fairlib.modules.memory.vector_inmemory import InMemoryVectorStore
+from fairlib.modules.memory.web_ingest import WebRAGIngestor
+
+
+class _FakeSearcher:
+    network_egress = (("api.tavily.com", 443),)
+
+    def __init__(self, results):
+        self._results = results
+
+    def search_results(self, query, *, search_type="general", extract_content=False):
+        return self._results
+
+
+class _FakeRetriever:
+    def __init__(self, documents):
+        self._documents = documents
+
+    async def aretrieve(self, query, top_k=5, **kwargs):
+        return self._documents[:top_k]
+
+    def retrieve(self, query, top_k=5, **kwargs):
+        return self._documents[:top_k]
+
+
+def test_web_rag_ingest_tool_side_effect_and_egress():
+    searcher = _FakeSearcher([])
+    ingestor = WebRAGIngestor(searcher, InMemoryVectorStore())
+    tool = WebRAGIngestTool(ingestor)
+
+    from fairlib.core.interfaces.tools import SideEffect
+
+    assert tool.side_effect is SideEffect.MUTATING
+    assert tool.network_egress == (("api.tavily.com", 443),)
+
+
+def test_web_rag_ingest_tool_returns_report():
+    searcher = _FakeSearcher(
+        [
+            {
+                "title": "Source",
+                "url": "https://example.com/doc",
+                "raw_content": "Evidence about agentic RAG systems.",
+                "source_provider": "tavily",
+            }
+        ]
+    )
+    store = InMemoryVectorStore()
+    ingestor = WebRAGIngestor(searcher, store)
+    tool = WebRAGIngestTool(ingestor)
+
+    output = asyncio.run(tool.acall(WebRAGIngestInput(query="agentic rag")))
+    payload = json.loads(output.render())
+
+    assert payload["indexed_sources"] == 1
+    assert payload["indexed_chunks"] >= 1
+
+
+def test_ingest_then_rag_query_grounds_web_url():
+    url = "https://example.com/agentic-rag"
+    body = "Agentic RAG combines retrieval with autonomous agents."
+    searcher = _FakeSearcher(
+        [
+            {
+                "title": "Agentic RAG",
+                "url": url,
+                "raw_content": body,
+                "source_provider": "tavily",
+            }
+        ]
+    )
+    store = InMemoryVectorStore()
+    ingestor = WebRAGIngestor(searcher, store)
+    asyncio.run(
+        WebRAGIngestTool(ingestor).acall(WebRAGIngestInput(query="agentic rag"))
+    )
+
+    docs = list(store.documents.values())
+    retriever = _FakeRetriever(docs)
+    rag = RAGQueryTool(retriever, top_k=1)
+    rag.reset_grounding()
+
+    output = asyncio.run(rag.acall(RAGQueryInput(query="agentic rag")))
+    rendered = output.render()
+
+    assert "[S1]" in rendered
+    ctx = rag.grounded_context
+    assert ctx is not None
+    source = ctx.source_by_index(1)
+    assert source is not None
+    assert source.locator == url or source.metadata.get("url") == url
