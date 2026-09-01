@@ -368,7 +368,7 @@ def test_deny_all_manager_does_not_downgrade_on_with_capability_bag():
 
 
 def test_basic_security_manager_subclass_preserved_on_with_capability_bag():
-    """S-26: spawn must not downgrade a BasicSecurityManager subclass."""
+    """Spawn must not downgrade a BasicSecurityManager subclass."""
 
     class Hardened(BasicSecurityManager):
         def sandbox_code_execution(self, code, language="python"):
@@ -386,7 +386,7 @@ def test_basic_security_manager_subclass_preserved_on_with_capability_bag():
 
 
 def test_content_fetcher_prefers_ambient_security_manager():
-    """S-25: input-derived hosts must see the ambient (child) bag."""
+    """Input-derived hosts must see the ambient (child) bag."""
     from fairlib.core.errors import NetworkEgressDeniedError
     from fairlib.core.security_context import security_manager_scope
     from fairlib.modules.action.tools.builtin_tools.data_extractor import ContentFetcher

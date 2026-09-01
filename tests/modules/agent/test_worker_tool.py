@@ -772,7 +772,7 @@ def test_deny_all_with_capability_bag_raises_instead_of_downgrade():
 
 
 def test_bare_baseagent_model_attenuation_binds_ambient_scope():
-    """B-13: bare BaseAgent workers must run under the child model bag."""
+    """Bare BaseAgent workers must run under the child model bag."""
     from fairlib.core.capability_bag import CapabilityBag
     from fairlib.core.errors import CapabilityDeniedError
     from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
