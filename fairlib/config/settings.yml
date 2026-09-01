@@ -77,9 +77,60 @@ security:
 search_engine:
   google_cse_search_api: "YOUR_CSE_SEARCH_API"
   google_cse_search_engine_id: "YOUR_CSE_SEARCH_ENGINE_ID"
+  tavily_api_key: ""
   web_search_cache_ttl: 3600
   web_search_cache_max_size: 1000
   web_search_max_results: 10
+  web_search_depth: "advanced"
+  web_search_extract_content: true
+  exa_api_key: ""
+
+# --- Deep Web Research ---
+research:
+  providers:
+    tavily: true
+    exa: true
+    google: false
+  exa:
+    search_type: auto
+    max_results: 10
+    content_mode: text
+  acquisition:
+    order:
+      - provider_content
+      - firecrawl
+      - crawl4ai
+  firecrawl:
+    enabled: false
+    only_main_content: true
+  crawl4ai:
+    enabled: false
+    max_depth: 1
+    max_pages: 20
+    same_domain_only: true
+  retrieval:
+    backend: qdrant
+    dense_candidates: 50
+    sparse_candidates: 50
+    fusion: rrf
+    fused_candidates: 40
+    dense_weight: 1.0
+    sparse_weight: 1.0
+    rerank_candidates: 40
+    final_k: 10
+  qdrant:
+    url: "http://localhost:6333"
+    api_key: ""
+    collection: "fair_llm_web_rag"
+  loop:
+    max_iterations: 4
+    max_search_queries: 12
+    max_sources: 40
+    max_pages_per_source: 10
+    max_total_pages: 100
+    max_network_requests: 100
+  source_quality:
+    max_results_per_domain: 3
 
 # --- RAG System Configuration ---
 rag_system:

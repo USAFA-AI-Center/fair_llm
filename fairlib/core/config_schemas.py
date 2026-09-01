@@ -24,9 +24,23 @@ class SearchEngineSettings(BaseModel):
     google_cse_search_engine_id: Optional[str] = None
     """The Google Custom Search engine id."""
 
+    tavily_api_key: Optional[str] = None
+    """Tavily API key; prefer TAVILY_API_KEY env at runtime."""
+
     web_search_cache_ttl: Optional[int] = 3600
     web_search_cache_max_size: Optional[int] = 1000
     web_search_max_results: Optional[int] = 10
+    web_search_depth: str = "advanced"
+    """Tavily search_depth (basic or advanced)."""
+
+    web_search_extract_content: bool = True
+    """Default for ingestion paths that request full page content."""
+
+    exa_api_key: Optional[str] = None
+    """Exa API key; prefer EXA_API_KEY env at runtime."""
+
+    exa_search_type: str = "auto"
+    exa_content_mode: str = "text"
 
 
 class ModelSettings(BaseModel):
@@ -160,6 +174,89 @@ class RAGSystemSettings(BaseModel):
 
     vector_store: VectorStoreSettings = Field(default_factory=VectorStoreSettings)
     """Vector store configuration"""
+
+
+class ResearchProviderSettings(BaseModel):
+    tavily: bool = True
+    exa: bool = True
+    google: bool = False
+
+
+class ResearchExaSettings(BaseModel):
+    search_type: str = "auto"
+    max_results: int = 10
+    content_mode: str = "text"
+
+
+class ResearchAcquisitionSettings(BaseModel):
+    order: List[str] = Field(
+        default_factory=lambda: ["provider_content", "firecrawl", "crawl4ai"]
+    )
+
+
+class ResearchFirecrawlSettings(BaseModel):
+    enabled: bool = False
+    only_main_content: bool = True
+
+
+class ResearchCrawl4AISettings(BaseModel):
+    enabled: bool = False
+    max_depth: int = 1
+    max_pages: int = 20
+    same_domain_only: bool = True
+
+
+class ResearchHybridRetrievalSettings(BaseModel):
+    backend: str = "qdrant"
+    dense_candidates: int = 50
+    sparse_candidates: int = 50
+    fusion: str = "rrf"
+    fused_candidates: int = 40
+    dense_weight: float = 1.0
+    sparse_weight: float = 1.0
+    rerank_candidates: int = 40
+    final_k: int = 10
+
+
+class ResearchQdrantSettings(BaseModel):
+    url: str = "http://localhost:6333"
+    api_key: Optional[str] = None
+    collection: str = "fair_llm_web_rag"
+
+
+class ResearchLoopSettings(BaseModel):
+    max_iterations: int = 4
+    max_search_queries: int = 12
+    max_sources: int = 40
+    max_pages_per_source: int = 10
+    max_total_pages: int = 100
+    max_network_requests: int = 100
+
+
+class ResearchSourceQualitySettings(BaseModel):
+    max_results_per_domain: int = 3
+
+
+class ResearchSettings(BaseModel):
+    providers: ResearchProviderSettings = Field(
+        default_factory=ResearchProviderSettings
+    )
+    exa: ResearchExaSettings = Field(default_factory=ResearchExaSettings)
+    acquisition: ResearchAcquisitionSettings = Field(
+        default_factory=ResearchAcquisitionSettings
+    )
+    firecrawl: ResearchFirecrawlSettings = Field(
+        default_factory=ResearchFirecrawlSettings
+    )
+    crawl4ai: ResearchCrawl4AISettings = Field(default_factory=ResearchCrawl4AISettings)
+    retrieval: ResearchHybridRetrievalSettings = Field(
+        default_factory=ResearchHybridRetrievalSettings
+    )
+    qdrant: ResearchQdrantSettings = Field(default_factory=ResearchQdrantSettings)
+    loop: ResearchLoopSettings = Field(default_factory=ResearchLoopSettings)
+    source_quality: ResearchSourceQualitySettings = Field(
+        default_factory=ResearchSourceQualitySettings
+    )
 
 
 # Cache configuration
@@ -511,6 +608,9 @@ class AppSettings(BaseModel):
 
     search_engine: SearchEngineSettings = Field(default_factory=SearchEngineSettings)
     """Search engine configuration."""
+
+    research: ResearchSettings = Field(default_factory=ResearchSettings)
+    """Deep web research configuration."""
 
     rag_system: Optional[RAGSystemSettings] = Field(default_factory=RAGSystemSettings)
     """RAG system configuration."""
