@@ -22,6 +22,9 @@ from fairlib.modules.research.evidence_grader import (
 )
 from fairlib.modules.research.federated_search import FederatedSearchResult
 from fairlib.modules.research.gap_analysis import ResearchGapAnalyzer
+from fairlib.utils.chunking import SemanticChunker
+
+_CHUNKER = SemanticChunker()
 from fairlib.modules.research.orchestrator import DeepResearchOrchestrator
 from fairlib.modules.research.query_planner import ResearchPlan, ResearchQueryPlanner
 
@@ -98,6 +101,7 @@ def _orchestrator(
         ContentAcquisitionRouter([InlineProviderContent()]),
         ResearchMemoryStore(InMemoryVectorStore()),
         retriever,
+        chunker=_CHUNKER,
         planner=planner,
         max_iterations=max_iterations,
         max_search_queries=max_search_queries,

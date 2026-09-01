@@ -1,0 +1,268 @@
+"""Research workflow tools for SimpleAgent-driven deep web research."""
+
+from __future__ import annotations
+
+from pydantic import BaseModel, Field
+
+from fairlib.core.errors import ToolInvocationError
+from fairlib.core.interfaces.chunking import ChunkingStrategy
+from fairlib.core.interfaces.memory import AbstractRetriever
+from fairlib.core.interfaces.tools import (
+    AbstractTool,
+    SideEffect,
+    TextResult,
+    ToolOutput,
+)
+from fairlib.core.limits import exception_text
+from fairlib.core.types import Document
+from fairlib.modules.memory.research_memory import (
+    ResearchMemoryStore,
+    documents_from_acquired_source,
+)
+from fairlib.modules.research.content_acquisition import ContentAcquisitionRouter
+from fairlib.modules.research.context import ResearchContext
+from fairlib.modules.research.evidence_grader import EvidenceGrader, EvidenceItem
+from fairlib.modules.research.federated_search import FederatedSearch
+from fairlib.modules.research.query_planner import ResearchPlan
+from fairlib.modules.research.source_scoring import domain_from_url
+
+
+class ResearchSearchInput(BaseModel):
+    query: str = Field(description="Federated web search query.")
+
+
+class ResearchAcquireInput(BaseModel):
+    url: str
+    raw_content: str | None = None
+    title: str = ""
+    author: str | None = None
+    date_published: str | None = None
+    source_provider: str = ""
+    search_query: str = ""
+    quality: dict[str, float] = Field(default_factory=dict)
+
+
+class ResearchRetrieveInput(BaseModel):
+    query: str = Field(description="Original research question for retrieval.")
+
+
+class ResearchFederatedSearchTool(AbstractTool):
+    name = "research_federated_search"
+    description = "Run federated web search across configured providers."
+    input_schema = ResearchSearchInput
+    output_schema = TextResult
+    side_effect = SideEffect.EXTERNAL_READ
+    reaches_network = True
+    required_capability = "network"
+
+    def __init__(
+        self,
+        federated: FederatedSearch,
+        context: ResearchContext,
+        *,
+        network_egress: tuple[tuple[str, int], ...] = (),
+        provider_names: list[str] | None = None,
+    ) -> None:
+        self.federated = federated
+        self.context = context
+        self.network_egress = network_egress
+        self.provider_names = provider_names
+
+    async def acall(self, tool_input: ResearchSearchInput) -> ToolOutput:
+        self.context.network_requests += 1
+        self.context.last_search_query = tool_input.query
+        if tool_input.query not in self.context.search_queries_run:
+            self.context.search_queries_run.append(tool_input.query)
+        try:
+            discovered = await self.federated.search(
+                tool_input.query,
+                provider_names=self.provider_names,
+                extract_content=True,
+            )
+        except ToolInvocationError:
+            raise
+        except (OSError, TimeoutError, RuntimeError) as exc:
+            self.context.stop_reason = "PROVIDER_FAILURE"
+            self.context.phase = "finalize"
+            bus = getattr(self, "_event_bus", None)
+            if bus is not None:
+                from fairlib.core.events import ResearchProviderFailureEvent
+
+                bus.emit(
+                    ResearchProviderFailureEvent(
+                        tool_name=self.name,
+                        detail=exception_text(exc),
+                    )
+                )
+            raise ToolInvocationError(
+                exception_text(exc),
+                tool_name=self.name,
+            ) from exc
+        self.context.pending_acquire = list(discovered)
+        self.context.acquire_index = 0
+        self.context.discovered_sources.extend(
+            [item.model_dump() for item in discovered]
+        )
+        self.context.phase = "acquire"
+        bus = getattr(self, "_event_bus", None)
+        if bus is not None:
+            from fairlib.core.events import ResearchIterationStartedEvent
+
+            bus.emit(
+                ResearchIterationStartedEvent(
+                    query=tool_input.query,
+                    iteration=self.context.iteration,
+                )
+            )
+        return TextResult(result=f"discovered {len(discovered)} sources")
+
+
+class ResearchAcquireIngestTool(AbstractTool):
+    name = "research_acquire_ingest"
+    description = "Acquire page content and ingest into research memory."
+    input_schema = ResearchAcquireInput
+    output_schema = TextResult
+    side_effect = SideEffect.MUTATING
+    reaches_network = True
+    required_capability = "network"
+
+    def __init__(
+        self,
+        acquisition: ContentAcquisitionRouter,
+        memory: ResearchMemoryStore,
+        context: ResearchContext,
+        *,
+        chunker: ChunkingStrategy,
+        network_egress: tuple[tuple[str, int], ...] = (),
+        max_chunk_chars: int = 2400,
+    ) -> None:
+        self.acquisition = acquisition
+        self.memory = memory
+        self.context = context
+        self.chunker = chunker
+        self.network_egress = network_egress
+        self.max_chunk_chars = max_chunk_chars
+
+    async def acall(self, tool_input: ResearchAcquireInput) -> ToolOutput:
+        ctx = tool_input
+        try:
+            if ctx.raw_content and str(ctx.raw_content).strip():
+                from fairlib.modules.research.content_acquisition import (
+                    AcquiredDocument,
+                )
+
+                acquired = AcquiredDocument(
+                    url=ctx.url,
+                    markdown=str(ctx.raw_content).strip(),
+                    acquisition_provider="provider_content",
+                    title=ctx.title,
+                )
+            else:
+                self.context.network_requests += 1
+                acquired = await self.acquisition.acquire(
+                    ctx.url,
+                    raw_content=ctx.raw_content,
+                    title=ctx.title,
+                    source_provider=ctx.source_provider,
+                    seed_url=ctx.url,
+                )
+            if not self.memory.should_index(ctx.url, acquired.markdown):
+                return TextResult(result="skipped duplicate")
+            docs = documents_from_acquired_source(
+                url=ctx.url,
+                text=acquired.markdown,
+                query=ctx.search_query or self.context.last_search_query,
+                acquisition_provider=acquired.acquisition_provider,
+                chunker=self.chunker,
+                max_chunk_chars=self.max_chunk_chars,
+                title=ctx.title or acquired.title,
+                author=ctx.author,
+                date_published=ctx.date_published,
+                source_provider=ctx.source_provider,
+                quality=ctx.quality or None,
+            )
+            self.memory.add_documents(docs)
+            self.memory.mark_indexed(ctx.url, acquired.markdown)
+            self.context.acquired_sources.append(
+                {"url": ctx.url, "provider": acquired.acquisition_provider}
+            )
+            bus = getattr(self, "_event_bus", None)
+            if bus is not None:
+                from fairlib.core.events import ResearchSourceAcquiredEvent
+
+                bus.emit(
+                    ResearchSourceAcquiredEvent(
+                        url=ctx.url,
+                        provider=acquired.acquisition_provider,
+                    )
+                )
+            self.context.pages_acquired += 1
+            domain = domain_from_url(ctx.url)
+            self.context.domain_counts[domain] = (
+                self.context.domain_counts.get(domain, 0) + 1
+            )
+            return TextResult(result=f"indexed {len(docs)} chunks from {ctx.url}")
+        except ToolInvocationError:
+            raise
+        except (OSError, TimeoutError) as exc:
+            return TextResult(result=f"acquire failed: {exception_text(exc)}")
+
+
+class ResearchRetrieveEvidenceTool(AbstractTool):
+    name = "research_retrieve_evidence"
+    description = "Retrieve and grade evidence from the research memory."
+    input_schema = ResearchRetrieveInput
+    output_schema = TextResult
+    side_effect = SideEffect.READ_ONLY
+
+    def __init__(
+        self,
+        retriever: AbstractRetriever,
+        context: ResearchContext,
+        *,
+        grader: EvidenceGrader | None = None,
+    ) -> None:
+        self.retriever = retriever
+        self.context = context
+        self.grader = grader or EvidenceGrader()
+
+    async def acall(self, tool_input: ResearchRetrieveInput) -> ToolOutput:
+        plan = self.context.plan or ResearchPlan(original_query=tool_input.query)
+        docs = await self.retriever.aretrieve(tool_input.query, top_k=10)
+        items: list[EvidenceItem] = []
+        for index, doc in enumerate(docs):
+            meta = doc.metadata or {}
+            quality = meta.get("quality") or {}
+            item = EvidenceItem(
+                text=doc.page_content,
+                source_url=str(meta.get("url") or meta.get("source") or ""),
+                source_title=str(meta.get("title") or ""),
+                relevance_score=float(quality.get("relevance", 0.0)),
+                source_quality_score=float(quality.get("total", 0.0)),
+                retrieved_by=[str(meta.get("search_provider") or "")],
+                chunk_id=f"chunk-{index}",
+            )
+            items.append(self.grader.grade(item, questions=plan.sub_questions))
+        self.context.evidence = items
+        self.context.phase = "gap_check"
+        return TextResult(result=f"retrieved {len(items)} evidence items")
+
+
+def docs_to_evidence(
+    docs: list[Document], plan: ResearchPlan, grader: EvidenceGrader
+) -> list[EvidenceItem]:
+    items: list[EvidenceItem] = []
+    for index, doc in enumerate(docs):
+        meta = doc.metadata or {}
+        quality = meta.get("quality") or {}
+        item = EvidenceItem(
+            text=doc.page_content,
+            source_url=str(meta.get("url") or meta.get("source") or ""),
+            source_title=str(meta.get("title") or ""),
+            relevance_score=float(quality.get("relevance", 0.0)),
+            source_quality_score=float(quality.get("total", 0.0)),
+            retrieved_by=[str(meta.get("search_provider") or "")],
+            chunk_id=f"chunk-{index}",
+        )
+        items.append(grader.grade(item, questions=plan.sub_questions))
+    return items

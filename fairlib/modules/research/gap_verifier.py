@@ -1,0 +1,65 @@
+"""Gap-analysis action verifier for deep research agent loop."""
+
+from __future__ import annotations
+
+from fairlib.core.interfaces.action_verifier import (
+    AbstractActionVerifier,
+    VerificationContext,
+    VerificationResult,
+)
+from fairlib.modules.research.context import ResearchContext
+from fairlib.modules.research.gap_analysis import ResearchGapAnalyzer
+
+
+class ResearchGapActionVerifier(AbstractActionVerifier):
+    """After evidence retrieval, decide whether another search iteration is needed."""
+
+    def __init__(
+        self,
+        context: ResearchContext,
+        gap_analyzer: ResearchGapAnalyzer | None = None,
+        *,
+        max_iterations: int = 4,
+    ) -> None:
+        self.context = context
+        self.gap_analyzer = gap_analyzer or ResearchGapAnalyzer()
+        self.max_iterations = max_iterations
+
+    async def averify(self, context: VerificationContext) -> VerificationResult:
+        if context.tool_name != "research_retrieve_evidence" or not context.succeeded:
+            return VerificationResult.approve()
+        ctx = self.context
+        plan = ctx.plan
+        if plan is None:
+            return VerificationResult.approve()
+        gap = self.gap_analyzer.analyze(
+            plan,
+            ctx.evidence,
+            previous_queries=ctx.search_queries_run,
+        )
+        if gap.evidence_sufficient:
+            ctx.stop_reason = gap.stop_reason or "COMPLETED"
+            ctx.phase = "finalize"
+            return VerificationResult.approve()
+        if ctx.iteration >= self.max_iterations:
+            ctx.stop_reason = "BUDGET_EXHAUSTED"
+            ctx.phase = "finalize"
+            bus = getattr(self, "_event_bus", None)
+            if bus is not None:
+                from fairlib.core.events import ResearchBudgetExhaustedEvent
+
+                bus.emit(ResearchBudgetExhaustedEvent(stop_reason=ctx.stop_reason))
+            return VerificationResult.approve()
+        if gap.new_queries:
+            ctx.iteration += 1
+            ctx.pending_search_queries.extend(
+                q for q in gap.new_queries if q not in ctx.search_queries_run
+            )
+            ctx.phase = "search"
+            ctx.stop_reason = gap.stop_reason or "NO_NEW_EVIDENCE"
+            return VerificationResult.reject(
+                feedback=f"Need more evidence; follow-up queries: {gap.new_queries}"
+            )
+        ctx.stop_reason = gap.stop_reason or "NO_NEW_EVIDENCE"
+        ctx.phase = "finalize"
+        return VerificationResult.approve()

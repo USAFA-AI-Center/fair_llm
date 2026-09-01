@@ -39,7 +39,10 @@ __all__ = [
     "ModelStreamStartEvent",
     "PlannerParseErrorEvent",
     "PromptsReloadedEvent",
-    "ResponseRepeatEvent",
+    "ResearchBudgetExhaustedEvent",
+    "ResearchIterationStartedEvent",
+    "ResearchProviderFailureEvent",
+    "ResearchSourceAcquiredEvent",
     "ScheduledGroup",
     "StreamFinishReason",
     "StreamSource",
@@ -628,6 +631,37 @@ class GroundingAppliedEvent(FairlibEvent):
 
     source_count: int
     markers: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ResearchIterationStartedEvent(FairlibEvent):
+    """Deep research workflow began a new search iteration."""
+
+    query: str
+    iteration: int
+
+
+@dataclass(frozen=True)
+class ResearchSourceAcquiredEvent(FairlibEvent):
+    """A web source was acquired and indexed during deep research."""
+
+    url: str
+    provider: str
+
+
+@dataclass(frozen=True)
+class ResearchBudgetExhaustedEvent(FairlibEvent):
+    """Deep research stopped because a configured budget limit was reached."""
+
+    stop_reason: str
+
+
+@dataclass(frozen=True)
+class ResearchProviderFailureEvent(FairlibEvent):
+    """A federated search or acquisition provider failed."""
+
+    tool_name: str
+    detail: str
 
 
 @dataclass(frozen=True)
