@@ -81,6 +81,7 @@ from fairlib.modules.agent.worker_tool import WorkerAgentTool
 from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter
 from fairlib.modules.memory.web_ingest import WebRAGIngestor
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+from fairlib.utils.chunking import SemanticChunker
 
 _GRADE_JSON = json.dumps(
     {
@@ -246,7 +247,9 @@ class _FakeWebSearcher:
 def _web_rag_ingest_case(tmp) -> ToolConformanceCase:
     from fairlib.modules.memory.vector_inmemory import InMemoryVectorStore
 
-    ingestor = WebRAGIngestor(_FakeWebSearcher(), InMemoryVectorStore())
+    ingestor = WebRAGIngestor(
+        _FakeWebSearcher(), InMemoryVectorStore(), chunker=SemanticChunker()
+    )
     tool = WebRAGIngestTool(ingestor)
     return ToolConformanceCase(
         tool,
@@ -258,7 +261,7 @@ def _web_rag_ingest_case(tmp) -> ToolConformanceCase:
 
 class _FakeDeepResearchOrchestrator:
     async def run(self, query, **kwargs):
-        from fairlib.modules.research.orchestrator import DeepResearchReport
+        from fairlib.modules.research.models import DeepResearchReport
 
         if query == "explode":
             return DeepResearchReport(query=query, stop_reason="PROVIDER_FAILURE")
@@ -269,6 +272,95 @@ class _FakeDeepResearchOrchestrator:
             sources_acquired=1,
             evidence_items=1,
         )
+
+
+class _FakeFederatedSearch:
+    async def search(self, query, **kwargs):
+        if query == "explode":
+            raise RuntimeError("providers down")
+        return []
+
+
+class _FailAcquisitionRouter:
+    network_egress = ()
+
+    async def acquire(self, url, **context):
+        from fairlib.core.errors import ToolInvocationError
+
+        raise ToolInvocationError("acquire failed", tool_name="research_acquire_ingest")
+
+
+class _FakeResearchRetriever:
+    async def aretrieve(self, query, top_k=10, **kwargs):
+        return []
+
+
+def _research_federated_search_case(tmp) -> ToolConformanceCase:
+    from fairlib.modules.research.context import ResearchContext
+    from fairlib.modules.research.research_tools import (
+        ResearchFederatedSearchTool,
+        ResearchSearchInput,
+    )
+
+    tool = ResearchFederatedSearchTool(
+        _FakeFederatedSearch(),
+        ResearchContext(),
+        network_egress=(("api.tavily.com", 443),),
+    )
+    return ToolConformanceCase(
+        tool,
+        ResearchSearchInput(query="conformance topic"),
+        "discovered",
+        failing_input=ResearchSearchInput(query="explode"),
+    )
+
+
+def _research_acquire_ingest_case(tmp) -> ToolConformanceCase:
+    from fairlib.modules.memory.research_memory import ResearchMemoryStore
+    from fairlib.modules.memory.vector_inmemory import InMemoryVectorStore
+    from fairlib.modules.research.context import ResearchContext
+    from fairlib.modules.research.research_tools import (
+        ResearchAcquireIngestTool,
+        ResearchAcquireInput,
+    )
+    from fairlib.utils.chunking import SemanticChunker
+
+    tool = ResearchAcquireIngestTool(
+        _FailAcquisitionRouter(),
+        ResearchMemoryStore(InMemoryVectorStore()),
+        ResearchContext(),
+        chunker=SemanticChunker(),
+        network_egress=(("api.tavily.com", 443),),
+    )
+    return ToolConformanceCase(
+        tool,
+        ResearchAcquireInput(
+            url="https://example.com/doc",
+            raw_content="conformance body",
+            search_query="topic",
+        ),
+        "indexed",
+        failing_input=ResearchAcquireInput(
+            url="https://example.com/missing",
+            raw_content="",
+            search_query="topic",
+        ),
+    )
+
+
+def _research_retrieve_evidence_case(tmp) -> ToolConformanceCase:
+    from fairlib.modules.research.context import ResearchContext
+    from fairlib.modules.research.research_tools import (
+        ResearchRetrieveEvidenceTool,
+        ResearchRetrieveInput,
+    )
+
+    tool = ResearchRetrieveEvidenceTool(_FakeResearchRetriever(), ResearchContext())
+    return ToolConformanceCase(
+        tool,
+        ResearchRetrieveInput(query="conformance topic"),
+        "retrieved",
+    )
 
 
 def _deep_research_case(tmp) -> ToolConformanceCase:
@@ -414,6 +506,9 @@ CASES: Dict[str, Callable] = {
     "rag_query": _rag_case,
     "web_rag_ingest": _web_rag_ingest_case,
     "deep_research": _deep_research_case,
+    "research_federated_search": _research_federated_search_case,
+    "research_acquire_ingest": _research_acquire_ingest_case,
+    "research_retrieve_evidence": _research_retrieve_evidence_case,
     "worker_agent": lambda tmp: ToolConformanceCase(
         WorkerAgentTool(
             EchoWorker(), name="helper", description="Delegate a subtask to a helper."
@@ -456,7 +551,12 @@ STATIC_ONLY = {"web_searcher", "web_data_extractor"}
 # weather tool has no failure path at all, and the code runner reports a
 # failed or timed-out run as text (a pre-existing contract gap, held here so
 # the exemption stays visible).
-NO_FAILING_INPUT = {"advanced_calculus", "weather", "code_execution"}
+NO_FAILING_INPUT = {
+    "advanced_calculus",
+    "weather",
+    "code_execution",
+    "research_retrieve_evidence",
+}
 
 
 @pytest.mark.parametrize("key", sorted(CASES))
