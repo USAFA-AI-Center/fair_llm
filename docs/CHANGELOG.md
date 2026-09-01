@@ -58,7 +58,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   adapters to both halves - carriage when declared, typed refusal when
   not.
 - `fairlib.conformance.chat_models`: the chat-model (adapter) conformance
-  suite. Twelve named checks written against the `AbstractChatModel`
+  suite. Thirteen named checks written against the `AbstractChatModel`
   contract: the declared surface, a `ModelDescription` from
   `describe_config`, the capability dict, a sane token estimate, an
   assistant `Message` from every call, the system turn reaching the
