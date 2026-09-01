@@ -301,7 +301,7 @@ def test_malformed_network_egress_raises_at_registration() -> None:
 
 
 def test_malformed_declared_egress_host_is_egress_denied_with_event() -> None:
-    """N-21: ConfigurationError from allows_host must not surface as UNKNOWN."""
+    """ConfigurationError from allows_host must not surface as kind UNKNOWN."""
     from fairlib.core.event_bus import AgentEventBus
     from fairlib.core.events import NetworkEgressDeniedEvent
 
@@ -337,6 +337,8 @@ def test_malformed_declared_egress_host_is_egress_denied_with_event() -> None:
     assert seen, "expected NetworkEgressDeniedEvent"
     assert seen[0].tool_name == "ok_then_malformed_host"
 
+
+def test_malformed_network_egress_raises_typed_error_on_dispatch() -> None:
     class _OkEgressTool(AbstractTool):
         name = "ok_egress"
         description = "valid at registration"

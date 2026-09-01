@@ -258,7 +258,7 @@ def test_capability_denied_event_on_tool_deny():
 
 
 def test_executor_path_e2e_rooted_tool(tmp_path):
-    """B-2: path check must work through aexecute."""
+    """Path check must work through aexecute."""
     from fairlib.modules.action.tools.builtin_tools.read_file import ReadFileTool
 
     root = tmp_path / "sandbox"
@@ -399,7 +399,7 @@ def test_bracketed_ipv6_host_grant_matches_runtime_host():
 
 
 def test_bracketed_non_literal_host_grant_fails_closed():
-    """S-21: bracketed junk must not silently alias to a different host:port."""
+    """Bracketed junk must not silently alias to a different host:port."""
     from fairlib.core.errors import ConfigurationError
 
     with pytest.raises(ConfigurationError, match="round-trippable"):
