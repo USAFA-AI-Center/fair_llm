@@ -301,7 +301,6 @@ class _ConformanceAcquisitionRouter:
         )
 
 
-
 class _FakeResearchRetriever:
     async def aretrieve(self, query, top_k=10, **kwargs):
         return []
