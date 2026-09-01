@@ -23,8 +23,16 @@ class SparseLexicalEncoder:
         self._doc_count = 0
 
     def fit(self, documents: list[str]) -> None:
-        self._doc_count = len(documents)
+        """Replace corpus statistics (legacy); prefer update() for incremental ingest."""
         self._doc_freq.clear()
+        self._doc_count = 0
+        self.update(documents)
+
+    def update(self, documents: list[str]) -> None:
+        """Accumulate document-frequency statistics without discarding prior corpus."""
+        if not documents:
+            return
+        self._doc_count += len(documents)
         for doc in documents:
             for term in set(tokenize(doc)):
                 self._doc_freq[term] += 1

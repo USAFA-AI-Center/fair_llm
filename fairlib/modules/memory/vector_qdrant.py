@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from typing import Any, Mapping, Optional
+from typing import Any, List, Mapping, Optional
 
 from fairlib.core.interfaces.memory import AbstractVectorStore
 from fairlib.core.log import get_logger
@@ -70,7 +70,7 @@ class QdrantVectorStore(AbstractVectorStore):
         if not documents:
             return
         texts = [doc.page_content for doc in documents]
-        self.sparse_encoder.fit(texts)
+        self.sparse_encoder.update(texts)
         dense_vectors = self.embedder.embed_documents(texts)
         points = []
         for doc, dense in zip(documents, dense_vectors):
@@ -103,7 +103,7 @@ class QdrantVectorStore(AbstractVectorStore):
         *,
         metadata_filter: Optional[Mapping[str, Any]] = None,
         **kwargs: Any,
-    ) -> list[Document]:
+    ) -> List[Document]:
         dense = self.embedder.embed_query(query)
         response = self.client.query_points(
             collection_name=self.collection_name,
@@ -113,7 +113,7 @@ class QdrantVectorStore(AbstractVectorStore):
             with_payload=True,
         )
         docs = [
-            _payload_to_document(point.payload, point.id, self._id_to_doc)
+            _payload_to_document(point.payload, str(point.id), self._id_to_doc)
             for point in response.points
         ]
         if metadata_filter:
@@ -130,7 +130,7 @@ class QdrantVectorStore(AbstractVectorStore):
         dense_weight: float = 1.0,
         sparse_weight: float = 1.0,
         metadata_filter: Optional[Mapping[str, Any]] = None,
-    ) -> list[Document]:
+    ) -> List[Document]:
         from fairlib.modules.memory.retrieval_fusion import reciprocal_rank_fusion
 
         dense = self.embedder.embed_query(query)
@@ -161,7 +161,7 @@ class QdrantVectorStore(AbstractVectorStore):
             for p in dense_resp.points + sparse_resp.points
             if str(p.id) in id_set
         }
-        docs: list[Document] = []
+        docs: List[Document] = []
         for point_id in fused_ids:
             point = by_id.get(point_id)
             if point is None:

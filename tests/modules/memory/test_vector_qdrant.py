@@ -55,6 +55,24 @@ def test_qdrant_add_and_dense_search():
     assert "agentic" in results[0].page_content
 
 
+def test_sparse_encoder_accumulates_across_batches():
+    enc = SparseLexicalEncoder()
+    enc.update(["doc one two", "doc two three", "doc three four", "doc four five"])
+    assert enc._doc_count == 4
+    enc.update(["single doc"])
+    assert enc._doc_count == 5
+
+
+def test_qdrant_incremental_sparse_on_double_add():
+    client = _FakeClient()
+    enc = SparseLexicalEncoder()
+    store = QdrantVectorStore(_FakeEmbedder(), client=client, sparse_encoder=enc)
+    store.add_documents([Document("first batch doc", {"url": "https://a.example"})])
+    assert enc._doc_count == 1
+    store.add_documents([Document("second batch doc", {"url": "https://b.example"})])
+    assert enc._doc_count == 2
+
+
 def test_qdrant_hybrid_search_fuses_lists():
     client = _FakeClient()
     store = QdrantVectorStore(
