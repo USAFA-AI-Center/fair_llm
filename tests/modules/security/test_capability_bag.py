@@ -377,11 +377,36 @@ def test_deny_all_manager_does_not_downgrade_on_with_capability_bag():
 
 
 def test_bracketed_ipv6_host_grant_matches_runtime_host():
+    from fairlib.core.errors import ConfigurationError
+
     bag = CapabilityBag.from_grants(hosts=["[::1]:443"], tools=["t"])
-    assert "::1:443" in bag.hosts
+    assert "[::1]:443" in bag.hosts
     assert bag.allows_host("::1", 443)
     assert bag.allows_host("[::1]", 443)
     assert not bag.allows_host("::1", 80)
+    # One-port grant must not over-permit other ports via ambiguous storage.
+    assert not bag.allows_host("::1:443", 8080)
+    assert not bag.allows_host("::1:443", 22)
+
+    # IPv4 parity: child host:port under bare parent is a narrowing.
+    parent = CapabilityBag.from_grants(hosts=["[::1]"], tools=["t"])
+    assert parent.hosts == frozenset({"::1"})
+    child = CapabilityBag.from_grants(hosts=["[::1]:443"], tools=["t"])
+    assert child.is_subset_of(parent)
+
+    with pytest.raises(ConfigurationError, match="non-numeric port"):
+        CapabilityBag.from_grants(hosts=["[::1]:abc"], tools=["t"])
+
+
+def test_ipv6_one_port_child_does_not_widen_via_bare_collision():
+    parent = CapabilityBag.from_grants(hosts=["[::1]:443"], tools=["t"])
+    # A bare grant that collides with the old ambiguous storage form must not
+    # pass subset under a one-port parent.
+    colliding = CapabilityBag(
+        tools=frozenset({"t"}),
+        hosts=frozenset({"::1:443"}),
+    )
+    assert not colliding.is_subset_of(parent)
 
 
 def test_model_capability_blocks_grading_tool_ainvoke():

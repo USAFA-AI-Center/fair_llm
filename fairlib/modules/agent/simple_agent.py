@@ -21,6 +21,7 @@ from typing import List, Optional, Tuple, Union
 from fairlib.core.base_agent import BaseAgent
 from fairlib.core.capabilities import AgentCapability
 from fairlib.core.errors import (
+    CapabilityDeniedError,
     ConfigurationError,
     DegradedResponse,
     FairlibError,
@@ -34,6 +35,7 @@ from fairlib.core.errors import (
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
     AgentStepEvent,
+    CapabilityDeniedEvent,
     DegradedResponseEvent,
     GuardType,
     LifecycleHookPoint,
@@ -352,11 +354,7 @@ class SimpleAgent(BaseAgent):
             The agent's final answer as a string. Never returns a
             placeholder or apology copy on failure; failures raise.
         """
-        # AbstractToolExecutor declares security_manager; getattr tolerates
-        # legacy duck-typed executors that predate the attribute.
-        _sec_token = set_security_manager(
-            getattr(self.tool_executor, "security_manager", None)
-        )
+        _sec_token = set_security_manager(self.tool_executor.security_manager)
         try:
             return await self._arun_with_security_bound(
                 user_input,
@@ -574,6 +572,16 @@ class SimpleAgent(BaseAgent):
                         plan_result, max_actions_per_turn=self._max_actions_per_turn
                     )
                 _consecutive_parse_failures = 0
+            except CapabilityDeniedError as exc:
+                self.events.emit(
+                    CapabilityDeniedEvent(
+                        grant_kind=exc.grant_kind,
+                        resource=exc.resource,
+                        tool_name="",
+                        reason=str(exc),
+                    )
+                )
+                raise
             except DegradedResponse as exc:
                 self._emit_degraded_response(exc)
                 raise
@@ -1003,6 +1011,16 @@ class SimpleAgent(BaseAgent):
                     source=StreamSource.VALIDATOR_REWRITE,
                 )
             response_msg = await self.llm.ainvoke(rewrite_messages)
+        except CapabilityDeniedError as exc:
+            self.events.emit(
+                CapabilityDeniedEvent(
+                    grant_kind=exc.grant_kind,
+                    resource=exc.resource,
+                    tool_name="",
+                    reason=str(exc),
+                )
+            )
+            raise
         except DegradedResponse as exc:
             self._emit_degraded_response(exc)
             raise

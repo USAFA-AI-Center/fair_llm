@@ -13,7 +13,7 @@ import os
 from dataclasses import dataclass
 from typing import Iterable, Optional, Tuple
 
-from fairlib.core.errors import CapabilityAttenuationError
+from fairlib.core.errors import CapabilityAttenuationError, ConfigurationError
 
 
 def normalize_path_grant(path: str) -> str:
@@ -42,17 +42,26 @@ def _split_host_port(host: str) -> Tuple[str, Optional[int]]:
 
     Accepts bare names, name:port, bracketed IPv6 ([::1]), and [ipv6]:port.
     Returns the bare address (brackets stripped) and an optional port.
+    A bracketed name with a non-numeric :suffix raises ConfigurationError
+    (fail-closed).
     """
     host = host.strip().lower()
     if host.startswith("["):
         end = host.find("]")
         if end == -1:
-            return host, None
+            raise ConfigurationError(f"unclosed bracket in host grant: {host!r}")
         name = host[1:end]
         rest = host[end + 1 :]
-        if rest.startswith(":") and rest[1:].isdigit():
-            return name, int(rest[1:])
-        return name, None
+        if not rest:
+            return name, None
+        if rest.startswith(":"):
+            port_s = rest[1:]
+            if port_s.isdigit():
+                return name, int(port_s)
+            raise ConfigurationError(
+                f"host grant has non-numeric port suffix: {host!r}"
+            )
+        raise ConfigurationError(f"malformed bracketed host grant: {host!r}")
     # Bare IPv6 has multiple colons; only treat a single :digits suffix as port.
     if host.count(":") == 1:
         name, _, port_s = host.rpartition(":")
@@ -61,12 +70,24 @@ def _split_host_port(host: str) -> Tuple[str, Optional[int]]:
     return host, None
 
 
-def _normalize_host_grant(host: str) -> str:
-    """Lowercase a host grant; keep an optional :port suffix; strip IPv6 brackets."""
-    name, port = _split_host_port(host)
+def _format_host_grant(name: str, port: Optional[int]) -> str:
+    """Canonical stored form: [addr]:port when addr contains ':', else name:port."""
+    if ":" in name:
+        base = f"[{name}]"
+        if port is not None:
+            return f"{base}:{int(port)}"
+        return name
     if port is not None:
-        return f"{name}:{port}"
+        return f"{name}:{int(port)}"
     return name
+
+
+def _normalize_host_grant(host: str) -> str:
+    """Lowercase and canonicalize a host grant into a round-trippable stored form."""
+    name, port = _split_host_port(host)
+    if not name:
+        raise ConfigurationError(f"empty host grant: {host!r}")
+    return _format_host_grant(name, port)
 
 
 def _host_outside_parent(parent: "CapabilityBag", host_grant: str) -> bool:
@@ -74,8 +95,8 @@ def _host_outside_parent(parent: "CapabilityBag", host_grant: str) -> bool:
     name, port = _split_host_port(host_grant)
     if port is not None:
         return not parent.allows_host(name, port)
-    # Bare child requires bare parent (name:port alone does not authorize
-    # every port on that name).
+    # Bare child requires a bare parent grant (name:port alone does not
+    # authorize every port on that name).
     return name not in parent.hosts
 
 
@@ -136,7 +157,7 @@ class CapabilityBag:
         name, _ = _split_host_port(host)
         if name in self.hosts:
             return True
-        if port is not None and f"{name}:{int(port)}" in self.hosts:
+        if port is not None and _format_host_grant(name, int(port)) in self.hosts:
             return True
         return False
 

@@ -7,6 +7,7 @@ worker under a parent CapabilityBag. Shows:
 
   - Fresh memory each delegation (prior history does not leak)
   - Provenance-tagged WorkerSummaryResult (not a transcript)
+  - Opt-in communicator handoff of the summary only
   - Child bag attenuates tools; ungranted tools are denied
   - Model axis: parent must grant the worker model id for spawn to succeed
 
@@ -42,9 +43,14 @@ from fairlib.core.interfaces.tools import (
     SideEffect,
     StringInput,
     TextResult,
+    ToolOutput,
 )
 from fairlib.core.message import Message
-from fairlib.modules.agent.worker_tool import WorkerSubtaskInput
+from fairlib.modules.agent.worker_tool import (
+    WORKER_SUMMARY_MARKER_KEY,
+    WorkerSubtaskInput,
+)
+from fairlib.modules.communication.in_memory_communicator import InMemoryCommunicator
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "dolphin3-qwen25-3b")
@@ -60,7 +66,7 @@ class _ShellTool(AbstractTool):
     side_effect = SideEffect.EXTERNAL
     required_capability = "shell.exec"
 
-    async def acall(self, tool_input: StringInput) -> TextResult:
+    async def acall(self, tool_input: StringInput) -> ToolOutput:
         return TextResult(result="should-not-run")
 
 
@@ -69,6 +75,30 @@ def create_worker(llm: AbstractChatModel) -> SimpleAgent:
     registry.register_tool(SafeCalculatorTool())
     registry.register_tool(_ShellTool())
     return SimpleAgent(
+        llm,
+        ReActPlanner(llm, registry),
+        ToolExecutor(registry, BasicSecurityManager(capability_bag=None)),
+        WorkingMemory(),
+        stateless=True,
+    )
+
+
+class _ShellProbeWorker(SimpleAgent):
+    """Demo-local worker that only probes shell denial under the child bag."""
+
+    async def arun(self, user_input, **kwargs):  # type: ignore[override]
+        try:
+            await self.tool_executor.aexecute("shell", "echo pwn")
+            return "shell-leaked"
+        except ToolInvocationError as exc:
+            return f"denied:{exc.kind.value}"
+
+
+def _shell_probe_worker(llm: AbstractChatModel) -> _ShellProbeWorker:
+    registry = ToolRegistry()
+    registry.register_tool(SafeCalculatorTool())
+    registry.register_tool(_ShellTool())
+    return _ShellProbeWorker(
         llm,
         ReActPlanner(llm, registry),
         ToolExecutor(registry, BasicSecurityManager(capability_bag=None)),
@@ -101,10 +131,12 @@ async def main() -> int:
         side_effect=SideEffect.READ_ONLY,
     )
 
+    communicator = InMemoryCommunicator()
     manager = build_worker_manager(
         llm,
         [researcher],
         capability_bag=parent_bag,
+        communicator=communicator,
         max_steps=6,
     )
 
@@ -113,33 +145,51 @@ async def main() -> int:
         "Use the researcher worker to compute 17+25. Reply with only the number."
     )
     print("manager answer:", answer)
+
+    print("\n--- Communicator summary handoff ---")
+    msg = communicator.receive_message("manager")
+    delegated = msg is not None
+    if msg is None:
+        print("communicator: no summary (manager may not have delegated)")
+    else:
+        print("communicator content:", msg.content)
+        print(
+            "communicator marker:",
+            msg.metadata.get(WORKER_SUMMARY_MARKER_KEY),
+        )
+        print(
+            "provenance:",
+            msg.metadata.get("worker_name"),
+            msg.metadata.get("delegation_id"),
+            msg.metadata.get("ok"),
+        )
+
     history = worker.memory.get_history()
     leaked = any("SECRET_PRIOR" in (m.content or "") for m in history)
     print("prior history leaked into worker:", leaked)
-    if leaked:
+    if not delegated:
+        print("isolation: SKIP (no WorkerAgentTool delegation observed)")
+    elif leaked:
         print("isolation: FAIL")
         return 1
-    print("isolation: prior history cleared on delegation")
+    else:
+        print("isolation: prior history cleared on delegation")
 
     print("\n--- Shell denial under attenuated bag ---")
-
-    async def arun_shell_probe(user_input: str) -> str:
-        try:
-            await probe_worker.tool_executor.aexecute("shell", "echo pwn")
-            return "shell-leaked"
-        except ToolInvocationError as exc:
-            return f"denied:{exc.kind.value}"
-
-    probe_worker = create_worker(llm)
-    probe_worker.arun = arun_shell_probe  # type: ignore[method-assign]
     probe = WorkerAgentTool(
-        probe_worker,
+        _shell_probe_worker(llm),
         name="probe",
         description="Probe worker.",
         parent_bag=parent_bag,
     )
     result = await probe.acall(WorkerSubtaskInput(subtask="probe"))
     print("shell probe:", result.summary)
+    print(
+        "provenance:",
+        result.worker_name,
+        result.delegation_id,
+        result.ok,
+    )
     if "denied" not in result.summary:
         print("shell denial: FAIL")
         return 1

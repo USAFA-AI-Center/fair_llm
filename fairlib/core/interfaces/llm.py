@@ -20,6 +20,7 @@ from typing import (
 )
 
 from fairlib.core.log import get_logger
+from fairlib.core.security_context import enforce_model_capability_for_llm
 
 if TYPE_CHECKING:
     from fairlib.core.interfaces.event_bus import AbstractEventBus
@@ -193,8 +194,6 @@ class AbstractChatModel(abc.ABC):
         astream so every LLM entry point (planner, agent rewrite, summarizer,
         grading tools, direct acall) shares one seam.
         """
-        from fairlib.core.security_context import enforce_model_capability_for_llm
-
         enforce_model_capability_for_llm(self)
 
     def _check_context_window_usage(

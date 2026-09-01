@@ -90,8 +90,6 @@ def _propagate_security_manager(
                 # WorkerAgentTool attenuates on acall. Pre-installing the
                 # manager bag would let a direct worker.arun() bypass spawn
                 # attenuation (fail-open). Empty bag is fail-closed.
-                from fairlib.core.capability_bag import CapabilityBag
-
                 executor.security_manager = security_manager.with_capability_bag(
                     CapabilityBag()
                 )

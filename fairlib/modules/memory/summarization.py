@@ -169,6 +169,10 @@ class SummarizingMemory(AbstractMemory):
     generated summary of the messages in between (reinjected as a user /
     assistant exchange). Messages with importance="pinned" survive
     summarization verbatim.
+
+    When the summarizer model is denied by the capability bag, compression
+    is skipped for that round and the denial recurs on later attempts until
+    the bag or summarizer model changes (no silent retry with a different model).
     """
 
     def __init__(

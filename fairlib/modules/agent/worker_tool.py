@@ -23,7 +23,7 @@ worker's internal transcript cannot pollute the parent's context.
 import asyncio
 import uuid
 from contextvars import ContextVar
-from typing import FrozenSet, Optional, Sequence, Tuple, Type
+from typing import FrozenSet, Optional, Sequence, Tuple, Type, Union
 from weakref import WeakKeyDictionary
 
 from pydantic import BaseModel, Field
@@ -35,13 +35,14 @@ from fairlib.core.errors import (
     ToolInvocationError,
 )
 from fairlib.core.interfaces.communicator import AbstractCommunicator
+from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.interfaces.tools import (
     AbstractTool,
     SideEffect,
     ToolOutput,
     WorkerSummaryResult,
 )
-from fairlib.core.limits import bounded, limit
+from fairlib.core.limits import bounded, exception_text, limit
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message
 
@@ -63,8 +64,13 @@ _DELEGATION_CHAIN: ContextVar[FrozenSet[int]] = ContextVar(
 _WORKER_LOCKS: "WeakKeyDictionary[BaseAgent, asyncio.Lock]" = WeakKeyDictionary()
 
 
-# Sentinel: parent_bag was unset, so acall must not restore security_manager.
-_NO_BAG_RESTORE = object()
+class _NoBagRestore:
+    """Sentinel: parent_bag was unset, so acall must not restore security_manager."""
+
+
+_NO_BAG_RESTORE = _NoBagRestore()
+
+_BagRestoreToken = Union[AbstractSecurityManager, _NoBagRestore, None]
 
 
 def _worker_lock(worker: BaseAgent) -> asyncio.Lock:
@@ -305,7 +311,13 @@ class WorkerAgentTool(AbstractTool):
         if callable(describe):
             try:
                 name = describe().model_name
-            except Exception:
+            except Exception as exc:
+                logger.warning(
+                    "Worker tool '%s': describe_config failed while resolving "
+                    "model id for spawn grants: %s",
+                    self.name,
+                    exception_text(exc),
+                )
                 return None
             if isinstance(name, str) and name:
                 return name
@@ -358,15 +370,13 @@ class WorkerAgentTool(AbstractTool):
             requested = CapabilityBag()
         return attenuate(parent, requested)
 
-    def _install_child_bag(self) -> object:
+    def _install_child_bag(self) -> _BagRestoreToken:
         """Attenuate and install a worker-local security manager with the child bag.
 
         Returns the previous security_manager (or _NO_BAG_RESTORE) so acall
         can restore it. Replaces the whole manager rather than mutating a
         shared parent bag, so concurrent fan-out cannot race on grants.
         """
-        from fairlib.core.interfaces.security import AbstractSecurityManager
-
         parent = self.parent_bag
         if parent is None:
             return _NO_BAG_RESTORE
@@ -388,7 +398,7 @@ class WorkerAgentTool(AbstractTool):
             executor.security_manager = previous.with_capability_bag(child)
         return previous
 
-    def _restore_bag(self, previous: object) -> None:
+    def _restore_bag(self, previous: _BagRestoreToken) -> None:
         """Restore the worker executor's prior security manager after a run."""
         if previous is _NO_BAG_RESTORE:
             return
