@@ -9,7 +9,12 @@ from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, List, Literal, Optional, Tuple
 
 from fairlib.core.errors import ConfigurationError, PlannerParseError
-from fairlib.core.limits import exact_bytes, exact_isinstance, exception_text
+from fairlib.core.limits import (
+    exact_bytes,
+    exact_isinstance,
+    exact_str,
+    exception_text,
+)
 
 # Conversation roles, matching the major provider APIs.
 Role = Literal["user", "assistant", "system", "tool"]
@@ -48,13 +53,20 @@ def _image_bytes(entry: Any) -> bytes:
     values pass through. Anything else is malformed input refused on the
     typed channel; the bytes constructor is never called on an arbitrary
     value, because bytes(n) for an integer n silently manufactures an
-    n-byte buffer instead of failing.
+    n-byte buffer instead of failing. Both accepted shapes materialize
+    through the exact primitives in limits, so no subclass hook - a
+    buffer or bytes dunder, or an ordinary encode override - is ever
+    consulted on an untrusted value.
     """
     if exact_isinstance(entry, str):
         try:
-            # validate=True refuses non-alphabet characters instead of
-            # quietly discarding them and decoding whatever remains.
-            return base64.b64decode(entry, validate=True)
+            # b64decode reads its str argument through the value's own
+            # encode method, an ordinary method lookup a subclass can
+            # override to substitute content; exact_str materializes the
+            # true character data first. validate=True refuses
+            # non-alphabet characters instead of quietly discarding them
+            # and decoding whatever remains.
+            return base64.b64decode(exact_str(entry), validate=True)
         except ValueError as exc:
             raise ConfigurationError(
                 "Message.from_dict: an images entry is not valid base64 text."

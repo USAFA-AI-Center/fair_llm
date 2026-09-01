@@ -188,12 +188,15 @@ class TestAInvoke:
 
 
 class TestInvoke:
-    def test_invoke_delegates_to_ainvoke(self):
+    def test_invoke_delegates_to_the_async_impl(self):
         adapter, _ = _make_adapter()
-        with patch.object(adapter, "ainvoke", new_callable=AsyncMock) as mock_ainvoke:
-            mock_ainvoke.return_value = Message(role="assistant", content="sync reply")
+        with patch.object(adapter, "_ainvoke_impl", new_callable=AsyncMock) as impl:
+            impl.return_value = Message(role="assistant", content="sync reply")
             result = adapter.invoke([Message(role="user", content="hi")])
             assert result.content == "sync reply"
+            # The test double installed by _make_adapter is passed through
+            # to the impl rather than replaced by a per-call client.
+            assert impl.call_args[0][1] is adapter.client
 
 
 # TestGetModelCapabilities
@@ -461,56 +464,173 @@ class TestImageRefusal:
         assert "images" in payload["messages"][0]
 
 
-class TestSyncBridgeClientTeardown:
-    """The sync bridges close a real client bound to their private loop,
-    so teardown is orderly rather than a garbage-collector warning."""
+class TestSyncBridgePerCallClient:
+    """The sync bridges drive each call on a per-call ephemeral client
+    and never mutate or close adapter client state, so one adapter
+    instance is safe for concurrent sync calls across threads and an
+    installed test double or custom client is never replaced."""
 
-    def test_invoke_closes_and_replaces_its_private_client(self):
+    @staticmethod
+    def _instrumented(created):
+        # A genuine httpx.AsyncClient subclass whose every instance uses
+        # a mock transport and records itself, so a test can assert on
+        # exactly which clients a bridge created and closed.
         import httpx
-
-        adapter, _ = _make_adapter()
 
         def handler(request: httpx.Request) -> httpx.Response:
             return httpx.Response(
                 200, json={"message": {"role": "assistant", "content": "ok"}}
             )
 
-        first = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-        adapter.client = first
-        reply = adapter.invoke([Message(role="user", content="hi")])
-        assert reply.content == "ok"
-        assert first.is_closed
-        assert adapter.client is not first
-        assert adapter._client_loop is None
+        class Instrumented(httpx.AsyncClient):
+            def __init__(self, *args, **kwargs):
+                kwargs.setdefault("transport", httpx.MockTransport(handler))
+                super().__init__(*args, **kwargs)
+                created.append(self)
 
-    def test_invoke_leaves_a_test_double_untouched(self):
+        return Instrumented
+
+    def test_concurrent_invokes_on_a_test_double_leave_it_installed(self):
+        import threading
+
         adapter, mocks = _make_adapter()
         response = MagicMock()
         response.raise_for_status = MagicMock()
         response.json.return_value = {"message": {"role": "assistant", "content": "ok"}}
         mocks["client"].post = AsyncMock(return_value=response)
-        adapter.invoke([Message(role="user", content="hi")])
+
+        barrier = threading.Barrier(8)
+        results = []
+
+        def call():
+            barrier.wait()
+            results.append(adapter.invoke([Message(role="user", content="hi")]))
+
+        threads = [threading.Thread(target=call) for _ in range(8)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+        assert len(results) == 8
+        assert all(reply.content == "ok" for reply in results)
         assert adapter.client is mocks["client"]
 
+    def test_concurrent_invokes_close_every_per_call_client(self):
+        import threading
 
-def test_invoke_error_survives_a_failing_client_close():
-    # The call's own typed error must propagate even when teardown's
-    # aclose also fails; the close failure is logged, never raised.
+        import httpx
+
+        adapter, _ = _make_adapter()
+        created = []
+        instrumented = self._instrumented(created)
+        installed = instrumented()
+        adapter.client = installed
+
+        barrier = threading.Barrier(8)
+        results = []
+        with patch.object(httpx, "AsyncClient", instrumented):
+
+            def call():
+                barrier.wait()
+                results.append(adapter.invoke([Message(role="user", content="hi")]))
+
+            threads = [threading.Thread(target=call) for _ in range(8)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+
+        assert len(results) == 8
+        assert all(reply.content == "ok" for reply in results)
+        assert adapter.client is installed
+        assert not installed.is_closed
+        per_call = [client for client in created if client is not installed]
+        assert len(per_call) == 8
+        assert all(client.is_closed for client in per_call)
+        asyncio.run(installed.aclose())
+
+    def test_sequential_invoke_never_consumes_an_installed_httpx_client(self):
+        import httpx
+
+        adapter, _ = _make_adapter()
+        created = []
+        instrumented = self._instrumented(created)
+        seen = []
+
+        def counting_handler(request: httpx.Request) -> httpx.Response:
+            seen.append(request)
+            return httpx.Response(
+                200, json={"message": {"role": "assistant", "content": "installed"}}
+            )
+
+        installed = instrumented(transport=httpx.MockTransport(counting_handler))
+        adapter.client = installed
+
+        with patch.object(httpx, "AsyncClient", instrumented):
+            reply = adapter.invoke([Message(role="user", content="hi")])
+
+        assert reply.content == "ok"
+        assert seen == []
+        assert not installed.is_closed
+        assert adapter.client is installed
+        asyncio.run(installed.aclose())
+
+    def test_stream_closes_its_per_call_client(self):
+        import httpx
+
+        adapter, _ = _make_adapter()
+        created = []
+        instrumented = self._instrumented(created)
+        installed = instrumented()
+        adapter.client = installed
+
+        with patch.object(httpx, "AsyncClient", instrumented):
+            chunks = list(adapter.stream([Message(role="user", content="hi")]))
+
+        assert [chunk.content for chunk in chunks] == ["ok"]
+        assert adapter.client is installed
+        assert not installed.is_closed
+        per_call = [client for client in created if client is not installed]
+        assert len(per_call) == 1
+        assert per_call[0].is_closed
+        asyncio.run(installed.aclose())
+
+
+def test_invoke_error_survives_a_failing_per_call_client_close():
+    # The call's own typed error must propagate even when the per-call
+    # client's aclose also fails; the close failure is logged, never
+    # raised, and the installed client is untouched throughout.
     import httpx
 
     adapter, _ = _make_adapter()
 
     class ExplodingClient(httpx.AsyncClient):
-        async def aclose(self):
-            raise RuntimeError("aclose exploded")
+        explode = True
 
-    adapter.client = ExplodingClient(
-        transport=httpx.MockTransport(
-            lambda request: httpx.Response(500, text="server down")
-        )
-    )
-    with pytest.raises(DegradedResponse) as ei:
-        adapter.invoke([Message(role="user", content="hi")])
+        def __init__(self, *args, **kwargs):
+            kwargs.setdefault(
+                "transport",
+                httpx.MockTransport(
+                    lambda request: httpx.Response(500, text="server down")
+                ),
+            )
+            super().__init__(*args, **kwargs)
+
+        async def aclose(self):
+            if self.explode:
+                raise RuntimeError("aclose exploded")
+            await super().aclose()
+
+    installed = ExplodingClient()
+    installed.explode = False
+    adapter.client = installed
+
+    with patch.object(httpx, "AsyncClient", ExplodingClient):
+        with pytest.raises(DegradedResponse) as ei:
+            adapter.invoke([Message(role="user", content="hi")])
+
     assert ei.value.kind is DegradedResponse.Kind.SERVER_ERROR
-    assert isinstance(adapter.client, httpx.AsyncClient)
-    assert adapter._client_loop is None
+    assert adapter.client is installed
+    assert not installed.is_closed
+    asyncio.run(installed.aclose())

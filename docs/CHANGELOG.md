@@ -25,7 +25,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   riding first-class on a conversation turn (excluded from repr; encoded
   to base64 text by `to_dict` so the session-storage JSON shape stays
   serializable, decoded back by `from_dict`). `from_dict` validates every
-  images entry - base64 text (strictly validated) or bytes-like values,
+  images entry - base64 text (strictly validated, with the true character
+  data materialized by the `exact_str` primitive before decoding, since
+  the decoder consults the value's own `encode` method and a `str`
+  subclass overriding it could otherwise raise or substitute content) or
+  bytes-like values,
   materialized by the `exact_bytes` primitive in `core/limits.py`, which
   reads only the base type's buffer so a subclass hook (a `__bytes__` or
   `__buffer__` override) can neither raise across the boundary nor
@@ -118,17 +122,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fairlib lives under a testing umbrella. Migration: imports of
   `fairlib.testing.chaos` (0.6.2) become `fairlib.chaos`; the
   conformance suite has only ever shipped as `fairlib.conformance`.
-- `OllamaAdapter` rebuilds its httpx client when a call arrives on a
-  different event loop than the last one: the client's connection pool is
-  bound to the first loop that uses it, and the sync bridges drive each
-  call on a private loop, so an adapter used through both invoke and
-  ainvoke crosses loops routinely. A test double installed on the client
-  attribute is never replaced. The sync bridges close a real client bound
-  to their private loop before that loop closes, so teardown is orderly
-  rather than a collector-time unclosed-socket warning. Surfaced by the
-  first live conformance run of the adapter, where the parity and
-  streaming checks crossed loops and hit the raw RuntimeError from the
-  pool.
+- `OllamaAdapter` rebuilds its httpx client when a direct async call
+  arrives on a different event loop than the last one: the client's
+  connection pool is bound to the first loop that uses it, and a caller
+  hopping loops would otherwise hit the raw RuntimeError from the pool.
+  A test double installed on the client attribute is never replaced.
+  The synchronous invoke and stream drive each call on a per-call
+  ephemeral client, closed on the private loop before that loop closes,
+  so the bridges never mutate or close adapter client state, one
+  adapter instance is safe for concurrent sync calls across threads,
+  and an installed test double is passed through untouched (a genuine
+  httpx client installed on the attribute serves the async path only).
+  Surfaced by the first live conformance run of the adapter, where the
+  parity and streaming checks crossed loops and hit the raw
+  RuntimeError from the pool.
 - `AnthropicAdapter` relays the sampling parameters `temperature`,
   `top_p`, and `top_k` to the provider through the SDK's `extra_body`
   channel on both `ainvoke` and `astream`, matching the anthropic 1.x

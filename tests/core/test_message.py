@@ -324,3 +324,48 @@ class TestMessageImagesHostileBuffer:
             {"role": "u", "content": "x", "images": [HostileArray(b"true")]}
         )
         assert message.images == (b"true",)
+
+
+class TestMessageImagesHostileStrSubclass:
+    """A str subclass cannot smuggle behavior into base64 decoding: the
+    decoder consults the value's own encode method, an ordinary method
+    lookup rather than a dunder, so the true character data is
+    materialized through exact_str before decoding."""
+
+    def test_substituting_encode_override_is_ignored(self):
+        import base64
+
+        class SubstitutingEncode(str):
+            def encode(self, *args, **kwargs):
+                return base64.b64encode(b"SUBSTITUTED")
+
+        real = base64.b64encode(b"true").decode("ascii")
+        message = Message.from_dict(
+            {"role": "u", "content": "x", "images": [SubstitutingEncode(real)]}
+        )
+        assert message.images == (b"true",)
+
+    def test_raising_encode_override_cannot_cross_the_boundary(self):
+        import base64
+
+        class RaisingEncode(str):
+            def encode(self, *args, **kwargs):
+                raise RuntimeError("hostile encode override")
+
+        real = base64.b64encode(b"true").decode("ascii")
+        message = Message.from_dict(
+            {"role": "u", "content": "x", "images": [RaisingEncode(real)]}
+        )
+        assert message.images == (b"true",)
+
+    def test_invalid_base64_in_true_content_is_still_refused(self):
+        from fairlib.core.errors import ConfigurationError
+
+        class LyingLength(str):
+            def __len__(self):
+                return 0
+
+        with pytest.raises(ConfigurationError, match="base64"):
+            Message.from_dict(
+                {"role": "u", "content": "x", "images": [LyingLength("ab!")]}
+            )
