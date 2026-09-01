@@ -112,10 +112,14 @@ def optional_int(value: object) -> Optional[int]:
     keeps by returning only finite floats. A real counter is far under 64
     bits, so the bound never drops a legitimate value, and bit_length
     never builds the string, so the guard cannot trip the limit it guards.
+    The magnitude is read through int's own bit_length, not the value's,
+    so a subclass overriding it to understate its size cannot slip a
+    DoS-magnitude int past the bound, the same way exact_str and
+    exact_bytes read through the base type.
     """
     if exact_isinstance(value, bool):
         return None
-    if exact_isinstance(value, int) and value.bit_length() <= 64:
+    if exact_isinstance(value, int) and int.bit_length(value) <= 64:
         return value
     return None
 

@@ -287,6 +287,20 @@ class TestOptionalScalars:
         assert optional_int(10**4400) is None
         assert optional_int(-(10**4400)) is None
 
+    def test_optional_int_reads_magnitude_through_the_base_type(self):
+        from fairlib.core.limits import optional_int
+
+        # A subclass that lies in bit_length to understate its size cannot
+        # slip a DoS-magnitude int past the bound; the base type's
+        # bit_length reads the true magnitude.
+        class LyingInt(int):
+            def bit_length(self):
+                return 1
+
+        assert optional_int(LyingInt(10**400)) is None
+        # A genuinely small subclass value is still kept.
+        assert optional_int(LyingInt(42)) == 42
+
     def test_optional_str_keeps_pathological_text_verbatim(self):
         from fairlib.core.limits import optional_str
 
