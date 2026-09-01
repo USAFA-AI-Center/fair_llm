@@ -1,0 +1,299 @@
+"""Deterministic deep research loop scenarios."""
+
+from __future__ import annotations
+
+import pytest
+
+from fairlib.core.types import Document
+from fairlib.modules.memory.research_memory import ResearchMemoryStore
+from fairlib.modules.memory.vector_inmemory import InMemoryVectorStore
+from fairlib.modules.research.claim_support import (
+    ClaimSupportStatus,
+    assess_claim_support,
+)
+from fairlib.modules.research.content_acquisition import (
+    ContentAcquisitionRouter,
+    InlineProviderContent,
+)
+from fairlib.modules.research.evidence_grader import (
+    EvidenceGrade,
+    EvidenceGrader,
+    EvidenceItem,
+)
+from fairlib.modules.research.federated_search import FederatedSearchResult
+from fairlib.modules.research.gap_analysis import ResearchGapAnalyzer
+from fairlib.modules.research.orchestrator import DeepResearchOrchestrator
+from fairlib.modules.research.query_planner import ResearchPlan, ResearchQueryPlanner
+
+
+class _FakeFederatedSearch:
+    def __init__(
+        self,
+        batches: list[list[FederatedSearchResult]] | None = None,
+        *,
+        fail: bool = False,
+    ):
+        self.batches = batches or []
+        self.fail = fail
+        self.calls = 0
+
+    async def search(self, query, **kwargs):
+        self.calls += 1
+        if self.fail:
+            raise RuntimeError("providers down")
+        if not self.batches:
+            return []
+        return self.batches.pop(0)
+
+
+class _FakeRetriever:
+    def __init__(
+        self,
+        docs: list[Document] | None = None,
+        *,
+        batches: list[list[Document]] | None = None,
+    ):
+        self.docs = docs or []
+        self.batches = batches or []
+        self.calls = 0
+
+    async def aretrieve(self, query, top_k=10, **kwargs):
+        self.calls += 1
+        if self.batches:
+            batch = self.batches[min(self.calls - 1, len(self.batches) - 1)]
+            return batch[:top_k]
+        return self.docs[:top_k]
+
+
+def _result(url: str, text: str, *, providers=None) -> FederatedSearchResult:
+    return FederatedSearchResult(
+        title="Doc",
+        url=url,
+        snippet=text[:120],
+        raw_content=text,
+        source_provider=(providers or ["tavily"])[0],
+        providers=providers or ["tavily"],
+        quality={"total": 10.0, "relevance": 5.0},
+    )
+
+
+def _orchestrator(
+    *,
+    federated: _FakeFederatedSearch,
+    retriever: _FakeRetriever,
+    max_iterations: int = 4,
+    max_search_queries: int = 12,
+    plan: ResearchPlan | None = None,
+) -> DeepResearchOrchestrator:
+    planner = ResearchQueryPlanner(None)
+    if plan is not None:
+
+        async def _fixed_plan(query, freshness_required=False):
+            return plan
+
+        planner.plan = _fixed_plan  # type: ignore[method-assign]
+
+    return DeepResearchOrchestrator(
+        federated,
+        ContentAcquisitionRouter([InlineProviderContent()]),
+        ResearchMemoryStore(InMemoryVectorStore()),
+        retriever,
+        planner=planner,
+        max_iterations=max_iterations,
+        max_search_queries=max_search_queries,
+        max_sources=40,
+        max_total_pages=100,
+        max_network_requests=100,
+    )
+
+
+@pytest.mark.asyncio
+async def test_loop_sufficient_first_pass():
+    text = (
+        "Agentic RAG combines planning agents with retrieval augmented generation "
+        "for grounded answers and tool use in multi-step workflows."
+    )
+    plan = ResearchPlan(
+        original_query="agentic RAG",
+        sub_questions=[
+            "agentic retrieval planning",
+            "retrieval augmented generation",
+        ],
+        search_queries=["agentic RAG"],
+        required_evidence=[
+            "agentic retrieval planning",
+            "retrieval augmented generation",
+        ],
+    )
+    federated = _FakeFederatedSearch([[_result("https://arxiv.org/agentic-rag", text)]])
+    retriever = _FakeRetriever(
+        [
+            Document(
+                text,
+                {"url": "https://arxiv.org/agentic-rag", "quality": {"total": 10.0}},
+            )
+        ]
+    )
+    orch = _orchestrator(
+        federated=federated,
+        retriever=retriever,
+        plan=plan,
+        max_iterations=1,
+    )
+    report = await orch.run("agentic RAG approaches")
+    assert report.stop_reason == "COMPLETED"
+    assert report.sources_acquired >= 1
+    assert report.evidence_items >= 1
+
+
+@pytest.mark.asyncio
+async def test_loop_gap_iteration_adds_queries():
+    weak_text = "Some tangential note about cooking recipes only."
+    strong_text = (
+        "Recent agentic RAG developments include planner-driven retrieval loops "
+        "and hybrid dense sparse fusion for improved recall."
+    )
+    plan = ResearchPlan(
+        original_query="agentic RAG",
+        sub_questions=[
+            "What is known about: agentic RAG?",
+            "What recent developments exist?",
+        ],
+        search_queries=["agentic RAG"],
+        required_evidence=[
+            "What is known about: agentic RAG?",
+            "What recent developments exist?",
+        ],
+    )
+    federated = _FakeFederatedSearch(
+        [
+            [_result("https://noise.example/a", weak_text)],
+            [
+                _result(
+                    "https://research.example/b",
+                    strong_text,
+                    providers=["tavily", "exa"],
+                )
+            ],
+        ]
+    )
+    retriever = _FakeRetriever(
+        batches=[
+            [
+                Document(
+                    weak_text,
+                    {"url": "https://noise.example/a", "quality": {"total": 1.0}},
+                )
+            ],
+            [
+                Document(
+                    strong_text,
+                    {"url": "https://research.example/b", "quality": {"total": 12.0}},
+                )
+            ],
+        ]
+    )
+    orch = _orchestrator(
+        federated=federated, retriever=retriever, plan=plan, max_iterations=3
+    )
+    report = await orch.run("agentic RAG")
+    assert federated.calls >= 2
+    assert report.iterations >= 2
+
+
+@pytest.mark.asyncio
+async def test_loop_convergence_stops_without_new_queries():
+    plan = ResearchPlan(
+        original_query="topic",
+        sub_questions=["What is known about: topic?"],
+        search_queries=["topic"],
+        required_evidence=["What is known about: topic?"],
+    )
+    federated = _FakeFederatedSearch(
+        [[_result("https://example.com/x", "unrelated content only")]]
+    )
+    retriever = _FakeRetriever([])
+    orch = _orchestrator(
+        federated=federated, retriever=retriever, plan=plan, max_iterations=4
+    )
+    report = await orch.run("topic")
+    assert report.stop_reason in {"NO_NEW_EVIDENCE", "COMPLETED", "BUDGET_EXHAUSTED"}
+
+
+@pytest.mark.asyncio
+async def test_loop_budget_exhausted():
+    plan = ResearchPlan(
+        original_query="budget test",
+        sub_questions=["q1", "q2", "q3"],
+        search_queries=["q1", "q2", "q3", "q4", "q5"],
+        required_evidence=["q1", "q2", "q3"],
+    )
+    federated = _FakeFederatedSearch(
+        [[_result(f"https://example.com/{i}", f"content {i}") for i in range(3)]]
+    )
+    retriever = _FakeRetriever([Document("content", {"url": "https://example.com/0"})])
+    orch = _orchestrator(
+        federated=federated,
+        retriever=retriever,
+        plan=plan,
+        max_iterations=10,
+        max_search_queries=2,
+    )
+    report = await orch.run("budget test")
+    assert report.stop_reason == "BUDGET_EXHAUSTED"
+
+
+@pytest.mark.asyncio
+async def test_loop_provider_failure():
+    federated = _FakeFederatedSearch(fail=True)
+    retriever = _FakeRetriever([])
+    orch = _orchestrator(federated=federated, retriever=retriever)
+    report = await orch.run("fail case")
+    assert report.stop_reason == "PROVIDER_FAILURE"
+    assert report.sources_acquired == 0
+
+
+def test_claim_support_detects_unsupported():
+    claim = assess_claim_support(
+        "Quantum gravity unifies every force by next Tuesday",
+        {"c1": "agentic rag retrieval benchmarks"},
+    )
+    assert claim.support_status == ClaimSupportStatus.NO_EVIDENCE
+
+
+def test_evidence_grader_marks_relevant():
+    item = EvidenceItem(
+        text="Agentic RAG uses planners and retrieval loops for grounded synthesis.",
+        source_url="https://example.com",
+        source_quality_score=5.0,
+    )
+    graded = EvidenceGrader().grade(
+        item,
+        questions=[
+            "What is known about agentic RAG?",
+            "What recent developments exist?",
+        ],
+    )
+    assert graded.grade in {EvidenceGrade.RELEVANT, EvidenceGrade.PARTIALLY_RELEVANT}
+    assert graded.supports_question
+
+
+def test_gap_analyzer_marks_sufficient_with_relevant_evidence():
+
+    plan = ResearchPlan(
+        original_query="agentic rag",
+        sub_questions=["What is agentic rag?"],
+        search_queries=["agentic rag"],
+        required_evidence=["What is agentic rag?"],
+    )
+    evidence = [
+        EvidenceItem(
+            text="Agentic rag combines agents with retrieval for grounded answers.",
+            source_url="https://example.com",
+            grade=EvidenceGrade.RELEVANT,
+            supports_question=True,
+        )
+    ]
+    report = ResearchGapAnalyzer().analyze(plan, evidence)
+    assert report.evidence_sufficient is True
+    assert report.stop_reason == "COMPLETED"

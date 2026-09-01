@@ -1,0 +1,6 @@
+{"query": "agentic rag hybrid retrieval", "relevant_urls": ["https://arxiv.org/abs/agentic-rag", "https://docs.example/agentic-rag"], "query_type": "semantic"}
+{"query": "CVE-2024-1234 vulnerability details", "relevant_urls": ["https://nvd.nist.gov/cve-2024-1234"], "query_type": "cve"}
+{"query": "MITRE ATT&CK T1059", "relevant_urls": ["https://attack.mitre.org/techniques/T1059/"], "query_type": "attack_id"}
+{"query": "Attention Is All You Need paper", "relevant_urls": ["https://arxiv.org/abs/1706.03762"], "query_type": "paper_title"}
+{"query": "OpenAI embeddings API create", "relevant_urls": ["https://platform.openai.com/docs/api-reference/embeddings/create"], "query_type": "api_name"}
+{"query": "2025 climate report NOAA", "relevant_urls": ["https://www.noaa.gov/climate-2025-report"], "query_type": "date_sensitive"}
