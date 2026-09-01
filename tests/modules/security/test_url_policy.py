@@ -23,6 +23,9 @@ def test_validate_fetch_url_accepts_public_https():
         "http://10.0.0.5/data",
         "http://192.168.1.1/",
         "http://169.254.169.254/latest/meta-data/",
+        "http://[::ffff:169.254.169.254]/",
+        "http://0.0.0.0/",
+        "http://100.100.100.200/",
     ],
 )
 def test_validate_fetch_url_blocks_private_and_metadata(url):

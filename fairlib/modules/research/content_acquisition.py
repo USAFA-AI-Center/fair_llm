@@ -7,15 +7,48 @@ import os
 import threading
 from abc import ABC, abstractmethod
 from typing import Any, Sequence
+from urllib.parse import urlparse
 
-import requests
 from pydantic import BaseModel, Field
 
-from fairlib.core.errors import ToolInvocationError
+from fairlib.core.errors import (
+    CapabilityDeniedError,
+    EgressPolicyDeniedError,
+    NetworkEgressDeniedError,
+    ToolInvocationError,
+)
 from fairlib.core.log import get_logger
+from fairlib.core.security_context import current_security_manager
 from fairlib.modules.security.url_policy import validate_fetch_url
 
 logger = get_logger(__name__)
+
+_DEFAULT_TIMEOUT = 30
+_DEFAULT_MAX_BYTES = 5 * 1024 * 1024
+
+
+def _validate_target_egress(url: str, *, tool_name: str) -> tuple[str, int]:
+    host, port = validate_fetch_url(url, tool_name=tool_name)
+    security = current_security_manager()
+    if security is None:
+        return host, port
+    try:
+        security.validate_network_egress(host, port)
+    except CapabilityDeniedError as exc:
+        raise NetworkEgressDeniedError(
+            str(exc),
+            host=host,
+            port=port,
+            tool_name=tool_name,
+        ) from exc
+    except EgressPolicyDeniedError as exc:
+        raise NetworkEgressDeniedError(
+            str(exc),
+            host=exc.host,
+            port=exc.port,
+            tool_name=tool_name,
+        ) from exc
+    return host, port
 
 
 class AcquiredDocument(BaseModel):
@@ -49,6 +82,7 @@ class InlineProviderContent(ContentAcquisitionProvider):
         return "provider_content"
 
     async def fetch(self, url: str, **kwargs: Any) -> AcquiredDocument:
+        _validate_target_egress(url, tool_name="content_acquisition")
         raw = kwargs.get("raw_content")
         if not raw or not str(raw).strip():
             raise ToolInvocationError(
@@ -67,17 +101,34 @@ class InlineProviderContent(ContentAcquisitionProvider):
 class FirecrawlContentProvider(ContentAcquisitionProvider):
     base_url = "https://api.firecrawl.dev/v2/scrape"
 
-    def __init__(self, api_key: str, *, only_main_content: bool = True):
+    def __init__(
+        self,
+        api_key: str,
+        *,
+        only_main_content: bool = True,
+        timeout: int = _DEFAULT_TIMEOUT,
+        max_bytes: int = _DEFAULT_MAX_BYTES,
+    ):
         self.api_key = api_key
         self.only_main_content = only_main_content
-        self.session = requests.Session()
+        self.timeout = timeout
+        self.max_bytes = max_bytes
+        self._session = None
         self._lock = threading.Lock()
-        self.session.headers.update(
-            {
-                "Authorization": f"Bearer {api_key}",
-                "Content-Type": "application/json",
-            }
-        )
+
+    def _session_get(self):
+        if self._session is None:
+            import requests
+
+            session = requests.Session()
+            session.headers.update(
+                {
+                    "Authorization": f"Bearer {self.api_key}",
+                    "Content-Type": "application/json",
+                }
+            )
+            self._session = session
+        return self._session
 
     @property
     def name(self) -> str:
@@ -88,7 +139,7 @@ class FirecrawlContentProvider(ContentAcquisitionProvider):
         return (("api.firecrawl.dev", 443),)
 
     async def fetch(self, url: str, **kwargs: Any) -> AcquiredDocument:
-        validate_fetch_url(url, tool_name="firecrawl")
+        _validate_target_egress(url, tool_name="firecrawl")
         payload = {
             "url": url,
             "formats": ["markdown"],
@@ -100,7 +151,9 @@ class FirecrawlContentProvider(ContentAcquisitionProvider):
 
     def _scrape_sync(self, url: str, payload: dict[str, Any]) -> AcquiredDocument:
         with self._lock:
-            response = self.session.post(self.base_url, json=payload, timeout=30)
+            response = self._session_get().post(
+                self.base_url, json=payload, timeout=self.timeout
+            )
         if response.status_code == 429:
             raise ToolInvocationError(
                 "Firecrawl rate limit exceeded", tool_name="firecrawl"
@@ -109,6 +162,10 @@ class FirecrawlContentProvider(ContentAcquisitionProvider):
             raise ToolInvocationError(
                 f"Firecrawl scrape failed: {response.status_code}",
                 tool_name="firecrawl",
+            )
+        if len(response.content) > self.max_bytes:
+            raise ToolInvocationError(
+                "Firecrawl response too large", tool_name="firecrawl"
             )
         data = response.json().get("data") or {}
         markdown = data.get("markdown") or ""
@@ -133,21 +190,32 @@ class Crawl4AIContentProvider(ContentAcquisitionProvider):
         max_depth: int = 1,
         max_pages: int = 20,
         same_domain_only: bool = True,
-        security_manager=None,
+        timeout: int = _DEFAULT_TIMEOUT,
+        max_bytes: int = _DEFAULT_MAX_BYTES,
     ):
         self.max_depth = max_depth
         self.max_pages = max_pages
         self.same_domain_only = same_domain_only
-        self.security_manager = security_manager
+        self.timeout = timeout
+        self.max_bytes = max_bytes
 
     @property
     def name(self) -> str:
         return "crawl4ai"
 
     async def fetch(self, url: str, **kwargs: Any) -> AcquiredDocument:
-        host, port = validate_fetch_url(url, tool_name="crawl4ai")
-        if self.security_manager is not None:
-            self.security_manager.validate_network_egress(host, port)
+        _validate_target_egress(url, tool_name="crawl4ai")
+        if self.same_domain_only:
+            base_host = (urlparse(url).hostname or "").lower()
+            seed_host = (
+                urlparse(str(kwargs.get("seed_url") or url)).hostname or ""
+            ).lower()
+            if base_host and seed_host and base_host != seed_host:
+                raise ToolInvocationError(
+                    f"Crawl4AI same_domain_only blocked cross-domain fetch: {url}",
+                    tool_name="crawl4ai",
+                    kind=ToolInvocationError.Kind.EGRESS_DENIED,
+                )
         try:
             from crawl4ai import AsyncWebCrawler
         except ImportError as exc:
@@ -156,18 +224,35 @@ class Crawl4AIContentProvider(ContentAcquisitionProvider):
                 tool_name="crawl4ai",
             ) from exc
 
+        # ponytail: single-page fetch only until per-hop validate_fetch_url exists;
+        # upgrade path: validate each discovered URL before crawl4ai follows links.
         async with AsyncWebCrawler() as crawler:
-            result = await crawler.arun(url)
+            result = await asyncio.wait_for(
+                crawler.arun(
+                    url,
+                    max_depth=0,
+                    max_pages=1,
+                ),
+                timeout=self.timeout,
+            )
         markdown = getattr(result, "markdown", None) or getattr(
             result, "fit_markdown", ""
         )
-        if not str(markdown).strip():
+        text = str(markdown).strip()
+        if not text:
             raise ToolInvocationError(
                 "Crawl4AI returned empty content", tool_name="crawl4ai"
             )
+        if len(text.encode("utf-8")) > self.max_bytes:
+            raise ToolInvocationError(
+                "Crawl4AI content too large", tool_name="crawl4ai"
+            )
+        final_url = str(getattr(result, "url", None) or url)
+        if final_url != url:
+            _validate_target_egress(final_url, tool_name="crawl4ai")
         return AcquiredDocument(
-            url=url,
-            markdown=str(markdown).strip(),
+            url=final_url,
+            markdown=text,
             acquisition_provider=self.name,
             title=getattr(result, "title", "") or "",
         )
@@ -200,7 +285,9 @@ class ContentAcquisitionRouter:
                 continue
             try:
                 return await provider.fetch(url, **context)
-            except Exception as exc:
+            except ToolInvocationError as exc:
+                errors.append(f"{name}: {exc}")
+            except (asyncio.TimeoutError, OSError) as exc:
                 errors.append(f"{name}: {exc}")
         raise ToolInvocationError(
             f"All acquisition providers failed for {url}: {'; '.join(errors)}",
@@ -213,6 +300,7 @@ def build_default_acquisition_router(
     *,
     security_manager=None,
 ) -> ContentAcquisitionRouter:
+    del security_manager  # egress uses current_security_manager() at fetch time
     cfg = config or {}
     order = cfg.get("order") or ["provider_content", "firecrawl", "crawl4ai"]
     providers: list[ContentAcquisitionProvider] = [InlineProviderContent()]
@@ -230,7 +318,6 @@ def build_default_acquisition_router(
                 max_depth=cfg.get("crawl4ai_max_depth", 1),
                 max_pages=cfg.get("crawl4ai_max_pages", 20),
                 same_domain_only=cfg.get("crawl4ai_same_domain_only", True),
-                security_manager=security_manager,
             )
         )
     return ContentAcquisitionRouter(providers, order=order)
