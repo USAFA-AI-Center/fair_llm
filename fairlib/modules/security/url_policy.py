@@ -5,7 +5,8 @@ from __future__ import annotations
 import ipaddress
 import re
 import socket
-from urllib.parse import urlparse
+import unicodedata
+from urllib.parse import unquote, urlparse
 
 from fairlib.core.errors import ToolInvocationError
 
@@ -18,6 +19,8 @@ _METADATA_HOSTS = frozenset(
 # DNS rebinding helpers that embed IPs in the hostname.
 _REBIND_SUFFIXES = (".nip.io", ".sslip.io")
 _IPV4_OCTET = re.compile(r"^(?:0x[0-9a-f]+|\d+)$", re.IGNORECASE)
+# After unquote, hostnames must be DNS-safe ASCII (labels + dots + hyphen).
+_SAFE_HOST = re.compile(r"^[a-z0-9.-]+$")
 
 
 def validate_url_syntax(url: str, *, tool_name: str = "web_fetch") -> tuple[str, int]:
@@ -25,7 +28,14 @@ def validate_url_syntax(url: str, *, tool_name: str = "web_fetch") -> tuple[str,
 
     Use for inline/provider content that will not trigger an outbound fetch.
     """
-    parsed = urlparse(url.strip())
+    try:
+        parsed = urlparse(url.strip())
+    except ValueError as exc:
+        raise ToolInvocationError(
+            "Invalid URL",
+            tool_name=tool_name,
+            kind=ToolInvocationError.Kind.EGRESS_DENIED,
+        ) from exc
     scheme = (parsed.scheme or "").lower()
     if scheme not in ("http", "https"):
         raise ToolInvocationError(
@@ -33,10 +43,22 @@ def validate_url_syntax(url: str, *, tool_name: str = "web_fetch") -> tuple[str,
             tool_name=tool_name,
             kind=ToolInvocationError.Kind.EGRESS_DENIED,
         )
-    host = (parsed.hostname or "").lower().rstrip(".")
+    # Percent-encoded and fullwidth hosts must not bypass the no-DNS path.
+    host = (
+        unicodedata.normalize("NFKC", unquote((parsed.hostname or "")))
+        .lower()
+        .rstrip(".")
+    )
     if not host:
         raise ToolInvocationError(
             "URL missing hostname",
+            tool_name=tool_name,
+            kind=ToolInvocationError.Kind.EGRESS_DENIED,
+        )
+    addr = _coerce_ipv4_literal(host)
+    if addr is None and not _SAFE_HOST.match(host):
+        raise ToolInvocationError(
+            f"Blocked non-ASCII or encoded host: {host}",
             tool_name=tool_name,
             kind=ToolInvocationError.Kind.EGRESS_DENIED,
         )
@@ -59,10 +81,18 @@ def validate_url_syntax(url: str, *, tool_name: str = "web_fetch") -> tuple[str,
                 tool_name=tool_name,
                 kind=ToolInvocationError.Kind.EGRESS_DENIED,
             )
-    addr = _coerce_ipv4_literal(host)
     if addr is not None:
         _check_addr(addr, host, tool_name=tool_name)
-    port = parsed.port or (443 if scheme == "https" else 80)
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ToolInvocationError(
+            "Invalid URL port",
+            tool_name=tool_name,
+            kind=ToolInvocationError.Kind.EGRESS_DENIED,
+        ) from exc
+    if port is None:
+        port = 443 if scheme == "https" else 80
     return host, port
 
 
@@ -80,7 +110,9 @@ def _parse_ipv4_part(part: str) -> int | None:
         return None
 
 
-def _coerce_ipv4_literal(host: str) -> ipaddress._BaseAddress | None:
+def _coerce_ipv4_literal(
+    host: str,
+) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
     """Decode dotted, short, decimal, hex, and octal IPv4 host literals.
 
     Browsers/curl accept forms like 127.1, 2130706433, 0x7f000001
@@ -149,7 +181,12 @@ def _reject_private_host(host: str, *, tool_name: str) -> None:
     _check_addr(addr, host, tool_name=tool_name)
 
 
-def _check_addr(addr: ipaddress._BaseAddress, host: str, *, tool_name: str) -> None:
+def _check_addr(
+    addr: ipaddress.IPv4Address | ipaddress.IPv6Address,
+    host: str,
+    *,
+    tool_name: str,
+) -> None:
     if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
         addr = addr.ipv4_mapped
     if (

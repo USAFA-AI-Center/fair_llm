@@ -13,7 +13,7 @@ from fairlib.core.interfaces.tools import (
     TextResult,
     ToolOutput,
 )
-from fairlib.core.limits import exception_text
+from fairlib.core.limits import bounded, exception_text
 from fairlib.core.types import Document
 from fairlib.modules.memory.research_memory import (
     ResearchMemoryStore,
@@ -125,6 +125,7 @@ class ResearchFederatedSearchTool(AbstractTool):
             # loop burns budget.
             self.context.stop_reason = "PROVIDER_FAILURE"
             self.context.phase = "finalize"
+            safe_detail = bounded(exception_text(exc), 200)
             bus = getattr(self, "_event_bus", None)
             if bus is not None:
                 from fairlib.core.events import ResearchProviderFailureEvent
@@ -132,11 +133,11 @@ class ResearchFederatedSearchTool(AbstractTool):
                 bus.emit(
                     ResearchProviderFailureEvent(
                         tool_name=self.name,
-                        detail=exception_text(exc),
+                        detail=safe_detail,
                     )
                 )
             raise ToolInvocationError(
-                exception_text(exc),
+                safe_detail,
                 tool_name=self.name,
                 raw_output=getattr(exc, "raw_output", None),
             ) from exc

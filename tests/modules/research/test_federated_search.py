@@ -131,6 +131,28 @@ async def test_federated_all_providers_fail_raises():
 
 
 @pytest.mark.asyncio
+async def test_federated_all_providers_fail_scrubs_secrets_and_bounds_detail():
+    """All-fail message is short/fixed; secrets stay out of message; raw_output bounded."""
+    secret = "SECRETKEY123"
+    huge = (
+        f"GET https://www.googleapis.com/customsearch/v1?key={secret}&cx=x failed: "
+        + ("X" * 50_000)
+    )
+    a = _StubProvider("Google PSE", [], exc=ConnectionError(huge))
+    fs = FederatedSearch([a])
+    with pytest.raises(ToolInvocationError) as ei:
+        await fs.search("topic")
+    exc = ei.value
+    assert exc.tool_name == "research_federated_search"
+    assert secret not in str(exc)
+    assert str(exc) == "All federated search providers failed"
+    raw = exc.raw_output or ""
+    assert len(raw) <= 500
+    assert secret not in raw
+    assert "X" * 1000 not in raw
+
+
+@pytest.mark.asyncio
 async def test_unmatched_provider_names_raises_configuration_error():
     """Unmatched provider_names must not silently succeed with []."""
     from fairlib.core.errors import ConfigurationError

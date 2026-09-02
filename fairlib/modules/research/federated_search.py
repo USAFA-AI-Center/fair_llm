@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from typing import Any, Sequence
 
 from pydantic import BaseModel, Field
 
 from fairlib.core.errors import ConfigurationError, ToolInvocationError
-from fairlib.core.limits import bounded, exception_text
+from fairlib.core.limits import bounded, exception_text, exception_type_name
 from fairlib.core.log import get_logger
 from fairlib.modules.action.tools.builtin_tools.web_searcher import SearchProvider
 from fairlib.modules.memory.retrieval_fusion import reciprocal_rank_fusion
@@ -16,6 +17,14 @@ from fairlib.modules.memory.web_ingest import canonicalize_url
 from fairlib.modules.research.source_scoring import score_source
 
 logger = get_logger(__name__)
+
+# Query-string API keys that must never appear in observations/events/logs.
+_KEY_QUERY_RE = re.compile(r"(?i)([?&](?:key|api_key|apikey)=)[^&\s]+")
+
+
+def _scrub_provider_text(exc: BaseException) -> str:
+    """Render exception text with query-string API keys redacted."""
+    return _KEY_QUERY_RE.sub(r"\1[REDACTED]", exception_text(exc))
 
 
 class FederatedSearchResult(BaseModel):
@@ -92,7 +101,11 @@ class FederatedSearch:
 
         for provider, batch in zip(selected, batches):
             if isinstance(batch, Exception):
-                logger.warning("Federated provider failed: %s", batch)
+                logger.warning(
+                    "Federated provider failed: %s: %s",
+                    exception_type_name(batch),
+                    bounded(exception_text(batch), 200),
+                )
                 failures.append(batch)
                 continue
             default_pname = (provider.name or "unknown").lower()
@@ -141,13 +154,13 @@ class FederatedSearch:
         # All selected providers raised - do not return empty success.
         if selected and len(failures) == len(selected):
             detail = "; ".join(
-                f"{type(e).__name__}: {bounded(exception_text(e), 200)}"
+                f"{exception_type_name(e)}: {bounded(_scrub_provider_text(e), 200)}"
                 for e in failures
             )
             raise ToolInvocationError(
-                f"All federated search providers failed: {detail}",
+                "All federated search providers failed",
                 tool_name="research_federated_search",
-                raw_output=detail,
+                raw_output=bounded(detail, 500),
             )
 
         if provider_rank_lists:

@@ -114,7 +114,6 @@ class GooglePSEProvider(SearchProvider):
     ) -> List[Dict[str, Any]]:
         del search_type, extract_content  # Google PSE returns snippets only.
         params = {
-            "key": self.api_key,
             "cx": self.search_engine_id,
             "q": query,
             "num": min(count, 10),
@@ -127,11 +126,14 @@ class GooglePSEProvider(SearchProvider):
             params["siteSearch"] = kwargs["site"]
             params["siteSearchFilter"] = "i"
 
+        headers = {"X-Goog-Api-Key": self.api_key}
+
         try:
             with self._session_lock:
                 response = self.session.get(
                     self.base_url,
                     params=params,
+                    headers=headers,
                     timeout=10,
                 )
 
@@ -152,10 +154,11 @@ class GooglePSEProvider(SearchProvider):
                 "Google PSE search timed out", tool_name="web_searcher"
             )
         except requests.RequestException as e:
+            # Never embed str(e): it can include a URL that carried the API key.
             raise ToolInvocationError(
-                f"Network error during Google PSE search: {str(e)}",
+                "Network error during Google PSE search",
                 tool_name="web_searcher",
-            )
+            ) from e
 
     def _parse_results(self, data: Dict, query: str) -> List[Dict[str, Any]]:
         results = []

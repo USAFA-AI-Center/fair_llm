@@ -62,10 +62,11 @@ def test_google_pse_search_success(monkeypatch):
     # patch the session.get on this instance
     captured = {}
 
-    def fake_get(url, params=None, timeout=None):
+    def fake_get(url, params=None, timeout=None, headers=None):
         captured["url"] = url
         captured["params"] = params
         captured["timeout"] = timeout
+        captured["headers"] = headers or {}
         payload = {
             "searchInformation": {"totalResults": "123"},
             "items": [
@@ -100,9 +101,10 @@ def test_google_pse_search_success(monkeypatch):
         "mars weather", count=7, safe_search="off", date_restrict="d7", site="nasa.gov"
     )
 
-    # params built correctly (num capped at 10)
+    # params built correctly (num capped at 10); API key travels in header only
     assert captured["url"].endswith("/customsearch/v1")
-    assert captured["params"]["key"] == "KEY"
+    assert "key" not in captured["params"]
+    assert captured["headers"].get("X-Goog-Api-Key") == "KEY"
     assert captured["params"]["cx"] == "CX"
     assert captured["params"]["q"] == "mars weather"
     assert captured["params"]["num"] == 7
@@ -179,6 +181,34 @@ def test_google_pse_timeout_and_network(monkeypatch):
     with pytest.raises(ToolInvocationError) as exc2:
         prov.search("q")
     assert "network error" in str(exc2.value).lower()
+
+
+def test_google_pse_network_error_does_not_leak_api_key(monkeypatch):
+    """RequestException text that embeds key=... must not reach ToolInvocationError."""
+    secret = "THESECRETKEY"
+    prov = ws.GooglePSEProvider(secret, "CX")
+    monkeypatch.setattr(ws.requests, "RequestException", Exception)
+
+    captured = {}
+
+    def raise_network(*a, **k):
+        captured["params"] = k.get("params")
+        captured["headers"] = k.get("headers") or {}
+        raise Exception(
+            f"GET https://www.googleapis.com/customsearch/v1?key={secret}&cx=CX failed"
+        )
+
+    monkeypatch.setattr(prov.session, "get", raise_network)
+    with pytest.raises(ToolInvocationError) as ei:
+        prov.search("q")
+    assert secret not in str(ei.value)
+    # Key must not travel in the query string.
+    params = captured.get("params") or {}
+    assert "key" not in params
+    headers = captured.get("headers") or {}
+    assert secret in str(
+        headers.get("X-Goog-Api-Key") or headers.get("x-goog-api-key") or ""
+    )
 
 
 def test_cache_get_set_and_ttl_expiry(monkeypatch):

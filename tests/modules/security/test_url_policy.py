@@ -43,10 +43,27 @@ def test_validate_fetch_url_blocks_private_and_metadata(url):
         "http://2852039166/latest/meta-data/",
         "http://169.254.169.254.nip.io/latest/meta-data/",
         "http://app.sslip.io/",
+        "http://%31%32%37.0.0.1/",
+        "http://0x7f00000\uff17/",
+        "http://\uff10\uff11\uff17\uff17.1/",
     ],
 )
 def test_validate_url_syntax_blocks_exotic_loopback_aliases(url):
-    """decimal/hex/short IPv4 and rebind suffixes without DNS."""
+    """decimal/hex/short IPv4, percent-encoded, fullwidth digits, rebind suffixes."""
+    with pytest.raises(ToolInvocationError):
+        validate_url_syntax(url)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://example.com:99999/",
+        "http://[::1/",
+        "http://example.com:abc/",
+    ],
+)
+def test_validate_url_syntax_malformed_port_is_typed(url):
+    """urlparse port / IPv6 ValueError must become ToolInvocationError."""
     with pytest.raises(ToolInvocationError):
         validate_url_syntax(url)
 
