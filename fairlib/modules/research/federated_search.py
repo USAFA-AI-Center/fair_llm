@@ -19,19 +19,21 @@ from fairlib.modules.research.source_scoring import score_source
 logger = get_logger(__name__)
 
 # Secret-bearing substrings that must never appear in observations/events/logs.
+# Prefix quantifiers are finite so long letter runs stay linear-time.
 _KEY_QUERY_RE = re.compile(
-    r"(?i)([?&]?(?:[a-z_-]*key|token|secret|password|sig(?:nature)?|auth[a-z_]*)=)[^&\s]+"
+    r"(?i)([?&]?(?:[a-z_-]{0,64}key|token|secret|password|sig(?:nature)?|auth[a-z_]{0,64})=)[^&\s]+"
 )
 _USERINFO_RE = re.compile(r"(?i)(://)[^/?#@\s]+@")
 _HEADER_API_KEY_RE = re.compile(
-    r"(?i)((?:x-[-a-z0-9]*api[-_]?key|api[-_]?key)\s*[:=]\s*)\S+"
+    r"(?i)((?:x-[-a-z0-9]{0,64}api[-_]?key|api[-_]?key)\s*[:=]\s*)\S+"
 )
 _BEARER_RE = re.compile(r"(?i)(authorization\s*:\s*bearer\s+)\S+")
+_SCRUB_INPUT_CAP = 2000
 
 
 def _scrub_provider_text(exc: BaseException) -> str:
     """Render exception text with credential-like substrings redacted."""
-    text = exception_text(exc)
+    text = bounded(exception_text(exc), _SCRUB_INPUT_CAP)
     text = _KEY_QUERY_RE.sub(r"\1[REDACTED]", text)
     text = _USERINFO_RE.sub(r"\1[REDACTED]@", text)
     text = _HEADER_API_KEY_RE.sub(r"\1[REDACTED]", text)
