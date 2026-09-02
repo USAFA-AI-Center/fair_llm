@@ -209,6 +209,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `GraphingTool` names each plot file uniquely per call (a timestamp plus a
   random suffix), so two renders in the same second never share a file or
   report each other's image.
+- `pypdf` is pinned to 6.16.1 (the three advisories published against
+  5.6.0 are fixed there), so the `pip-audit` gate passes on a branch cut
+  from `main`. The PDF extractor imports `PyPDF2` first and falls back to
+  `pypdf`, and `PdfReader` is unchanged across the bump.
 
 ## [0.6.2] - 2026-08-28
 

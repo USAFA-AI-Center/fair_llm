@@ -131,7 +131,7 @@ pydantic==2.11.7
 pydantic-core==2.33.2
 pygments==2.19.1
 pyparsing==3.2.3
-pypdf==5.6.0
+pypdf==6.16.1
 pypdf2==3.0.1
 pypdfium2==5.13.0
 pypika==0.48.9
