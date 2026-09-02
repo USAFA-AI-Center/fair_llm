@@ -239,9 +239,10 @@ class TavilySearchProvider(SearchProvider):
                     "error", "Unknown error"
                 )
             except ValueError:
-                error_msg = bounded(exact_str(response.text) or "Unknown error", 500)
+                error_msg = exact_str(response.text) or "Unknown error"
             raise ToolInvocationError(
-                f"Tavily search failed: {error_msg}", tool_name="web_searcher"
+                f"Tavily search failed: {bounded(exact_str(error_msg), 500)}",
+                tool_name="web_searcher",
             )
 
         except requests.Timeout:
@@ -352,9 +353,10 @@ class ExaSearchProvider(SearchProvider):
                     "message", "Unknown error"
                 )
             except ValueError:
-                error_msg = bounded(exact_str(response.text) or "Unknown error", 500)
+                error_msg = exact_str(response.text) or "Unknown error"
             raise ToolInvocationError(
-                f"Exa search failed: {error_msg}", tool_name="web_searcher"
+                f"Exa search failed: {bounded(exact_str(error_msg), 500)}",
+                tool_name="web_searcher",
             )
 
         except requests.Timeout:

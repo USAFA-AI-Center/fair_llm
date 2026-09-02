@@ -220,6 +220,40 @@ def test_tavily_error_body_bounded():
     assert len(str(ei.value)) < 2000
 
 
+def test_tavily_and_exa_json_error_bodies_bounded():
+    from fairlib.core.errors import ToolInvocationError
+    from fairlib.modules.action.tools.builtin_tools.web_searcher import (
+        ExaSearchProvider,
+        TavilySearchProvider,
+    )
+
+    class _TavilyResp:
+        status_code = 500
+        text = "{}"
+
+        def json(self):
+            return {"detail": "d" * 3_000_000}
+
+    class _ExaResp:
+        status_code = 500
+        text = "{}"
+
+        def json(self):
+            return {"error": {"msg": "e" * 3_000_000}}
+
+    tavily = TavilySearchProvider(api_key="k")
+    tavily.session = type("S", (), {"post": lambda self, *a, **k: _TavilyResp()})()
+    with pytest.raises(ToolInvocationError) as ti:
+        tavily.search("q")
+    assert len(str(ti.value)) < 2000
+
+    exa = ExaSearchProvider(api_key="k")
+    exa.session = type("S", (), {"post": lambda self, *a, **k: _ExaResp()})()
+    with pytest.raises(ToolInvocationError) as ei:
+        exa.search("q")
+    assert len(str(ei.value)) < 2000
+
+
 def test_combined_egress_none_when_empty():
     class _Fed:
         providers = []
