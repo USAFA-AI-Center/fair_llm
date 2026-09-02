@@ -244,9 +244,7 @@ class QdrantVectorStore(AbstractVectorStore):
             weights=[dense_weight, sparse_weight],
         )[:fused_k]
         if bus is not None:
-            bus.emit(
-                ResearchRRFCompletedEvent(query=query, fused_ids=tuple(fused_ids))
-            )
+            bus.emit(ResearchRRFCompletedEvent(query=query, fused_ids=tuple(fused_ids)))
         id_set = set(dense_ids + sparse_ids)
         by_id = {
             str(p.id): p

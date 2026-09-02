@@ -37,7 +37,6 @@ class SearchEngineSettings(BaseModel):
     """Exa API key; prefer EXA_API_KEY env at runtime."""
 
 
-
 class ModelSettings(BaseModel):
     """One named model entry in the models map."""
 

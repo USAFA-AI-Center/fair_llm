@@ -17,6 +17,7 @@ from fairlib.utils.chunking import SemanticChunker
 
 _CHUNKER = SemanticChunker()
 
+
 @pytest.fixture(autouse=True)
 def _no_live_dns_for_ingest(monkeypatch):
     from fairlib.modules.security.url_policy import validate_url_syntax
@@ -25,7 +26,6 @@ def _no_live_dns_for_ingest(monkeypatch):
         "fairlib.modules.memory.web_ingest.validate_fetch_url",
         validate_url_syntax,
     )
-
 
 
 class _FakeSearcher:

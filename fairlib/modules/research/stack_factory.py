@@ -155,7 +155,9 @@ def build_research_stack(
 
     vector_store: AbstractVectorStore
     if backend == "qdrant":
-        qdrant_url = os.getenv("QDRANT_URL") or qdrant_cfg.url or "http://localhost:6333"
+        qdrant_url = (
+            os.getenv("QDRANT_URL") or qdrant_cfg.url or "http://localhost:6333"
+        )
         try:
             from fairlib.modules.memory.vector_qdrant import QdrantVectorStore
 

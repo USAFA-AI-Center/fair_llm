@@ -84,7 +84,9 @@ class _HybridBenchStore(AbstractVectorStore):
             ((_cosine(q_dense, d), i) for i, d in enumerate(self._dense)),
             reverse=True,
         )
-        dense_ids = [self._docs[i].metadata["chunk_id"] for _, i in dense_scored[:dense_k]]
+        dense_ids = [
+            self._docs[i].metadata["chunk_id"] for _, i in dense_scored[:dense_k]
+        ]
 
         q_sparse = self.sparse.encode_query(query)
         sparse_scored: list[tuple[float, int]] = []

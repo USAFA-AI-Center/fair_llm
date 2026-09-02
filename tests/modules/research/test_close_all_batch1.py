@@ -86,7 +86,10 @@ def test_s21_drain_pending_searches_before_retrieve():
     )
     planner = ResearchWorkflowPlanner(ctx, ResearchQueryPlanner(None))
     step = planner._next_step()
-    assert ctx.phase == "search" or step.actions[0].tool_name == "research_federated_search"
+    assert (
+        ctx.phase == "search"
+        or step.actions[0].tool_name == "research_federated_search"
+    )
     assert step.actions[0].tool_name == "research_federated_search"
     assert step.actions[0].tool_input.query == "q2"
 

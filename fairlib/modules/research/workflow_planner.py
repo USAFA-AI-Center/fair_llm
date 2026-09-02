@@ -134,9 +134,7 @@ class ResearchWorkflowPlanner(AbstractPlanner):
                 self._emit_budget_exhausted()
                 # Retrieve once if pages are indexed but evidence not yet pulled;
                 # if we already retrieved (gap asked for more), finalize.
-                if not ctx.evidence and (
-                    ctx.acquired_sources or ctx.pages_acquired
-                ):
+                if not ctx.evidence and (ctx.acquired_sources or ctx.pages_acquired):
                     ctx.phase = "retrieve"
                     return self._next_step()
                 ctx.phase = "finalize"

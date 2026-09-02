@@ -45,7 +45,6 @@ class ResearchClaim(BaseModel):
     confidence: float = 0.0
 
 
-
 class DraftClaim(BaseModel):
     text: str
     evidence_ids: list[str] = Field(default_factory=list)

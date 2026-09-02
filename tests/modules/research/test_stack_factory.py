@@ -38,9 +38,7 @@ class _StubSearcher:
 def _settings(*, backend: str = "faiss", providers=None) -> SimpleNamespace:
     research = ResearchSettings(
         retrieval=ResearchHybridRetrievalSettings(backend=backend),
-        providers=providers
-        if providers is not None
-        else ResearchProviderSettings(),
+        providers=providers if providers is not None else ResearchProviderSettings(),
     )
     return SimpleNamespace(research=research, rag_system=RAGSystemSettings())
 
