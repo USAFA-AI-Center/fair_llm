@@ -15,7 +15,7 @@ from __future__ import annotations
 import hashlib
 import json
 import time
-from typing import TYPE_CHECKING, Callable, List, Optional, Tuple
+from typing import TYPE_CHECKING, Callable, List, Optional, Sequence, Tuple
 
 from fairlib.core.errors import ConfigurationError, FairlibError
 from fairlib.core.events import ModelInvocationEvent, ModelInvocationOutcome
@@ -25,6 +25,7 @@ from fairlib.core.limits import (
     exception_text,
     exception_type_name,
 )
+from fairlib.core.log import get_logger
 from fairlib.core.message import Message, Usage
 
 if TYPE_CHECKING:
@@ -39,13 +40,15 @@ __all__ = [
     "resolve_model_identity",
 ]
 
+logger = get_logger(__name__)
+
 _DIGEST_BYTES = 16
 
 DIGEST_UNAVAILABLE = "unavailable"
 """The request_digest of a request that cannot be serialized."""
 
 
-def request_digest(messages: List[Message]) -> str:
+def request_digest(messages: Sequence[Message]) -> str:
     """Return a stable hex digest of the request messages, never their text.
 
     Two requests with the same roles, content, images, and metadata share a
@@ -90,6 +93,11 @@ def resolve_model_identity(describe: Callable[[], "ModelDescription"]) -> ModelI
     """
     try:
         described = describe()
+        # The field reads are inside the boundary too: a description whose
+        # attribute access raises is the same defect as one that cannot
+        # be produced.
+        model_name = getattr(described, "model_name", None)
+        provider = getattr(described, "provider", None)
     except FairlibError:
         raise
     except Exception as exc:  # noqa: BLE001 - adapter code is untrusted
@@ -97,8 +105,6 @@ def resolve_model_identity(describe: Callable[[], "ModelDescription"]) -> ModelI
             f"describe_config() failed: {exception_type_name(exc)}: "
             f"{exception_text(exc)}"
         ) from exc
-    model_name = getattr(described, "model_name", None)
-    provider = getattr(described, "provider", None)
     # Emptiness is read from the base str, never through a subclass's own
     # __len__ or __bool__, so the description is not trusted to describe itself.
     name_text = exact_str(model_name) if exact_isinstance(model_name, str) else ""
@@ -114,15 +120,36 @@ def resolve_model_identity(describe: Callable[[], "ModelDescription"]) -> ModelI
     return name_text, provider_text
 
 
+def _reply_usage(reply: object) -> Optional[Usage]:
+    """Read the reply's usage record exactly once, totally.
+
+    The reply is adapter data: a subclass whose attribute access raises or
+    answers differently on a second read cannot fail the call or put a
+    non-Usage on the event.
+    """
+    try:
+        if not exact_isinstance(reply, Message):
+            return None
+        usage = reply.usage
+    except Exception:  # noqa: BLE001 - the reply is adapter data
+        return None
+    return usage if exact_isinstance(usage, Usage) else None
+
+
 class ModelInvocation:
     """Context manager timing one model call and emitting its accounting event.
 
     Used as a plain with-block inside sync and async adapter bodies alike;
     the adapter passes the returned reply through completed() so the
     reply's usage record rides on the event. An exception leaving the block
-    is recorded as a FAILED outcome with its type name and re-raised. The
-    body never touches the adapter: identity was resolved when the bus was
-    bound, so a call costs one clock read when no bus is bound.
+    is recorded as a FAILED outcome with its type name and re-raised.
+
+    Accounting never fails or masks the call it describes, by
+    construction: every read of caller or adapter data (the request
+    messages, the reply) happens at entry or in completed(), through a
+    total helper that yields a sentinel or None on any failure, and
+    __exit__ reads only values already materialized as base types plus
+    one guarded emit. With no bus bound the block costs one clock read.
     """
 
     def __init__(
@@ -135,58 +162,78 @@ class ModelInvocation:
         self._bus = bus
         self._identity = identity
         self._messages = messages
-        self._reply: Optional[Message] = None
         self._start = 0.0
         self._digest = DIGEST_UNAVAILABLE
+        self._message_count = 0
+        self._usage: Optional[Usage] = None
 
     def __enter__(self) -> "ModelInvocation":
         self._start = time.monotonic()
-        # Digested before the call so the exit path, where a typed failure
-        # may already be in flight, does no work that could fail.
-        self._digest = (
-            request_digest(self._messages)
-            if self._bus is not None
-            else DIGEST_UNAVAILABLE
-        )
+        if self._bus is not None:
+            self._digest, self._message_count = _materialize_request(self._messages)
         return self
 
     def completed(self, reply: Message) -> Message:
         """Record the reply the adapter is about to return; returns it unchanged."""
-        self._reply = reply
+        if self._bus is not None:
+            self._usage = _reply_usage(reply)
         return reply
 
     def __exit__(self, exc_type: object, exc: object, tb: object) -> None:
-        if self._bus is None:
+        if self._bus is None or self._identity is None:
             return
-        if self._identity is None:
-            raise ConfigurationError(
-                "a bus is bound but the model identity was never resolved; "
-                "an adapter overriding bind_event_bus calls the base "
-                "implementation first."
+        try:
+            duration_ms = (time.monotonic() - self._start) * 1000.0
+            model_name, provider = self._identity
+            # The interpreter hands __exit__ either None or the exception in
+            # flight, so the builtin check is the exact narrowing here; it is
+            # not a classification of an untrusted object.
+            if isinstance(exc, BaseException):
+                outcome = ModelInvocationOutcome.FAILED
+                error_type: Optional[str] = exception_type_name(exc)
+                usage: Optional[Usage] = None
+            else:
+                outcome = ModelInvocationOutcome.COMPLETED
+                error_type = None
+                usage = self._usage
+            self._bus.emit(
+                ModelInvocationEvent(
+                    model_name=model_name,
+                    provider=provider,
+                    duration_ms=duration_ms,
+                    outcome=outcome,
+                    request_digest=self._digest,
+                    message_count=self._message_count,
+                    usage=usage,
+                    error_type=error_type,
+                )
             )
-        duration_ms = (time.monotonic() - self._start) * 1000.0
-        model_name, provider = self._identity
-        usage: Optional[Usage] = None
-        error_type: Optional[str] = None
-        if exc is not None:
-            outcome = ModelInvocationOutcome.FAILED
-            error_type = exception_type_name(exc)
-        else:
-            outcome = ModelInvocationOutcome.COMPLETED
-            reply = self._reply
-            if exact_isinstance(reply, Message) and exact_isinstance(
-                reply.usage, Usage
-            ):
-                usage = reply.usage
-        self._bus.emit(
-            ModelInvocationEvent(
-                model_name=model_name,
-                provider=provider,
-                duration_ms=duration_ms,
-                outcome=outcome,
-                request_digest=self._digest,
-                message_count=len(self._messages),
-                usage=usage,
-                error_type=error_type,
+        except Exception as exc_emit:  # noqa: BLE001 - a bus is consumer code
+            # The shipped AgentEventBus contains its subscribers; a bus
+            # that does not is logged, never allowed to fail the call.
+            logger.warning(
+                "ModelInvocationEvent was not delivered: %s: %s",
+                exception_type_name(exc_emit),
+                exception_text(exc_emit),
             )
+
+
+def _materialize_request(messages: List[Message]) -> Tuple[str, int]:
+    """Return (digest, count) of the request, totally.
+
+    The list is snapshotted once, so the digest and the count describe the
+    same messages, and the count is read through the base tuple so a list
+    subclass cannot lie about it or raise. Any failure yields the sentinel
+    digest and a count of zero.
+    """
+    try:
+        # A list is walked through the base type's iterator, so a subclass
+        # cannot lie about its length (the tuple constructor asks for one)
+        # or raise from its own __iter__.
+        items = (
+            list.__iter__(messages) if exact_isinstance(messages, list) else messages
         )
+        snapshot = tuple(items)
+        return request_digest(snapshot), tuple.__len__(snapshot)
+    except Exception:  # noqa: BLE001 - the messages list is caller data
+        return DIGEST_UNAVAILABLE, 0

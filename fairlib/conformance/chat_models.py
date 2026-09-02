@@ -887,7 +887,12 @@ async def _check_model_invocation_event(
         event = seen[0]
 
         def _probe() -> Tuple[bool, bool, bool, str]:
-            reply_usage = reply.usage if exact_isinstance(reply, Message) else None
+            # The reply is the model's own object; a usage read that raises
+            # counts as no usage, which is what the event must then carry.
+            try:
+                reply_usage = reply.usage if exact_isinstance(reply, Message) else None
+            except Exception:  # noqa: BLE001 - the reply is adapter data
+                reply_usage = None
             usage_matches = (
                 exact_isinstance(event.usage, Usage) or event.usage is None
             ) and event.usage == reply_usage

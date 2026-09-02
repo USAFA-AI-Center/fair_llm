@@ -482,7 +482,10 @@ class ModelInvocationEvent(FairlibEvent):
     wherever the call started: a planner turn, a validator rewrite, a
     summarizer, a direct call, or the replay behind a simulated stream.
     The request is represented by a digest so a subscriber can correlate
-    calls without seeing what was sent.
+    calls without seeing what was sent. The event names the model, not the
+    agent or pipeline stage that called it: the bus is bound per adapter
+    instance, so a subscriber that needs per-stage attribution binds one
+    adapter per stage.
 
     Attributes:
         model_name: The model the adapter reports in describe_config.

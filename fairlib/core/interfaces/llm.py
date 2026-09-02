@@ -289,7 +289,9 @@ class AbstractChatModel(abc.ABC):
             ConfigurationError: When describe_config cannot supply a
                 non-empty model_name and provider.
         """
-        self._invocation_identity = resolve_model_identity(self.describe_config)
+        self._invocation_identity = resolve_model_identity(
+            lambda: self.describe_config()
+        )
         self._event_bus = bus
 
     def _invocation(self, messages: List[Message]) -> ModelInvocation:
@@ -301,6 +303,15 @@ class AbstractChatModel(abc.ABC):
         so every one-shot call emits exactly one ModelInvocationEvent on
         the bound bus. Streams keep the ModelStream events instead.
         """
+        if self._event_bus is not None and self._invocation_identity is None:
+            # Loud before the transport call, never inside the accounting
+            # that follows it: an override of bind_event_bus skipped the
+            # base implementation.
+            raise ConfigurationError(
+                "a bus is bound but the model identity was never resolved; "
+                "an adapter overriding bind_event_bus calls the base "
+                "implementation first."
+            )
         return ModelInvocation(
             self._event_bus, identity=self._invocation_identity, messages=messages
         )

@@ -846,3 +846,22 @@ def test_a_full_report_spends_the_documented_number_of_calls():
     assert report.ok, report.render()
     assert model.calls == {"invoke": 1, "ainvoke": 14, "stream": 1, "astream": 1}
     assert sum(model.calls.values()) == 17
+
+
+class _HostileReplyMessage(Message):
+    """A reply whose usage read raises; accounting must survive it."""
+
+    def __getattribute__(self, name: str):
+        if name == "usage":
+            raise RuntimeError("hostile usage")
+        return super().__getattribute__(name)
+
+
+class _HostileReplyModel(ConformingFakeModel):
+    def _reply(self) -> Message:
+        return _HostileReplyMessage(role="assistant", content=self.reply_text)
+
+
+def test_a_hostile_reply_still_lands_one_invocation_event_per_call():
+    report = check_chat_model_conformance(_case(_HostileReplyModel()))
+    assert _status(report, "model_invocation_event") is CheckStatus.PASSED

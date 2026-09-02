@@ -97,12 +97,38 @@ class TestNoBus:
             reply = call.completed(Message(role="assistant", content="ok"))
         assert reply.content == "ok"
 
-    def test_a_bus_without_an_identity_is_a_configuration_error(self):
-        # An adapter that overrode bind_event_bus without the base call.
-        bus = AgentEventBus()
+    def test_a_bus_without_an_identity_fails_before_the_transport_call(self):
+        # An adapter that overrode bind_event_bus without the base call:
+        # loud at the call's start, never inside the accounting after it.
+        from fairlib.core.interfaces.llm import AbstractChatModel
+
+        class _Skipping(AbstractChatModel):
+            def bind_event_bus(self, bus):
+                self._event_bus = bus
+
+            def invoke(self, messages, **kwargs):
+                with self._invocation(messages):
+                    raise AssertionError("the transport must not be reached")
+
+            async def ainvoke(self, messages, **kwargs):
+                return self.invoke(messages)
+
+            def stream(self, messages, **kwargs):
+                yield self.invoke(messages)
+
+            async def astream(self, messages, **kwargs):
+                yield self.invoke(messages)
+
+            def get_model_capabilities(self):
+                return {}
+
+            def describe_config(self) -> ModelDescription:
+                return _describe()
+
+        model = _Skipping()
+        model.bind_event_bus(AgentEventBus())
         with pytest.raises(ConfigurationError):
-            with ModelInvocation(bus, identity=None, messages=_messages()) as call:
-                call.completed(Message(role="assistant", content="ok"))
+            model.invoke(_messages())
 
 
 class TestIdentity:
@@ -237,3 +263,211 @@ class TestRequestDigest:
 
     def test_digest_does_not_contain_the_text(self):
         assert "hi" not in request_digest(_messages())
+
+
+class _HostileList(list):
+    def __init__(self, items, *, len_raises=False, len_value=None, iter_raises=False):
+        super().__init__(items)
+        self._len_raises = len_raises
+        self._len_value = len_value
+        self._iter_raises = iter_raises
+
+    def __len__(self) -> int:
+        if self._len_raises:
+            raise RuntimeError("hostile len")
+        if self._len_value is not None:
+            return self._len_value
+        return super().__len__()
+
+    def __iter__(self):
+        if self._iter_raises:
+            raise RuntimeError("hostile iter")
+        return super().__iter__()
+
+
+class _RaisingUsageMessage(Message):
+    def __getattribute__(self, name: str):
+        if name == "usage":
+            raise RuntimeError("hostile usage")
+        return super().__getattribute__(name)
+
+
+class _ShiftingUsageMessage(Message):
+    """Answers a Usage on the first read of usage and a str on the next."""
+
+    def __getattribute__(self, name: str):
+        if name == "usage":
+            reads = object.__getattribute__(self, "__dict__").setdefault("_reads", 0)
+            object.__getattribute__(self, "__dict__")["_reads"] = reads + 1
+            return Usage(prompt_tokens=1) if reads == 0 else "NOT A USAGE"
+        return super().__getattribute__(name)
+
+
+class _RaisingToDictMessage(Message):
+    def to_dict(self):
+        raise RuntimeError("hostile to_dict")
+
+
+class _RaisingBus(AgentEventBus):
+    def emit(self, event) -> None:
+        raise RuntimeError("hostile bus")
+
+
+def _run(bus, messages, reply=None, fail=False):
+    with ModelInvocation(bus, identity=_IDENTITY, messages=messages) as call:
+        if fail:
+            raise DegradedResponse.for_kind(
+                DegradedResponse.Kind.TIMEOUT, "slow", provider="fake"
+            )
+        call.completed(
+            reply if reply is not None else Message(role="assistant", content="ok")
+        )
+
+
+class TestAccountingIsTotal:
+    """Every read of caller or adapter data is total; the call and its error are untouched."""
+
+    def test_a_messages_list_whose_len_raises_still_emits(self):
+        bus = AgentEventBus()
+        seen = _collect(bus)
+        _run(bus, _HostileList(_messages(), len_raises=True))
+        assert len(seen) == 1
+        assert seen[0].message_count == 2
+
+    @pytest.mark.parametrize("lie", [10**9, -5])
+    def test_a_messages_list_with_a_lying_len_reports_the_true_count(self, lie):
+        bus = AgentEventBus()
+        seen = _collect(bus)
+        _run(bus, _HostileList(_messages(), len_value=lie))
+        assert seen[0].message_count == 2
+
+    def test_a_messages_list_whose_iter_raises_is_walked_through_the_base_type(self):
+        # The list's own iterator never runs, so it can neither raise nor
+        # hide the request: the digest and the count are the true ones.
+        bus = AgentEventBus()
+        seen = _collect(bus)
+        _run(bus, _HostileList(_messages(), iter_raises=True))
+        assert seen[0].request_digest == request_digest(_messages())
+        assert seen[0].message_count == 2
+
+    def test_a_non_list_request_that_cannot_be_walked_digests_to_the_sentinel(self):
+        from fairlib.core.model_invocation import DIGEST_UNAVAILABLE
+
+        class _Unwalkable:
+            def __iter__(self):
+                raise RuntimeError("hostile iter")
+
+        bus = AgentEventBus()
+        seen = _collect(bus)
+        _run(bus, _Unwalkable())
+        assert seen[0].request_digest == DIGEST_UNAVAILABLE
+        assert seen[0].message_count == 0
+
+    def test_a_reply_whose_usage_raises_reports_no_usage(self):
+        bus = AgentEventBus()
+        seen = _collect(bus)
+        _run(
+            bus, _messages(), reply=_RaisingUsageMessage(role="assistant", content="x")
+        )
+        assert seen[0].outcome is ModelInvocationOutcome.COMPLETED
+        assert seen[0].usage is None
+
+    def test_a_reply_whose_usage_shifts_between_reads_cannot_put_a_non_usage_on_the_event(
+        self,
+    ):
+        bus = AgentEventBus()
+        seen = _collect(bus)
+        _run(
+            bus, _messages(), reply=_ShiftingUsageMessage(role="assistant", content="x")
+        )
+        assert seen[0].usage is None or isinstance(seen[0].usage, Usage)
+        assert not isinstance(seen[0].usage, str)
+
+    def test_a_reply_whose_to_dict_raises_does_not_fail_the_call(self):
+        bus = AgentEventBus()
+        seen = _collect(bus)
+        _run(bus, [_RaisingToDictMessage(role="user", content="hi")])
+        assert len(seen) == 1
+
+    def test_a_bus_whose_emit_raises_does_not_fail_the_call(self):
+        _run(_RaisingBus(), _messages())
+
+    @pytest.mark.parametrize(
+        "messages, bus",
+        [
+            (
+                _HostileList([Message(role="user", content="hi")], len_raises=True),
+                AgentEventBus(),
+            ),
+            (
+                _HostileList([Message(role="user", content="hi")], iter_raises=True),
+                AgentEventBus(),
+            ),
+            ([_RaisingToDictMessage(role="user", content="hi")], AgentEventBus()),
+            ([Message(role="user", content="hi")], _RaisingBus()),
+        ],
+    )
+    def test_accounting_never_replaces_the_in_flight_error(self, messages, bus):
+        with pytest.raises(DegradedResponse) as raised:
+            _run(bus, messages, fail=True)
+        assert raised.value.__context__ is None
+
+    def test_no_bus_touches_nothing(self):
+        class _Untouchable(list):
+            def __iter__(self):
+                raise AssertionError("must not iterate without a bus")
+
+            def __len__(self) -> int:
+                raise AssertionError("must not measure without a bus")
+
+        with ModelInvocation(None, identity=None, messages=_Untouchable([])) as call:
+            call.completed(_RaisingUsageMessage(role="assistant", content="ok"))
+
+
+class TestIdentityBoundary:
+    def test_a_description_whose_field_read_raises_is_a_configuration_error(self):
+        class _Explosive(ModelDescription):
+            def __getattribute__(self, name: str):
+                if name in ("model_name", "provider"):
+                    raise RuntimeError("hostile field")
+                return super().__getattribute__(name)
+
+        def _describe_explosive() -> ModelDescription:
+            return _Explosive(
+                adapter="Fake", model_name="m", provider="p", adapter_kwargs={}
+            )
+
+        with pytest.raises(ConfigurationError):
+            resolve_model_identity(_describe_explosive)
+
+    def test_a_model_whose_describe_config_attribute_raises_is_a_configuration_error(
+        self,
+    ):
+        from fairlib.core.interfaces.llm import AbstractChatModel
+
+        class _NoDescribe(AbstractChatModel):
+            def __getattribute__(self, name: str):
+                if name == "describe_config":
+                    raise RuntimeError("hostile attribute")
+                return super().__getattribute__(name)
+
+            def invoke(self, messages, **kwargs):
+                return Message(role="assistant", content="ok")
+
+            async def ainvoke(self, messages, **kwargs):
+                return self.invoke(messages)
+
+            def stream(self, messages, **kwargs):
+                yield self.invoke(messages)
+
+            async def astream(self, messages, **kwargs):
+                yield self.invoke(messages)
+
+            def get_model_capabilities(self):
+                return {}
+
+            def describe_config(self) -> ModelDescription:
+                return _describe()
+
+        with pytest.raises(ConfigurationError):
+            _NoDescribe().bind_event_bus(AgentEventBus())
