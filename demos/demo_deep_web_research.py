@@ -2,7 +2,7 @@
 
 Requires at least one search API key (TAVILY_API_KEY and/or EXA_API_KEY).
 Optional: QDRANT_URL / research.retrieval.backend=qdrant for hybrid retrieval.
-Optional: pass a chat model via FAIR settings for LLM synthesis + claim verify.
+Builds the chat model from settings.default_model for synthesis + claim verify.
 
 Run:
     export TAVILY_API_KEY="..."
@@ -22,6 +22,24 @@ from fairlib.modules.action.tools.builtin_tools.web_searcher import WebSearcherT
 from fairlib.modules.action.tools.deep_research_tool import DeepResearchTool
 from fairlib.modules.research.stack_factory import build_research_stack
 from fairlib.utils.chunking import HierarchicalChunker
+
+def _chat_model_from_settings():
+    """Build the configured default chat model (required for synthesis/claims)."""
+    from fairlib import AnthropicAdapter, HuggingFaceAdapter, OpenAIAdapter
+
+    key = settings.default_model
+    cfg = settings.models[key]
+    provider = str(cfg.provider).lower()
+    if provider in {"openai"}:
+        return OpenAIAdapter(model_name=cfg.model_name)
+    if provider in {"anthropic"}:
+        return AnthropicAdapter(model_name=cfg.model_name)
+    if provider in {"huggingface", "hf", "local", "ollama"}:
+        return HuggingFaceAdapter(cfg.model_name)
+    raise SystemExit(
+        f"Unsupported settings.models[{key!r}].provider={cfg.provider!r} for demo"
+    )
+
 
 
 async def main() -> None:
@@ -54,10 +72,12 @@ async def main() -> None:
         )
 
     searcher = WebSearcherTool(searcher_cfg)
+    llm = _chat_model_from_settings()
     stack = build_research_stack(
         settings,
         searcher=searcher,
         chunker=HierarchicalChunker(),
+        llm=llm,
         index_dir="out/demo_deep_research_store",
     )
     tool = DeepResearchTool(

@@ -9,21 +9,6 @@ from fairlib.modules.research.evidence_grader import EvidenceItem
 from fairlib.modules.research.query_planner import ResearchPlan
 
 
-class ResearchState(BaseModel):
-    original_query: str
-    plan: ResearchPlan | None = None
-    search_queries_run: list[str] = Field(default_factory=list)
-    discovered_sources: list[dict] = Field(default_factory=list)
-    acquired_sources: list[dict] = Field(default_factory=list)
-    evidence: list[EvidenceItem] = Field(default_factory=list)
-    supported_claims: list[ResearchClaim] = Field(default_factory=list)
-    unsupported_claims: list[ResearchClaim] = Field(default_factory=list)
-    unresolved_questions: list[str] = Field(default_factory=list)
-    iteration: int = 0
-    network_requests: int = 0
-    coverage_history: list[float] = Field(default_factory=list)
-    evidence_matrix: dict[str, dict[str, str]] = Field(default_factory=dict)
-
 
 class DeepResearchReport(BaseModel):
     query: str

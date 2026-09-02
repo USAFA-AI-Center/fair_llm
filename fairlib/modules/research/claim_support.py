@@ -17,7 +17,7 @@ from fairlib.core.log import get_logger
 from fairlib.core.message import Message
 from fairlib.core.text_hygiene import collapse_untrusted_text, strip_invisible_text
 
-_NEGATION = re.compile(
+NEGATION_RE = re.compile(
     r"\b(not|never|no|cannot|can't|doesn't|don't|without|false|incorrect|refute[sd]?)\b",
     re.IGNORECASE,
 )
@@ -44,11 +44,6 @@ class ResearchClaim(BaseModel):
     support_status: ClaimSupportStatus = ClaimSupportStatus.NO_EVIDENCE
     confidence: float = 0.0
 
-
-class EvidenceConflict(BaseModel):
-    claim: str
-    supporting_sources: list[str] = Field(default_factory=list)
-    contradicting_sources: list[str] = Field(default_factory=list)
 
 
 class DraftClaim(BaseModel):
@@ -95,7 +90,7 @@ class LexicalClaimAssessor(AbstractClaimAssessor):
     ) -> ResearchClaim:
         claim_lower = claim.lower()
         claim_terms = [t for t in claim_lower.split() if len(t) > 3]
-        claim_neg = bool(_NEGATION.search(claim_lower))
+        claim_neg = bool(NEGATION_RE.search(claim_lower))
         matched: list[str] = []
         contradicted: list[str] = []
         preferred = set(preferred_ids or [])
@@ -108,7 +103,7 @@ class LexicalClaimAssessor(AbstractClaimAssessor):
             overlap = sum(1 for term in claim_terms if term in text_lower)
             if overlap < 2:
                 continue
-            ev_neg = bool(_NEGATION.search(text_lower))
+            ev_neg = bool(NEGATION_RE.search(text_lower))
             if claim_neg != ev_neg and _content_terms_overlap(claim_terms, text_lower):
                 contradicted.append(chunk_id)
             else:

@@ -14,6 +14,7 @@ from fairlib.core.interfaces.tools import (
     ToolOutput,
 )
 from fairlib.core.limits import bounded, exception_text
+from fairlib.core.text_hygiene import strip_invisible_text
 from fairlib.core.types import Document
 from fairlib.modules.memory.research_memory import (
     ResearchMemoryStore,
@@ -69,7 +70,7 @@ class ResearchFederatedSearchTool(AbstractTool):
         self.provider_names = provider_names
 
     async def acall(self, tool_input: ResearchSearchInput) -> ToolOutput:
-        select = getattr(self.federated, "_select_providers", None)
+        select = getattr(self.federated, "select_providers", None)
         if select is not None:
             self.context.network_requests += len(select(self.provider_names))
         else:
@@ -81,8 +82,8 @@ class ResearchFederatedSearchTool(AbstractTool):
         try:
             plan = self.context.plan
             selected = (
-                self.federated._select_providers(self.provider_names)
-                if hasattr(self.federated, "_select_providers")
+                self.federated.select_providers(self.provider_names)
+                if hasattr(self.federated, "select_providers")
                 else list(getattr(self.federated, "providers", []) or [])
             )
             discovered = await self.federated.search(
@@ -239,7 +240,8 @@ class ResearchAcquireIngestTool(AbstractTool):
             self.context.domain_counts[domain] = (
                 self.context.domain_counts.get(domain, 0) + 1
             )
-            return TextResult(result=f"indexed {len(docs)} chunks from {ctx.url}")
+            safe_url = strip_invisible_text(ctx.url)
+            return TextResult(result=f"indexed {len(docs)} chunks from {safe_url}")
         except ToolInvocationError:
             raise
         except (OSError, TimeoutError) as exc:

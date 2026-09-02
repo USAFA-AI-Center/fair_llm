@@ -80,7 +80,7 @@ class FederatedSearch:
         academic_required: bool = False,
         primary_source_required: bool = False,
     ) -> list[FederatedSearchResult]:
-        selected = self._select_providers(provider_names)
+        selected = self.select_providers(provider_names)
         if provider_names and not selected:
             unmatched = [str(n) for n in provider_names]
             raise ConfigurationError(
@@ -197,7 +197,7 @@ class FederatedSearch:
         results.sort(key=lambda r: (r.relevance_score, r.rrf_score), reverse=True)
         return results
 
-    def _select_providers(
+    def select_providers(
         self, provider_names: Sequence[str] | None
     ) -> list[SearchProvider]:
         if not provider_names:

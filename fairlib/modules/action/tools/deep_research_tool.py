@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 from pydantic import BaseModel, Field
 
 from fairlib.core.errors import DegradedResponse, ToolInvocationError
@@ -72,4 +74,10 @@ class DeepResearchTool(AbstractTool):
                 provider="deep_research",
             )
         # do not expose draft.raw_answer to the agent observation.
-        return TextResult(result=report.model_dump_json(indent=2, exclude={"draft"}))
+        return TextResult(
+            result=json.dumps(
+                report.model_dump(mode="json", exclude={"draft"}),
+                indent=2,
+                ensure_ascii=True,
+            )
+        )

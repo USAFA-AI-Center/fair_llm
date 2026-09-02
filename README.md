@@ -253,13 +253,16 @@ from fairlib import (
 )
 from fairlib.modules.action.tools.builtin_tools.web_searcher import WebSearcherTool
 from fairlib.modules.memory.vector_faiss import FaissVectorStore
+from fairlib.utils.chunking import SemanticChunker
 
 searcher = WebSearcherTool({"tavily_api_key": os.environ["TAVILY_API_KEY"]})
 store = FaissVectorStore(
     embedder=SentenceTransformerEmbedder(),
     index_dir="out/web_rag_store",
 )
-ingestor = WebRAGIngestor(searcher=searcher, vector_store=store)
+ingestor = WebRAGIngestor(
+    searcher=searcher, vector_store=store, chunker=SemanticChunker()
+)
 
 async def run():
     await ingestor.aingest("latest research on agentic RAG", search_type="academic")
@@ -286,7 +289,13 @@ from fairlib.modules.action.tools.deep_research_tool import DeepResearchTool
 from fairlib.modules.research.stack_factory import build_research_stack
 
 searcher = WebSearcherTool({"tavily_api_key": os.environ["TAVILY_API_KEY"]})
-stack = build_research_stack(settings, searcher=searcher, index_dir="out/deep_research")
+from fairlib.utils.chunking import HierarchicalChunker
+stack = build_research_stack(
+    settings,
+    searcher=searcher,
+    chunker=HierarchicalChunker(),
+    index_dir="out/deep_research",
+)
 tool = DeepResearchTool(
     stack.orchestrator,
     network_egress=searcher.network_egress + stack.acquisition.network_egress,

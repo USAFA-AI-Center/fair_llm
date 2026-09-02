@@ -10,7 +10,7 @@ from fairlib.core.grounding import escape_grounding_delimiters
 from fairlib.core.interfaces.chunking import ChunkingStrategy
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel
-from fairlib.core.interfaces.memory import AbstractMemory, AbstractRetriever
+from fairlib.core.interfaces.memory import AbstractRetriever
 from fairlib.core.message import Message
 from fairlib.core.security_context import current_security_manager
 from fairlib.core.text_hygiene import collapse_untrusted_text, strip_invisible_text
@@ -18,6 +18,7 @@ from fairlib.core.types import Document
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.agent.simple_agent import SimpleAgent
+from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.mal.null_chat_model import NullChatModel
 from fairlib.modules.memory.citation_verifier import CitationVerifier
 from fairlib.modules.memory.grounding import GroundedContextBuilder
@@ -48,19 +49,6 @@ from fairlib.modules.research.research_tools import (
     ResearchRetrieveEvidenceTool,
 )
 from fairlib.modules.research.workflow_planner import ResearchWorkflowPlanner
-
-
-class _StatelessAgentMemory(AbstractMemory):
-    """No-op conversational memory for stateless deep-research runs."""
-
-    def add_message(self, message: Message) -> None:
-        del message
-
-    def get_history(self) -> List[Message]:
-        return []
-
-    def clear(self) -> None:
-        pass
 
 
 
@@ -179,7 +167,7 @@ def build_deep_research_agent(
     )
     bus = events or AgentEventBus()
     for tool in tools:
-        tool._event_bus = bus  # ponytail: wire events without new abstractions
+        tool._event_bus = bus  # wire events without new abstractions
     workflow._event_bus = bus
     gap_verifier = ResearchGapActionVerifier(
         context,
@@ -191,7 +179,7 @@ def build_deep_research_agent(
         llm,
         workflow,
         executor,
-        _StatelessAgentMemory(),
+        WorkingMemory(),
         max_steps=max_iterations * (max_search_queries + max_sources + 3),
         stateless=True,
         events=bus,
@@ -240,7 +228,7 @@ class DeepResearchRunner:
         self.provider_names = list(provider_names) if provider_names else None
         self._events = events
         if self.provider_names is not None:
-            selected = federated_search._select_providers(self.provider_names)
+            selected = federated_search.select_providers(self.provider_names)
             if not selected:
                 from fairlib.core.errors import ConfigurationError
 

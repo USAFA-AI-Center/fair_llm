@@ -10,6 +10,7 @@ from urllib.parse import unquote, urlparse
 
 from fairlib.core.errors import ToolInvocationError
 from fairlib.core.limits import bounded
+from fairlib.core.text_hygiene import strip_invisible_text
 
 _METADATA_HOSTS = frozenset(
     {
@@ -29,6 +30,7 @@ def validate_url_syntax(url: str, *, tool_name: str = "web_fetch") -> tuple[str,
 
     Use for inline/provider content that will not trigger an outbound fetch.
     """
+    url = strip_invisible_text(url)
     try:
         parsed = urlparse(url.strip())
     except ValueError as exc:

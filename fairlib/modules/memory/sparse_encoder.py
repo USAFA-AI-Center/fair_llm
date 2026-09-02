@@ -38,10 +38,6 @@ class SparseTermEncoder:
         return vector
 
 
-# Backward-compatible name; previously baked mutable corpus IDF into vectors.
-SparseLexicalEncoder = SparseTermEncoder
-
-
 def _term_index(term: str, dim: int) -> int:
     digest = hashlib.sha256(term.encode("utf-8")).digest()
     return int.from_bytes(digest[:4], "big") % dim

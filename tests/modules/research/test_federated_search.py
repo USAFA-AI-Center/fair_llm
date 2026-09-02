@@ -205,7 +205,7 @@ async def test_unmatched_provider_names_raises_configuration_error():
     tavily = _StubProvider("Tavily", [])
     exa = _StubProvider("Exa", [])
     fs = FederatedSearch([tavily, exa])
-    assert fs._select_providers(["nonexistent"]) == []
+    assert fs.select_providers(["nonexistent"]) == []
     with pytest.raises(ConfigurationError, match="nonexistent"):
         await fs.search("topic", provider_names=["nonexistent"])
 
@@ -215,5 +215,5 @@ def test_select_providers_unknown_name_does_not_fallback():
     tavily = _StubProvider("Tavily", [])
     exa = _StubProvider("Exa", [])
     fs = FederatedSearch([tavily, exa])
-    assert fs._select_providers(["nonexistent"]) == []
-    assert fs._select_providers(None) == [tavily, exa]
+    assert fs.select_providers(["nonexistent"]) == []
+    assert fs.select_providers(None) == [tavily, exa]

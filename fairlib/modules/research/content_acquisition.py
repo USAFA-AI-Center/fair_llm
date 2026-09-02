@@ -293,7 +293,7 @@ class Crawl4AIContentProvider(ContentAcquisitionProvider):
         parts: list[str] = []
         title = ""
         final_url = url
-        # ponytail: deep crawl capped at depth=0/pages=1 until per-hop
+        # Deep crawl capped at depth=0/pages=1 until per-hop
         # validate_fetch_url exists on crawler-discovered URLs; then honor
         # self.max_depth / self.max_pages.
         depth = 0

@@ -17,7 +17,11 @@ from pathlib import Path
 from sentence_transformers import CrossEncoder
 
 from fairlib import (
+    AnthropicAdapter,
     CitationVerifier,
+    HuggingFaceAdapter,
+    Message,
+    OpenAIAdapter,
     RAGQueryTool,
     SentenceTransformerEmbedder,
     SimpleRetriever,
@@ -106,8 +110,28 @@ async def main() -> None:
             locator = source.locator or source.metadata.get("url", "unknown")
             print(f"\n{source.marker} Source: {locator}")
 
-        sample = "[S1] According to retrieved sources, agentic RAG combines search with agents."
-        verification = CitationVerifier().verify(sample, ctx)
+        def _llm_from_settings():
+            key = settings.default_model
+            cfg = settings.models[key]
+            provider = str(cfg.provider).lower()
+            if provider == "openai":
+                return OpenAIAdapter(model_name=cfg.model_name)
+            if provider == "anthropic":
+                return AnthropicAdapter(model_name=cfg.model_name)
+            if provider in {"huggingface", "hf", "local", "ollama"}:
+                return HuggingFaceAdapter(cfg.model_name)
+            raise SystemExit(f"Unsupported demo provider: {cfg.provider}")
+
+        llm = _llm_from_settings()
+        prompt = (
+            "Answer using only the numbered sources. Cite as [S#].\n\n"
+            + output.render()
+        )
+        answer = llm.invoke([Message(role="user", content=prompt)]).content or ""
+        print("\nModel answer")
+        print("------------")
+        print(answer)
+        verification = CitationVerifier().verify(answer, ctx)
         print(
             f"\nCitation verification fabrication rate: {verification.fabrication_rate}"
         )
