@@ -221,10 +221,32 @@ class QdrantVectorStore(AbstractVectorStore):
             raise
         dense_ids = [str(p.id) for p in dense_resp.points]
         sparse_ids = [str(p.id) for p in sparse_resp.points]
+        bus = getattr(self, "_event_bus", None)
+        if bus is not None:
+            from fairlib.core.events import (
+                ResearchDenseCandidatesEvent,
+                ResearchSparseCandidatesEvent,
+                ResearchRRFCompletedEvent,
+            )
+
+            bus.emit(
+                ResearchDenseCandidatesEvent(
+                    query=query, candidate_ids=tuple(dense_ids)
+                )
+            )
+            bus.emit(
+                ResearchSparseCandidatesEvent(
+                    query=query, candidate_ids=tuple(sparse_ids)
+                )
+            )
         fused_ids = reciprocal_rank_fusion(
             [dense_ids, sparse_ids],
             weights=[dense_weight, sparse_weight],
         )[:fused_k]
+        if bus is not None:
+            bus.emit(
+                ResearchRRFCompletedEvent(query=query, fused_ids=tuple(fused_ids))
+            )
         id_set = set(dense_ids + sparse_ids)
         by_id = {
             str(p.id): p

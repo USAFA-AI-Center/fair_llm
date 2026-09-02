@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 from fairlib.core.errors import ConfigurationError, ToolInvocationError
 from fairlib.core.limits import bounded, exception_text, exception_type_name
 from fairlib.core.log import get_logger
-from fairlib.modules.action.tools.builtin_tools.web_searcher import SearchProvider
+from fairlib.core.interfaces.search import SearchProvider
 from fairlib.modules.memory.retrieval_fusion import reciprocal_rank_fusion
 from fairlib.modules.memory.web_ingest import canonicalize_url
 from fairlib.modules.research.source_scoring import score_source

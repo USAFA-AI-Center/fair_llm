@@ -21,6 +21,7 @@ from fairlib import settings
 from fairlib.modules.action.tools.builtin_tools.web_searcher import WebSearcherTool
 from fairlib.modules.action.tools.deep_research_tool import DeepResearchTool
 from fairlib.modules.research.stack_factory import build_research_stack
+from fairlib.utils.chunking import HierarchicalChunker
 
 
 async def main() -> None:
@@ -56,6 +57,7 @@ async def main() -> None:
     stack = build_research_stack(
         settings,
         searcher=searcher,
+        chunker=HierarchicalChunker(),
         index_dir="out/demo_deep_research_store",
     )
     tool = DeepResearchTool(

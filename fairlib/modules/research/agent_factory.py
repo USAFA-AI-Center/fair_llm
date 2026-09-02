@@ -9,7 +9,7 @@ from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.grounding import escape_grounding_delimiters
 from fairlib.core.interfaces.chunking import ChunkingStrategy
 from fairlib.core.interfaces.event_bus import AbstractEventBus
-from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
+from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractMemory, AbstractRetriever
 from fairlib.core.message import Message
 from fairlib.core.security_context import current_security_manager
@@ -18,6 +18,7 @@ from fairlib.core.types import Document
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.agent.simple_agent import SimpleAgent
+from fairlib.modules.mal.null_chat_model import NullChatModel
 from fairlib.modules.memory.citation_verifier import CitationVerifier
 from fairlib.modules.memory.grounding import GroundedContextBuilder
 from fairlib.modules.memory.research_memory import ResearchMemoryStore
@@ -61,50 +62,6 @@ class _StatelessAgentMemory(AbstractMemory):
     def clear(self) -> None:
         pass
 
-
-class _StubChatModel(AbstractChatModel):
-    """Minimal LLM for synthesis-only research runs."""
-
-    def __init__(self, inner: AbstractChatModel | None = None) -> None:
-        self._inner = inner
-
-    def invoke(self, messages, **kwargs):
-        if self._inner is None:
-            return Message(role="assistant", content="")
-        return self._inner.invoke(messages, **kwargs)
-
-    async def ainvoke(self, messages, **kwargs):
-        if self._inner is None:
-            return Message(role="assistant", content="")
-        return await self._inner.ainvoke(messages, **kwargs)
-
-    def stream(self, messages, **kwargs):
-        if self._inner is None:
-            yield Message(role="assistant", content="")
-            return
-        yield from self._inner.stream(messages, **kwargs)
-
-    async def astream(self, messages, **kwargs):
-        if self._inner is None:
-            yield Message(role="assistant", content="")
-            return
-        async for chunk in self._inner.astream(messages, **kwargs):
-            yield chunk
-
-    def get_model_capabilities(self):
-        if self._inner is None:
-            return {}
-        return self._inner.get_model_capabilities()
-
-    def describe_config(self) -> ModelDescription:
-        if self._inner is None:
-            return ModelDescription(
-                adapter="_StubChatModel",
-                model_name="stub",
-                provider="stub",
-                adapter_kwargs={},
-            )
-        return self._inner.describe_config()
 
 
 async def _synthesize_draft(
@@ -178,7 +135,7 @@ def build_deep_research_agent(
     chunker: ChunkingStrategy,
     planner: ResearchQueryPlanner | None = None,
     gap_analyzer: ResearchGapAnalyzer | None = None,
-    llm: AbstractChatModel | None = None,
+    llm: AbstractChatModel,
     max_iterations: int = 4,
     max_search_queries: int = 12,
     max_sources: int = 40,
@@ -231,7 +188,7 @@ def build_deep_research_agent(
     )
     gap_verifier._event_bus = bus
     agent = SimpleAgent(
-        _StubChatModel(llm),
+        llm,
         workflow,
         executor,
         _StatelessAgentMemory(),
@@ -301,6 +258,7 @@ class DeepResearchRunner:
         max_iters = (
             max_iterations if max_iterations is not None else self.max_iterations
         )
+        agent_llm = self._llm if self._llm is not None else NullChatModel()
         agent, context = build_deep_research_agent(
             self._federated_search,
             self._acquisition_router,
@@ -309,7 +267,7 @@ class DeepResearchRunner:
             chunker=self._chunker,
             planner=self._planner,
             gap_analyzer=self._gap_analyzer,
-            llm=self._llm,
+            llm=agent_llm,
             max_iterations=max_iters,
             max_search_queries=self.max_search_queries,
             max_sources=self.max_sources,
@@ -336,15 +294,25 @@ class DeepResearchRunner:
             else LexicalClaimAssessor()
         )
         claims = []
+        bus = self._events
         for draft_claim in draft.claims:
-            claims.append(
-                await aassess_claim_support(
-                    draft_claim.text,
-                    evidence_map,
-                    assessor=assessor,
-                    preferred_ids=draft_claim.evidence_ids,
-                )
+            claim = await aassess_claim_support(
+                draft_claim.text,
+                evidence_map,
+                assessor=assessor,
+                preferred_ids=draft_claim.evidence_ids,
             )
+            claims.append(claim)
+            if bus is not None:
+                from fairlib.core.events import ResearchClaimVerifiedEvent
+
+                bus.emit(
+                    ResearchClaimVerifiedEvent(
+                        claim=claim.claim,
+                        status=str(claim.support_status.value),
+                        evidence_ids=tuple(claim.evidence_ids),
+                    )
+                )
         if not claims and draft.raw_answer:
             claims = [
                 await aassess_claim_support(sentence, evidence_map, assessor=assessor)

@@ -41,6 +41,18 @@ class ResearchGapActionVerifier(AbstractActionVerifier):
         ctx.coverage = gap.coverage
         ctx.unsupported_questions = list(gap.unsupported_questions)
         ctx.weak_questions = list(gap.weak_questions)
+        bus = getattr(self, "_event_bus", None)
+        if bus is not None and (
+            gap.unsupported_questions or gap.weak_questions or gap.new_queries
+        ):
+            from fairlib.core.events import ResearchGapDetectedEvent
+
+            bus.emit(
+                ResearchGapDetectedEvent(
+                    unsupported_count=len(gap.unsupported_questions),
+                    coverage=float(gap.coverage),
+                )
+            )
         if hasattr(ctx, "evidence_matrix"):
             ctx.evidence_matrix = gap.evidence_matrix
         if gap.evidence_sufficient:

@@ -6,11 +6,20 @@ from types import SimpleNamespace
 
 import pytest
 
+from fairlib.core.config_schemas import (
+    RAGSystemSettings,
+    ResearchHybridRetrievalSettings,
+    ResearchProviderSettings,
+    ResearchSettings,
+)
 from fairlib.core.errors import ConfigurationError
 from fairlib.modules.memory.hybrid_retriever import HybridDenseSparseRetriever
 from fairlib.modules.memory.retriever import SimpleRetriever
 from fairlib.modules.memory.vector_faiss import FaissVectorStore
 from fairlib.modules.research.stack_factory import build_research_stack
+from fairlib.utils.chunking import HierarchicalChunker
+
+_CHUNKER = HierarchicalChunker()
 
 
 class _StubEmbedder:
@@ -27,23 +36,13 @@ class _StubSearcher:
 
 
 def _settings(*, backend: str = "faiss", providers=None) -> SimpleNamespace:
-    return SimpleNamespace(
-        research=SimpleNamespace(
-            retrieval=SimpleNamespace(backend=backend),
-            qdrant=SimpleNamespace(
-                url="http://localhost:6333",
-                api_key=None,
-                collection="fair_llm_web_rag",
-            ),
-            firecrawl=None,
-            crawl4ai=None,
-            acquisition=None,
-            loop=None,
-            source_quality=None,
-            providers=providers,
-        ),
-        rag_system=None,
+    research = ResearchSettings(
+        retrieval=ResearchHybridRetrievalSettings(backend=backend),
+        providers=providers
+        if providers is not None
+        else ResearchProviderSettings(),
     )
+    return SimpleNamespace(research=research, rag_system=RAGSystemSettings())
 
 
 class _NamedProvider:
@@ -64,6 +63,7 @@ def test_qdrant_backend_fails_closed_no_faiss_fallback(monkeypatch, tmp_path):
         build_research_stack(
             _settings(backend="qdrant"),
             searcher=_StubSearcher(),
+            chunker=_CHUNKER,
             embedder=_StubEmbedder(),
             index_dir=tmp_path,
         )
@@ -76,6 +76,7 @@ def test_faiss_backend_uses_non_hybrid_retriever(tmp_path):
     stack = build_research_stack(
         _settings(backend="faiss"),
         searcher=_StubSearcher(),
+        chunker=_CHUNKER,
         embedder=_StubEmbedder(),
         index_dir=tmp_path,
     )
@@ -92,9 +93,10 @@ def test_federated_respects_disabled_provider_toggles(tmp_path):
     stack = build_research_stack(
         _settings(
             backend="faiss",
-            providers=SimpleNamespace(tavily=True, exa=False, google=False),
+            providers=ResearchProviderSettings(tavily=True, exa=False, google=False),
         ),
         searcher=searcher,
+        chunker=_CHUNKER,
         embedder=_StubEmbedder(),
         index_dir=tmp_path,
     )

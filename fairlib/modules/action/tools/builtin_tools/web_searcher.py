@@ -3,7 +3,6 @@ import hashlib
 import json
 import os
 import threading
-from abc import ABC, abstractmethod
 from datetime import datetime, timedelta
 from enum import Enum
 from typing import Any, Dict, List, Optional, Tuple
@@ -12,6 +11,7 @@ import requests
 from pydantic import BaseModel, Field
 
 from fairlib.core.errors import ConfigurationError, ToolInvocationError
+from fairlib.core.interfaces.search import SearchProvider
 from fairlib.core.interfaces.tools import (
     AbstractTool,
     SideEffect,
@@ -57,32 +57,6 @@ def _normalize_result(
         if key not in normalized and key != "relevance_score":
             normalized[key] = value
     return normalized
-
-
-class SearchProvider(ABC):
-    """Interface for a search backend."""
-
-    @property
-    @abstractmethod
-    def name(self) -> str:
-        pass
-
-    @property
-    @abstractmethod
-    def network_egress(self) -> Tuple[Tuple[str, int], ...]:
-        pass
-
-    @abstractmethod
-    def search(
-        self,
-        query: str,
-        *,
-        count: int = 10,
-        search_type: str = "general",
-        extract_content: bool = False,
-        **kwargs: Any,
-    ) -> List[Dict[str, Any]]:
-        pass
 
 
 class GooglePSEProvider(SearchProvider):

@@ -33,14 +33,9 @@ class SearchEngineSettings(BaseModel):
     web_search_depth: str = "advanced"
     """Tavily search_depth (basic or advanced)."""
 
-    web_search_extract_content: bool = True
-    """Default for ingestion paths that request full page content."""
-
     exa_api_key: Optional[str] = None
     """Exa API key; prefer EXA_API_KEY env at runtime."""
 
-    exa_search_type: str = "auto"
-    exa_content_mode: str = "text"
 
 
 class ModelSettings(BaseModel):
@@ -183,8 +178,6 @@ class ResearchProviderSettings(BaseModel):
 
 
 class ResearchExaSettings(BaseModel):
-    search_type: str = "auto"
-    max_results: int = 10
     content_mode: str = "text"
 
 
@@ -210,7 +203,6 @@ class ResearchHybridRetrievalSettings(BaseModel):
     backend: str = "qdrant"
     dense_candidates: int = 50
     sparse_candidates: int = 50
-    fusion: str = "rrf"
     fused_candidates: int = 40
     dense_weight: float = 1.0
     sparse_weight: float = 1.0
@@ -228,7 +220,6 @@ class ResearchLoopSettings(BaseModel):
     max_iterations: int = 4
     max_search_queries: int = 12
     max_sources: int = 40
-    max_pages_per_source: int = 10
     max_total_pages: int = 100
     max_network_requests: int = 100
 
