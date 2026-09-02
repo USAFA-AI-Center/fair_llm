@@ -24,8 +24,17 @@ from fairlib.utils.chunking import SemanticChunker
 
 
 @pytest.mark.asyncio
-async def test_inline_acquire_validates_blocked_url():
-    """Inline raw_content must still pass validate_fetch_url (Bugbot PR169)."""
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://127.0.0.1/internal",
+        "http://127.1/",
+        "http://2130706433/",
+        "http://0x7f000001/",
+    ],
+)
+async def test_inline_acquire_validates_blocked_url(url):
+    """F-021: inline raw_content must fail exotic loopback aliases too."""
     router = ContentAcquisitionRouter([InlineProviderContent()])
     store = ResearchMemoryStore(InMemoryVectorStore())
     tool = ResearchAcquireIngestTool(
@@ -37,7 +46,7 @@ async def test_inline_acquire_validates_blocked_url():
     with pytest.raises(ToolInvocationError):
         await tool.acall(
             ResearchAcquireInput(
-                url="http://127.0.0.1/internal",
+                url=url,
                 raw_content="content that bypassed fetch if URL is unchecked",
             )
         )

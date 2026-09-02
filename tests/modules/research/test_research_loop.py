@@ -35,13 +35,17 @@ class _FakeFederatedSearch:
         batches: list[list[FederatedSearchResult]] | None = None,
         *,
         fail: bool = False,
+        fail_exc: BaseException | None = None,
     ):
         self.batches = batches or []
         self.fail = fail
+        self.fail_exc = fail_exc
         self.calls = 0
 
     async def search(self, query, **kwargs):
         self.calls += 1
+        if self.fail_exc is not None:
+            raise self.fail_exc
         if self.fail:
             raise RuntimeError("providers down")
         if not self.batches:
@@ -257,6 +261,24 @@ async def test_loop_provider_failure():
     assert report.sources_acquired == 0
 
 
+@pytest.mark.asyncio
+async def test_loop_provider_failure_tool_invocation_error():
+    """F-019: FederatedSearch all-fail raises ToolInvocationError → PROVIDER_FAILURE."""
+    from fairlib.core.errors import ToolInvocationError
+
+    federated = _FakeFederatedSearch(
+        fail_exc=ToolInvocationError(
+            "All federated search providers failed: RuntimeError: down",
+            tool_name="federated_search",
+        )
+    )
+    retriever = _FakeRetriever([])
+    orch = _orchestrator(federated=federated, retriever=retriever)
+    report = await orch.run("fail case")
+    assert report.stop_reason == "PROVIDER_FAILURE"
+    assert report.sources_acquired == 0
+
+
 def test_claim_support_detects_unsupported():
     claim = assess_claim_support(
         "Quantum gravity unifies every force by next Tuesday",
@@ -463,6 +485,54 @@ async def test_gap_verifier_stores_unsupported_questions_on_context():
     )
     assert "quantum cryptography breakthroughs 2099" in ctx.unsupported_questions
     assert "What is agentic rag?" not in ctx.unsupported_questions
+
+
+@pytest.mark.asyncio
+async def test_gap_verifier_honors_no_new_evidence_with_queries():
+    """F-020: marginal-gain NO_NEW_EVIDENCE wins even when new_queries nonempty."""
+    from fairlib.core.interfaces.action_verifier import VerificationContext
+    from fairlib.modules.research.context import ResearchContext
+    from fairlib.modules.research.gap_analysis import ResearchGapReport
+    from fairlib.modules.research.gap_verifier import ResearchGapActionVerifier
+
+    class _FixedGap:
+        def analyze(self, *args, **kwargs):
+            del args, kwargs
+            return ResearchGapReport(
+                evidence_sufficient=False,
+                unsupported_questions=["still missing"],
+                new_queries=["still missing quantitative evidence"],
+                stop_reason="NO_NEW_EVIDENCE",
+                coverage=0.1,
+                marginal_gain=0.01,
+            )
+
+    ctx = ResearchContext()
+    ctx.plan = ResearchPlan(
+        original_query="q",
+        sub_questions=["still missing"],
+        search_queries=["q"],
+        required_evidence=["still missing"],
+    )
+    ctx.iteration = 1
+    verifier = ResearchGapActionVerifier(
+        ctx,
+        gap_analyzer=_FixedGap(),
+        max_iterations=4,  # type: ignore[arg-type]
+    )
+    result = await verifier.averify(
+        VerificationContext(
+            step=1,
+            tool_name="research_retrieve_evidence",
+            tool_input={},
+            observation="ok",
+            succeeded=True,
+        )
+    )
+    assert result.passed is True
+    assert ctx.stop_reason == "NO_NEW_EVIDENCE"
+    assert ctx.phase == "finalize"
+    assert ctx.pending_search_queries == []
 
 
 @pytest.mark.asyncio

@@ -116,9 +116,9 @@ class ResearchFederatedSearchTool(AbstractTool):
                         result_count=len(discovered),
                     )
                 )
-        except ToolInvocationError:
-            raise
-        except (OSError, TimeoutError, RuntimeError) as exc:
+        except (ToolInvocationError, OSError, TimeoutError, RuntimeError) as exc:
+            # F-019: FederatedSearch raises ToolInvocationError on all-provider
+            # fail — must set PROVIDER_FAILURE or the loop burns budget.
             self.context.stop_reason = "PROVIDER_FAILURE"
             self.context.phase = "finalize"
             bus = getattr(self, "_event_bus", None)
@@ -131,6 +131,8 @@ class ResearchFederatedSearchTool(AbstractTool):
                         detail=exception_text(exc),
                     )
                 )
+            if isinstance(exc, ToolInvocationError):
+                raise
             raise ToolInvocationError(
                 exception_text(exc),
                 tool_name=self.name,

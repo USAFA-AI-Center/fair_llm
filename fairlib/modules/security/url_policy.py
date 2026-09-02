@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ipaddress
+import re
 import socket
 from urllib.parse import urlparse
 
@@ -14,6 +15,9 @@ _METADATA_HOSTS = frozenset(
         "metadata.google.internal",
     }
 )
+# DNS rebinding helpers that embed IPs in the hostname.
+_REBIND_SUFFIXES = (".nip.io", ".sslip.io")
+_IPV4_OCTET = re.compile(r"^(?:0x[0-9a-f]+|\d+)$", re.IGNORECASE)
 
 
 def validate_url_syntax(url: str, *, tool_name: str = "web_fetch") -> tuple[str, int]:
@@ -48,14 +52,76 @@ def validate_url_syntax(url: str, *, tool_name: str = "web_fetch") -> tuple[str,
             tool_name=tool_name,
             kind=ToolInvocationError.Kind.EGRESS_DENIED,
         )
-    try:
-        addr = ipaddress.ip_address(host)
-    except ValueError:
-        pass
-    else:
+    for suffix in _REBIND_SUFFIXES:
+        if host == suffix[1:] or host.endswith(suffix):
+            raise ToolInvocationError(
+                f"Blocked DNS-rebinding host: {host}",
+                tool_name=tool_name,
+                kind=ToolInvocationError.Kind.EGRESS_DENIED,
+            )
+    addr = _coerce_ipv4_literal(host)
+    if addr is not None:
         _check_addr(addr, host, tool_name=tool_name)
     port = parsed.port or (443 if scheme == "https" else 80)
     return host, port
+
+
+def _parse_ipv4_part(part: str) -> int | None:
+    """Parse one IPv4 component (decimal / 0x hex / leading-zero octal)."""
+    if not part or not _IPV4_OCTET.match(part):
+        return None
+    try:
+        if part.lower().startswith("0x"):
+            return int(part, 16)
+        if len(part) > 1 and part.startswith("0") and part.isdigit():
+            return int(part, 8)
+        return int(part, 10)
+    except ValueError:
+        return None
+
+
+def _coerce_ipv4_literal(host: str) -> ipaddress._BaseAddress | None:
+    """Decode dotted, short, decimal, hex, and octal IPv4 host literals.
+
+    Browsers/curl accept forms like ``127.1``, ``2130706433``, ``0x7f000001``
+    that ``ipaddress.ip_address`` rejects — block those when private/reserved.
+    """
+    try:
+        return ipaddress.ip_address(host)
+    except ValueError:
+        pass
+
+    parts = host.split(".")
+    if not (1 <= len(parts) <= 4):
+        return None
+    nums: list[int] = []
+    for part in parts:
+        value = _parse_ipv4_part(part)
+        if value is None:
+            return None
+        nums.append(value)
+
+    try:
+        if len(nums) == 1:
+            if nums[0] > 0xFFFFFFFF:
+                return None
+            return ipaddress.IPv4Address(nums[0])
+        if len(nums) == 2:
+            a, b = nums
+            if a > 0xFF or b > 0xFFFFFF:
+                return None
+            return ipaddress.IPv4Address((a << 24) | b)
+        if len(nums) == 3:
+            a, b, c = nums
+            if a > 0xFF or b > 0xFF or c > 0xFFFF:
+                return None
+            return ipaddress.IPv4Address((a << 24) | (b << 16) | c)
+        if any(x > 0xFF for x in nums):
+            return None
+        a, b, c, d = nums
+        return ipaddress.IPv4Address((a << 24) | (b << 16) | (c << 8) | d)
+    except (ValueError, ipaddress.AddressValueError):
+        return None
 
 
 def validate_fetch_url(url: str, *, tool_name: str = "web_fetch") -> tuple[str, int]:

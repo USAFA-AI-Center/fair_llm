@@ -55,13 +55,19 @@ class ResearchGapActionVerifier(AbstractActionVerifier):
 
                 bus.emit(ResearchBudgetExhaustedEvent(stop_reason=ctx.stop_reason))
             return VerificationResult.approve()
+        # F-020: analyzer may set NO_NEW_EVIDENCE (marginal gain) while still
+        # emitting new_queries — honor the terminal stop before continuing.
+        if gap.stop_reason == "NO_NEW_EVIDENCE":
+            ctx.stop_reason = "NO_NEW_EVIDENCE"
+            ctx.phase = "finalize"
+            return VerificationResult.approve()
         if gap.new_queries:
             ctx.iteration += 1
             ctx.pending_search_queries.extend(
                 q for q in gap.new_queries if q not in ctx.search_queries_run
             )
             ctx.phase = "search"
-            ctx.stop_reason = gap.stop_reason or "NO_NEW_EVIDENCE"
+            ctx.stop_reason = gap.stop_reason
             return VerificationResult.reject(
                 feedback=f"Need more evidence; follow-up queries: {gap.new_queries}"
             )
