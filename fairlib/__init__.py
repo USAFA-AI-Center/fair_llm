@@ -250,6 +250,7 @@ _LAZY_LOAD_MAP = {
     "DeepResearchTool": "fairlib.modules.action.tools.deep_research_tool",
     "DeepResearchOrchestrator": "fairlib.modules.research.orchestrator",
     "build_deep_research_agent": "fairlib.modules.research.agent_factory",
+    "build_research_stack": "fairlib.modules.research.stack_factory",
     "DeepResearchReport": "fairlib.modules.research.models",
     "GradeEssayFromRubricTool": "fairlib.modules.action.tools.grading_tool",
     "GradeCodeFromRubricTool": "fairlib.modules.action.tools.grading_tool",
@@ -516,6 +517,7 @@ __all__ = [
     "DeepResearchTool",
     "DeepResearchOrchestrator",
     "build_deep_research_agent",
+    "build_research_stack",
     "DeepResearchReport",
     "GradeEssayFromRubricTool",
     "GradeCodeFromRubricTool",
@@ -740,6 +742,7 @@ if TYPE_CHECKING:
     from fairlib.modules.research.models import DeepResearchReport
     from fairlib.modules.research.orchestrator import DeepResearchOrchestrator
     from fairlib.modules.research.agent_factory import build_deep_research_agent
+    from fairlib.modules.research.stack_factory import build_research_stack
     from fairlib.modules.action.tools.graphing_tool import GraphingTool
     from fairlib.modules.action.tools.builtin_tools.data_extractor import (
         WebDataExtractor,

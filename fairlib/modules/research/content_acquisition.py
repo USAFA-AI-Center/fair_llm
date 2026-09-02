@@ -19,12 +19,17 @@ from fairlib.core.errors import (
 )
 from fairlib.core.log import get_logger
 from fairlib.core.security_context import current_security_manager
-from fairlib.modules.security.url_policy import validate_fetch_url
+from fairlib.modules.security.url_policy import validate_fetch_url, validate_url_syntax
 
 logger = get_logger(__name__)
 
 _DEFAULT_TIMEOUT = 30
 _DEFAULT_MAX_BYTES = 5 * 1024 * 1024
+
+
+def _validate_inline_url(url: str, *, tool_name: str) -> tuple[str, int]:
+    """Syntax/scheme/host checks without DNS (no outbound fetch)."""
+    return validate_url_syntax(url, tool_name=tool_name)
 
 
 def _validate_target_egress(url: str, *, tool_name: str) -> tuple[str, int]:
@@ -82,7 +87,8 @@ class InlineProviderContent(ContentAcquisitionProvider):
         return "provider_content"
 
     async def fetch(self, url: str, **kwargs: Any) -> AcquiredDocument:
-        _validate_target_egress(url, tool_name="content_acquisition")
+        # Inline reuse does not fetch; skip DNS so offline tests stay deterministic.
+        _validate_inline_url(url, tool_name="content_acquisition")
         raw = kwargs.get("raw_content")
         if not raw or not str(raw).strip():
             raise ToolInvocationError(
@@ -182,7 +188,12 @@ class FirecrawlContentProvider(ContentAcquisitionProvider):
 
 
 class Crawl4AIContentProvider(ContentAcquisitionProvider):
-    """Optional local crawler; requires crawl4ai extra."""
+    """Optional local crawler; requires crawl4ai extra.
+
+    Supports bounded same-origin deep crawl with per-hop URL validation.
+    When map_urls is provided in kwargs, only those candidates are fetched
+    (map -> targeted extract).
+    """
 
     def __init__(
         self,
@@ -190,12 +201,16 @@ class Crawl4AIContentProvider(ContentAcquisitionProvider):
         max_depth: int = 1,
         max_pages: int = 20,
         same_domain_only: bool = True,
+        path_allowlist: Sequence[str] | None = None,
+        path_denylist: Sequence[str] | None = None,
         timeout: int = _DEFAULT_TIMEOUT,
         max_bytes: int = _DEFAULT_MAX_BYTES,
     ):
         self.max_depth = max_depth
         self.max_pages = max_pages
         self.same_domain_only = same_domain_only
+        self.path_allowlist = list(path_allowlist or ())
+        self.path_denylist = list(path_denylist or ())
         self.timeout = timeout
         self.max_bytes = max_bytes
 
@@ -203,19 +218,40 @@ class Crawl4AIContentProvider(ContentAcquisitionProvider):
     def name(self) -> str:
         return "crawl4ai"
 
+    def _path_allowed(self, url: str) -> bool:
+        path = urlparse(url).path or "/"
+        for denied in self.path_denylist:
+            if denied and denied in path:
+                return False
+        if not self.path_allowlist:
+            return True
+        return any(allowed in path for allowed in self.path_allowlist)
+
     async def fetch(self, url: str, **kwargs: Any) -> AcquiredDocument:
         _validate_target_egress(url, tool_name="crawl4ai")
+        seed = str(kwargs.get("seed_url") or url)
+        seed_host = (urlparse(seed).hostname or "").lower()
         if self.same_domain_only:
             base_host = (urlparse(url).hostname or "").lower()
-            seed_host = (
-                urlparse(str(kwargs.get("seed_url") or url)).hostname or ""
-            ).lower()
             if base_host and seed_host and base_host != seed_host:
                 raise ToolInvocationError(
                     f"Crawl4AI same_domain_only blocked cross-domain fetch: {url}",
                     tool_name="crawl4ai",
                     kind=ToolInvocationError.Kind.EGRESS_DENIED,
                 )
+        if not self._path_allowed(url):
+            raise ToolInvocationError(
+                f"Crawl4AI path filter blocked: {url}",
+                tool_name="crawl4ai",
+                kind=ToolInvocationError.Kind.EGRESS_DENIED,
+            )
+
+        map_urls = kwargs.get("map_urls")
+        targets = [url]
+        if map_urls:
+            targets = [url] + [str(u) for u in map_urls if str(u) != url]
+            targets = targets[: max(1, self.max_pages)]
+
         try:
             from crawl4ai import AsyncWebCrawler
         except ImportError as exc:
@@ -224,37 +260,65 @@ class Crawl4AIContentProvider(ContentAcquisitionProvider):
                 tool_name="crawl4ai",
             ) from exc
 
-        # ponytail: single-page fetch only until per-hop validate_fetch_url exists;
-        # upgrade path: validate each discovered URL before crawl4ai follows links.
+        parts: list[str] = []
+        title = ""
+        final_url = url
+        depth = 0 if map_urls else max(0, int(self.max_depth))
+        pages = 1 if map_urls or depth == 0 else max(1, int(self.max_pages))
+
         async with AsyncWebCrawler() as crawler:
-            result = await asyncio.wait_for(
-                crawler.arun(
-                    url,
-                    max_depth=0,
-                    max_pages=1,
-                ),
-                timeout=self.timeout,
-            )
-        markdown = getattr(result, "markdown", None) or getattr(
-            result, "fit_markdown", ""
-        )
-        text = str(markdown).strip()
-        if not text:
+            for target in targets:
+                try:
+                    _validate_target_egress(target, tool_name="crawl4ai")
+                except ToolInvocationError:
+                    continue
+                if self.same_domain_only:
+                    host = (urlparse(target).hostname or "").lower()
+                    if seed_host and host and host != seed_host:
+                        continue
+                if not self._path_allowed(target):
+                    continue
+                result = await asyncio.wait_for(
+                    crawler.arun(
+                        target,
+                        max_depth=depth if target == url else 0,
+                        max_pages=pages if target == url else 1,
+                    ),
+                    timeout=self.timeout,
+                )
+                markdown = getattr(result, "markdown", None) or getattr(
+                    result, "fit_markdown", ""
+                )
+                text = str(markdown).strip()
+                if not text:
+                    continue
+                if len(text.encode("utf-8")) > self.max_bytes:
+                    raise ToolInvocationError(
+                        "Crawl4AI content too large", tool_name="crawl4ai"
+                    )
+                candidate_url = str(getattr(result, "url", None) or target)
+                if candidate_url != target:
+                    _validate_target_egress(candidate_url, tool_name="crawl4ai")
+                parts.append(text)
+                title = title or (getattr(result, "title", "") or "")
+                final_url = candidate_url
+                if map_urls is None:
+                    break
+
+        if not parts:
             raise ToolInvocationError(
                 "Crawl4AI returned empty content", tool_name="crawl4ai"
             )
-        if len(text.encode("utf-8")) > self.max_bytes:
-            raise ToolInvocationError(
-                "Crawl4AI content too large", tool_name="crawl4ai"
-            )
-        final_url = str(getattr(result, "url", None) or url)
-        if final_url != url:
-            _validate_target_egress(final_url, tool_name="crawl4ai")
         return AcquiredDocument(
-            url=final_url,
-            markdown=text,
+            url=final_url if map_urls is None else url,
+            markdown="\n\n".join(parts),
             acquisition_provider=self.name,
-            title=getattr(result, "title", "") or "",
+            title=title,
+            metadata={
+                "max_depth": depth,
+                "max_pages": pages,
+                "mapped_pages": len(parts),
+            },
         )
 
 

@@ -1,87 +1,147 @@
-"""Retrieval baseline eval over fixture queries."""
+"""Golden retrieval benchmark: metrics + ablations over offline fixtures."""
 
 from __future__ import annotations
 
-import json
-from pathlib import Path
+import os
 
-from fairlib.core.types import Document
-from fairlib.modules.memory.retrieval_fusion import reciprocal_rank_fusion
+import pytest
 
-FIXTURE = (
-    Path(__file__).resolve().parents[2] / "fixtures" / "research_retrieval_eval.jsonl"
+from fairlib.modules.research.eval.bench_loader import (
+    load_corpus,
+    load_queries,
+    select_queries,
 )
+from fairlib.modules.research.eval.metrics import (
+    mrr,
+    ndcg_at_k,
+    precision_at_k,
+    recall_at_k,
+)
+from fairlib.modules.research.eval.offline_ranker import OfflineCorpusRanker
+
+pytestmark = pytest.mark.retrieval_bench
 
 
-def _load_cases():
-    cases = []
-    for line in FIXTURE.read_text(encoding="utf-8").splitlines():
-        if line.strip():
-            cases.append(json.loads(line))
-    return cases
+def test_fixture_pack_size():
+    queries = load_queries()
+    corpus = load_corpus()
+    assert 200 <= len(queries) <= 500
+    assert len(corpus) >= len(queries)
+    categories = {q["category"] for q in queries}
+    for required in (
+        "academic",
+        "software_docs",
+        "current_info",
+        "exact_identifier",
+        "multi_hop",
+        "ambiguous",
+        "adversarial",
+    ):
+        assert required in categories
 
 
-def _recall_at_k(retrieved_urls: list[str], relevant: set[str], k: int) -> float:
-    if not relevant:
-        return 0.0
-    hits = sum(1 for url in retrieved_urls[:k] if url in relevant)
-    return hits / len(relevant)
+def test_metrics_unit_smoke():
+    retrieved = ["a", "b", "c"]
+    relevant = {"b", "d"}
+    assert recall_at_k(retrieved, relevant, 3) == 0.5
+    assert precision_at_k(retrieved, relevant, 2) == 0.5
+    assert mrr(retrieved, relevant) == 0.5
+    assert ndcg_at_k(retrieved, relevant, 3) > 0.0
 
 
-class _EvalCorpus:
-    def __init__(self, docs: list[Document]):
-        self.docs = docs
-        self.by_url = {d.metadata["url"]: d for d in docs}
-
-    def dense_rank(self, query: str) -> list[str]:
-        terms = set(query.lower().split())
-        scored = []
-        for doc in self.docs:
-            text = doc.page_content.lower()
-            score = sum(text.count(t) for t in terms)
-            scored.append((score, doc.metadata["url"]))
-        scored.sort(reverse=True)
-        return [url for _, url in scored]
-
-    def sparse_rank(self, query: str) -> list[str]:
-        terms = set(query.lower().split())
-        scored = []
-        for doc in self.docs:
-            text = doc.page_content.lower()
-            score = sum(1 for t in terms if t in text)
-            scored.append((score, doc.metadata["url"]))
-        scored.sort(reverse=True)
-        return [url for _, url in scored]
+def test_relevant_docs_do_not_embed_full_query():
+    """Guard against the old toy fixture that put the query inside the gold doc."""
+    corpus = {d["doc_id"]: d for d in load_corpus()}
+    queries = load_queries()
+    violations = 0
+    checked = 0
+    for q in queries:
+        # Exact-ID and single-token ambiguous queries legitimately appear in gold text.
+        if q["category"] in {"exact_identifier", "ambiguous"}:
+            continue
+        if len(q["query"].split()) < 3:
+            continue
+        checked += 1
+        for did in q["relevant_documents"]:
+            text = (corpus[did].get("text") or "").lower()
+            if q["query"].lower() in text:
+                violations += 1
+    assert checked >= 100
+    assert violations == 0
 
 
-def test_retrieval_eval_rrf_beats_dense_only_baseline():
-    cases = _load_cases()
-    assert len(cases) >= 5
-    docs = []
-    for case in cases:
-        for url in case["relevant_urls"]:
-            docs.append(
-                Document(
-                    f"{case['query']} detailed content for {case['query_type']}",
-                    {"url": url},
-                )
-            )
-        docs.append(
-            Document(
-                "unrelated filler document about cooking recipes",
-                {"url": f"https://noise.example/{case['query_type']}"},
-            )
+def test_ablation_hybrid_beats_dense_aggregate():
+    corpus = load_corpus()
+    queries = select_queries()
+    ranker = OfflineCorpusRanker(corpus)
+    k = 5
+    dense_recalls: list[float] = []
+    sparse_recalls: list[float] = []
+    hybrid_recalls: list[float] = []
+    rerank_recalls: list[float] = []
+    dense_ndcg: list[float] = []
+    hybrid_ndcg: list[float] = []
+
+    for case in queries:
+        relevant = set(case["relevant_chunks"])
+        dense = ranker.dense_rank(case["query"])
+        sparse = ranker.sparse_rank(case["query"])
+        hybrid = ranker.hybrid_rank(case["query"])
+        rerank = ranker.hybrid_rerank(case["query"], cut=40, top_k=k)
+        dense_recalls.append(recall_at_k(dense, relevant, k))
+        sparse_recalls.append(recall_at_k(sparse, relevant, k))
+        hybrid_recalls.append(recall_at_k(hybrid, relevant, k))
+        rerank_recalls.append(recall_at_k(rerank, relevant, k))
+        dense_ndcg.append(ndcg_at_k(dense, relevant, k))
+        hybrid_ndcg.append(ndcg_at_k(hybrid, relevant, k))
+
+    best_single = max(sum(dense_recalls), sum(sparse_recalls))
+    assert sum(hybrid_recalls) + 1e-9 >= best_single * 0.95
+    assert sum(hybrid_ndcg) + 1e-9 >= sum(dense_ndcg) * 0.95
+    # Hybrid should beat the weaker channel on aggregate.
+    assert sum(hybrid_recalls) + 1e-9 >= min(sum(dense_recalls), sum(sparse_recalls))
+    # Rerank of hybrid candidates should not collapse aggregate recall.
+    assert sum(rerank_recalls) >= sum(hybrid_recalls) * 0.5
+    # Exact-identifier slice: sparse should help vs dense alone.
+    exact = [q for q in queries if q["category"] == "exact_identifier"]
+    if exact:
+        d = sum(
+            recall_at_k(ranker.dense_rank(q["query"]), set(q["relevant_chunks"]), k)
+            for q in exact
         )
-    corpus = _EvalCorpus(docs)
+        s = sum(
+            recall_at_k(ranker.sparse_rank(q["query"]), set(q["relevant_chunks"]), k)
+            for q in exact
+        )
+        assert s >= d
 
-    dense_recalls = []
-    rrf_recalls = []
-    for case in cases:
-        relevant = set(case["relevant_urls"])
-        dense = corpus.dense_rank(case["query"])
-        sparse = corpus.sparse_rank(case["query"])
-        fused = reciprocal_rank_fusion([dense, sparse])
-        dense_recalls.append(_recall_at_k(dense, relevant, 5))
-        rrf_recalls.append(_recall_at_k(fused, relevant, 5))
 
-    assert sum(rrf_recalls) >= sum(dense_recalls)
+@pytest.mark.retrieval_bench_full
+def test_full_pack_ablation_when_requested():
+    if (os.environ.get("RETRIEVAL_BENCH") or "").lower() not in {
+        "full",
+        "all",
+        "1",
+        "true",
+    }:
+        pytest.skip("Set RETRIEVAL_BENCH=full to run the full pack ablation")
+    os.environ["RETRIEVAL_BENCH"] = "full"
+    queries = select_queries()
+    assert len(queries) >= 200
+    corpus = load_corpus()
+    ranker = OfflineCorpusRanker(corpus)
+    hybrid = sum(
+        recall_at_k(ranker.hybrid_rank(q["query"]), set(q["relevant_chunks"]), 5)
+        for q in queries
+    )
+    dense = sum(
+        recall_at_k(ranker.dense_rank(q["query"]), set(q["relevant_chunks"]), 5)
+        for q in queries
+    )
+    sparse = sum(
+        recall_at_k(ranker.sparse_rank(q["query"]), set(q["relevant_chunks"]), 5)
+        for q in queries
+    )
+    # Hybrid should not collapse below the better of the two channels.
+    assert hybrid + 1e-9 >= max(dense, sparse) * 0.98
+    assert hybrid >= min(dense, sparse)

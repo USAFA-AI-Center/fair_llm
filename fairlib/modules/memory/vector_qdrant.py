@@ -1,17 +1,24 @@
-"""Qdrant-backed vector store with dense and sparse named vectors."""
+"""Qdrant-backed vector store with dense and sparse named vectors.
+
+Sparse vectors store term frequencies only. Collection-managed IDF is
+enabled via SparseVectorParams(modifier=Modifier.IDF).
+"""
 
 from __future__ import annotations
 
 import uuid
 from typing import Any, List, Mapping, Optional
+from uuid import UUID
 
 from fairlib.core.interfaces.memory import AbstractVectorStore
 from fairlib.core.log import get_logger
 from fairlib.core.types import Document
 from fairlib.modules.memory.filters import metadata_matches
-from fairlib.modules.memory.sparse_encoder import SparseLexicalEncoder
+from fairlib.modules.memory.sparse_encoder import SparseTermEncoder
 
 logger = get_logger(__name__)
+
+_POINT_NS = UUID("6ba7b810-9dad-11d1-80b4-00c04fd430c8")
 
 
 def _sparse_to_qdrant(sparse: dict[int, float]) -> dict[str, list]:
@@ -30,6 +37,14 @@ def _candidate_limit(k: int, metadata_filter: Optional[Mapping[str, Any]]) -> in
     return max(k * 5, k)
 
 
+def _point_id_for_doc(doc: Document) -> str:
+    """Deterministic point id from chunk_id metadata, else random UUID."""
+    chunk_id = (doc.metadata or {}).get("chunk_id")
+    if isinstance(chunk_id, str) and chunk_id:
+        return str(uuid.uuid5(_POINT_NS, chunk_id))
+    return str(uuid.uuid4())
+
+
 class QdrantVectorStore(AbstractVectorStore):
     """Vector store using Qdrant dense+sparse named vectors."""
 
@@ -40,12 +55,12 @@ class QdrantVectorStore(AbstractVectorStore):
         url: str = "http://localhost:6333",
         api_key: str | None = None,
         collection_name: str = "fair_llm_web_rag",
-        sparse_encoder: SparseLexicalEncoder | None = None,
+        sparse_encoder: SparseTermEncoder | None = None,
         client=None,
     ) -> None:
         self.embedder = embedder
         self.collection_name = collection_name
-        self.sparse_encoder = sparse_encoder or SparseLexicalEncoder()
+        self.sparse_encoder = sparse_encoder or SparseTermEncoder()
         self._id_to_doc: dict[str, Document] = {}
         if client is not None:
             self.client = client
@@ -54,6 +69,7 @@ class QdrantVectorStore(AbstractVectorStore):
                 from qdrant_client import QdrantClient
                 from qdrant_client.models import (
                     Distance,
+                    Modifier,
                     SparseVectorParams,
                     VectorParams,
                 )
@@ -69,18 +85,19 @@ class QdrantVectorStore(AbstractVectorStore):
                     vectors_config={
                         "dense": VectorParams(size=dim, distance=Distance.COSINE)
                     },
-                    sparse_vectors_config={"sparse": SparseVectorParams()},
+                    sparse_vectors_config={
+                        "sparse": SparseVectorParams(modifier=Modifier.IDF)
+                    },
                 )
 
     def add_documents(self, documents: list[Document]) -> None:
         if not documents:
             return
         texts = [doc.page_content for doc in documents]
-        self.sparse_encoder.update(texts)
         dense_vectors = self.embedder.embed_documents(texts)
         points = []
         for doc, dense in zip(documents, dense_vectors):
-            point_id = str(uuid.uuid4())
+            point_id = _point_id_for_doc(doc)
             self._id_to_doc[point_id] = doc
             sparse = self.sparse_encoder.encode_document(doc.page_content)
             payload = dict(doc.metadata or {})

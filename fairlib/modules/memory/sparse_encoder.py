@@ -1,9 +1,12 @@
-"""In-process sparse lexical encoding for hybrid retrieval."""
+"""Sparse term-frequency encoding for hybrid retrieval.
+
+IDF is applied by Qdrant via SparseVectorParams(modifier=Modifier.IDF),
+not by this encoder. Stored and query vectors are raw term frequencies.
+"""
 
 from __future__ import annotations
 
 import hashlib
-import math
 import re
 from collections import Counter
 
@@ -14,47 +17,29 @@ def tokenize(text: str) -> list[str]:
     return _TOKEN_RE.findall(text.lower())
 
 
-class SparseLexicalEncoder:
-    """BM25-style sparse vectors using hashed term indices."""
+class SparseTermEncoder:
+    """Hashed term-frequency sparse vectors (no client-side IDF)."""
 
     def __init__(self, *, dim: int = 2**18) -> None:
         self.dim = dim
-        self._doc_freq: Counter[str] = Counter()
-        self._doc_count = 0
-
-    def fit(self, documents: list[str]) -> None:
-        """Replace corpus statistics (legacy); prefer update() for incremental ingest."""
-        self._doc_freq.clear()
-        self._doc_count = 0
-        self.update(documents)
-
-    def update(self, documents: list[str]) -> None:
-        """Accumulate document-frequency statistics without discarding prior corpus."""
-        if not documents:
-            return
-        self._doc_count += len(documents)
-        for doc in documents:
-            for term in set(tokenize(doc)):
-                self._doc_freq[term] += 1
 
     def encode_document(self, text: str) -> dict[int, float]:
-        counts = Counter(tokenize(text))
-        total = sum(counts.values()) or 1
-        vector: dict[int, float] = {}
-        for term, tf in counts.items():
-            idx = _term_index(term, self.dim)
-            idf = math.log(1 + (self._doc_count / (1 + self._doc_freq.get(term, 0))))
-            vector[idx] = vector.get(idx, 0.0) + (tf / total) * idf
-        return vector
+        return self._encode_tf(text)
 
     def encode_query(self, text: str) -> dict[int, float]:
+        return self._encode_tf(text)
+
+    def _encode_tf(self, text: str) -> dict[int, float]:
         counts = Counter(tokenize(text))
         vector: dict[int, float] = {}
         for term, tf in counts.items():
             idx = _term_index(term, self.dim)
-            idf = math.log(1 + (self._doc_count / (1 + self._doc_freq.get(term, 0))))
-            vector[idx] = vector.get(idx, 0.0) + tf * idf
+            vector[idx] = vector.get(idx, 0.0) + float(tf)
         return vector
+
+
+# Backward-compatible name; previously baked mutable corpus IDF into vectors.
+SparseLexicalEncoder = SparseTermEncoder
 
 
 def _term_index(term: str, dim: int) -> int:

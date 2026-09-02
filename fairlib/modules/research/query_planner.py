@@ -19,6 +19,10 @@ class ResearchPlan(BaseModel):
     required_evidence: list[str] = Field(default_factory=list)
     freshness_required: bool = False
     preferred_source_types: list[str] = Field(default_factory=list)
+    primary_source_required: bool = False
+    academic_required: bool = False
+    exact_identifier_query: bool = False
+    temporal_range: str | None = None
 
 
 class ResearchQueryPlanner:
@@ -38,6 +42,16 @@ class ResearchQueryPlanner:
 
     def _plan_heuristic(self, query: str, *, freshness_required: bool) -> ResearchPlan:
         base = query.strip()
+        lower = base.lower()
+        exact = bool(
+            re.search(
+                r"\b(cve-\d{4}-\d+|rfc\s*\d+|cwe-\d+|doi:|arxiv:\d+|t\d{4})\b",
+                lower,
+            )
+        )
+        academic = any(
+            t in lower for t in ("paper", "arxiv", "study", "benchmark", "survey")
+        )
         sub_questions = [
             f"What is known about: {base}?",
             f"What recent developments exist for: {base}?",
@@ -48,13 +62,20 @@ class ResearchQueryPlanner:
             f"{base} latest research",
             f"{base} evaluation benchmarks",
         ]
+        preferred = ["primary", "official", "academic"]
+        if exact:
+            preferred = ["reference", "official", "primary"]
         return ResearchPlan(
             original_query=base,
             sub_questions=sub_questions,
             search_queries=search_queries,
             required_evidence=sub_questions,
-            freshness_required=freshness_required,
-            preferred_source_types=["primary", "official", "academic"],
+            freshness_required=freshness_required
+            or any(t in lower for t in ("latest", "2024", "2025", "2026", "current")),
+            preferred_source_types=preferred,
+            primary_source_required=exact or "official" in lower,
+            academic_required=academic,
+            exact_identifier_query=exact,
         )
 
     async def _plan_with_llm(
@@ -62,7 +83,8 @@ class ResearchQueryPlanner:
     ) -> ResearchPlan:
         prompt = (
             "Return JSON with keys sub_questions, search_queries, required_evidence, "
-            "preferred_source_types for this research question:\n"
+            "preferred_source_types, freshness_required, primary_source_required, "
+            "academic_required, exact_identifier_query for this research question:\n"
             f"{query}"
         )
         response = await self.llm.ainvoke([Message(role="user", content=prompt)])
@@ -74,11 +96,26 @@ class ResearchQueryPlanner:
             data: dict[str, Any] = json.loads(match.group(0))
         except (json.JSONDecodeError, AttributeError):
             return self._plan_heuristic(query, freshness_required=freshness_required)
+        heuristic = self._plan_heuristic(query, freshness_required=freshness_required)
         return ResearchPlan(
             original_query=query,
-            sub_questions=list(data.get("sub_questions") or []),
-            search_queries=list(data.get("search_queries") or [query]),
-            required_evidence=list(data.get("required_evidence") or []),
-            freshness_required=freshness_required,
-            preferred_source_types=list(data.get("preferred_source_types") or []),
+            sub_questions=list(data.get("sub_questions") or heuristic.sub_questions),
+            search_queries=list(data.get("search_queries") or heuristic.search_queries),
+            required_evidence=list(
+                data.get("required_evidence") or heuristic.required_evidence
+            ),
+            freshness_required=bool(data.get("freshness_required", freshness_required)),
+            preferred_source_types=list(
+                data.get("preferred_source_types") or heuristic.preferred_source_types
+            ),
+            primary_source_required=bool(
+                data.get("primary_source_required", heuristic.primary_source_required)
+            ),
+            academic_required=bool(
+                data.get("academic_required", heuristic.academic_required)
+            ),
+            exact_identifier_query=bool(
+                data.get("exact_identifier_query", heuristic.exact_identifier_query)
+            ),
+            temporal_range=data.get("temporal_range"),
         )

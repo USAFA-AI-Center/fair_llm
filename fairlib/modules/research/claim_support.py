@@ -2,9 +2,20 @@
 
 from __future__ import annotations
 
+import json
+import re
+from abc import ABC, abstractmethod
 from enum import Enum
 
 from pydantic import BaseModel, Field
+
+from fairlib.core.interfaces.llm import AbstractChatModel
+from fairlib.core.message import Message
+
+_NEGATION = re.compile(
+    r"\b(not|never|no|cannot|can't|doesn't|don't|without|false|incorrect|refute[sd]?)\b",
+    re.IGNORECASE,
+)
 
 
 class ClaimSupportStatus(str, Enum):
@@ -27,6 +38,150 @@ class EvidenceConflict(BaseModel):
     contradicting_sources: list[str] = Field(default_factory=list)
 
 
+class DraftClaim(BaseModel):
+    text: str
+    evidence_ids: list[str] = Field(default_factory=list)
+
+
+class AnswerDraft(BaseModel):
+    claims: list[DraftClaim] = Field(default_factory=list)
+    citations: list[str] = Field(default_factory=list)
+    raw_answer: str = ""
+
+
+class AbstractClaimAssessor(ABC):
+    @abstractmethod
+    def assess(
+        self,
+        claim: str,
+        evidence_texts: dict[str, str],
+        *,
+        preferred_ids: list[str] | None = None,
+    ) -> ResearchClaim:
+        raise NotImplementedError
+
+
+class LexicalClaimAssessor(AbstractClaimAssessor):
+    """Offline assessor: token overlap plus simple negation contradiction."""
+
+    def assess(
+        self,
+        claim: str,
+        evidence_texts: dict[str, str],
+        *,
+        preferred_ids: list[str] | None = None,
+    ) -> ResearchClaim:
+        claim_lower = claim.lower()
+        claim_terms = [t for t in claim_lower.split() if len(t) > 3]
+        claim_neg = bool(_NEGATION.search(claim_lower))
+        matched: list[str] = []
+        contradicted: list[str] = []
+        preferred = set(preferred_ids or [])
+        ordered = list(preferred) + [
+            cid for cid in evidence_texts if cid not in preferred
+        ]
+        for chunk_id in ordered:
+            text = evidence_texts.get(chunk_id) or ""
+            text_lower = text.lower()
+            overlap = sum(1 for term in claim_terms if term in text_lower)
+            if overlap < 2:
+                continue
+            ev_neg = bool(_NEGATION.search(text_lower))
+            if claim_neg != ev_neg and _content_terms_overlap(claim_terms, text_lower):
+                contradicted.append(chunk_id)
+            else:
+                matched.append(chunk_id)
+        if contradicted and not matched:
+            return ResearchClaim(
+                claim=claim,
+                evidence_ids=contradicted,
+                support_status=ClaimSupportStatus.CONTRADICTED,
+                confidence=0.7,
+            )
+        if contradicted and matched:
+            return ResearchClaim(
+                claim=claim,
+                evidence_ids=matched + contradicted,
+                support_status=ClaimSupportStatus.CONTRADICTED,
+                confidence=0.6,
+            )
+        if len(matched) >= 2:
+            return ResearchClaim(
+                claim=claim,
+                evidence_ids=matched,
+                support_status=ClaimSupportStatus.SUPPORTED,
+                confidence=0.9,
+            )
+        if len(matched) == 1:
+            return ResearchClaim(
+                claim=claim,
+                evidence_ids=matched,
+                support_status=ClaimSupportStatus.PARTIALLY_SUPPORTED,
+                confidence=0.5,
+            )
+        return ResearchClaim(
+            claim=claim,
+            evidence_ids=[],
+            support_status=ClaimSupportStatus.NO_EVIDENCE,
+            confidence=0.0,
+        )
+
+
+class LlmClaimAssessor(AbstractClaimAssessor):
+    """LLM structured entailment / contradiction / unknown."""
+
+    def __init__(
+        self,
+        llm: AbstractChatModel,
+        *,
+        fallback: AbstractClaimAssessor | None = None,
+    ) -> None:
+        self._llm = llm
+        self._fallback = fallback or LexicalClaimAssessor()
+
+    def assess(
+        self,
+        claim: str,
+        evidence_texts: dict[str, str],
+        *,
+        preferred_ids: list[str] | None = None,
+    ) -> ResearchClaim:
+        if not evidence_texts:
+            return ResearchClaim(claim=claim)
+        snippets = []
+        for cid, text in list(evidence_texts.items())[:8]:
+            snippets.append(f"[{cid}] {text[:400]}")
+        prompt = (
+            "Classify the claim against the evidence. Reply with JSON only:\n"
+            '{"status":"supported|partially_supported|contradicted|no_evidence",'
+            '"evidence_ids":["id"],"confidence":0.0}\n'
+            f"Claim: {claim}\nEvidence:\n" + "\n".join(snippets)
+        )
+        try:
+            response = self._llm.invoke([Message(role="user", content=prompt)])
+            raw = (response.content or "").strip()
+            start = raw.find("{")
+            end = raw.rfind("}")
+            if start < 0 or end <= start:
+                raise ValueError("no json")
+            payload = json.loads(raw[start : end + 1])
+            status = ClaimSupportStatus(
+                str(payload.get("status") or "no_evidence").lower()
+            )
+            ids = [str(x) for x in (payload.get("evidence_ids") or [])]
+            conf = float(payload.get("confidence") or 0.0)
+            return ResearchClaim(
+                claim=claim,
+                evidence_ids=ids,
+                support_status=status,
+                confidence=max(0.0, min(1.0, conf)),
+            )
+        except (ValueError, TypeError, KeyError, json.JSONDecodeError):
+            return self._fallback.assess(
+                claim, evidence_texts, preferred_ids=preferred_ids
+            )
+
+
 def extract_claims_from_text(text: str) -> list[str]:
     """Split synthesis into atomic claim sentences."""
     parts = []
@@ -40,27 +195,45 @@ def extract_claims_from_text(text: str) -> list[str]:
 def assess_claim_support(
     claim: str,
     evidence_texts: dict[str, str],
+    *,
+    assessor: AbstractClaimAssessor | None = None,
+    preferred_ids: list[str] | None = None,
 ) -> ResearchClaim:
-    claim_lower = claim.lower()
-    matched: list[str] = []
-    for chunk_id, text in evidence_texts.items():
-        overlap = sum(
-            1 for term in claim_lower.split() if len(term) > 3 and term in text.lower()
+    active = assessor or LexicalClaimAssessor()
+    return active.assess(claim, evidence_texts, preferred_ids=preferred_ids)
+
+
+def render_verified_answer(
+    draft: AnswerDraft,
+    claims: list[ResearchClaim],
+) -> str:
+    """Render final answer from verified claims only (drop unsupported)."""
+    kept = [
+        c
+        for c in claims
+        if c.support_status
+        in (
+            ClaimSupportStatus.SUPPORTED,
+            ClaimSupportStatus.PARTIALLY_SUPPORTED,
         )
-        if overlap >= 2:
-            matched.append(chunk_id)
-    if len(matched) >= 2:
-        status = ClaimSupportStatus.SUPPORTED
-        confidence = 0.9
-    elif len(matched) == 1:
-        status = ClaimSupportStatus.PARTIALLY_SUPPORTED
-        confidence = 0.5
-    else:
-        status = ClaimSupportStatus.NO_EVIDENCE
-        confidence = 0.0
-    return ResearchClaim(
-        claim=claim,
-        evidence_ids=matched,
-        support_status=status,
-        confidence=confidence,
-    )
+    ]
+    if not kept:
+        contradicted = [
+            c for c in claims if c.support_status == ClaimSupportStatus.CONTRADICTED
+        ]
+        if contradicted:
+            return (
+                "Evidence contradicts key claims; no verified answer is available.\n"
+                + "\n".join(f"- {c.claim}" for c in contradicted[:5])
+            )
+        return draft.raw_answer or "Insufficient verified evidence."
+    lines = []
+    for index, claim in enumerate(kept, start=1):
+        markers = " ".join(f"[{eid}]" for eid in claim.evidence_ids[:3])
+        lines.append(f"{claim.claim}. {markers}".strip())
+    return "\n".join(lines)
+
+
+def _content_terms_overlap(claim_terms: list[str], text_lower: str) -> bool:
+    content = [t for t in claim_terms if t not in {"that", "this", "with", "from"}]
+    return sum(1 for t in content if t in text_lower) >= 2

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field
 
+from fairlib.modules.memory.sparse_encoder import tokenize
+from fairlib.modules.research.claim_support import _NEGATION
 from fairlib.modules.research.evidence_grader import EvidenceGrade, EvidenceItem
 from fairlib.modules.research.query_planner import ResearchPlan
 
@@ -13,12 +15,19 @@ class ResearchGapReport(BaseModel):
     supported_questions: list[str] = Field(default_factory=list)
     weak_questions: list[str] = Field(default_factory=list)
     unsupported_questions: list[str] = Field(default_factory=list)
+    contradicted_questions: list[str] = Field(default_factory=list)
     new_queries: list[str] = Field(default_factory=list)
     stop_reason: str | None = None
+    coverage: float = 0.0
+    evidence_matrix: dict[str, dict[str, str]] = Field(default_factory=dict)
+    marginal_gain: float = 0.0
 
 
 class ResearchGapAnalyzer:
     """Decide whether another research iteration is justified."""
+
+    def __init__(self, *, min_marginal_gain: float = 0.05) -> None:
+        self.min_marginal_gain = min_marginal_gain
 
     def analyze(
         self,
@@ -26,44 +35,63 @@ class ResearchGapAnalyzer:
         evidence: list[EvidenceItem],
         *,
         previous_queries: list[str] | None = None,
+        previous_coverage: float | None = None,
     ) -> ResearchGapReport:
         previous_queries = previous_queries or []
         supported: list[str] = []
         weak: list[str] = []
         unsupported: list[str] = []
-        for question in plan.required_evidence or plan.sub_questions:
-            q_terms = set(question.lower().split())
-            relevant = [
-                item
-                for item in evidence
-                if item.grade == EvidenceGrade.RELEVANT
-                and any(term in item.text.lower() for term in q_terms if len(term) > 3)
-            ]
-            partial = [
-                item
-                for item in evidence
-                if item.grade == EvidenceGrade.PARTIALLY_RELEVANT
-                and any(term in item.text.lower() for term in q_terms if len(term) > 3)
-            ]
-            if relevant:
+        contradicted: list[str] = []
+        matrix: dict[str, dict[str, str]] = {}
+
+        questions = plan.required_evidence or plan.sub_questions
+        for question in questions:
+            q_terms = [t for t in tokenize(question) if len(t) > 3]
+            row: dict[str, str] = {}
+            support_hits = 0
+            partial_hits = 0
+            contradict_hits = 0
+            for item in evidence:
+                cell = self._cell(question, q_terms, item)
+                row[item.chunk_id or item.source_url] = cell
+                if cell == "support":
+                    support_hits += 1
+                elif cell == "partial":
+                    partial_hits += 1
+                elif cell == "contradict":
+                    contradict_hits += 1
+            matrix[question] = row
+            if contradict_hits and support_hits == 0:
+                contradicted.append(question)
+            elif support_hits:
                 supported.append(question)
-            elif partial:
+            elif partial_hits:
                 weak.append(question)
             else:
                 unsupported.append(question)
 
         new_queries = []
-        for question in unsupported + weak:
-            candidate = f"{question} primary source evidence"
-            if candidate not in previous_queries:
+        for question in unsupported + weak + contradicted:
+            missing = _missing_focus(question, evidence)
+            candidate = f"{question} {missing}".strip()
+            if candidate not in previous_queries and question not in previous_queries:
                 new_queries.append(candidate)
 
-        sufficient = not unsupported and len(supported) >= max(
-            1, len(plan.sub_questions) // 2
+        total_q = max(1, len(questions))
+        coverage = (len(supported) + 0.5 * len(weak)) / total_q
+        prev = previous_coverage if previous_coverage is not None else 0.0
+        marginal = coverage - prev
+
+        sufficient = (
+            not unsupported
+            and not contradicted
+            and len(supported) >= max(1, len(plan.sub_questions) // 2)
         )
         stop_reason = None
         if sufficient:
             stop_reason = "COMPLETED"
+        elif previous_coverage is not None and marginal < self.min_marginal_gain:
+            stop_reason = "NO_NEW_EVIDENCE"
         elif not new_queries:
             stop_reason = "NO_NEW_EVIDENCE"
 
@@ -72,6 +100,46 @@ class ResearchGapAnalyzer:
             supported_questions=supported,
             weak_questions=weak,
             unsupported_questions=unsupported,
+            contradicted_questions=contradicted,
             new_queries=new_queries,
             stop_reason=stop_reason,
+            coverage=coverage,
+            evidence_matrix=matrix,
+            marginal_gain=marginal,
         )
+
+    def _cell(self, question: str, q_terms: list[str], item: EvidenceItem) -> str:
+        text = item.text.lower()
+        terms = q_terms or [t for t in tokenize(question) if len(t) > 2]
+        if not terms:
+            return "unknown"
+        overlap = sum(1 for term in terms if term in text)
+        if overlap == 0:
+            return "unknown"
+        q_neg = bool(_NEGATION.search(question.lower()))
+        e_neg = bool(_NEGATION.search(text))
+        if q_neg != e_neg and overlap >= 2:
+            return "contradict"
+        # Honor prior grader: RELEVANT + any match is support.
+        if item.grade == EvidenceGrade.RELEVANT and overlap >= 1:
+            return "support"
+        if overlap >= max(2, len(terms) // 3):
+            return "support"
+        if overlap >= 1 or item.grade == EvidenceGrade.PARTIALLY_RELEVANT:
+            return "partial"
+        return "unknown"
+
+
+def _missing_focus(question: str, evidence: list[EvidenceItem]) -> str:
+    """Build a targeted follow-up fragment from uncovered query terms."""
+    terms = [t for t in tokenize(question) if len(t) > 3]
+    covered = set()
+    for item in evidence:
+        lower = item.text.lower()
+        for term in terms:
+            if term in lower:
+                covered.add(term)
+    missing = [t for t in terms if t not in covered]
+    if missing:
+        return " ".join(missing[:6]) + " quantitative evidence"
+    return "primary source comparative experiment"

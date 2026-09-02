@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field
 
-from fairlib.modules.research.claim_support import ResearchClaim
+from fairlib.modules.research.claim_support import AnswerDraft, ResearchClaim
 from fairlib.modules.research.evidence_grader import EvidenceItem
 from fairlib.modules.research.query_planner import ResearchPlan
 
@@ -21,6 +21,8 @@ class ResearchState(BaseModel):
     unresolved_questions: list[str] = Field(default_factory=list)
     iteration: int = 0
     network_requests: int = 0
+    coverage_history: list[float] = Field(default_factory=list)
+    evidence_matrix: dict[str, dict[str, str]] = Field(default_factory=dict)
 
 
 class DeepResearchReport(BaseModel):
@@ -39,3 +41,5 @@ class DeepResearchReport(BaseModel):
     citations: list[str] = Field(default_factory=list)
     unresolved_questions: list[str] = Field(default_factory=list)
     stop_reason: str = "COMPLETED"
+    draft: AnswerDraft | None = None
+    citation_fabrication_rate: float = 0.0

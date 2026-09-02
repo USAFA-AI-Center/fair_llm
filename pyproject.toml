@@ -194,6 +194,12 @@ test = [
     "build>=1.2",
 ]
 
+[tool.pytest.ini_options]
+markers = [
+    "retrieval_bench: offline retrieval benchmark (stratified subset by default)",
+    "retrieval_bench_full: full 200-500 query retrieval pack (set RETRIEVAL_BENCH=full)",
+]
+
 [tool.coverage.run]
 source = ["fairlib"]
 omit = [

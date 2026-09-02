@@ -36,7 +36,11 @@ class ResearchGapActionVerifier(AbstractActionVerifier):
             plan,
             ctx.evidence,
             previous_queries=ctx.search_queries_run,
+            previous_coverage=getattr(ctx, "coverage", None),
         )
+        ctx.coverage = gap.coverage
+        if hasattr(ctx, "evidence_matrix"):
+            ctx.evidence_matrix = gap.evidence_matrix
         if gap.evidence_sufficient:
             ctx.stop_reason = gap.stop_reason or "COMPLETED"
             ctx.phase = "finalize"

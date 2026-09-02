@@ -33,3 +33,5 @@ class ResearchContext:
     citations: list[str] = field(default_factory=list)
     domain_counts: dict[str, int] = field(default_factory=dict)
     last_search_query: str = ""
+    coverage: float | None = None
+    evidence_matrix: dict[str, dict[str, str]] = field(default_factory=dict)

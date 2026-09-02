@@ -273,32 +273,24 @@ Web search returns cleaned page content; chunks preserve source URLs for grounde
 
 ### Deep Web Research (minimal example)
 
-Ordinary Web-to-RAG runs a single search → ingest → retrieve pass. Deep Web Research adds federated discovery, optional Firecrawl/Crawl4AI acquisition, hybrid dense+sparse retrieval (Qdrant via `fair-llm[rag-qdrant]`), and a bounded plan/search/grade/gap loop via `DeepResearchTool`.
+Ordinary Web-to-RAG runs a single search → ingest → retrieve pass. Deep Web Research adds federated discovery, optional Firecrawl/Crawl4AI acquisition, hybrid dense+sparse retrieval (Qdrant via `fair-llm[rag-qdrant]` + `research.retrieval.backend=qdrant`), claim↔evidence verification, and a bounded plan/search/grade/gap loop.
+
+Prefer the single factory so demos, tools, and tests share one wiring:
 
 ```python
 import asyncio
 import os
-from fairlib import DeepResearchTool, SentenceTransformerEmbedder
+from fairlib import settings
 from fairlib.modules.action.tools.builtin_tools.web_searcher import WebSearcherTool
-from fairlib.modules.memory.research_memory import ResearchMemoryStore
-from fairlib.modules.memory.vector_faiss import FaissVectorStore
-from fairlib.modules.research.content_acquisition import build_default_acquisition_router
-from fairlib.modules.research.federated_search import FederatedSearch
-from fairlib.modules.research.orchestrator import DeepResearchOrchestrator
-from fairlib import SimpleRetriever
+from fairlib.modules.action.tools.deep_research_tool import DeepResearchTool
+from fairlib.modules.research.stack_factory import build_research_stack
 
-searcher = WebSearcherTool({
-    "tavily_api_key": os.environ["TAVILY_API_KEY"],
-    "exa_api_key": os.environ.get("EXA_API_KEY"),
-})
-store = FaissVectorStore(SentenceTransformerEmbedder(), index_dir="out/deep_research")
-orchestrator = DeepResearchOrchestrator(
-    FederatedSearch(searcher.providers),
-    build_default_acquisition_router(),
-    ResearchMemoryStore(store),
-    SimpleRetriever(store),
+searcher = WebSearcherTool({"tavily_api_key": os.environ["TAVILY_API_KEY"]})
+stack = build_research_stack(settings, searcher=searcher, index_dir="out/deep_research")
+tool = DeepResearchTool(
+    stack.orchestrator,
+    network_egress=searcher.network_egress + stack.acquisition.network_egress,
 )
-tool = DeepResearchTool(orchestrator, network_egress=searcher.network_egress)
 
 async def run():
     out = await tool.acall(tool.input_schema(query="latest hybrid RAG retrieval benchmarks"))
@@ -306,6 +298,8 @@ async def run():
 
 asyncio.run(run())
 ```
+
+Retrieval eval pack (300 judged offline queries): `tests/fixtures/retrieval_bench/`. CI runs a stratified subset; full pack: `RETRIEVAL_BENCH=full pytest -m retrieval_bench_full`.
 
 See `demos/demo_deep_web_research.py` for structured console output (plan stats, acquisition, retrieval metrics, grounded answer).
 

@@ -1,4 +1,4 @@
-"""Concurrent multi-provider web search with merge and dedupe."""
+"""Concurrent multi-provider web search with rank-based RRF fusion."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 
 from fairlib.core.log import get_logger
 from fairlib.modules.action.tools.builtin_tools.web_searcher import SearchProvider
+from fairlib.modules.memory.retrieval_fusion import reciprocal_rank_fusion
 from fairlib.modules.memory.web_ingest import canonicalize_url
 from fairlib.modules.research.source_scoring import score_source
 
@@ -26,7 +27,9 @@ class FederatedSearchResult(BaseModel):
     original_query: str = ""
     providers: list[str] = Field(default_factory=list)
     provider_scores: dict[str, float] = Field(default_factory=dict)
+    provider_ranks: dict[str, int] = Field(default_factory=dict)
     relevance_score: float = 0.0
+    rrf_score: float = 0.0
     quality: dict[str, float] = Field(default_factory=dict)
 
 
@@ -38,9 +41,15 @@ class FederatedSearch:
         providers: Sequence[SearchProvider],
         *,
         max_concurrency: int = 3,
+        provider_weights: dict[str, float] | None = None,
+        rrf_k: int = 60,
     ) -> None:
         self.providers = list(providers)
         self._sem = asyncio.Semaphore(max_concurrency)
+        self.provider_weights = {
+            k.lower(): float(v) for k, v in (provider_weights or {}).items()
+        }
+        self.rrf_k = rrf_k
 
     async def search(
         self,
@@ -50,6 +59,10 @@ class FederatedSearch:
         max_results_per_provider: int = 10,
         search_type: str = "general",
         extract_content: bool = False,
+        freshness_required: bool = False,
+        preferred_source_types: Sequence[str] | None = None,
+        academic_required: bool = False,
+        primary_source_required: bool = False,
     ) -> list[FederatedSearchResult]:
         selected = self._select_providers(provider_names)
         tasks = [
@@ -63,17 +76,30 @@ class FederatedSearch:
             for provider in selected
         ]
         batches = await asyncio.gather(*tasks, return_exceptions=True)
+
+        # Per-provider ranked URL lists for RRF (ignore incomparable raw scores).
+        provider_rank_lists: list[list[str]] = []
+        provider_weight_list: list[float] = []
         merged: dict[str, FederatedSearchResult] = {}
-        for batch in batches:
+
+        for provider, batch in zip(selected, batches):
             if isinstance(batch, Exception):
                 logger.warning("Federated provider failed: %s", batch)
                 continue
-            for item in batch:
+            default_pname = (provider.name or "unknown").lower()
+            if batch:
+                default_pname = (
+                    batch[0].get("source_provider") or default_pname
+                ).lower()
+            weight = self.provider_weights.get(default_pname, 1.0)
+            ranked_urls: list[str] = []
+            for rank, item in enumerate(batch, start=1):
                 canonical = canonicalize_url(item.get("url") or "")
                 if not canonical:
                     continue
-                provider = item.get("source_provider") or "unknown"
+                ranked_urls.append(canonical)
                 score = float(item.get("relevance_score") or 0.0)
+                pname = (item.get("source_provider") or default_pname).lower()
                 if canonical not in merged:
                     merged[canonical] = FederatedSearchResult(
                         title=item.get("title") or "",
@@ -82,32 +108,54 @@ class FederatedSearch:
                         raw_content=item.get("raw_content"),
                         date_published=item.get("date_published"),
                         author=item.get("author"),
-                        source_provider=provider,
+                        source_provider=pname,
                         original_query=query,
-                        providers=[provider],
-                        provider_scores={provider: score},
+                        providers=[pname],
+                        provider_scores={pname: score},
+                        provider_ranks={pname: rank},
                         relevance_score=score,
                     )
                 else:
                     existing = merged[canonical]
-                    if provider not in existing.providers:
-                        existing.providers.append(provider)
-                    existing.provider_scores[provider] = score
-                    existing.relevance_score = max(existing.relevance_score, score)
+                    if pname not in existing.providers:
+                        existing.providers.append(pname)
+                    existing.provider_scores[pname] = score
+                    existing.provider_ranks[pname] = rank
                     if not existing.raw_content and item.get("raw_content"):
                         existing.raw_content = item.get("raw_content")
                     if len(item.get("snippet") or "") > len(existing.snippet):
                         existing.snippet = item.get("snippet") or ""
+            if ranked_urls:
+                provider_rank_lists.append(ranked_urls)
+                provider_weight_list.append(weight)
+
+        if provider_rank_lists:
+            fused = reciprocal_rank_fusion(
+                provider_rank_lists,
+                k=self.rrf_k,
+                weights=provider_weight_list,
+            )
+            # Recover approximate RRF score from rank position.
+            rrf_by_url = {url: 1.0 / (1 + i) for i, url in enumerate(fused)}
+        else:
+            rrf_by_url = {}
 
         results = list(merged.values())
         for result in results:
+            canonical = canonicalize_url(result.url)
+            result.rrf_score = float(rrf_by_url.get(canonical, 0.0))
             result.quality = score_source(
                 result.model_dump(),
                 query,
                 provider_count=len(result.providers),
+                freshness_required=freshness_required,
+                preferred_source_types=preferred_source_types,
+                academic_required=academic_required,
+                primary_source_required=primary_source_required,
+                provider_rrf_score=result.rrf_score,
             )
             result.relevance_score = result.quality["total"]
-        results.sort(key=lambda r: r.relevance_score, reverse=True)
+        results.sort(key=lambda r: (r.relevance_score, r.rrf_score), reverse=True)
         return results
 
     def _select_providers(

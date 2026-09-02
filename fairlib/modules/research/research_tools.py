@@ -79,11 +79,43 @@ class ResearchFederatedSearchTool(AbstractTool):
         if tool_input.query not in self.context.search_queries_run:
             self.context.search_queries_run.append(tool_input.query)
         try:
+            plan = self.context.plan
             discovered = await self.federated.search(
                 tool_input.query,
                 provider_names=self.provider_names,
                 extract_content=True,
+                freshness_required=bool(
+                    self.context.freshness_required
+                    or (plan.freshness_required if plan else False)
+                ),
+                preferred_source_types=(
+                    list(plan.preferred_source_types) if plan else None
+                ),
+                academic_required=bool(plan.academic_required) if plan else False,
+                primary_source_required=(
+                    bool(plan.primary_source_required) if plan else False
+                ),
             )
+            bus = getattr(self, "_event_bus", None)
+            if bus is not None:
+                from fairlib.core.events import (
+                    ResearchSearchFusedEvent,
+                    ResearchSearchQueryIssuedEvent,
+                )
+
+                bus.emit(
+                    ResearchSearchQueryIssuedEvent(
+                        query=tool_input.query,
+                        provider_count=len(self.provider_names or [])
+                        or len(getattr(self.federated, "providers", []) or []),
+                    )
+                )
+                bus.emit(
+                    ResearchSearchFusedEvent(
+                        query=tool_input.query,
+                        result_count=len(discovered),
+                    )
+                )
         except ToolInvocationError:
             raise
         except (OSError, TimeoutError, RuntimeError) as exc:

@@ -43,6 +43,14 @@ __all__ = [
     "ResearchIterationStartedEvent",
     "ResearchProviderFailureEvent",
     "ResearchSourceAcquiredEvent",
+    "ResearchSearchQueryIssuedEvent",
+    "ResearchSearchFusedEvent",
+    "ResearchDenseCandidatesEvent",
+    "ResearchSparseCandidatesEvent",
+    "ResearchRRFCompletedEvent",
+    "ResearchRerankCompletedEvent",
+    "ResearchClaimVerifiedEvent",
+    "ResearchGapDetectedEvent",
     "ScheduledGroup",
     "StreamFinishReason",
     "StreamSource",
@@ -662,6 +670,71 @@ class ResearchProviderFailureEvent(FairlibEvent):
 
     tool_name: str
     detail: str
+
+
+@dataclass(frozen=True)
+class ResearchSearchQueryIssuedEvent(FairlibEvent):
+    """A federated search query was issued."""
+
+    query: str
+    provider_count: int
+
+
+@dataclass(frozen=True)
+class ResearchSearchFusedEvent(FairlibEvent):
+    """Provider-ranked results were fused (RRF)."""
+
+    query: str
+    result_count: int
+
+
+@dataclass(frozen=True)
+class ResearchDenseCandidatesEvent(FairlibEvent):
+    """Dense retrieval returned candidate IDs."""
+
+    query: str
+    candidate_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ResearchSparseCandidatesEvent(FairlibEvent):
+    """Sparse/BM25 retrieval returned candidate IDs."""
+
+    query: str
+    candidate_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ResearchRRFCompletedEvent(FairlibEvent):
+    """Dense+sparse RRF fusion completed."""
+
+    query: str
+    fused_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ResearchRerankCompletedEvent(FairlibEvent):
+    """Cross-encoder / reranker completed."""
+
+    query: str
+    selected_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ResearchClaimVerifiedEvent(FairlibEvent):
+    """A synthesized claim was verified against evidence."""
+
+    claim: str
+    status: str
+    evidence_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ResearchGapDetectedEvent(FairlibEvent):
+    """Gap analysis found unsupported or contradicted questions."""
+
+    unsupported_count: int
+    coverage: float
 
 
 @dataclass(frozen=True)

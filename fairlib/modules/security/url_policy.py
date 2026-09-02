@@ -16,8 +16,11 @@ _METADATA_HOSTS = frozenset(
 )
 
 
-def validate_fetch_url(url: str, *, tool_name: str = "web_fetch") -> tuple[str, int]:
-    """Validate URL scheme/host and return (host, port) for egress checks."""
+def validate_url_syntax(url: str, *, tool_name: str = "web_fetch") -> tuple[str, int]:
+    """Validate scheme/host/metadata without DNS resolution.
+
+    Use for inline/provider content that will not trigger an outbound fetch.
+    """
     parsed = urlparse(url.strip())
     scheme = (parsed.scheme or "").lower()
     if scheme not in ("http", "https"):
@@ -39,18 +42,30 @@ def validate_fetch_url(url: str, *, tool_name: str = "web_fetch") -> tuple[str, 
             tool_name=tool_name,
             kind=ToolInvocationError.Kind.EGRESS_DENIED,
         )
-    port = parsed.port or (443 if scheme == "https" else 80)
-    _reject_private_host(host, tool_name=tool_name)
-    return host, port
-
-
-def _reject_private_host(host: str, *, tool_name: str) -> None:
     if host == "localhost":
         raise ToolInvocationError(
             "Blocked localhost destination",
             tool_name=tool_name,
             kind=ToolInvocationError.Kind.EGRESS_DENIED,
         )
+    try:
+        addr = ipaddress.ip_address(host)
+    except ValueError:
+        pass
+    else:
+        _check_addr(addr, host, tool_name=tool_name)
+    port = parsed.port or (443 if scheme == "https" else 80)
+    return host, port
+
+
+def validate_fetch_url(url: str, *, tool_name: str = "web_fetch") -> tuple[str, int]:
+    """Validate URL and resolve DNS to reject private/reserved destinations."""
+    host, port = validate_url_syntax(url, tool_name=tool_name)
+    _reject_private_host(host, tool_name=tool_name)
+    return host, port
+
+
+def _reject_private_host(host: str, *, tool_name: str) -> None:
     try:
         addr = ipaddress.ip_address(host)
     except ValueError:

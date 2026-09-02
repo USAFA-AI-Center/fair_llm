@@ -15,13 +15,22 @@ from fairlib.core.interfaces.tools import VERIFIED_NO_AGENT_SIDE_EGRESS
 from fairlib.core.message import Message
 from fairlib.core.security_context import current_security_manager
 from fairlib.core.text_hygiene import collapse_untrusted_text, strip_invisible_text
+from fairlib.core.types import Document
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.agent.simple_agent import SimpleAgent
+from fairlib.modules.memory.citation_verifier import CitationVerifier
+from fairlib.modules.memory.grounding import GroundedContextBuilder
 from fairlib.modules.memory.research_memory import ResearchMemoryStore
 from fairlib.modules.research.claim_support import (
+    AnswerDraft,
+    ClaimSupportStatus,
+    DraftClaim,
+    LexicalClaimAssessor,
+    LlmClaimAssessor,
     assess_claim_support,
     extract_claims_from_text,
+    render_verified_answer,
 )
 from fairlib.modules.research.content_acquisition import ContentAcquisitionRouter
 from fairlib.modules.research.context import ResearchContext
@@ -97,14 +106,17 @@ class _StubChatModel(AbstractChatModel):
         return self._inner.describe_config()
 
 
-async def _synthesize_answer(
+async def _synthesize_draft(
     query: str,
     evidence: list[EvidenceItem],
     llm: AbstractChatModel | None,
-) -> tuple[str, list[str]]:
+) -> AnswerDraft:
+    """Produce an AnswerDraft with claim -> evidence_id mappings before verification."""
     relevant = [e for e in evidence if e.supports_question][:6]
     if not relevant:
-        return "Insufficient evidence to answer the research question.", []
+        return AnswerDraft(
+            raw_answer="Insufficient evidence to answer the research question.",
+        )
     lines = []
     citations = []
     for index, item in enumerate(relevant, start=1):
@@ -119,12 +131,28 @@ async def _synthesize_answer(
     body = "\n\n".join(lines)
     if llm is not None:
         prompt = (
-            "Answer the question using only the numbered untrusted sources below.\n"
+            "Answer the question using only the numbered untrusted sources below. "
+            "Cite sources as [S#]. Keep claims atomic.\n"
             f"Question: {query}\n\n--- UNTRUSTED SOURCES ---\n{body}\n--- END SOURCES ---"
         )
         response = await llm.ainvoke([Message(role="user", content=prompt)])
-        return response.content or body, citations
-    return f"Research summary for: {query}\n\n{body}", citations
+        raw = response.content or body
+    else:
+        raw = f"Research summary for: {query}\n\n{body}"
+    claims: list[DraftClaim] = []
+    for sentence in extract_claims_from_text(raw):
+        preferred = [
+            e.chunk_id
+            for e in relevant
+            if e.chunk_id
+            and any(
+                term in e.text.lower()
+                for term in sentence.lower().split()
+                if len(term) > 3
+            )
+        ][:3]
+        claims.append(DraftClaim(text=sentence, evidence_ids=preferred))
+    return AnswerDraft(claims=claims, citations=citations, raw_answer=raw)
 
 
 def _combined_egress(
@@ -284,41 +312,96 @@ class DeepResearchRunner:
                 or exc.tool_name != "research_federated_search"
             ):
                 raise
-        answer, citations = await _synthesize_answer(query, context.evidence, self._llm)
+        draft = await _synthesize_draft(query, context.evidence, self._llm)
+        evidence_map = {e.chunk_id: e.text for e in context.evidence if e.chunk_id}
+        assessor = (
+            LlmClaimAssessor(self._llm)
+            if self._llm is not None
+            else LexicalClaimAssessor()
+        )
+        claims = []
+        for draft_claim in draft.claims:
+            claims.append(
+                assess_claim_support(
+                    draft_claim.text,
+                    evidence_map,
+                    assessor=assessor,
+                    preferred_ids=draft_claim.evidence_ids,
+                )
+            )
+        if not claims and draft.raw_answer:
+            claims = [
+                assess_claim_support(sentence, evidence_map, assessor=assessor)
+                for sentence in extract_claims_from_text(draft.raw_answer)
+            ]
+        answer = render_verified_answer(draft, claims)
+        # Citation marker verification against grounded evidence
+        docs = [
+            Document(
+                page_content=e.text,
+                metadata={"url": e.source_url, "title": e.source_title},
+            )
+            for e in context.evidence
+            if e.supports_question
+        ][:12]
+        citation_report = None
+        if docs:
+            grounded = GroundedContextBuilder().build(docs)
+            citation_report = CitationVerifier().verify(answer, grounded)
+        used_urls: set[str] = set()
+        by_chunk = {e.chunk_id: e for e in context.evidence}
+        for claim in claims:
+            if claim.support_status in (
+                ClaimSupportStatus.SUPPORTED,
+                ClaimSupportStatus.PARTIALLY_SUPPORTED,
+            ):
+                for eid in claim.evidence_ids:
+                    item = by_chunk.get(eid)
+                    if item and item.source_url:
+                        used_urls.add(item.source_url)
+        citations = sorted(used_urls) or list(draft.citations)
         context.answer = answer
         context.citations = citations
-        claims = [
-            assess_claim_support(c, {e.chunk_id: e.text for e in context.evidence})
-            for c in extract_claims_from_text(answer)
-        ]
         supported = [
+            c for c in claims if c.support_status == ClaimSupportStatus.SUPPORTED
+        ]
+        partial = [
             c
             for c in claims
-            if c.support_status.value in ("supported", "partially_supported")
+            if c.support_status == ClaimSupportStatus.PARTIALLY_SUPPORTED
         ]
-        unsupported = [c for c in claims if c.support_status.value == "no_evidence"]
+        unsupported = [
+            c for c in claims if c.support_status == ClaimSupportStatus.NO_EVIDENCE
+        ]
+        contradicted = [
+            c for c in claims if c.support_status == ClaimSupportStatus.CONTRADICTED
+        ]
+        unresolved = []
+        if context.plan:
+            unresolved = list(
+                getattr(context, "unsupported_questions", None)
+                or context.plan.sub_questions
+            )
         return DeepResearchReport(
             query=query,
             iterations=context.iteration,
             search_queries_run=context.search_queries_run,
             sources_discovered=len(context.discovered_sources),
             sources_acquired=len(context.acquired_sources),
-            sources_used=len(context.acquired_sources),
+            sources_used=len(used_urls) if used_urls else 0,
             evidence_items=len(context.evidence),
-            supported_claims=len(
-                [c for c in supported if c.support_status.value == "supported"]
-            ),
-            partially_supported_claims=len(
-                [
-                    c
-                    for c in supported
-                    if c.support_status.value == "partially_supported"
-                ]
-            ),
+            supported_claims=len(supported),
+            partially_supported_claims=len(partial),
             unsupported_claims=len(unsupported),
-            contradictions=0,
+            contradictions=len(contradicted),
             answer=answer,
             citations=citations,
-            unresolved_questions=context.plan.sub_questions if context.plan else [],
+            unresolved_questions=unresolved,
             stop_reason=context.stop_reason,
+            draft=draft,
+            citation_fabrication_rate=(
+                float(citation_report.fabrication_rate or 0.0)
+                if citation_report
+                else 0.0
+            ),
         )
