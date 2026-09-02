@@ -289,13 +289,13 @@ from fairlib.modules.action.tools.deep_research_tool import DeepResearchTool
 from fairlib.modules.research.stack_factory import build_research_stack
 
 searcher = WebSearcherTool({"tavily_api_key": os.environ["TAVILY_API_KEY"]})
-from fairlib.modules.mal.null_chat_model import NullChatModel
+from fairlib.modules.mal.openai_adapter import OpenAIAdapter
 from fairlib.utils.chunking import HierarchicalChunker
 stack = build_research_stack(
     settings,
     searcher=searcher,
     chunker=HierarchicalChunker(),
-    llm=NullChatModel(),
+    llm=OpenAIAdapter(model_name="gpt-4o"),
     index_dir="out/deep_research",
 )
 tool = DeepResearchTool(
