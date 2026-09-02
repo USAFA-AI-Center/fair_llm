@@ -11,12 +11,13 @@ from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractRetriever, AbstractVectorStore
-from fairlib.core.interfaces.reranker import AbstractReranker, IdentityReranker
+from fairlib.core.interfaces.reranker import AbstractReranker
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.limits import bounded, exception_text
 from fairlib.core.log import get_logger
 from fairlib.core.optional_deps import MissingExtraError
 from fairlib.modules.memory.hybrid_retriever import HybridDenseSparseRetriever
+from fairlib.modules.memory.reranker import CrossEncoderReranker, IdentityReranker
 from fairlib.modules.memory.research_memory import ResearchMemoryStore
 from fairlib.modules.memory.retriever import SimpleRetriever
 from fairlib.modules.memory.retriever_rerank import CrossEncoderRerankingRetriever
@@ -208,8 +209,6 @@ def build_research_stack(
 
     active_reranker = reranker
     if active_reranker is None and cross_encoder is not None:
-        from fairlib.core.interfaces.reranker import CrossEncoderReranker
-
         active_reranker = CrossEncoderReranker(cross_encoder)
 
     if active_reranker is not None and not isinstance(

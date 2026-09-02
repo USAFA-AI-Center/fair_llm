@@ -1,0 +1,251 @@
+"""Regression tests for PR169 close-all Batch1 findings."""
+
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+
+from fairlib.core.types import Document
+from fairlib.modules.memory.reranker import IdentityReranker
+from fairlib.modules.memory.retriever_rerank import CrossEncoderRerankingRetriever
+from fairlib.modules.memory.vector_inmemory import InMemoryVectorStore
+from fairlib.modules.memory.web_ingest import WebRAGIngestor
+from fairlib.modules.research.agent_factory import _combined_egress
+from fairlib.modules.research.content_acquisition import ContentAcquisitionRouter
+from fairlib.modules.research.context import ResearchContext
+from fairlib.modules.research.federated_search import FederatedSearchResult
+from fairlib.modules.research.gap_verifier import ResearchGapActionVerifier
+from fairlib.modules.research.query_planner import ResearchPlan, ResearchQueryPlanner
+from fairlib.modules.research.workflow_planner import ResearchWorkflowPlanner
+from fairlib.utils.chunking import SemanticChunker
+
+
+class _BaseRetriever:
+    def retrieve(self, query, top_k=5, **kwargs):
+        return [
+            Document("a", {"id": "1"}),
+            Document("b", {"id": "2"}),
+        ][:top_k]
+
+    async def aretrieve(self, query, top_k=5, **kwargs):
+        return self.retrieve(query, top_k=top_k, **kwargs)
+
+
+@pytest.mark.asyncio
+async def test_s15_sync_rerank_and_plan_inside_running_loop():
+    """S-15: sync paths must not call run_until_complete."""
+    retriever = CrossEncoderRerankingRetriever(
+        _BaseRetriever(), reranker=IdentityReranker(), rerank_k=2
+    )
+    docs = retriever.retrieve("q", top_k=1)
+    assert len(docs) == 1
+
+    ctx = ResearchContext()
+    planner = ResearchWorkflowPlanner(ctx, ResearchQueryPlanner(None))
+    step = planner.plan([], user_input="sync plan query")
+    assert step is not None
+    assert ctx.original_query == "sync plan query"
+
+
+def test_s20_page_budget_falls_through_to_retrieve():
+    """S-20: acquire page budget hits retrieve, not finalize."""
+    ctx = ResearchContext(
+        phase="acquire",
+        original_query="q",
+        pages_acquired=3,
+        pending_acquire=[
+            FederatedSearchResult(
+                title="t",
+                url="https://example.com/x",
+                snippet="s",
+                raw_content="body",
+                source_provider="tavily",
+            )
+        ],
+        acquire_index=0,
+        acquired_sources=[{"url": "https://example.com/prior"}],
+    )
+    planner = ResearchWorkflowPlanner(
+        ctx, ResearchQueryPlanner(None), max_total_pages=3
+    )
+    step = planner._next_step()
+    assert ctx.phase == "gap_check"
+    assert step.actions[0].tool_name == "research_retrieve_evidence"
+
+
+def test_s21_drain_pending_searches_before_retrieve():
+    """S-21: after acquire batch, more pending searches run before retrieve."""
+    ctx = ResearchContext(
+        phase="acquire",
+        original_query="q",
+        pending_search_queries=["q2"],
+        pending_acquire=[],
+        acquire_index=0,
+        search_queries_run=["q1"],
+    )
+    planner = ResearchWorkflowPlanner(ctx, ResearchQueryPlanner(None))
+    step = planner._next_step()
+    assert ctx.phase == "search" or step.actions[0].tool_name == "research_federated_search"
+    assert step.actions[0].tool_name == "research_federated_search"
+    assert step.actions[0].tool_input.query == "q2"
+
+
+@pytest.mark.asyncio
+async def test_s21_gap_followups_prepended():
+    from fairlib.core.interfaces.action_verifier import VerificationContext
+    from fairlib.modules.research.gap_analysis import ResearchGapReport
+
+    ctx = ResearchContext(
+        plan=ResearchPlan(
+            original_query="q",
+            search_queries=["planned"],
+            required_evidence=["e"],
+        ),
+        pending_search_queries=["leftover-plan"],
+        search_queries_run=["planned"],
+        iteration=1,
+        evidence=[],
+    )
+
+    class _Gap:
+        def analyze(self, *args, **kwargs):
+            return ResearchGapReport(
+                evidence_sufficient=False,
+                coverage=0.1,
+                new_queries=["follow-up-a"],
+                unsupported_questions=["e"],
+                weak_questions=[],
+                evidence_matrix={},
+                stop_reason="NEED_MORE",
+            )
+
+    verifier = ResearchGapActionVerifier(ctx, _Gap(), max_iterations=4)
+    result = await verifier.averify(
+        VerificationContext(
+            step=1,
+            tool_name="research_retrieve_evidence",
+            tool_input={},
+            observation="ok",
+            succeeded=True,
+        )
+    )
+    assert not result.passed
+    assert ctx.pending_search_queries[0] == "follow-up-a"
+    assert "leftover-plan" in ctx.pending_search_queries
+
+
+def test_s23_context_resets_on_new_user_input():
+    ctx = ResearchContext(
+        pages_acquired=9,
+        network_requests=9,
+        search_queries_run=["old"],
+        stop_reason="BUDGET_EXHAUSTED",
+        freshness_required=True,
+    )
+    planner = ResearchWorkflowPlanner(
+        ctx, ResearchQueryPlanner(None), max_search_queries=12
+    )
+    planner.plan([], user_input="fresh question")
+    assert ctx.pages_acquired == 0
+    assert ctx.network_requests == 0
+    assert ctx.search_queries_run == []
+    assert ctx.freshness_required is True
+    assert ctx.original_query == "fresh question"
+    assert ctx.phase == "search"
+
+
+def test_s27_indexed_sources_only_after_add_succeeds():
+    class _FailStore(InMemoryVectorStore):
+        def add_documents(self, documents):
+            raise RuntimeError("disk full")
+
+    class _Searcher:
+        def search_results(self, query, **kwargs):
+            return [
+                {
+                    "title": "t",
+                    "url": "https://example.com/a",
+                    "raw_content": "enough text to chunk into a document body here",
+                    "source_provider": "tavily",
+                }
+            ]
+
+    import fairlib.modules.memory.web_ingest as wi
+
+    orig = wi.validate_fetch_url
+    wi.validate_fetch_url = lambda url, tool_name=None: ("example.com", 443)
+    try:
+        report = asyncio.run(
+            WebRAGIngestor(
+                _Searcher(), _FailStore(), chunker=SemanticChunker()
+            ).aingest("q")
+        )
+    finally:
+        wi.validate_fetch_url = orig
+    assert report.indexed_sources == 0
+    assert report.indexed_chunks == 0
+    assert report.failures
+
+
+def test_s30_tavily_error_body_bounded():
+    from fairlib.modules.action.tools.builtin_tools.web_searcher import (
+        TavilySearchProvider,
+    )
+
+    provider = TavilySearchProvider(api_key="k")
+    huge = "x" * 3_000_000
+
+    class _Resp:
+        status_code = 500
+        text = huge
+
+        def json(self):
+            raise ValueError("not json")
+
+    class _Session:
+        def post(self, *args, **kwargs):
+            return _Resp()
+
+    provider.session = _Session()
+    with provider._session_lock:
+        pass
+    from fairlib.core.errors import ToolInvocationError
+
+    with pytest.raises(ToolInvocationError) as ei:
+        provider.search("q")
+    assert len(str(ei.value)) < 2000
+
+
+def test_s32_combined_egress_none_when_empty():
+    class _Fed:
+        providers = []
+
+    router = ContentAcquisitionRouter([])
+    assert _combined_egress(_Fed(), router) is None
+
+
+def test_s33_firecrawl_wraps_request_errors(monkeypatch):
+    import requests
+
+    from fairlib.core.errors import ToolInvocationError
+    from fairlib.modules.research.content_acquisition import FirecrawlContentProvider
+
+    monkeypatch.setattr(
+        "fairlib.modules.research.content_acquisition.validate_fetch_url",
+        lambda url, tool_name=None: ("example.com", 443),
+    )
+    provider = FirecrawlContentProvider("key")
+
+    def boom(*args, **kwargs):
+        raise requests.ConnectionError("down")
+
+    class _Session:
+        def post(self, *args, **kwargs):
+            return boom()
+
+        headers = {}
+
+    provider._session = _Session()
+    with pytest.raises(ToolInvocationError, match="Firecrawl network error"):
+        provider._scrape_sync("https://example.com/x", {"url": "https://example.com/x"})

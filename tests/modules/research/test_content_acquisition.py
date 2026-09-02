@@ -32,6 +32,10 @@ async def test_inline_provider_uses_search_content():
 async def test_router_prefers_inline_then_firecrawl(monkeypatch):
     from fairlib.modules.research.content_acquisition import AcquiredDocument
 
+    monkeypatch.setattr(
+        "fairlib.modules.research.content_acquisition.validate_fetch_url",
+        lambda url, tool_name=None: ("example.com", 443),
+    )
     inline = InlineProviderContent()
     firecrawl = FirecrawlContentProvider("key")
 

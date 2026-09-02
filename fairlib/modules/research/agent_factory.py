@@ -11,7 +11,6 @@ from fairlib.core.interfaces.chunking import ChunkingStrategy
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
 from fairlib.core.interfaces.memory import AbstractMemory, AbstractRetriever
-from fairlib.core.interfaces.tools import VERIFIED_NO_AGENT_SIDE_EGRESS
 from fairlib.core.message import Message
 from fairlib.core.security_context import current_security_manager
 from fairlib.core.text_hygiene import collapse_untrusted_text, strip_invisible_text
@@ -160,12 +159,13 @@ async def _synthesize_draft(
 def _combined_egress(
     federated_search: FederatedSearch,
     acquisition_router: ContentAcquisitionRouter,
-) -> tuple[tuple[str, int], ...] | object:
+) -> tuple[tuple[str, int], ...] | None:
     targets = set(acquisition_router.network_egress)
     for provider in getattr(federated_search, "providers", ()):
         targets.update(provider.network_egress)
     if not targets:
-        return VERIFIED_NO_AGENT_SIDE_EGRESS
+        # Dynamic / undeclared targets (e.g. Crawl4AI); never claim verified-no-TCP.
+        return None
     return tuple(sorted(targets))
 
 

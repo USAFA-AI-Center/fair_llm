@@ -12,6 +12,7 @@ from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 from pydantic import BaseModel, Field
 
 from fairlib.core.errors import ToolInvocationError
+from fairlib.core.limits import bounded, exception_text
 from fairlib.core.interfaces.chunking import ChunkingStrategy
 from fairlib.core.interfaces.memory import AbstractVectorStore
 from fairlib.core.interfaces.tools import AbstractTool
@@ -122,6 +123,7 @@ class WebRAGIngestor:
         report.discovered = len(results)
         seen: set[tuple[str, str]] = set()
         documents: list[Document] = []
+        prepared_sources = 0
         retrieved_at = datetime.now(timezone.utc).isoformat()
 
         for item in results:
@@ -130,7 +132,7 @@ class WebRAGIngestor:
                 try:
                     validate_fetch_url(url, tool_name="web_rag_ingest")
                 except ToolInvocationError as exc:
-                    report.failures.append(str(exc))
+                    report.failures.append(bounded(exception_text(exc), 500))
                     report.skipped_sources += 1
                     continue
             raw_content = item.get("raw_content")
@@ -144,20 +146,20 @@ class WebRAGIngestor:
                     report.skipped_sources += 1
                     continue
 
-            text = str(raw_content).strip()
-            if not text:
+            body = str(raw_content).strip()
+            if not body:
                 report.skipped_sources += 1
                 continue
 
             canonical = canonicalize_url(url)
-            digest = content_digest(text)
+            digest = content_digest(body)
             dedupe_key = (canonical, digest)
             if dedupe_key in seen:
                 report.duplicate_sources += 1
                 continue
             seen.add(dedupe_key)
 
-            chunks = self.chunker.split_text(text, max_chars=self.max_chunk_chars)
+            chunks = self.chunker.split_text(body, max_chars=self.max_chunk_chars)
             if not chunks:
                 report.skipped_sources += 1
                 continue
@@ -178,13 +180,15 @@ class WebRAGIngestor:
                 }
                 documents.append(Document(page_content=chunk, metadata=metadata))
 
-            report.indexed_sources += 1
+            prepared_sources += 1
 
         if documents:
             try:
                 self.vector_store.add_documents(documents)
-                report.indexed_chunks = len(documents)
             except Exception as exc:
-                report.failures.append(str(exc))
+                report.failures.append(bounded(exception_text(exc), 500))
+                return report
+            report.indexed_chunks = len(documents)
+            report.indexed_sources = prepared_sources
 
         return report

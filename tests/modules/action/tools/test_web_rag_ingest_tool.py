@@ -1,3 +1,4 @@
+import pytest
 """Integration tests for WebRAGIngestTool."""
 
 import asyncio
@@ -11,6 +12,17 @@ from fairlib.modules.action.tools.web_rag_ingest_tool import (
 from fairlib.modules.memory.vector_inmemory import InMemoryVectorStore
 from fairlib.modules.memory.web_ingest import WebRAGIngestor
 from fairlib.utils.chunking import SemanticChunker
+
+
+@pytest.fixture(autouse=True)
+def _no_live_dns_for_web_rag(monkeypatch):
+    from fairlib.modules.security.url_policy import validate_url_syntax
+
+    monkeypatch.setattr(
+        "fairlib.modules.memory.web_ingest.validate_fetch_url",
+        validate_url_syntax,
+    )
+
 
 
 class _FakeSearcher:

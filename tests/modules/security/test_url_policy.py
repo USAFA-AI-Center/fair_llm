@@ -8,7 +8,13 @@ from fairlib.core.errors import ToolInvocationError
 from fairlib.modules.security.url_policy import validate_fetch_url, validate_url_syntax
 
 
-def test_validate_fetch_url_accepts_public_https():
+def test_validate_fetch_url_accepts_public_https(monkeypatch):
+    import socket
+
+    def _fake_getaddrinfo(host, *args, **kwargs):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 0, "", ("93.184.216.34", 0))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", _fake_getaddrinfo)
     host, port = validate_fetch_url("https://example.com/path")
     assert host == "example.com"
     assert port == 443

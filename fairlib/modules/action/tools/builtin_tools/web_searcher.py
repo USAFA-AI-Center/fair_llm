@@ -18,6 +18,7 @@ from fairlib.core.interfaces.tools import (
     TextResult,
     ToolOutput,
 )
+from fairlib.core.limits import bounded, exact_str
 from fairlib.core.log import get_logger
 from fairlib.core.prompts import DateContextMixin
 
@@ -264,7 +265,7 @@ class TavilySearchProvider(SearchProvider):
                     "error", "Unknown error"
                 )
             except ValueError:
-                error_msg = response.text or "Unknown error"
+                error_msg = bounded(exact_str(response.text) or "Unknown error", 500)
             raise ToolInvocationError(
                 f"Tavily search failed: {error_msg}", tool_name="web_searcher"
             )
@@ -377,7 +378,7 @@ class ExaSearchProvider(SearchProvider):
                     "message", "Unknown error"
                 )
             except ValueError:
-                error_msg = response.text or "Unknown error"
+                error_msg = bounded(exact_str(response.text) or "Unknown error", 500)
             raise ToolInvocationError(
                 f"Exa search failed: {error_msg}", tool_name="web_searcher"
             )

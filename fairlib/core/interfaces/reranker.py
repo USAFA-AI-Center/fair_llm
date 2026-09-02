@@ -1,4 +1,4 @@
-"""Reranker contracts and adapters for retrieve-wide / rerank-narrow."""
+"""Reranker contracts for retrieve-wide / rerank-narrow."""
 
 from __future__ import annotations
 
@@ -18,8 +18,10 @@ class RankedDocument:
 
 
 class AbstractReranker(abc.ABC):
+    """Sync-first reranker; async callers use arerank."""
+
     @abc.abstractmethod
-    async def rerank(
+    def rerank(
         self,
         query: str,
         documents: Sequence[Document],
@@ -27,49 +29,10 @@ class AbstractReranker(abc.ABC):
     ) -> list[RankedDocument]:
         raise NotImplementedError
 
-
-class CrossEncoderReranker(AbstractReranker):
-    """Local sentence-transformers CrossEncoder adapter."""
-
-    def __init__(self, cross_encoder) -> None:
-        self.cross_encoder = cross_encoder
-
-    async def rerank(
+    async def arerank(
         self,
         query: str,
         documents: Sequence[Document],
         top_k: int,
     ) -> list[RankedDocument]:
-        if not documents:
-            return []
-        pairs = [(query, doc.page_content) for doc in documents]
-        scores = await asyncio.to_thread(self.cross_encoder.predict, pairs)
-        order = sorted(
-            range(len(documents)), key=lambda i: float(scores[i]), reverse=True
-        )
-        ranked: list[RankedDocument] = []
-        for rank, idx in enumerate(order[:top_k], start=1):
-            ranked.append(
-                RankedDocument(
-                    document=documents[idx],
-                    score=float(scores[idx]),
-                    rank=rank,
-                )
-            )
-        return ranked
-
-
-class IdentityReranker(AbstractReranker):
-    """Pass-through reranker for tests / when no cross-encoder is configured."""
-
-    async def rerank(
-        self,
-        query: str,
-        documents: Sequence[Document],
-        top_k: int,
-    ) -> list[RankedDocument]:
-        del query
-        return [
-            RankedDocument(document=doc, score=float(len(documents) - i), rank=i + 1)
-            for i, doc in enumerate(documents[:top_k])
-        ]
+        return await asyncio.to_thread(self.rerank, query, documents, top_k)

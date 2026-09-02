@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from typing import Any
 
 from fairlib.modules.research.evidence_grader import EvidenceItem
@@ -37,3 +37,9 @@ class ResearchContext:
     evidence_matrix: dict[str, dict[str, str]] = field(default_factory=dict)
     unsupported_questions: list[str] = field(default_factory=list)
     weak_questions: list[str] = field(default_factory=list)
+
+    def reset(self) -> None:
+        """Clear all session fields to defaults (new user_input / new run)."""
+        blank = ResearchContext()
+        for item in fields(self):
+            setattr(self, item.name, getattr(blank, item.name))

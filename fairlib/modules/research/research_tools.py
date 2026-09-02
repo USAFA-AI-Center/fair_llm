@@ -60,7 +60,7 @@ class ResearchFederatedSearchTool(AbstractTool):
         federated: FederatedSearch,
         context: ResearchContext,
         *,
-        network_egress: tuple[tuple[str, int], ...] = (),
+        network_egress: tuple[tuple[str, int], ...] | None = None,
         provider_names: list[str] | None = None,
     ) -> None:
         self.federated = federated
@@ -182,7 +182,7 @@ class ResearchAcquireIngestTool(AbstractTool):
         context: ResearchContext,
         *,
         chunker: ChunkingStrategy,
-        network_egress: tuple[tuple[str, int], ...] = (),
+        network_egress: tuple[tuple[str, int], ...] | None = None,
         max_chunk_chars: int = 2400,
     ) -> None:
         self.acquisition = acquisition

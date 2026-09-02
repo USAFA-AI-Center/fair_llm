@@ -31,6 +31,15 @@ class ResearchQueryPlanner:
     def __init__(self, llm: AbstractChatModel | None = None) -> None:
         self.llm = llm
 
+    def plan_sync(self, query: str, *, freshness_required: bool = False) -> ResearchPlan:
+        """Heuristic-only sync plan; LLM-backed planning requires await plan()."""
+        if self.llm is not None:
+            raise NotImplementedError(
+                "LLM-backed ResearchQueryPlanner.plan_sync is not supported; "
+                "use await plan()"
+            )
+        return self._plan_heuristic(query, freshness_required=freshness_required)
+
     async def plan(
         self, query: str, *, freshness_required: bool = False
     ) -> ResearchPlan:

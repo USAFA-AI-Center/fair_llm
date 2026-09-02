@@ -64,9 +64,14 @@ class ResearchGapActionVerifier(AbstractActionVerifier):
             return VerificationResult.approve()
         if gap.new_queries:
             ctx.iteration += 1
-            ctx.pending_search_queries.extend(
+            followups = [
                 q for q in gap.new_queries if q not in ctx.search_queries_run
-            )
+            ]
+            # Prepend gap follow-ups so they run before leftover plan queries (S-21).
+            remaining = [
+                q for q in ctx.pending_search_queries if q not in followups
+            ]
+            ctx.pending_search_queries = followups + remaining
             ctx.phase = "search"
             ctx.stop_reason = gap.stop_reason
             return VerificationResult.reject(

@@ -44,22 +44,31 @@ class ResearchWorkflowPlanner(AbstractPlanner):
         self.max_network_requests = max_network_requests
         self.max_results_per_domain = max_results_per_domain
 
+    def _begin_query(self, user_input: str, plan) -> ToolCallBatch | FinalAnswer:
+        ctx = self.context
+        freshness = ctx.freshness_required
+        ctx.reset()
+        ctx.freshness_required = freshness
+        ctx.original_query = user_input
+        ctx.plan = plan
+        ctx.pending_search_queries = list(plan.search_queries)
+        ctx.phase = "search"
+        ctx.iteration = 1
+        return self._next_step()
+
     async def aplan(
         self,
         messages: List[Message],
         user_input: Optional[str] = None,
         **kwargs,
     ) -> Union[ToolCallBatch, FinalAnswer]:
+        del messages, kwargs
         ctx = self.context
         if user_input is not None:
-            ctx.original_query = user_input
-            ctx.plan = await self.query_planner.plan(
+            plan = await self.query_planner.plan(
                 user_input, freshness_required=ctx.freshness_required
             )
-            ctx.pending_search_queries = list(ctx.plan.search_queries)
-            ctx.phase = "search"
-            ctx.iteration = 1
-            return self._next_step()
+            return self._begin_query(user_input, plan)
 
         if ctx.phase == "finalize":
             return FinalAnswer(text=ctx.answer)
@@ -71,41 +80,74 @@ class ResearchWorkflowPlanner(AbstractPlanner):
         user_input: Optional[str] = None,
         **kwargs,
     ) -> Union[ToolCallBatch, FinalAnswer]:
-        import asyncio
+        """Sync planning; LLM-backed query planning requires aplan."""
+        del messages, kwargs
+        ctx = self.context
+        if user_input is not None:
+            plan = self.query_planner.plan_sync(
+                user_input, freshness_required=ctx.freshness_required
+            )
+            return self._begin_query(user_input, plan)
 
-        return asyncio.get_event_loop().run_until_complete(
-            self.aplan(messages, user_input, **kwargs)
+        if ctx.phase == "finalize":
+            return FinalAnswer(text=ctx.answer)
+        return self._next_step()
+
+    def _emit_budget_exhausted(self) -> None:
+        bus = getattr(self, "_event_bus", None)
+        if bus is not None:
+            from fairlib.core.events import ResearchBudgetExhaustedEvent
+
+            bus.emit(ResearchBudgetExhaustedEvent(stop_reason="BUDGET_EXHAUSTED"))
+
+    def _search_query_budget_hit(self) -> bool:
+        return len(self.context.search_queries_run) >= self.max_search_queries
+
+    def _acquire_caps_hit(self) -> bool:
+        ctx = self.context
+        return (
+            len(ctx.acquired_sources) >= self.max_sources
+            or ctx.network_requests >= self.max_network_requests
+            or ctx.pages_acquired >= self.max_total_pages
         )
 
-    def _budget_exhausted(self) -> bool:
+    def _advance_after_acquire_batch(self) -> Union[ToolCallBatch, FinalAnswer]:
+        """More pending searches first; otherwise retrieve (S-20/S-21)."""
         ctx = self.context
-        exhausted = False
-        if len(ctx.search_queries_run) >= self.max_search_queries:
-            ctx.stop_reason = "BUDGET_EXHAUSTED"
-            exhausted = True
-        elif ctx.network_requests >= self.max_network_requests:
-            ctx.stop_reason = "BUDGET_EXHAUSTED"
-            exhausted = True
-        elif ctx.pages_acquired >= self.max_total_pages:
-            ctx.stop_reason = "BUDGET_EXHAUSTED"
-            exhausted = True
-        if exhausted:
-            bus = getattr(self, "_event_bus", None)
-            if bus is not None:
-                from fairlib.core.events import ResearchBudgetExhaustedEvent
-
-                bus.emit(ResearchBudgetExhaustedEvent(stop_reason="BUDGET_EXHAUSTED"))
-            return True
-        return False
+        if (
+            ctx.pending_search_queries
+            and not self._search_query_budget_hit()
+            and ctx.network_requests < self.max_network_requests
+            and ctx.pages_acquired < self.max_total_pages
+        ):
+            ctx.phase = "search"
+            return self._next_step()
+        ctx.phase = "retrieve"
+        return self._next_step()
 
     def _next_step(self) -> Union[ToolCallBatch, FinalAnswer]:
         ctx = self.context
-        if self._budget_exhausted():
-            ctx.phase = "finalize"
-            return FinalAnswer(text=ctx.answer or "Budget exhausted.")
 
         if ctx.phase == "search":
+            if self._search_query_budget_hit():
+                ctx.stop_reason = "BUDGET_EXHAUSTED"
+                self._emit_budget_exhausted()
+                # Retrieve once if pages are indexed but evidence not yet pulled;
+                # if we already retrieved (gap asked for more), finalize.
+                if not ctx.evidence and (
+                    ctx.acquired_sources or ctx.pages_acquired
+                ):
+                    ctx.phase = "retrieve"
+                    return self._next_step()
+                ctx.phase = "finalize"
+                return FinalAnswer(text=ctx.answer or "Budget exhausted.")
             if not ctx.pending_search_queries:
+                if (
+                    ctx.acquire_index < len(ctx.pending_acquire)
+                    and not self._acquire_caps_hit()
+                ):
+                    ctx.phase = "acquire"
+                    return self._next_step()
                 ctx.phase = "retrieve"
                 return self._next_step()
             query = ctx.pending_search_queries.pop(0)
@@ -123,9 +165,12 @@ class ResearchWorkflowPlanner(AbstractPlanner):
 
         if ctx.phase == "acquire":
             while ctx.acquire_index < len(ctx.pending_acquire):
-                if len(ctx.acquired_sources) >= self.max_sources:
-                    ctx.phase = "retrieve"
-                    return self._next_step()
+                # Page/network/source caps fall through to retrieve (S-20),
+                # or to the next pending search when budget still allows (S-21).
+                if self._acquire_caps_hit():
+                    ctx.stop_reason = "BUDGET_EXHAUSTED"
+                    self._emit_budget_exhausted()
+                    return self._advance_after_acquire_batch()
                 item = ctx.pending_acquire[ctx.acquire_index]
                 ctx.acquire_index += 1
                 domain = domain_from_url(item.url)
@@ -149,8 +194,7 @@ class ResearchWorkflowPlanner(AbstractPlanner):
                         ),
                     ),
                 )
-            ctx.phase = "retrieve"
-            return self._next_step()
+            return self._advance_after_acquire_batch()
 
         if ctx.phase == "retrieve":
             ctx.phase = "gap_check"
