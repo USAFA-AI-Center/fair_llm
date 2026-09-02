@@ -44,7 +44,7 @@ async def main() -> None:
     tavily_key = settings.search_engine.tavily_api_key or os.getenv("TAVILY_API_KEY")
     if not tavily_key:
         print("Set TAVILY_API_KEY or search_engine.tavily_api_key in settings.yml.")
-        sys.exit(1)
+        return
 
     searcher = WebSearcherTool(
         {
@@ -88,7 +88,7 @@ async def main() -> None:
     print(f"Skipped:            {report.skipped_sources}")
     if report.failures:
         print(f"Failures:           {report.failures}")
-        sys.exit(1)
+        return
 
     base = SimpleRetriever(store)
     reranker = CrossEncoderRerankingRetriever(
@@ -120,9 +120,12 @@ async def main() -> None:
                 return AnthropicAdapter(model_name=cfg.model_name)
             if provider in {"huggingface", "hf", "local", "ollama"}:
                 return HuggingFaceAdapter(cfg.model_name)
-            raise SystemExit(f"Unsupported demo provider: {cfg.provider}")
+            print(f"Unsupported demo provider: {cfg.provider}")
+            return None
 
         llm = _llm_from_settings()
+        if llm is None:
+            return
         prompt = (
             "Answer using only the numbered sources. Cite as [S#].\n\n"
             + output.render()

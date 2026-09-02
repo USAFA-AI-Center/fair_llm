@@ -25,6 +25,7 @@ from fairlib.modules.research.gap_analysis import ResearchGapAnalyzer
 from fairlib.utils.chunking import SemanticChunker
 
 _CHUNKER = SemanticChunker()
+from fairlib.modules.mal.null_chat_model import NullChatModel
 from fairlib.modules.research.orchestrator import DeepResearchOrchestrator
 from fairlib.modules.research.query_planner import ResearchPlan, ResearchQueryPlanner
 
@@ -107,6 +108,7 @@ def _orchestrator(
         retriever,
         chunker=_CHUNKER,
         planner=planner,
+        llm=NullChatModel(),
         max_iterations=max_iterations,
         max_search_queries=max_search_queries,
         max_sources=40,

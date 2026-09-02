@@ -37,9 +37,8 @@ def _chat_model_from_settings():
         return AnthropicAdapter(model_name=cfg.model_name)
     if provider in {"huggingface", "hf", "local", "ollama"}:
         return HuggingFaceAdapter(cfg.model_name)
-    raise SystemExit(
-        f"Unsupported settings.models[{key!r}].provider={cfg.provider!r} for demo"
-    )
+    print(f"Unsupported settings.models[{key!r}].provider={cfg.provider!r} for demo")
+    return None
 
 
 async def main() -> None:
@@ -55,7 +54,7 @@ async def main() -> None:
     exa_key = getattr(search_cfg, "exa_api_key", None) or os.getenv("EXA_API_KEY")
     if not tavily_key and not exa_key:
         print("Set TAVILY_API_KEY and/or EXA_API_KEY (or configure settings.yml).")
-        sys.exit(1)
+        return
 
     searcher_cfg: dict = {
         "max_results": getattr(search_cfg, "web_search_max_results", 5),
@@ -73,6 +72,8 @@ async def main() -> None:
 
     searcher = WebSearcherTool(searcher_cfg)
     llm = _chat_model_from_settings()
+    if llm is None:
+        return
     stack = build_research_stack(
         settings,
         searcher=searcher,

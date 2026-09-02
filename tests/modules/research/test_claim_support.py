@@ -6,6 +6,7 @@ import pytest
 
 from fairlib.core.grounding import CitationKind, extract_citations
 from fairlib.core.message import Message
+from fairlib.modules.mal.null_chat_model import NullChatModel
 from fairlib.modules.research.claim_support import (
     AnswerDraft,
     ClaimSupportStatus,
@@ -290,6 +291,7 @@ async def test_runner_citations_ignore_draft_when_no_evidence(monkeypatch):
         memory_store=object(),  # type: ignore[arg-type]
         retriever=object(),  # type: ignore[arg-type]
         chunker=object(),  # type: ignore[arg-type]
+        llm=NullChatModel(),
     )
     report = await runner.run("query")
     assert report.unsupported_claims >= 1

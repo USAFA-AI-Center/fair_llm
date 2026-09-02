@@ -2,15 +2,15 @@
 
 from __future__ import annotations
 
-from typing import Sequence
+from typing import List, Sequence
 
-from fairlib.core.errors import ToolInvocationError
+from fairlib.core.errors import ConfigurationError, ToolInvocationError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.grounding import escape_grounding_delimiters
 from fairlib.core.interfaces.chunking import ChunkingStrategy
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel
-from fairlib.core.interfaces.memory import AbstractRetriever
+from fairlib.core.interfaces.memory import AbstractMemory, AbstractRetriever
 from fairlib.core.message import Message
 from fairlib.core.security_context import current_security_manager
 from fairlib.core.text_hygiene import collapse_untrusted_text, strip_invisible_text
@@ -18,8 +18,6 @@ from fairlib.core.types import Document
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.agent.simple_agent import SimpleAgent
-from fairlib.modules.mal.null_chat_model import NullChatModel
-from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.memory.citation_verifier import CitationVerifier
 from fairlib.modules.memory.grounding import GroundedContextBuilder
 from fairlib.modules.memory.research_memory import ResearchMemoryStore
@@ -49,6 +47,22 @@ from fairlib.modules.research.research_tools import (
     ResearchRetrieveEvidenceTool,
 )
 from fairlib.modules.research.workflow_planner import ResearchWorkflowPlanner
+
+
+class _TurnMemory(AbstractMemory):
+    """Keeps the SimpleAgent turn record for failed-run reproducibility."""
+
+    def __init__(self) -> None:
+        self._history: List[Message] = []
+
+    def add_message(self, message: Message) -> None:
+        self._history.append(message)
+
+    def get_history(self) -> List[Message]:
+        return list(self._history)
+
+    def clear(self) -> None:
+        self._history.clear()
 
 
 async def _synthesize_draft(
@@ -178,7 +192,7 @@ def build_deep_research_agent(
         llm,
         workflow,
         executor,
-        WorkingMemory(),
+        _TurnMemory(),
         max_steps=max_iterations * (max_search_queries + max_sources + 3),
         stateless=True,
         events=bus,
@@ -229,8 +243,6 @@ class DeepResearchRunner:
         if self.provider_names is not None:
             selected = federated_search.select_providers(self.provider_names)
             if not selected:
-                from fairlib.core.errors import ConfigurationError
-
                 raise ConfigurationError(
                     f"No federated search providers matched names: {self.provider_names}"
                 )
@@ -245,7 +257,10 @@ class DeepResearchRunner:
         max_iters = (
             max_iterations if max_iterations is not None else self.max_iterations
         )
-        agent_llm = self._llm if self._llm is not None else NullChatModel()
+        if self._llm is None:
+            raise ConfigurationError(
+                "DeepResearchRunner requires an llm; pass NullChatModel() for model-free runs"
+            )
         agent, context = build_deep_research_agent(
             self._federated_search,
             self._acquisition_router,
@@ -254,7 +269,7 @@ class DeepResearchRunner:
             chunker=self._chunker,
             planner=self._planner,
             gap_analyzer=self._gap_analyzer,
-            llm=agent_llm,
+            llm=self._llm,
             max_iterations=max_iters,
             max_search_queries=self.max_search_queries,
             max_sources=self.max_sources,
