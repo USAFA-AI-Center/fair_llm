@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from typing import List
 
+from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.memory import AbstractRetriever
 from fairlib.core.interfaces.reranker import AbstractReranker, CrossEncoderReranker
 from fairlib.core.types import Document
@@ -32,7 +33,7 @@ class CrossEncoderRerankingRetriever(AbstractRetriever):
         elif cross_encoder is not None:
             self.reranker = CrossEncoderReranker(cross_encoder)
         else:
-            raise ValueError("cross_encoder or reranker is required")
+            raise ConfigurationError("cross_encoder or reranker is required")
 
     def retrieve(self, query: str, top_k: int = 5, **kwargs) -> List[Document]:
         candidates: List[Document] = (

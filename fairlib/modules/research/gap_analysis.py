@@ -82,7 +82,7 @@ class ResearchGapAnalyzer:
         prev = previous_coverage if previous_coverage is not None else 0.0
         marginal = coverage - prev
 
-        # F-014: weak/partial questions block COMPLETED (no weak majority).
+        # weak/partial questions block COMPLETED (no weak majority).
         sufficient = (
             not unsupported
             and not contradicted
@@ -122,7 +122,7 @@ class ResearchGapAnalyzer:
         e_neg = bool(_NEGATION.search(text))
         if q_neg != e_neg and overlap >= 2:
             return "contradict"
-        # F-017: no RELEVANT+overlap>=1 shortcut (interrogatives falsely support).
+        # no RELEVANT+overlap>=1 shortcut (interrogatives falsely support).
         if overlap >= max(2, len(terms) // 3):
             return "support"
         if overlap >= 1 or item.grade == EvidenceGrade.PARTIALLY_RELEVANT:

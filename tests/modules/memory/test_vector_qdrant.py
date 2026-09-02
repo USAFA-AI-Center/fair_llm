@@ -7,6 +7,8 @@ import sys
 import types
 from types import SimpleNamespace
 
+import pytest
+
 from fairlib.core.types import Document
 from fairlib.modules.memory.sparse_encoder import SparseTermEncoder, tokenize
 from fairlib.modules.memory.vector_qdrant import QdrantVectorStore, _sparse_to_qdrant
@@ -37,7 +39,7 @@ class _FakeClient:
         limit = kwargs.get("limit", 5)
         selected = self.points[:limit]
         return SimpleNamespace(
-            points=[SimpleNamespace(id=p["id"], payload=p["payload"]) for p in selected]
+            points=[SimpleNamespace(id=p.id, payload=p.payload) for p in selected]
         )
 
 
@@ -57,6 +59,9 @@ def test_tokenize_lowercases():
 
 
 def test_qdrant_add_and_dense_search():
+    pytest.importorskip("qdrant_client")
+    from qdrant_client.models import PointStruct, SparseVector
+
     client = _FakeClient()
     store = QdrantVectorStore(
         _FakeEmbedder(),
@@ -69,15 +74,17 @@ def test_qdrant_add_and_dense_search():
     ]
     store.add_documents(docs)
     assert len(client.points) == 2
-    # Stored sparse values are raw TF (integers as floats), not IDF-scaled
-    sparse = client.points[0]["vector"]["sparse"]
-    assert all(isinstance(v, float) for v in sparse["values"])
+    assert isinstance(client.points[0], PointStruct)
+    sparse = client.points[0].vector["sparse"]
+    assert isinstance(sparse, SparseVector)
+    assert all(isinstance(v, float) for v in sparse.values)
     results = store.similarity_search("agentic rag", k=1)
     assert len(results) == 1
     assert "agentic" in results[0].page_content
 
 
 def test_qdrant_deterministic_point_id_from_chunk_id():
+    pytest.importorskip("qdrant_client")
     client = _FakeClient()
     store = QdrantVectorStore(_FakeEmbedder(), client=client)
     doc = Document(
@@ -85,9 +92,9 @@ def test_qdrant_deterministic_point_id_from_chunk_id():
         {"chunk_id": "chunk-abc", "url": "https://example.com/x"},
     )
     store.add_documents([doc])
-    first_id = client.points[0]["id"]
+    first_id = client.points[0].id
     store.add_documents([doc])
-    assert client.points[1]["id"] == first_id
+    assert client.points[1].id == first_id
 
 
 def test_qdrant_create_collection_uses_modifier_idf(monkeypatch):
@@ -134,7 +141,7 @@ def test_qdrant_create_collection_uses_modifier_idf(monkeypatch):
     monkeypatch.setitem(sys.modules, "qdrant_client", fake_qc)
     monkeypatch.setitem(sys.modules, "qdrant_client.models", fake_models)
 
-    # No client= — __init__ must import qdrant_client and create the collection.
+    # No client= - __init__ must import qdrant_client and create the collection.
     QdrantVectorStore(_FakeEmbedder(), url="http://localhost:6333")
 
     sparse_cfg = create_kwargs.get("sparse_vectors_config", {})
@@ -145,6 +152,9 @@ def test_qdrant_create_collection_uses_modifier_idf(monkeypatch):
 
 
 def test_qdrant_hybrid_search_fuses_lists():
+    pytest.importorskip("qdrant_client")
+    from qdrant_client.models import SparseVector
+
     client = _FakeClient()
     store = QdrantVectorStore(
         _FakeEmbedder(),
@@ -159,10 +169,54 @@ def test_qdrant_hybrid_search_fuses_lists():
     )
     docs = store.hybrid_search("CVE ATT&CK", dense_k=2, sparse_k=2, fused_k=2)
     assert docs
-    assert any(q.get("using") for q in client.queries)
+    sparse_queries = [q for q in client.queries if q.get("using") == "sparse"]
+    assert sparse_queries
+    assert isinstance(sparse_queries[0]["query"], SparseVector)
 
 
 def test_sparse_to_qdrant_sorted():
+    pytest.importorskip("qdrant_client")
     out = _sparse_to_qdrant({3: 1.0, 1: 2.0})
-    assert out["indices"] == [1, 3]
-    assert out["values"] == [2.0, 1.0]
+    assert list(out.indices) == [1, 3]
+    assert list(out.values) == [2.0, 1.0]
+
+
+def test_qdrant_memory_client_add_and_hybrid_search():
+    qdrant_client = pytest.importorskip("qdrant_client")
+    from qdrant_client import QdrantClient
+    from qdrant_client.models import (
+        Distance,
+        Modifier,
+        SparseVectorParams,
+        VectorParams,
+    )
+
+    client = QdrantClient(":memory:")
+    client.create_collection(
+        collection_name="fair_llm_test_hybrid",
+        vectors_config={"dense": VectorParams(size=3, distance=Distance.COSINE)},
+        sparse_vectors_config={"sparse": SparseVectorParams(modifier=Modifier.IDF)},
+    )
+    store = QdrantVectorStore(
+        _FakeEmbedder(),
+        client=client,
+        collection_name="fair_llm_test_hybrid",
+        sparse_encoder=SparseTermEncoder(),
+    )
+    store.add_documents(
+        [
+            Document(
+                "agentic rag hybrid retrieval",
+                {"chunk_id": "c1", "url": "https://example.com/a"},
+            ),
+            Document(
+                "unrelated weather forecast",
+                {"chunk_id": "c2", "url": "https://example.com/b"},
+            ),
+        ]
+    )
+    hits = store.hybrid_search("agentic rag", dense_k=2, sparse_k=2, fused_k=2)
+    assert hits
+    assert any("agentic" in d.page_content for d in hits)
+    assert getattr(store, "supports_hybrid_search", False) is True
+    del qdrant_client

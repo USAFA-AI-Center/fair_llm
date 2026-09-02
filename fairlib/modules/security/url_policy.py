@@ -83,8 +83,8 @@ def _parse_ipv4_part(part: str) -> int | None:
 def _coerce_ipv4_literal(host: str) -> ipaddress._BaseAddress | None:
     """Decode dotted, short, decimal, hex, and octal IPv4 host literals.
 
-    Browsers/curl accept forms like ``127.1``, ``2130706433``, ``0x7f000001``
-    that ``ipaddress.ip_address`` rejects — block those when private/reserved.
+    Browsers/curl accept forms like 127.1, 2130706433, 0x7f000001
+    that ipaddress.ip_address rejects - block those when private/reserved.
     """
     try:
         return ipaddress.ip_address(host)

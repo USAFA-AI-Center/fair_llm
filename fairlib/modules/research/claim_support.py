@@ -9,8 +9,11 @@ from enum import Enum
 
 from pydantic import BaseModel, Field
 
+from fairlib.core.errors import FairlibError
+from fairlib.core.grounding import escape_grounding_delimiters
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import Message
+from fairlib.core.text_hygiene import collapse_untrusted_text, strip_invisible_text
 
 _NEGATION = re.compile(
     r"\b(not|never|no|cannot|can't|doesn't|don't|without|false|incorrect|refute[sd]?)\b",
@@ -59,6 +62,15 @@ class AbstractClaimAssessor(ABC):
         preferred_ids: list[str] | None = None,
     ) -> ResearchClaim:
         raise NotImplementedError
+
+    async def aassess(
+        self,
+        claim: str,
+        evidence_texts: dict[str, str],
+        *,
+        preferred_ids: list[str] | None = None,
+    ) -> ResearchClaim:
+        return self.assess(claim, evidence_texts, preferred_ids=preferred_ids)
 
 
 class LexicalClaimAssessor(AbstractClaimAssessor):
@@ -148,52 +160,89 @@ class LlmClaimAssessor(AbstractClaimAssessor):
     ) -> ResearchClaim:
         if not evidence_texts:
             return ResearchClaim(claim=claim)
-        snippets = []
-        for cid, text in list(evidence_texts.items())[:8]:
-            snippets.append(f"[{cid}] {text[:400]}")
-        prompt = (
-            "Classify the claim against the evidence. Reply with JSON only:\n"
-            '{"status":"supported|partially_supported|contradicted|no_evidence",'
-            '"evidence_ids":["id"],"confidence":0.0}\n'
-            f"Claim: {claim}\nEvidence:\n" + "\n".join(snippets)
-        )
         try:
-            response = self._llm.invoke([Message(role="user", content=prompt)])
-            raw = (response.content or "").strip()
-            start = raw.find("{")
-            end = raw.rfind("}")
-            if start < 0 or end <= start:
-                raise ValueError("no json")
-            payload = json.loads(raw[start : end + 1])
-            status = ClaimSupportStatus(
-                str(payload.get("status") or "no_evidence").lower()
+            response = self._llm.invoke(
+                [Message(role="user", content=self._prompt(claim, evidence_texts))]
             )
-            # Never trust forged IDs — only keys present in the evidence map.
-            allowed = set(evidence_texts)
-            ids = [
-                str(x) for x in (payload.get("evidence_ids") or []) if str(x) in allowed
-            ]
-            conf = float(payload.get("confidence") or 0.0)
-            if (
-                status
-                in (
-                    ClaimSupportStatus.SUPPORTED,
-                    ClaimSupportStatus.PARTIALLY_SUPPORTED,
-                )
-                and not ids
-            ):
-                status = ClaimSupportStatus.NO_EVIDENCE
-                conf = 0.0
-            return ResearchClaim(
-                claim=claim,
-                evidence_ids=ids,
-                support_status=status,
-                confidence=max(0.0, min(1.0, conf)),
-            )
-        except (ValueError, TypeError, KeyError, json.JSONDecodeError):
+            return self._parse(claim, evidence_texts, (response.content or "").strip())
+        except (FairlibError, TypeError, KeyError, json.JSONDecodeError, ValueError):
             return self._fallback.assess(
                 claim, evidence_texts, preferred_ids=preferred_ids
             )
+
+    async def aassess(
+        self,
+        claim: str,
+        evidence_texts: dict[str, str],
+        *,
+        preferred_ids: list[str] | None = None,
+    ) -> ResearchClaim:
+        if not evidence_texts:
+            return ResearchClaim(claim=claim)
+        try:
+            response = await self._llm.ainvoke(
+                [Message(role="user", content=self._prompt(claim, evidence_texts))]
+            )
+            return self._parse(claim, evidence_texts, (response.content or "").strip())
+        except (FairlibError, TypeError, KeyError, json.JSONDecodeError, ValueError):
+            return await self._fallback.aassess(
+                claim, evidence_texts, preferred_ids=preferred_ids
+            )
+
+    def _prompt(self, claim: str, evidence_texts: dict[str, str]) -> str:
+        snippets = []
+        for cid, text in list(evidence_texts.items())[:8]:
+            clean = escape_grounding_delimiters(
+                collapse_untrusted_text(strip_invisible_text(text[:400]), max_chars=400)
+            )
+            safe_cid = escape_grounding_delimiters(
+                collapse_untrusted_text(strip_invisible_text(str(cid)), max_chars=80)
+            )
+            snippets.append(f"[{safe_cid}] {clean}")
+        body = "\n".join(snippets)
+        clean_claim = escape_grounding_delimiters(
+            collapse_untrusted_text(strip_invisible_text(claim), max_chars=500)
+        )
+        return (
+            "Classify the claim against the evidence. Reply with JSON only:\n"
+            '{"status":"supported|partially_supported|contradicted|no_evidence",'
+            '"evidence_ids":["id"],"confidence":0.0}\n'
+            f"Claim: {clean_claim}\n"
+            f"BEGIN_GROUNDED_SOURCES\n{body}\nEND_GROUNDED_SOURCES"
+        )
+
+    def _parse(
+        self,
+        claim: str,
+        evidence_texts: dict[str, str],
+        raw: str,
+    ) -> ResearchClaim:
+        start = raw.find("{")
+        end = raw.rfind("}")
+        if start < 0 or end <= start:
+            raise FairlibError("claim assessor response contained no JSON object")
+        payload = json.loads(raw[start : end + 1])
+        status = ClaimSupportStatus(str(payload.get("status") or "no_evidence").lower())
+        # Never trust forged IDs - only keys present in the evidence map.
+        allowed = set(evidence_texts)
+        ids = [str(x) for x in (payload.get("evidence_ids") or []) if str(x) in allowed]
+        conf = float(payload.get("confidence") or 0.0)
+        if (
+            status
+            in (
+                ClaimSupportStatus.SUPPORTED,
+                ClaimSupportStatus.PARTIALLY_SUPPORTED,
+            )
+            and not ids
+        ):
+            status = ClaimSupportStatus.NO_EVIDENCE
+            conf = 0.0
+        return ResearchClaim(
+            claim=claim,
+            evidence_ids=ids,
+            support_status=status,
+            confidence=max(0.0, min(1.0, conf)),
+        )
 
 
 def extract_claims_from_text(text: str) -> list[str]:
@@ -215,6 +264,17 @@ def assess_claim_support(
 ) -> ResearchClaim:
     active = assessor or LexicalClaimAssessor()
     return active.assess(claim, evidence_texts, preferred_ids=preferred_ids)
+
+
+async def aassess_claim_support(
+    claim: str,
+    evidence_texts: dict[str, str],
+    *,
+    assessor: AbstractClaimAssessor | None = None,
+    preferred_ids: list[str] | None = None,
+) -> ResearchClaim:
+    active = assessor or LexicalClaimAssessor()
+    return await active.aassess(claim, evidence_texts, preferred_ids=preferred_ids)
 
 
 def drop_ungrounded_evidence_ids(

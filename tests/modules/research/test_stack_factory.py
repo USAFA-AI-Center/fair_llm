@@ -1,4 +1,4 @@
-"""Stack factory wiring regressions (F-010, F-011)."""
+"""Stack factory wiring regressions."""
 
 from __future__ import annotations
 
@@ -7,7 +7,6 @@ from types import SimpleNamespace
 import pytest
 
 from fairlib.core.errors import ConfigurationError
-from fairlib.core.interfaces.memory import AbstractVectorStore
 from fairlib.modules.memory.hybrid_retriever import HybridDenseSparseRetriever
 from fairlib.modules.memory.retriever import SimpleRetriever
 from fairlib.modules.memory.vector_faiss import FaissVectorStore
@@ -53,7 +52,7 @@ class _NamedProvider:
 
 
 def test_qdrant_backend_fails_closed_no_faiss_fallback(monkeypatch, tmp_path):
-    """F-010: backend=qdrant + constructor failure raises; never returns FAISS."""
+    """backend=qdrant + constructor failure raises; never returns FAISS."""
     import fairlib.modules.memory.vector_qdrant as vq
 
     def _boom(*_args, **_kwargs):
@@ -73,7 +72,7 @@ def test_qdrant_backend_fails_closed_no_faiss_fallback(monkeypatch, tmp_path):
 
 
 def test_faiss_backend_uses_non_hybrid_retriever(tmp_path):
-    """F-011: FAISS lacks hybrid override — wire SimpleRetriever, not Hybrid."""
+    """FAISS lacks hybrid support - wire SimpleRetriever, not Hybrid."""
     stack = build_research_stack(
         _settings(backend="faiss"),
         searcher=_StubSearcher(),
@@ -81,13 +80,13 @@ def test_faiss_backend_uses_non_hybrid_retriever(tmp_path):
         index_dir=tmp_path,
     )
     assert isinstance(stack.vector_store, FaissVectorStore)
-    assert type(stack.vector_store).hybrid_search is AbstractVectorStore.hybrid_search
+    assert getattr(stack.vector_store, "supports_hybrid_search", False) is False
     assert isinstance(stack.retriever, SimpleRetriever)
     assert not isinstance(stack.retriever, HybridDenseSparseRetriever)
 
 
 def test_federated_respects_disabled_provider_toggles(tmp_path):
-    """F-018: settings.research.providers.exa=False must drop Exa from federated."""
+    """settings.research.providers.exa=False must drop Exa from federated."""
     searcher = _StubSearcher()
     searcher.providers = [_NamedProvider("Tavily"), _NamedProvider("Exa")]
     stack = build_research_stack(

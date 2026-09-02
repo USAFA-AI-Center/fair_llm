@@ -40,6 +40,7 @@ class ResearchGapActionVerifier(AbstractActionVerifier):
         )
         ctx.coverage = gap.coverage
         ctx.unsupported_questions = list(gap.unsupported_questions)
+        ctx.weak_questions = list(gap.weak_questions)
         if hasattr(ctx, "evidence_matrix"):
             ctx.evidence_matrix = gap.evidence_matrix
         if gap.evidence_sufficient:
@@ -55,8 +56,8 @@ class ResearchGapActionVerifier(AbstractActionVerifier):
 
                 bus.emit(ResearchBudgetExhaustedEvent(stop_reason=ctx.stop_reason))
             return VerificationResult.approve()
-        # F-020: analyzer may set NO_NEW_EVIDENCE (marginal gain) while still
-        # emitting new_queries — honor the terminal stop before continuing.
+        # analyzer may set NO_NEW_EVIDENCE (marginal gain) while still
+        # emitting new_queries - honor the terminal stop before continuing.
         if gap.stop_reason == "NO_NEW_EVIDENCE":
             ctx.stop_reason = "NO_NEW_EVIDENCE"
             ctx.phase = "finalize"

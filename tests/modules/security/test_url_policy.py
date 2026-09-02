@@ -46,7 +46,7 @@ def test_validate_fetch_url_blocks_private_and_metadata(url):
     ],
 )
 def test_validate_url_syntax_blocks_exotic_loopback_aliases(url):
-    """F-021: decimal/hex/short IPv4 and rebind suffixes without DNS."""
+    """decimal/hex/short IPv4 and rebind suffixes without DNS."""
     with pytest.raises(ToolInvocationError):
         validate_url_syntax(url)
 

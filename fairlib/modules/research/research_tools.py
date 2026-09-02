@@ -80,6 +80,11 @@ class ResearchFederatedSearchTool(AbstractTool):
             self.context.search_queries_run.append(tool_input.query)
         try:
             plan = self.context.plan
+            selected = (
+                self.federated._select_providers(self.provider_names)
+                if hasattr(self.federated, "_select_providers")
+                else list(getattr(self.federated, "providers", []) or [])
+            )
             discovered = await self.federated.search(
                 tool_input.query,
                 provider_names=self.provider_names,
@@ -106,8 +111,7 @@ class ResearchFederatedSearchTool(AbstractTool):
                 bus.emit(
                     ResearchSearchQueryIssuedEvent(
                         query=tool_input.query,
-                        provider_count=len(self.provider_names or [])
-                        or len(getattr(self.federated, "providers", []) or []),
+                        provider_count=len(selected),
                     )
                 )
                 bus.emit(
@@ -117,8 +121,8 @@ class ResearchFederatedSearchTool(AbstractTool):
                     )
                 )
         except (ToolInvocationError, OSError, TimeoutError, RuntimeError) as exc:
-            # F-019: FederatedSearch raises ToolInvocationError on all-provider
-            # fail — must set PROVIDER_FAILURE or the loop burns budget.
+            # FederatedSearch all-provider fail must set PROVIDER_FAILURE or the
+            # loop burns budget.
             self.context.stop_reason = "PROVIDER_FAILURE"
             self.context.phase = "finalize"
             bus = getattr(self, "_event_bus", None)
@@ -131,11 +135,10 @@ class ResearchFederatedSearchTool(AbstractTool):
                         detail=exception_text(exc),
                     )
                 )
-            if isinstance(exc, ToolInvocationError):
-                raise
             raise ToolInvocationError(
                 exception_text(exc),
                 tool_name=self.name,
+                raw_output=getattr(exc, "raw_output", None),
             ) from exc
         self.context.pending_acquire = list(discovered)
         self.context.acquire_index = 0

@@ -13,7 +13,9 @@ from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractRetriever, AbstractVectorStore
 from fairlib.core.interfaces.reranker import AbstractReranker, IdentityReranker
 from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.limits import bounded, exception_text
 from fairlib.core.log import get_logger
+from fairlib.core.optional_deps import MissingExtraError
 from fairlib.modules.memory.hybrid_retriever import HybridDenseSparseRetriever
 from fairlib.modules.memory.research_memory import ResearchMemoryStore
 from fairlib.modules.memory.retriever import SimpleRetriever
@@ -31,7 +33,7 @@ from fairlib.modules.research.structural_chunker import HierarchicalChunker
 
 logger = get_logger(__name__)
 
-# Settings key → substrings matched against provider.name (lower, spaces stripped).
+# Settings key -> substrings matched against provider.name (lower, spaces stripped).
 _PROVIDER_TOGGLE_KEYS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("tavily", ("tavily",)),
     ("exa", ("exa",)),
@@ -106,7 +108,7 @@ def build_research_stack(
 
     research_cfg = getattr(settings, "research", None)
 
-    # F-018: honor settings.research.providers enable flags.
+    # honor settings.research.providers enable flags.
     federated = FederatedSearch(
         _filter_providers_by_settings(searcher.providers, research_cfg)
     )
@@ -172,10 +174,11 @@ def build_research_stack(
                 collection_name=getattr(qdrant_cfg, "collection", "fair_llm_web_rag"),
             )
             logger.info("Research stack using Qdrant at %s", qdrant_url)
-        except Exception as exc:
-            # F-010: qdrant must fail closed — never silently fall back to FAISS.
+        except (MissingExtraError, OSError, RuntimeError, ConfigurationError) as exc:
+            # Qdrant must fail closed - never silently fall back to FAISS.
             raise ConfigurationError(
-                f"Qdrant vector store unavailable at {qdrant_url}: {exc}"
+                "Qdrant vector store unavailable at "
+                f"{qdrant_url}: {bounded(exception_text(exc), 500)}"
             ) from exc
     else:
         vector_store = FaissVectorStore(embedder=embedder, index_dir=str(store_dir))
@@ -190,10 +193,7 @@ def build_research_stack(
     final_k = int(getattr(retrieval_cfg, "final_k", 10) or 10)
     rerank_k = int(getattr(retrieval_cfg, "rerank_candidates", 40) or 40)
 
-    # F-011: ABC defines hybrid_search, so hasattr is always True — detect override.
-    supports_hybrid = (
-        type(vector_store).hybrid_search is not AbstractVectorStore.hybrid_search
-    )
+    supports_hybrid = bool(getattr(vector_store, "supports_hybrid_search", False))
     if supports_hybrid:
         base_retriever: AbstractRetriever = HybridDenseSparseRetriever(
             vector_store,
@@ -242,9 +242,8 @@ def build_research_stack(
         max_total_pages=getattr(loop_cfg, "max_total_pages", 100),
         max_network_requests=getattr(loop_cfg, "max_network_requests", 100),
         max_results_per_domain=getattr(quality_cfg, "max_results_per_domain", 3),
+        events=events,
     )
-    if events is not None:
-        setattr(orchestrator, "_event_bus", events)
 
     return ResearchStack(
         federated_search=federated,

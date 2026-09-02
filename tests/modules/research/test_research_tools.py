@@ -34,7 +34,7 @@ from fairlib.utils.chunking import SemanticChunker
     ],
 )
 async def test_inline_acquire_validates_blocked_url(url):
-    """F-021: inline raw_content must fail exotic loopback aliases too."""
+    """inline raw_content must fail exotic loopback aliases too."""
     router = ContentAcquisitionRouter([InlineProviderContent()])
     store = ResearchMemoryStore(InMemoryVectorStore())
     tool = ResearchAcquireIngestTool(
@@ -53,7 +53,7 @@ async def test_inline_acquire_validates_blocked_url(url):
 
 
 def test_docs_to_evidence_preserves_metadata_chunk_id():
-    """F-005: stable metadata chunk_id must not be overwritten by rank index."""
+    """stable metadata chunk_id must not be overwritten by rank index."""
     plan = ResearchPlan(original_query="q", sub_questions=["q"])
     docs = [
         Document(
@@ -72,7 +72,7 @@ def test_docs_to_evidence_preserves_metadata_chunk_id():
 
 @pytest.mark.asyncio
 async def test_deep_research_tool_excludes_draft_from_observation():
-    """F-016: tool JSON must not expose draft / unverified raw_answer."""
+    """tool JSON must not expose draft / unverified raw_answer."""
     import json
 
     from fairlib.modules.action.tools.deep_research_tool import (

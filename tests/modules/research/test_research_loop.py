@@ -253,7 +253,26 @@ async def test_loop_budget_exhausted():
 
 @pytest.mark.asyncio
 async def test_loop_provider_failure():
-    federated = _FakeFederatedSearch(fail=True)
+    """Real FederatedSearch all-provider ConnectionError becomes PROVIDER_FAILURE."""
+    from fairlib.modules.action.tools.builtin_tools.web_searcher import SearchProvider
+    from fairlib.modules.research.federated_search import FederatedSearch
+
+    class _FailProvider(SearchProvider):
+        def __init__(self, name: str):
+            self._name = name
+
+        @property
+        def name(self) -> str:
+            return self._name
+
+        @property
+        def network_egress(self):
+            return (("stub.example", 443),)
+
+        def search(self, query: str, **kwargs):
+            raise ConnectionError(f"{self._name} down")
+
+    federated = FederatedSearch([_FailProvider("Tavily"), _FailProvider("Exa")])
     retriever = _FakeRetriever([])
     orch = _orchestrator(federated=federated, retriever=retriever)
     report = await orch.run("fail case")
@@ -263,13 +282,13 @@ async def test_loop_provider_failure():
 
 @pytest.mark.asyncio
 async def test_loop_provider_failure_tool_invocation_error():
-    """F-019: FederatedSearch all-fail raises ToolInvocationError → PROVIDER_FAILURE."""
+    """FederatedSearch all-fail ToolInvocationError becomes PROVIDER_FAILURE."""
     from fairlib.core.errors import ToolInvocationError
 
     federated = _FakeFederatedSearch(
         fail_exc=ToolInvocationError(
             "All federated search providers failed: RuntimeError: down",
-            tool_name="federated_search",
+            tool_name="research_federated_search",
         )
     )
     retriever = _FakeRetriever([])
@@ -329,7 +348,7 @@ def test_gap_analyzer_marks_sufficient_with_relevant_evidence():
 
 
 def test_gap_sufficient_uses_required_evidence_denominator():
-    """F-007: threshold vs len(questions), not len(sub_questions)."""
+    """threshold vs len(questions), not len(sub_questions)."""
     plan = ResearchPlan(
         original_query="topic",
         sub_questions=[
@@ -361,7 +380,7 @@ def test_gap_sufficient_uses_required_evidence_denominator():
 
 
 def test_gap_weak_majority_not_sufficient():
-    """F-014: 1 supported + 2 partial must not mark evidence_sufficient."""
+    """1 supported + 2 partial must not mark evidence_sufficient."""
     plan = ResearchPlan(
         original_query="multi facet topic",
         sub_questions=[
@@ -387,7 +406,7 @@ def test_gap_weak_majority_not_sufficient():
             supports_question=True,
             chunk_id="c-support",
         ),
-        # Single-term overlap only → partial (not support via overlap>=2).
+        # Single-term overlap only -> partial (not support via overlap>=2).
         EvidenceItem(
             text="Sparse methods appear in discussions briefly.",
             source_url="https://example.com/partial-a",
@@ -411,7 +430,7 @@ def test_gap_weak_majority_not_sufficient():
 
 
 def test_gap_relevant_interrogative_overlap_not_false_support():
-    """F-017: RELEVANT + 'where' overlap must not mark Q3 supported / COMPLETED."""
+    """RELEVANT + 'where' overlap must not mark Q3 supported / COMPLETED."""
     plan = ResearchPlan(
         original_query="multi facet topic",
         sub_questions=[
@@ -489,7 +508,7 @@ async def test_gap_verifier_stores_unsupported_questions_on_context():
 
 @pytest.mark.asyncio
 async def test_gap_verifier_honors_no_new_evidence_with_queries():
-    """F-020: marginal-gain NO_NEW_EVIDENCE wins even when new_queries nonempty."""
+    """marginal-gain NO_NEW_EVIDENCE wins even when new_queries nonempty."""
     from fairlib.core.interfaces.action_verifier import VerificationContext
     from fairlib.modules.research.context import ResearchContext
     from fairlib.modules.research.gap_analysis import ResearchGapReport

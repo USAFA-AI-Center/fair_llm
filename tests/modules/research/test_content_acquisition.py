@@ -68,7 +68,7 @@ async def test_router_raises_when_all_fail():
 
 @pytest.mark.asyncio
 async def test_crawl4ai_arun_hard_caps_depth_and_pages(monkeypatch):
-    """F-003: arun must use max_depth=0 / max_pages=1 regardless of config."""
+    """arun must use max_depth=0 / max_pages=1 regardless of config."""
     import sys
 
     provider = Crawl4AIContentProvider(max_depth=3, max_pages=20)

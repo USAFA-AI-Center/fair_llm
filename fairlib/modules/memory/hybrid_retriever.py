@@ -5,11 +5,9 @@ from __future__ import annotations
 import asyncio
 from typing import Any, List, Mapping, Optional
 
+from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.memory import AbstractRetriever, AbstractVectorStore
-from fairlib.core.log import get_logger
 from fairlib.core.types import Document
-
-logger = get_logger(__name__)
 
 
 class HybridDenseSparseRetriever(AbstractRetriever):
@@ -25,6 +23,10 @@ class HybridDenseSparseRetriever(AbstractRetriever):
         dense_weight: float = 1.0,
         sparse_weight: float = 1.0,
     ) -> None:
+        if not getattr(vector_store, "supports_hybrid_search", False):
+            raise ConfigurationError(
+                f"{type(vector_store).__name__} does not declare supports_hybrid_search"
+            )
         self.vector_store = vector_store
         self.dense_candidates = dense_candidates
         self.sparse_candidates = sparse_candidates
@@ -40,26 +42,15 @@ class HybridDenseSparseRetriever(AbstractRetriever):
         metadata_filter: Optional[Mapping[str, Any]] = None,
         **kwargs: Any,
     ) -> List[Document]:
-        try:
-            docs = self.vector_store.hybrid_search(
-                query,
-                dense_k=self.dense_candidates,
-                sparse_k=self.sparse_candidates,
-                fused_k=max(self.fused_candidates, top_k),
-                dense_weight=self.dense_weight,
-                sparse_weight=self.sparse_weight,
-                metadata_filter=metadata_filter,
-            )
-        except NotImplementedError:
-            logger.debug(
-                "%s has no hybrid_search; falling back to dense similarity_search",
-                type(self.vector_store).__name__,
-            )
-            docs = self.vector_store.similarity_search(
-                query,
-                k=max(self.fused_candidates, top_k),
-                metadata_filter=metadata_filter,
-            )
+        docs = self.vector_store.hybrid_search(
+            query,
+            dense_k=self.dense_candidates,
+            sparse_k=self.sparse_candidates,
+            fused_k=max(self.fused_candidates, top_k),
+            dense_weight=self.dense_weight,
+            sparse_weight=self.sparse_weight,
+            metadata_filter=metadata_filter,
+        )
         return docs[:top_k]
 
     async def aretrieve(

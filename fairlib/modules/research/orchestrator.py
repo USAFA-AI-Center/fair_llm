@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Sequence
 
 from fairlib.core.interfaces.chunking import ChunkingStrategy
+from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractRetriever
 from fairlib.modules.memory.research_memory import ResearchMemoryStore
@@ -39,6 +40,7 @@ class DeepResearchOrchestrator:
         max_network_requests: int = 100,
         max_results_per_domain: int = 3,
         provider_names: Sequence[str] | None = None,
+        events: AbstractEventBus | None = None,
     ) -> None:
         del grader  # grading happens in retrieve tool
         self._runner = DeepResearchRunner(
@@ -57,6 +59,7 @@ class DeepResearchOrchestrator:
             max_network_requests=max_network_requests,
             max_results_per_domain=max_results_per_domain,
             provider_names=provider_names,
+            events=events,
         )
 
     async def run(

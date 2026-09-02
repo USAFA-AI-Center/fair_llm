@@ -28,7 +28,7 @@ from fairlib.modules.research.claim_support import (
     DraftClaim,
     LexicalClaimAssessor,
     LlmClaimAssessor,
-    assess_claim_support,
+    aassess_claim_support,
     drop_ungrounded_evidence_ids,
     evidence_citation_markers,
     extract_claims_from_text,
@@ -223,6 +223,12 @@ def build_deep_research_agent(
     bus = events or AgentEventBus()
     for tool in tools:
         tool._event_bus = bus  # ponytail: wire events without new abstractions
+    gap_verifier = ResearchGapActionVerifier(
+        context,
+        gap_analyzer,
+        max_iterations=max_iterations,
+    )
+    gap_verifier._event_bus = bus
     agent = SimpleAgent(
         _StubChatModel(llm),
         workflow,
@@ -231,11 +237,7 @@ def build_deep_research_agent(
         max_steps=max_iterations * (max_search_queries + max_sources + 3),
         stateless=True,
         events=bus,
-        action_verifier=ResearchGapActionVerifier(
-            context,
-            gap_analyzer,
-            max_iterations=max_iterations,
-        ),
+        action_verifier=gap_verifier,
     )
     return agent, context
 
@@ -261,6 +263,7 @@ class DeepResearchRunner:
         max_network_requests: int = 100,
         max_results_per_domain: int = 3,
         provider_names: Sequence[str] | None = None,
+        events: AbstractEventBus | None = None,
     ) -> None:
         self._federated_search = federated_search
         self._acquisition_router = acquisition_router
@@ -277,6 +280,7 @@ class DeepResearchRunner:
         self.max_network_requests = max_network_requests
         self.max_results_per_domain = max_results_per_domain
         self.provider_names = list(provider_names) if provider_names else None
+        self._events = events
 
     async def run(
         self,
@@ -304,6 +308,7 @@ class DeepResearchRunner:
             max_network_requests=self.max_network_requests,
             max_results_per_domain=self.max_results_per_domain,
             provider_names=self.provider_names,
+            events=self._events,
         )
         context.freshness_required = freshness_required
         try:
@@ -324,7 +329,7 @@ class DeepResearchRunner:
         claims = []
         for draft_claim in draft.claims:
             claims.append(
-                assess_claim_support(
+                await aassess_claim_support(
                     draft_claim.text,
                     evidence_map,
                     assessor=assessor,
@@ -333,10 +338,10 @@ class DeepResearchRunner:
             )
         if not claims and draft.raw_answer:
             claims = [
-                assess_claim_support(sentence, evidence_map, assessor=assessor)
+                await aassess_claim_support(sentence, evidence_map, assessor=assessor)
                 for sentence in extract_claims_from_text(draft.raw_answer)
             ]
-        # F-009: never emit [S#] for IDs absent from evidence (empty docs + skip).
+        # Never emit [S#] for IDs absent from evidence (empty docs + skip).
         drop_ungrounded_evidence_ids(claims, evidence_map)
         answer = render_verified_answer(draft, claims)
         # Citation markers [S#] must match GroundedContextBuilder ordering.
@@ -367,7 +372,7 @@ class DeepResearchRunner:
                     item = by_chunk.get(eid)
                     if item and item.source_url:
                         used_urls.add(item.source_url)
-        # F-015: citations are verified used_urls only — never draft.citations.
+        # Citations are verified used_urls only - never draft.citations.
         citations = sorted(used_urls)
         context.answer = answer
         context.citations = citations
@@ -385,7 +390,13 @@ class DeepResearchRunner:
         contradicted = [
             c for c in claims if c.support_status == ClaimSupportStatus.CONTRADICTED
         ]
-        unresolved = list(context.unsupported_questions) if context.plan else []
+        unresolved: list[str] = []
+        if context.plan:
+            unresolved.extend(context.unsupported_questions)
+            # Weak/partial questions block COMPLETED; surface them on the report.
+            for question in context.weak_questions:
+                if question not in unresolved:
+                    unresolved.append(question)
         return DeepResearchReport(
             query=query,
             iterations=context.iteration,

@@ -109,24 +109,28 @@ class HierarchicalChunker:
         parent_idx = 0
         for heading_path, body in sections:
             parent_budget = self.parent_max_tokens * _CHARS_PER_TOKEN
-            parent_text = body[:parent_budget]
-            packed = _pack_units(
-                _split_sentences(parent_text) or [parent_text], max_chars=child_chars
-            )
-            for piece in packed:
-                tok_len = estimate_tokens(piece)
-                children.append(
-                    ChunkUnit(
-                        text=piece,
-                        heading_path=heading_path,
-                        parent_index=parent_idx,
-                        token_start=token_cursor,
-                        token_end=token_cursor + tok_len,
-                        chunk_index=len(children),
-                    )
+            offset = 0
+            while offset < len(body):
+                parent_text = body[offset : offset + parent_budget]
+                offset += parent_budget
+                packed = _pack_units(
+                    _split_sentences(parent_text) or [parent_text],
+                    max_chars=child_chars,
                 )
-                token_cursor += tok_len
-            parent_idx += 1
+                for piece in packed:
+                    tok_len = estimate_tokens(piece)
+                    children.append(
+                        ChunkUnit(
+                            text=piece,
+                            heading_path=heading_path,
+                            parent_index=parent_idx,
+                            token_start=token_cursor,
+                            token_end=token_cursor + tok_len,
+                            chunk_index=len(children),
+                        )
+                    )
+                    token_cursor += tok_len
+                parent_idx += 1
         return children
 
 

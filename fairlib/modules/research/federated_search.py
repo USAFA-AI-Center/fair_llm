@@ -7,7 +7,8 @@ from typing import Any, Sequence
 
 from pydantic import BaseModel, Field
 
-from fairlib.core.errors import ToolInvocationError
+from fairlib.core.errors import ConfigurationError, ToolInvocationError
+from fairlib.core.limits import bounded, exception_text
 from fairlib.core.log import get_logger
 from fairlib.modules.action.tools.builtin_tools.web_searcher import SearchProvider
 from fairlib.modules.memory.retrieval_fusion import reciprocal_rank_fusion
@@ -66,6 +67,11 @@ class FederatedSearch:
         primary_source_required: bool = False,
     ) -> list[FederatedSearchResult]:
         selected = self._select_providers(provider_names)
+        if provider_names and not selected:
+            unmatched = [str(n) for n in provider_names]
+            raise ConfigurationError(
+                f"No federated search providers matched names: {unmatched}"
+            )
         tasks = [
             self._search_one(
                 provider,
@@ -132,12 +138,15 @@ class FederatedSearch:
                 provider_rank_lists.append(ranked_urls)
                 provider_weight_list.append(weight)
 
-        # F-012: all selected providers raised — do not return empty success.
+        # All selected providers raised - do not return empty success.
         if selected and len(failures) == len(selected):
-            detail = "; ".join(f"{type(e).__name__}: {e}" for e in failures)
+            detail = "; ".join(
+                f"{type(e).__name__}: {bounded(exception_text(e), 200)}"
+                for e in failures
+            )
             raise ToolInvocationError(
                 f"All federated search providers failed: {detail}",
-                tool_name="federated_search",
+                tool_name="research_federated_search",
                 raw_output=detail,
             )
 
@@ -181,7 +190,7 @@ class FederatedSearch:
             key = provider.name.lower().replace(" ", "")
             if key in wanted or any(w in key for w in wanted):
                 selected.append(provider)
-        # F-013: explicit names that match nothing must not fall back to all.
+        # Explicit names that match nothing must not fall back to all.
         return selected
 
     async def _search_one(

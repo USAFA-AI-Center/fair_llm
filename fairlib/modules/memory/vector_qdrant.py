@@ -12,6 +12,7 @@ from uuid import UUID
 
 from fairlib.core.interfaces.memory import AbstractVectorStore
 from fairlib.core.log import get_logger
+from fairlib.core.optional_deps import missing_extra_error
 from fairlib.core.types import Document
 from fairlib.modules.memory.filters import metadata_matches
 from fairlib.modules.memory.sparse_encoder import SparseTermEncoder
@@ -21,14 +22,13 @@ logger = get_logger(__name__)
 _POINT_NS = UUID("6ba7b810-9dad-11d1-80b4-00c04fd430c8")
 
 
-def _sparse_to_qdrant(sparse: dict[int, float]) -> dict[str, list]:
+def _sparse_to_qdrant(sparse: dict[int, float]):
+    from qdrant_client.models import SparseVector
+
     if not sparse:
-        return {"indices": [], "values": []}
+        return SparseVector(indices=[], values=[])
     indices = sorted(sparse.keys())
-    return {
-        "indices": indices,
-        "values": [sparse[i] for i in indices],
-    }
+    return SparseVector(indices=indices, values=[sparse[i] for i in indices])
 
 
 def _candidate_limit(k: int, metadata_filter: Optional[Mapping[str, Any]]) -> int:
@@ -47,6 +47,8 @@ def _point_id_for_doc(doc: Document) -> str:
 
 class QdrantVectorStore(AbstractVectorStore):
     """Vector store using Qdrant dense+sparse named vectors."""
+
+    supports_hybrid_search = True
 
     def __init__(
         self,
@@ -73,10 +75,12 @@ class QdrantVectorStore(AbstractVectorStore):
                     SparseVectorParams,
                     VectorParams,
                 )
-            except ImportError as exc:
-                raise ImportError(
-                    "qdrant-client required; pip install 'fair-llm[rag-qdrant]'"
-                ) from exc
+            except ImportError:
+                missing_extra_error(
+                    purpose="Qdrant vector store",
+                    package="qdrant-client",
+                    extra="rag-qdrant",
+                )
             self.client = QdrantClient(url=url, api_key=api_key or None)
             dim = len(embedder.embed_query("dimension probe"))
             if not self.client.collection_exists(self.collection_name):
@@ -93,6 +97,8 @@ class QdrantVectorStore(AbstractVectorStore):
     def add_documents(self, documents: list[Document]) -> None:
         if not documents:
             return
+        from qdrant_client.models import PointStruct
+
         texts = [doc.page_content for doc in documents]
         dense_vectors = self.embedder.embed_documents(texts)
         points = []
@@ -103,14 +109,14 @@ class QdrantVectorStore(AbstractVectorStore):
             payload = dict(doc.metadata or {})
             payload["page_content"] = doc.page_content
             points.append(
-                {
-                    "id": point_id,
-                    "vector": {
+                PointStruct(
+                    id=point_id,
+                    vector={
                         "dense": dense,
                         "sparse": _sparse_to_qdrant(sparse),
                     },
-                    "payload": payload,
-                }
+                    payload=payload,
+                )
             )
         self.client.upsert(collection_name=self.collection_name, points=points)
         logger.info(
