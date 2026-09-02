@@ -156,11 +156,17 @@ class Usage:
                 f"Usage.from_dict: usage is {type(data).__name__}; expected a mapping."
             )
         raw = data.get("done_reason")
+        text = optional_str(raw)
         if raw is None:
             done_reason = None
+        elif text is None:
+            # A non-string done_reason is a tampered record; it is still a
+            # stop reason of unknown kind, so it is kept as OTHER without
+            # asking the value to render itself.
+            done_reason = DoneReason.OTHER
         else:
             try:
-                done_reason = DoneReason(exact_str(raw))
+                done_reason = DoneReason(exact_str(text))
             except ValueError:
                 # A provider string fairlib does not normalize is still a
                 # stop reason; keep it as OTHER and preserve the raw text.

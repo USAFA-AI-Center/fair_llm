@@ -37,6 +37,16 @@ def _make_adapter(model_name="llama3", host="http://localhost:11434", vision=Fal
         }
 
 
+def _adapter_with_response(body):
+    """Construct a mocked OllamaAdapter whose next POST returns the given JSON body."""
+    adapter, mocks = _make_adapter()
+    response = MagicMock()
+    response.raise_for_status = MagicMock()
+    response.json.return_value = body
+    mocks["client"].post = AsyncMock(return_value=response)
+    return adapter
+
+
 # TestConstructor
 
 
@@ -640,19 +650,10 @@ class TestUsageMapping:
     """The adapter maps Ollama's usage fields onto the returned Message,
     normalizing done_reason while preserving the raw provider string."""
 
-    @staticmethod
-    def _adapter_with_response(body):
-        adapter, mocks = _make_adapter()
-        response = MagicMock()
-        response.raise_for_status = MagicMock()
-        response.json.return_value = body
-        mocks["client"].post = AsyncMock(return_value=response)
-        return adapter
-
     def test_usage_is_mapped_from_the_response_body(self):
         from fairlib.core.message import DoneReason
 
-        adapter = self._adapter_with_response(
+        adapter = _adapter_with_response(
             {
                 "model": "conformance-llama",
                 "message": {"role": "assistant", "content": "ok"},
@@ -675,7 +676,7 @@ class TestUsageMapping:
     def test_length_done_reason_normalizes_to_the_length_sentinel(self):
         from fairlib.core.message import DoneReason
 
-        adapter = self._adapter_with_response(
+        adapter = _adapter_with_response(
             {
                 "message": {"role": "assistant", "content": ""},
                 "done_reason": "length",
@@ -690,7 +691,7 @@ class TestUsageMapping:
     def test_unmapped_done_reason_becomes_other_with_raw_preserved(self):
         from fairlib.core.message import DoneReason
 
-        adapter = self._adapter_with_response(
+        adapter = _adapter_with_response(
             {
                 "message": {"role": "assistant", "content": "ok"},
                 "done_reason": "load",
@@ -701,7 +702,7 @@ class TestUsageMapping:
         assert reply.usage.raw_done_reason == "load"
 
     def test_response_without_usage_fields_yields_no_usage(self):
-        adapter = self._adapter_with_response(
+        adapter = _adapter_with_response(
             {"message": {"role": "assistant", "content": "ok"}}
         )
         reply = adapter.invoke([Message(role="user", content="hi")])
@@ -712,18 +713,9 @@ class TestUsageMappingHostileBody:
     """A malformed provider usage field is dropped, never crashes the call:
     the response body is untrusted and telemetry is best-effort."""
 
-    @staticmethod
-    def _adapter_with_response(body):
-        adapter, mocks = _make_adapter()
-        response = MagicMock()
-        response.raise_for_status = MagicMock()
-        response.json.return_value = body
-        mocks["client"].post = AsyncMock(return_value=response)
-        return adapter
-
     @pytest.mark.parametrize("bad_duration", ["not-a-number", {"ns": 1}, [1, 2], True])
     def test_non_numeric_total_duration_is_dropped_not_raised(self, bad_duration):
-        adapter = self._adapter_with_response(
+        adapter = _adapter_with_response(
             {
                 "message": {"role": "assistant", "content": "ok"},
                 "total_duration": bad_duration,
@@ -737,7 +729,7 @@ class TestUsageMappingHostileBody:
 
     @pytest.mark.parametrize("bad_done", [["stop"], {"reason": "stop"}, 7])
     def test_non_string_done_reason_is_dropped_not_raised(self, bad_done):
-        adapter = self._adapter_with_response(
+        adapter = _adapter_with_response(
             {
                 "message": {"role": "assistant", "content": "ok"},
                 "done_reason": bad_done,
@@ -751,7 +743,7 @@ class TestUsageMappingHostileBody:
 
     @pytest.mark.parametrize("bad_duration", [10**400, float("inf")])
     def test_non_finite_total_duration_is_dropped_not_raised(self, bad_duration):
-        adapter = self._adapter_with_response(
+        adapter = _adapter_with_response(
             {
                 "message": {"role": "assistant", "content": "ok"},
                 "total_duration": bad_duration,
@@ -763,7 +755,7 @@ class TestUsageMappingHostileBody:
         assert reply.usage.completion_tokens == 4
 
     def test_dos_magnitude_token_count_is_dropped(self):
-        adapter = self._adapter_with_response(
+        adapter = _adapter_with_response(
             {
                 "message": {"role": "assistant", "content": "ok"},
                 "prompt_eval_count": 10**4400,
@@ -775,7 +767,7 @@ class TestUsageMappingHostileBody:
         assert reply.usage.completion_tokens == 6
 
     def test_body_with_only_malformed_usage_yields_no_usage(self):
-        adapter = self._adapter_with_response(
+        adapter = _adapter_with_response(
             {
                 "message": {"role": "assistant", "content": "ok"},
                 "total_duration": "garbage",

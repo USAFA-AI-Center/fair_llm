@@ -31,7 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   check (skip-never-pass). An untrusted usage field - from a provider
   body or a tampered persisted record - is kept only when it already is
   its slot's type and is safe for every later render, and dropped to
-  `None` otherwise, so a malformed field never crashes the call; the
+  `None` otherwise (a non-string `done_reason` is kept as `OTHER`), so a
+  malformed field never crashes the call or the session load; the
   `optional_int` (word-sized ints), `optional_float` (finite floats), and
   `optional_str` coercion primitives in `core/limits.py` back this.
   Existing code that ignores the new field is unaffected. Mapping the

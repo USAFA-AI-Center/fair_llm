@@ -520,6 +520,20 @@ class TestUsageFromDictScalarCoercion:
         assert restored.model is None
         assert restored.raw_done_reason is None
 
+    def test_non_string_done_reason_maps_to_other_without_rendering_it(self):
+        from fairlib.core.message import DoneReason, Usage
+
+        class Unrenderable:
+            def __str__(self) -> str:
+                raise AssertionError("from_dict asked the value to render itself")
+
+        # A tampered done_reason of any non-string type is a stop reason of
+        # unknown kind; it is classified by type and never stringified, so
+        # neither a raising __str__ nor a thousands-of-digits int can crash
+        # the session load.
+        for bad in ([1, 2], {"k": "v"}, 7, True, 10**4400, Unrenderable()):
+            assert Usage.from_dict({"done_reason": bad}).done_reason is DoneReason.OTHER
+
     def test_valid_scalars_survive(self):
         from fairlib.core.message import Usage
 
