@@ -1252,7 +1252,13 @@ except DegradedResponse as e:
     currentError = name;
     $$(".tnode").forEach((b) => b.classList.toggle("on", b.dataset.name === name));
     renderDetail(name);
-    if (push) history.replaceState(null, "", "#errors/" + name);
+    if (push) {
+      history.replaceState(null, "", "#errors/" + name);
+      // The previous card may have been scrolled through; land on the top of
+      // the new one instead of wherever the shorter or taller card leaves the page.
+      const detail = $("#detail");
+      if (detail.getBoundingClientRect().top < 90) detail.scrollIntoView({ block: "start" });
+    }
   }
 
   function chain(c) {

@@ -164,7 +164,7 @@ pre::-webkit-scrollbar-thumb:hover, .tblwrap::-webkit-scrollbar-thumb:hover { ba
 .tree .outside { margin-top:14px; padding-top:12px; border-top:1px dashed var(--line2); }
 .tree .outside .eyebrow { padding:2px 10px 6px; font-size:.66rem; }
 
-.detail { border:1px solid var(--line); border-radius:var(--radius); background:var(--surface); box-shadow:var(--shadow); min-height:400px; }
+.detail { scroll-margin-top:90px; border:1px solid var(--line); border-radius:var(--radius); background:var(--surface); box-shadow:var(--shadow); min-height:400px; }
 .detail-head { padding:32px 36px 24px; border-bottom:1px solid var(--line); display:flex; flex-direction:column; gap:14px; }
 .crumbs { font-family:var(--mono); font-size:.8rem; color:var(--dim); display:flex; flex-wrap:wrap; gap:4px 8px; align-items:center; }
 .crumbs a { color:var(--dim); }
@@ -392,7 +392,6 @@ footer { margin-top:40px; padding-top:24px; border-top:1px solid var(--line); fo
     <section id="ideas">
       <div class="sec-head">
         <h2>The three ideas</h2>
-        <p>Three rules explain most of the design. Everything else on this page is a consequence of them.</p>
       </div>
       <div class="ideas">
         <div class="idea"><span class="n">01</span><h3>Every boundary failure is a FairlibError</h3><p>You route recovery with <code>isinstance</code>, never by matching message strings. A raw <code>ConnectionError</code> escaping the framework is a defect, not a case to handle.</p></div>
