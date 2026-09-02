@@ -9,7 +9,7 @@ from fairlib.core.interfaces.memory import AbstractVectorStore
 from fairlib.core.types import Document
 from fairlib.modules.memory.hybrid_retriever import HybridDenseSparseRetriever
 from fairlib.modules.memory.retrieval_fusion import reciprocal_rank_fusion
-from fairlib.modules.memory.sparse_encoder import SparseTermEncoder, tokenize
+from fairlib.modules.memory.sparse_encoder import SparseTermEncoder, tokenize, _term_index
 
 
 class _HashEmbedder:
@@ -27,7 +27,7 @@ class _HashEmbedder:
     def _embed(self, text: str) -> list[float]:
         vec = [0.0] * self.dim
         for term in tokenize(text):
-            vec[hash(term) % self.dim] += 1.0
+            vec[_term_index(term, self.dim)] += 1.0
         norm = math.sqrt(sum(v * v for v in vec)) or 1.0
         return [v / norm for v in vec]
 
@@ -123,11 +123,15 @@ class ShippedCorpusRanker:
                     }
                 )
         self._store = _HybridBenchStore(chunks)
+        # Prefer sparse 2x in RRF: on this pack sparse dominates exact IDs,
+        # and equal weights diluted the stronger channel by ~25-30%.
         self._retriever = HybridDenseSparseRetriever(
             self._store,
             dense_candidates=50,
             sparse_candidates=50,
             fused_candidates=40,
+            dense_weight=1.0,
+            sparse_weight=2.0,
         )
         self._by_id = {c["chunk_id"]: c for c in chunks}
 

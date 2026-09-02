@@ -96,14 +96,13 @@ def test_ablation_hybrid_beats_dense_aggregate():
         hybrid_ndcg.append(ndcg_at_k(hybrid, relevant, k))
 
     best_single = max(sum(dense_recalls), sum(sparse_recalls))
-    # Hybrid must stay competitive with dense and not collapse vs the weaker channel.
-    # With a real SparseTermEncoder the sparse channel can dominate; RRF need not
-    # beat 0.95 * max(dense, sparse) the way the old lexical proxies did.
+    # Dense buckets use SparseTermEncoder._term_index (sha256), so sums are
+    # process-stable. Bench retriever uses sparse_weight=2.0; under that
+    # weighting, hybrid stays within 0.75 of the best single channel.
     assert sum(hybrid_recalls) + 1e-9 >= sum(dense_recalls) * 0.95
     assert sum(hybrid_ndcg) + 1e-9 >= sum(dense_ndcg) * 0.95
-    # Hybrid should beat the weaker channel on aggregate.
     assert sum(hybrid_recalls) + 1e-9 >= min(sum(dense_recalls), sum(sparse_recalls))
-    assert sum(hybrid_recalls) + 1e-9 >= best_single * 0.45
+    assert sum(hybrid_recalls) + 1e-9 >= best_single * 0.75
     # Rerank of hybrid candidates should not collapse aggregate recall.
     assert sum(rerank_recalls) >= sum(hybrid_recalls) * 0.5
     # Exact-identifier slice: sparse should help vs dense alone.
@@ -151,7 +150,8 @@ def test_full_pack_ablation_when_requested(monkeypatch):
         recall_at_k(ranker.sparse_rank(q["query"]), set(q["relevant_chunks"]), 5)
         for q in queries
     )
-    # Hybrid should not collapse below dense; sparse may dominate on this pack.
+    # Hybrid should not collapse below dense; sparse_weight=2.0 keeps hybrid
+    # within 0.75 of the best single channel on this pack.
     assert hybrid + 1e-9 >= dense * 0.95
     assert hybrid >= min(dense, sparse)
-    assert hybrid + 1e-9 >= max(dense, sparse) * 0.45
+    assert hybrid + 1e-9 >= max(dense, sparse) * 0.75
