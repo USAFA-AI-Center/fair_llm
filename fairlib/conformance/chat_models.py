@@ -914,11 +914,9 @@ async def _check_model_invocation_event(
             return _failed(check, "the event's message_count is not the request size")
         if case.failure_mode is not None:
             seen.clear()
-            try:
-                with case.failure_mode():
-                    await _acall(case, lambda: case.model.ainvoke(case.messages))
-            except Exception:  # noqa: BLE001 - the failure is the point
-                pass
+            # The failure is the point; the event it leaves behind is checked.
+            with contextlib.suppress(Exception), case.failure_mode():
+                await _acall(case, lambda: case.model.ainvoke(case.messages))
             if len(seen) != 1 or seen[0].outcome is not ModelInvocationOutcome.FAILED:
                 return _failed(
                     check,

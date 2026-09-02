@@ -284,6 +284,9 @@ class AbstractChatModel(abc.ABC):
         time. An adapter that adds its own bus consumers (a circuit
         breaker, for example) overrides this and calls the base
         implementation first so the accounting event keeps its bus.
+        Binding replaces any bus bound before; SimpleAgent binds its own
+        bus to the model at construction, so a consumer that wants the
+        events of an agent's model subscribes to the agent's bus.
 
         Raises:
             ConfigurationError: When describe_config cannot supply a

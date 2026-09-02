@@ -79,10 +79,9 @@ ModelIdentity = Tuple[str, str]
 def resolve_model_identity(describe: Callable[[], "ModelDescription"]) -> ModelIdentity:
     """Resolve (model_name, provider) from an adapter's describe_config.
 
-    The one place a description is read on the framework's behalf: the
-    planner's provider label and the accounting event's identity both
-    come through here, so a description is validated the same way
-    wherever it is consumed.
+    The one place the model identity is resolved: the planner's provider
+    label and the accounting event's identity both come through here, so
+    both consumers validate a description the same way.
 
     Raises:
         ConfigurationError: When describe_config raises something that is
@@ -120,12 +119,14 @@ def resolve_model_identity(describe: Callable[[], "ModelDescription"]) -> ModelI
     return name_text, provider_text
 
 
-def _reply_usage(reply: object) -> Optional[Usage]:
-    """Read the reply's usage record exactly once, totally.
+def reply_usage(reply: object) -> Optional[Usage]:
+    """Read the usage record off an adapter reply or stream chunk, once, totally.
 
+    The one reader of usage on adapter data: the accounting event, the
+    stream consumer and the planner's stored turn all come through here.
     The reply is adapter data: a subclass whose attribute access raises or
     answers differently on a second read cannot fail the call or put a
-    non-Usage on the event.
+    non-Usage on the event, the stream result or the stored turn.
     """
     try:
         if not exact_isinstance(reply, Message):
@@ -185,7 +186,7 @@ class ModelInvocation:
     def completed(self, reply: Message) -> Message:
         """Record the reply the adapter is about to return; returns it unchanged."""
         if self._bus is not None:
-            self._usage = _reply_usage(reply)
+            self._usage = reply_usage(reply)
         return reply
 
     def __exit__(self, exc_type: object, exc: object, tb: object) -> None:

@@ -55,6 +55,7 @@ from fairlib.core.message import (
     ToolCallBatch,
     Usage,
 )
+from fairlib.core.model_invocation import reply_usage
 from fairlib.core.prompts import FormatInstruction, PromptBuilder, ToolInstruction
 from fairlib.core.prompts.models import PromptCapture, PromptContent
 from fairlib.core.streaming import consume_model_stream
@@ -411,7 +412,7 @@ class BaseTextPlanner(AbstractPlanner):
         else:
             response_message = await self.llm.ainvoke(prepared)
             content = response_message.content
-            usage = response_message.usage
+            usage = reply_usage(response_message)
         # Every planner rejects a missing or non-string completion
         # identically, before its parser runs.
         if not isinstance(content, str):

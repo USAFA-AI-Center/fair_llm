@@ -20,8 +20,8 @@ from fairlib.core.events import (
 )
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel
-from fairlib.core.limits import exact_isinstance
 from fairlib.core.message import Message, Usage
+from fairlib.core.model_invocation import reply_usage
 
 # Process-wide monotonic stream ids; next() on itertools.count is atomic under CPython.
 _STREAM_IDS = itertools.count(1)
@@ -40,12 +40,6 @@ class StreamResult(NamedTuple):
 
     text: str
     usage: Optional[Usage]
-
-
-def _usage_of(message: object) -> Optional[Usage]:
-    """Return the usage record a chunk or reply carries, or None."""
-    usage = getattr(message, "usage", None)
-    return usage if exact_isinstance(usage, Usage) else None
 
 
 async def consume_model_stream(
@@ -130,7 +124,7 @@ async def consume_model_stream(
             )
             raise
         text = response.content if isinstance(response.content, str) else ""
-        usage = _usage_of(response)
+        usage = reply_usage(response)
         chunk_count = 0
         if text:
             _emit(
@@ -182,7 +176,7 @@ async def consume_model_stream(
                     ) from exc
                 # The usage record rides on the final chunk of a stream
                 # that reports one; the last chunk carrying it wins.
-                chunk_usage = _usage_of(chunk)
+                chunk_usage = reply_usage(chunk)
                 if chunk_usage is not None:
                     usage = chunk_usage
                 if isinstance(content, str) and content:

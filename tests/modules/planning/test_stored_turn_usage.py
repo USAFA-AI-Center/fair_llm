@@ -145,3 +145,86 @@ def test_tool_call_batch_carries_usage_too():
         usage=_USAGE,
     )
     assert batch.usage == _USAGE
+
+
+class _RaisingUsage(Message):
+    """A reply whose usage attribute raises on every read."""
+
+    @property
+    def usage(self) -> Usage:
+        raise ValueError("hostile usage read")
+
+    @usage.setter
+    def usage(self, value: object) -> None:
+        pass
+
+
+class _HostileUsageModel(_ReplyModel):
+    """Replies and streams with a usage attribute the framework cannot trust."""
+
+    def __init__(self, text: str, reply: Message, streams: bool = False) -> None:
+        super().__init__(text, streams=streams)
+        self.reply = reply
+
+    def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
+        return self.reply
+
+    async def astream(
+        self, messages: List[Message], **kwargs: Any
+    ) -> AsyncIterator[Message]:
+        yield Message(role="assistant", content=self.text[:2])
+        yield _RaisingUsage(role="assistant", content=self.text[2:])
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        Message(role="assistant", content=_JSON_FINAL, usage="not-a-usage"),
+        _RaisingUsage(role="assistant", content=_JSON_FINAL),
+    ],
+    ids=["non-usage-value", "raising-usage-read"],
+)
+def test_the_stored_turn_never_carries_a_usage_the_reply_cannot_vouch_for(reply):
+    planner = ReActPlanner(
+        llm=_HostileUsageModel(_JSON_FINAL, reply), tool_registry=ToolRegistry()
+    )
+    step = asyncio.run(planner.aplan([], "question"))
+    assert isinstance(step, FinalAnswer)
+    assert step.usage is None
+    stored = planner.format_turn_for_memory(step)
+    assert stored.usage is None
+    assert Message.from_dict(stored.to_dict()).usage is None
+
+
+def test_a_stream_chunk_whose_usage_read_raises_keeps_the_text_and_drops_the_usage():
+    bus = AgentEventBus()
+    ends = []
+    bus.subscribe(ModelStreamEndEvent, ends.append)
+    model = _HostileUsageModel(
+        "hello", _RaisingUsage(role="assistant", content="hello"), streams=True
+    )
+    result = asyncio.run(
+        consume_model_stream(
+            model,
+            [Message(role="user", content="hi")],
+            events=bus,
+            source=StreamSource.PLANNER,
+        )
+    )
+    assert result == StreamResult("hello", None)
+    assert ends[0].usage is None
+
+
+def test_a_simulated_stream_whose_reply_usage_read_raises_replays_the_text():
+    model = _HostileUsageModel(
+        "hello", _RaisingUsage(role="assistant", content="hello")
+    )
+    result = asyncio.run(
+        consume_model_stream(
+            model,
+            [Message(role="user", content="hi")],
+            events=AgentEventBus(),
+            source=StreamSource.PLANNER,
+        )
+    )
+    assert result == StreamResult("hello", None)

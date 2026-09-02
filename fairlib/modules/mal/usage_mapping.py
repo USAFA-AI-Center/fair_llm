@@ -25,6 +25,7 @@ from fairlib.core.message import DoneReason, Usage
 
 __all__ = [
     "ANTHROPIC_STOP_REASONS",
+    "LOCAL_DONE_REASONS",
     "OLLAMA_DONE_REASONS",
     "OPENAI_FINISH_REASONS",
     "build_usage",
@@ -52,6 +53,12 @@ ANTHROPIC_STOP_REASONS: Dict[str, DoneReason] = {
 }
 
 OLLAMA_DONE_REASONS: Dict[str, DoneReason] = {
+    "stop": DoneReason.STOP,
+    "length": DoneReason.LENGTH,
+}
+
+# The words an in-process runtime emits for its own stop reason.
+LOCAL_DONE_REASONS: Dict[str, DoneReason] = {
     "stop": DoneReason.STOP,
     "length": DoneReason.LENGTH,
 }
@@ -209,5 +216,5 @@ def usage_from_local_counts(
         completion_tokens=completion,
         model=model,
         raw_done_reason=raw_done,
-        vocabulary=OLLAMA_DONE_REASONS,
+        vocabulary=LOCAL_DONE_REASONS,
     )

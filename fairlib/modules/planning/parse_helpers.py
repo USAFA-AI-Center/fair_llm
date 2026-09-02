@@ -13,10 +13,10 @@ if TYPE_CHECKING:
 def provider_from_llm(llm: AbstractChatModel | None) -> str:
     """Resolve the MAL provider name for audit events from an LLM adapter.
 
-    The description is read through resolve_model_identity, the one
-    reader of describe_config on the framework's behalf, so a failure
-    surfaces as ConfigurationError at planner construction and never as a
-    raw adapter exception.
+    The description is read through resolve_model_identity, the one place
+    the model identity is resolved, so a failure surfaces as
+    ConfigurationError at planner construction and never as a raw adapter
+    exception.
     """
     if llm is None:
         return "mal"

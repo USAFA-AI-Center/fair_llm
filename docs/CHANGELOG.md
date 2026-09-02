@@ -29,10 +29,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   serialized), and the message count, never content. Accounting never
   fails or masks the call it describes: every read of the request or the
   reply is total, and a custom bus that raises on delivery is logged at
-  warning rather than failing the call. The planner's provider label and the
-  event's identity are read through the one resolver in
-  `core/model_invocation.py`, so a description is validated the same way
-  wherever it is consumed. `SimpleAgent`
+  warning rather than failing the call. The usage record is read off a
+  reply or a stream chunk through one total reader (`reply_usage` in
+  `core/model_invocation.py`) wherever the framework consumes it - the
+  event, the stream result and the planner's stored turn - so a reply
+  that cannot vouch for its usage yields none rather than a non-`Usage`
+  value or a raw error. The planner's provider label and the
+  event's identity are read through the one resolver in the same module,
+  so both consumers validate a description the same way. `SimpleAgent`
   binds its bus to the model already, so an agent author subscribes to the
   event to see cost and truncation; `arun` keeps returning a string. The
   model identity the event carries is resolved once when the bus is
