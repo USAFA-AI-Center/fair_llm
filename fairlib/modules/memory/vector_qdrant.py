@@ -100,9 +100,9 @@ class QdrantVectorStore(AbstractVectorStore):
                     package="qdrant-client",
                     extra="rag-qdrant",
                 )
+            dim = len(embedder.embed_query("dimension probe"))
             try:
                 self.client = QdrantClient(url=url, api_key=api_key or None)
-                dim = len(embedder.embed_query("dimension probe"))
                 if not self.client.collection_exists(self.collection_name):
                     self.client.create_collection(
                         collection_name=self.collection_name,
