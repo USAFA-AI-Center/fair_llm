@@ -224,9 +224,16 @@ def test_qdrant_memory_client_add_and_hybrid_search():
 
 def test_qdrant_client_boundary_errors_become_configuration_error(monkeypatch):
     """SDK ApiException / ValueError at construction must not escape raw."""
-    from qdrant_client.http.exceptions import ApiException
-
     from fairlib.core.errors import ConfigurationError
+
+    http_exc = types.ModuleType("qdrant_client.http.exceptions")
+
+    class ApiException(Exception):
+        pass
+
+    http_exc.ApiException = ApiException
+    http_pkg = types.ModuleType("qdrant_client.http")
+    http_pkg.exceptions = http_exc
 
     class _Boom(ApiException):
         def __init__(self):
@@ -252,6 +259,8 @@ def test_qdrant_client_boundary_errors_become_configuration_error(monkeypatch):
     models.VectorParams = lambda **kw: kw
     monkeypatch.setitem(sys.modules, "qdrant_client", fake_mod)
     monkeypatch.setitem(sys.modules, "qdrant_client.models", models)
+    monkeypatch.setitem(sys.modules, "qdrant_client.http", http_pkg)
+    monkeypatch.setitem(sys.modules, "qdrant_client.http.exceptions", http_exc)
 
     with pytest.raises(ConfigurationError, match="Qdrant client error"):
         QdrantVectorStore(_FakeEmbedder(), url="http://localhost:6333")
