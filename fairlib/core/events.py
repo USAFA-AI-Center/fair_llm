@@ -51,6 +51,7 @@ __all__ = [
     "ResearchRerankCompletedEvent",
     "ResearchClaimVerifiedEvent",
     "ResearchGapDetectedEvent",
+    "ResponseRepeatEvent",
     "ScheduledGroup",
     "StreamFinishReason",
     "StreamSource",
