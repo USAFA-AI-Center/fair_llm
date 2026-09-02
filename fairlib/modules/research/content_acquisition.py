@@ -406,11 +406,12 @@ class ContentAcquisitionRouter:
                     or exc.kind == ToolInvocationError.Kind.EGRESS_DENIED
                 ):
                     raise
-                errors.append(f"{name}: {exception_text(exc)}")
+                errors.append(f"{name}: {bounded(exception_text(exc), 200)}")
             except (asyncio.TimeoutError, OSError) as exc:
-                errors.append(f"{name}: {exception_text(exc)}")
+                errors.append(f"{name}: {bounded(exception_text(exc), 200)}")
         raise ToolInvocationError(
-            f"All acquisition providers failed for {url}: {'; '.join(errors)}",
+            f"All acquisition providers failed for {bounded(url, 200)}: "
+            f"{'; '.join(errors)}",
             tool_name="content_acquisition",
         )
 

@@ -70,6 +70,21 @@ async def test_router_raises_when_all_fail():
         await router.acquire("https://example.com/none")
 
 
+@pytest.mark.asyncio
+async def test_router_all_failed_message_is_bounded():
+    class _Boom:
+        name = "firecrawl"
+        network_egress = ()
+
+        async def fetch(self, url, **kwargs):
+            raise OSError("z" * 3_000_000)
+
+    router = ContentAcquisitionRouter([_Boom()], order=["firecrawl"])
+    with pytest.raises(ToolInvocationError) as ei:
+        await router.acquire("https://example.com/" + ("u" * 100_000))
+    assert len(str(ei.value)) < 1500
+
+
 def test_egress_requires_both_managers_when_present(monkeypatch):
     from fairlib.core.errors import NetworkEgressDeniedError
     from fairlib.core.security_context import security_manager_scope
