@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from fairlib.core.events import ResearchBudgetExhaustedEvent, ResearchGapDetectedEvent
 from fairlib.core.interfaces.action_verifier import (
     AbstractActionVerifier,
     VerificationContext,
     VerificationResult,
 )
+from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.modules.research.context import ResearchContext
 from fairlib.modules.research.gap_analysis import ResearchGapAnalyzer
 
@@ -20,10 +22,12 @@ class ResearchGapActionVerifier(AbstractActionVerifier):
         gap_analyzer: ResearchGapAnalyzer | None = None,
         *,
         max_iterations: int = 4,
+        event_bus: AbstractEventBus | None = None,
     ) -> None:
         self.context = context
         self.gap_analyzer = gap_analyzer or ResearchGapAnalyzer()
         self.max_iterations = max_iterations
+        self._event_bus = event_bus
 
     async def averify(self, context: VerificationContext) -> VerificationResult:
         if context.tool_name != "research_retrieve_evidence" or not context.succeeded:
@@ -41,13 +45,10 @@ class ResearchGapActionVerifier(AbstractActionVerifier):
         ctx.coverage = gap.coverage
         ctx.unsupported_questions = list(gap.unsupported_questions)
         ctx.weak_questions = list(gap.weak_questions)
-        bus = getattr(self, "_event_bus", None)
-        if bus is not None and (
+        if self._event_bus is not None and (
             gap.unsupported_questions or gap.weak_questions or gap.new_queries
         ):
-            from fairlib.core.events import ResearchGapDetectedEvent
-
-            bus.emit(
+            self._event_bus.emit(
                 ResearchGapDetectedEvent(
                     unsupported_count=len(gap.unsupported_questions),
                     coverage=float(gap.coverage),
@@ -65,11 +66,10 @@ class ResearchGapActionVerifier(AbstractActionVerifier):
         if ctx.iteration >= self.max_iterations:
             if ctx.stop_reason != "BUDGET_EXHAUSTED":
                 ctx.stop_reason = "BUDGET_EXHAUSTED"
-                bus = getattr(self, "_event_bus", None)
-                if bus is not None:
-                    from fairlib.core.events import ResearchBudgetExhaustedEvent
-
-                    bus.emit(ResearchBudgetExhaustedEvent(stop_reason=ctx.stop_reason))
+                if self._event_bus is not None:
+                    self._event_bus.emit(
+                        ResearchBudgetExhaustedEvent(stop_reason=ctx.stop_reason)
+                    )
             ctx.phase = "finalize"
             return VerificationResult.approve()
         # analyzer may set NO_NEW_EVIDENCE (marginal gain) while still

@@ -275,6 +275,12 @@ class _FakeDeepResearchOrchestrator:
 
 
 class _FakeFederatedSearch:
+    providers = ()
+    network_egress = ()
+
+    def select_providers(self, provider_names=None):
+        return [self]
+
     async def search(self, query, **kwargs):
         if query == "explode":
             raise RuntimeError("providers down")

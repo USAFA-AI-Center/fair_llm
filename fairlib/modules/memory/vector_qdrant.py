@@ -11,6 +11,12 @@ from typing import Any, List, Mapping, Optional
 from uuid import UUID
 
 from fairlib.core.errors import ConfigurationError
+from fairlib.core.events import (
+    ResearchDenseCandidatesEvent,
+    ResearchRRFCompletedEvent,
+    ResearchSparseCandidatesEvent,
+)
+from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.memory import AbstractVectorStore
 from fairlib.core.limits import bounded, exact_isinstance, exception_text
 from fairlib.core.log import get_logger
@@ -78,11 +84,13 @@ class QdrantVectorStore(AbstractVectorStore):
         collection_name: str = "fair_llm_web_rag",
         sparse_encoder: SparseTermEncoder | None = None,
         client=None,
+        event_bus: AbstractEventBus | None = None,
     ) -> None:
         self.embedder = embedder
         self.collection_name = collection_name
         self.sparse_encoder = sparse_encoder or SparseTermEncoder()
         self._id_to_doc: dict[str, Document] = {}
+        self._event_bus = event_bus
         if client is not None:
             self.client = client
         else:
@@ -221,20 +229,13 @@ class QdrantVectorStore(AbstractVectorStore):
             raise
         dense_ids = [str(p.id) for p in dense_resp.points]
         sparse_ids = [str(p.id) for p in sparse_resp.points]
-        bus = getattr(self, "_event_bus", None)
-        if bus is not None:
-            from fairlib.core.events import (
-                ResearchDenseCandidatesEvent,
-                ResearchRRFCompletedEvent,
-                ResearchSparseCandidatesEvent,
-            )
-
-            bus.emit(
+        if self._event_bus is not None:
+            self._event_bus.emit(
                 ResearchDenseCandidatesEvent(
                     query=query, candidate_ids=tuple(dense_ids)
                 )
             )
-            bus.emit(
+            self._event_bus.emit(
                 ResearchSparseCandidatesEvent(
                     query=query, candidate_ids=tuple(sparse_ids)
                 )
@@ -243,8 +244,10 @@ class QdrantVectorStore(AbstractVectorStore):
             [dense_ids, sparse_ids],
             weights=[dense_weight, sparse_weight],
         )[:fused_k]
-        if bus is not None:
-            bus.emit(ResearchRRFCompletedEvent(query=query, fused_ids=tuple(fused_ids)))
+        if self._event_bus is not None:
+            self._event_bus.emit(
+                ResearchRRFCompletedEvent(query=query, fused_ids=tuple(fused_ids))
+            )
         id_set = set(dense_ids + sparse_ids)
         by_id = {
             str(p.id): p

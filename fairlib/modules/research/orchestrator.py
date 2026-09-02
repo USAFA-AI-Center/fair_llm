@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from fairlib.modules.research.agent_factory import DeepResearchRunner
-
-DeepResearchOrchestrator = DeepResearchRunner
+from fairlib.modules.research.agent_factory import DeepResearchOrchestrator
 
 __all__ = ["DeepResearchOrchestrator"]

@@ -5,7 +5,15 @@ from __future__ import annotations
 from pydantic import BaseModel, Field
 
 from fairlib.core.errors import ConfigurationError, ToolInvocationError
+from fairlib.core.events import (
+    ResearchIterationStartedEvent,
+    ResearchProviderFailureEvent,
+    ResearchSearchFusedEvent,
+    ResearchSearchQueryIssuedEvent,
+    ResearchSourceAcquiredEvent,
+)
 from fairlib.core.interfaces.chunking import ChunkingStrategy
+from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.memory import AbstractRetriever
 from fairlib.core.interfaces.tools import (
     AbstractTool,
@@ -67,29 +75,22 @@ class ResearchFederatedSearchTool(AbstractTool):
         *,
         network_egress: tuple[tuple[str, int], ...] | None = None,
         provider_names: list[str] | None = None,
+        event_bus: AbstractEventBus | None = None,
     ) -> None:
         self.federated = federated
         self.context = context
         self.network_egress = network_egress
         self.provider_names = provider_names
+        self._event_bus = event_bus
 
     async def acall(self, tool_input: ResearchSearchInput) -> ToolOutput:
-        select = getattr(self.federated, "select_providers", None)
-        if select is not None:
-            self.context.network_requests += len(select(self.provider_names))
-        else:
-            providers = getattr(self.federated, "providers", None)
-            self.context.network_requests += len(providers) if providers else 1
+        selected = self.federated.select_providers(self.provider_names)
+        self.context.network_requests += len(selected)
         self.context.last_search_query = tool_input.query
         if tool_input.query not in self.context.search_queries_run:
             self.context.search_queries_run.append(tool_input.query)
         try:
             plan = self.context.plan
-            selected = (
-                self.federated.select_providers(self.provider_names)
-                if hasattr(self.federated, "select_providers")
-                else list(getattr(self.federated, "providers", []) or [])
-            )
             discovered = await self.federated.search(
                 tool_input.query,
                 provider_names=self.provider_names,
@@ -106,20 +107,14 @@ class ResearchFederatedSearchTool(AbstractTool):
                     bool(plan.primary_source_required) if plan else False
                 ),
             )
-            bus = getattr(self, "_event_bus", None)
-            if bus is not None:
-                from fairlib.core.events import (
-                    ResearchSearchFusedEvent,
-                    ResearchSearchQueryIssuedEvent,
-                )
-
-                bus.emit(
+            if self._event_bus is not None:
+                self._event_bus.emit(
                     ResearchSearchQueryIssuedEvent(
                         query=tool_input.query,
                         provider_count=len(selected),
                     )
                 )
-                bus.emit(
+                self._event_bus.emit(
                     ResearchSearchFusedEvent(
                         query=tool_input.query,
                         result_count=len(discovered),
@@ -137,11 +132,8 @@ class ResearchFederatedSearchTool(AbstractTool):
             self.context.stop_reason = "PROVIDER_FAILURE"
             self.context.phase = "finalize"
             safe_detail = bounded(exception_text(exc), 200)
-            bus = getattr(self, "_event_bus", None)
-            if bus is not None:
-                from fairlib.core.events import ResearchProviderFailureEvent
-
-                bus.emit(
+            if self._event_bus is not None:
+                self._event_bus.emit(
                     ResearchProviderFailureEvent(
                         tool_name=self.name,
                         detail=safe_detail,
@@ -158,11 +150,8 @@ class ResearchFederatedSearchTool(AbstractTool):
             [item.model_dump() for item in discovered]
         )
         self.context.phase = "acquire"
-        bus = getattr(self, "_event_bus", None)
-        if bus is not None:
-            from fairlib.core.events import ResearchIterationStartedEvent
-
-            bus.emit(
+        if self._event_bus is not None:
+            self._event_bus.emit(
                 ResearchIterationStartedEvent(
                     query=tool_input.query,
                     iteration=self.context.iteration,
@@ -189,6 +178,7 @@ class ResearchAcquireIngestTool(AbstractTool):
         chunker: ChunkingStrategy,
         network_egress: tuple[tuple[str, int], ...] | None = None,
         max_chunk_chars: int = 2400,
+        event_bus: AbstractEventBus | None = None,
     ) -> None:
         self.acquisition = acquisition
         self.memory = memory
@@ -196,6 +186,7 @@ class ResearchAcquireIngestTool(AbstractTool):
         self.chunker = chunker
         self.network_egress = network_egress
         self.max_chunk_chars = max_chunk_chars
+        self._event_bus = event_bus
 
     async def acall(self, tool_input: ResearchAcquireInput) -> ToolOutput:
         ctx = tool_input
@@ -232,11 +223,8 @@ class ResearchAcquireIngestTool(AbstractTool):
             self.context.acquired_sources.append(
                 {"url": ctx.url, "provider": acquired.acquisition_provider}
             )
-            bus = getattr(self, "_event_bus", None)
-            if bus is not None:
-                from fairlib.core.events import ResearchSourceAcquiredEvent
-
-                bus.emit(
+            if self._event_bus is not None:
+                self._event_bus.emit(
                     ResearchSourceAcquiredEvent(
                         url=ctx.url,
                         provider=acquired.acquisition_provider,
@@ -271,10 +259,12 @@ class ResearchRetrieveEvidenceTool(AbstractTool):
         context: ResearchContext,
         *,
         grader: EvidenceGrader | None = None,
+        event_bus: AbstractEventBus | None = None,
     ) -> None:
         self.retriever = retriever
         self.context = context
         self.grader = grader or EvidenceGrader()
+        self._event_bus = event_bus
 
     async def acall(self, tool_input: ResearchRetrieveInput) -> ToolOutput:
         plan = self.context.plan or ResearchPlan(original_query=tool_input.query)

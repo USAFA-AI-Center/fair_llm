@@ -23,6 +23,7 @@ from fairlib.modules.memory.citation_verifier import CitationVerifier
 from fairlib.modules.memory.grounding import GroundedContextBuilder
 from fairlib.modules.memory.research_memory import ResearchMemoryStore
 from fairlib.modules.research.claim_support import (
+    AbstractClaimAssessor,
     AnswerDraft,
     ClaimSupportStatus,
     DraftClaim,
@@ -134,12 +135,14 @@ def build_deep_research_agent(
     """Assemble a SimpleAgent that runs the deep research workflow."""
     context = ResearchContext()
     search_egress = _combined_egress(federated_search, acquisition_router)
+    bus = events or AgentEventBus()
     tools = [
         ResearchFederatedSearchTool(
             federated_search,
             context,
             network_egress=search_egress,
             provider_names=list(provider_names) if provider_names else None,
+            event_bus=bus,
         ),
         ResearchAcquireIngestTool(
             acquisition_router,
@@ -147,8 +150,9 @@ def build_deep_research_agent(
             context,
             chunker=chunker,
             network_egress=search_egress,
+            event_bus=bus,
         ),
-        ResearchRetrieveEvidenceTool(retriever, context),
+        ResearchRetrieveEvidenceTool(retriever, context, event_bus=bus),
     ]
     registry = ToolRegistry()
     for tool in tools:
@@ -167,15 +171,12 @@ def build_deep_research_agent(
         max_network_requests=max_network_requests,
         max_results_per_domain=max_results_per_domain,
     )
-    bus = events or AgentEventBus()
-    for tool in tools:
-        tool._event_bus = bus  # wire events without new abstractions
     gap_verifier = ResearchGapActionVerifier(
         context,
         gap_analyzer,
         max_iterations=max_iterations,
+        event_bus=bus,
     )
-    gap_verifier._event_bus = bus
     max_steps = max_iterations * (max_search_queries + max_sources + 3)
     agent = SimpleAgent(
         llm,
@@ -190,7 +191,7 @@ def build_deep_research_agent(
     return agent, context
 
 
-class DeepResearchRunner:
+class DeepResearchOrchestrator:
     """Run deep research via SimpleAgent and assemble DeepResearchReport."""
 
     def __init__(
@@ -204,6 +205,7 @@ class DeepResearchRunner:
         planner: ResearchQueryPlanner | None = None,
         gap_analyzer: ResearchGapAnalyzer | None = None,
         llm: AbstractChatModel,
+        claim_assessor: AbstractClaimAssessor | None = None,
         max_iterations: int = 4,
         max_search_queries: int = 12,
         max_sources: int = 40,
@@ -221,6 +223,7 @@ class DeepResearchRunner:
         self._planner = planner
         self._gap_analyzer = gap_analyzer
         self._llm = llm
+        self._claim_assessor = claim_assessor
         self.max_iterations = max_iterations
         self.max_search_queries = max_search_queries
         self.max_sources = max_sources
@@ -275,11 +278,12 @@ class DeepResearchRunner:
                 raise
         draft = await _synthesize_draft(query, context.evidence, self._llm)
         evidence_map = {e.chunk_id: e.text for e in context.evidence if e.chunk_id}
-        assessor = (
-            LlmClaimAssessor(self._llm)
-            if self._llm is not None
-            else LexicalClaimAssessor()
-        )
+        if self._claim_assessor is not None:
+            assessor = self._claim_assessor
+        elif self._llm is not None:
+            assessor = LlmClaimAssessor(self._llm)
+        else:
+            assessor = LexicalClaimAssessor()
         claims = []
         bus = self._events
         for draft_claim in draft.claims:

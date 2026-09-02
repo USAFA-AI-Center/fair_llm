@@ -5,6 +5,8 @@ from __future__ import annotations
 from typing import List
 
 from fairlib.core.errors import ConfigurationError
+from fairlib.core.events import ResearchRerankCompletedEvent
+from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.memory import AbstractRetriever
 from fairlib.core.interfaces.reranker import AbstractReranker
 from fairlib.core.types import Document
@@ -24,15 +26,30 @@ class CrossEncoderRerankingRetriever(AbstractRetriever):
         rerank_k: int = 20,
         *,
         reranker: AbstractReranker | None = None,
+        event_bus: AbstractEventBus | None = None,
     ):
         self.base = base
         self.rerank_k = int(rerank_k)
+        self._event_bus = event_bus
         if reranker is not None:
             self.reranker = reranker
         elif cross_encoder is not None:
             self.reranker = CrossEncoderReranker(cross_encoder)
         else:
             raise ConfigurationError("cross_encoder or reranker is required")
+
+    def _emit_rerank(self, query: str, docs: List[Document]) -> None:
+        if self._event_bus is None:
+            return
+        self._event_bus.emit(
+            ResearchRerankCompletedEvent(
+                query=query,
+                selected_ids=tuple(
+                    str(d.metadata.get("id") or d.metadata.get("chunk_id") or i)
+                    for i, d in enumerate(docs)
+                ),
+            )
+        )
 
     def retrieve(self, query: str, top_k: int = 5, **kwargs) -> List[Document]:
         candidates: List[Document] = (
@@ -42,19 +59,7 @@ class CrossEncoderRerankingRetriever(AbstractRetriever):
             return []
         ranked = self.reranker.rerank(query, candidates, top_k)
         docs = [item.document for item in ranked]
-        bus = getattr(self, "_event_bus", None)
-        if bus is not None:
-            from fairlib.core.events import ResearchRerankCompletedEvent
-
-            bus.emit(
-                ResearchRerankCompletedEvent(
-                    query=query,
-                    selected_ids=tuple(
-                        str(d.metadata.get("id") or d.metadata.get("chunk_id") or i)
-                        for i, d in enumerate(docs)
-                    ),
-                )
-            )
+        self._emit_rerank(query, docs)
         return docs
 
     async def aretrieve(self, query: str, top_k: int = 5, **kwargs) -> List[Document]:
@@ -65,17 +70,5 @@ class CrossEncoderRerankingRetriever(AbstractRetriever):
             return []
         ranked = await self.reranker.arerank(query, candidates, top_k)
         docs = [item.document for item in ranked]
-        bus = getattr(self, "_event_bus", None)
-        if bus is not None:
-            from fairlib.core.events import ResearchRerankCompletedEvent
-
-            bus.emit(
-                ResearchRerankCompletedEvent(
-                    query=query,
-                    selected_ids=tuple(
-                        str(d.metadata.get("id") or d.metadata.get("chunk_id") or i)
-                        for i, d in enumerate(docs)
-                    ),
-                )
-            )
+        self._emit_rerank(query, docs)
         return docs

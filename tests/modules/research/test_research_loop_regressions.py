@@ -86,10 +86,6 @@ def test_drain_pending_searches_before_retrieve():
     )
     planner = ResearchWorkflowPlanner(ctx, ResearchQueryPlanner(None))
     step = planner._next_step()
-    assert (
-        ctx.phase == "search"
-        or step.actions[0].tool_name == "research_federated_search"
-    )
     assert step.actions[0].tool_name == "research_federated_search"
     assert step.actions[0].tool_input.query == "q2"
 
@@ -158,7 +154,7 @@ def test_context_resets_on_new_user_input():
     assert ctx.phase == "search"
 
 
-def test_indexed_sources_only_after_add_succeeds():
+def test_indexed_sources_only_after_add_succeeds(monkeypatch):
     class _FailStore(InMemoryVectorStore):
         def add_documents(self, documents):
             raise RuntimeError("disk full")
@@ -176,16 +172,16 @@ def test_indexed_sources_only_after_add_succeeds():
 
     import fairlib.modules.memory.web_ingest as wi
 
-    orig = wi.validate_fetch_url
-    wi.validate_fetch_url = lambda url, tool_name=None: ("example.com", 443)
-    try:
-        report = asyncio.run(
-            WebRAGIngestor(
-                _Searcher(), _FailStore(), chunker=SemanticChunker()
-            ).aingest("q")
-        )
-    finally:
-        wi.validate_fetch_url = orig
+    monkeypatch.setattr(
+        wi,
+        "validate_fetch_url",
+        lambda url, tool_name=None: ("example.com", 443),
+    )
+    report = asyncio.run(
+        WebRAGIngestor(
+            _Searcher(), _FailStore(), chunker=SemanticChunker()
+        ).aingest("q")
+    )
     assert report.indexed_sources == 0
     assert report.indexed_chunks == 0
     assert report.failures
@@ -285,7 +281,7 @@ def test_firecrawl_wraps_request_errors(monkeypatch):
 
     provider._session = _Session()
     with pytest.raises(ToolInvocationError, match="Firecrawl network error"):
-        provider._scrape_sync("https://example.com/x", {"url": "https://example.com/x"})
+        provider._scrape_sync("https://example.com/x")
 
 
 def test_source_cap_skips_pending_searches_and_emits_once():
@@ -389,7 +385,8 @@ async def test_acquire_caps_emit_budget_exhausted_once(caps):
     from fairlib.modules.memory.research_memory import ResearchMemoryStore
     from fairlib.modules.memory.vector_inmemory import InMemoryVectorStore
     from fairlib.modules.mal.null_chat_model import NullChatModel
-    from fairlib.modules.research.agent_factory import DeepResearchRunner
+    from fairlib.modules.research.agent_factory import DeepResearchOrchestrator
+    from fairlib.modules.research.claim_support import LexicalClaimAssessor
     from fairlib.modules.research.content_acquisition import (
         ContentAcquisitionRouter,
         InlineProviderContent,
@@ -399,6 +396,11 @@ async def test_acquire_caps_emit_budget_exhausted_once(caps):
     class _Fed:
         def __init__(self):
             self.calls = 0
+            self.providers = []
+            self.network_egress = ()
+
+        def select_providers(self, provider_names=None):
+            return [self]
 
         async def search(self, query, **kwargs):
             self.calls += 1
@@ -451,7 +453,7 @@ async def test_acquire_caps_emit_budget_exhausted_once(caps):
         return plan
 
     planner.plan = _fixed  # type: ignore[method-assign]
-    runner = DeepResearchRunner(
+    runner = DeepResearchOrchestrator(
         _Fed(),
         ContentAcquisitionRouter([InlineProviderContent()]),
         ResearchMemoryStore(InMemoryVectorStore()),
@@ -459,6 +461,7 @@ async def test_acquire_caps_emit_budget_exhausted_once(caps):
         chunker=SemanticChunker(),
         planner=planner,
         llm=NullChatModel(),
+        claim_assessor=LexicalClaimAssessor(),
         max_iterations=4,
         max_search_queries=12,
         events=bus,

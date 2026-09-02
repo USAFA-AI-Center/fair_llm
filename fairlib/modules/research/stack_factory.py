@@ -159,9 +159,8 @@ def build_research_stack(
                 url=qdrant_url,
                 api_key=os.getenv("QDRANT_API_KEY") or qdrant_cfg.api_key,
                 collection_name=qdrant_cfg.collection,
+                event_bus=events,
             )
-            if events is not None:
-                vector_store._event_bus = events
             logger.info("Research stack using Qdrant at %s", qdrant_url)
         except (MissingExtraError, OSError, RuntimeError, ConfigurationError) as exc:
             raise ConfigurationError(
@@ -206,9 +205,8 @@ def build_research_stack(
             cross_encoder=cross_encoder,
             rerank_k=max(rerank_k, final_k),
             reranker=active_reranker,
+            event_bus=events,
         )
-        if events is not None:
-            retriever._event_bus = events
     else:
         retriever = base_retriever
 

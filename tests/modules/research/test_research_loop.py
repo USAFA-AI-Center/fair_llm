@@ -42,6 +42,11 @@ class _FakeFederatedSearch:
         self.fail = fail
         self.fail_exc = fail_exc
         self.calls = 0
+        self.providers = []
+        self.network_egress = ()
+
+    def select_providers(self, provider_names=None):
+        return [self]
 
     async def search(self, query, **kwargs):
         self.calls += 1

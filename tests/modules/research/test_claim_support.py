@@ -247,7 +247,7 @@ def test_render_emits_s_markers_extractable_by_citation_verifier():
 @pytest.mark.asyncio
 async def test_runner_citations_ignore_draft_when_no_evidence(monkeypatch):
     """all NO_EVIDENCE -> citations == [] (never draft.citations)."""
-    from fairlib.modules.research.agent_factory import DeepResearchRunner
+    from fairlib.modules.research.agent_factory import DeepResearchOrchestrator
     from fairlib.modules.research.context import ResearchContext
 
     ctx = ResearchContext()
@@ -277,7 +277,7 @@ async def test_runner_citations_ignore_draft_when_no_evidence(monkeypatch):
         _fake_synth,
     )
 
-    runner = DeepResearchRunner(
+    runner = DeepResearchOrchestrator(
         federated_search=object(),  # type: ignore[arg-type]
         acquisition_router=object(),  # type: ignore[arg-type]
         memory_store=object(),  # type: ignore[arg-type]
