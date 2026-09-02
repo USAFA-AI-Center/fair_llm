@@ -224,6 +224,9 @@ class ResearchAcquireIngestTool(AbstractTool):
                 source_provider=ctx.source_provider,
                 quality=ctx.quality or None,
             )
+            if not docs:
+                safe_url = strip_invisible_text(ctx.url)
+                return TextResult(result=f"skipped empty chunks from {safe_url}")
             self.memory.add_documents(docs)
             self.memory.mark_indexed(ctx.url, acquired.markdown)
             self.context.acquired_sources.append(
