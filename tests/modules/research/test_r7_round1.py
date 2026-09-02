@@ -9,7 +9,6 @@ from fairlib.core.types import Document
 from fairlib.modules.memory.research_memory import ResearchMemoryStore
 from fairlib.modules.memory.vector_inmemory import InMemoryVectorStore
 from fairlib.modules.research.context import ResearchContext
-from fairlib.modules.research.evidence_grader import EvidenceGrade, EvidenceItem
 from fairlib.modules.research.query_planner import ResearchPlan, ResearchQueryPlanner
 from fairlib.modules.research.research_tools import (
     ResearchAcquireIngestTool,
