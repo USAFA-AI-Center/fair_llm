@@ -104,32 +104,25 @@ async def test_llm_assessor_propagates_adapter_error():
         assessor.assess("claim", {"e1": "evidence about claim"})
 
 
-def test_llm_assessor_nan_confidence_clamps_to_zero(monkeypatch):
+def test_llm_assessor_nan_confidence_clamps_to_zero():
     """NaN confidence must not become 1.0 via max/min."""
     import math
 
-    import fairlib.modules.research.claim_support as cs
-
-    class _OkLLM:
+    class _NanLLM:
         def invoke(self, messages, **kwargs):
             del messages, kwargs
             return Message(
                 role="assistant",
-                content='{"status":"supported","evidence_ids":["e1"],"confidence":0.5}',
+                content=(
+                    '{"status":"supported","evidence_ids":["e1"],'
+                    '"confidence":NaN}'
+                ),
             )
 
         async def ainvoke(self, messages, **kwargs):
             return self.invoke(messages, **kwargs)
 
-    original = cs.json.loads
-
-    def loads_nan(s):
-        data = original(s)
-        data["confidence"] = float("nan")
-        return data
-
-    monkeypatch.setattr(cs.json, "loads", loads_nan)
-    assessor = LlmClaimAssessor(_OkLLM())  # type: ignore[arg-type]
+    assessor = LlmClaimAssessor(_NanLLM())  # type: ignore[arg-type]
     result = assessor.assess("claim", {"e1": "evidence"})
     assert result.confidence == 0.0
     assert math.isfinite(result.confidence)

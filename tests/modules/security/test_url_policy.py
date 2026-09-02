@@ -89,3 +89,4 @@ def test_validate_url_syntax_rejects_non_ascii_digit_host():
     assert len(msg) <= 200
     # Prefer ASCII-only deny message path (bounded host, not raw BMP dump).
     assert "Blocked" in msg
+    assert "non-ASCII" in msg

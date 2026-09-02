@@ -23,7 +23,7 @@ class HybridDenseSparseRetriever(AbstractRetriever):
         dense_weight: float = 1.0,
         sparse_weight: float = 1.0,
     ) -> None:
-        if not getattr(vector_store, "supports_hybrid_search", False):
+        if not vector_store.supports_hybrid_search:
             raise ConfigurationError(
                 f"{type(vector_store).__name__} does not declare supports_hybrid_search"
             )

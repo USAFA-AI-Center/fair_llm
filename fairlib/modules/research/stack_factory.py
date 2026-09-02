@@ -188,7 +188,7 @@ def build_research_stack(
     final_k = int(retrieval_cfg.final_k)
     rerank_k = int(retrieval_cfg.rerank_candidates)
 
-    supports_hybrid = bool(getattr(vector_store, "supports_hybrid_search", False))
+    supports_hybrid = bool(vector_store.supports_hybrid_search)
     if supports_hybrid:
         base_retriever: AbstractRetriever = HybridDenseSparseRetriever(
             vector_store,

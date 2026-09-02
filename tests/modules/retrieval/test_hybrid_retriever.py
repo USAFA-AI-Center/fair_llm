@@ -21,6 +21,8 @@ class _FakeStore:
 
 
 class _NoHybridStore:
+    supports_hybrid_search = False
+
     def similarity_search(self, query, k=5, **kwargs):
         return [Document("dense only", {})]
 
