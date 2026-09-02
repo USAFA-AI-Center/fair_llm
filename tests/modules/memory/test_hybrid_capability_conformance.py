@@ -1,4 +1,4 @@
-"""S-37: supports_hybrid_search matches hybrid_search for shipped stores."""
+"""supports_hybrid_search matches hybrid_search for the shipped stores."""
 
 from __future__ import annotations
 

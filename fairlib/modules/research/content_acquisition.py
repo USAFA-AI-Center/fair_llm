@@ -153,7 +153,7 @@ class FirecrawlContentProvider(ContentAcquisitionProvider):
         return (("api.firecrawl.dev", 443),)
 
     async def fetch(self, url: str, **kwargs: Any) -> AcquiredDocument:
-        # DNS/egress validation runs inside the worker thread (S-25).
+        # DNS/egress validation runs inside the worker thread.
         payload = {
             "url": url,
             "formats": ["markdown"],

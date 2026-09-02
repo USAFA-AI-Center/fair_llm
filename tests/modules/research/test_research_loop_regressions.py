@@ -1,4 +1,4 @@
-"""Regression tests for PR169 close-all Batch1 findings."""
+"""Regression tests for research loop budget, sync paths, ingest, and errors."""
 
 from __future__ import annotations
 
@@ -33,8 +33,8 @@ class _BaseRetriever:
 
 
 @pytest.mark.asyncio
-async def test_s15_sync_rerank_and_plan_inside_running_loop():
-    """S-15: sync paths must not call run_until_complete."""
+async def test_sync_rerank_and_plan_inside_running_loop():
+    """Sync paths must not call run_until_complete."""
     retriever = CrossEncoderRerankingRetriever(
         _BaseRetriever(), reranker=IdentityReranker(), rerank_k=2
     )
@@ -48,8 +48,8 @@ async def test_s15_sync_rerank_and_plan_inside_running_loop():
     assert ctx.original_query == "sync plan query"
 
 
-def test_s20_page_budget_falls_through_to_retrieve():
-    """S-20: acquire page budget hits retrieve, not finalize."""
+def test_page_budget_falls_through_to_retrieve():
+    """Acquire page budget hits retrieve, not finalize."""
     ctx = ResearchContext(
         phase="acquire",
         original_query="q",
@@ -74,8 +74,8 @@ def test_s20_page_budget_falls_through_to_retrieve():
     assert step.actions[0].tool_name == "research_retrieve_evidence"
 
 
-def test_s21_drain_pending_searches_before_retrieve():
-    """S-21: after acquire batch, more pending searches run before retrieve."""
+def test_drain_pending_searches_before_retrieve():
+    """After acquire batch, more pending searches run before retrieve."""
     ctx = ResearchContext(
         phase="acquire",
         original_query="q",
@@ -95,7 +95,7 @@ def test_s21_drain_pending_searches_before_retrieve():
 
 
 @pytest.mark.asyncio
-async def test_s21_gap_followups_prepended():
+async def test_gap_followups_prepended():
     from fairlib.core.interfaces.action_verifier import VerificationContext
     from fairlib.modules.research.gap_analysis import ResearchGapReport
 
@@ -138,7 +138,7 @@ async def test_s21_gap_followups_prepended():
     assert "leftover-plan" in ctx.pending_search_queries
 
 
-def test_s23_context_resets_on_new_user_input():
+def test_context_resets_on_new_user_input():
     ctx = ResearchContext(
         pages_acquired=9,
         network_requests=9,
@@ -158,7 +158,7 @@ def test_s23_context_resets_on_new_user_input():
     assert ctx.phase == "search"
 
 
-def test_s27_indexed_sources_only_after_add_succeeds():
+def test_indexed_sources_only_after_add_succeeds():
     class _FailStore(InMemoryVectorStore):
         def add_documents(self, documents):
             raise RuntimeError("disk full")
@@ -191,7 +191,7 @@ def test_s27_indexed_sources_only_after_add_succeeds():
     assert report.failures
 
 
-def test_s30_tavily_error_body_bounded():
+def test_tavily_error_body_bounded():
     from fairlib.modules.action.tools.builtin_tools.web_searcher import (
         TavilySearchProvider,
     )
@@ -220,7 +220,7 @@ def test_s30_tavily_error_body_bounded():
     assert len(str(ei.value)) < 2000
 
 
-def test_s32_combined_egress_none_when_empty():
+def test_combined_egress_none_when_empty():
     class _Fed:
         providers = []
 
@@ -228,7 +228,7 @@ def test_s32_combined_egress_none_when_empty():
     assert _combined_egress(_Fed(), router) is None
 
 
-def test_s33_firecrawl_wraps_request_errors(monkeypatch):
+def test_firecrawl_wraps_request_errors(monkeypatch):
     import requests
 
     from fairlib.core.errors import ToolInvocationError

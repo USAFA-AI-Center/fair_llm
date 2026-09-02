@@ -120,7 +120,7 @@ class ResearchWorkflowPlanner(AbstractPlanner):
         )
 
     def _advance_after_acquire_batch(self) -> Union[ToolCallBatch, FinalAnswer]:
-        """More pending searches first; otherwise retrieve (S-20/S-21)."""
+        """More pending searches first; otherwise retrieve."""
         ctx = self.context
         if (
             ctx.pending_search_queries
@@ -171,8 +171,8 @@ class ResearchWorkflowPlanner(AbstractPlanner):
 
         if ctx.phase == "acquire":
             while ctx.acquire_index < len(ctx.pending_acquire):
-                # Page/network/source caps fall through to retrieve (S-20),
-                # or to the next pending search when budget still allows (S-21).
+                # Page/network/source caps fall through to retrieve,
+                # or to the next pending search when budget still allows.
                 if self._acquire_caps_hit():
                     ctx.stop_reason = "BUDGET_EXHAUSTED"
                     self._emit_budget_exhausted()

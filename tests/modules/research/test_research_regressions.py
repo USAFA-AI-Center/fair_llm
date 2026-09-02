@@ -1,4 +1,4 @@
-"""R7 round-1 regression tests for confirmed findings."""
+"""Regression tests for research event wiring, scrubbing, and retrieval merge."""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ from fairlib.utils.chunking import HierarchicalChunker
 
 
 def test_workflow_planner_bind_event_bus_stores_bus():
-    """S-50: bind_event_bus must store the bus (not AbstractPlanner no-op)."""
+    """bind_event_bus must store the bus (not AbstractPlanner no-op)."""
     ctx = ResearchContext()
     planner = ResearchWorkflowPlanner(ctx, ResearchQueryPlanner(None))
     bus = AgentEventBus()
@@ -30,7 +30,7 @@ def test_workflow_planner_bind_event_bus_stores_bus():
 
 
 def test_scrub_provider_text_redacts_header_and_bearer():
-    """N-25: header Api-Key / Bearer / api_key: forms must be redacted."""
+    """Header Api-Key / Bearer / api_key: forms must be redacted."""
     from fairlib.modules.research.federated_search import _scrub_provider_text
 
     class E(Exception):
@@ -44,7 +44,7 @@ def test_scrub_provider_text_redacts_header_and_bearer():
 
 
 def test_llm_assessor_adapter_valueerror_propagates():
-    """N-27: ValueError/TypeError from invoke must not become lexical claims."""
+    """ValueError/TypeError from invoke must not become lexical claims."""
     from fairlib.modules.research.claim_support import LlmClaimAssessor
 
     class _ValueBoom:
@@ -74,7 +74,7 @@ def test_llm_assessor_adapter_valueerror_propagates():
 
 @pytest.mark.asyncio
 async def test_llm_assessor_adapter_valueerror_propagates_async():
-    """N-27 async path: ainvoke ValueError must propagate."""
+    """ainvoke ValueError must propagate from the claim assessor."""
     from fairlib.modules.research.claim_support import LlmClaimAssessor
 
     class _ValueBoom:
@@ -93,7 +93,7 @@ async def test_llm_assessor_adapter_valueerror_propagates_async():
 
 
 def test_qdrant_embedder_valueerror_not_wrapped_as_qdrant_client_error(monkeypatch):
-    """N-28: embedder ValueError must not be labeled Qdrant client error."""
+    """Embedder ValueError must not be labeled Qdrant client error."""
     import enum
     import sys
     import types
@@ -149,7 +149,7 @@ def test_qdrant_embedder_valueerror_not_wrapped_as_qdrant_client_error(monkeypat
 
 @pytest.mark.asyncio
 async def test_retrieve_merges_evidence_by_chunk_id():
-    """C1-1: retrieve must merge by chunk_id, not wipe prior evidence."""
+    """Retrieve must merge by chunk_id, not wipe prior evidence."""
 
     class _PhaseRetriever:
         def __init__(self):
@@ -216,7 +216,7 @@ async def test_retrieve_merges_evidence_by_chunk_id():
 
 @pytest.mark.asyncio
 async def test_acquire_empty_chunks_does_not_burn_dedupe():
-    """C1-2: empty chunker output must not mark_indexed / burn budget."""
+    """Empty chunker output must not mark_indexed / burn budget."""
     from fairlib.modules.research.content_acquisition import (
         ContentAcquisitionRouter,
         InlineProviderContent,
