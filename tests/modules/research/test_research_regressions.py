@@ -52,7 +52,7 @@ def test_scrub_provider_text_redacts_dict_repr_and_path_keys():
 
     dump = (
         "headers={'X-Goog-Api-Key': 'SEC_HDR', 'x-api-key': 'SEC_XAPI', "
-        "\"Authorization\": \"Bearer SEC_BEARER\"}"
+        '"Authorization": "Bearer SEC_BEARER"}'
     )
     scrubbed = _scrub_provider_text(E(dump))
     assert "SEC_HDR" not in scrubbed

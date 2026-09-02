@@ -178,9 +178,9 @@ def test_indexed_sources_only_after_add_succeeds(monkeypatch):
         lambda url, tool_name=None: ("example.com", 443),
     )
     report = asyncio.run(
-        WebRAGIngestor(
-            _Searcher(), _FailStore(), chunker=SemanticChunker()
-        ).aingest("q")
+        WebRAGIngestor(_Searcher(), _FailStore(), chunker=SemanticChunker()).aingest(
+            "q"
+        )
     )
     assert report.indexed_sources == 0
     assert report.indexed_chunks == 0
@@ -312,9 +312,7 @@ def test_source_cap_skips_pending_searches_and_emits_once():
         search_queries_run=["q1"],
         pages_acquired=1,
     )
-    planner = ResearchWorkflowPlanner(
-        ctx, ResearchQueryPlanner(None), max_sources=1
-    )
+    planner = ResearchWorkflowPlanner(ctx, ResearchQueryPlanner(None), max_sources=1)
     planner.bind_event_bus(bus)
     step = planner._next_step()
     assert ctx.stop_reason == "BUDGET_EXHAUSTED"
@@ -382,16 +380,16 @@ async def test_gap_verifier_keeps_budget_stop_sticky():
 async def test_acquire_caps_emit_budget_exhausted_once(caps):
     from fairlib.core.event_bus import AgentEventBus
     from fairlib.core.events import ResearchBudgetExhaustedEvent
+    from fairlib.core.types import Document
+    from fairlib.modules.mal.null_chat_model import NullChatModel
     from fairlib.modules.memory.research_memory import ResearchMemoryStore
     from fairlib.modules.memory.vector_inmemory import InMemoryVectorStore
-    from fairlib.modules.mal.null_chat_model import NullChatModel
     from fairlib.modules.research.agent_factory import DeepResearchOrchestrator
     from fairlib.modules.research.claim_support import LexicalClaimAssessor
     from fairlib.modules.research.content_acquisition import (
         ContentAcquisitionRouter,
         InlineProviderContent,
     )
-    from fairlib.core.types import Document
 
     class _Fed:
         def __init__(self):

@@ -17,6 +17,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from sentence_transformers import CrossEncoder
+from settings_chat_model import chat_model_from_settings
 
 from fairlib import (
     CitationVerifier,
@@ -32,7 +33,6 @@ from fairlib.modules.action.tools.rag_tool import RAGQueryInput
 from fairlib.modules.memory.retriever_rerank import CrossEncoderRerankingRetriever
 from fairlib.modules.memory.vector_faiss import FaissVectorStore
 from fairlib.utils.chunking import resolve_chunking_strategy
-from settings_chat_model import chat_model_from_settings
 
 
 async def main() -> int:

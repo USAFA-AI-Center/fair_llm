@@ -9,7 +9,11 @@ from fairlib.core.interfaces.memory import AbstractVectorStore
 from fairlib.core.types import Document
 from fairlib.modules.memory.hybrid_retriever import HybridDenseSparseRetriever
 from fairlib.modules.memory.retrieval_fusion import reciprocal_rank_fusion
-from fairlib.modules.memory.sparse_encoder import SparseTermEncoder, tokenize, _term_index
+from fairlib.modules.memory.sparse_encoder import (
+    SparseTermEncoder,
+    _term_index,
+    tokenize,
+)
 
 
 class _HashEmbedder:
