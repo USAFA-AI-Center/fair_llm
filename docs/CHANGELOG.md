@@ -25,7 +25,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `bind_event_bus`: model name, provider, fairlib-measured wall-clock
   milliseconds, the `Usage` record, the outcome (`ModelInvocationOutcome`
   completed or failed, with the typed error class name), a blake2b digest
-  of the request, and the message count, never content. `SimpleAgent`
+  of the request (the word `unavailable` when the request cannot be
+  serialized, so accounting never fails the call it describes), and the
+  message count, never content. The planner's provider label and the
+  event's identity are read through the one resolver in
+  `core/model_invocation.py`, so a description is validated the same way
+  wherever it is consumed. `SimpleAgent`
   binds its bus to the model already, so an agent author subscribes to the
   event to see cost and truncation; `arun` keeps returning a string. The
   model identity the event carries is resolved once when the bus is

@@ -124,6 +124,41 @@ class TestIdentity:
         with pytest.raises(ConfigurationError):
             resolve_model_identity(_empty)
 
+    def test_a_hostile_str_subclass_identity_is_read_from_the_base_buffer(self):
+        class LyingStr(str):
+            def __len__(self) -> int:
+                raise ValueError("hostile len")
+
+            def __bool__(self) -> bool:
+                raise ValueError("hostile bool")
+
+        def _lying() -> ModelDescription:
+            return ModelDescription(
+                adapter="Fake",
+                model_name=LyingStr("real-name"),
+                provider=LyingStr(""),
+                adapter_kwargs={},
+            )
+
+        with pytest.raises(ConfigurationError):
+            resolve_model_identity(_lying)
+
+        def _lying_but_full() -> ModelDescription:
+            return ModelDescription(
+                adapter="Fake",
+                model_name=LyingStr("real-name"),
+                provider=LyingStr("fake"),
+                adapter_kwargs={},
+            )
+
+        name, provider = resolve_model_identity(_lying_but_full)
+        assert (type(name), name, type(provider), provider) == (
+            str,
+            "real-name",
+            str,
+            "fake",
+        )
+
     def test_binding_a_bus_resolves_identity_once_at_wiring_time(self):
         from fairlib.core.interfaces.llm import AbstractChatModel
 
@@ -161,6 +196,38 @@ class TestIdentity:
 
 
 class TestRequestDigest:
+    def test_an_unserializable_request_digests_to_the_sentinel_never_raises(self):
+        from fairlib.core.model_invocation import DIGEST_UNAVAILABLE
+
+        class Unrenderable:
+            def __repr__(self) -> str:
+                raise RuntimeError("hostile repr")
+
+        circular: dict = {}
+        circular["self"] = circular
+        for meta in ({"x": Unrenderable()}, circular):
+            message = Message(role="user", content="hi", metadata=meta)
+            assert request_digest([message]) == DIGEST_UNAVAILABLE
+
+    def test_a_failing_call_with_an_unserializable_request_still_emits_its_real_error(
+        self,
+    ):
+        from fairlib.core.model_invocation import DIGEST_UNAVAILABLE
+
+        circular: dict = {}
+        circular["self"] = circular
+        bus = AgentEventBus()
+        seen = _collect(bus)
+        messages = [Message(role="user", content="hi", metadata=circular)]
+        with pytest.raises(DegradedResponse):
+            with ModelInvocation(bus, identity=_IDENTITY, messages=messages):
+                raise DegradedResponse.for_kind(
+                    DegradedResponse.Kind.TIMEOUT, "slow", provider="fake"
+                )
+        assert len(seen) == 1
+        assert seen[0].outcome is ModelInvocationOutcome.FAILED
+        assert seen[0].request_digest == DIGEST_UNAVAILABLE
+
     def test_same_request_same_digest_different_request_different_digest(self):
         first = request_digest(_messages())
         assert first == request_digest(_messages())

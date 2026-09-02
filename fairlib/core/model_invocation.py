@@ -19,7 +19,12 @@ from typing import TYPE_CHECKING, Callable, List, Optional, Tuple
 
 from fairlib.core.errors import ConfigurationError, FairlibError
 from fairlib.core.events import ModelInvocationEvent, ModelInvocationOutcome
-from fairlib.core.limits import exact_isinstance, exact_str, exception_type_name
+from fairlib.core.limits import (
+    exact_isinstance,
+    exact_str,
+    exception_text,
+    exception_type_name,
+)
 from fairlib.core.message import Message, Usage
 
 if TYPE_CHECKING:
@@ -27,6 +32,7 @@ if TYPE_CHECKING:
     from fairlib.core.interfaces.llm import ModelDescription
 
 __all__ = [
+    "DIGEST_UNAVAILABLE",
     "ModelIdentity",
     "ModelInvocation",
     "request_digest",
@@ -35,23 +41,32 @@ __all__ = [
 
 _DIGEST_BYTES = 16
 
+DIGEST_UNAVAILABLE = "unavailable"
+"""The request_digest of a request that cannot be serialized."""
+
 
 def request_digest(messages: List[Message]) -> str:
     """Return a stable hex digest of the request messages, never their text.
 
     Two requests with the same roles, content, images, and metadata share a
     digest, so a subscriber can correlate repeated calls; the digest cannot
-    be reversed into the request.
+    be reversed into the request. The digest is accounting, so it never
+    fails the call it describes: a request that cannot be serialized (a
+    metadata value that cannot be rendered, or one that refers to itself)
+    digests to DIGEST_UNAVAILABLE.
     """
-    payload = json.dumps(
-        [message.to_dict() for message in messages],
-        sort_keys=True,
-        ensure_ascii=True,
-        default=repr,
-    )
-    return hashlib.blake2b(
-        exact_str(payload).encode("utf-8"), digest_size=_DIGEST_BYTES
-    ).hexdigest()
+    try:
+        payload = json.dumps(
+            [message.to_dict() for message in messages],
+            sort_keys=True,
+            ensure_ascii=True,
+            default=repr,
+        )
+        return hashlib.blake2b(
+            exact_str(payload).encode("utf-8"), digest_size=_DIGEST_BYTES
+        ).hexdigest()
+    except Exception:  # noqa: BLE001 - message metadata is caller data
+        return DIGEST_UNAVAILABLE
 
 
 ModelIdentity = Tuple[str, str]
@@ -61,12 +76,17 @@ ModelIdentity = Tuple[str, str]
 def resolve_model_identity(describe: Callable[[], "ModelDescription"]) -> ModelIdentity:
     """Resolve (model_name, provider) from an adapter's describe_config.
 
+    The one place a description is read on the framework's behalf: the
+    planner's provider label and the accounting event's identity both
+    come through here, so a description is validated the same way
+    wherever it is consumed.
+
     Raises:
         ConfigurationError: When describe_config raises something that is
             not a fairlib error or returns a description whose fields are
             not non-empty strings; an adapter that cannot describe itself
-            has a defect of its own, surfaced where the bus is bound rather
-            than in the middle of a model call.
+            has a defect of its own, surfaced where the planner is built or
+            the bus is bound rather than in the middle of a model call.
     """
     try:
         described = describe()
@@ -74,22 +94,24 @@ def resolve_model_identity(describe: Callable[[], "ModelDescription"]) -> ModelI
         raise
     except Exception as exc:  # noqa: BLE001 - adapter code is untrusted
         raise ConfigurationError(
-            "describe_config raised while resolving the model identity "
-            f"for ModelInvocationEvent: {exception_type_name(exc)}"
+            f"describe_config() failed: {exception_type_name(exc)}: "
+            f"{exception_text(exc)}"
         ) from exc
     model_name = getattr(described, "model_name", None)
     provider = getattr(described, "provider", None)
-    if not exact_isinstance(model_name, str) or not model_name:
+    # Emptiness is read from the base str, never through a subclass's own
+    # __len__ or __bool__, so the description is not trusted to describe itself.
+    name_text = exact_str(model_name) if exact_isinstance(model_name, str) else ""
+    provider_text = exact_str(provider) if exact_isinstance(provider, str) else ""
+    if not name_text:
         raise ConfigurationError(
-            "describe_config returned no model_name; ModelInvocationEvent "
-            "needs the model identity."
+            "describe_config() must report a non-empty str model_name."
         )
-    if not exact_isinstance(provider, str) or not provider:
+    if not provider_text:
         raise ConfigurationError(
-            "describe_config returned no provider; ModelInvocationEvent "
-            "needs the provider label."
+            "describe_config() must report a non-empty str provider."
         )
-    return exact_str(model_name), exact_str(provider)
+    return name_text, provider_text
 
 
 class ModelInvocation:
@@ -115,9 +137,17 @@ class ModelInvocation:
         self._messages = messages
         self._reply: Optional[Message] = None
         self._start = 0.0
+        self._digest = DIGEST_UNAVAILABLE
 
     def __enter__(self) -> "ModelInvocation":
         self._start = time.monotonic()
+        # Digested before the call so the exit path, where a typed failure
+        # may already be in flight, does no work that could fail.
+        self._digest = (
+            request_digest(self._messages)
+            if self._bus is not None
+            else DIGEST_UNAVAILABLE
+        )
         return self
 
     def completed(self, reply: Message) -> Message:
@@ -125,9 +155,9 @@ class ModelInvocation:
         self._reply = reply
         return reply
 
-    def __exit__(self, exc_type: object, exc: object, tb: object) -> bool:
+    def __exit__(self, exc_type: object, exc: object, tb: object) -> None:
         if self._bus is None:
-            return False
+            return
         if self._identity is None:
             raise ConfigurationError(
                 "a bus is bound but the model identity was never resolved; "
@@ -138,7 +168,7 @@ class ModelInvocation:
         model_name, provider = self._identity
         usage: Optional[Usage] = None
         error_type: Optional[str] = None
-        if isinstance(exc, BaseException):
+        if exc is not None:
             outcome = ModelInvocationOutcome.FAILED
             error_type = exception_type_name(exc)
         else:
@@ -154,10 +184,9 @@ class ModelInvocation:
                 provider=provider,
                 duration_ms=duration_ms,
                 outcome=outcome,
-                request_digest=request_digest(self._messages),
+                request_digest=self._digest,
                 message_count=len(self._messages),
                 usage=usage,
                 error_type=error_type,
             )
         )
-        return False

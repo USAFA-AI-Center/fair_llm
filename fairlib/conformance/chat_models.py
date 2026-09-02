@@ -103,11 +103,13 @@ def default_sample_messages() -> List[Message]:
 class ChatModelConformanceCase:
     """What the suite needs to know about one chat model.
 
-    The behavioral checks call the model up to twelve times per report
-    (eleven of those reaching the wire when model_capability_gating
-    exercises both the deny and allow paths and the invocation-event check
-    exercises the failure mode), so the sample must be safe to repeat; a
-    case pointed at a paid live endpoint spends real money per report.
+    The behavioral checks call the model up to seventeen times per report
+    (fifteen one-shot calls plus one sync and one async stream when the
+    case supplies a recorded request, a failure mode, and a vision
+    sample; the deny path of model_capability_gating is one of the
+    fifteen and never reaches the wire), so the sample must be safe to
+    repeat; a case pointed at a paid live endpoint spends real money per
+    report. The suite's own tests pin the count.
 
     Attributes:
         model: The chat model under test, fully constructed.

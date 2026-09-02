@@ -16,6 +16,7 @@ from typing import Any, Dict, Mapping, Optional
 
 from fairlib.core.limits import (
     exact_isinstance,
+    exact_str,
     optional_float,
     optional_int,
     optional_str,
@@ -83,7 +84,9 @@ def build_usage(
         return None
     done_reason: Optional[DoneReason] = None
     if raw_done is not None:
-        done_reason = vocabulary.get(raw_done, DoneReason.OTHER)
+        # The lookup key is the base str, so a subclass's own __hash__ or
+        # __eq__ never runs inside the vocabulary lookup.
+        done_reason = vocabulary.get(exact_str(raw_done), DoneReason.OTHER)
     return Usage(
         prompt_tokens=prompt,
         completion_tokens=completion,
@@ -116,8 +119,10 @@ def _first_choice(response: object) -> object:
         if exact_isinstance(response, dict)
         else _attr(response, "choices")
     )
-    if exact_isinstance(choices, list) and choices:
-        return choices[0]
+    # Length and the first item are read through the base list, so a list
+    # subclass cannot lie about either.
+    if exact_isinstance(choices, list) and list.__len__(choices) > 0:
+        return list.__getitem__(choices, 0)
     return None
 
 

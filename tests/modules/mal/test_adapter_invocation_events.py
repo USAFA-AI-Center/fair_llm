@@ -27,7 +27,7 @@ def _bus():
     return bus, seen
 
 
-# ---------------------------------------------------------------- OpenAI
+# OpenAI
 
 
 def _openai_adapter():
@@ -90,7 +90,7 @@ class TestOpenAI:
         assert seen[0].error_type == "DegradedResponse"
 
 
-# ------------------------------------------------------------- Anthropic
+# Anthropic
 
 
 def _anthropic_adapter():
@@ -130,7 +130,7 @@ class TestAnthropic:
         assert len(seen) == 1
 
 
-# ---------------------------------------------------------- HuggingFace
+# HuggingFace
 
 _HF = "fairlib.modules.mal.huggingface_adapter"
 
@@ -190,7 +190,7 @@ class TestHuggingFace:
         assert len(seen) == 1
 
 
-# -------------------------------------------------------- Load balancer
+# Load balancer
 
 _LB = "fairlib.modules.mal.load_balancer_adapter"
 
@@ -254,7 +254,7 @@ class TestLoadBalancer:
             assert chunks[-1].usage.completion_tokens == 1
 
 
-# ---------------------------------------------------------------- Ollama
+# Ollama
 
 
 def _ollama_adapter(lines=None, body=None):

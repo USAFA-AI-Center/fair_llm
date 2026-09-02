@@ -157,6 +157,28 @@ class TestLocalCounts:
         assert usage == Usage(model="local")
 
 
+class TestHostileShapes:
+    def test_a_list_subclass_lying_about_its_length_cannot_reach_the_mapper(self):
+        class LyingList(list):
+            def __bool__(self) -> bool:
+                raise ValueError("hostile bool")
+
+            def __len__(self) -> int:
+                raise ValueError("hostile len")
+
+        body = {"choices": LyingList([{"finish_reason": "stop"}])}
+        assert usage_from_openai_json(body).done_reason is DoneReason.STOP
+        assert usage_from_openai_json({"choices": LyingList()}) is None
+
+    def test_a_str_subclass_finish_reason_is_looked_up_by_its_real_text(self):
+        class LyingStr(str):
+            def __hash__(self) -> int:
+                raise ValueError("hostile hash")
+
+        body = {"choices": [{"finish_reason": LyingStr("length")}]}
+        assert usage_from_openai_json(body).done_reason is DoneReason.LENGTH
+
+
 class TestBuildUsage:
     def test_every_slot_dropped_is_none(self):
         assert (

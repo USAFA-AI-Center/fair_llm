@@ -804,3 +804,45 @@ def test_a_bus_the_case_bound_before_the_suite_is_bound_again_after():
     model.bind_event_bus(mine)
     check_chat_model_conformance(_case(model))
     assert model._event_bus is mine
+
+
+class _CountingModel(ConformingFakeModel):
+    """The conforming fake, counting every entry-point call for the spend pin."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.calls: Dict[str, int] = {
+            "invoke": 0,
+            "ainvoke": 0,
+            "stream": 0,
+            "astream": 0,
+        }
+
+    def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
+        self.calls["invoke"] += 1
+        return super().invoke(messages, **kwargs)
+
+    async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
+        self.calls["ainvoke"] += 1
+        return await super().ainvoke(messages, **kwargs)
+
+    def stream(self, messages: List[Message], **kwargs: Any) -> Iterator[Message]:
+        self.calls["stream"] += 1
+        yield from super().stream(messages, **kwargs)
+
+    async def astream(
+        self, messages: List[Message], **kwargs: Any
+    ) -> AsyncIterator[Message]:
+        self.calls["astream"] += 1
+        async for chunk in super().astream(messages, **kwargs):
+            yield chunk
+
+
+def test_a_full_report_spends_the_documented_number_of_calls():
+    # The case docstring states the spend so a live case knows its cost;
+    # this pin moves whenever a check adds or removes a call.
+    model = _CountingModel()
+    report = check_chat_model_conformance(_case(model))
+    assert report.ok, report.render()
+    assert model.calls == {"invoke": 1, "ainvoke": 14, "stream": 1, "astream": 1}
+    assert sum(model.calls.values()) == 17
