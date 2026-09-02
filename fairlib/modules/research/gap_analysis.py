@@ -85,7 +85,7 @@ class ResearchGapAnalyzer:
         sufficient = (
             not unsupported
             and not contradicted
-            and len(supported) >= max(1, len(plan.sub_questions) // 2)
+            and len(supported) >= max(1, len(questions) // 2)
         )
         stop_reason = None
         if sufficient:

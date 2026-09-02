@@ -263,8 +263,11 @@ class Crawl4AIContentProvider(ContentAcquisitionProvider):
         parts: list[str] = []
         title = ""
         final_url = url
-        depth = 0 if map_urls else max(0, int(self.max_depth))
-        pages = 1 if map_urls or depth == 0 else max(1, int(self.max_pages))
+        # ponytail: deep crawl capped at depth=0/pages=1 until per-hop
+        # validate_fetch_url exists on crawler-discovered URLs; then honor
+        # self.max_depth / self.max_pages.
+        depth = 0
+        pages = 1
 
         async with AsyncWebCrawler() as crawler:
             for target in targets:
@@ -281,8 +284,8 @@ class Crawl4AIContentProvider(ContentAcquisitionProvider):
                 result = await asyncio.wait_for(
                     crawler.arun(
                         target,
-                        max_depth=depth if target == url else 0,
-                        max_pages=pages if target == url else 1,
+                        max_depth=0,
+                        max_pages=1,
                     ),
                     timeout=self.timeout,
                 )

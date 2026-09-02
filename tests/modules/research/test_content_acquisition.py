@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 from fairlib.core.errors import ToolInvocationError
 from fairlib.modules.research.content_acquisition import (
     ContentAcquisitionRouter,
+    Crawl4AIContentProvider,
     FirecrawlContentProvider,
     InlineProviderContent,
 )
@@ -61,3 +64,43 @@ async def test_router_raises_when_all_fail():
     router = ContentAcquisitionRouter([InlineProviderContent()])
     with pytest.raises(ToolInvocationError, match="All acquisition providers failed"):
         await router.acquire("https://example.com/none")
+
+
+@pytest.mark.asyncio
+async def test_crawl4ai_arun_hard_caps_depth_and_pages(monkeypatch):
+    """F-003: arun must use max_depth=0 / max_pages=1 regardless of config."""
+    import sys
+
+    provider = Crawl4AIContentProvider(max_depth=3, max_pages=20)
+    captured: dict = {}
+
+    class _FakeCrawler:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def arun(self, url, **kwargs):
+            captured.update(kwargs)
+            captured["url"] = url
+            return SimpleNamespace(
+                markdown="# Body from seed page only",
+                title="Seed",
+                url=url,
+            )
+
+    monkeypatch.setattr(
+        "fairlib.modules.research.content_acquisition.validate_fetch_url",
+        lambda url, tool_name=None: ("example.com", 443),
+    )
+    import types
+
+    fake_mod = types.ModuleType("crawl4ai")
+    fake_mod.AsyncWebCrawler = _FakeCrawler
+    monkeypatch.setitem(sys.modules, "crawl4ai", fake_mod)
+    doc = await provider.fetch("https://example.com/seed")
+    assert captured["max_depth"] == 0
+    assert captured["max_pages"] == 1
+    assert doc.metadata["max_depth"] == 0
+    assert doc.metadata["max_pages"] == 1

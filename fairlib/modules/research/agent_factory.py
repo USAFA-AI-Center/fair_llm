@@ -29,6 +29,7 @@ from fairlib.modules.research.claim_support import (
     LexicalClaimAssessor,
     LlmClaimAssessor,
     assess_claim_support,
+    evidence_citation_markers,
     extract_claims_from_text,
     render_verified_answer,
 )
@@ -335,21 +336,25 @@ class DeepResearchRunner:
                 for sentence in extract_claims_from_text(draft.raw_answer)
             ]
         answer = render_verified_answer(draft, claims)
-        # Citation marker verification against grounded evidence
+        # Citation markers [S#] must match GroundedContextBuilder ordering.
+        by_chunk = {e.chunk_id: e for e in context.evidence}
+        marker_map = evidence_citation_markers(claims)
         docs = [
             Document(
-                page_content=e.text,
-                metadata={"url": e.source_url, "title": e.source_title},
+                page_content=by_chunk[eid].text,
+                metadata={
+                    "url": by_chunk[eid].source_url,
+                    "title": by_chunk[eid].source_title,
+                },
             )
-            for e in context.evidence
-            if e.supports_question
-        ][:12]
+            for eid in marker_map
+            if eid in by_chunk
+        ]
         citation_report = None
         if docs:
             grounded = GroundedContextBuilder().build(docs)
             citation_report = CitationVerifier().verify(answer, grounded)
         used_urls: set[str] = set()
-        by_chunk = {e.chunk_id: e for e in context.evidence}
         for claim in claims:
             if claim.support_status in (
                 ClaimSupportStatus.SUPPORTED,
@@ -376,12 +381,7 @@ class DeepResearchRunner:
         contradicted = [
             c for c in claims if c.support_status == ClaimSupportStatus.CONTRADICTED
         ]
-        unresolved = []
-        if context.plan:
-            unresolved = list(
-                getattr(context, "unsupported_questions", None)
-                or context.plan.sub_questions
-            )
+        unresolved = list(context.unsupported_questions) if context.plan else []
         return DeepResearchReport(
             query=query,
             iterations=context.iteration,

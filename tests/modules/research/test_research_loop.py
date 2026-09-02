@@ -301,3 +301,122 @@ def test_gap_analyzer_marks_sufficient_with_relevant_evidence():
     report = ResearchGapAnalyzer().analyze(plan, evidence)
     assert report.evidence_sufficient is True
     assert report.stop_reason == "COMPLETED"
+
+
+def test_gap_sufficient_uses_required_evidence_denominator():
+    """F-007: threshold vs len(questions), not len(sub_questions)."""
+    plan = ResearchPlan(
+        original_query="topic",
+        sub_questions=[
+            "q1 unused filler alpha",
+            "q2 unused filler bravo",
+            "q3 unused filler charlie",
+            "q4 unused filler delta",
+            "q5 unused filler echo",
+            "q6 unused filler foxtrot",
+        ],
+        search_queries=["topic"],
+        required_evidence=["What is known about agentic retrieval planning?"],
+    )
+    evidence = [
+        EvidenceItem(
+            text=(
+                "What is known about agentic retrieval planning uses tool-calling "
+                "agents across multi-step research workflows with grounded synthesis."
+            ),
+            source_url="https://example.com/rag",
+            grade=EvidenceGrade.RELEVANT,
+            supports_question=True,
+            chunk_id="c1",
+        )
+    ]
+    report = ResearchGapAnalyzer().analyze(plan, evidence)
+    assert report.supported_questions == plan.required_evidence
+    assert report.evidence_sufficient is True
+
+
+@pytest.mark.asyncio
+async def test_gap_verifier_stores_unsupported_questions_on_context():
+    from fairlib.core.interfaces.action_verifier import VerificationContext
+    from fairlib.modules.research.context import ResearchContext
+    from fairlib.modules.research.gap_verifier import ResearchGapActionVerifier
+
+    ctx = ResearchContext()
+    ctx.plan = ResearchPlan(
+        original_query="agentic rag evaluation",
+        sub_questions=[
+            "What is agentic rag?",
+            "quantum cryptography breakthroughs 2099",
+        ],
+        search_queries=["agentic rag"],
+        required_evidence=[
+            "What is agentic rag?",
+            "quantum cryptography breakthroughs 2099",
+        ],
+    )
+    ctx.evidence = [
+        EvidenceItem(
+            text="Agentic rag combines agents with retrieval for grounded answers.",
+            source_url="https://example.com/rag",
+            grade=EvidenceGrade.RELEVANT,
+            supports_question=True,
+            chunk_id="c1",
+        )
+    ]
+    verifier = ResearchGapActionVerifier(ctx, max_iterations=4)
+    await verifier.averify(
+        VerificationContext(
+            step=1,
+            tool_name="research_retrieve_evidence",
+            tool_input={},
+            observation="ok",
+            succeeded=True,
+        )
+    )
+    assert "quantum cryptography breakthroughs 2099" in ctx.unsupported_questions
+    assert "What is agentic rag?" not in ctx.unsupported_questions
+
+
+@pytest.mark.asyncio
+async def test_report_unresolved_questions_from_gap_not_all_subquestions():
+    """Report must use gap unsupported list, not dump every plan sub_question."""
+    supported_text = (
+        "Agentic retrieval planning uses tool-calling agents to select "
+        "and refine retrieval queries across multi-step research workflows."
+    )
+    plan = ResearchPlan(
+        original_query="agentic RAG",
+        sub_questions=[
+            "agentic retrieval planning",
+            "quantum cryptography breakthroughs 2099",
+        ],
+        search_queries=["agentic RAG"],
+        required_evidence=[
+            "agentic retrieval planning",
+            "quantum cryptography breakthroughs 2099",
+        ],
+    )
+    federated = _FakeFederatedSearch(
+        [[_result("https://arxiv.org/agentic-rag", supported_text)]]
+    )
+    retriever = _FakeRetriever(
+        [
+            Document(
+                supported_text,
+                {
+                    "url": "https://arxiv.org/agentic-rag",
+                    "quality": {"total": 10.0},
+                },
+            )
+        ]
+    )
+    orch = _orchestrator(
+        federated=federated,
+        retriever=retriever,
+        plan=plan,
+        max_iterations=1,
+    )
+    report = await orch.run("agentic RAG approaches")
+    assert "quantum cryptography breakthroughs 2099" in report.unresolved_questions
+    assert "agentic retrieval planning" not in report.unresolved_questions
+    assert report.unresolved_questions != list(plan.sub_questions)

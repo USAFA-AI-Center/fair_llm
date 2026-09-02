@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import enum
+import sys
+import types
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
 
 from fairlib.core.types import Document
 from fairlib.modules.memory.sparse_encoder import SparseTermEncoder, tokenize
@@ -88,33 +90,58 @@ def test_qdrant_deterministic_point_id_from_chunk_id():
     assert client.points[1]["id"] == first_id
 
 
-def test_qdrant_create_collection_uses_modifier_idf():
-    fake_client = MagicMock()
-    fake_client.collection_exists.return_value = False
+def test_qdrant_create_collection_uses_modifier_idf(monkeypatch):
+    """Modifier.IDF wiring without requiring the optional qdrant-client package."""
     create_kwargs: dict = {}
 
-    def _capture_create(**kwargs):
-        create_kwargs.update(kwargs)
+    class FakeModifier(enum.Enum):
+        IDF = "idf"
+        NONE = "none"
 
-    fake_client.create_collection.side_effect = _capture_create
+    class FakeSparseVectorParams:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+            for key, value in kwargs.items():
+                setattr(self, key, value)
 
-    with (
-        patch("qdrant_client.QdrantClient", return_value=fake_client),
-        patch("qdrant_client.models.Distance"),
-        patch("qdrant_client.models.VectorParams"),
-    ):
-        from qdrant_client.models import Modifier, SparseVectorParams
+    class FakeDistance:
+        COSINE = "Cosine"
 
-        with (
-            patch("qdrant_client.models.Modifier", Modifier),
-            patch("qdrant_client.models.SparseVectorParams", SparseVectorParams),
-        ):
-            QdrantVectorStore(_FakeEmbedder(), url="http://localhost:6333")
+    class FakeVectorParams:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+    class FakeQdrantClient:
+        def __init__(self, **kwargs):
+            self.init_kwargs = kwargs
+
+        def collection_exists(self, name: str) -> bool:
+            return False
+
+        def create_collection(self, **kwargs):
+            create_kwargs.update(kwargs)
+
+    fake_models = types.ModuleType("qdrant_client.models")
+    fake_models.Distance = FakeDistance
+    fake_models.Modifier = FakeModifier
+    fake_models.SparseVectorParams = FakeSparseVectorParams
+    fake_models.VectorParams = FakeVectorParams
+
+    fake_qc = types.ModuleType("qdrant_client")
+    fake_qc.QdrantClient = FakeQdrantClient
+    fake_qc.models = fake_models
+
+    monkeypatch.setitem(sys.modules, "qdrant_client", fake_qc)
+    monkeypatch.setitem(sys.modules, "qdrant_client.models", fake_models)
+
+    # No client= — __init__ must import qdrant_client and create the collection.
+    QdrantVectorStore(_FakeEmbedder(), url="http://localhost:6333")
 
     sparse_cfg = create_kwargs.get("sparse_vectors_config", {})
     assert "sparse" in sparse_cfg
     params = sparse_cfg["sparse"]
-    assert params.modifier == Modifier.IDF
+    assert params.modifier == FakeModifier.IDF
+    assert params.kwargs.get("modifier") == FakeModifier.IDF
 
 
 def test_qdrant_hybrid_search_fuses_lists():

@@ -258,20 +258,7 @@ class ResearchRetrieveEvidenceTool(AbstractTool):
     async def acall(self, tool_input: ResearchRetrieveInput) -> ToolOutput:
         plan = self.context.plan or ResearchPlan(original_query=tool_input.query)
         docs = await self.retriever.aretrieve(tool_input.query, top_k=10)
-        items: list[EvidenceItem] = []
-        for index, doc in enumerate(docs):
-            meta = doc.metadata or {}
-            quality = meta.get("quality") or {}
-            item = EvidenceItem(
-                text=doc.page_content,
-                source_url=str(meta.get("url") or meta.get("source") or ""),
-                source_title=str(meta.get("title") or ""),
-                relevance_score=float(quality.get("relevance", 0.0)),
-                source_quality_score=float(quality.get("total", 0.0)),
-                retrieved_by=[str(meta.get("search_provider") or "")],
-                chunk_id=f"chunk-{index}",
-            )
-            items.append(self.grader.grade(item, questions=plan.sub_questions))
+        items = docs_to_evidence(docs, plan, self.grader)
         self.context.evidence = items
         self.context.phase = "gap_check"
         return TextResult(result=f"retrieved {len(items)} evidence items")
@@ -291,7 +278,7 @@ def docs_to_evidence(
             relevance_score=float(quality.get("relevance", 0.0)),
             source_quality_score=float(quality.get("total", 0.0)),
             retrieved_by=[str(meta.get("search_provider") or "")],
-            chunk_id=f"chunk-{index}",
+            chunk_id=str(meta.get("chunk_id") or meta.get("id") or f"chunk-{index}"),
         )
         items.append(grader.grade(item, questions=plan.sub_questions))
     return items

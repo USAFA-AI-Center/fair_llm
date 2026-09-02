@@ -203,11 +203,29 @@ def assess_claim_support(
     return active.assess(claim, evidence_texts, preferred_ids=preferred_ids)
 
 
+def evidence_citation_markers(claims: list[ResearchClaim]) -> dict[str, str]:
+    """Map kept-claim evidence_ids to [S1]..[Sn] (CitationVerifier grammar)."""
+    markers: dict[str, str] = {}
+    kept = (
+        ClaimSupportStatus.SUPPORTED,
+        ClaimSupportStatus.PARTIALLY_SUPPORTED,
+    )
+    for claim in claims:
+        if claim.support_status not in kept:
+            continue
+        for eid in claim.evidence_ids:
+            if eid and eid not in markers:
+                markers[eid] = f"[S{len(markers) + 1}]"
+    return markers
+
+
 def render_verified_answer(
     draft: AnswerDraft,
     claims: list[ResearchClaim],
 ) -> str:
     """Render final answer from verified claims only (drop unsupported)."""
+    # Never fail-open to draft.raw_answer (unverified LLM text).
+    _ = draft
     kept = [
         c
         for c in claims
@@ -226,10 +244,13 @@ def render_verified_answer(
                 "Evidence contradicts key claims; no verified answer is available.\n"
                 + "\n".join(f"- {c.claim}" for c in contradicted[:5])
             )
-        return draft.raw_answer or "Insufficient verified evidence."
+        return "Insufficient verified evidence."
+    id_to_marker = evidence_citation_markers(claims)
     lines = []
-    for index, claim in enumerate(kept, start=1):
-        markers = " ".join(f"[{eid}]" for eid in claim.evidence_ids[:3])
+    for claim in kept:
+        markers = " ".join(
+            id_to_marker[eid] for eid in claim.evidence_ids[:3] if eid in id_to_marker
+        )
         lines.append(f"{claim.claim}. {markers}".strip())
     return "\n".join(lines)
 

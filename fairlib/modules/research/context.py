@@ -35,3 +35,4 @@ class ResearchContext:
     last_search_query: str = ""
     coverage: float | None = None
     evidence_matrix: dict[str, dict[str, str]] = field(default_factory=dict)
+    unsupported_questions: list[str] = field(default_factory=list)

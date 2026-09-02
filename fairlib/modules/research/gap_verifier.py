@@ -39,6 +39,7 @@ class ResearchGapActionVerifier(AbstractActionVerifier):
             previous_coverage=getattr(ctx, "coverage", None),
         )
         ctx.coverage = gap.coverage
+        ctx.unsupported_questions = list(gap.unsupported_questions)
         if hasattr(ctx, "evidence_matrix"):
             ctx.evidence_matrix = gap.evidence_matrix
         if gap.evidence_sufficient:
