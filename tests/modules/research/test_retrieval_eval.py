@@ -96,7 +96,7 @@ def test_ablation_hybrid_beats_dense_aggregate():
         hybrid_ndcg.append(ndcg_at_k(hybrid, relevant, k))
 
     best_single = max(sum(dense_recalls), sum(sparse_recalls))
-    # Dense buckets use SparseTermEncoder._term_index (sha256), so sums are
+    # Dense buckets use SparseTermEncoder.term_index (sha256), so sums are
     # process-stable. Bench retriever uses sparse_weight=2.0; under that
     # weighting, hybrid stays within 0.75 of the best single channel.
     assert sum(hybrid_recalls) + 1e-9 >= sum(dense_recalls) * 0.95

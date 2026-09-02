@@ -17,6 +17,11 @@ def tokenize(text: str) -> list[str]:
     return _TOKEN_RE.findall(text.lower())
 
 
+def term_index(term: str, dim: int) -> int:
+    digest = hashlib.sha256(term.encode("utf-8")).digest()
+    return int.from_bytes(digest[:4], "big") % dim
+
+
 class SparseTermEncoder:
     """Hashed term-frequency sparse vectors (no client-side IDF)."""
 
@@ -33,11 +38,6 @@ class SparseTermEncoder:
         counts = Counter(tokenize(text))
         vector: dict[int, float] = {}
         for term, tf in counts.items():
-            idx = _term_index(term, self.dim)
+            idx = term_index(term, self.dim)
             vector[idx] = vector.get(idx, 0.0) + float(tf)
         return vector
-
-
-def _term_index(term: str, dim: int) -> int:
-    digest = hashlib.sha256(term.encode("utf-8")).digest()
-    return int.from_bytes(digest[:4], "big") % dim

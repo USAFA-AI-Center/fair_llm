@@ -106,7 +106,7 @@ class ResearchWorkflowPlanner(AbstractPlanner):
         if ctx.stop_reason == "BUDGET_EXHAUSTED":
             return
         ctx.stop_reason = "BUDGET_EXHAUSTED"
-        bus = getattr(self, "_event_bus", None)
+        bus = self._event_bus
         if bus is not None:
             from fairlib.core.events import ResearchBudgetExhaustedEvent
 

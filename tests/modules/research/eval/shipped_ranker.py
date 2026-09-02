@@ -11,7 +11,7 @@ from fairlib.modules.memory.hybrid_retriever import HybridDenseSparseRetriever
 from fairlib.modules.memory.retrieval_fusion import reciprocal_rank_fusion
 from fairlib.modules.memory.sparse_encoder import (
     SparseTermEncoder,
-    _term_index,
+    term_index,
     tokenize,
 )
 
@@ -31,7 +31,7 @@ class _HashEmbedder:
     def _embed(self, text: str) -> list[float]:
         vec = [0.0] * self.dim
         for term in tokenize(text):
-            vec[_term_index(term, self.dim)] += 1.0
+            vec[term_index(term, self.dim)] += 1.0
         norm = math.sqrt(sum(v * v for v in vec)) or 1.0
         return [v / norm for v in vec]
 

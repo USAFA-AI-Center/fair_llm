@@ -138,7 +138,7 @@ class _FakeQdrantClient:
 
 @pytest.mark.asyncio
 async def test_factory_wired_research_events_deliver_to_subscribers(monkeypatch):
-    """Every Research*Event reaches a subscriber when producers use factory wiring."""
+    """Every research event reaches a subscriber when producers use factory wiring."""
     bus = AgentEventBus()
     seen: dict[type, list] = {etype: [] for etype in _RESEARCH_EVENTS}
     for etype in _RESEARCH_EVENTS:
