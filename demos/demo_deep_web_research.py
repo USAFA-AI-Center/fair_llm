@@ -23,6 +23,7 @@ from fairlib.modules.action.tools.deep_research_tool import DeepResearchTool
 from fairlib.modules.research.stack_factory import build_research_stack
 from fairlib.utils.chunking import HierarchicalChunker
 
+
 def _chat_model_from_settings():
     """Build the configured default chat model (required for synthesis/claims)."""
     from fairlib import AnthropicAdapter, HuggingFaceAdapter, OpenAIAdapter
@@ -39,7 +40,6 @@ def _chat_model_from_settings():
     raise SystemExit(
         f"Unsupported settings.models[{key!r}].provider={cfg.provider!r} for demo"
     )
-
 
 
 async def main() -> None:

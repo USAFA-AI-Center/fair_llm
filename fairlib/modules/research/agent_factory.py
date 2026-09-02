@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import List, Sequence
+from typing import Sequence
 
 from fairlib.core.errors import ToolInvocationError
 from fairlib.core.event_bus import AgentEventBus
@@ -18,8 +18,8 @@ from fairlib.core.types import Document
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.agent.simple_agent import SimpleAgent
-from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.mal.null_chat_model import NullChatModel
+from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.memory.citation_verifier import CitationVerifier
 from fairlib.modules.memory.grounding import GroundedContextBuilder
 from fairlib.modules.memory.research_memory import ResearchMemoryStore
@@ -49,7 +49,6 @@ from fairlib.modules.research.research_tools import (
     ResearchRetrieveEvidenceTool,
 )
 from fairlib.modules.research.workflow_planner import ResearchWorkflowPlanner
-
 
 
 async def _synthesize_draft(

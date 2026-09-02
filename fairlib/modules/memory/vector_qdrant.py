@@ -225,8 +225,8 @@ class QdrantVectorStore(AbstractVectorStore):
         if bus is not None:
             from fairlib.core.events import (
                 ResearchDenseCandidatesEvent,
-                ResearchSparseCandidatesEvent,
                 ResearchRRFCompletedEvent,
+                ResearchSparseCandidatesEvent,
             )
 
             bus.emit(

@@ -12,10 +12,10 @@ from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 from pydantic import BaseModel, Field
 
 from fairlib.core.errors import ToolInvocationError
-from fairlib.core.limits import bounded, exception_text
 from fairlib.core.interfaces.chunking import ChunkingStrategy
 from fairlib.core.interfaces.memory import AbstractVectorStore
 from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.limits import bounded, exception_text
 from fairlib.core.log import get_logger
 from fairlib.core.types import Document
 from fairlib.modules.security.url_policy import validate_fetch_url

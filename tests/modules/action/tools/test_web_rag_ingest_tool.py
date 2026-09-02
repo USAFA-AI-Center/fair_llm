@@ -1,4 +1,5 @@
 import pytest
+
 """Integration tests for WebRAGIngestTool."""
 
 import asyncio
@@ -22,7 +23,6 @@ def _no_live_dns_for_web_rag(monkeypatch):
         "fairlib.modules.memory.web_ingest.validate_fetch_url",
         validate_url_syntax,
     )
-
 
 
 class _FakeSearcher:

@@ -124,6 +124,7 @@ def test_ablation_hybrid_beats_dense_aggregate():
     assert isinstance(ranker._retriever, HybridDenseSparseRetriever)
     assert isinstance(ranker._store.sparse, SparseTermEncoder)
 
+
 @pytest.mark.retrieval_bench_full
 def test_full_pack_ablation_when_requested(monkeypatch):
     if (os.environ.get("RETRIEVAL_BENCH") or "").lower() not in {

@@ -4,10 +4,7 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field
 
-from fairlib.modules.research.claim_support import AnswerDraft, ResearchClaim
-from fairlib.modules.research.evidence_grader import EvidenceItem
-from fairlib.modules.research.query_planner import ResearchPlan
-
+from fairlib.modules.research.claim_support import AnswerDraft
 
 
 class DeepResearchReport(BaseModel):
