@@ -22,7 +22,11 @@ from fairlib.modules.memory.research_memory import (
 )
 from fairlib.modules.research.content_acquisition import ContentAcquisitionRouter
 from fairlib.modules.research.context import ResearchContext
-from fairlib.modules.research.evidence_grader import EvidenceGrader, EvidenceItem
+from fairlib.modules.research.evidence_grader import (
+    EvidenceGrade,
+    EvidenceGrader,
+    EvidenceItem,
+)
 from fairlib.modules.research.federated_search import FederatedSearch
 from fairlib.modules.research.query_planner import ResearchPlan
 from fairlib.modules.research.source_scoring import domain_from_url
@@ -273,9 +277,39 @@ class ResearchRetrieveEvidenceTool(AbstractTool):
         plan = self.context.plan or ResearchPlan(original_query=tool_input.query)
         docs = await self.retriever.aretrieve(tool_input.query, top_k=10)
         items = docs_to_evidence(docs, plan, self.grader)
-        self.context.evidence = items
+        self.context.evidence = merge_evidence_by_chunk_id(self.context.evidence, items)
         self.context.phase = "gap_check"
         return TextResult(result=f"retrieved {len(items)} evidence items")
+
+
+_GRADE_RANK = {
+    EvidenceGrade.IRRELEVANT: 0,
+    EvidenceGrade.PARTIALLY_RELEVANT: 1,
+    EvidenceGrade.RELEVANT: 2,
+}
+
+
+def _evidence_rank(item: EvidenceItem) -> tuple[int, float]:
+    return (_GRADE_RANK.get(item.grade, 0), float(item.relevance_score))
+
+
+def merge_evidence_by_chunk_id(
+    existing: list[EvidenceItem],
+    incoming: list[EvidenceItem],
+) -> list[EvidenceItem]:
+    """Merge retrieve batches by chunk_id; keep higher grade/score on conflict."""
+    by_id: dict[str, EvidenceItem] = {}
+    order: list[str] = []
+    for item in existing + incoming:
+        key = item.chunk_id or f"anon-{id(item)}"
+        prior = by_id.get(key)
+        if prior is None:
+            by_id[key] = item
+            order.append(key)
+            continue
+        if _evidence_rank(item) > _evidence_rank(prior):
+            by_id[key] = item
+    return [by_id[k] for k in order]
 
 
 def docs_to_evidence(

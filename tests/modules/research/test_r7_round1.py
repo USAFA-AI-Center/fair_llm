@@ -175,16 +175,21 @@ async def test_retrieve_merges_evidence_by_chunk_id():
                         },
                     )
                 ]
+            if self.calls == 2:
+                # Disjoint top-k: prior old-a must survive the wipe.
+                return [
+                    Document(
+                        "Sparse signals recover rare tokens in agentic rag.",
+                        {
+                            "chunk_id": "new-b",
+                            "url": "https://example.com/b",
+                            "title": "B",
+                            "quality": {"relevance": 0.9, "total": 2.0},
+                        },
+                    )
+                ]
+            # Same id with higher quality/score replaces the prior copy.
             return [
-                Document(
-                    "Sparse signals recover rare tokens in agentic rag.",
-                    {
-                        "chunk_id": "new-b",
-                        "url": "https://example.com/b",
-                        "title": "B",
-                        "quality": {"relevance": 0.9, "total": 2.0},
-                    },
-                ),
                 Document(
                     "Hybrid retrieval helps exact identifiers with BM25 upgraded.",
                     {
@@ -193,7 +198,7 @@ async def test_retrieve_merges_evidence_by_chunk_id():
                         "title": "A",
                         "quality": {"relevance": 0.99, "total": 5.0},
                     },
-                ),
+                )
             ]
 
     ctx = ResearchContext()
@@ -206,10 +211,12 @@ async def test_retrieve_merges_evidence_by_chunk_id():
     assert {e.chunk_id for e in ctx.evidence} == {"old-a"}
     first = {e.chunk_id: e for e in ctx.evidence}["old-a"]
     await tool.acall(ResearchRetrieveInput(query="hybrid retrieval"))
+    assert {e.chunk_id for e in ctx.evidence} == {"old-a", "new-b"}
+    await tool.acall(ResearchRetrieveInput(query="hybrid retrieval"))
     by_id = {e.chunk_id: e for e in ctx.evidence}
     assert set(by_id) == {"old-a", "new-b"}
-    # Higher score on same id replaces prior
     assert by_id["old-a"].relevance_score >= first.relevance_score
+    assert "upgraded" in by_id["old-a"].text
 
 
 @pytest.mark.asyncio
