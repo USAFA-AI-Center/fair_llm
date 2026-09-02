@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import List, Sequence
+from typing import Sequence
 
 from fairlib.core.errors import ConfigurationError, ToolInvocationError
 from fairlib.core.event_bus import AgentEventBus
@@ -10,7 +10,7 @@ from fairlib.core.grounding import escape_grounding_delimiters
 from fairlib.core.interfaces.chunking import ChunkingStrategy
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel
-from fairlib.core.interfaces.memory import AbstractMemory, AbstractRetriever
+from fairlib.core.interfaces.memory import AbstractRetriever
 from fairlib.core.message import Message
 from fairlib.core.security_context import current_security_manager
 from fairlib.core.text_hygiene import collapse_untrusted_text, strip_invisible_text
@@ -18,6 +18,7 @@ from fairlib.core.types import Document
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.agent.simple_agent import SimpleAgent
+from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.memory.citation_verifier import CitationVerifier
 from fairlib.modules.memory.grounding import GroundedContextBuilder
 from fairlib.modules.memory.research_memory import ResearchMemoryStore
@@ -47,22 +48,6 @@ from fairlib.modules.research.research_tools import (
     ResearchRetrieveEvidenceTool,
 )
 from fairlib.modules.research.workflow_planner import ResearchWorkflowPlanner
-
-
-class _TurnMemory(AbstractMemory):
-    """Keeps the SimpleAgent turn record for failed-run reproducibility."""
-
-    def __init__(self) -> None:
-        self._history: List[Message] = []
-
-    def add_message(self, message: Message) -> None:
-        self._history.append(message)
-
-    def get_history(self) -> List[Message]:
-        return list(self._history)
-
-    def clear(self) -> None:
-        self._history.clear()
 
 
 async def _synthesize_draft(
@@ -191,12 +176,13 @@ def build_deep_research_agent(
         max_iterations=max_iterations,
     )
     gap_verifier._event_bus = bus
+    max_steps = max_iterations * (max_search_queries + max_sources + 3)
     agent = SimpleAgent(
         llm,
         workflow,
         executor,
-        _TurnMemory(),
-        max_steps=max_iterations * (max_search_queries + max_sources + 3),
+        WorkingMemory(max_size=max_steps + 2),
+        max_steps=max_steps,
         stateless=True,
         events=bus,
         action_verifier=gap_verifier,
