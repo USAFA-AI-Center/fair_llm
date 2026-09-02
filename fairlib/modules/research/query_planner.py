@@ -8,6 +8,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import Message
 
@@ -36,7 +37,7 @@ class ResearchQueryPlanner:
     ) -> ResearchPlan:
         """Heuristic-only sync plan; LLM-backed planning requires await plan()."""
         if self.llm is not None:
-            raise NotImplementedError(
+            raise ConfigurationError(
                 "LLM-backed ResearchQueryPlanner.plan_sync is not supported; "
                 "use await plan()"
             )
