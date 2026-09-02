@@ -14,14 +14,13 @@ import os
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
 from sentence_transformers import CrossEncoder
 
 from fairlib import (
-    AnthropicAdapter,
     CitationVerifier,
-    HuggingFaceAdapter,
     Message,
-    OpenAIAdapter,
     RAGQueryTool,
     SentenceTransformerEmbedder,
     SimpleRetriever,
@@ -33,9 +32,10 @@ from fairlib.modules.action.tools.rag_tool import RAGQueryInput
 from fairlib.modules.memory.retriever_rerank import CrossEncoderRerankingRetriever
 from fairlib.modules.memory.vector_faiss import FaissVectorStore
 from fairlib.utils.chunking import resolve_chunking_strategy
+from settings_chat_model import chat_model_from_settings
 
 
-async def main() -> None:
+async def main() -> int:
     query = (
         " ".join(sys.argv[1:]).strip()
         or "What are the latest approaches to agentic RAG?"
@@ -44,7 +44,7 @@ async def main() -> None:
     tavily_key = settings.search_engine.tavily_api_key or os.getenv("TAVILY_API_KEY")
     if not tavily_key:
         print("Set TAVILY_API_KEY or search_engine.tavily_api_key in settings.yml.")
-        return
+        return 1
 
     searcher = WebSearcherTool(
         {
@@ -88,7 +88,7 @@ async def main() -> None:
     print(f"Skipped:            {report.skipped_sources}")
     if report.failures:
         print(f"Failures:           {report.failures}")
-        return
+        return 1
 
     base = SimpleRetriever(store)
     reranker = CrossEncoderRerankingRetriever(
@@ -110,27 +110,16 @@ async def main() -> None:
             locator = source.locator or source.metadata.get("url", "unknown")
             print(f"\n{source.marker} Source: {locator}")
 
-        def _llm_from_settings():
-            key = settings.default_model
-            cfg = settings.models[key]
-            provider = str(cfg.provider).lower()
-            if provider == "openai":
-                return OpenAIAdapter(model_name=cfg.model_name)
-            if provider == "anthropic":
-                return AnthropicAdapter(model_name=cfg.model_name)
-            if provider in {"huggingface", "hf", "local", "ollama"}:
-                return HuggingFaceAdapter(cfg.model_name)
-            print(f"Unsupported demo provider: {cfg.provider}")
-            return None
-
-        llm = _llm_from_settings()
+        llm = chat_model_from_settings()
         if llm is None:
-            return
+            return 1
         prompt = (
             "Answer using only the numbered sources. Cite as [S#].\n\n"
             + output.render()
         )
-        answer = llm.invoke([Message(role="user", content=prompt)]).content or ""
+        answer = (
+            await llm.ainvoke([Message(role="user", content=prompt)])
+        ).content or ""
         print("\nModel answer")
         print("------------")
         print(answer)
@@ -138,7 +127,8 @@ async def main() -> None:
         print(
             f"\nCitation verification fabrication rate: {verification.fabrication_rate}"
         )
+    return 0
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    sys.exit(asyncio.run(main()))

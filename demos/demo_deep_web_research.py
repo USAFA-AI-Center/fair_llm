@@ -16,32 +16,19 @@ import asyncio
 import json
 import os
 import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from fairlib import settings
 from fairlib.modules.action.tools.builtin_tools.web_searcher import WebSearcherTool
 from fairlib.modules.action.tools.deep_research_tool import DeepResearchTool
 from fairlib.modules.research.stack_factory import build_research_stack
 from fairlib.utils.chunking import HierarchicalChunker
+from settings_chat_model import chat_model_from_settings
 
 
-def _chat_model_from_settings():
-    """Build the configured default chat model (required for synthesis/claims)."""
-    from fairlib import AnthropicAdapter, HuggingFaceAdapter, OpenAIAdapter
-
-    key = settings.default_model
-    cfg = settings.models[key]
-    provider = str(cfg.provider).lower()
-    if provider in {"openai"}:
-        return OpenAIAdapter(model_name=cfg.model_name)
-    if provider in {"anthropic"}:
-        return AnthropicAdapter(model_name=cfg.model_name)
-    if provider in {"huggingface", "hf", "local", "ollama"}:
-        return HuggingFaceAdapter(cfg.model_name)
-    print(f"Unsupported settings.models[{key!r}].provider={cfg.provider!r} for demo")
-    return None
-
-
-async def main() -> None:
+async def main() -> int:
     query = (
         " ".join(sys.argv[1:]).strip()
         or "What are hybrid dense-sparse retrieval approaches for agentic RAG?"
@@ -54,7 +41,7 @@ async def main() -> None:
     exa_key = getattr(search_cfg, "exa_api_key", None) or os.getenv("EXA_API_KEY")
     if not tavily_key and not exa_key:
         print("Set TAVILY_API_KEY and/or EXA_API_KEY (or configure settings.yml).")
-        return
+        return 1
 
     searcher_cfg: dict = {
         "max_results": getattr(search_cfg, "web_search_max_results", 5),
@@ -71,9 +58,9 @@ async def main() -> None:
         )
 
     searcher = WebSearcherTool(searcher_cfg)
-    llm = _chat_model_from_settings()
+    llm = chat_model_from_settings()
     if llm is None:
-        return
+        return 1
     stack = build_research_stack(
         settings,
         searcher=searcher,
@@ -112,7 +99,8 @@ async def main() -> None:
         print("---------")
         for url in citations:
             print(f"- {url}")
+    return 0
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    sys.exit(asyncio.run(main()))
