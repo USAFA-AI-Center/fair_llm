@@ -23,13 +23,19 @@ _KEY_QUERY_RE = re.compile(
     r"(?i)([?&]?(?:[a-z_-]*key|token|secret|password|sig(?:nature)?|auth[a-z_]*)=)[^&\s]+"
 )
 _USERINFO_RE = re.compile(r"(?i)(://)[^/?#@\s]+@")
+_HEADER_API_KEY_RE = re.compile(
+    r"(?i)((?:x-[-a-z0-9]*api[-_]?key|api[-_]?key)\s*[:=]\s*)\S+"
+)
+_BEARER_RE = re.compile(r"(?i)(authorization\s*:\s*bearer\s+)\S+")
 
 
 def _scrub_provider_text(exc: BaseException) -> str:
     """Render exception text with credential-like substrings redacted."""
     text = exception_text(exc)
     text = _KEY_QUERY_RE.sub(r"\1[REDACTED]", text)
-    return _USERINFO_RE.sub(r"\1[REDACTED]@", text)
+    text = _USERINFO_RE.sub(r"\1[REDACTED]@", text)
+    text = _HEADER_API_KEY_RE.sub(r"\1[REDACTED]", text)
+    return _BEARER_RE.sub(r"\1[REDACTED]", text)
 
 
 class FederatedSearchResult(BaseModel):
