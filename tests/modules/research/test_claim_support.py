@@ -114,8 +114,7 @@ def test_llm_assessor_nan_confidence_clamps_to_zero():
             return Message(
                 role="assistant",
                 content=(
-                    '{"status":"supported","evidence_ids":["e1"],'
-                    '"confidence":NaN}'
+                    '{"status":"supported","evidence_ids":["e1"],"confidence":NaN}'
                 ),
             )
 

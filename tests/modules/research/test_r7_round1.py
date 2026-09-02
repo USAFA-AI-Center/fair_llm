@@ -36,12 +36,8 @@ def test_scrub_provider_text_redacts_header_and_bearer():
     class E(Exception):
         pass
 
-    assert "SECRETKEY123" not in _scrub_provider_text(
-        E("X-Goog-Api-Key: SECRETKEY123")
-    )
-    assert "sk-SECRET" not in _scrub_provider_text(
-        E("Authorization: Bearer sk-SECRET")
-    )
+    assert "SECRETKEY123" not in _scrub_provider_text(E("X-Goog-Api-Key: SECRETKEY123"))
+    assert "sk-SECRET" not in _scrub_provider_text(E("Authorization: Bearer sk-SECRET"))
     assert "sk-leaked" not in _scrub_provider_text(E("api_key: sk-leaked"))
     scrubbed = _scrub_provider_text(E("Authorization: Bearer sk-SECRET"))
     assert "REDACTED" in scrubbed
@@ -243,7 +239,11 @@ async def test_acquire_empty_chunks_does_not_burn_dedupe():
             title="Only Heading",
         )
     )
-    assert "0" in out.result.lower() or "skip" in out.result.lower() or "empty" in out.result.lower()
+    assert (
+        "0" in out.result.lower()
+        or "skip" in out.result.lower()
+        or "empty" in out.result.lower()
+    )
     assert ctx.pages_acquired == 0
     assert ctx.acquired_sources == []
     assert store.should_index(url, "# Only Heading\n") is True
