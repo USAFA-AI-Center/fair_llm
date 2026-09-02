@@ -43,6 +43,29 @@ def test_scrub_provider_text_redacts_header_and_bearer():
     assert "REDACTED" in scrubbed
 
 
+def test_scrub_provider_text_redacts_dict_repr_and_path_keys():
+    """Dict-repr header dumps and /keys/ path segments must be redacted."""
+    from fairlib.modules.research.federated_search import _scrub_provider_text
+
+    class E(Exception):
+        pass
+
+    dump = (
+        "headers={'X-Goog-Api-Key': 'SEC_HDR', 'x-api-key': 'SEC_XAPI', "
+        "\"Authorization\": \"Bearer SEC_BEARER\"}"
+    )
+    scrubbed = _scrub_provider_text(E(dump))
+    assert "SEC_HDR" not in scrubbed
+    assert "SEC_XAPI" not in scrubbed
+    assert "SEC_BEARER" not in scrubbed
+    assert "REDACTED" in scrubbed
+    path_scrubbed = _scrub_provider_text(E("/v1/keys/SEC_PATHKEY/foo"))
+    assert "SEC_PATHKEY" not in path_scrubbed
+    assert "/keys/[REDACTED]" in path_scrubbed
+    bare = _scrub_provider_text(E("token exchange failed: bearer bare-secret-99"))
+    assert "bare-secret-99" not in bare
+
+
 def test_llm_assessor_adapter_valueerror_propagates():
     """ValueError/TypeError from invoke must not become lexical claims."""
     from fairlib.modules.research.claim_support import LlmClaimAssessor

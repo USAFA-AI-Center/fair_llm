@@ -24,10 +24,16 @@ _KEY_QUERY_RE = re.compile(
     r"(?i)([?&]?(?:[a-z_-]{0,64}key|token|secret|password|sig(?:nature)?|auth[a-z_]{0,64})=)[^&\s]+"
 )
 _USERINFO_RE = re.compile(r"(?i)(://)[^/?#@\s]+@")
+# Dict-repr ('X-Goog-Api-Key': '…') and header-line (Name: value) forms only;
+# query ?key=… stays with _KEY_QUERY_RE so we do not re-touch it.
 _HEADER_API_KEY_RE = re.compile(
-    r"(?i)((?:x-[-a-z0-9]{0,64}api[-_]?key|api[-_]?key)\s*[:=]\s*)\S+"
+    r"(?i)("
+    r"['\"](?:x-[-a-z0-9]{0,64}api[-_]?key|api[-_]?key)['\"]\s*[:=]\s*['\"]?"
+    r"|(?:x-[-a-z0-9]{0,64}api[-_]?key|api[-_]?key)\s*:\s*['\"]?"
+    r")[^'\"\s,}\]]+"
 )
-_BEARER_RE = re.compile(r"(?i)(authorization\s*:\s*bearer\s+)\S+")
+_BEARER_RE = re.compile(r"(?i)(bearer\s+)\S+")
+_PATH_KEY_RE = re.compile(r"(?i)(/keys/)[^/\s?#]+")
 _SCRUB_INPUT_CAP = 2000
 
 
@@ -37,7 +43,9 @@ def _scrub_provider_text(exc: BaseException) -> str:
     text = _KEY_QUERY_RE.sub(r"\1[REDACTED]", text)
     text = _USERINFO_RE.sub(r"\1[REDACTED]@", text)
     text = _HEADER_API_KEY_RE.sub(r"\1[REDACTED]", text)
-    return _BEARER_RE.sub(r"\1[REDACTED]", text)
+    text = _BEARER_RE.sub(r"\1[REDACTED]", text)
+    text = _PATH_KEY_RE.sub(r"\1[REDACTED]", text)
+    return bounded(text, _SCRUB_INPUT_CAP)
 
 
 class FederatedSearchResult(BaseModel):
