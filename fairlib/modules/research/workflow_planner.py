@@ -79,14 +79,22 @@ class ResearchWorkflowPlanner(AbstractPlanner):
 
     def _budget_exhausted(self) -> bool:
         ctx = self.context
+        exhausted = False
         if len(ctx.search_queries_run) >= self.max_search_queries:
             ctx.stop_reason = "BUDGET_EXHAUSTED"
-            return True
-        if ctx.network_requests >= self.max_network_requests:
+            exhausted = True
+        elif ctx.network_requests >= self.max_network_requests:
             ctx.stop_reason = "BUDGET_EXHAUSTED"
-            return True
-        if ctx.pages_acquired >= self.max_total_pages:
+            exhausted = True
+        elif ctx.pages_acquired >= self.max_total_pages:
             ctx.stop_reason = "BUDGET_EXHAUSTED"
+            exhausted = True
+        if exhausted:
+            bus = getattr(self, "_event_bus", None)
+            if bus is not None:
+                from fairlib.core.events import ResearchBudgetExhaustedEvent
+
+                bus.emit(ResearchBudgetExhaustedEvent(stop_reason="BUDGET_EXHAUSTED"))
             return True
         return False
 

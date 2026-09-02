@@ -220,3 +220,38 @@ def test_qdrant_memory_client_add_and_hybrid_search():
     assert any("agentic" in d.page_content for d in hits)
     assert getattr(store, "supports_hybrid_search", False) is True
     del qdrant_client
+
+
+def test_qdrant_client_boundary_errors_become_configuration_error(monkeypatch):
+    """SDK ApiException / ValueError at construction must not escape raw."""
+    from qdrant_client.http.exceptions import ApiException
+
+    from fairlib.core.errors import ConfigurationError
+
+    class _Boom(ApiException):
+        def __init__(self):
+            Exception.__init__(self, "403 forbidden")
+
+    class _BoomClient:
+        def __init__(self, *args, **kwargs):
+            raise _Boom()
+
+    fake_mod = types.ModuleType("qdrant_client")
+    fake_mod.QdrantClient = _BoomClient
+    models = types.ModuleType("qdrant_client.models")
+
+    class _Distance(enum.Enum):
+        COSINE = "Cosine"
+
+    class _Modifier(enum.Enum):
+        IDF = "idf"
+
+    models.Distance = _Distance
+    models.Modifier = _Modifier
+    models.SparseVectorParams = lambda **kw: kw
+    models.VectorParams = lambda **kw: kw
+    monkeypatch.setitem(sys.modules, "qdrant_client", fake_mod)
+    monkeypatch.setitem(sys.modules, "qdrant_client.models", models)
+
+    with pytest.raises(ConfigurationError, match="Qdrant client error"):
+        QdrantVectorStore(_FakeEmbedder(), url="http://localhost:6333")

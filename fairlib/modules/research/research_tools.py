@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field
 
-from fairlib.core.errors import ToolInvocationError
+from fairlib.core.errors import ConfigurationError, ToolInvocationError
 from fairlib.core.interfaces.chunking import ChunkingStrategy
 from fairlib.core.interfaces.memory import AbstractRetriever
 from fairlib.core.interfaces.tools import (
@@ -120,9 +120,15 @@ class ResearchFederatedSearchTool(AbstractTool):
                         result_count=len(discovered),
                     )
                 )
-        except (ToolInvocationError, OSError, TimeoutError, RuntimeError) as exc:
-            # FederatedSearch all-provider fail must set PROVIDER_FAILURE or the
-            # loop burns budget.
+        except (
+            ToolInvocationError,
+            ConfigurationError,
+            OSError,
+            TimeoutError,
+            RuntimeError,
+        ) as exc:
+            # FederatedSearch all-provider fail / bad config must set
+            # PROVIDER_FAILURE or the loop burns budget.
             self.context.stop_reason = "PROVIDER_FAILURE"
             self.context.phase = "finalize"
             safe_detail = bounded(exception_text(exc), 200)

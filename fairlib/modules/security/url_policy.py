@@ -9,6 +9,7 @@ import unicodedata
 from urllib.parse import unquote, urlparse
 
 from fairlib.core.errors import ToolInvocationError
+from fairlib.core.limits import bounded
 
 _METADATA_HOSTS = frozenset(
     {
@@ -55,10 +56,16 @@ def validate_url_syntax(url: str, *, tool_name: str = "web_fetch") -> tuple[str,
             tool_name=tool_name,
             kind=ToolInvocationError.Kind.EGRESS_DENIED,
         )
+    if not host.isascii():
+        raise ToolInvocationError(
+            f"Blocked non-ASCII or encoded host: {bounded(host, 100)}",
+            tool_name=tool_name,
+            kind=ToolInvocationError.Kind.EGRESS_DENIED,
+        )
     addr = _coerce_ipv4_literal(host)
     if addr is None and not _SAFE_HOST.match(host):
         raise ToolInvocationError(
-            f"Blocked non-ASCII or encoded host: {host}",
+            f"Blocked non-ASCII or encoded host: {bounded(host, 100)}",
             tool_name=tool_name,
             kind=ToolInvocationError.Kind.EGRESS_DENIED,
         )

@@ -92,6 +92,8 @@ class AbstractVectorStore(abc.ABC):
     embeddings for efficient similarity searching.
     """
 
+    supports_hybrid_search: bool = False
+
     @abc.abstractmethod
     def add_documents(self, documents: List[Document]):
         """

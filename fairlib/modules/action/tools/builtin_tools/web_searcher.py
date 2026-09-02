@@ -275,9 +275,9 @@ class TavilySearchProvider(SearchProvider):
             )
         except requests.RequestException as e:
             raise ToolInvocationError(
-                f"Network error during Tavily search: {str(e)}",
+                "Network error during Tavily search",
                 tool_name="web_searcher",
-            )
+            ) from e
 
     def _parse_results(self, data: Dict, query: str) -> List[Dict[str, Any]]:
         results = []
@@ -386,9 +386,9 @@ class ExaSearchProvider(SearchProvider):
             raise ToolInvocationError("Exa search timed out", tool_name="web_searcher")
         except requests.RequestException as e:
             raise ToolInvocationError(
-                f"Network error during Exa search: {str(e)}",
+                "Network error during Exa search",
                 tool_name="web_searcher",
-            )
+            ) from e
 
     def _parse_results(
         self, data: Dict, query: str, *, mode: str = "text"

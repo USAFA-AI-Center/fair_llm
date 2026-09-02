@@ -18,13 +18,18 @@ from fairlib.modules.research.source_scoring import score_source
 
 logger = get_logger(__name__)
 
-# Query-string API keys that must never appear in observations/events/logs.
-_KEY_QUERY_RE = re.compile(r"(?i)([?&](?:key|api_key|apikey)=)[^&\s]+")
+# Secret-bearing substrings that must never appear in observations/events/logs.
+_KEY_QUERY_RE = re.compile(
+    r"(?i)([?&]?(?:[a-z_-]*key|token|secret|password|sig(?:nature)?|auth[a-z_]*)=)[^&\s]+"
+)
+_USERINFO_RE = re.compile(r"(?i)(://)[^/?#@\s]+@")
 
 
 def _scrub_provider_text(exc: BaseException) -> str:
-    """Render exception text with query-string API keys redacted."""
-    return _KEY_QUERY_RE.sub(r"\1[REDACTED]", exception_text(exc))
+    """Render exception text with credential-like substrings redacted."""
+    text = exception_text(exc)
+    text = _KEY_QUERY_RE.sub(r"\1[REDACTED]", text)
+    return _USERINFO_RE.sub(r"\1[REDACTED]@", text)
 
 
 class FederatedSearchResult(BaseModel):
@@ -104,7 +109,7 @@ class FederatedSearch:
                 logger.warning(
                     "Federated provider failed: %s: %s",
                     exception_type_name(batch),
-                    bounded(exception_text(batch), 200),
+                    bounded(_scrub_provider_text(batch), 200),
                 )
                 failures.append(batch)
                 continue

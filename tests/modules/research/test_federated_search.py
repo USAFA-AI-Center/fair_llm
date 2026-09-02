@@ -153,6 +153,51 @@ async def test_federated_all_providers_fail_scrubs_secrets_and_bounds_detail():
 
 
 @pytest.mark.asyncio
+async def test_federated_partial_fail_log_scrubs_secrets(caplog):
+    """Partial-provider failure WARNING must scrub query secrets."""
+    import logging
+
+    ok = _StubProvider(
+        "Ok",
+        [
+            {
+                "title": "t",
+                "url": "https://example.com/a",
+                "snippet": "s",
+                "source_provider": "ok",
+                "relevance_score": 1.0,
+            }
+        ],
+    )
+    bad = _StubProvider(
+        "Google PSE",
+        [],
+        exc=ConnectionError("GET https://x/?key=SEC_QKEY&cx=1 failed"),
+    )
+    fs = FederatedSearch([ok, bad])
+    with caplog.at_level(
+        logging.WARNING, logger="fairlib.modules.research.federated_search"
+    ):
+        results = await fs.search("topic")
+    assert results
+    joined = "\n".join(r.message for r in caplog.records)
+    assert "SEC_QKEY" not in joined
+    assert "REDACTED" in joined or "key=" not in joined.lower()
+
+
+def test_scrub_provider_text_covers_token_and_userinfo():
+    from fairlib.modules.research.federated_search import _scrub_provider_text
+
+    class E(Exception):
+        pass
+
+    assert "ABC" not in _scrub_provider_text(E("token=ABC123"))
+    assert "XYZ" not in _scrub_provider_text(E("access_token=XYZ"))
+    assert "secret" not in _scrub_provider_text(E("https://user:secret@host/x"))
+    assert "SEC" not in _scrub_provider_text(E("?key=SEC_QKEY"))
+
+
+@pytest.mark.asyncio
 async def test_unmatched_provider_names_raises_configuration_error():
     """Unmatched provider_names must not silently succeed with []."""
     from fairlib.core.errors import ConfigurationError

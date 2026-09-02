@@ -10,7 +10,9 @@ import uuid
 from typing import Any, List, Mapping, Optional
 from uuid import UUID
 
+from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.memory import AbstractVectorStore
+from fairlib.core.limits import bounded, exact_isinstance, exception_text
 from fairlib.core.log import get_logger
 from fairlib.core.optional_deps import missing_extra_error
 from fairlib.core.types import Document
@@ -20,6 +22,23 @@ from fairlib.modules.memory.sparse_encoder import SparseTermEncoder
 logger = get_logger(__name__)
 
 _POINT_NS = UUID("6ba7b810-9dad-11d1-80b4-00c04fd430c8")
+
+
+def _wrap_qdrant_client_error(exc: BaseException) -> ConfigurationError:
+    """Map qdrant-client / URL parse failures to ConfigurationError."""
+    return ConfigurationError(
+        f"Qdrant client error: {bounded(exception_text(exc), 500)}"
+    )
+
+
+def _is_qdrant_boundary_error(exc: BaseException) -> bool:
+    if exact_isinstance(exc, ValueError):
+        return True
+    try:
+        from qdrant_client.http.exceptions import ApiException
+    except ImportError:
+        return False
+    return exact_isinstance(exc, ApiException)
 
 
 def _sparse_to_qdrant(sparse: dict[int, float]):
@@ -81,18 +100,23 @@ class QdrantVectorStore(AbstractVectorStore):
                     package="qdrant-client",
                     extra="rag-qdrant",
                 )
-            self.client = QdrantClient(url=url, api_key=api_key or None)
-            dim = len(embedder.embed_query("dimension probe"))
-            if not self.client.collection_exists(self.collection_name):
-                self.client.create_collection(
-                    collection_name=self.collection_name,
-                    vectors_config={
-                        "dense": VectorParams(size=dim, distance=Distance.COSINE)
-                    },
-                    sparse_vectors_config={
-                        "sparse": SparseVectorParams(modifier=Modifier.IDF)
-                    },
-                )
+            try:
+                self.client = QdrantClient(url=url, api_key=api_key or None)
+                dim = len(embedder.embed_query("dimension probe"))
+                if not self.client.collection_exists(self.collection_name):
+                    self.client.create_collection(
+                        collection_name=self.collection_name,
+                        vectors_config={
+                            "dense": VectorParams(size=dim, distance=Distance.COSINE)
+                        },
+                        sparse_vectors_config={
+                            "sparse": SparseVectorParams(modifier=Modifier.IDF)
+                        },
+                    )
+            except Exception as exc:
+                if _is_qdrant_boundary_error(exc):
+                    raise _wrap_qdrant_client_error(exc) from exc
+                raise
 
     def add_documents(self, documents: list[Document]) -> None:
         if not documents:
@@ -118,7 +142,12 @@ class QdrantVectorStore(AbstractVectorStore):
                     payload=payload,
                 )
             )
-        self.client.upsert(collection_name=self.collection_name, points=points)
+        try:
+            self.client.upsert(collection_name=self.collection_name, points=points)
+        except Exception as exc:
+            if _is_qdrant_boundary_error(exc):
+                raise _wrap_qdrant_client_error(exc) from exc
+            raise
         logger.info(
             "Added %d documents to Qdrant collection %s",
             len(documents),
@@ -134,13 +163,18 @@ class QdrantVectorStore(AbstractVectorStore):
         **kwargs: Any,
     ) -> List[Document]:
         dense = self.embedder.embed_query(query)
-        response = self.client.query_points(
-            collection_name=self.collection_name,
-            query=dense,
-            using="dense",
-            limit=_candidate_limit(k, metadata_filter),
-            with_payload=True,
-        )
+        try:
+            response = self.client.query_points(
+                collection_name=self.collection_name,
+                query=dense,
+                using="dense",
+                limit=_candidate_limit(k, metadata_filter),
+                with_payload=True,
+            )
+        except Exception as exc:
+            if _is_qdrant_boundary_error(exc):
+                raise _wrap_qdrant_client_error(exc) from exc
+            raise
         docs = [
             _payload_to_document(point.payload, str(point.id), self._id_to_doc)
             for point in response.points
@@ -166,20 +200,25 @@ class QdrantVectorStore(AbstractVectorStore):
         sparse = self.sparse_encoder.encode_query(query)
         dense_k = _candidate_limit(dense_k, metadata_filter)
         sparse_k = _candidate_limit(sparse_k, metadata_filter)
-        dense_resp = self.client.query_points(
-            collection_name=self.collection_name,
-            query=dense,
-            using="dense",
-            limit=dense_k,
-            with_payload=True,
-        )
-        sparse_resp = self.client.query_points(
-            collection_name=self.collection_name,
-            query=_sparse_to_qdrant(sparse),
-            using="sparse",
-            limit=sparse_k,
-            with_payload=True,
-        )
+        try:
+            dense_resp = self.client.query_points(
+                collection_name=self.collection_name,
+                query=dense,
+                using="dense",
+                limit=dense_k,
+                with_payload=True,
+            )
+            sparse_resp = self.client.query_points(
+                collection_name=self.collection_name,
+                query=_sparse_to_qdrant(sparse),
+                using="sparse",
+                limit=sparse_k,
+                with_payload=True,
+            )
+        except Exception as exc:
+            if _is_qdrant_boundary_error(exc):
+                raise _wrap_qdrant_client_error(exc) from exc
+            raise
         dense_ids = [str(p.id) for p in dense_resp.points]
         sparse_ids = [str(p.id) for p in sparse_resp.points]
         fused_ids = reciprocal_rank_fusion(

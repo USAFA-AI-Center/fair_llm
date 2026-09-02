@@ -3,21 +3,31 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from abc import ABC, abstractmethod
 from enum import Enum
 
 from pydantic import BaseModel, Field
 
-from fairlib.core.errors import FairlibError
+from fairlib.core.errors import PlannerParseError
 from fairlib.core.grounding import escape_grounding_delimiters
 from fairlib.core.interfaces.llm import AbstractChatModel
+from fairlib.core.log import get_logger
 from fairlib.core.message import Message
 from fairlib.core.text_hygiene import collapse_untrusted_text, strip_invisible_text
 
 _NEGATION = re.compile(
     r"\b(not|never|no|cannot|can't|doesn't|don't|without|false|incorrect|refute[sd]?)\b",
     re.IGNORECASE,
+)
+logger = get_logger(__name__)
+_PARSE_ERRORS = (
+    PlannerParseError,
+    TypeError,
+    KeyError,
+    json.JSONDecodeError,
+    ValueError,
 )
 
 
@@ -140,7 +150,11 @@ class LexicalClaimAssessor(AbstractClaimAssessor):
 
 
 class LlmClaimAssessor(AbstractClaimAssessor):
-    """LLM structured entailment / contradiction / unknown."""
+    """LLM structured entailment / contradiction / unknown.
+
+    Prefer aassess from async runners. Sync assess still calls llm.invoke
+    and is for offline/sync callers only.
+    """
 
     def __init__(
         self,
@@ -165,7 +179,10 @@ class LlmClaimAssessor(AbstractClaimAssessor):
                 [Message(role="user", content=self._prompt(claim, evidence_texts))]
             )
             return self._parse(claim, evidence_texts, (response.content or "").strip())
-        except (FairlibError, TypeError, KeyError, json.JSONDecodeError, ValueError):
+        except _PARSE_ERRORS:
+            logger.warning(
+                "Claim assessor parse failed; downgrading to lexical assessor"
+            )
             return self._fallback.assess(
                 claim, evidence_texts, preferred_ids=preferred_ids
             )
@@ -184,7 +201,10 @@ class LlmClaimAssessor(AbstractClaimAssessor):
                 [Message(role="user", content=self._prompt(claim, evidence_texts))]
             )
             return self._parse(claim, evidence_texts, (response.content or "").strip())
-        except (FairlibError, TypeError, KeyError, json.JSONDecodeError, ValueError):
+        except _PARSE_ERRORS:
+            logger.warning(
+                "Claim assessor parse failed; downgrading to lexical assessor"
+            )
             return await self._fallback.aassess(
                 claim, evidence_texts, preferred_ids=preferred_ids
             )
@@ -220,13 +240,18 @@ class LlmClaimAssessor(AbstractClaimAssessor):
         start = raw.find("{")
         end = raw.rfind("}")
         if start < 0 or end <= start:
-            raise FairlibError("claim assessor response contained no JSON object")
+            raise PlannerParseError(
+                "claim assessor response contained no JSON object",
+                raw_output=raw,
+            )
         payload = json.loads(raw[start : end + 1])
         status = ClaimSupportStatus(str(payload.get("status") or "no_evidence").lower())
         # Never trust forged IDs - only keys present in the evidence map.
         allowed = set(evidence_texts)
         ids = [str(x) for x in (payload.get("evidence_ids") or []) if str(x) in allowed]
         conf = float(payload.get("confidence") or 0.0)
+        if not math.isfinite(conf):
+            conf = 0.0
         if (
             status
             in (

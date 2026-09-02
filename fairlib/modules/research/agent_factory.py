@@ -223,6 +223,7 @@ def build_deep_research_agent(
     bus = events or AgentEventBus()
     for tool in tools:
         tool._event_bus = bus  # ponytail: wire events without new abstractions
+    workflow._event_bus = bus
     gap_verifier = ResearchGapActionVerifier(
         context,
         gap_analyzer,
@@ -281,6 +282,14 @@ class DeepResearchRunner:
         self.max_results_per_domain = max_results_per_domain
         self.provider_names = list(provider_names) if provider_names else None
         self._events = events
+        if self.provider_names is not None:
+            selected = federated_search._select_providers(self.provider_names)
+            if not selected:
+                from fairlib.core.errors import ConfigurationError
+
+                raise ConfigurationError(
+                    f"No federated search providers matched names: {self.provider_names}"
+                )
 
     async def run(
         self,

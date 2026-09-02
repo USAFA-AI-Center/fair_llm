@@ -72,3 +72,14 @@ def test_validate_url_syntax_keeps_normal_hostname():
     host, port = validate_url_syntax("https://example.com/path")
     assert host == "example.com"
     assert port == 443
+
+
+def test_validate_url_syntax_rejects_non_ascii_digit_host():
+    """Arabic-Indic digits must fail closed before coercion; message is bounded."""
+    arab = "".join(chr(0x0660 + int(c)) if c.isdigit() else c for c in "127.0.0.1")
+    with pytest.raises(ToolInvocationError) as ei:
+        validate_url_syntax(f"http://{arab}/")
+    msg = str(ei.value)
+    assert len(msg) <= 200
+    # Prefer ASCII-only deny message path (bounded host, not raw BMP dump).
+    assert "Blocked" in msg
