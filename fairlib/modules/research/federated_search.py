@@ -24,8 +24,8 @@ _KEY_QUERY_RE = re.compile(
     r"(?i)([?&]?(?:[a-z_-]{0,64}key|token|secret|password|sig(?:nature)?|auth[a-z_]{0,64})=)[^&\s]+"
 )
 _USERINFO_RE = re.compile(r"(?i)(://)[^/?#@\s]+@")
-# Dict-repr ('X-Goog-Api-Key': '…') and header-line (Name: value) forms only;
-# query ?key=… stays with _KEY_QUERY_RE so we do not re-touch it.
+# Dict-repr ('X-Goog-Api-Key': '...') and header-line (Name: value) forms only;
+# query ?key=... stays with _KEY_QUERY_RE so we do not re-touch it.
 _HEADER_API_KEY_RE = re.compile(
     r"(?i)("
     r"['\"](?:x-[-a-z0-9]{0,64}api[-_]?key|api[-_]?key)['\"]\s*[:=]\s*['\"]?"
