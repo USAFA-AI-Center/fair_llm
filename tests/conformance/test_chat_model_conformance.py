@@ -20,7 +20,7 @@ from fairlib.conformance import (
 )
 from fairlib.core.errors import ConfigurationError, DegradedResponse
 from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
-from fairlib.core.message import Message
+from fairlib.core.message import DoneReason, Message, Usage
 
 
 class ConformingFakeModel(AbstractChatModel):
@@ -70,16 +70,29 @@ class ConformingFakeModel(AbstractChatModel):
             }
         )
 
+    def _reply(self) -> Message:
+        return Message(
+            role="assistant",
+            content=self.reply_text,
+            usage=Usage(
+                prompt_tokens=6,
+                completion_tokens=1,
+                model="fake",
+                done_reason=DoneReason.STOP,
+                raw_done_reason="stop",
+            ),
+        )
+
     def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
         self._enforce_model_capability()
         self._record(messages)
-        return Message(role="assistant", content=self.reply_text)
+        return self._reply()
 
     async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
         self._enforce_model_capability()
         await asyncio.sleep(0.06)
         self._record(messages)
-        return Message(role="assistant", content=self.reply_text)
+        return self._reply()
 
     def stream(self, messages: List[Message], **kwargs: Any) -> Iterator[Message]:
         self._enforce_model_capability()
@@ -139,7 +152,9 @@ def _detail(report, check: str) -> str:
 
 
 def test_conforming_model_passes_every_check():
-    report = check_chat_model_conformance(_case(ConformingFakeModel()))
+    report = check_chat_model_conformance(
+        _case(ConformingFakeModel(), expects_usage=True)
+    )
     assert report.ok, report.render()
     assert [f.check for f in report.findings] == list(CHAT_MODEL_CHECKS)
     assert all(f.status is CheckStatus.PASSED for f in report.findings), report.render()
@@ -689,3 +704,37 @@ def test_vision_check_passes_when_every_image_is_carried():
         )
     )
     assert _status(report, "vision_image_handling") is CheckStatus.PASSED
+
+
+class _NoUsageModel(ConformingFakeModel):
+    """Conforming in every way except that it drops the provider usage block."""
+
+    async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
+        self._enforce_model_capability()
+        await asyncio.sleep(0.06)
+        self._record(messages)
+        return Message(role="assistant", content=self.reply_text)
+
+
+def test_usage_check_skips_when_the_case_declares_no_usage():
+    report = check_chat_model_conformance(_case(ConformingFakeModel()))
+    assert _status(report, "usage_reporting") is CheckStatus.SKIPPED
+
+
+def test_usage_check_passes_when_the_reply_carries_usage():
+    report = check_chat_model_conformance(
+        _case(ConformingFakeModel(), expects_usage=True)
+    )
+    assert _status(report, "usage_reporting") is CheckStatus.PASSED
+    assert "done_reason=stop" in _detail(report, "usage_reporting")
+
+
+def test_usage_check_fails_when_a_declaring_model_drops_usage():
+    report = check_chat_model_conformance(_case(_NoUsageModel(), expects_usage=True))
+    assert _status(report, "usage_reporting") is CheckStatus.FAILED
+    assert not report.ok
+    # The fixture differs from the conforming model in usage alone, so
+    # the one failure is the usage check; the capability gate it keeps
+    # still passes.
+    assert _status(report, "model_capability_gating") is CheckStatus.PASSED
+    assert [f.check for f in report.failures] == ["usage_reporting"]
