@@ -159,6 +159,15 @@ class ModelInvocation:
         identity: Optional[ModelIdentity],
         messages: List[Message],
     ) -> None:
+        if bus is not None and identity is None:
+            # Loud at construction, before any transport call: an override
+            # of bind_event_bus skipped the base implementation, or a
+            # caller built the block by hand without resolving the identity.
+            raise ConfigurationError(
+                "a bus is bound but the model identity was never resolved; "
+                "an adapter overriding bind_event_bus calls the base "
+                "implementation first."
+            )
         self._bus = bus
         self._identity = identity
         self._messages = messages
@@ -223,8 +232,9 @@ def _materialize_request(messages: List[Message]) -> Tuple[str, int]:
 
     The list is snapshotted once, so the digest and the count describe the
     same messages, and the count is read through the base tuple so a list
-    subclass cannot lie about it or raise. Any failure yields the sentinel
-    digest and a count of zero.
+    subclass cannot lie about it or raise. A request that cannot be walked
+    yields the sentinel digest and a count of zero; one that walks but
+    cannot be serialized keeps its true count with the sentinel digest.
     """
     try:
         # A list is walked through the base type's iterator, so a subclass

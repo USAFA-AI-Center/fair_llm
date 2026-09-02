@@ -26,8 +26,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   milliseconds, the `Usage` record, the outcome (`ModelInvocationOutcome`
   completed or failed, with the typed error class name), a blake2b digest
   of the request (the word `unavailable` when the request cannot be
-  serialized, so accounting never fails the call it describes), and the
-  message count, never content. The planner's provider label and the
+  serialized), and the message count, never content. Accounting never
+  fails or masks the call it describes: every read of the request or the
+  reply is total, and a custom bus that raises on delivery is logged at
+  warning rather than failing the call. The planner's provider label and the
   event's identity are read through the one resolver in
   `core/model_invocation.py`, so a description is validated the same way
   wherever it is consumed. `SimpleAgent`

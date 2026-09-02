@@ -303,15 +303,9 @@ class AbstractChatModel(abc.ABC):
         so every one-shot call emits exactly one ModelInvocationEvent on
         the bound bus. Streams keep the ModelStream events instead.
         """
-        if self._event_bus is not None and self._invocation_identity is None:
-            # Loud before the transport call, never inside the accounting
-            # that follows it: an override of bind_event_bus skipped the
-            # base implementation.
-            raise ConfigurationError(
-                "a bus is bound but the model identity was never resolved; "
-                "an adapter overriding bind_event_bus calls the base "
-                "implementation first."
-            )
+        # ModelInvocation itself refuses a bus without an identity, before
+        # any transport call, so an override of bind_event_bus that skipped
+        # the base implementation fails loudly here.
         return ModelInvocation(
             self._event_bus, identity=self._invocation_identity, messages=messages
         )

@@ -412,6 +412,10 @@ class TestAccountingIsTotal:
             _run(bus, messages, fail=True)
         assert raised.value.__context__ is None
 
+    def test_a_bus_without_an_identity_is_refused_at_construction(self):
+        with pytest.raises(ConfigurationError):
+            ModelInvocation(AgentEventBus(), identity=None, messages=_messages())
+
     def test_no_bus_touches_nothing(self):
         class _Untouchable(list):
             def __iter__(self):
