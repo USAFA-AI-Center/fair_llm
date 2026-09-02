@@ -54,18 +54,23 @@ class ResearchGapActionVerifier(AbstractActionVerifier):
                 )
             )
         ctx.evidence_matrix = gap.evidence_matrix
+        # A prior acquire/search budget stop is final: retrieve once, then finish.
+        if ctx.stop_reason == "BUDGET_EXHAUSTED":
+            ctx.phase = "finalize"
+            return VerificationResult.approve()
         if gap.evidence_sufficient:
             ctx.stop_reason = gap.stop_reason or "COMPLETED"
             ctx.phase = "finalize"
             return VerificationResult.approve()
         if ctx.iteration >= self.max_iterations:
-            ctx.stop_reason = "BUDGET_EXHAUSTED"
-            ctx.phase = "finalize"
-            bus = getattr(self, "_event_bus", None)
-            if bus is not None:
-                from fairlib.core.events import ResearchBudgetExhaustedEvent
+            if ctx.stop_reason != "BUDGET_EXHAUSTED":
+                ctx.stop_reason = "BUDGET_EXHAUSTED"
+                bus = getattr(self, "_event_bus", None)
+                if bus is not None:
+                    from fairlib.core.events import ResearchBudgetExhaustedEvent
 
-                bus.emit(ResearchBudgetExhaustedEvent(stop_reason=ctx.stop_reason))
+                    bus.emit(ResearchBudgetExhaustedEvent(stop_reason=ctx.stop_reason))
+            ctx.phase = "finalize"
             return VerificationResult.approve()
         # analyzer may set NO_NEW_EVIDENCE (marginal gain) while still
         # emitting new_queries - honor the terminal stop before continuing.

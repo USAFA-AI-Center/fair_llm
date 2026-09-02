@@ -102,6 +102,10 @@ class ResearchWorkflowPlanner(AbstractPlanner):
         return self._next_step()
 
     def _emit_budget_exhausted(self) -> None:
+        ctx = self.context
+        if ctx.stop_reason == "BUDGET_EXHAUSTED":
+            return
+        ctx.stop_reason = "BUDGET_EXHAUSTED"
         bus = getattr(self, "_event_bus", None)
         if bus is not None:
             from fairlib.core.events import ResearchBudgetExhaustedEvent
@@ -122,12 +126,11 @@ class ResearchWorkflowPlanner(AbstractPlanner):
     def _advance_after_acquire_batch(self) -> Union[ToolCallBatch, FinalAnswer]:
         """More pending searches first; otherwise retrieve."""
         ctx = self.context
-        if (
-            ctx.pending_search_queries
-            and not self._search_query_budget_hit()
-            and ctx.network_requests < self.max_network_requests
-            and ctx.pages_acquired < self.max_total_pages
-        ):
+        if self._acquire_caps_hit():
+            self._emit_budget_exhausted()
+            ctx.phase = "retrieve"
+            return self._next_step()
+        if ctx.pending_search_queries and not self._search_query_budget_hit():
             ctx.phase = "search"
             return self._next_step()
         ctx.phase = "retrieve"
@@ -137,8 +140,7 @@ class ResearchWorkflowPlanner(AbstractPlanner):
         ctx = self.context
 
         if ctx.phase == "search":
-            if self._search_query_budget_hit():
-                ctx.stop_reason = "BUDGET_EXHAUSTED"
+            if self._search_query_budget_hit() or self._acquire_caps_hit():
                 self._emit_budget_exhausted()
                 # Retrieve once if pages are indexed but evidence not yet pulled;
                 # if we already retrieved (gap asked for more), finalize.
@@ -174,8 +176,6 @@ class ResearchWorkflowPlanner(AbstractPlanner):
                 # Page/network/source caps fall through to retrieve,
                 # or to the next pending search when budget still allows.
                 if self._acquire_caps_hit():
-                    ctx.stop_reason = "BUDGET_EXHAUSTED"
-                    self._emit_budget_exhausted()
                     return self._advance_after_acquire_batch()
                 item = ctx.pending_acquire[ctx.acquire_index]
                 ctx.acquire_index += 1

@@ -252,3 +252,184 @@ def test_firecrawl_wraps_request_errors(monkeypatch):
     provider._session = _Session()
     with pytest.raises(ToolInvocationError, match="Firecrawl network error"):
         provider._scrape_sync("https://example.com/x", {"url": "https://example.com/x"})
+
+
+def test_source_cap_skips_pending_searches_and_emits_once():
+    """Source cap must retrieve once, not drain leftover plan queries."""
+    from fairlib.core.event_bus import AgentEventBus
+    from fairlib.core.events import ResearchBudgetExhaustedEvent
+
+    bus = AgentEventBus()
+    events: list = []
+    bus.subscribe(ResearchBudgetExhaustedEvent, events.append)
+    pending = [
+        FederatedSearchResult(
+            title=f"t{i}",
+            url=f"https://example.com/{i}",
+            snippet="s",
+            raw_content="body",
+            source_provider="tavily",
+        )
+        for i in range(4)
+    ]
+    ctx = ResearchContext(
+        phase="acquire",
+        original_query="q",
+        pending_search_queries=["q2", "q3", "q4"],
+        pending_acquire=pending,
+        acquire_index=0,
+        acquired_sources=[{"url": "https://example.com/prior"}],
+        search_queries_run=["q1"],
+        pages_acquired=1,
+    )
+    planner = ResearchWorkflowPlanner(
+        ctx, ResearchQueryPlanner(None), max_sources=1
+    )
+    planner.bind_event_bus(bus)
+    step = planner._next_step()
+    assert ctx.stop_reason == "BUDGET_EXHAUSTED"
+    assert len(events) == 1
+    assert step.actions[0].tool_name == "research_retrieve_evidence"
+    assert ctx.pending_search_queries == ["q2", "q3", "q4"]
+    ctx.phase = "acquire"
+    step2 = planner._next_step()
+    assert len(events) == 1
+    assert step2.actions[0].tool_name == "research_retrieve_evidence"
+
+
+@pytest.mark.asyncio
+async def test_gap_verifier_keeps_budget_stop_sticky():
+    from fairlib.core.interfaces.action_verifier import VerificationContext
+    from fairlib.modules.research.gap_analysis import ResearchGapReport
+
+    ctx = ResearchContext(
+        plan=ResearchPlan(
+            original_query="q",
+            search_queries=["planned"],
+            required_evidence=["e"],
+        ),
+        stop_reason="BUDGET_EXHAUSTED",
+        iteration=1,
+        evidence=[],
+    )
+
+    class _Gap:
+        def analyze(self, *args, **kwargs):
+            return ResearchGapReport(
+                evidence_sufficient=False,
+                coverage=0.1,
+                new_queries=["follow-up"],
+                unsupported_questions=["e"],
+                weak_questions=[],
+                evidence_matrix={},
+                stop_reason="NO_NEW_EVIDENCE",
+            )
+
+    verifier = ResearchGapActionVerifier(ctx, _Gap(), max_iterations=4)
+    result = await verifier.averify(
+        VerificationContext(
+            step=1,
+            tool_name="research_retrieve_evidence",
+            tool_input={},
+            observation="ok",
+            succeeded=True,
+        )
+    )
+    assert result.passed
+    assert ctx.stop_reason == "BUDGET_EXHAUSTED"
+    assert ctx.phase == "finalize"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "caps",
+    [
+        {"max_network_requests": 2},
+        {"max_total_pages": 2},
+        {"max_sources": 2},
+    ],
+)
+async def test_acquire_caps_emit_budget_exhausted_once(caps):
+    from fairlib.core.event_bus import AgentEventBus
+    from fairlib.core.events import ResearchBudgetExhaustedEvent
+    from fairlib.modules.memory.research_memory import ResearchMemoryStore
+    from fairlib.modules.memory.vector_inmemory import InMemoryVectorStore
+    from fairlib.modules.mal.null_chat_model import NullChatModel
+    from fairlib.modules.research.agent_factory import DeepResearchRunner
+    from fairlib.modules.research.content_acquisition import (
+        ContentAcquisitionRouter,
+        InlineProviderContent,
+    )
+    from fairlib.core.types import Document
+
+    class _Fed:
+        def __init__(self):
+            self.calls = 0
+
+        async def search(self, query, **kwargs):
+            self.calls += 1
+            return [
+                FederatedSearchResult(
+                    title=f"t{self.calls}-a",
+                    url=f"https://example.com/{self.calls}-a",
+                    snippet="body",
+                    raw_content="enough content for a page about the topic",
+                    source_provider="tavily",
+                    providers=["tavily"],
+                    quality={"total": 10.0, "relevance": 5.0},
+                ),
+                FederatedSearchResult(
+                    title=f"t{self.calls}-b",
+                    url=f"https://example.com/{self.calls}-b",
+                    snippet="body",
+                    raw_content="enough content for a page about the topic",
+                    source_provider="tavily",
+                    providers=["tavily"],
+                    quality={"total": 10.0, "relevance": 5.0},
+                ),
+            ]
+
+    class _Ret:
+        async def aretrieve(self, query, top_k=10, **kwargs):
+            return [
+                Document(
+                    "content about topic",
+                    {
+                        "url": "https://example.com/1-a",
+                        "chunk_id": "c1",
+                        "title": "A",
+                    },
+                )
+            ]
+
+    bus = AgentEventBus()
+    events: list = []
+    bus.subscribe(ResearchBudgetExhaustedEvent, events.append)
+    plan = ResearchPlan(
+        original_query="topic",
+        sub_questions=["q1", "q2", "q3"],
+        search_queries=["q1", "q2", "q3", "q4", "q5"],
+        required_evidence=["What is known about: topic?"],
+    )
+    planner = ResearchQueryPlanner(None)
+
+    async def _fixed(query, freshness_required=False):
+        return plan
+
+    planner.plan = _fixed  # type: ignore[method-assign]
+    runner = DeepResearchRunner(
+        _Fed(),
+        ContentAcquisitionRouter([InlineProviderContent()]),
+        ResearchMemoryStore(InMemoryVectorStore()),
+        _Ret(),
+        chunker=SemanticChunker(),
+        planner=planner,
+        llm=NullChatModel(),
+        max_iterations=4,
+        max_search_queries=12,
+        events=bus,
+        **caps,
+    )
+    report = await runner.run("topic")
+    assert report.stop_reason == "BUDGET_EXHAUSTED"
+    assert len(events) == 1
