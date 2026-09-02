@@ -20,12 +20,18 @@ from fairlib.core.errors import (
 from fairlib.core.limits import bounded, exception_text
 from fairlib.core.log import get_logger
 from fairlib.core.security_context import current_security_manager
+from fairlib.core.text_hygiene import strip_invisible_text
 from fairlib.modules.security.url_policy import validate_fetch_url, validate_url_syntax
 
 logger = get_logger(__name__)
 
 _DEFAULT_TIMEOUT = 30
 _DEFAULT_MAX_BYTES = 5 * 1024 * 1024
+
+
+def _url_for_fetch(url: str) -> str:
+    """URL string that policy validation uses (stripped invisibles)."""
+    return strip_invisible_text(url).strip()
 
 
 def _validate_inline_url(url: str, *, tool_name: str) -> tuple[str, int]:
@@ -100,6 +106,7 @@ class InlineProviderContent(ContentAcquisitionProvider):
 
     async def fetch(self, url: str, **kwargs: Any) -> AcquiredDocument:
         # Inline reuse does not fetch; skip DNS so offline tests stay deterministic.
+        url = _url_for_fetch(url)
         _validate_inline_url(url, tool_name="content_acquisition")
         raw = kwargs.get("raw_content")
         if not raw or not str(raw).strip():
@@ -159,7 +166,16 @@ class FirecrawlContentProvider(ContentAcquisitionProvider):
         return (("api.firecrawl.dev", 443),)
 
     async def fetch(self, url: str, **kwargs: Any) -> AcquiredDocument:
-        # DNS/egress validation runs inside the worker thread.
+        # DNS/egress validation runs inside the worker thread on the cleaned URL.
+        return await asyncio.to_thread(self._scrape_sync, url)
+
+    def _scrape_sync(self, url: str) -> AcquiredDocument:
+        import requests
+
+        url = _url_for_fetch(url)
+        _validate_target_egress(
+            url, tool_name="firecrawl", security_manager=self.security_manager
+        )
         payload = {
             "url": url,
             "formats": ["markdown"],
@@ -167,14 +183,6 @@ class FirecrawlContentProvider(ContentAcquisitionProvider):
             "removeBase64Images": True,
             "blockAds": True,
         }
-        return await asyncio.to_thread(self._scrape_sync, url, payload)
-
-    def _scrape_sync(self, url: str, payload: dict[str, Any]) -> AcquiredDocument:
-        import requests
-
-        _validate_target_egress(
-            url, tool_name="firecrawl", security_manager=self.security_manager
-        )
         try:
             with self._lock:
                 response = self._session_get().post(
@@ -259,13 +267,14 @@ class Crawl4AIContentProvider(ContentAcquisitionProvider):
         return any(allowed in path for allowed in self.path_allowlist)
 
     async def fetch(self, url: str, **kwargs: Any) -> AcquiredDocument:
+        url = _url_for_fetch(url)
         await asyncio.to_thread(
             _validate_target_egress,
             url,
             tool_name="crawl4ai",
             security_manager=self.security_manager,
         )
-        seed = str(kwargs.get("seed_url") or url)
+        seed = _url_for_fetch(str(kwargs.get("seed_url") or url))
         seed_host = (urlparse(seed).hostname or "").lower()
         if self.same_domain_only:
             base_host = (urlparse(url).hostname or "").lower()
@@ -285,7 +294,8 @@ class Crawl4AIContentProvider(ContentAcquisitionProvider):
         map_urls = kwargs.get("map_urls")
         targets = [url]
         if map_urls:
-            targets = [url] + [str(u) for u in map_urls if str(u) != url]
+            cleaned_maps = [_url_for_fetch(str(u)) for u in map_urls]
+            targets = [url] + [u for u in cleaned_maps if u != url]
             targets = targets[: max(1, self.max_pages)]
 
         try:
@@ -340,7 +350,9 @@ class Crawl4AIContentProvider(ContentAcquisitionProvider):
                     raise ToolInvocationError(
                         "Crawl4AI content too large", tool_name="crawl4ai"
                     )
-                candidate_url = str(getattr(result, "url", None) or target)
+                candidate_url = _url_for_fetch(
+                    str(getattr(result, "url", None) or target)
+                )
                 if candidate_url != target:
                     await asyncio.to_thread(
                         _validate_target_egress,

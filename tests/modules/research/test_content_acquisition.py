@@ -39,7 +39,7 @@ async def test_router_prefers_inline_then_firecrawl(monkeypatch):
     inline = InlineProviderContent()
     firecrawl = FirecrawlContentProvider("key")
 
-    def fake_scrape(self, url, payload):
+    def fake_scrape(self, url):
         return AcquiredDocument(
             url=url,
             markdown="firecrawl body",

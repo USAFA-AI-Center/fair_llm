@@ -1,9 +1,9 @@
-import pytest
-
 """Integration tests for WebRAGIngestTool."""
 
 import asyncio
 import json
+
+import pytest
 
 from fairlib.modules.action.tools.rag_tool import RAGQueryInput, RAGQueryTool
 from fairlib.modules.action.tools.web_rag_ingest_tool import (

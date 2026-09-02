@@ -117,7 +117,7 @@ class WebRAGIngestor:
                 extract_content=True,
             )
         except ToolInvocationError as exc:
-            report.failures.append(str(exc))
+            report.failures.append(bounded(exception_text(exc), 500))
             return report
 
         report.discovered = len(results)
