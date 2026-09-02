@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Protocol, Sequence, Tuple
 
 
 class SearchProvider(ABC):
@@ -30,3 +30,10 @@ class SearchProvider(ABC):
         **kwargs: Any,
     ) -> List[Dict[str, Any]]:
         pass
+
+
+class FederatedSearcher(Protocol):
+    """Searcher surface for federated research (providers + egress)."""
+
+    providers: Sequence[SearchProvider]
+    network_egress: tuple[tuple[str, int], ...]

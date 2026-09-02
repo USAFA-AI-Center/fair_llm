@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Protocol, Sequence
+from typing import Any, Sequence
 
 from fairlib.core.config_schemas import AppSettings
 from fairlib.core.errors import ConfigurationError
@@ -18,7 +18,7 @@ from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractRetriever, AbstractVectorStore
 from fairlib.core.interfaces.reranker import AbstractReranker
-from fairlib.core.interfaces.search import SearchProvider
+from fairlib.core.interfaces.search import FederatedSearcher, SearchProvider
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.limits import bounded, exception_text
 from fairlib.core.log import get_logger
@@ -46,13 +46,6 @@ _PROVIDER_TOGGLE_KEYS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("exa", ("exa",)),
     ("google", ("google",)),
 )
-
-
-class FederatedSearcher(Protocol):
-    """Searcher surface for federated research (providers + egress)."""
-
-    providers: Sequence[SearchProvider]
-    network_egress: tuple[tuple[str, int], ...]
 
 
 def _filter_providers_by_settings(
