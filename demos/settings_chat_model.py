@@ -83,6 +83,8 @@ def chat_model_from_settings():
             hf_kwargs["max_new_tokens"] = max_tokens
         return HuggingFaceAdapter(cfg.model_name, **hf_kwargs)
     else:
-        print(f"Unsupported settings.models[{key!r}].provider={cfg.provider!r} for demo")
+        print(
+            f"Unsupported settings.models[{key!r}].provider={cfg.provider!r} for demo"
+        )
         return None
     return _DefaultsChatModel(inner, temperature=temperature, max_tokens=max_tokens)
