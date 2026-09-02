@@ -13,8 +13,8 @@ from fairlib.core.interfaces.tools import (
     TextResult,
     ToolOutput,
 )
-from fairlib.modules.research.models import DeepResearchReport
 from fairlib.modules.research.agent_factory import DeepResearchOrchestrator
+from fairlib.modules.research.models import DeepResearchReport
 
 
 class DeepResearchInput(BaseModel):

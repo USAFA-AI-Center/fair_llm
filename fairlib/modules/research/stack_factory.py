@@ -30,13 +30,13 @@ from fairlib.modules.memory.research_memory import ResearchMemoryStore
 from fairlib.modules.memory.retriever import SimpleRetriever
 from fairlib.modules.memory.retriever_rerank import CrossEncoderRerankingRetriever
 from fairlib.modules.memory.vector_faiss import FaissVectorStore
+from fairlib.modules.research.agent_factory import DeepResearchOrchestrator
 from fairlib.modules.research.content_acquisition import (
     ContentAcquisitionRouter,
     build_default_acquisition_router,
 )
 from fairlib.modules.research.federated_search import FederatedSearch
 from fairlib.modules.research.gap_analysis import ResearchGapAnalyzer
-from fairlib.modules.research.agent_factory import DeepResearchOrchestrator
 from fairlib.modules.research.query_planner import ResearchQueryPlanner
 
 logger = get_logger(__name__)
