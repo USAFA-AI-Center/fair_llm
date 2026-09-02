@@ -2,7 +2,7 @@
 
 """
 Unit tests for the Ollama (local_llama) adapter.
-All tests mock httpx — no real Ollama server needed.
+All tests mock httpx - no real Ollama server needed.
 """
 
 import asyncio
@@ -35,6 +35,16 @@ def _make_adapter(model_name="llama3", host="http://localhost:11434", vision=Fal
             "httpx": mock_httpx,
             "client": mock_client,
         }
+
+
+def _adapter_with_response(body):
+    """Construct a mocked OllamaAdapter whose next POST returns the given JSON body."""
+    adapter, mocks = _make_adapter()
+    response = MagicMock()
+    response.raise_for_status = MagicMock()
+    response.json.return_value = body
+    mocks["client"].post = AsyncMock(return_value=response)
+    return adapter
 
 
 # TestConstructor
@@ -634,3 +644,135 @@ def test_invoke_error_survives_a_failing_per_call_client_close():
     assert adapter.client is installed
     assert not installed.is_closed
     asyncio.run(installed.aclose())
+
+
+class TestUsageMapping:
+    """The adapter maps Ollama's usage fields onto the returned Message,
+    normalizing done_reason while preserving the raw provider string."""
+
+    def test_usage_is_mapped_from_the_response_body(self):
+        from fairlib.core.message import DoneReason
+
+        adapter = _adapter_with_response(
+            {
+                "model": "conformance-llama",
+                "message": {"role": "assistant", "content": "ok"},
+                "prompt_eval_count": 11,
+                "eval_count": 7,
+                "total_duration": 2_000_000,
+                "done_reason": "stop",
+            }
+        )
+        reply = adapter.invoke([Message(role="user", content="hi")])
+        assert reply.usage is not None
+        assert reply.usage.prompt_tokens == 11
+        assert reply.usage.completion_tokens == 7
+        # total_duration is nanoseconds; the record carries milliseconds.
+        assert reply.usage.total_duration_ms == 2.0
+        assert reply.usage.model == "conformance-llama"
+        assert reply.usage.done_reason is DoneReason.STOP
+        assert reply.usage.raw_done_reason == "stop"
+
+    def test_length_done_reason_normalizes_to_the_length_sentinel(self):
+        from fairlib.core.message import DoneReason
+
+        adapter = _adapter_with_response(
+            {
+                "message": {"role": "assistant", "content": ""},
+                "done_reason": "length",
+                "prompt_eval_count": 4096,
+                "eval_count": 0,
+            }
+        )
+        reply = adapter.invoke([Message(role="user", content="hi")])
+        assert reply.usage.done_reason is DoneReason.LENGTH
+        assert reply.usage.raw_done_reason == "length"
+
+    def test_unmapped_done_reason_becomes_other_with_raw_preserved(self):
+        from fairlib.core.message import DoneReason
+
+        adapter = _adapter_with_response(
+            {
+                "message": {"role": "assistant", "content": "ok"},
+                "done_reason": "load",
+            }
+        )
+        reply = adapter.invoke([Message(role="user", content="hi")])
+        assert reply.usage.done_reason is DoneReason.OTHER
+        assert reply.usage.raw_done_reason == "load"
+
+    def test_response_without_usage_fields_yields_no_usage(self):
+        adapter = _adapter_with_response(
+            {"message": {"role": "assistant", "content": "ok"}}
+        )
+        reply = adapter.invoke([Message(role="user", content="hi")])
+        assert reply.usage is None
+
+
+class TestUsageMappingHostileBody:
+    """A malformed provider usage field is dropped, never crashes the call:
+    the response body is untrusted and telemetry is best-effort."""
+
+    @pytest.mark.parametrize("bad_duration", ["not-a-number", {"ns": 1}, [1, 2], True])
+    def test_non_numeric_total_duration_is_dropped_not_raised(self, bad_duration):
+        adapter = _adapter_with_response(
+            {
+                "message": {"role": "assistant", "content": "ok"},
+                "total_duration": bad_duration,
+                "prompt_eval_count": 5,
+                "done_reason": "stop",
+            }
+        )
+        reply = adapter.invoke([Message(role="user", content="hi")])
+        assert reply.usage.total_duration_ms is None
+        assert reply.usage.prompt_tokens == 5
+
+    @pytest.mark.parametrize("bad_done", [["stop"], {"reason": "stop"}, 7])
+    def test_non_string_done_reason_is_dropped_not_raised(self, bad_done):
+        adapter = _adapter_with_response(
+            {
+                "message": {"role": "assistant", "content": "ok"},
+                "done_reason": bad_done,
+                "eval_count": 3,
+            }
+        )
+        reply = adapter.invoke([Message(role="user", content="hi")])
+        assert reply.usage.done_reason is None
+        assert reply.usage.raw_done_reason is None
+        assert reply.usage.completion_tokens == 3
+
+    @pytest.mark.parametrize("bad_duration", [10**400, float("inf")])
+    def test_non_finite_total_duration_is_dropped_not_raised(self, bad_duration):
+        adapter = _adapter_with_response(
+            {
+                "message": {"role": "assistant", "content": "ok"},
+                "total_duration": bad_duration,
+                "eval_count": 4,
+            }
+        )
+        reply = adapter.invoke([Message(role="user", content="hi")])
+        assert reply.usage.total_duration_ms is None
+        assert reply.usage.completion_tokens == 4
+
+    def test_dos_magnitude_token_count_is_dropped(self):
+        adapter = _adapter_with_response(
+            {
+                "message": {"role": "assistant", "content": "ok"},
+                "prompt_eval_count": 10**4400,
+                "eval_count": 6,
+            }
+        )
+        reply = adapter.invoke([Message(role="user", content="hi")])
+        assert reply.usage.prompt_tokens is None
+        assert reply.usage.completion_tokens == 6
+
+    def test_body_with_only_malformed_usage_yields_no_usage(self):
+        adapter = _adapter_with_response(
+            {
+                "message": {"role": "assistant", "content": "ok"},
+                "total_duration": "garbage",
+                "prompt_eval_count": "garbage",
+            }
+        )
+        reply = adapter.invoke([Message(role="user", content="hi")])
+        assert reply.usage is None

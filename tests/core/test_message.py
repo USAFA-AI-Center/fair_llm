@@ -1,4 +1,4 @@
-"""Tests for fairlib.core.message.Message — focused on the importance field.
+"""Tests for fairlib.core.message.Message - focused on the importance field.
 
 Existing Message construction patterns must continue to work unchanged; the
 importance field is purely additive with a sensible default.
@@ -81,7 +81,7 @@ class TestMessageToDictRoundTrip:
 
 class TestMessageBackwardsCompatibility:
     """Existing Message construction patterns from across the codebase must
-    keep working. These are not new tests of new behavior — they pin the
+    keep working. These are not new tests of new behavior - they pin the
     contract so the importance addition cannot quietly break callers.
     """
 
@@ -369,3 +369,183 @@ class TestMessageImagesHostileStrSubclass:
             Message.from_dict(
                 {"role": "u", "content": "x", "images": [LyingLength("ab!")]}
             )
+
+
+class TestUsageType:
+    """The Usage record and DoneReason enum: construction, serialization,
+    and normalization of provider stop reasons."""
+
+    def test_usage_defaults_are_all_none(self):
+        from fairlib.core.message import Usage
+
+        usage = Usage()
+        assert usage.prompt_tokens is None
+        assert usage.completion_tokens is None
+        assert usage.total_duration_ms is None
+        assert usage.model is None
+        assert usage.done_reason is None
+        assert usage.raw_done_reason is None
+
+    def test_usage_is_frozen(self):
+        import dataclasses
+
+        from fairlib.core.message import Usage
+
+        usage = Usage(prompt_tokens=10)
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            usage.prompt_tokens = 20
+
+    def test_usage_round_trips_through_to_dict_and_from_dict(self):
+        from fairlib.core.message import DoneReason, Usage
+
+        usage = Usage(
+            prompt_tokens=12,
+            completion_tokens=34,
+            total_duration_ms=56.7,
+            model="qwen3",
+            done_reason=DoneReason.LENGTH,
+            raw_done_reason="length",
+        )
+        restored = Usage.from_dict(usage.to_dict())
+        assert restored == usage
+
+    def test_to_dict_renders_done_reason_as_its_string_value(self):
+        from fairlib.core.message import DoneReason, Usage
+
+        data = Usage(done_reason=DoneReason.LENGTH).to_dict()
+        assert data["done_reason"] == "length"
+
+    def test_from_dict_maps_unknown_done_reason_to_other(self):
+        from fairlib.core.message import DoneReason, Usage
+
+        restored = Usage.from_dict({"done_reason": "some_new_provider_reason"})
+        assert restored.done_reason is DoneReason.OTHER
+
+    def test_from_dict_none_done_reason_stays_none(self):
+        from fairlib.core.message import Usage
+
+        assert Usage.from_dict({"done_reason": None}).done_reason is None
+
+    def test_from_dict_rejects_non_mapping(self):
+        from fairlib.core.errors import ConfigurationError
+        from fairlib.core.message import Usage
+
+        with pytest.raises(ConfigurationError, match="usage"):
+            Usage.from_dict(["not", "a", "mapping"])
+
+
+class TestMessageUsageCarriage:
+    """Message.usage: first-class carriage that survives serialization and
+    defaults to None on old payloads and caller-built messages."""
+
+    def test_usage_defaults_to_none(self):
+        message = Message(role="assistant", content="hi")
+        assert message.usage is None
+
+    def test_message_round_trips_usage(self):
+        from fairlib.core.message import DoneReason, Usage
+
+        message = Message(
+            role="assistant",
+            content="hi",
+            usage=Usage(
+                prompt_tokens=5,
+                completion_tokens=2,
+                model="qwen3",
+                done_reason=DoneReason.STOP,
+                raw_done_reason="stop",
+            ),
+        )
+        restored = Message.from_dict(message.to_dict())
+        assert restored.usage == message.usage
+
+    def test_to_dict_usage_is_none_when_absent(self):
+        data = Message(role="assistant", content="hi").to_dict()
+        assert data["usage"] is None
+
+    def test_from_dict_on_old_payload_without_usage_defaults_none(self):
+        message = Message.from_dict({"role": "assistant", "content": "hi"})
+        assert message.usage is None
+
+    def test_from_dict_null_usage_stays_none(self):
+        message = Message.from_dict(
+            {"role": "assistant", "content": "hi", "usage": None}
+        )
+        assert message.usage is None
+
+
+class TestUsageFromDictScalarCoercion:
+    """Usage.from_dict drops a field whose type is wrong rather than
+    storing a non-scalar a later reader would trust as a scalar."""
+
+    @pytest.mark.parametrize("bad", [{"x": 1}, [1, 2], "twelve", True])
+    def test_non_int_token_counts_drop_to_none(self, bad):
+        from fairlib.core.message import Usage
+
+        restored = Usage.from_dict({"prompt_tokens": bad, "completion_tokens": bad})
+        assert restored.prompt_tokens is None
+        assert restored.completion_tokens is None
+
+    @pytest.mark.parametrize("bad", [{"x": 1}, [1, 2], "later", True])
+    def test_non_numeric_duration_drops_to_none(self, bad):
+        from fairlib.core.message import Usage
+
+        assert Usage.from_dict({"total_duration_ms": bad}).total_duration_ms is None
+
+    @pytest.mark.parametrize("bad", [10**400, float("nan"), float("inf")])
+    def test_non_finite_duration_drops_without_crashing(self, bad):
+        from fairlib.core.message import Usage
+
+        # A tampered record cannot crash the whole session load, and a
+        # non-finite duration is dropped rather than stored.
+        assert Usage.from_dict({"total_duration_ms": bad}).total_duration_ms is None
+
+    def test_dos_magnitude_token_count_drops_and_stays_serializable(self):
+        import json
+
+        from fairlib.core.message import Usage
+
+        usage = Usage.from_dict({"prompt_tokens": 10**4400, "completion_tokens": 5})
+        assert usage.prompt_tokens is None
+        assert usage.completion_tokens == 5
+        # The rehydrated record must serialize without hitting CPython's
+        # integer-string-conversion limit on the session write path.
+        assert json.dumps(usage.to_dict())
+
+    @pytest.mark.parametrize("bad", [[1, 2, 3], {"m": "x"}, 7])
+    def test_non_string_model_and_raw_drop_to_none(self, bad):
+        from fairlib.core.message import Usage
+
+        restored = Usage.from_dict({"model": bad, "raw_done_reason": bad})
+        assert restored.model is None
+        assert restored.raw_done_reason is None
+
+    def test_non_string_done_reason_maps_to_other_without_rendering_it(self):
+        from fairlib.core.message import DoneReason, Usage
+
+        class Unrenderable:
+            def __str__(self) -> str:
+                raise AssertionError("from_dict asked the value to render itself")
+
+        # A tampered done_reason of any non-string type is a stop reason of
+        # unknown kind; it is classified by type and never stringified, so
+        # neither a raising __str__ nor a thousands-of-digits int can crash
+        # the session load.
+        for bad in ([1, 2], {"k": "v"}, 7, True, 10**4400, Unrenderable()):
+            assert Usage.from_dict({"done_reason": bad}).done_reason is DoneReason.OTHER
+
+    def test_valid_scalars_survive(self):
+        from fairlib.core.message import Usage
+
+        restored = Usage.from_dict(
+            {
+                "prompt_tokens": 11,
+                "total_duration_ms": 2.5,
+                "model": "m",
+                "raw_done_reason": "stop",
+            }
+        )
+        assert restored.prompt_tokens == 11
+        assert restored.total_duration_ms == 2.5
+        assert restored.model == "m"
+        assert restored.raw_done_reason == "stop"

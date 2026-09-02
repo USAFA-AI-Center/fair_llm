@@ -19,6 +19,8 @@ from fairlib.core.config import configure_settings, load_settings, settings
 from fairlib.core.types import Document
 from fairlib.core.message import (
     Message,
+    Usage,
+    DoneReason,
     Thought,
     Action,
     Observation,
@@ -297,6 +299,8 @@ __all__ = [
     "load_settings",
     "Document",
     "Message",
+    "Usage",
+    "DoneReason",
     "Thought",
     "Action",
     "Observation",

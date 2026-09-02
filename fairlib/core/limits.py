@@ -13,10 +13,13 @@ It also holds the small helpers a boundary depends on, kept here because
 they import nothing: exact_str and exact_bytes materialize text and
 buffers from objects a tool, a plugin, or a provider handed in, bounded,
 exception_text, and exception_type_name render such objects for display,
-and exact_isinstance classifies them, all without trusting the object to
+exact_isinstance classifies them, and optional_int, optional_float, and
+optional_str keep an untrusted scalar only when it already is that type,
+dropping it to None otherwise, all without trusting the object to
 describe itself.
 """
 
+import math
 from typing import Optional, TypeGuard, TypeVar, cast, overload
 
 __all__ = [
@@ -28,6 +31,9 @@ __all__ = [
     "exception_type_name",
     "limit",
     "limit_float",
+    "optional_float",
+    "optional_int",
+    "optional_str",
     "switch",
     "unlimited",
 ]
@@ -89,6 +95,64 @@ def exact_str(value: object) -> str:
     if not isinstance(value, str):
         value = str(value)
     return str.__str__(value)
+
+
+def optional_int(value: object) -> Optional[int]:
+    """Return value when its real type is int and its magnitude is safe, else None.
+
+    For a field a provider body or a persisted record types as an
+    optional int. A value of any other type is dropped to None rather
+    than stored, so a malformed or hostile scalar cannot ride into a
+    field later code trusts to be an int. bool is an int subclass but
+    never a count, so it is dropped too. An int wider than a machine word
+    is dropped as well: a thousands-of-digits int crashes every later
+    int-to-decimal render (json.dumps on save, an f-string in a report or
+    demo) with CPython's integer-string-conversion limit, so keeping only
+    a value that renders safely is part of the same promise optional_float
+    keeps by returning only finite floats. A real counter is far under 64
+    bits, so the bound never drops a legitimate value, and bit_length
+    never builds the string, so the guard cannot trip the limit it guards.
+    The magnitude is read through int's own bit_length, not the value's,
+    so a subclass overriding it to understate its size cannot slip a
+    DoS-magnitude int past the bound, the same way exact_str and
+    exact_bytes read through the base type.
+    """
+    if exact_isinstance(value, bool):
+        return None
+    if exact_isinstance(value, int) and int.bit_length(value) <= 64:
+        return value
+    return None
+
+
+def optional_float(value: object) -> Optional[float]:
+    """Return value as a finite float when its real type is int or float, else None.
+
+    The same drop-not-coerce rule as optional_int for a field typed as an
+    optional real number; bool is excluded. A value that is not a finite
+    number is dropped too: an int too large for a C double (float() would
+    raise OverflowError) and NaN or an infinity (which break equality and
+    serialize as non-standard JSON tokens) are not usable measurements.
+    """
+    if exact_isinstance(value, bool):
+        return None
+    if exact_isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if exact_isinstance(value, int):
+        try:
+            number = float(value)
+        except OverflowError:
+            return None
+        return number if math.isfinite(number) else None
+    return None
+
+
+def optional_str(value: object) -> Optional[str]:
+    """Return value when its real type is str, else None.
+
+    The same drop-not-coerce rule as optional_int for a field typed as an
+    optional str, so a non-text value cannot smuggle into it.
+    """
+    return value if exact_isinstance(value, str) else None
 
 
 def exact_bytes(value: "bytes | bytearray | memoryview") -> bytes:

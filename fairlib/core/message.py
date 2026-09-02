@@ -6,6 +6,7 @@ objects the planner and agent loop exchange before a Message is committed.
 
 import base64
 from dataclasses import asdict, dataclass, field
+from enum import Enum
 from typing import Any, Dict, List, Literal, Optional, Tuple
 
 from fairlib.core.errors import ConfigurationError, PlannerParseError
@@ -14,6 +15,9 @@ from fairlib.core.limits import (
     exact_isinstance,
     exact_str,
     exception_text,
+    optional_float,
+    optional_int,
+    optional_str,
 )
 
 # Conversation roles, matching the major provider APIs.
@@ -88,6 +92,99 @@ def _image_bytes(entry: Any) -> bytes:
     )
 
 
+class DoneReason(str, Enum):
+    """Why a provider stopped generating, normalized across providers.
+
+    This is the success-path stop reason on a returned message, distinct
+    from StreamFinishReason (how a fairlib stream terminated) and from
+    DegradedResponse.Kind.CONTEXT_LENGTH (the error path when a request
+    exceeds the window). A provider's own string is kept verbatim in
+    Usage.raw_done_reason; this enum is the value code branches on, so a
+    length truncation is recognizable without matching provider text.
+    """
+
+    STOP = "stop"
+    LENGTH = "length"
+    TOOL_CALLS = "tool_calls"
+    CONTENT_FILTER = "content_filter"
+    OTHER = "other"
+
+
+@dataclass(frozen=True)
+class Usage:
+    """Per-call telemetry an adapter reports for one model response.
+
+    Every field is provider-reported and optional: a backend that does
+    not send a value leaves it None rather than having one estimated. The
+    counts and duration make cross-provider cost and latency comparison
+    possible; done_reason turns a silent truncation (a 200 response with
+    empty content because the model overran its window) into an
+    observable, typed signal.
+    """
+
+    prompt_tokens: Optional[int] = None
+    completion_tokens: Optional[int] = None
+    total_duration_ms: Optional[float] = None
+    model: Optional[str] = None
+    done_reason: Optional[DoneReason] = None
+    raw_done_reason: Optional[str] = None
+
+    def to_dict(self) -> Dict[str, Any]:
+        """Serialize to a JSON-ready dict; done_reason becomes its string value."""
+        return {
+            "prompt_tokens": self.prompt_tokens,
+            "completion_tokens": self.completion_tokens,
+            "total_duration_ms": self.total_duration_ms,
+            "model": self.model,
+            "done_reason": self.done_reason.value
+            if self.done_reason is not None
+            else None,
+            "raw_done_reason": self.raw_done_reason,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "Usage":
+        """Rehydrate from to_dict output; an unknown done_reason maps to OTHER.
+
+        Raises:
+            ConfigurationError: When usage is not a mapping - the same
+                type Message.from_dict raises for a malformed persisted
+                record, so one catch handles an unreadable session file.
+        """
+        if not exact_isinstance(data, dict):
+            raise ConfigurationError(
+                f"Usage.from_dict: usage is {type(data).__name__}; expected a mapping."
+            )
+        raw = data.get("done_reason")
+        text = optional_str(raw)
+        if raw is None:
+            done_reason = None
+        elif text is None:
+            # A non-string done_reason is a tampered record; it is still a
+            # stop reason of unknown kind, so it is kept as OTHER without
+            # asking the value to render itself.
+            done_reason = DoneReason.OTHER
+        else:
+            try:
+                done_reason = DoneReason(exact_str(text))
+            except ValueError:
+                # A provider string fairlib does not normalize is still a
+                # stop reason; keep it as OTHER and preserve the raw text.
+                done_reason = DoneReason.OTHER
+        # The record is untrusted persisted data; each scalar is kept only
+        # when it already is its slot's type and dropped to None otherwise,
+        # so a tampered record cannot smuggle a non-scalar into a field
+        # later code trusts, the same drop-not-coerce rule the adapters use.
+        return cls(
+            prompt_tokens=optional_int(data.get("prompt_tokens")),
+            completion_tokens=optional_int(data.get("completion_tokens")),
+            total_duration_ms=optional_float(data.get("total_duration_ms")),
+            model=optional_str(data.get("model")),
+            done_reason=done_reason,
+            raw_done_reason=optional_str(data.get("raw_done_reason")),
+        )
+
+
 @dataclass
 class Message:
     """One conversation turn; the unit stored in an agent's memory."""
@@ -129,6 +226,16 @@ class Message:
     messages exceed 80 percent of max_history_length.
     """
 
+    usage: Optional["Usage"] = None
+    """Per-call telemetry the adapter reported for this response, or None.
+
+    Populated on the message an adapter returns when the provider reports
+    a usage block (token counts, duration, stop reason); None on messages
+    a caller builds and on backends that report nothing. First-class
+    message data, never a metadata convention, so the conformance suite
+    and downstream cost accounting can observe it.
+    """
+
     def to_dict(self) -> Dict[str, Any]:
         """Serialize to a plain dict; also the stable JSON shape for session storage.
 
@@ -139,6 +246,7 @@ class Message:
         data["images"] = [
             base64.b64encode(image).decode("ascii") for image in self.images
         ]
+        data["usage"] = self.usage.to_dict() if self.usage is not None else None
         return data
 
     @classmethod
@@ -161,10 +269,15 @@ class Message:
             "images",
             "metadata",
             "importance",
+            "usage",
         }
         payload = {k: v for k, v in dict(data).items() if k in known}
         payload.setdefault("metadata", {})
         payload.setdefault("importance", "normal")
+        # Usage is absent on old sessions and on caller-built messages;
+        # either way it rehydrates to None rather than failing.
+        raw_usage = payload.get("usage")
+        payload["usage"] = Usage.from_dict(raw_usage) if raw_usage is not None else None
         # Images arrive as base64 text from a JSON round-trip or as raw
         # bytes from an in-memory dict; both land as a tuple of bytes,
         # and anything else is refused as malformed input.
