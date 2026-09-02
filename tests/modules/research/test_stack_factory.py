@@ -27,7 +27,7 @@ class _StubSearcher:
     network_egress = ()
 
 
-def _settings(*, backend: str = "faiss") -> SimpleNamespace:
+def _settings(*, backend: str = "faiss", providers=None) -> SimpleNamespace:
     return SimpleNamespace(
         research=SimpleNamespace(
             retrieval=SimpleNamespace(backend=backend),
@@ -41,9 +41,15 @@ def _settings(*, backend: str = "faiss") -> SimpleNamespace:
             acquisition=None,
             loop=None,
             source_quality=None,
+            providers=providers,
         ),
         rag_system=None,
     )
+
+
+class _NamedProvider:
+    def __init__(self, name: str) -> None:
+        self.name = name
 
 
 def test_qdrant_backend_fails_closed_no_faiss_fallback(monkeypatch, tmp_path):
@@ -78,3 +84,21 @@ def test_faiss_backend_uses_non_hybrid_retriever(tmp_path):
     assert type(stack.vector_store).hybrid_search is AbstractVectorStore.hybrid_search
     assert isinstance(stack.retriever, SimpleRetriever)
     assert not isinstance(stack.retriever, HybridDenseSparseRetriever)
+
+
+def test_federated_respects_disabled_provider_toggles(tmp_path):
+    """F-018: settings.research.providers.exa=False must drop Exa from federated."""
+    searcher = _StubSearcher()
+    searcher.providers = [_NamedProvider("Tavily"), _NamedProvider("Exa")]
+    stack = build_research_stack(
+        _settings(
+            backend="faiss",
+            providers=SimpleNamespace(tavily=True, exa=False, google=False),
+        ),
+        searcher=searcher,
+        embedder=_StubEmbedder(),
+        index_dir=tmp_path,
+    )
+    names = [p.name.lower() for p in stack.federated_search.providers]
+    assert "exa" not in names
+    assert "tavily" in names

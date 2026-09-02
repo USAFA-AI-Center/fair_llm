@@ -292,7 +292,10 @@ def test_gap_analyzer_marks_sufficient_with_relevant_evidence():
     )
     evidence = [
         EvidenceItem(
-            text="Agentic rag combines agents with retrieval for grounded answers.",
+            text=(
+                "What is agentic rag: agentic rag combines agents with retrieval "
+                "for grounded answers."
+            ),
             source_url="https://example.com",
             grade=EvidenceGrade.RELEVANT,
             supports_question=True,
@@ -381,6 +384,41 @@ def test_gap_weak_majority_not_sufficient():
     report = ResearchGapAnalyzer().analyze(plan, evidence)
     assert len(report.supported_questions) == 1
     assert len(report.weak_questions) == 2
+    assert report.evidence_sufficient is False
+    assert report.stop_reason != "COMPLETED"
+
+
+def test_gap_relevant_interrogative_overlap_not_false_support():
+    """F-017: RELEVANT + 'where' overlap must not mark Q3 supported / COMPLETED."""
+    plan = ResearchPlan(
+        original_query="multi facet topic",
+        sub_questions=[
+            "What is agentic retrieval architecture?",
+            "How does sparse fusion ranking work?",
+            "Where are quantitative hallucination metrics?",
+        ],
+        search_queries=["topic"],
+        required_evidence=[
+            "What is agentic retrieval architecture?",
+            "How does sparse fusion ranking work?",
+            "Where are quantitative hallucination metrics?",
+        ],
+    )
+    evidence = [
+        EvidenceItem(
+            text=(
+                "Agentic retrieval architecture and sparse fusion ranking work "
+                "together where tool-calling agents refine multi-step research."
+            ),
+            source_url="https://example.com/hybrid-where",
+            grade=EvidenceGrade.RELEVANT,
+            supports_question=True,
+            chunk_id="c-hybrid-where",
+        ),
+    ]
+    report = ResearchGapAnalyzer().analyze(plan, evidence)
+    q3 = "Where are quantitative hallucination metrics?"
+    assert q3 not in report.supported_questions
     assert report.evidence_sufficient is False
     assert report.stop_reason != "COMPLETED"
 

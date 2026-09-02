@@ -31,6 +31,35 @@ from fairlib.modules.research.structural_chunker import HierarchicalChunker
 
 logger = get_logger(__name__)
 
+# Settings key → substrings matched against provider.name (lower, spaces stripped).
+_PROVIDER_TOGGLE_KEYS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("tavily", ("tavily",)),
+    ("exa", ("exa",)),
+    ("google", ("google",)),
+)
+
+
+def _filter_providers_by_settings(providers: Any, research_cfg: Any) -> list[Any]:
+    """Drop search providers disabled via settings.research.providers toggles."""
+    raw = list(providers or ())
+    providers_cfg = getattr(research_cfg, "providers", None)
+    if providers_cfg is None:
+        return raw
+    enabled: list[Any] = []
+    for provider in raw:
+        key = str(getattr(provider, "name", "")).lower().replace(" ", "")
+        matched_toggle: str | None = None
+        for toggle, needles in _PROVIDER_TOGGLE_KEYS:
+            if any(n in key for n in needles):
+                matched_toggle = toggle
+                break
+        if matched_toggle is None:
+            enabled.append(provider)
+            continue
+        if bool(getattr(providers_cfg, matched_toggle, True)):
+            enabled.append(provider)
+    return enabled
+
 
 class _SearcherLike(Protocol):
     """Minimal searcher surface (providers + egress) without concrete tool types."""
@@ -77,7 +106,10 @@ def build_research_stack(
 
     research_cfg = getattr(settings, "research", None)
 
-    federated = FederatedSearch(searcher.providers)
+    # F-018: honor settings.research.providers enable flags.
+    federated = FederatedSearch(
+        _filter_providers_by_settings(searcher.providers, research_cfg)
+    )
 
     firecrawl_cfg = getattr(research_cfg, "firecrawl", None)
     crawl4ai_cfg = getattr(research_cfg, "crawl4ai", None)

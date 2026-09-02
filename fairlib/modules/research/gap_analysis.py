@@ -122,9 +122,7 @@ class ResearchGapAnalyzer:
         e_neg = bool(_NEGATION.search(text))
         if q_neg != e_neg and overlap >= 2:
             return "contradict"
-        # Honor prior grader: RELEVANT + any match is support.
-        if item.grade == EvidenceGrade.RELEVANT and overlap >= 1:
-            return "support"
+        # F-017: no RELEVANT+overlap>=1 shortcut (interrogatives falsely support).
         if overlap >= max(2, len(terms) // 3):
             return "support"
         if overlap >= 1 or item.grade == EvidenceGrade.PARTIALLY_RELEVANT:
