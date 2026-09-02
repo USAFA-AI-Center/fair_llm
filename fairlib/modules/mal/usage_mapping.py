@@ -1,0 +1,208 @@
+"""Provider usage blocks mapped onto the Usage record, in one place.
+
+Each provider reports token counts and a stop reason in its own shape and
+vocabulary; this module holds those vocabularies so no other layer has to.
+Every mapper reads an untrusted provider body with the drop-not-coerce
+primitives from core/limits.py: a field is kept only when it already is
+its slot's type, and a body carrying no usable field maps to None so an
+absent usage block reads as absent. The overflow family (OpenAI "length",
+Anthropic "max_tokens", Ollama "length") maps to the one DoneReason.LENGTH
+sentinel a caller branches on; the raw provider string rides along.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Dict, Mapping, Optional
+
+from fairlib.core.limits import (
+    exact_isinstance,
+    optional_float,
+    optional_int,
+    optional_str,
+)
+from fairlib.core.message import DoneReason, Usage
+
+__all__ = [
+    "ANTHROPIC_STOP_REASONS",
+    "OLLAMA_DONE_REASONS",
+    "OPENAI_FINISH_REASONS",
+    "build_usage",
+    "usage_from_anthropic_response",
+    "usage_from_local_counts",
+    "usage_from_ollama_json",
+    "usage_from_openai_json",
+    "usage_from_openai_response",
+]
+
+OPENAI_FINISH_REASONS: Dict[str, DoneReason] = {
+    "stop": DoneReason.STOP,
+    "length": DoneReason.LENGTH,
+    "tool_calls": DoneReason.TOOL_CALLS,
+    "function_call": DoneReason.TOOL_CALLS,
+    "content_filter": DoneReason.CONTENT_FILTER,
+}
+
+ANTHROPIC_STOP_REASONS: Dict[str, DoneReason] = {
+    "end_turn": DoneReason.STOP,
+    "stop_sequence": DoneReason.STOP,
+    "max_tokens": DoneReason.LENGTH,
+    "tool_use": DoneReason.TOOL_CALLS,
+    "refusal": DoneReason.CONTENT_FILTER,
+}
+
+OLLAMA_DONE_REASONS: Dict[str, DoneReason] = {
+    "stop": DoneReason.STOP,
+    "length": DoneReason.LENGTH,
+}
+
+
+def build_usage(
+    *,
+    prompt_tokens: object = None,
+    completion_tokens: object = None,
+    total_duration_ms: object = None,
+    model: object = None,
+    raw_done_reason: object = None,
+    vocabulary: Mapping[str, DoneReason],
+) -> Optional[Usage]:
+    """Build a Usage from untrusted scalars, or None when none is usable.
+
+    Each value is kept only when it already is its slot's type (bool is
+    never a count, an int wider than a machine word or a non-finite float
+    is dropped); a raw stop reason is normalized through the provider's
+    vocabulary, an unknown string mapping to OTHER with the raw text kept.
+    """
+    prompt = optional_int(prompt_tokens)
+    completion = optional_int(completion_tokens)
+    duration = optional_float(total_duration_ms)
+    model_name = optional_str(model)
+    raw_done = optional_str(raw_done_reason)
+    if all(
+        value is None for value in (prompt, completion, duration, model_name, raw_done)
+    ):
+        return None
+    done_reason: Optional[DoneReason] = None
+    if raw_done is not None:
+        done_reason = vocabulary.get(raw_done, DoneReason.OTHER)
+    return Usage(
+        prompt_tokens=prompt,
+        completion_tokens=completion,
+        total_duration_ms=duration,
+        model=model_name,
+        done_reason=done_reason,
+        raw_done_reason=raw_done,
+    )
+
+
+def _attr(obj: object, name: str) -> object:
+    """Read an attribute off an SDK object without trusting it to exist."""
+    try:
+        return getattr(obj, name, None)
+    except Exception:  # noqa: BLE001 - a provider object is untrusted
+        return None
+
+
+def _item(mapping: object, key: str) -> object:
+    """Read a key off a JSON body only when the body really is a dict."""
+    if not exact_isinstance(mapping, dict):
+        return None
+    return mapping.get(key)
+
+
+def _first_choice(response: object) -> object:
+    """Return choices[0] of an OpenAI-shaped response, object or dict."""
+    choices = (
+        _item(response, "choices")
+        if exact_isinstance(response, dict)
+        else _attr(response, "choices")
+    )
+    if exact_isinstance(choices, list) and choices:
+        return choices[0]
+    return None
+
+
+def usage_from_openai_response(response: object) -> Optional[Usage]:
+    """Map an OpenAI SDK chat completion (usage, finish_reason, model)."""
+    usage = _attr(response, "usage")
+    choice = _first_choice(response)
+    return build_usage(
+        prompt_tokens=_attr(usage, "prompt_tokens"),
+        completion_tokens=_attr(usage, "completion_tokens"),
+        model=_attr(response, "model"),
+        raw_done_reason=_attr(choice, "finish_reason"),
+        vocabulary=OPENAI_FINISH_REASONS,
+    )
+
+
+def usage_from_openai_json(body: Any) -> Optional[Usage]:
+    """Map an OpenAI-shaped JSON body, as an OpenAI-compatible server returns it."""
+    usage = _item(body, "usage")
+    choice = _first_choice(body)
+    return build_usage(
+        prompt_tokens=_item(usage, "prompt_tokens"),
+        completion_tokens=_item(usage, "completion_tokens"),
+        model=_item(body, "model"),
+        raw_done_reason=_item(choice, "finish_reason"),
+        vocabulary=OPENAI_FINISH_REASONS,
+    )
+
+
+def usage_from_anthropic_response(response: object) -> Optional[Usage]:
+    """Map an Anthropic SDK message (usage.input_tokens/output_tokens, stop_reason, model)."""
+    usage = _attr(response, "usage")
+    return build_usage(
+        prompt_tokens=_attr(usage, "input_tokens"),
+        completion_tokens=_attr(usage, "output_tokens"),
+        model=_attr(response, "model"),
+        raw_done_reason=_attr(response, "stop_reason"),
+        vocabulary=ANTHROPIC_STOP_REASONS,
+    )
+
+
+def usage_from_ollama_json(body: Any) -> Optional[Usage]:
+    """Map an Ollama chat body (prompt_eval_count, eval_count, total_duration ns, done_reason).
+
+    The body is the one-shot reply or the terminal chunk of a stream; both
+    carry the same top-level fields. Ollama reports nanoseconds; the
+    record carries milliseconds.
+    """
+    total_duration = optional_float(_item(body, "total_duration"))
+    return build_usage(
+        prompt_tokens=_item(body, "prompt_eval_count"),
+        completion_tokens=_item(body, "eval_count"),
+        total_duration_ms=(
+            total_duration / 1e6 if total_duration is not None else None
+        ),
+        model=_item(body, "model"),
+        raw_done_reason=_item(body, "done_reason"),
+        vocabulary=OLLAMA_DONE_REASONS,
+    )
+
+
+def usage_from_local_counts(
+    *,
+    prompt_tokens: object,
+    completion_tokens: object,
+    max_new_tokens: object,
+    model: object,
+) -> Optional[Usage]:
+    """Build the Usage of a model run in-process, from the runtime's own counts.
+
+    A local runtime is its own provider: the counts come from the model's
+    tokenizer, and the stop reason is LENGTH when the completion filled the
+    configured generation budget and STOP otherwise. The raw reason is the
+    same word, since there is no provider string to preserve.
+    """
+    completion = optional_int(completion_tokens)
+    budget = optional_int(max_new_tokens)
+    raw_done: Optional[str] = None
+    if completion is not None:
+        hit_budget = budget is not None and budget > 0 and completion >= budget
+        raw_done = "length" if hit_budget else "stop"
+    return build_usage(
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion,
+        model=model,
+        raw_done_reason=raw_done,
+        vocabulary=OLLAMA_DONE_REASONS,
+    )

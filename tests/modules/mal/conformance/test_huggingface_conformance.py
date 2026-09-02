@@ -44,6 +44,7 @@ def test_huggingface_adapter_conforms():
         mock_torch.float16 = "float16"
         tokenizer = MagicMock()
         tokenizer.apply_chat_template.return_value = "<formatted_prompt>"
+        tokenizer.encode.side_effect = lambda text, **kwargs: list(text.split())
         mock_inputs = MagicMock()
         mock_inputs.to.return_value = {"input_ids": MagicMock()}
         tokenizer.return_value = mock_inputs

@@ -14,6 +14,7 @@ from fairlib.core.events import (
     FairlibEvent,
     LoopGuardTrippedEvent,
     MemorySummarizedEvent,
+    ModelInvocationEvent,
     ModelStreamEndEvent,
     ModelStreamStartEvent,
     PlannerParseErrorEvent,
@@ -52,6 +53,9 @@ _TRACE_EVENT_TYPES: tuple[type[FairlibEvent], ...] = (
     # model output the committed messages already carry.
     ModelStreamStartEvent,
     ModelStreamEndEvent,
+    # One-shot calls get the same per-call accounting; the event carries a
+    # request digest and counts, never the request or reply text.
+    ModelInvocationEvent,
 )
 
 

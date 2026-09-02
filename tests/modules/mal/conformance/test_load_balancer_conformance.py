@@ -37,7 +37,11 @@ def test_load_balancer_adapter_conforms():
             {"supported_models": ["conformance-model"]}
         )
         mock_requests.post.return_value = _json_response(
-            {"choices": [{"message": {"content": _REPLY}}]}
+            {
+                "model": "conformance-model",
+                "choices": [{"message": {"content": _REPLY}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 9, "completion_tokens": 1},
+            }
         )
 
         from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter

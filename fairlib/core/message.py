@@ -114,8 +114,10 @@ class DoneReason(str, Enum):
 class Usage:
     """Per-call telemetry an adapter reports for one model response.
 
-    Every field is provider-reported and optional: a backend that does
-    not send a value leaves it None rather than having one estimated. The
+    Every field is optional and comes from the provider's own accounting:
+    a hosted backend reports it in its response, a runtime that executes
+    the model in-process measures it with the model's own tokenizer. A
+    value the backend does not supply is None rather than estimated. The
     counts and duration make cross-provider cost and latency comparison
     possible; done_reason turns a silent truncation (a 200 response with
     empty content because the model overran its window) into an
@@ -328,9 +330,15 @@ class Observation:
 
 @dataclass
 class FinalAnswer:
-    """The agent's final response, ending the reasoning loop."""
+    """The agent's final response, ending the reasoning loop.
+
+    usage is the provider usage record of the model call that produced
+    the answer, when the planner had one; the stored turn carries it so a
+    session trace reproduces cost and truncation on its own.
+    """
 
     text: str
+    usage: Optional[Usage] = None
 
 
 @dataclass(frozen=True)
@@ -344,6 +352,7 @@ class ToolCallBatch:
 
     thought: Thought
     actions: Tuple[Action, ...]
+    usage: Optional[Usage] = None
 
     def __post_init__(self) -> None:
         # Coerce to tuple so a list from JSON parsing cannot be mutated after

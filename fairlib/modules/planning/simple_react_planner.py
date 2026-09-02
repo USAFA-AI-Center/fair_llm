@@ -180,6 +180,7 @@ class SimpleReActPlanner(BaseTextPlanner):
             if "\n" in step.text:
                 return Message(
                     role="assistant",
+                    usage=step.usage,
                     content=json.dumps(
                         {
                             "thought": "(final answer)",
@@ -192,6 +193,7 @@ class SimpleReActPlanner(BaseTextPlanner):
                 )
             return Message(
                 role="assistant",
+                usage=step.usage,
                 content=(
                     f"Thought: (final answer)\n"
                     f"Action:\n"
@@ -204,6 +206,7 @@ class SimpleReActPlanner(BaseTextPlanner):
         if not isinstance(tool_input, str) or "\n" in tool_input:
             return Message(
                 role="assistant",
+                usage=step.usage,
                 content=json.dumps(
                     {
                         "thought": step.thought.text or "(empty thought)",
@@ -217,6 +220,7 @@ class SimpleReActPlanner(BaseTextPlanner):
             )
         return Message(
             role="assistant",
+            usage=step.usage,
             content=(
                 f"Thought: {step.thought.text}\n"
                 f"Action:\n"

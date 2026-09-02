@@ -13,17 +13,11 @@ from urllib.parse import urlsplit, urlunsplit
 from fairlib.core.errors import ConfigurationError, DegradedResponse
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
-from fairlib.core.limits import (
-    exact_isinstance,
-    exception_text,
-    exception_type_name,
-    optional_float,
-    optional_int,
-    optional_str,
-)
+from fairlib.core.limits import exception_text, exception_type_name
 from fairlib.core.log import get_logger
-from fairlib.core.message import DoneReason, Message, Usage
+from fairlib.core.message import Message
 from fairlib.modules.mal.resilience import Resilience
+from fairlib.modules.mal.usage_mapping import usage_from_ollama_json
 
 logger = get_logger(__name__)
 
@@ -33,59 +27,6 @@ try:
     HTTPX_INSTALLED = True
 except ImportError:
     HTTPX_INSTALLED = False
-
-
-# Ollama's done_reason strings, mapped to the normalized fairlib sentinel.
-# "length" is the context/output truncation signal a caller branches on
-# without matching provider text; anything unmapped rides through as OTHER
-# with the raw string preserved on the Usage record.
-_OLLAMA_DONE_REASONS = {
-    "stop": DoneReason.STOP,
-    "length": DoneReason.LENGTH,
-}
-
-
-def _usage_from_response(response_data: Any) -> Optional[Usage]:
-    """Map an Ollama chat response's usage fields to a Usage, or None.
-
-    Ollama reports prompt_eval_count / eval_count / total_duration
-    (nanoseconds) / done_reason / model at the top level of the JSON
-    body. The body is untrusted provider output, so each field is kept
-    only when it already is the type its slot expects and dropped to None
-    otherwise; a malformed field never crashes the call. A response that
-    carries no usable field yields None rather than a record of all-None
-    fields, so an absent usage block reads as absent.
-    """
-    if not exact_isinstance(response_data, dict):
-        return None
-    prompt_tokens = optional_int(response_data.get("prompt_eval_count"))
-    completion_tokens = optional_int(response_data.get("eval_count"))
-    total_duration = optional_float(response_data.get("total_duration"))
-    model = optional_str(response_data.get("model"))
-    raw_done = optional_str(response_data.get("done_reason"))
-    if all(
-        value is None
-        for value in (
-            prompt_tokens,
-            completion_tokens,
-            total_duration,
-            model,
-            raw_done,
-        )
-    ):
-        return None
-    done_reason: Optional[DoneReason] = None
-    if raw_done is not None:
-        done_reason = _OLLAMA_DONE_REASONS.get(raw_done, DoneReason.OTHER)
-    return Usage(
-        prompt_tokens=prompt_tokens,
-        completion_tokens=completion_tokens,
-        # Ollama reports nanoseconds; the record carries milliseconds.
-        total_duration_ms=total_duration / 1e6 if total_duration is not None else None,
-        model=model,
-        done_reason=done_reason,
-        raw_done_reason=raw_done,
-    )
 
 
 def _redact_host_userinfo(host: str) -> str:
@@ -157,6 +98,7 @@ class OllamaAdapter(AbstractChatModel):
         host: str = "http://localhost:11434",
         timeout: Optional[float] = None,
         vision: bool = False,
+        options: Optional[Dict[str, Any]] = None,
     ):
         """
         Args:
@@ -168,6 +110,10 @@ class OllamaAdapter(AbstractChatModel):
                 declares it because Ollama serves whatever model the name
                 points at; the flag surfaces in get_model_capabilities so
                 callers branch on capability, never on adapter type.
+            options: Ollama generation options sent with every call (for
+                example num_predict or temperature); a call's own kwargs
+                override them key by key. Expressible in settings.yml like
+                every other adapter kwarg.
 
         Raises:
             ImportError: If httpx is not installed.
@@ -184,6 +130,7 @@ class OllamaAdapter(AbstractChatModel):
             )
         self.model_name = model_name
         self.vision = bool(vision)
+        self.options: Dict[str, Any] = dict(options or {})
         self.host = _parse_ollama_host(host)
         self.api_url = f"{self.host}/api/chat"
         self._resilience = Resilience(provider="ollama", timeout=timeout)
@@ -227,7 +174,11 @@ class OllamaAdapter(AbstractChatModel):
             adapter=type(self).__name__,
             model_name=self.model_name,
             provider="ollama",
-            adapter_kwargs={"host": self.host, "vision": self.vision},
+            adapter_kwargs={
+                "host": self.host,
+                "vision": self.vision,
+                "options": dict(self.options),
+            },
         )
 
     def _prepare_payload(
@@ -257,7 +208,7 @@ class OllamaAdapter(AbstractChatModel):
             "model": self.model_name,
             "messages": dict_messages,
             "stream": stream,
-            "options": kwargs,
+            "options": {**self.options, **kwargs},
         }
 
     async def _ainvoke_impl(
@@ -275,7 +226,7 @@ class OllamaAdapter(AbstractChatModel):
                 return Message(
                     role=assistant_message.get("role", "assistant"),
                     content=assistant_message.get("content", "").strip(),
-                    usage=_usage_from_response(response_data),
+                    usage=usage_from_ollama_json(response_data),
                 )
             # httpx's own timeout must surface as the same typed TIMEOUT
             # as the outer wait_for deadline.
@@ -286,7 +237,8 @@ class OllamaAdapter(AbstractChatModel):
             ) as e:
                 raise DegradedResponse.classify(e, provider="ollama") from e
 
-        return await self._resilience.invoke_async(_call)
+        with self._invocation(messages) as call:
+            return call.completed(await self._resilience.invoke_async(_call))
 
     async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
         """
@@ -348,8 +300,18 @@ class OllamaAdapter(AbstractChatModel):
                         if line:
                             chunk = json.loads(line)
                             delta = chunk.get("message", {}).get("content", "")
-                            if delta:
-                                yield Message(role="assistant", content=delta)
+                            # The terminal frame (done true) carries the
+                            # usage fields; it is yielded as the final
+                            # chunk so the record reaches the consumer.
+                            usage = (
+                                usage_from_ollama_json(chunk)
+                                if chunk.get("done")
+                                else None
+                            )
+                            if delta or usage is not None:
+                                yield Message(
+                                    role="assistant", content=delta, usage=usage
+                                )
             # As in ainvoke, transport timeouts classify to the same typed
             # TIMEOUT as the per-chunk deadline.
             except (
@@ -368,8 +330,9 @@ class OllamaAdapter(AbstractChatModel):
         """
         Stream chunks of the model's response asynchronously.
 
-        Streamed chunks carry no usage record; the provider's usage block
-        is surfaced on the one-shot reply from ainvoke and invoke.
+        The final chunk carries the provider's usage record (Ollama sends
+        the counts and done_reason on its terminal frame); earlier chunks
+        carry none.
 
         Raises:
             DegradedResponse: on connection failure, transport timeout, or
@@ -388,7 +351,7 @@ class OllamaAdapter(AbstractChatModel):
         double installed on the client attribute is passed through and
         left open), so the bridge never mutates adapter client state and
         one adapter instance is safe for concurrent sync calls across
-        threads. As in astream, the streamed chunks carry no usage record.
+        threads. As in astream, the final chunk carries the usage record.
         """
         self._enforce_model_capability()
         ephemeral = isinstance(self.client, httpx.AsyncClient)
@@ -431,6 +394,7 @@ class OllamaAdapter(AbstractChatModel):
             loop.close()
 
     def bind_event_bus(self, bus: AbstractEventBus) -> None:
+        super().bind_event_bus(bus)
         self._resilience.bind_event_bus(bus)
 
     def get_model_capabilities(self) -> Dict[str, Any]:

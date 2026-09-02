@@ -174,7 +174,7 @@ class ReActPlanner(BaseTextPlanner):
                     "tool_input": action.tool_input,
                 },
             }
-        return self._dump_turn(payload)
+        return self._dump_turn(payload, usage=step.usage)
 
     def _parse_kv_fallback(
         self, response_text: str

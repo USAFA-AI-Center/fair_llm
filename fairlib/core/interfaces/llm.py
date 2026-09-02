@@ -17,10 +17,16 @@ from typing import (
     Generator,
     Iterator,
     List,
+    Optional,
 )
 
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.log import get_logger
+from fairlib.core.model_invocation import (
+    ModelIdentity,
+    ModelInvocation,
+    resolve_model_identity,
+)
 from fairlib.core.security_context import enforce_model_capability_for_llm
 
 if TYPE_CHECKING:
@@ -266,8 +272,38 @@ class AbstractChatModel(abc.ABC):
 
         logger.warning(warning)
 
+    _event_bus: Optional["AbstractEventBus"] = None
+    _invocation_identity: Optional[ModelIdentity] = None
+
     def bind_event_bus(self, bus: "AbstractEventBus") -> None:
-        """Optional hook for MAL observability; adapters override when supported."""
+        """Bind the bus that receives this model's ModelInvocationEvent.
+
+        The model identity the event carries is resolved here, once, from
+        describe_config, so a call body never touches the adapter's own
+        description and a description that cannot be read fails at wiring
+        time. An adapter that adds its own bus consumers (a circuit
+        breaker, for example) overrides this and calls the base
+        implementation first so the accounting event keeps its bus.
+
+        Raises:
+            ConfigurationError: When describe_config cannot supply a
+                non-empty model_name and provider.
+        """
+        self._invocation_identity = resolve_model_identity(self.describe_config)
+        self._event_bus = bus
+
+    def _invocation(self, messages: List[Message]) -> ModelInvocation:
+        """Return the with-block an adapter wraps around one transport call.
+
+        Concrete adapters open it around the body of invoke and ainvoke
+        (only the one that actually reaches the provider when one
+        delegates to the other) and pass the reply through completed(),
+        so every one-shot call emits exactly one ModelInvocationEvent on
+        the bound bus. Streams keep the ModelStream events instead.
+        """
+        return ModelInvocation(
+            self._event_bus, identity=self._invocation_identity, messages=messages
+        )
 
     def chat(self, messages: List[Message], temperature: float = 0.7) -> str:
         """A simplified chat method that returns the response content as a string."""

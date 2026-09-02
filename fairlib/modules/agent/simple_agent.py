@@ -997,12 +997,13 @@ class SimpleAgent(BaseAgent):
         rewrite_messages = [system_msg, *history, rejected_turn, feedback_msg]
         try:
             if self._stream:
-                return await consume_model_stream(
+                streamed = await consume_model_stream(
                     self.llm,
                     rewrite_messages,
                     events=self.events,
                     source=StreamSource.VALIDATOR_REWRITE,
                 )
+                return streamed.text
             response_msg = await self.llm.ainvoke(rewrite_messages)
         except CapabilityDeniedError as exc:
             self._emit_capability_denied(exc)

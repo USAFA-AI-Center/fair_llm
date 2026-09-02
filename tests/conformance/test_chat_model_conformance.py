@@ -85,14 +85,16 @@ class ConformingFakeModel(AbstractChatModel):
 
     def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
         self._enforce_model_capability()
-        self._record(messages)
-        return self._reply()
+        with self._invocation(messages) as call:
+            self._record(messages)
+            return call.completed(self._reply())
 
     async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
         self._enforce_model_capability()
-        await asyncio.sleep(0.06)
-        self._record(messages)
-        return self._reply()
+        with self._invocation(messages) as call:
+            await asyncio.sleep(0.06)
+            self._record(messages)
+            return call.completed(self._reply())
 
     def stream(self, messages: List[Message], **kwargs: Any) -> Iterator[Message]:
         self._enforce_model_capability()
@@ -152,9 +154,7 @@ def _detail(report, check: str) -> str:
 
 
 def test_conforming_model_passes_every_check():
-    report = check_chat_model_conformance(
-        _case(ConformingFakeModel(), expects_usage=True)
-    )
+    report = check_chat_model_conformance(_case(ConformingFakeModel()))
     assert report.ok, report.render()
     assert [f.check for f in report.findings] == list(CHAT_MODEL_CHECKS)
     assert all(f.status is CheckStatus.PASSED for f in report.findings), report.render()
@@ -221,9 +221,10 @@ def test_an_adapter_that_accumulates_history_is_a_finding():
 
 class _StrReplyModel(ConformingFakeModel):
     async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        await asyncio.sleep(0)
-        self._record(messages)
-        return self.reply_text  # type: ignore[return-value]
+        with self._invocation(messages):
+            await asyncio.sleep(0)
+            self._record(messages)
+            return self.reply_text  # type: ignore[return-value]
 
 
 def test_a_reply_that_is_not_a_message_is_a_finding():
@@ -269,8 +270,11 @@ def test_a_stream_that_diverges_from_ainvoke_is_a_finding():
 
 class _MismatchedSyncModel(ConformingFakeModel):
     def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        self._record(messages)
-        return Message(role="assistant", content="a different answer")
+        with self._invocation(messages) as call:
+            self._record(messages)
+            return call.completed(
+                Message(role="assistant", content="a different answer")
+            )
 
 
 def test_sync_and_async_disagreement_is_a_finding():
@@ -289,9 +293,10 @@ def test_a_live_transport_skips_the_content_comparisons():
 
 class _BlockingModel(ConformingFakeModel):
     async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        time.sleep(0.12)
-        self._record(messages)
-        return Message(role="assistant", content=self.reply_text)
+        with self._invocation(messages) as call:
+            time.sleep(0.12)
+            self._record(messages)
+            return call.completed(self._reply())
 
 
 def test_an_ainvoke_that_blocks_the_loop_is_a_finding():
@@ -493,9 +498,10 @@ class _BlockingContentMessage(Message):
 
 class _BlockingReplyModel(ConformingFakeModel):
     async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        await asyncio.sleep(0)
-        self._record(messages)
-        return _BlockingContentMessage(role="assistant")
+        with self._invocation(messages) as call:
+            await asyncio.sleep(0)
+            self._record(messages)
+            return call.completed(_BlockingContentMessage(role="assistant"))
 
 
 def test_a_blocking_reply_property_is_bounded_by_the_case():
@@ -711,30 +717,90 @@ class _NoUsageModel(ConformingFakeModel):
 
     async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
         self._enforce_model_capability()
-        await asyncio.sleep(0.06)
-        self._record(messages)
-        return Message(role="assistant", content=self.reply_text)
+        with self._invocation(messages) as call:
+            await asyncio.sleep(0.06)
+            self._record(messages)
+            return call.completed(Message(role="assistant", content=self.reply_text))
 
 
-def test_usage_check_skips_when_the_case_declares_no_usage():
+def test_usage_check_is_unconditional_and_passes_when_the_reply_carries_usage():
     report = check_chat_model_conformance(_case(ConformingFakeModel()))
-    assert _status(report, "usage_reporting") is CheckStatus.SKIPPED
-
-
-def test_usage_check_passes_when_the_reply_carries_usage():
-    report = check_chat_model_conformance(
-        _case(ConformingFakeModel(), expects_usage=True)
-    )
     assert _status(report, "usage_reporting") is CheckStatus.PASSED
     assert "done_reason=stop" in _detail(report, "usage_reporting")
 
 
-def test_usage_check_fails_when_a_declaring_model_drops_usage():
-    report = check_chat_model_conformance(_case(_NoUsageModel(), expects_usage=True))
+def test_usage_check_fails_when_a_model_drops_usage():
+    report = check_chat_model_conformance(_case(_NoUsageModel()))
     assert _status(report, "usage_reporting") is CheckStatus.FAILED
     assert not report.ok
     # The fixture differs from the conforming model in usage alone, so
-    # the one failure is the usage check; the capability gate it keeps
-    # still passes.
+    # the one failure is the usage check; the capability gate and the
+    # invocation event it keeps still pass.
     assert _status(report, "model_capability_gating") is CheckStatus.PASSED
+    assert _status(report, "model_invocation_event") is CheckStatus.PASSED
     assert [f.check for f in report.failures] == ["usage_reporting"]
+
+
+class _SilentModel(ConformingFakeModel):
+    """Conforming in every way except that its one-shot calls emit no event."""
+
+    async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
+        self._enforce_model_capability()
+        await asyncio.sleep(0.06)
+        self._record(messages)
+        return self._reply()
+
+
+class _ChattyModel(ConformingFakeModel):
+    """Conforming in every way except that one call emits two events."""
+
+    async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
+        self._enforce_model_capability()
+        with self._invocation(messages):
+            pass
+        return await super().ainvoke(messages, **kwargs)
+
+
+class _SilentFailureModel(ConformingFakeModel):
+    """Emits the event on success only; a failing call emits none."""
+
+    async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
+        self._enforce_model_capability()
+        await asyncio.sleep(0.06)
+        self._record(messages)
+        with self._invocation(messages) as call:
+            return call.completed(self._reply())
+
+
+def test_invocation_event_check_passes_for_the_conforming_model():
+    report = check_chat_model_conformance(_case(ConformingFakeModel()))
+    assert _status(report, "model_invocation_event") is CheckStatus.PASSED
+    assert "fake/fake-conforming-1" in _detail(report, "model_invocation_event")
+
+
+def test_a_model_that_emits_no_event_is_a_finding():
+    report = check_chat_model_conformance(_case(_SilentModel()))
+    assert [f.check for f in report.failures] == ["model_invocation_event"]
+    assert "emitted 0" in _detail(report, "model_invocation_event")
+
+
+def test_a_model_that_emits_two_events_is_a_finding():
+    report = check_chat_model_conformance(_case(_ChattyModel()))
+    assert _status(report, "model_invocation_event") is CheckStatus.FAILED
+    assert "emitted 2" in _detail(report, "model_invocation_event")
+
+
+def test_a_failing_call_must_emit_one_failed_event():
+    report = check_chat_model_conformance(_case(_SilentFailureModel()))
+    assert _status(report, "model_invocation_event") is CheckStatus.FAILED
+    assert "failing call emitted 0" in _detail(report, "model_invocation_event")
+
+
+def test_a_bus_the_case_bound_before_the_suite_is_bound_again_after():
+    from fairlib.core.event_bus import AgentEventBus
+
+    model = ConformingFakeModel()
+    mine = AgentEventBus()
+    model.bind_event_bus(mine)
+    check_chat_model_conformance(_case(model))
+    assert model._event_bus is mine

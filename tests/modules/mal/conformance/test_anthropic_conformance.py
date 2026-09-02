@@ -49,6 +49,9 @@ def _conforming_case() -> ChatModelConformanceCase:
     block = MagicMock()
     block.text = _REPLY
     response.content = [block]
+    response.usage = MagicMock(input_tokens=9, output_tokens=1)
+    response.stop_reason = "end_turn"
+    response.model = "claude-3-opus"
     adapter.async_client = MagicMock()
     adapter.async_client.messages.create = AsyncMock(return_value=response)
     adapter.async_client.messages.stream = MagicMock(

@@ -47,6 +47,7 @@ from fairlib.core.limits import exact_isinstance, exception_text
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message
 from fairlib.modules.mal.resilience import Resilience
+from fairlib.modules.mal.usage_mapping import usage_from_local_counts
 
 # Transformers v5 differs from v4 in ways this module branches on:
 # apply_chat_template may return a BatchEncoding, chat templates reject
@@ -548,8 +549,14 @@ class HuggingFaceAdapter(AbstractChatModel):
 
         # Local inference has no transport to cancel, so the wall-clock bound
         # is transformers' cooperative max_time deadline.
+        with self._invocation(messages) as call:
+            return call.completed(self._generate(messages, **kwargs))
+
+    def _generate(self, messages: List[Message], **kwargs) -> Message:
+        """Run the pipeline once and build the reply with its usage record."""
         try:
             prompt_string = self._format_prompt(messages)
+            budget = {**self.default_gen_kwargs, **kwargs}.get("max_new_tokens")
             if TRANSFORMERS_V5:
                 from transformers import GenerationConfig
 
@@ -574,12 +581,33 @@ class HuggingFaceAdapter(AbstractChatModel):
                     generation_args.setdefault("max_time", self.timeout)
                 result = self.generator(prompt_string, **generation_args)
             assistant_reply = result[0]["generated_text"].strip()
-            return Message(role="assistant", content=assistant_reply)
+            return Message(
+                role="assistant",
+                content=assistant_reply,
+                usage=usage_from_local_counts(
+                    prompt_tokens=self._token_count(prompt_string),
+                    completion_tokens=self._token_count(assistant_reply),
+                    max_new_tokens=budget,
+                    model=self.model_name,
+                ),
+            )
         except Exception as e:
             raise self._degraded(e, phase="inference") from e
 
+    def _token_count(self, text: str) -> Optional[int]:
+        """Count text with the model's own tokenizer; None when it cannot count.
+
+        Usage is best-effort telemetry: a tokenizer that fails to encode
+        the text leaves the count absent rather than failing the reply
+        that was already generated.
+        """
+        try:
+            return len(self.tokenizer.encode(text))
+        except Exception:  # noqa: BLE001 - the tokenizer is plugin code
+            return None
+
     async def ainvoke(self, messages: List[Message], **kwargs) -> Message:
-        """Run invoke in a background thread.
+        """Run invoke in a background thread; the one generation emits one event there.
 
         Raises:
             DegradedResponse: propagated unchanged from invoke.

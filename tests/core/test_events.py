@@ -355,3 +355,90 @@ class TestToolCallEventStepAndCallIndex:
             ),
         )
         assert event.step is None
+
+
+class TestModelInvocationEventConstruction:
+    def test_fields(self):
+        from fairlib.core.events import ModelInvocationEvent, ModelInvocationOutcome
+        from fairlib.core.message import Usage
+
+        event = ModelInvocationEvent(
+            model_name="m",
+            provider="p",
+            duration_ms=1.5,
+            outcome=ModelInvocationOutcome.FAILED,
+            request_digest="00" * 16,
+            message_count=1,
+            usage=None,
+            error_type="DegradedResponse",
+        )
+        assert event.outcome is ModelInvocationOutcome.FAILED
+        assert event.error_type == "DegradedResponse"
+        assert event.usage is None
+        assert (
+            ModelInvocationEvent(
+                model_name="m",
+                provider="p",
+                duration_ms=0.0,
+                outcome=ModelInvocationOutcome.COMPLETED,
+                request_digest="00" * 16,
+                message_count=1,
+                usage=Usage(prompt_tokens=1),
+            ).usage.prompt_tokens
+            == 1
+        )
+
+
+class TestModelInvocationEventImmutability:
+    def test_frozen(self):
+        from fairlib.core.events import ModelInvocationEvent, ModelInvocationOutcome
+
+        event = ModelInvocationEvent(
+            model_name="m",
+            provider="p",
+            duration_ms=1.5,
+            outcome=ModelInvocationOutcome.COMPLETED,
+            request_digest="00" * 16,
+            message_count=1,
+        )
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            event.model_name = "TAMPERED"
+
+
+class TestModelInvocationEventPublicAPI:
+    def test_exported_from_the_package(self):
+        """The event and its outcome enum are eager exports in fairlib.__all__."""
+        from fairlib import ModelInvocationEvent as Exported
+        from fairlib import ModelInvocationOutcome as ExportedOutcome
+        from fairlib.core.events import ModelInvocationEvent, ModelInvocationOutcome
+
+        assert Exported is ModelInvocationEvent
+        assert ExportedOutcome is ModelInvocationOutcome
+
+
+class TestModelStreamEndEventUsage:
+    def test_usage_defaults_to_none_and_carries_a_record(self):
+        from fairlib.core.events import (
+            ModelStreamEndEvent,
+            StreamFinishReason,
+            StreamSource,
+        )
+        from fairlib.core.message import Usage
+
+        bare = ModelStreamEndEvent(
+            stream_id=1,
+            source=StreamSource.PLANNER,
+            finish_reason=StreamFinishReason.COMPLETED,
+            chunk_count=1,
+            total_chars=3,
+        )
+        assert bare.usage is None
+        full = ModelStreamEndEvent(
+            stream_id=1,
+            source=StreamSource.PLANNER,
+            finish_reason=StreamFinishReason.COMPLETED,
+            chunk_count=1,
+            total_chars=3,
+            usage=Usage(completion_tokens=2),
+        )
+        assert full.usage.completion_tokens == 2
