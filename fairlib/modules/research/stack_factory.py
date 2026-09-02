@@ -141,11 +141,10 @@ def build_research_stack(
             )
             logger.info("Research stack using Qdrant at %s", qdrant_url)
         except Exception as exc:
-            logger.warning(
-                "Qdrant unavailable (%s); falling back to FAISS",
-                exc,
-            )
-            vector_store = FaissVectorStore(embedder=embedder, index_dir=str(store_dir))
+            # F-010: qdrant must fail closed — never silently fall back to FAISS.
+            raise ConfigurationError(
+                f"Qdrant vector store unavailable at {qdrant_url}: {exc}"
+            ) from exc
     else:
         vector_store = FaissVectorStore(embedder=embedder, index_dir=str(store_dir))
 
@@ -159,14 +158,21 @@ def build_research_stack(
     final_k = int(getattr(retrieval_cfg, "final_k", 10) or 10)
     rerank_k = int(getattr(retrieval_cfg, "rerank_candidates", 40) or 40)
 
-    base_retriever: AbstractRetriever = HybridDenseSparseRetriever(
-        vector_store,
-        dense_candidates=dense_k,
-        sparse_candidates=sparse_k,
-        fused_candidates=fused_k,
-        dense_weight=float(getattr(retrieval_cfg, "dense_weight", 1.0) or 1.0),
-        sparse_weight=float(getattr(retrieval_cfg, "sparse_weight", 1.0) or 1.0),
+    # F-011: ABC defines hybrid_search, so hasattr is always True — detect override.
+    supports_hybrid = (
+        type(vector_store).hybrid_search is not AbstractVectorStore.hybrid_search
     )
+    if supports_hybrid:
+        base_retriever: AbstractRetriever = HybridDenseSparseRetriever(
+            vector_store,
+            dense_candidates=dense_k,
+            sparse_candidates=sparse_k,
+            fused_candidates=fused_k,
+            dense_weight=float(getattr(retrieval_cfg, "dense_weight", 1.0) or 1.0),
+            sparse_weight=float(getattr(retrieval_cfg, "sparse_weight", 1.0) or 1.0),
+        )
+    else:
+        base_retriever = SimpleRetriever(vector_store)
 
     active_reranker = reranker
     if active_reranker is None and cross_encoder is not None:
@@ -185,8 +191,6 @@ def build_research_stack(
         )
     else:
         retriever = base_retriever
-        if not hasattr(vector_store, "hybrid_search"):
-            retriever = SimpleRetriever(vector_store)
 
     chunker = HierarchicalChunker()
     loop_cfg = getattr(research_cfg, "loop", None)

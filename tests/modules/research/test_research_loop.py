@@ -335,6 +335,56 @@ def test_gap_sufficient_uses_required_evidence_denominator():
     assert report.evidence_sufficient is True
 
 
+def test_gap_weak_majority_not_sufficient():
+    """F-014: 1 supported + 2 partial must not mark evidence_sufficient."""
+    plan = ResearchPlan(
+        original_query="multi facet topic",
+        sub_questions=[
+            "What is agentic retrieval architecture?",
+            "How does sparse fusion ranking work?",
+            "Where are quantitative hallucination metrics?",
+        ],
+        search_queries=["topic"],
+        required_evidence=[
+            "What is agentic retrieval architecture?",
+            "How does sparse fusion ranking work?",
+            "Where are quantitative hallucination metrics?",
+        ],
+    )
+    evidence = [
+        EvidenceItem(
+            text=(
+                "Agentic retrieval architecture combines tool-calling agents with "
+                "retrieval pipelines for grounded multi-step research answers."
+            ),
+            source_url="https://example.com/support",
+            grade=EvidenceGrade.RELEVANT,
+            supports_question=True,
+            chunk_id="c-support",
+        ),
+        # Single-term overlap only → partial (not support via overlap>=2).
+        EvidenceItem(
+            text="Sparse methods appear in discussions briefly.",
+            source_url="https://example.com/partial-a",
+            grade=EvidenceGrade.PARTIALLY_RELEVANT,
+            supports_question=True,
+            chunk_id="c-partial-a",
+        ),
+        EvidenceItem(
+            text="Quantitative studies appear incomplete here.",
+            source_url="https://example.com/partial-b",
+            grade=EvidenceGrade.PARTIALLY_RELEVANT,
+            supports_question=True,
+            chunk_id="c-partial-b",
+        ),
+    ]
+    report = ResearchGapAnalyzer().analyze(plan, evidence)
+    assert len(report.supported_questions) == 1
+    assert len(report.weak_questions) == 2
+    assert report.evidence_sufficient is False
+    assert report.stop_reason != "COMPLETED"
+
+
 @pytest.mark.asyncio
 async def test_gap_verifier_stores_unsupported_questions_on_context():
     from fairlib.core.interfaces.action_verifier import VerificationContext

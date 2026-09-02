@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from fairlib.core.errors import ToolInvocationError
 from fairlib.modules.action.tools.builtin_tools.web_searcher import SearchProvider
 from fairlib.modules.research.federated_search import FederatedSearch
 
@@ -114,3 +115,22 @@ async def test_federated_search_filters_by_provider_name():
     results = await fs.search("topic", provider_names=["exa"])
     assert len(results) == 1
     assert results[0].source_provider == "exa"
+
+
+@pytest.mark.asyncio
+async def test_federated_all_providers_fail_raises():
+    """F-012: every selected provider raising must not return []."""
+    a = _StubProvider("Tavily", [], exc=RuntimeError("tavily down"))
+    b = _StubProvider("Exa", [], exc=ConnectionError("exa down"))
+    fs = FederatedSearch([a, b])
+    with pytest.raises(ToolInvocationError, match="All federated search providers"):
+        await fs.search("topic")
+
+
+def test_select_providers_unknown_name_does_not_fallback():
+    """F-013: unmatched provider_names must not silently use all providers."""
+    tavily = _StubProvider("Tavily", [])
+    exa = _StubProvider("Exa", [])
+    fs = FederatedSearch([tavily, exa])
+    assert fs._select_providers(["nonexistent"]) == []
+    assert fs._select_providers(None) == [tavily, exa]

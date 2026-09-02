@@ -59,3 +59,34 @@ def test_docs_to_evidence_preserves_metadata_chunk_id():
     ]
     items = docs_to_evidence(docs, plan, EvidenceGrader())
     assert items[0].chunk_id == "STABLEHASH42"
+
+
+@pytest.mark.asyncio
+async def test_deep_research_tool_excludes_draft_from_observation():
+    """F-016: tool JSON must not expose draft / unverified raw_answer."""
+    import json
+
+    from fairlib.modules.action.tools.deep_research_tool import (
+        DeepResearchInput,
+        DeepResearchTool,
+    )
+    from fairlib.modules.research.claim_support import AnswerDraft
+    from fairlib.modules.research.models import DeepResearchReport
+
+    class _Orch:
+        async def run(self, query, **kwargs):
+            del kwargs
+            return DeepResearchReport(
+                query=query,
+                stop_reason="COMPLETED",
+                answer="Verified summary only.",
+                sources_acquired=1,
+                evidence_items=1,
+                draft=AnswerDraft(raw_answer="UNVERIFIED_RAW_ANSWER_SECRET"),
+            )
+
+    tool = DeepResearchTool(_Orch(), network_egress=())  # type: ignore[arg-type]
+    out = await tool.acall(DeepResearchInput(query="topic"))
+    payload = json.loads(out.result)
+    assert "draft" not in payload
+    assert "UNVERIFIED_RAW_ANSWER_SECRET" not in out.result

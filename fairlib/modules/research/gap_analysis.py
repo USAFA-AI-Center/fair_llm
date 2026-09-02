@@ -82,9 +82,11 @@ class ResearchGapAnalyzer:
         prev = previous_coverage if previous_coverage is not None else 0.0
         marginal = coverage - prev
 
+        # F-014: weak/partial questions block COMPLETED (no weak majority).
         sufficient = (
             not unsupported
             and not contradicted
+            and not weak
             and len(supported) >= max(1, len(questions) // 2)
         )
         stop_reason = None

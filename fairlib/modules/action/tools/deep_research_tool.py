@@ -71,4 +71,5 @@ class DeepResearchTool(AbstractTool):
                 "Deep research found no evidence for the query.",
                 provider="deep_research",
             )
-        return TextResult(result=report.model_dump_json(indent=2))
+        # F-016: do not expose draft.raw_answer to the agent observation.
+        return TextResult(result=report.model_dump_json(indent=2, exclude={"draft"}))

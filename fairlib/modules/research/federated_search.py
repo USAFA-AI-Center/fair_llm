@@ -7,6 +7,7 @@ from typing import Any, Sequence
 
 from pydantic import BaseModel, Field
 
+from fairlib.core.errors import ToolInvocationError
 from fairlib.core.log import get_logger
 from fairlib.modules.action.tools.builtin_tools.web_searcher import SearchProvider
 from fairlib.modules.memory.retrieval_fusion import reciprocal_rank_fusion
@@ -81,10 +82,12 @@ class FederatedSearch:
         provider_rank_lists: list[list[str]] = []
         provider_weight_list: list[float] = []
         merged: dict[str, FederatedSearchResult] = {}
+        failures: list[Exception] = []
 
         for provider, batch in zip(selected, batches):
             if isinstance(batch, Exception):
                 logger.warning("Federated provider failed: %s", batch)
+                failures.append(batch)
                 continue
             default_pname = (provider.name or "unknown").lower()
             if batch:
@@ -129,6 +132,15 @@ class FederatedSearch:
                 provider_rank_lists.append(ranked_urls)
                 provider_weight_list.append(weight)
 
+        # F-012: all selected providers raised — do not return empty success.
+        if selected and len(failures) == len(selected):
+            detail = "; ".join(f"{type(e).__name__}: {e}" for e in failures)
+            raise ToolInvocationError(
+                f"All federated search providers failed: {detail}",
+                tool_name="federated_search",
+                raw_output=detail,
+            )
+
         if provider_rank_lists:
             fused = reciprocal_rank_fusion(
                 provider_rank_lists,
@@ -169,7 +181,8 @@ class FederatedSearch:
             key = provider.name.lower().replace(" ", "")
             if key in wanted or any(w in key for w in wanted):
                 selected.append(provider)
-        return selected or self.providers
+        # F-013: explicit names that match nothing must not fall back to all.
+        return selected
 
     async def _search_one(
         self,

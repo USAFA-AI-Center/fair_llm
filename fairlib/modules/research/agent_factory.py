@@ -367,7 +367,8 @@ class DeepResearchRunner:
                     item = by_chunk.get(eid)
                     if item and item.source_url:
                         used_urls.add(item.source_url)
-        citations = sorted(used_urls) or list(draft.citations)
+        # F-015: citations are verified used_urls only — never draft.citations.
+        citations = sorted(used_urls)
         context.answer = answer
         context.citations = citations
         supported = [

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from fairlib.core.grounding import CitationKind, extract_citations
 from fairlib.core.message import Message
 from fairlib.modules.research.claim_support import (
@@ -160,3 +162,50 @@ def test_render_emits_s_markers_extractable_by_citation_verifier():
     markers = [c.text for c in extracted if c.kind == CitationKind.MARKER]
     assert "[S1]" in markers
     assert "[S2]" in markers
+
+
+@pytest.mark.asyncio
+async def test_runner_citations_ignore_draft_when_no_evidence(monkeypatch):
+    """F-015: all NO_EVIDENCE → citations == [] (never draft.citations)."""
+    from fairlib.modules.research.agent_factory import DeepResearchRunner
+    from fairlib.modules.research.context import ResearchContext
+
+    ctx = ResearchContext()
+
+    class _StubAgent:
+        async def arun(self, query):
+            del query
+            return None
+
+    def _fake_build(*_a, **_k):
+        return _StubAgent(), ctx
+
+    async def _fake_synth(query, evidence, llm):
+        del query, evidence, llm
+        return AnswerDraft(
+            claims=[DraftClaim(text="Purple elephants dance on mars tonight alone")],
+            citations=["https://unverified.example/from-draft"],
+            raw_answer="Purple elephants dance on mars tonight alone",
+        )
+
+    monkeypatch.setattr(
+        "fairlib.modules.research.agent_factory.build_deep_research_agent",
+        _fake_build,
+    )
+    monkeypatch.setattr(
+        "fairlib.modules.research.agent_factory._synthesize_draft",
+        _fake_synth,
+    )
+
+    runner = DeepResearchRunner(
+        federated_search=object(),  # type: ignore[arg-type]
+        acquisition_router=object(),  # type: ignore[arg-type]
+        memory_store=object(),  # type: ignore[arg-type]
+        retriever=object(),  # type: ignore[arg-type]
+        chunker=object(),  # type: ignore[arg-type]
+    )
+    report = await runner.run("query")
+    assert report.unsupported_claims >= 1
+    assert report.citations == []
+    assert report.supported_claims == 0
+    assert report.partially_supported_claims == 0
