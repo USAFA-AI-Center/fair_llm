@@ -29,6 +29,7 @@ from fairlib.modules.research.claim_support import (
     LexicalClaimAssessor,
     LlmClaimAssessor,
     assess_claim_support,
+    drop_ungrounded_evidence_ids,
     evidence_citation_markers,
     extract_claims_from_text,
     render_verified_answer,
@@ -335,6 +336,8 @@ class DeepResearchRunner:
                 assess_claim_support(sentence, evidence_map, assessor=assessor)
                 for sentence in extract_claims_from_text(draft.raw_answer)
             ]
+        # F-009: never emit [S#] for IDs absent from evidence (empty docs + skip).
+        drop_ungrounded_evidence_ids(claims, evidence_map)
         answer = render_verified_answer(draft, claims)
         # Citation markers [S#] must match GroundedContextBuilder ordering.
         by_chunk = {e.chunk_id: e for e in context.evidence}

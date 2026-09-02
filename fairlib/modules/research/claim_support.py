@@ -168,8 +168,22 @@ class LlmClaimAssessor(AbstractClaimAssessor):
             status = ClaimSupportStatus(
                 str(payload.get("status") or "no_evidence").lower()
             )
-            ids = [str(x) for x in (payload.get("evidence_ids") or [])]
+            # Never trust forged IDs — only keys present in the evidence map.
+            allowed = set(evidence_texts)
+            ids = [
+                str(x) for x in (payload.get("evidence_ids") or []) if str(x) in allowed
+            ]
             conf = float(payload.get("confidence") or 0.0)
+            if (
+                status
+                in (
+                    ClaimSupportStatus.SUPPORTED,
+                    ClaimSupportStatus.PARTIALLY_SUPPORTED,
+                )
+                and not ids
+            ):
+                status = ClaimSupportStatus.NO_EVIDENCE
+                conf = 0.0
             return ResearchClaim(
                 claim=claim,
                 evidence_ids=ids,
@@ -201,6 +215,31 @@ def assess_claim_support(
 ) -> ResearchClaim:
     active = assessor or LexicalClaimAssessor()
     return active.assess(claim, evidence_texts, preferred_ids=preferred_ids)
+
+
+def drop_ungrounded_evidence_ids(
+    claims: list[ResearchClaim],
+    evidence_keys: set[str] | dict[str, object],
+) -> None:
+    """In-place: drop IDs absent from evidence; downgrade empty supported claims.
+
+    Keeps CitationVerifier docs aligned with [S#] markers (no empty-doc skip
+    while the answer still cites fabricated IDs).
+    """
+    keys = (
+        evidence_keys
+        if isinstance(evidence_keys, (set, frozenset))
+        else set(evidence_keys)
+    )
+    grounded = (
+        ClaimSupportStatus.SUPPORTED,
+        ClaimSupportStatus.PARTIALLY_SUPPORTED,
+    )
+    for claim in claims:
+        claim.evidence_ids = [eid for eid in claim.evidence_ids if eid in keys]
+        if claim.support_status in grounded and not claim.evidence_ids:
+            claim.support_status = ClaimSupportStatus.NO_EVIDENCE
+            claim.confidence = 0.0
 
 
 def evidence_citation_markers(claims: list[ResearchClaim]) -> dict[str, str]:

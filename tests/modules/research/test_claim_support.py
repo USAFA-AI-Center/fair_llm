@@ -3,15 +3,33 @@
 from __future__ import annotations
 
 from fairlib.core.grounding import CitationKind, extract_citations
+from fairlib.core.message import Message
 from fairlib.modules.research.claim_support import (
     AnswerDraft,
     ClaimSupportStatus,
     DraftClaim,
     LexicalClaimAssessor,
+    LlmClaimAssessor,
     ResearchClaim,
     assess_claim_support,
+    drop_ungrounded_evidence_ids,
+    evidence_citation_markers,
     render_verified_answer,
 )
+
+
+class _ForgedIdLLM:
+    """Returns supported + forged evidence_ids (F-008 regression)."""
+
+    def invoke(self, messages, **kwargs):
+        del messages, kwargs
+        return Message(
+            role="assistant",
+            content='{"status":"supported","evidence_ids":["fake"],"confidence":0.99}',
+        )
+
+    async def ainvoke(self, messages, **kwargs):
+        return self.invoke(messages, **kwargs)
 
 
 def test_lexical_assessor_detects_contradiction():
@@ -25,6 +43,56 @@ def test_lexical_assessor_detects_contradiction():
     }
     result = assessor.assess(claim, evidence)
     assert result.support_status == ClaimSupportStatus.CONTRADICTED
+
+
+def test_llm_assessor_rejects_forged_evidence_ids():
+    """F-008: forged evidence_ids must not yield SUPPORTED."""
+    assessor = LlmClaimAssessor(_ForgedIdLLM())  # type: ignore[arg-type]
+    result = assessor.assess(
+        "Hybrid retrieval helps exact identifiers recovery rates",
+        {"real": "Hybrid retrieval helps exact identifiers with BM25 sparse signals"},
+    )
+    assert result.support_status == ClaimSupportStatus.NO_EVIDENCE
+    assert result.evidence_ids == []
+    rendered = render_verified_answer(AnswerDraft(raw_answer="ignored"), [result])
+    assert rendered == "Insufficient verified evidence."
+    assert "[S" not in rendered
+
+
+def test_drop_ungrounded_ids_clears_markers_without_docs():
+    """F-009: missing evidence IDs must not leave [S#] with empty verifier docs."""
+    claims = [
+        ResearchClaim(
+            claim="Hybrid retrieval helps exact identifiers recovery rates",
+            evidence_ids=["fake", "also-missing"],
+            support_status=ClaimSupportStatus.SUPPORTED,
+            confidence=0.99,
+        )
+    ]
+    evidence_map = {"real": "Hybrid retrieval helps exact identifiers"}
+    drop_ungrounded_evidence_ids(claims, evidence_map)
+    assert claims[0].support_status == ClaimSupportStatus.NO_EVIDENCE
+    assert claims[0].evidence_ids == []
+    markers = evidence_citation_markers(claims)
+    assert markers == {}
+    answer = render_verified_answer(AnswerDraft(), claims)
+    assert "[S" not in answer
+    # Resolvable ID kept; marker/docs stay aligned.
+    claims2 = [
+        ResearchClaim(
+            claim="Hybrid retrieval helps exact identifiers recovery rates",
+            evidence_ids=["fake", "real"],
+            support_status=ClaimSupportStatus.SUPPORTED,
+            confidence=0.9,
+        )
+    ]
+    drop_ungrounded_evidence_ids(claims2, evidence_map)
+    assert claims2[0].evidence_ids == ["real"]
+    assert claims2[0].support_status == ClaimSupportStatus.SUPPORTED
+    markers2 = evidence_citation_markers(claims2)
+    assert list(markers2) == ["real"]
+    docs_keys = [eid for eid in markers2 if eid in evidence_map]
+    assert docs_keys == ["real"]
 
 
 def test_render_drops_unsupported_claims():
