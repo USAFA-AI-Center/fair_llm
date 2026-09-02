@@ -186,29 +186,29 @@ async def test_federated_partial_fail_log_scrubs_secrets(caplog):
 
 
 def test_scrub_provider_text_covers_token_and_userinfo():
-    from fairlib.modules.research.federated_search import _scrub_provider_text
+    from fairlib.core.limits import scrub_provider_text
 
     class E(Exception):
         pass
 
-    assert "ABC" not in _scrub_provider_text(E("token=ABC123"))
-    assert "XYZ" not in _scrub_provider_text(E("access_token=XYZ"))
-    assert "secret" not in _scrub_provider_text(E("https://user:secret@host/x"))
-    assert "SEC" not in _scrub_provider_text(E("?key=SEC_QKEY"))
+    assert "ABC" not in scrub_provider_text(E("token=ABC123"))
+    assert "XYZ" not in scrub_provider_text(E("access_token=XYZ"))
+    assert "secret" not in scrub_provider_text(E("https://user:secret@host/x"))
+    assert "SEC" not in scrub_provider_text(E("?key=SEC_QKEY"))
 
 
 def test_scrub_provider_text_large_body_is_fast():
     """A megabyte error body must scrub in well under a second."""
     import time
 
-    from fairlib.modules.research.federated_search import _scrub_provider_text
+    from fairlib.core.limits import scrub_provider_text
 
     class E(Exception):
         pass
 
     body = "?api_key=SEC_LEAK&" + ("a" * 1_000_000)
     t0 = time.perf_counter()
-    scrubbed = _scrub_provider_text(E(body))
+    scrubbed = scrub_provider_text(E(body))
     elapsed = time.perf_counter() - t0
     assert elapsed < 1.0, f"scrub took {elapsed:.3f}s"
     assert "SEC_LEAK" not in scrubbed

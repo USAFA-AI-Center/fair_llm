@@ -26,7 +26,7 @@ from fairlib.utils.chunking import SemanticChunker
 
 _CHUNKER = SemanticChunker()
 from fairlib.modules.mal.null_chat_model import NullChatModel
-from fairlib.modules.research.orchestrator import DeepResearchOrchestrator
+from fairlib.modules.research.agent_factory import DeepResearchOrchestrator
 from fairlib.modules.research.query_planner import ResearchPlan, ResearchQueryPlanner
 
 

@@ -14,7 +14,7 @@ from fairlib.core.interfaces.tools import (
     ToolOutput,
 )
 from fairlib.modules.research.models import DeepResearchReport
-from fairlib.modules.research.orchestrator import DeepResearchOrchestrator
+from fairlib.modules.research.agent_factory import DeepResearchOrchestrator
 
 
 class DeepResearchInput(BaseModel):

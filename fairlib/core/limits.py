@@ -20,6 +20,7 @@ describe itself.
 """
 
 import math
+import re
 from typing import Optional, TypeGuard, TypeVar, cast, overload
 
 __all__ = [
@@ -34,6 +35,7 @@ __all__ = [
     "optional_float",
     "optional_int",
     "optional_str",
+    "scrub_provider_text",
     "switch",
     "unlimited",
 ]
@@ -259,3 +261,36 @@ def bounded(text: object, cap: Optional[int]) -> str:
     if cap > 3:
         return text[: cap - 3] + "..."
     return text[:cap]
+
+
+# Secret-bearing substrings that must never appear in observations/events/logs.
+# Prefix quantifiers are finite so long letter runs stay linear-time.
+_KEY_QUERY_RE = re.compile(
+    r"(?i)([?&]?(?:[a-z_-]{0,64}key|token|secret|password|sig(?:nature)?|auth[a-z_]{0,64})=)[^&\s]+"
+)
+_USERINFO_RE = re.compile(r"(?i)(://)[^/?#@\s]+@")
+# Dict-repr ('X-Goog-Api-Key': '...') and header-line (Name: value) forms only;
+# query ?key=... stays with _KEY_QUERY_RE so we do not re-touch it.
+_HEADER_API_KEY_RE = re.compile(
+    r"(?i)("
+    r"['\"](?:x-[-a-z0-9]{0,64}api[-_]?key|api[-_]?key)['\"]\s*[:=]\s*['\"]?"
+    r"|(?:x-[-a-z0-9]{0,64}api[-_]?key|api[-_]?key)\s*:\s*['\"]?"
+    r")[^'\"\s,}\]]+"
+)
+_BEARER_RE = re.compile(r"(?i)(bearer\s+)\S+")
+_PATH_KEY_RE = re.compile(r"(?i)(/keys/)[^/\s?#]+")
+_SCRUB_INPUT_CAP = 2000
+
+
+def scrub_provider_text(value: object) -> str:
+    """Render provider or exception text with credential-like substrings redacted."""
+    if isinstance(value, BaseException):
+        text = bounded(exception_text(value), _SCRUB_INPUT_CAP)
+    else:
+        text = bounded(exact_str(value), _SCRUB_INPUT_CAP)
+    text = _KEY_QUERY_RE.sub(r"\1[REDACTED]", text)
+    text = _USERINFO_RE.sub(r"\1[REDACTED]@", text)
+    text = _HEADER_API_KEY_RE.sub(r"\1[REDACTED]", text)
+    text = _BEARER_RE.sub(r"\1[REDACTED]", text)
+    text = _PATH_KEY_RE.sub(r"\1[REDACTED]", text)
+    return bounded(text, _SCRUB_INPUT_CAP)

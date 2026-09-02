@@ -31,21 +31,21 @@ def test_workflow_planner_bind_event_bus_stores_bus():
 
 def test_scrub_provider_text_redacts_header_and_bearer():
     """Header Api-Key / Bearer / api_key: forms must be redacted."""
-    from fairlib.modules.research.federated_search import _scrub_provider_text
+    from fairlib.core.limits import scrub_provider_text
 
     class E(Exception):
         pass
 
-    assert "SECRETKEY123" not in _scrub_provider_text(E("X-Goog-Api-Key: SECRETKEY123"))
-    assert "sk-SECRET" not in _scrub_provider_text(E("Authorization: Bearer sk-SECRET"))
-    assert "sk-leaked" not in _scrub_provider_text(E("api_key: sk-leaked"))
-    scrubbed = _scrub_provider_text(E("Authorization: Bearer sk-SECRET"))
+    assert "SECRETKEY123" not in scrub_provider_text(E("X-Goog-Api-Key: SECRETKEY123"))
+    assert "sk-SECRET" not in scrub_provider_text(E("Authorization: Bearer sk-SECRET"))
+    assert "sk-leaked" not in scrub_provider_text(E("api_key: sk-leaked"))
+    scrubbed = scrub_provider_text(E("Authorization: Bearer sk-SECRET"))
     assert "REDACTED" in scrubbed
 
 
 def test_scrub_provider_text_redacts_dict_repr_and_path_keys():
     """Dict-repr header dumps and /keys/ path segments must be redacted."""
-    from fairlib.modules.research.federated_search import _scrub_provider_text
+    from fairlib.core.limits import scrub_provider_text
 
     class E(Exception):
         pass
@@ -54,15 +54,15 @@ def test_scrub_provider_text_redacts_dict_repr_and_path_keys():
         "headers={'X-Goog-Api-Key': 'SEC_HDR', 'x-api-key': 'SEC_XAPI', "
         '"Authorization": "Bearer SEC_BEARER"}'
     )
-    scrubbed = _scrub_provider_text(E(dump))
+    scrubbed = scrub_provider_text(E(dump))
     assert "SEC_HDR" not in scrubbed
     assert "SEC_XAPI" not in scrubbed
     assert "SEC_BEARER" not in scrubbed
     assert "REDACTED" in scrubbed
-    path_scrubbed = _scrub_provider_text(E("/v1/keys/SEC_PATHKEY/foo"))
+    path_scrubbed = scrub_provider_text(E("/v1/keys/SEC_PATHKEY/foo"))
     assert "SEC_PATHKEY" not in path_scrubbed
     assert "/keys/[REDACTED]" in path_scrubbed
-    bare = _scrub_provider_text(E("token exchange failed: bearer bare-secret-99"))
+    bare = scrub_provider_text(E("token exchange failed: bearer bare-secret-99"))
     assert "bare-secret-99" not in bare
 
 

@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import asyncio
-import re
 from typing import Any, Sequence
 
 from pydantic import BaseModel, Field
 
 from fairlib.core.errors import ConfigurationError, ToolInvocationError
 from fairlib.core.interfaces.search import SearchProvider
-from fairlib.core.limits import bounded, exception_text, exception_type_name
+from fairlib.core.limits import (
+    bounded,
+    exception_type_name,
+    scrub_provider_text,
+)
 from fairlib.core.log import get_logger
 from fairlib.modules.memory.retrieval_fusion import reciprocal_rank_fusion
 from fairlib.modules.memory.web_ingest import canonicalize_url
@@ -18,34 +21,8 @@ from fairlib.modules.research.source_scoring import score_source
 
 logger = get_logger(__name__)
 
-# Secret-bearing substrings that must never appear in observations/events/logs.
-# Prefix quantifiers are finite so long letter runs stay linear-time.
-_KEY_QUERY_RE = re.compile(
-    r"(?i)([?&]?(?:[a-z_-]{0,64}key|token|secret|password|sig(?:nature)?|auth[a-z_]{0,64})=)[^&\s]+"
-)
-_USERINFO_RE = re.compile(r"(?i)(://)[^/?#@\s]+@")
-# Dict-repr ('X-Goog-Api-Key': '...') and header-line (Name: value) forms only;
-# query ?key=... stays with _KEY_QUERY_RE so we do not re-touch it.
-_HEADER_API_KEY_RE = re.compile(
-    r"(?i)("
-    r"['\"](?:x-[-a-z0-9]{0,64}api[-_]?key|api[-_]?key)['\"]\s*[:=]\s*['\"]?"
-    r"|(?:x-[-a-z0-9]{0,64}api[-_]?key|api[-_]?key)\s*:\s*['\"]?"
-    r")[^'\"\s,}\]]+"
-)
-_BEARER_RE = re.compile(r"(?i)(bearer\s+)\S+")
-_PATH_KEY_RE = re.compile(r"(?i)(/keys/)[^/\s?#]+")
-_SCRUB_INPUT_CAP = 2000
-
-
-def _scrub_provider_text(exc: BaseException) -> str:
-    """Render exception text with credential-like substrings redacted."""
-    text = bounded(exception_text(exc), _SCRUB_INPUT_CAP)
-    text = _KEY_QUERY_RE.sub(r"\1[REDACTED]", text)
-    text = _USERINFO_RE.sub(r"\1[REDACTED]@", text)
-    text = _HEADER_API_KEY_RE.sub(r"\1[REDACTED]", text)
-    text = _BEARER_RE.sub(r"\1[REDACTED]", text)
-    text = _PATH_KEY_RE.sub(r"\1[REDACTED]", text)
-    return bounded(text, _SCRUB_INPUT_CAP)
+# Thin alias for callers that still import the private name from this module.
+_scrub_provider_text = scrub_provider_text
 
 
 class FederatedSearchResult(BaseModel):

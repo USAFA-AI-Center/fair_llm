@@ -250,6 +250,29 @@ def test_tavily_and_exa_json_error_bodies_bounded():
     assert len(str(ei.value)) < 2000
 
 
+def test_tavily_json_detail_scrubs_api_key():
+    """Dict detail echoing an API key must not appear in the raised message."""
+    from fairlib.core.errors import ToolInvocationError
+    from fairlib.modules.action.tools.builtin_tools.web_searcher import (
+        TavilySearchProvider,
+    )
+
+    class _Resp:
+        status_code = 500
+        text = "{}"
+
+        def json(self):
+            return {"detail": {"X-Goog-Api-Key": "SECRETKEY123"}}
+
+    tavily = TavilySearchProvider(api_key="k")
+    tavily.session = type("S", (), {"post": lambda self, *a, **k: _Resp()})()
+    with pytest.raises(ToolInvocationError) as ei:
+        tavily.search("q")
+    msg = str(ei.value)
+    assert "SECRETKEY123" not in msg
+    assert "REDACTED" in msg
+
+
 def test_combined_egress_none_when_empty():
     class _Fed:
         providers = []

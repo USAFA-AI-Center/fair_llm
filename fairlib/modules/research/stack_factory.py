@@ -36,7 +36,7 @@ from fairlib.modules.research.content_acquisition import (
 )
 from fairlib.modules.research.federated_search import FederatedSearch
 from fairlib.modules.research.gap_analysis import ResearchGapAnalyzer
-from fairlib.modules.research.orchestrator import DeepResearchOrchestrator
+from fairlib.modules.research.agent_factory import DeepResearchOrchestrator
 from fairlib.modules.research.query_planner import ResearchQueryPlanner
 
 logger = get_logger(__name__)
