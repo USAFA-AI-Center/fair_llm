@@ -168,7 +168,11 @@ def build_deep_research_agent(
     registry = ToolRegistry()
     for tool in tools:
         registry.register_tool(tool)
-    executor = ToolExecutor(registry, security_manager=current_security_manager())
+    executor = ToolExecutor(
+        registry,
+        security_manager=current_security_manager()
+        or getattr(acquisition_router, "security_manager", None),
+    )
     workflow = ResearchWorkflowPlanner(
         context,
         planner or ResearchQueryPlanner(llm),

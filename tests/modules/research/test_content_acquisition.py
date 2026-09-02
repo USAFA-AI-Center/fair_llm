@@ -70,6 +70,51 @@ async def test_router_raises_when_all_fail():
         await router.acquire("https://example.com/none")
 
 
+def test_egress_requires_both_managers_when_present(monkeypatch):
+    from fairlib.core.errors import NetworkEgressDeniedError
+    from fairlib.core.security_context import security_manager_scope
+    from fairlib.modules.research.content_acquisition import _validate_target_egress
+
+    monkeypatch.setattr(
+        "fairlib.modules.research.content_acquisition.validate_fetch_url",
+        lambda url, tool_name=None: ("example.com", 443),
+    )
+
+    class _Restrict:
+        def validate_network_egress(self, host, port):
+            raise NetworkEgressDeniedError(
+                "no", host=host, port=port, tool_name="content_acquisition"
+            )
+
+    class _Permit:
+        def validate_network_egress(self, host, port):
+            return None
+
+    with security_manager_scope(_Permit()):
+        with pytest.raises(NetworkEgressDeniedError):
+            _validate_target_egress(
+                "https://example.com/x",
+                tool_name="content_acquisition",
+                security_manager=_Restrict(),
+            )
+    # Injected alone still denies.
+    with pytest.raises(NetworkEgressDeniedError):
+        _validate_target_egress(
+            "https://example.com/x",
+            tool_name="content_acquisition",
+            security_manager=_Restrict(),
+        )
+    # Context alone still allows when inject is absent.
+    with security_manager_scope(_Permit()):
+        host, port = _validate_target_egress(
+            "https://example.com/x",
+            tool_name="content_acquisition",
+            security_manager=None,
+        )
+    assert host == "example.com"
+    assert port == 443
+
+
 @pytest.mark.asyncio
 async def test_crawl4ai_arun_hard_caps_depth_and_pages(monkeypatch):
     """arun must use max_depth=0 / max_pages=1 regardless of config."""
