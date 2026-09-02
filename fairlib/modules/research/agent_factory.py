@@ -203,7 +203,7 @@ class DeepResearchRunner:
         chunker: ChunkingStrategy,
         planner: ResearchQueryPlanner | None = None,
         gap_analyzer: ResearchGapAnalyzer | None = None,
-        llm: AbstractChatModel | None = None,
+        llm: AbstractChatModel,
         max_iterations: int = 4,
         max_search_queries: int = 12,
         max_sources: int = 40,
@@ -246,10 +246,6 @@ class DeepResearchRunner:
         max_iters = (
             max_iterations if max_iterations is not None else self.max_iterations
         )
-        if self._llm is None:
-            raise ConfigurationError(
-                "DeepResearchRunner requires an llm; pass NullChatModel() for model-free runs"
-            )
         agent, context = build_deep_research_agent(
             self._federated_search,
             self._acquisition_router,

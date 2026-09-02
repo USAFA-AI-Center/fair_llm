@@ -13,6 +13,7 @@ from fairlib.core.config_schemas import (
     ResearchSettings,
 )
 from fairlib.core.errors import ConfigurationError
+from fairlib.modules.mal.null_chat_model import NullChatModel
 from fairlib.modules.memory.hybrid_retriever import HybridDenseSparseRetriever
 from fairlib.modules.memory.retriever import SimpleRetriever
 from fairlib.modules.memory.vector_faiss import FaissVectorStore
@@ -20,6 +21,7 @@ from fairlib.modules.research.stack_factory import build_research_stack
 from fairlib.utils.chunking import HierarchicalChunker
 
 _CHUNKER = HierarchicalChunker()
+_LLM = NullChatModel()
 
 
 class _StubEmbedder:
@@ -62,6 +64,7 @@ def test_qdrant_backend_fails_closed_no_faiss_fallback(monkeypatch, tmp_path):
             _settings(backend="qdrant"),
             searcher=_StubSearcher(),
             chunker=_CHUNKER,
+            llm=_LLM,
             embedder=_StubEmbedder(),
             index_dir=tmp_path,
         )
@@ -75,6 +78,7 @@ def test_faiss_backend_uses_non_hybrid_retriever(tmp_path):
         _settings(backend="faiss"),
         searcher=_StubSearcher(),
         chunker=_CHUNKER,
+        llm=_LLM,
         embedder=_StubEmbedder(),
         index_dir=tmp_path,
     )
@@ -95,6 +99,7 @@ def test_federated_respects_disabled_provider_toggles(tmp_path):
         ),
         searcher=searcher,
         chunker=_CHUNKER,
+        llm=_LLM,
         embedder=_StubEmbedder(),
         index_dir=tmp_path,
     )

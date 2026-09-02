@@ -100,7 +100,7 @@ def build_research_stack(
     *,
     searcher: FederatedSearcher,
     chunker: ChunkingStrategy,
-    llm: AbstractChatModel | None = None,
+    llm: AbstractChatModel,
     embedder: Any | None = None,
     index_dir: str | Path | None = None,
     events: AbstractEventBus | None = None,
