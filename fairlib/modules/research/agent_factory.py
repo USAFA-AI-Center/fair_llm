@@ -181,7 +181,6 @@ def build_deep_research_agent(
     bus = events or AgentEventBus()
     for tool in tools:
         tool._event_bus = bus  # wire events without new abstractions
-    workflow._event_bus = bus
     gap_verifier = ResearchGapActionVerifier(
         context,
         gap_analyzer,

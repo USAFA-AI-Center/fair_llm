@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import List, Optional, Union
+from typing import TYPE_CHECKING, List, Optional, Union
 
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.message import (
@@ -12,6 +12,9 @@ from fairlib.core.message import (
     Thought,
     ToolCallBatch,
 )
+
+if TYPE_CHECKING:
+    from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.modules.research.context import ResearchContext
 from fairlib.modules.research.query_planner import ResearchQueryPlanner
 from fairlib.modules.research.research_tools import (
@@ -43,6 +46,11 @@ class ResearchWorkflowPlanner(AbstractPlanner):
         self.max_total_pages = max_total_pages
         self.max_network_requests = max_network_requests
         self.max_results_per_domain = max_results_per_domain
+        self._event_bus: Optional["AbstractEventBus"] = None
+
+    def bind_event_bus(self, bus: "AbstractEventBus") -> None:
+        """Store the bus used for budget-exhausted research events."""
+        self._event_bus = bus
 
     def _begin_query(self, user_input: str, plan) -> ToolCallBatch | FinalAnswer:
         ctx = self.context

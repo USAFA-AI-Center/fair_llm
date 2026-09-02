@@ -1,0 +1,243 @@
+"""R7 round-1 regression tests for confirmed findings."""
+
+from __future__ import annotations
+
+import pytest
+
+from fairlib.core.event_bus import AgentEventBus
+from fairlib.core.types import Document
+from fairlib.modules.memory.research_memory import ResearchMemoryStore
+from fairlib.modules.memory.vector_inmemory import InMemoryVectorStore
+from fairlib.modules.research.context import ResearchContext
+from fairlib.modules.research.evidence_grader import EvidenceGrade, EvidenceItem
+from fairlib.modules.research.query_planner import ResearchPlan, ResearchQueryPlanner
+from fairlib.modules.research.research_tools import (
+    ResearchAcquireIngestTool,
+    ResearchAcquireInput,
+    ResearchRetrieveEvidenceTool,
+    ResearchRetrieveInput,
+)
+from fairlib.modules.research.workflow_planner import ResearchWorkflowPlanner
+from fairlib.utils.chunking import HierarchicalChunker
+
+
+def test_workflow_planner_bind_event_bus_stores_bus():
+    """S-50: bind_event_bus must store the bus (not AbstractPlanner no-op)."""
+    ctx = ResearchContext()
+    planner = ResearchWorkflowPlanner(ctx, ResearchQueryPlanner(None))
+    bus = AgentEventBus()
+    planner.bind_event_bus(bus)
+    assert getattr(planner, "_event_bus", None) is bus
+
+
+def test_scrub_provider_text_redacts_header_and_bearer():
+    """N-25: header Api-Key / Bearer / api_key: forms must be redacted."""
+    from fairlib.modules.research.federated_search import _scrub_provider_text
+
+    class E(Exception):
+        pass
+
+    assert "SECRETKEY123" not in _scrub_provider_text(
+        E("X-Goog-Api-Key: SECRETKEY123")
+    )
+    assert "sk-SECRET" not in _scrub_provider_text(
+        E("Authorization: Bearer sk-SECRET")
+    )
+    assert "sk-leaked" not in _scrub_provider_text(E("api_key: sk-leaked"))
+    scrubbed = _scrub_provider_text(E("Authorization: Bearer sk-SECRET"))
+    assert "REDACTED" in scrubbed
+
+
+def test_llm_assessor_adapter_valueerror_propagates():
+    """N-27: ValueError/TypeError from invoke must not become lexical claims."""
+    from fairlib.modules.research.claim_support import LlmClaimAssessor
+
+    class _ValueBoom:
+        def invoke(self, messages, **kwargs):
+            del messages, kwargs
+            raise ValueError("adapter misconfigured")
+
+        async def ainvoke(self, messages, **kwargs):
+            del messages, kwargs
+            raise ValueError("adapter misconfigured")
+
+    class _TypeBoom:
+        def invoke(self, messages, **kwargs):
+            del messages, kwargs
+            raise TypeError("bad adapter return")
+
+        async def ainvoke(self, messages, **kwargs):
+            del messages, kwargs
+            raise TypeError("bad adapter return")
+
+    evidence = {"e1": "evidence about claim tokens"}
+    with pytest.raises(ValueError, match="adapter misconfigured"):
+        LlmClaimAssessor(_ValueBoom()).assess("claim", evidence)  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="bad adapter return"):
+        LlmClaimAssessor(_TypeBoom()).assess("claim", evidence)  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+async def test_llm_assessor_adapter_valueerror_propagates_async():
+    """N-27 async path: ainvoke ValueError must propagate."""
+    from fairlib.modules.research.claim_support import LlmClaimAssessor
+
+    class _ValueBoom:
+        def invoke(self, messages, **kwargs):
+            del messages, kwargs
+            raise ValueError("adapter misconfigured")
+
+        async def ainvoke(self, messages, **kwargs):
+            del messages, kwargs
+            raise ValueError("adapter misconfigured")
+
+    with pytest.raises(ValueError, match="adapter misconfigured"):
+        await LlmClaimAssessor(_ValueBoom()).aassess(  # type: ignore[arg-type]
+            "claim", {"e1": "evidence about claim tokens"}
+        )
+
+
+def test_qdrant_embedder_valueerror_not_wrapped_as_qdrant_client_error(monkeypatch):
+    """N-28: embedder ValueError must not be labeled Qdrant client error."""
+    import enum
+    import sys
+    import types
+
+    from fairlib.modules.memory.vector_qdrant import QdrantVectorStore
+
+    class _BadEmbedder:
+        def embed_query(self, text: str) -> list[float]:
+            raise ValueError("bad embedding dim")
+
+        def embed_documents(self, texts: list[str]) -> list[list[float]]:
+            return [self.embed_query(t) for t in texts]
+
+    http_exc = types.ModuleType("qdrant_client.http.exceptions")
+
+    class ApiException(Exception):
+        pass
+
+    http_exc.ApiException = ApiException
+    http_pkg = types.ModuleType("qdrant_client.http")
+    http_pkg.exceptions = http_exc
+
+    class _OkClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def collection_exists(self, name):
+            del name
+            return True
+
+    fake_mod = types.ModuleType("qdrant_client")
+    fake_mod.QdrantClient = _OkClient
+    models = types.ModuleType("qdrant_client.models")
+
+    class _Distance(enum.Enum):
+        COSINE = "Cosine"
+
+    class _Modifier(enum.Enum):
+        IDF = "idf"
+
+    models.Distance = _Distance
+    models.Modifier = _Modifier
+    models.SparseVectorParams = lambda **kw: kw
+    models.VectorParams = lambda **kw: kw
+    monkeypatch.setitem(sys.modules, "qdrant_client", fake_mod)
+    monkeypatch.setitem(sys.modules, "qdrant_client.models", models)
+    monkeypatch.setitem(sys.modules, "qdrant_client.http", http_pkg)
+    monkeypatch.setitem(sys.modules, "qdrant_client.http.exceptions", http_exc)
+
+    with pytest.raises(ValueError, match="bad embedding dim"):
+        QdrantVectorStore(_BadEmbedder(), url="http://localhost:6333")
+
+
+@pytest.mark.asyncio
+async def test_retrieve_merges_evidence_by_chunk_id():
+    """C1-1: retrieve must merge by chunk_id, not wipe prior evidence."""
+
+    class _PhaseRetriever:
+        def __init__(self):
+            self.calls = 0
+
+        async def aretrieve(self, query, top_k=10, **kwargs):
+            del query, top_k, kwargs
+            self.calls += 1
+            if self.calls == 1:
+                return [
+                    Document(
+                        "Hybrid retrieval helps exact identifiers with BM25.",
+                        {
+                            "chunk_id": "old-a",
+                            "url": "https://example.com/a",
+                            "title": "A",
+                            "quality": {"relevance": 0.5, "total": 1.0},
+                        },
+                    )
+                ]
+            return [
+                Document(
+                    "Sparse signals recover rare tokens in agentic rag.",
+                    {
+                        "chunk_id": "new-b",
+                        "url": "https://example.com/b",
+                        "title": "B",
+                        "quality": {"relevance": 0.9, "total": 2.0},
+                    },
+                ),
+                Document(
+                    "Hybrid retrieval helps exact identifiers with BM25 upgraded.",
+                    {
+                        "chunk_id": "old-a",
+                        "url": "https://example.com/a",
+                        "title": "A",
+                        "quality": {"relevance": 0.99, "total": 5.0},
+                    },
+                ),
+            ]
+
+    ctx = ResearchContext()
+    ctx.plan = ResearchPlan(
+        original_query="hybrid retrieval",
+        sub_questions=["hybrid retrieval identifiers", "sparse signals tokens"],
+    )
+    tool = ResearchRetrieveEvidenceTool(_PhaseRetriever(), ctx)  # type: ignore[arg-type]
+    await tool.acall(ResearchRetrieveInput(query="hybrid retrieval"))
+    assert {e.chunk_id for e in ctx.evidence} == {"old-a"}
+    first = {e.chunk_id: e for e in ctx.evidence}["old-a"]
+    await tool.acall(ResearchRetrieveInput(query="hybrid retrieval"))
+    by_id = {e.chunk_id: e for e in ctx.evidence}
+    assert set(by_id) == {"old-a", "new-b"}
+    # Higher score on same id replaces prior
+    assert by_id["old-a"].relevance_score >= first.relevance_score
+
+
+@pytest.mark.asyncio
+async def test_acquire_empty_chunks_does_not_burn_dedupe():
+    """C1-2: empty chunker output must not mark_indexed / burn budget."""
+    from fairlib.modules.research.content_acquisition import (
+        ContentAcquisitionRouter,
+        InlineProviderContent,
+    )
+
+    router = ContentAcquisitionRouter([InlineProviderContent()])
+    store = ResearchMemoryStore(InMemoryVectorStore())
+    ctx = ResearchContext()
+    tool = ResearchAcquireIngestTool(
+        router,
+        store,
+        ctx,
+        chunker=HierarchicalChunker(),
+    )
+    url = "https://example.com/heading-only"
+    out = await tool.acall(
+        ResearchAcquireInput(
+            url=url,
+            raw_content="# Only Heading\n",
+            title="Only Heading",
+        )
+    )
+    assert "0" in out.result.lower() or "skip" in out.result.lower() or "empty" in out.result.lower()
+    assert ctx.pages_acquired == 0
+    assert ctx.acquired_sources == []
+    assert store.should_index(url, "# Only Heading\n") is True
