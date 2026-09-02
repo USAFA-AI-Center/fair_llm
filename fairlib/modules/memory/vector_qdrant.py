@@ -24,6 +24,12 @@ def _sparse_to_qdrant(sparse: dict[int, float]) -> dict[str, list]:
     }
 
 
+def _candidate_limit(k: int, metadata_filter: Optional[Mapping[str, Any]]) -> int:
+    if metadata_filter:
+        return max(k * 50, 200)
+    return max(k * 5, k)
+
+
 class QdrantVectorStore(AbstractVectorStore):
     """Vector store using Qdrant dense+sparse named vectors."""
 
@@ -109,7 +115,7 @@ class QdrantVectorStore(AbstractVectorStore):
             collection_name=self.collection_name,
             query=dense,
             using="dense",
-            limit=max(k * 5, k),
+            limit=_candidate_limit(k, metadata_filter),
             with_payload=True,
         )
         docs = [
@@ -135,6 +141,8 @@ class QdrantVectorStore(AbstractVectorStore):
 
         dense = self.embedder.embed_query(query)
         sparse = self.sparse_encoder.encode_query(query)
+        dense_k = _candidate_limit(dense_k, metadata_filter)
+        sparse_k = _candidate_limit(sparse_k, metadata_filter)
         dense_resp = self.client.query_points(
             collection_name=self.collection_name,
             query=dense,

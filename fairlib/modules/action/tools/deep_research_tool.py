@@ -59,7 +59,7 @@ class DeepResearchTool(AbstractTool):
                 f"Deep research failed: {report.stop_reason}",
                 tool_name=self.name,
             )
-        if report.stop_reason == "BUDGET_EXHAUSTED" and not report.answer.strip():
+        if report.stop_reason == "BUDGET_EXHAUSTED" and report.evidence_items == 0:
             raise DegradedResponse.for_kind(
                 DegradedResponse.Kind.RESOURCE_EXHAUSTED,
                 "Deep research stopped: budget exhausted before synthesis.",

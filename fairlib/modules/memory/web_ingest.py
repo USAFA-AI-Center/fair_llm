@@ -17,6 +17,7 @@ from fairlib.core.interfaces.memory import AbstractVectorStore
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.log import get_logger
 from fairlib.core.types import Document
+from fairlib.modules.security.url_policy import validate_fetch_url
 
 logger = get_logger(__name__)
 
@@ -125,6 +126,13 @@ class WebRAGIngestor:
 
         for item in results:
             url = item.get("url") or ""
+            if url:
+                try:
+                    validate_fetch_url(url, tool_name="web_rag_ingest")
+                except ToolInvocationError as exc:
+                    report.failures.append(str(exc))
+                    report.skipped_sources += 1
+                    continue
             raw_content = item.get("raw_content")
             content_kind = "full_page"
 

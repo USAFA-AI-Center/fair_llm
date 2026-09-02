@@ -6,12 +6,14 @@ from typing import List, Sequence
 
 from fairlib.core.errors import ToolInvocationError
 from fairlib.core.event_bus import AgentEventBus
+from fairlib.core.grounding import escape_grounding_delimiters
 from fairlib.core.interfaces.chunking import ChunkingStrategy
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
 from fairlib.core.interfaces.memory import AbstractMemory, AbstractRetriever
 from fairlib.core.interfaces.tools import VERIFIED_NO_AGENT_SIDE_EGRESS
 from fairlib.core.message import Message
+from fairlib.core.security_context import current_security_manager
 from fairlib.core.text_hygiene import collapse_untrusted_text, strip_invisible_text
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
@@ -107,8 +109,10 @@ async def _synthesize_answer(
     citations = []
     for index, item in enumerate(relevant, start=1):
         marker = f"[S{index}]"
-        clean = collapse_untrusted_text(
-            strip_invisible_text(item.text[:500]), max_chars=500
+        clean = escape_grounding_delimiters(
+            collapse_untrusted_text(
+                strip_invisible_text(item.text[:500]), max_chars=500
+            )
         )
         lines.append(f"{marker} {clean}")
         citations.append(item.source_url)
@@ -176,7 +180,7 @@ def build_deep_research_agent(
     registry = ToolRegistry()
     for tool in tools:
         registry.register_tool(tool)
-    executor = ToolExecutor(registry)
+    executor = ToolExecutor(registry, security_manager=current_security_manager())
     workflow = ResearchWorkflowPlanner(
         context,
         planner or ResearchQueryPlanner(llm),
@@ -194,7 +198,7 @@ def build_deep_research_agent(
         workflow,
         executor,
         _StatelessAgentMemory(),
-        max_steps=max_iterations * (max_sources + 3),
+        max_steps=max_iterations * (max_search_queries + max_sources + 3),
         stateless=True,
         events=bus,
         action_verifier=ResearchGapActionVerifier(
@@ -251,7 +255,9 @@ class DeepResearchRunner:
         freshness_required: bool = False,
         max_iterations: int | None = None,
     ) -> DeepResearchReport:
-        max_iters = max_iterations or self.max_iterations
+        max_iters = (
+            max_iterations if max_iterations is not None else self.max_iterations
+        )
         agent, context = build_deep_research_agent(
             self._federated_search,
             self._acquisition_router,
@@ -272,8 +278,11 @@ class DeepResearchRunner:
         context.freshness_required = freshness_required
         try:
             await agent.arun(query)
-        except ToolInvocationError:
-            if context.stop_reason != "PROVIDER_FAILURE":
+        except ToolInvocationError as exc:
+            if (
+                context.stop_reason != "PROVIDER_FAILURE"
+                or exc.tool_name != "research_federated_search"
+            ):
                 raise
         answer, citations = await _synthesize_answer(query, context.evidence, self._llm)
         context.answer = answer

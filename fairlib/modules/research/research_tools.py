@@ -69,7 +69,12 @@ class ResearchFederatedSearchTool(AbstractTool):
         self.provider_names = provider_names
 
     async def acall(self, tool_input: ResearchSearchInput) -> ToolOutput:
-        self.context.network_requests += 1
+        select = getattr(self.federated, "_select_providers", None)
+        if select is not None:
+            self.context.network_requests += len(select(self.provider_names))
+        else:
+            providers = getattr(self.federated, "providers", None)
+            self.context.network_requests += len(providers) if providers else 1
         self.context.last_search_query = tool_input.query
         if tool_input.query not in self.context.search_queries_run:
             self.context.search_queries_run.append(tool_input.query)
@@ -194,7 +199,10 @@ class ResearchAcquireIngestTool(AbstractTool):
         except ToolInvocationError:
             raise
         except (OSError, TimeoutError) as exc:
-            return TextResult(result=f"acquire failed: {exception_text(exc)}")
+            raise ToolInvocationError(
+                exception_text(exc),
+                tool_name=self.name,
+            ) from exc
 
 
 class ResearchRetrieveEvidenceTool(AbstractTool):

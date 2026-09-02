@@ -286,6 +286,11 @@ class ContentAcquisitionRouter:
             try:
                 return await provider.fetch(url, **context)
             except ToolInvocationError as exc:
+                if (
+                    isinstance(exc, NetworkEgressDeniedError)
+                    or exc.kind == ToolInvocationError.Kind.EGRESS_DENIED
+                ):
+                    raise
                 errors.append(f"{name}: {exc}")
             except (asyncio.TimeoutError, OSError) as exc:
                 errors.append(f"{name}: {exc}")

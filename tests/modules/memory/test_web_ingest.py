@@ -95,7 +95,7 @@ def test_ingest_skips_snippets_by_default():
         [
             {
                 "title": "T",
-                "url": "https://x/a",
+                "url": "https://example.com/a",
                 "snippet": "only snippet",
                 "raw_content": None,
             }
@@ -116,7 +116,7 @@ def test_ingest_snippet_fallback_when_enabled():
         [
             {
                 "title": "T",
-                "url": "https://x/a",
+                "url": "https://example.com/a",
                 "snippet": "snippet body",
                 "raw_content": None,
             }
@@ -166,7 +166,7 @@ def test_ingest_skips_empty_content():
         [
             {
                 "title": "T",
-                "url": "https://x/a",
+                "url": "https://example.com/a",
                 "raw_content": "   ",
                 "source_provider": "tavily",
             }
@@ -199,7 +199,7 @@ def test_ingest_calls_vector_store_add_documents():
         [
             {
                 "title": "T",
-                "url": "https://x/a",
+                "url": "https://example.com/a",
                 "raw_content": "word " * 100,
                 "source_provider": "tavily",
             }
@@ -215,3 +215,22 @@ def test_ingest_calls_vector_store_add_documents():
     store.add_documents.assert_called_once()
     docs = store.add_documents.call_args[0][0]
     assert all(isinstance(d, Document) for d in docs)
+
+
+def test_ingest_skips_blocked_url():
+    searcher = _FakeSearcher(
+        [
+            {
+                "title": "T",
+                "url": "http://127.0.0.1/internal",
+                "raw_content": "blocked",
+                "source_provider": "tavily",
+            }
+        ]
+    )
+    store = MagicMock(spec=InMemoryVectorStore)
+    ingestor = WebRAGIngestor(searcher, store, chunker=_CHUNKER)
+    report = asyncio.run(ingestor.aingest("q"))
+    assert report.indexed_chunks == 0
+    assert report.skipped_sources == 1
+    assert report.failures
