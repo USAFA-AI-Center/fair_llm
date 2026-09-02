@@ -1424,12 +1424,12 @@ answer = await agent.arun("Summarize the action items in meeting.txt")`);
     wireCopy($("#evtGroups"));
 
     const comps = DATA.companions.filter((c) => c.name !== "FairlibEvent");
-    let ch = '<div class="sec-head"><h3>Companion types</h3><p>The enums the events carry, and the validator return type.</p></div><div class="evt-cards">';
+    let ch = '<div class="sec-head"><h3>Companion types</h3><p>The enums the events carry, and the validator return type. Reference only; nothing here expands.</p></div><div class="complist">';
     comps.forEach((c) => {
       const members = c.enum_members.length ? '<div class="enum-row">' + c.enum_members.map((m) => '<span class="em" title="' + esc(m.comment || "") + '">' + esc(m.value) + "</span>").join("") + "</div>" : "";
-      const fields = c.fields.length ? '<span class="ef">' + fieldChips(c) + "</span>" : "";
-      const extraDoc = c.name === "Verdict" ? '<p class="es">Build with Verdict.approve() or Verdict.reject(feedback); on reject the feedback is fed back to the model on retry, so make it actionable.</p>' : "";
-      ch += '<div class="evt"><button type="button" style="cursor:default"><span class="en">' + esc(c.name) + '</span><span class="es">' + esc(c.summary) + "</span>" + members + fields + extraDoc + "</button></div>";
+      const fields = c.fields.length ? '<div class="enum-row">' + c.fields.map((f) => '<span class="em">' + esc(f.name) + ": " + esc(f.type) + "</span>").join("") + "</div>" : "";
+      const extraDoc = c.name === "Verdict" ? "<p>Build with Verdict.approve() or Verdict.reject(feedback); on reject the feedback is fed back to the model on retry, so make it actionable.</p>" : "";
+      ch += '<div class="comp"><div class="cn">' + esc(c.name) + '</div><div class="cb"><p>' + esc(c.summary) + "</p>" + extraDoc + members + fields + "</div></div>";
     });
     $("#companions").innerHTML = ch + "</div>";
   }

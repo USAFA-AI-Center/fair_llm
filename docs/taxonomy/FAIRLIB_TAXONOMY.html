@@ -234,6 +234,10 @@ td.mono { font-family:var(--mono); font-size:.86rem; white-space:nowrap; }
 .evt.open { grid-column:1 / -1; }
 .evt .imp { font-family:var(--mono); font-size:.82rem; color:var(--ink2); }
 .companions { margin-top:64px; }
+.complist { border-top:1px solid var(--line); }
+.comp { display:grid; grid-template-columns:260px minmax(0,1fr); gap:24px; padding:18px 0; border-bottom:1px solid var(--line); }
+.comp .cn { font-family:var(--mono); font-size:.92rem; font-weight:600; color:var(--ink); }
+.comp .cb { display:flex; flex-direction:column; gap:10px; color:var(--ink2); font-size:.98rem; }
 .enum-row { display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
 .enum-row .em { font-family:var(--mono); font-size:.78rem; padding:3px 8px; border-radius:4px; background:var(--surface2); color:var(--ink2); }
 
@@ -339,6 +343,7 @@ footer { margin-top:40px; padding-top:24px; border-top:1px solid var(--line); fo
   .tree, .rlist, .timeline { position:static; max-height:none; }
   .ideas, .contract { grid-template-columns:1fr; }
   .evt-cards { grid-template-columns:1fr; }
+  .comp { grid-template-columns:1fr; gap:6px; }
   .evline { grid-template-columns:1fr; gap:4px; }
   main { gap:80px; }
 }
@@ -1949,12 +1954,12 @@ answer = await agent.arun("Summarize the action items in meeting.txt")`);
     wireCopy($("#evtGroups"));
 
     const comps = DATA.companions.filter((c) => c.name !== "FairlibEvent");
-    let ch = '<div class="sec-head"><h3>Companion types</h3><p>The enums the events carry, and the validator return type.</p></div><div class="evt-cards">';
+    let ch = '<div class="sec-head"><h3>Companion types</h3><p>The enums the events carry, and the validator return type. Reference only; nothing here expands.</p></div><div class="complist">';
     comps.forEach((c) => {
       const members = c.enum_members.length ? '<div class="enum-row">' + c.enum_members.map((m) => '<span class="em" title="' + esc(m.comment || "") + '">' + esc(m.value) + "</span>").join("") + "</div>" : "";
-      const fields = c.fields.length ? '<span class="ef">' + fieldChips(c) + "</span>" : "";
-      const extraDoc = c.name === "Verdict" ? '<p class="es">Build with Verdict.approve() or Verdict.reject(feedback); on reject the feedback is fed back to the model on retry, so make it actionable.</p>' : "";
-      ch += '<div class="evt"><button type="button" style="cursor:default"><span class="en">' + esc(c.name) + '</span><span class="es">' + esc(c.summary) + "</span>" + members + fields + extraDoc + "</button></div>";
+      const fields = c.fields.length ? '<div class="enum-row">' + c.fields.map((f) => '<span class="em">' + esc(f.name) + ": " + esc(f.type) + "</span>").join("") + "</div>" : "";
+      const extraDoc = c.name === "Verdict" ? "<p>Build with Verdict.approve() or Verdict.reject(feedback); on reject the feedback is fed back to the model on retry, so make it actionable.</p>" : "";
+      ch += '<div class="comp"><div class="cn">' + esc(c.name) + '</div><div class="cb"><p>' + esc(c.summary) + "</p>" + extraDoc + members + fields + "</div></div>";
     });
     $("#companions").innerHTML = ch + "</div>";
   }

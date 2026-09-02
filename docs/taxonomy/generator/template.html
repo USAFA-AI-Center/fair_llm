@@ -234,6 +234,10 @@ td.mono { font-family:var(--mono); font-size:.86rem; white-space:nowrap; }
 .evt.open { grid-column:1 / -1; }
 .evt .imp { font-family:var(--mono); font-size:.82rem; color:var(--ink2); }
 .companions { margin-top:64px; }
+.complist { border-top:1px solid var(--line); }
+.comp { display:grid; grid-template-columns:260px minmax(0,1fr); gap:24px; padding:18px 0; border-bottom:1px solid var(--line); }
+.comp .cn { font-family:var(--mono); font-size:.92rem; font-weight:600; color:var(--ink); }
+.comp .cb { display:flex; flex-direction:column; gap:10px; color:var(--ink2); font-size:.98rem; }
 .enum-row { display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
 .enum-row .em { font-family:var(--mono); font-size:.78rem; padding:3px 8px; border-radius:4px; background:var(--surface2); color:var(--ink2); }
 
@@ -339,6 +343,7 @@ footer { margin-top:40px; padding-top:24px; border-top:1px solid var(--line); fo
   .tree, .rlist, .timeline { position:static; max-height:none; }
   .ideas, .contract { grid-template-columns:1fr; }
   .evt-cards { grid-template-columns:1fr; }
+  .comp { grid-template-columns:1fr; gap:6px; }
   .evline { grid-template-columns:1fr; gap:4px; }
   main { gap:80px; }
 }
