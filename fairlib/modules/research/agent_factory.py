@@ -18,7 +18,6 @@ from fairlib.core.types import Document
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.agent.simple_agent import SimpleAgent
-from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.memory.citation_verifier import CitationVerifier
 from fairlib.modules.memory.grounding import GroundedContextBuilder
 from fairlib.modules.memory.research_memory import ResearchMemoryStore
@@ -178,6 +177,8 @@ def build_deep_research_agent(
         event_bus=bus,
     )
     max_steps = max_iterations * (max_search_queries + max_sources + 3)
+    from fairlib.modules.memory.base import WorkingMemory
+
     agent = SimpleAgent(
         llm,
         workflow,
