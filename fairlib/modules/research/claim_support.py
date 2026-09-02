@@ -168,10 +168,10 @@ class LlmClaimAssessor(AbstractClaimAssessor):
     ) -> ResearchClaim:
         if not evidence_texts:
             return ResearchClaim(claim=claim)
+        response = self._llm.invoke(
+            [Message(role="user", content=self._prompt(claim, evidence_texts))]
+        )
         try:
-            response = self._llm.invoke(
-                [Message(role="user", content=self._prompt(claim, evidence_texts))]
-            )
             return self._parse(claim, evidence_texts, (response.content or "").strip())
         except _PARSE_ERRORS:
             logger.warning(
@@ -190,10 +190,10 @@ class LlmClaimAssessor(AbstractClaimAssessor):
     ) -> ResearchClaim:
         if not evidence_texts:
             return ResearchClaim(claim=claim)
+        response = await self._llm.ainvoke(
+            [Message(role="user", content=self._prompt(claim, evidence_texts))]
+        )
         try:
-            response = await self._llm.ainvoke(
-                [Message(role="user", content=self._prompt(claim, evidence_texts))]
-            )
             return self._parse(claim, evidence_texts, (response.content or "").strip())
         except _PARSE_ERRORS:
             logger.warning(
