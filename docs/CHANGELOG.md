@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Deep web research surface: lazy exports `DeepResearchTool`,
+  `DeepResearchOrchestrator`, `build_research_stack`, and
+  `DeepResearchReport`; typed `settings.research.*` (loop budgets,
+  acquisition, retrieval, providers, Qdrant); and `SearchProvider` /
+  `FederatedSearcher` under `fairlib.core.interfaces.search` (moved out of
+  modules so public contracts live in core). Prefer
+  `build_research_stack(...)` with an injected `llm`, searcher, and
+  chunker; see `demos/demo_deep_web_research.py`.
 - Default-deny `CapabilityBag` (tools, path prefixes, hosts, models) with
   spawn-time attenuation (`attenuate`), ambient security-manager scoping
   for worker delegation, and enforcement on tool dispatch, rooted-file
