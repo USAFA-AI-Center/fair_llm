@@ -178,6 +178,8 @@ def build_deep_research_agent(
         event_bus=bus,
     )
     max_steps = max_iterations * (max_search_queries + max_sources + 3)
+    # Local import: module-level WorkingMemory trips chassis interface.bypass.
+    from fairlib.modules.memory.base import WorkingMemory
 
     agent = SimpleAgent(
         llm,
