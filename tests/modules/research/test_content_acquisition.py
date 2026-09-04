@@ -252,7 +252,7 @@ async def test_crawl4ai_rejects_cross_domain_final_url(monkeypatch):
     """same_domain_only must apply to post-arun result.url, not only the seed.
 
     Trigger: arun returns markdown with result.url on a different host.
-    Expected: content is not accepted (empty → ToolInvocationError).
+    Expected: content is not accepted (empty -> ToolInvocationError).
     """
     import sys
     import types
