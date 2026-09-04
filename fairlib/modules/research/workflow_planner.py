@@ -184,9 +184,7 @@ class ResearchWorkflowPlanner(AbstractPlanner):
                 if ctx.domain_counts.get(domain, 0) >= self.max_results_per_domain:
                     continue
                 return ToolCallBatch(
-                    thought=Thought(
-                        text=f"Acquire: {scrub_provider_text(item.url)}"
-                    ),
+                    thought=Thought(text=f"Acquire: {scrub_provider_text(item.url)}"),
                     actions=(
                         Action(
                             tool_name="research_acquire_ingest",

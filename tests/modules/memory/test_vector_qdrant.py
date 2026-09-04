@@ -251,9 +251,7 @@ def test_hybrid_search_metadata_filter_fills_fused_k():
         fused_k=3,
         metadata_filter={"tag": "keep"},
     )
-    dense = store.similarity_search(
-        "match topic", k=3, metadata_filter={"tag": "keep"}
-    )
+    dense = store.similarity_search("match topic", k=3, metadata_filter={"tag": "keep"})
     assert len(dense) == 3
     assert len(hybrid) == 3
     assert [d.metadata["chunk_id"] for d in hybrid] == [
