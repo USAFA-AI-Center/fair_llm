@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from urllib.parse import urlparse
+
 from pydantic import BaseModel, Field
 
 from fairlib.core.errors import ConfigurationError, ToolInvocationError
@@ -38,6 +40,19 @@ from fairlib.modules.research.evidence_grader import (
 from fairlib.modules.research.federated_search import FederatedSearch
 from fairlib.modules.research.query_planner import ResearchPlan
 from fairlib.modules.research.source_scoring import domain_from_url
+
+
+def _index_url(request_url: str, acquired_url: str) -> str:
+    """Prefer canonical acquired final URL when same-host and non-empty."""
+    seed = canonicalize_url(request_url)
+    final = canonicalize_url(acquired_url) if acquired_url else ""
+    if not final:
+        return seed
+    seed_host = (urlparse(seed).hostname or "").lower()
+    final_host = (urlparse(final).hostname or "").lower()
+    if seed_host and final_host and seed_host == final_host:
+        return final
+    return seed
 
 
 class ResearchSearchInput(BaseModel):
@@ -200,7 +215,7 @@ class ResearchAcquireIngestTool(AbstractTool):
                 source_provider=ctx.source_provider,
                 seed_url=ctx.url,
             )
-            safe_url = canonicalize_url(ctx.url)
+            safe_url = _index_url(ctx.url, acquired.url)
             if not self.memory.should_index(safe_url, acquired.markdown):
                 return TextResult(result="skipped duplicate")
             docs = documents_from_acquired_source(
@@ -231,7 +246,7 @@ class ResearchAcquireIngestTool(AbstractTool):
                     )
                 )
             self.context.pages_acquired += 1
-            domain = domain_from_url(ctx.url)
+            domain = domain_from_url(safe_url)
             self.context.domain_counts[domain] = (
                 self.context.domain_counts.get(domain, 0) + 1
             )

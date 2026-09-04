@@ -198,3 +198,41 @@ async def test_acquire_success_stores_canonical_url():
     assert doc.metadata.get("source") == expected
     assert "[REDACTED]" not in doc.metadata.get("url", "")
     validate_url_syntax(doc.metadata["url"])
+
+
+@pytest.mark.asyncio
+async def test_acquire_indexes_final_redirect_url():
+    """Same-host redirect final URL must be stored for citation/dedup/domain."""
+    from fairlib.modules.research.content_acquisition import AcquiredDocument
+
+    seed = "https://example.com/seed"
+    landed = "https://example.com/landed"
+    ctx = ResearchContext()
+    store = ResearchMemoryStore(InMemoryVectorStore())
+
+    class _RedirectRouter:
+        async def acquire(self, url, **kwargs):
+            del kwargs
+            assert url == seed
+            return AcquiredDocument(
+                url=landed,
+                markdown="Redirected page body with enough text to chunk into docs.",
+                acquisition_provider="crawl4ai",
+                title="Landed",
+            )
+
+    tool = ResearchAcquireIngestTool(
+        _RedirectRouter(),  # type: ignore[arg-type]
+        store,
+        ctx,
+        chunker=SemanticChunker(),
+    )
+    out = await tool.acall(ResearchAcquireInput(url=seed))
+    assert landed in out.result
+    assert ctx.acquired_sources
+    assert ctx.acquired_sources[0]["url"] == landed
+    assert "example.com" in ctx.domain_counts
+    doc = next(iter(store.vector_store.documents.values()))
+    assert doc.metadata.get("url") == landed
+    assert doc.metadata.get("source") == landed
+    assert doc.metadata.get("url") != seed
