@@ -216,7 +216,7 @@ class ResearchQdrantSettings(BaseModel):
 
 
 class ResearchLoopSettings(BaseModel):
-    max_iterations: int = 4
+    max_iterations: int = Field(default=4, ge=1, le=20)
     max_search_queries: int = 12
     max_sources: int = 40
     max_total_pages: int = 100
