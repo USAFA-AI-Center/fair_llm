@@ -163,3 +163,33 @@ async def test_acquire_ingest_oserror_scrubs_exception_text():
     msg = str(ei.value)
     assert "LEAK" not in msg
     assert "AIzaSy" not in msg
+
+
+@pytest.mark.asyncio
+async def test_acquire_success_text_result_scrubs_url_secrets():
+    """Success TextResult, acquired_sources, and doc metadata must scrub URL secrets."""
+    secret_url = "https://user:SECRETpass@example.com/page?api_key=LEAKKEY"
+    ctx = ResearchContext()
+    store = ResearchMemoryStore(InMemoryVectorStore())
+    tool = ResearchAcquireIngestTool(
+        ContentAcquisitionRouter([InlineProviderContent()]),
+        store,
+        ctx,
+        chunker=SemanticChunker(),
+    )
+    out = await tool.acall(
+        ResearchAcquireInput(
+            url=secret_url,
+            raw_content="Acquired page body with enough text to chunk.",
+        )
+    )
+    assert "SECRETpass" not in out.result
+    assert "LEAKKEY" not in out.result
+    assert ctx.acquired_sources
+    assert "SECRETpass" not in ctx.acquired_sources[0]["url"]
+    assert "LEAKKEY" not in ctx.acquired_sources[0]["url"]
+    doc = next(iter(store.vector_store.documents.values()))
+    assert "SECRETpass" not in doc.metadata.get("url", "")
+    assert "LEAKKEY" not in doc.metadata.get("url", "")
+    assert "SECRETpass" not in doc.metadata.get("source", "")
+    assert "LEAKKEY" not in doc.metadata.get("source", "")

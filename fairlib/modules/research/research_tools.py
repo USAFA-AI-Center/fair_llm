@@ -22,7 +22,6 @@ from fairlib.core.interfaces.tools import (
     ToolOutput,
 )
 from fairlib.core.limits import bounded, scrub_provider_text
-from fairlib.core.text_hygiene import strip_invisible_text
 from fairlib.core.types import Document
 from fairlib.modules.memory.research_memory import (
     ResearchMemoryStore,
@@ -202,8 +201,9 @@ class ResearchAcquireIngestTool(AbstractTool):
             )
             if not self.memory.should_index(ctx.url, acquired.markdown):
                 return TextResult(result="skipped duplicate")
+            safe_url = scrub_provider_text(ctx.url)
             docs = documents_from_acquired_source(
-                url=ctx.url,
+                url=safe_url,
                 text=acquired.markdown,
                 query=ctx.search_query or self.context.last_search_query,
                 acquisition_provider=acquired.acquisition_provider,
@@ -216,17 +216,16 @@ class ResearchAcquireIngestTool(AbstractTool):
                 quality=ctx.quality or None,
             )
             if not docs:
-                safe_url = strip_invisible_text(ctx.url)
                 return TextResult(result=f"skipped empty chunks from {safe_url}")
             self.memory.add_documents(docs)
             self.memory.mark_indexed(ctx.url, acquired.markdown)
             self.context.acquired_sources.append(
-                {"url": ctx.url, "provider": acquired.acquisition_provider}
+                {"url": safe_url, "provider": acquired.acquisition_provider}
             )
             if self._event_bus is not None:
                 self._event_bus.emit(
                     ResearchSourceAcquiredEvent(
-                        url=scrub_provider_text(ctx.url),
+                        url=safe_url,
                         provider=acquired.acquisition_provider,
                     )
                 )
@@ -235,7 +234,6 @@ class ResearchAcquireIngestTool(AbstractTool):
             self.context.domain_counts[domain] = (
                 self.context.domain_counts.get(domain, 0) + 1
             )
-            safe_url = strip_invisible_text(ctx.url)
             return TextResult(result=f"indexed {len(docs)} chunks from {safe_url}")
         except ToolInvocationError:
             raise
