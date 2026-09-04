@@ -33,8 +33,8 @@ class ResearchGapActionVerifier(AbstractActionVerifier):
         if context.tool_name != "research_retrieve_evidence":
             return VerificationResult.approve()
         if not context.succeeded:
-            # Failed retrieve must not finalize as default COMPLETED.
-            if self.context.stop_reason in ("", "COMPLETED"):
+            # Failed retrieve must not finalize under a continue marker.
+            if self.context.stop_reason != "BUDGET_EXHAUSTED":
                 self.context.stop_reason = "PROVIDER_FAILURE"
             self.context.phase = "finalize"
             return VerificationResult.approve()

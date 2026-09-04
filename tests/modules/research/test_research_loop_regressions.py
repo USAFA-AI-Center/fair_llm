@@ -467,6 +467,34 @@ async def test_gap_verifier_failed_retrieve_not_completed():
 
 
 @pytest.mark.asyncio
+async def test_gap_verifier_failed_retrieve_overrides_need_more():
+    """Retrieve failure must not finalize under NEED_MORE_EVIDENCE."""
+    from fairlib.core.interfaces.action_verifier import VerificationContext
+
+    ctx = ResearchContext(
+        plan=ResearchPlan(
+            original_query="q",
+            search_queries=["q"],
+            required_evidence=["e"],
+        ),
+        phase="gap_check",
+        stop_reason="NEED_MORE_EVIDENCE",
+    )
+    result = await ResearchGapActionVerifier(ctx, max_iterations=4).averify(
+        VerificationContext(
+            step=1,
+            tool_name="research_retrieve_evidence",
+            tool_input={},
+            observation="retrieve failed",
+            succeeded=False,
+        )
+    )
+    assert result.passed
+    assert ctx.stop_reason == "PROVIDER_FAILURE"
+    assert ctx.phase == "finalize"
+
+
+@pytest.mark.asyncio
 async def test_gap_verifier_keeps_budget_stop_sticky():
     from fairlib.core.interfaces.action_verifier import VerificationContext
     from fairlib.modules.research.gap_analysis import ResearchGapReport
