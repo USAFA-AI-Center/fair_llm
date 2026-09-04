@@ -31,10 +31,12 @@ _UTM_PARAMS = frozenset(
         "utm_content",
     }
 )
-# Align with scrub_provider_text query-key shapes; drop rather than redact for
-# stable dedup keys used as stored URLs.
+# Align with scrub_provider_text query-key shapes (suffix key|token|secret|...);
+# drop rather than redact for stable dedup keys used as stored URLs.
+# Exact alternates alone miss compound names such as access_token / client_secret.
 _SENSITIVE_QUERY_KEY_RE = re.compile(
-    r"(?i)^(?:[a-z_-]{0,64}key|token|secret|password|sig(?:nature)?|auth[a-z_]{0,64})$"
+    r"(?i)^(?:[a-z0-9_-]{0,64}(?:key|token|secret|password)|sig(?:nature)?|"
+    r"auth[a-z_]{0,64})$"
 )
 
 

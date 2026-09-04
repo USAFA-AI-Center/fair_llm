@@ -72,6 +72,17 @@ def test_canonicalize_strips_url_userinfo():
     assert canonical == "https://example.com/path?keep=1"
 
 
+def test_canonicalize_strips_oauth_compound_query_secrets():
+    """Compound OAuth query keys must drop like scrub_provider_text does."""
+    raw = "https://example.com/cb?access_token=SECRET_AT&client_secret=SECRET_CS&keep=1"
+    canonical = canonicalize_url(raw)
+    assert "SECRET_AT" not in canonical
+    assert "SECRET_CS" not in canonical
+    assert "access_token" not in canonical
+    assert "client_secret" not in canonical
+    assert canonical == "https://example.com/cb?keep=1"
+
+
 def test_canonicalize_url_bad_port_returns_empty():
     """Out-of-range port must not raise; callers skip the empty canonical."""
     assert canonicalize_url("http://example.com:99999/") == ""
