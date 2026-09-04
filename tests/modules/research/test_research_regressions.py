@@ -270,3 +270,67 @@ async def test_acquire_empty_chunks_does_not_burn_dedupe():
     assert ctx.pages_acquired == 0
     assert ctx.acquired_sources == []
     assert store.should_index(url, "# Only Heading\n") is True
+
+
+@pytest.mark.asyncio
+async def test_llm_plan_string_list_fields_not_character_split():
+    """LLM JSON string list fields must stay one entry, not character-split."""
+    import json
+
+    from fairlib.core.message import Message
+
+    class _StringListLLM:
+        async def ainvoke(self, messages, **kwargs):
+            del messages, kwargs
+            payload = {
+                "sub_questions": "What is known about topic?",
+                "search_queries": "topic latest research",
+                "required_evidence": "primary source citation",
+                "preferred_source_types": "academic",
+                "freshness_required": False,
+                "primary_source_required": False,
+                "academic_required": True,
+                "exact_identifier_query": False,
+            }
+            return Message(role="assistant", content=json.dumps(payload))
+
+    plan = await ResearchQueryPlanner(_StringListLLM()).plan(  # type: ignore[arg-type]
+        "topic"
+    )
+    assert plan.search_queries == ["topic latest research"]
+    assert plan.sub_questions == ["What is known about topic?"]
+    assert plan.required_evidence == ["primary source citation"]
+    assert plan.preferred_source_types == ["academic"]
+    assert all(len(q) > 1 for q in plan.search_queries)
+
+
+@pytest.mark.asyncio
+async def test_llm_plan_bad_list_types_fall_back_to_heuristic():
+    """Non-list, non-str list fields fall back to heuristic plan values."""
+    import json
+
+    from fairlib.core.message import Message
+
+    class _BadTypesLLM:
+        async def ainvoke(self, messages, **kwargs):
+            del messages, kwargs
+            payload = {
+                "sub_questions": 123,
+                "search_queries": {"q": "x"},
+                "required_evidence": None,
+                "preferred_source_types": True,
+                "freshness_required": False,
+                "primary_source_required": False,
+                "academic_required": False,
+                "exact_identifier_query": False,
+            }
+            return Message(role="assistant", content=json.dumps(payload))
+
+    query = "agentic RAG benchmarks"
+    planner = ResearchQueryPlanner(_BadTypesLLM())  # type: ignore[arg-type]
+    plan = await planner.plan(query)
+    heuristic = planner._plan_heuristic(query, freshness_required=False)
+    assert plan.search_queries == heuristic.search_queries
+    assert plan.sub_questions == heuristic.sub_questions
+    assert plan.required_evidence == heuristic.required_evidence
+    assert plan.preferred_source_types == heuristic.preferred_source_types

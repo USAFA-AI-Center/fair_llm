@@ -26,6 +26,17 @@ class ResearchPlan(BaseModel):
     temporal_range: str | None = None
 
 
+def _coerce_str_list(value: Any, fallback: list[str]) -> list[str]:
+    """Coerce LLM JSON list fields without character-splitting strings."""
+    if value is None or value == "" or value == []:
+        return list(fallback)
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, (list, tuple)):
+        return list(value)
+    return list(fallback)
+
+
 class ResearchQueryPlanner:
     """Decompose a research question into typed sub-questions and search queries."""
 
@@ -109,25 +120,37 @@ class ResearchQueryPlanner:
         except (json.JSONDecodeError, AttributeError):
             return self._plan_heuristic(query, freshness_required=freshness_required)
         heuristic = self._plan_heuristic(query, freshness_required=freshness_required)
-        return ResearchPlan(
-            original_query=query,
-            sub_questions=list(data.get("sub_questions") or heuristic.sub_questions),
-            search_queries=list(data.get("search_queries") or heuristic.search_queries),
-            required_evidence=list(
-                data.get("required_evidence") or heuristic.required_evidence
-            ),
-            freshness_required=bool(data.get("freshness_required", freshness_required)),
-            preferred_source_types=list(
-                data.get("preferred_source_types") or heuristic.preferred_source_types
-            ),
-            primary_source_required=bool(
-                data.get("primary_source_required", heuristic.primary_source_required)
-            ),
-            academic_required=bool(
-                data.get("academic_required", heuristic.academic_required)
-            ),
-            exact_identifier_query=bool(
-                data.get("exact_identifier_query", heuristic.exact_identifier_query)
-            ),
-            temporal_range=data.get("temporal_range"),
-        )
+        try:
+            return ResearchPlan(
+                original_query=query,
+                sub_questions=_coerce_str_list(
+                    data.get("sub_questions"), heuristic.sub_questions
+                ),
+                search_queries=_coerce_str_list(
+                    data.get("search_queries"), heuristic.search_queries
+                ),
+                required_evidence=_coerce_str_list(
+                    data.get("required_evidence"), heuristic.required_evidence
+                ),
+                freshness_required=bool(
+                    data.get("freshness_required", freshness_required)
+                ),
+                preferred_source_types=_coerce_str_list(
+                    data.get("preferred_source_types"),
+                    heuristic.preferred_source_types,
+                ),
+                primary_source_required=bool(
+                    data.get(
+                        "primary_source_required", heuristic.primary_source_required
+                    )
+                ),
+                academic_required=bool(
+                    data.get("academic_required", heuristic.academic_required)
+                ),
+                exact_identifier_query=bool(
+                    data.get("exact_identifier_query", heuristic.exact_identifier_query)
+                ),
+                temporal_range=data.get("temporal_range"),
+            )
+        except (TypeError, ValueError):
+            return heuristic
