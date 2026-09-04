@@ -431,8 +431,9 @@ class SearchCache:
                 entry, timestamp = self.cache[key]
                 if datetime.now() - timestamp < self.ttl:
                     logger.debug("Cache hit for query: %s", query)
-                    # Return a shallow copy so callers cannot mutate the entry.
-                    return list(entry)
+                    # Shallow-copy list and each result dict so callers cannot
+                    # mutate the stored entry (append or in-place field edits).
+                    return [dict(item) for item in entry]
                 del self.cache[key]
             return None
 
@@ -446,11 +447,12 @@ class SearchCache:
     ) -> None:
         with self._lock:
             key = self._get_cache_key(query, search_type, extract_content)
-            self.cache[key] = (list(results), datetime.now())
+            self.cache[key] = ([dict(item) for item in results], datetime.now())
 
             if len(self.cache) > self.max_size:
                 sorted_items = sorted(self.cache.items(), key=lambda x: x[1][1])
-                for old_key, _ in sorted_items[:100]:
+                overflow = len(self.cache) - self.max_size
+                for old_key, _ in sorted_items[:overflow]:
                     del self.cache[old_key]
 
     def _get_cache_key(

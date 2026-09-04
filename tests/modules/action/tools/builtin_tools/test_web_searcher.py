@@ -278,11 +278,30 @@ def test_cache_get_returns_list_copy():
 
 def test_cache_size_eviction():
     cache = ws.SearchCache(ttl_seconds=3600, max_size=2)
-    cache.set("k1", [1], search_type="general", extract_content=False)
-    cache.set("k2", [2], search_type="general", extract_content=False)
-    cache.set("k3", [3], search_type="general", extract_content=False)
+    cache.set("k1", [{"n": 1}], search_type="general", extract_content=False)
+    cache.set("k2", [{"n": 2}], search_type="general", extract_content=False)
+    cache.set("k3", [{"n": 3}], search_type="general", extract_content=False)
 
-    assert len(cache.cache) <= 2
+    assert len(cache.cache) == 2
+    assert cache.get("k1", search_type="general", extract_content=False) is None
+    assert cache.get("k2", search_type="general", extract_content=False) == [{"n": 2}]
+    assert cache.get("k3", search_type="general", extract_content=False) == [{"n": 3}]
+
+
+def test_cache_get_isolates_result_dicts():
+    cache = ws.SearchCache(ttl_seconds=3600, max_size=100)
+    cache.set(
+        "q",
+        [{"url": "https://example.com/a", "title": "A"}],
+        search_type="general",
+        extract_content=False,
+    )
+    hit = cache.get("q", search_type="general", extract_content=False)
+    assert hit is not None
+    hit[0]["title"] = "MUTATED"
+    again = cache.get("q", search_type="general", extract_content=False)
+    assert again is not None
+    assert again[0]["title"] == "A"
 
 
 def test_cache_key_includes_search_type_and_extract_content():
