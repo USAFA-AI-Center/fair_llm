@@ -116,6 +116,33 @@ def test_ingest_indexes_full_pages_with_metadata():
     assert doc.metadata["content_kind"] == "full_page"
 
 
+def test_ingest_metadata_stores_credential_free_canonical_url():
+    """Document source/url metadata must not retain userinfo or secret query keys."""
+    raw = "https://user:SECRETpass@example.com/path?api_key=LEAKKEY&keep=1"
+    searcher = _FakeSearcher(
+        [
+            {
+                "title": "T",
+                "url": raw,
+                "raw_content": "Indexed body with enough text to chunk.",
+                "source_provider": "tavily",
+            }
+        ]
+    )
+    store = InMemoryVectorStore()
+    ingestor = WebRAGIngestor(searcher, store, chunker=_CHUNKER)
+
+    report = asyncio.run(ingestor.aingest("q"))
+
+    assert report.indexed_sources == 1
+    doc = next(iter(store.documents.values()))
+    assert doc.metadata["url"] == "https://example.com/path?keep=1"
+    assert doc.metadata["source"] == doc.metadata["url"]
+    assert "SECRETpass" not in doc.metadata["url"]
+    assert "LEAKKEY" not in doc.metadata["url"]
+    assert "api_key" not in doc.metadata["url"]
+
+
 def test_ingest_skips_snippets_by_default():
     searcher = _FakeSearcher(
         [

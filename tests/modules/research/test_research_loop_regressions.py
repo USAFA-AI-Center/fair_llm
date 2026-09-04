@@ -75,7 +75,9 @@ def test_page_budget_falls_through_to_retrieve():
 
 
 def test_acquire_tool_input_scrubs_url_secrets():
-    """Acquire Action tool_input.url must not carry password or api_key values."""
+    """Acquire URL must drop secrets and still pass validate_url_syntax."""
+    from fairlib.modules.security.url_policy import validate_url_syntax
+
     secret_url = "https://user:SECRETpass@example.com/x?api_key=LEAKKEY"
     ctx = ResearchContext(
         phase="acquire",
@@ -97,6 +99,8 @@ def test_acquire_tool_input_scrubs_url_secrets():
     tool_input = step.actions[0].tool_input
     assert "SECRETpass" not in tool_input.url
     assert "LEAKKEY" not in tool_input.url
+    assert "[REDACTED]" not in tool_input.url
+    validate_url_syntax(tool_input.url)
     assert "SECRETpass" not in step.thought.text
     assert "LEAKKEY" not in step.thought.text
 

@@ -171,8 +171,8 @@ class WebRAGIngestor:
 
             for index, chunk in enumerate(chunks):
                 metadata: dict[str, Any] = {
-                    "source": url,
-                    "url": url,
+                    "source": canonical,
+                    "url": canonical,
                     "title": item.get("title", ""),
                     "author": item.get("author"),
                     "date_published": item.get("date_published"),

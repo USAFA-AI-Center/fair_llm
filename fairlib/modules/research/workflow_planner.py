@@ -16,6 +16,7 @@ from fairlib.core.message import (
 
 if TYPE_CHECKING:
     from fairlib.core.interfaces.event_bus import AbstractEventBus
+from fairlib.modules.memory.web_ingest import canonicalize_url
 from fairlib.modules.research.context import ResearchContext
 from fairlib.modules.research.query_planner import ResearchQueryPlanner
 from fairlib.modules.research.research_tools import (
@@ -183,16 +184,18 @@ class ResearchWorkflowPlanner(AbstractPlanner):
                 domain = domain_from_url(item.url)
                 if ctx.domain_counts.get(domain, 0) >= self.max_results_per_domain:
                     continue
-                safe_url = scrub_provider_text(item.url)
+                # Thought: scrub for agent-visible text. Acquire input: canonicalize
+                # so userinfo/secret query keys are gone but the URL stays parseable
+                # (scrub yields https://[REDACTED]@... which fails validate_url_syntax).
+                thought_url = scrub_provider_text(item.url)
+                fetch_url = canonicalize_url(item.url)
                 return ToolCallBatch(
-                    thought=Thought(text=f"Acquire: {safe_url}"),
+                    thought=Thought(text=f"Acquire: {thought_url}"),
                     actions=(
                         Action(
                             tool_name="research_acquire_ingest",
                             tool_input=ResearchAcquireInput(
-                                # Agent-visible / event surfaces use scrubbed URL.
-                                # Inline raw_content still carries page body for acquire.
-                                url=safe_url,
+                                url=fetch_url,
                                 raw_content=item.raw_content,
                                 title=item.title,
                                 author=item.author,
