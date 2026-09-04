@@ -6,6 +6,7 @@ import threading
 from datetime import datetime, timedelta
 from enum import Enum
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import urlparse
 
 import requests
 from pydantic import BaseModel, Field
@@ -22,7 +23,6 @@ from fairlib.core.limits import bounded, exact_str, scrub_provider_text
 from fairlib.core.log import get_logger
 from fairlib.core.prompts import DateContextMixin
 from fairlib.modules.memory.web_ingest import canonicalize_url
-from urllib.parse import urlparse
 
 
 class WebSearchInput(BaseModel):
