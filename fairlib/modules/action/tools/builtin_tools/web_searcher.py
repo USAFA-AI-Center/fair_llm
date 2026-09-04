@@ -431,7 +431,8 @@ class SearchCache:
                 entry, timestamp = self.cache[key]
                 if datetime.now() - timestamp < self.ttl:
                     logger.debug("Cache hit for query: %s", query)
-                    return entry
+                    # Return a shallow copy so callers cannot mutate the entry.
+                    return list(entry)
                 del self.cache[key]
             return None
 
@@ -445,7 +446,7 @@ class SearchCache:
     ) -> None:
         with self._lock:
             key = self._get_cache_key(query, search_type, extract_content)
-            self.cache[key] = (results, datetime.now())
+            self.cache[key] = (list(results), datetime.now())
 
             if len(self.cache) > self.max_size:
                 sorted_items = sorted(self.cache.items(), key=lambda x: x[1][1])

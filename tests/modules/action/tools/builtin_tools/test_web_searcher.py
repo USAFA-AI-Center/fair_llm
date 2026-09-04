@@ -262,6 +262,20 @@ def test_cache_get_set_and_ttl_expiry(monkeypatch):
     assert cache.get("alpha", search_type="general", extract_content=False) is None
 
 
+def test_cache_get_returns_list_copy():
+    """Callers must not be able to mutate the stored cache entry via get()."""
+    cache = ws.SearchCache(ttl_seconds=3600, max_size=100)
+    original = [{"url": "https://example.com/a"}]
+    cache.set("q", original, search_type="general", extract_content=False)
+    original.append({"url": "https://evil.example/injected"})
+    hit = cache.get("q", search_type="general", extract_content=False)
+    assert hit == [{"url": "https://example.com/a"}]
+    hit.append({"url": "https://evil.example/via-get"})
+    assert cache.get("q", search_type="general", extract_content=False) == [
+        {"url": "https://example.com/a"}
+    ]
+
+
 def test_cache_size_eviction():
     cache = ws.SearchCache(ttl_seconds=3600, max_size=2)
     cache.set("k1", [1], search_type="general", extract_content=False)
