@@ -132,14 +132,16 @@ class WebRAGIngestor:
         retrieved_at = datetime.now(timezone.utc).isoformat()
 
         for item in results:
-            url = item.get("url") or ""
-            if url:
-                try:
-                    validate_fetch_url(url, tool_name="web_rag_ingest")
-                except ToolInvocationError as exc:
-                    report.failures.append(bounded(scrub_provider_text(exc), 500))
-                    report.skipped_sources += 1
-                    continue
+            url = (item.get("url") or "").strip()
+            if not url:
+                report.skipped_sources += 1
+                continue
+            try:
+                validate_fetch_url(url, tool_name="web_rag_ingest")
+            except ToolInvocationError as exc:
+                report.failures.append(bounded(scrub_provider_text(exc), 500))
+                report.skipped_sources += 1
+                continue
             raw_content = item.get("raw_content")
             content_kind = "full_page"
 

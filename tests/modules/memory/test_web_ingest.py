@@ -307,3 +307,27 @@ def test_ingest_skips_blocked_url():
     assert report.indexed_chunks == 0
     assert report.skipped_sources == 1
     assert report.failures
+
+
+def test_ingest_skips_empty_url_with_raw_content():
+    """Empty/missing URL must skip the source and not index raw_content."""
+    searcher = _FakeSearcher(
+        [
+            {
+                "title": "T",
+                "url": "",
+                "raw_content": "body text that would otherwise be indexed",
+                "source_provider": "fake",
+            }
+        ]
+    )
+    store = InMemoryVectorStore()
+    ingestor = WebRAGIngestor(searcher, store, chunker=_CHUNKER)
+
+    report = asyncio.run(ingestor.aingest("q"))
+
+    assert report.discovered == 1
+    assert report.indexed_chunks == 0
+    assert report.indexed_sources == 0
+    assert report.skipped_sources == 1
+    assert not store.documents
