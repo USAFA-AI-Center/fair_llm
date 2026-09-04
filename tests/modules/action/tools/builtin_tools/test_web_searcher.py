@@ -430,6 +430,12 @@ def test_use_caches_empty_hit_list(monkeypatch):
 
 
 def test_use_all_providers_fail_and_error_shape(monkeypatch):
+    """acall/_search must raise ToolInvocationError when every provider fails.
+
+    Trigger: two providers that each raise.
+    Expected: ToolInvocationError with aggregated scrubbed provider details
+    (same contract as search_results), not a JSON success payload.
+    """
     tool = ws.WebSearcherTool({"google_api_key": "K", "google_search_engine_id": "CX"})
     monkeypatch.setattr(tool, "date_context_mix", _FakeDateContext(""))
 
@@ -437,11 +443,11 @@ def test_use_all_providers_fail_and_error_shape(monkeypatch):
     p2 = _FakeProvider(name="p2", exc=Exception("bad B"))
     monkeypatch.setattr(tool, "providers", [p1, p2])
 
-    payload = json.loads(_use(tool, "query that fails", search_type="news"))
-    assert payload["error"] == "All search providers failed"
-    assert "p1: bad A" in payload["details"][0]
-    assert "p2: bad B" in payload["details"][1]
-    assert payload["query"].startswith("query that fails")
+    with pytest.raises(ToolInvocationError, match="All search providers failed") as ei:
+        _use(tool, "query that fails", search_type="news")
+    msg = str(ei.value)
+    assert "p1: bad A" in msg
+    assert "p2: bad B" in msg
 
 
 def test_query_log_line_is_newline_safe(monkeypatch, caplog, safe_logs_on):
@@ -742,7 +748,7 @@ def test_search_results_scrubs_api_key_in_aggregated_errors(monkeypatch):
 
 
 def test_use_aggregated_error_details_scrub_api_key(monkeypatch):
-    """JSON details from all-provider failure must not contain raw api_key values."""
+    """All-provider failure via acall must not leak raw api_key values."""
     tool = ws.WebSearcherTool({"google_api_key": "K", "google_search_engine_id": "CX"})
     monkeypatch.setattr(tool, "date_context_mix", _FakeDateContext(""))
     monkeypatch.setattr(
@@ -750,10 +756,11 @@ def test_use_aggregated_error_details_scrub_api_key(monkeypatch):
         "providers",
         [_FakeProvider(name="LeakProv", exc=RuntimeError("api_key=SECRET123"))],
     )
-    payload = json.loads(_use(tool, "query that fails", search_type="news"))
-    blob = json.dumps(payload)
-    assert "SECRET123" not in blob
-    assert "REDACTED" in blob
+    with pytest.raises(ToolInvocationError) as ei:
+        _use(tool, "query that fails", search_type="news")
+    msg = str(ei.value)
+    assert "SECRET123" not in msg
+    assert "REDACTED" in msg
 
 
 def test_exa_provider_initializes_with_api_key():

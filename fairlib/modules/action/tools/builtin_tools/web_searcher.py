@@ -717,13 +717,9 @@ class WebSearcherTool(AbstractTool):
 
             if not provider_succeeded:
                 logger.error("All providers failed. Errors: %s", str(errors))
-                return json.dumps(
-                    {
-                        "error": "All search providers failed",
-                        "details": errors,
-                        "query": tool_input,
-                    },
-                    indent=2,
+                raise ToolInvocationError(
+                    f"All search providers failed: {'; '.join(errors)}",
+                    tool_name="web_searcher",
                 )
 
             self.cache.set(
@@ -745,6 +741,8 @@ class WebSearcherTool(AbstractTool):
                 ensure_ascii=True,
             )
 
+        except ToolInvocationError:
+            raise
         except Exception as e:
             logger.error("Unexpected error in search: %s", str(e), exc_info=True)
             return json.dumps(
