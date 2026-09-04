@@ -213,6 +213,37 @@ async def test_federated_search_skips_bad_port_url():
     assert results[0].url == "https://example.com/ok"
 
 
+@pytest.mark.asyncio
+async def test_federated_result_url_drops_userinfo_and_secret_query():
+    """Merged result.url must not expose user:pass@ or api_key values."""
+    provider = _StubProvider(
+        "Tavily",
+        [
+            {
+                "title": "A",
+                "url": "https://user:pass@example.com/a?api_key=LEAKKEY",
+                "snippet": "s",
+                "source_provider": "tavily",
+                "relevance_score": 0.8,
+            },
+            {
+                "title": "A dup",
+                "url": "https://example.com/a?utm_source=x",
+                "snippet": "longer snippet for merge",
+                "source_provider": "tavily",
+                "relevance_score": 0.7,
+            },
+        ],
+    )
+    results = await FederatedSearch([provider]).search("topic")
+    assert len(results) == 1
+    url = results[0].url
+    assert "user:pass@" not in url
+    assert "pass@" not in url
+    assert "LEAKKEY" not in url
+    assert "api_key" not in url
+
+
 def test_scrub_provider_text_covers_token_and_userinfo():
     from fairlib.core.limits import scrub_provider_text
 

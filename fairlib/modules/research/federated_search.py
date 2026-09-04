@@ -152,7 +152,7 @@ class FederatedSearch:
                 if canonical not in merged:
                     merged[canonical] = FederatedSearchResult(
                         title=item.get("title") or "",
-                        url=item.get("url") or "",
+                        url=canonical,
                         snippet=item.get("snippet") or "",
                         raw_content=item.get("raw_content"),
                         date_published=item.get("date_published"),

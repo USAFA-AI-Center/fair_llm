@@ -31,10 +31,15 @@ _UTM_PARAMS = frozenset(
         "utm_content",
     }
 )
+# Align with scrub_provider_text query-key shapes; drop rather than redact for
+# stable dedup keys used as stored URLs.
+_SENSITIVE_QUERY_KEY_RE = re.compile(
+    r"(?i)^(?:[a-z_-]{0,64}key|token|secret|password|sig(?:nature)?|auth[a-z_]{0,64})$"
+)
 
 
 def canonicalize_url(url: str) -> str:
-    """Normalize URL for deduplication (strip fragment, utm params, lowercase host)."""
+    """Normalize URL for deduplication (strip fragment, utm/secrets, lowercase host)."""
     if not url:
         return url
     try:
@@ -48,16 +53,11 @@ def canonicalize_url(url: str) -> str:
         netloc = f"{host}:{port}"
     else:
         netloc = host
-    if parsed.username or parsed.password:
-        auth = parsed.username or ""
-        if parsed.password:
-            auth = f"{auth}:{parsed.password}"
-        netloc = f"{auth}@{netloc}"
-
+    # Never retain URL userinfo in canonical/storage form.
     filtered = [
         (key, value)
         for key, value in parse_qsl(parsed.query, keep_blank_values=True)
-        if key.lower() not in _UTM_PARAMS
+        if key.lower() not in _UTM_PARAMS and not _SENSITIVE_QUERY_KEY_RE.match(key)
     ]
     query = urlencode(filtered)
     path = parsed.path or ""

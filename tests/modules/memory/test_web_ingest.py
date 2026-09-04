@@ -61,6 +61,17 @@ def test_canonicalize_url(raw, expected):
     assert canonicalize_url(raw) == expected
 
 
+def test_canonicalize_strips_url_userinfo():
+    """Canonical form must not retain username:password or secret query keys."""
+    raw = "https://user:s3cretPASS@example.com/path?api_key=LEAKKEY&keep=1"
+    canonical = canonicalize_url(raw)
+    assert "s3cretPASS" not in canonical
+    assert "user@" not in canonical and "user:" not in canonical
+    assert "LEAKKEY" not in canonical
+    assert "api_key" not in canonical
+    assert canonical == "https://example.com/path?keep=1"
+
+
 def test_canonicalize_url_bad_port_returns_empty():
     """Out-of-range port must not raise; callers skip the empty canonical."""
     assert canonicalize_url("http://example.com:99999/") == ""
