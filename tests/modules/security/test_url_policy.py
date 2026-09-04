@@ -40,6 +40,7 @@ def test_validate_fetch_url_accepts_public_https(monkeypatch):
         "http://10.0.0.5/data",
         "http://192.168.1.1/",
         "http://169.254.169.254/latest/meta-data/",
+        "http://168.63.129.16/",
         "http://[::ffff:169.254.169.254]/",
         "http://0.0.0.0/",
         "http://100.100.100.200/",
@@ -48,6 +49,13 @@ def test_validate_fetch_url_accepts_public_https(monkeypatch):
 def test_validate_fetch_url_blocks_private_and_metadata(url):
     with pytest.raises(ToolInvocationError):
         validate_fetch_url(url)
+
+
+def test_validate_fetch_url_blocks_azure_imds():
+    """Azure IMDS / wire-server address must fail closed as EGRESS_DENIED."""
+    with pytest.raises(ToolInvocationError) as ei:
+        validate_fetch_url("http://168.63.129.16/")
+    assert ei.value.kind == ToolInvocationError.Kind.EGRESS_DENIED
 
 
 @pytest.mark.parametrize(

@@ -61,6 +61,11 @@ def test_canonicalize_url(raw, expected):
     assert canonicalize_url(raw) == expected
 
 
+def test_canonicalize_url_bad_port_returns_empty():
+    """Out-of-range port must not raise; callers skip the empty canonical."""
+    assert canonicalize_url("http://example.com:99999/") == ""
+
+
 def test_content_digest_stable():
     assert content_digest("hello  world") == content_digest("hello world")
 

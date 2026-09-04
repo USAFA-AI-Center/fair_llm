@@ -37,10 +37,15 @@ def canonicalize_url(url: str) -> str:
     """Normalize URL for deduplication (strip fragment, utm params, lowercase host)."""
     if not url:
         return url
-    parsed = urlparse(url.strip())
+    try:
+        parsed = urlparse(url.strip())
+        port = parsed.port
+    except ValueError:
+        # Malformed netloc/port: caller skips the hit instead of aborting merge.
+        return ""
     host = (parsed.hostname or "").lower()
-    if parsed.port and parsed.port not in (80, 443):
-        netloc = f"{host}:{parsed.port}"
+    if port and port not in (80, 443):
+        netloc = f"{host}:{port}"
     else:
         netloc = host
     if parsed.username or parsed.password:

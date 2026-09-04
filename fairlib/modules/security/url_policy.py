@@ -15,9 +15,11 @@ from fairlib.core.text_hygiene import strip_invisible_text
 _METADATA_HOSTS = frozenset(
     {
         "169.254.169.254",
+        "168.63.129.16",  # Azure IMDS / wire server
         "metadata.google.internal",
     }
 )
+_AZURE_IMDS = ipaddress.IPv4Address("168.63.129.16")
 # DNS rebinding helpers that embed IPs in the hostname.
 _REBIND_SUFFIXES = (".nip.io", ".sslip.io")
 _IPV4_OCTET = re.compile(r"^(?:0x[0-9a-f]+|\d+)$", re.IGNORECASE)
@@ -205,7 +207,8 @@ def _check_addr(
     if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
         addr = addr.ipv4_mapped
     if (
-        addr.is_private
+        addr == _AZURE_IMDS
+        or addr.is_private
         or addr.is_loopback
         or addr.is_link_local
         or addr.is_reserved

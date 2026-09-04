@@ -185,6 +185,34 @@ async def test_federated_partial_fail_log_scrubs_secrets(caplog):
     assert "REDACTED" in joined or "key=" not in joined.lower()
 
 
+@pytest.mark.asyncio
+async def test_federated_search_skips_bad_port_url():
+    """One malformed-port hit must not abort merge; good URLs still return."""
+    mixed = _StubProvider(
+        "Tavily",
+        [
+            {
+                "title": "bad",
+                "url": "http://evil.example:99999/x",
+                "snippet": "bad port",
+                "source_provider": "tavily",
+                "relevance_score": 0.5,
+            },
+            {
+                "title": "good",
+                "url": "https://example.com/ok",
+                "snippet": "fine",
+                "source_provider": "tavily",
+                "relevance_score": 0.9,
+            },
+        ],
+    )
+    fs = FederatedSearch([mixed])
+    results = await fs.search("topic")
+    assert len(results) == 1
+    assert results[0].url == "https://example.com/ok"
+
+
 def test_scrub_provider_text_covers_token_and_userinfo():
     from fairlib.core.limits import scrub_provider_text
 
@@ -195,6 +223,19 @@ def test_scrub_provider_text_covers_token_and_userinfo():
     assert "XYZ" not in scrub_provider_text(E("access_token=XYZ"))
     assert "secret" not in scrub_provider_text(E("https://user:secret@host/x"))
     assert "SEC" not in scrub_provider_text(E("?key=SEC_QKEY"))
+
+
+def test_scrub_provider_text_redacts_openai_sk_keys():
+    """Bare sk- / sk-proj- secret shapes must not survive scrub_provider_text."""
+    from fairlib.core.limits import scrub_provider_text
+
+    sk = "sk-ABCDEFGHIJKLMNOPQRSTUVWX"
+    proj = "sk-proj-ABC123DEF456GHI789JKL"
+    for raw in (sk, proj, f"provider failed: {proj}"):
+        scrubbed = scrub_provider_text(raw)
+        assert "sk-proj-ABC" not in scrubbed
+        assert sk not in scrubbed
+        assert "REDACTED" in scrubbed
 
 
 def test_scrub_provider_text_large_body_is_fast():
