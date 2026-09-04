@@ -29,6 +29,17 @@ async def test_inline_provider_uses_search_content():
 
 
 @pytest.mark.asyncio
+async def test_inline_provider_rejects_oversized_raw_content():
+    """Inline raw_content must honor the same max_bytes guard as other providers."""
+    provider = InlineProviderContent(max_bytes=64)
+    with pytest.raises(ToolInvocationError, match="too large"):
+        await provider.fetch(
+            "https://example.com/big",
+            raw_content="x" * 128,
+        )
+
+
+@pytest.mark.asyncio
 async def test_router_prefers_inline_then_firecrawl(monkeypatch):
     from fairlib.modules.research.content_acquisition import AcquiredDocument
 

@@ -106,6 +106,9 @@ class ContentAcquisitionProvider(ABC):
 class InlineProviderContent(ContentAcquisitionProvider):
     """Reuse search-provider raw_content without another network call."""
 
+    def __init__(self, *, max_bytes: int = _DEFAULT_MAX_BYTES) -> None:
+        self.max_bytes = max_bytes
+
     @property
     def name(self) -> str:
         return "provider_content"
@@ -120,9 +123,15 @@ class InlineProviderContent(ContentAcquisitionProvider):
                 f"No inline content for {url}",
                 tool_name="content_acquisition",
             )
+        text = str(raw).strip()
+        if len(text.encode("utf-8")) > self.max_bytes:
+            raise ToolInvocationError(
+                "Inline content too large",
+                tool_name="content_acquisition",
+            )
         return AcquiredDocument(
             url=url,
-            markdown=str(raw).strip(),
+            markdown=text,
             acquisition_provider=self.name,
             title=kwargs.get("title") or "",
             metadata={"source_provider": kwargs.get("source_provider")},
