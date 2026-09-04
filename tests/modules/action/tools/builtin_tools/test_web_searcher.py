@@ -282,6 +282,9 @@ def test_cache_key_includes_search_type_and_extract_content():
 
 
 def test_initialize_providers_ok_and_missing(monkeypatch):
+    # Live demo keys in the environment must not satisfy an empty config.
+    monkeypatch.delenv("TAVILY_API_KEY", raising=False)
+    monkeypatch.delenv("EXA_API_KEY", raising=False)
     cfg = {"google_api_key": "K", "google_search_engine_id": "CX", "cache_ttl": 1}
     tool = ws.WebSearcherTool(cfg)
     assert tool.providers and tool.providers[0].name == "Google PSE"
@@ -371,6 +374,26 @@ def test_use_happy_path_with_cache(monkeypatch):
     out2 = json.loads(_use(tool, "climate data", search_type="general"))
     assert out2["from_cache"] is True
     assert out2["results"] == out1["results"]
+
+
+def test_use_caches_empty_hit_list(monkeypatch):
+    """Cached empty results must hit on acall (not re-call providers)."""
+    tool = ws.WebSearcherTool(
+        {"google_api_key": "K", "google_search_engine_id": "CX", "max_results": 5}
+    )
+    monkeypatch.setattr(tool, "date_context_mix", _FakeDateContext(""))
+    provider = _FakeProvider(name="empty", results=[])
+    monkeypatch.setattr(tool, "providers", [provider])
+
+    out1 = json.loads(_use(tool, "no hits", search_type="general"))
+    assert out1["results"] == []
+    assert "from_cache" not in out1
+    assert len(provider.calls) == 1
+
+    out2 = json.loads(_use(tool, "no hits", search_type="general"))
+    assert out2["from_cache"] is True
+    assert out2["results"] == []
+    assert len(provider.calls) == 1
 
 
 def test_use_all_providers_fail_and_error_shape(monkeypatch):

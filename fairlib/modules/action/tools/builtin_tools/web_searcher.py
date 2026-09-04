@@ -626,7 +626,8 @@ class WebSearcherTool(AbstractTool):
                 search_type=search_type,
                 extract_content=extract_content,
             )
-            if cached:
+            # Empty hit lists are valid cache entries (same as search_results).
+            if cached is not None:
                 return json.dumps(
                     {
                         "results": cached,
